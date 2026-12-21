@@ -1,9 +1,4 @@
-import {
-  AUTH,
-  LIBRARY_HEADER_V2_FLAG,
-  type Me,
-  SIGN_IN_PAGE,
-} from "@oa/shared";
+import { AUTH, type Me, SIGN_IN_PAGE } from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -307,7 +302,6 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const { space: currentSpace } = useCurrentSpace();
   const { spaces, personalSpaceId, cap } = useHosted();
   const uploadSpace = useUploadSpace(currentSpace?.id);
-  const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const desktopDownloadClick = useDesktopDownloadClick();
   const foldersEnabled = useFlag("folders.enabled");
   const { activeFolderId, activeFolder } = useActiveFolderPath(path);
@@ -336,7 +330,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
     (inActiveFolder
       ? !isSealedFolder && Boolean(targetFolder?.can?.createFolder)
       : activeSpaceWritable);
-  const canCreate = headerV2 && (canCreateArtifacts || canCreateFolder);
+  const canCreate = canCreateArtifacts || canCreateFolder;
   const isPersonalFolder =
     Boolean(targetFolder?.spaceId) &&
     (targetFolder?.spaceId === personalSpaceId ||

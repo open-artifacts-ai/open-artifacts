@@ -33,7 +33,7 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       tag: tag === "light-1280" ? "@smoke" : [],
     }, async ({ page }) => {
       await page.goto("/?mock=newdoc");
-      // library.header_v2 is GA: a doc starts from the header's "New ▾" menu.
+      // A doc starts from the header's "New ▾" menu.
       const newMenu = page.locator('[data-create-artifact-trigger="header"]');
       await expect(newMenu).toBeVisible();
       await expect(page.getByText(/Your agents can make docs too/)).toHaveCount(
@@ -90,7 +90,7 @@ for (const [scheme, width] of [["light", 1280]] as const) {
         name: "Update this instance to enable Docs",
       });
       await expect(note).toBeVisible();
-      // The header's "New ▾" menu (library.header_v2 is GA). The Doc item is
+      // The header's "New ▾" menu. The Doc item is
       // aria-disabled: Playwright would wait for it to enable; people can press it.
       await page.locator('[data-create-artifact-trigger="header"]').click();
       await page

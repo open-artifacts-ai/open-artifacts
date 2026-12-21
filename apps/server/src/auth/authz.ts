@@ -941,3 +941,17 @@ export const isAdminRow = (role: string): boolean => role === "admin";
 
 /** True for a guest invite: restoring that address brings them back as a guest only (#2520). */
 export const isGuestInvite = (role: string): boolean => role === "guest";
+
+// Even a publisher who can manage a page cannot delegate the withdrawal
+// of a different sender's signature request to Assistant.
+export function canReviewSignatureWithdrawal(
+  caller: Caller,
+  request: { ownerId: string; status: string },
+) {
+  return (
+    caller.kind === "user" &&
+    capOfCaller(caller) === null &&
+    caller.user.id === request.ownerId &&
+    request.status === "pending"
+  );
+}

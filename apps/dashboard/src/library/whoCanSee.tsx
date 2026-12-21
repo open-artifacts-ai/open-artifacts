@@ -1,8 +1,6 @@
-// #3292 S4: Library "Who can see" filter chips and row/card labels.
-import type { ArtifactSummary, AudienceFilter } from "@oa/shared";
+// #3292 S4: Library "Who can see" row/card labels.
+import type { ArtifactSummary } from "@oa/shared";
 import {
-  ToggleGroup,
-  ToggleGroupItem,
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -12,8 +10,6 @@ import type { ReactNode } from "react";
 import { useMe } from "../auth/useMe";
 import { sharedSpaceName } from "../spaces/label";
 import { visibilityHint } from "../spaces/SpaceMarker";
-
-const ALL = "__all";
 
 const glyph = (d: ReactNode) => (
   <svg
@@ -151,46 +147,5 @@ export function WhoCanSeeBadge({
         <TooltipContent>{hint}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
-  );
-}
-
-const CHIP =
-  "h-7 rounded-full border border-input bg-background px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] font-normal text-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[state=on]:border-transparent data-[state=on]:bg-[var(--oa-accent)] data-[state=on]:text-[var(--oa-accent-text)] data-[state=on]:hover:bg-[var(--oa-accent)] data-[state=on]:hover:text-[var(--oa-accent-text)]";
-
-export function WhoCanSeeChips({
-  value,
-  org,
-  onChange,
-}: {
-  value: AudienceFilter | undefined;
-  org: string;
-  onChange: (next: AudienceFilter | undefined) => void;
-}) {
-  const options: { value: AudienceFilter | typeof ALL; label: string }[] = [
-    { value: ALL, label: "All" },
-    { value: "only_me", label: "Only me" },
-    { value: "shared", label: "Shared with people" },
-    { value: "team", label: teamChipLabel(org) },
-    { value: "public", label: "Public" },
-  ];
-
-  return (
-    <ToggleGroup
-      type="single"
-      spacing={2}
-      aria-label="Who can see"
-      value={value ?? ALL}
-      onValueChange={(v) => {
-        if (!v) return;
-        onChange(v === ALL ? undefined : (v as AudienceFilter));
-      }}
-      className="flex w-full flex-wrap items-center gap-[var(--oa-space-2)]"
-    >
-      {options.map((o) => (
-        <ToggleGroupItem key={o.value} value={o.value} className={CHIP}>
-          {o.label}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
   );
 }

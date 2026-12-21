@@ -171,6 +171,14 @@ function summarizeOversizedVersion(v: VersionInfo) {
   };
 }
 
+async function moveAuthority(t: ToolEnv, name: string, page?: string) {
+  if (!t.agent?.hosted && !t.agentNow()?.hosted) return;
+  const review = t.assistantMove;
+  if (!review || !page) throw notFound();
+  await review.claim(name, page);
+  return { epoch: t.sessionEpoch, committed: review.committed };
+}
+
 export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   const { env, user, caller } = t;
   // Without the spaces feature no description names spaces, and
@@ -816,6 +824,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
     guard(async () => {
+      if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
       if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
         return foldersOffResult();
       const r = await trashFolder(env, user, input.id, t.exec);
@@ -831,6 +840,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("restore_folder", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
         const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
@@ -852,6 +862,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           t.agentNow(),
           caller,
           t.exec,
+          await moveAuthority(t, "move_artifact_folder", input.askArtifactId),
         );
         if (r.alreadyInFolder) {
           return ok(
@@ -898,6 +909,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input,
           t.agentNow(),
           caller,
+          await moveAuthority(t, "move_artifacts_folder", input.askArtifactId),
         );
         return ok(
           `Nothing moved. Review the private preview for ${plural(result.count, "page")} and confirm in your browser at ${result.card.url}`,
@@ -917,6 +929,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         t.agentNow(),
         caller,
         t.exec,
+        await moveAuthority(t, "move_folder", input.askArtifactId),
       );
       if (r.alreadyInFolder) {
         return ok(
@@ -1051,6 +1064,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("share_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         const s = await putShare(env, user, input.id, input, t.exec);
         return ok(
           `${
@@ -1080,6 +1094,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("unshare_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         await deleteShare(env, user, input.id, input.email);
         return ok(
           `Removed ${input.email}'s share of ${input.id}: ${viewUrl(env, input.id)}`,
@@ -1093,6 +1108,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("set_visibility", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         const { id: _, ...p } = input;
         const a = await patch(env, user, input.id, p);
         const line = `${a.id} is now ${a.visibility}: ${viewUrl(env, a.id)}`;
@@ -1116,6 +1132,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("delete_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         await softDelete(env, user, input.id);
         return ok(
           `Deleted ${input.id}. Restore it from Trash in the dashboard, or with undelete_artifact, within 30 days: ${appOrigin(env)}/`,
@@ -1129,6 +1146,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("undelete_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         const a = await undelete(env, user, input.id);
         return ok(`Restored "${a.title}" (${a.id}): ${viewUrl(env, a.id)}`, a);
       }),

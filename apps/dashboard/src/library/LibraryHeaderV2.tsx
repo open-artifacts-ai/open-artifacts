@@ -1,6 +1,6 @@
 // #4163: Simplified 1-row Library toolbar, single Filter popover (desktop) /
 // bottom sheet (390px phone), active removable filter chips, and unified
-// searchable Agent picker (#3984). Gated behind Quonfig `library.header_v2`.
+// searchable Agent picker (#3984).
 
 import type { AudienceFilter, Format } from "@oa/shared";
 import {

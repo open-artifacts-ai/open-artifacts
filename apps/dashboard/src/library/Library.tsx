@@ -7,17 +7,10 @@ import {
   HOSTED_AI_FLAG,
   viewerPath,
 } from "@oa/shared";
-import {
-  Button,
-  Skeleton,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from "@oa/ui/shadcn";
+import { Button, Skeleton, Tabs, TabsContent } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { FolderPlus, FolderUsers } from "lucide-react";
+import { FolderUsers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HostedAiEmptyLibraryCard } from "../ai/HostedAiOnboarding";
 import { ApiClientError } from "../api/client";
@@ -50,7 +43,7 @@ import {
   useCanSetUpAgent,
 } from "../settings/AgentSetupCard";
 import { copyText } from "../settings/ui";
-import { PendingBadge, Shared } from "../sharing/Shared";
+import { Shared } from "../sharing/Shared";
 import { useIncoming } from "../sharing/useIncoming";
 import { sharedSpaceName } from "../spaces/label";
 import { useUploadSpace } from "../spaces/SpacePicker";
@@ -68,7 +61,6 @@ import {
 import { BrowseExamplesGallery } from "./BrowseExamplesGallery";
 import { folderCanForSpace } from "./ContextMenu";
 import { CreateArtifactMenu } from "./CreateArtifactMenu";
-import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
 import { InspirationShelf } from "./InspirationShelf";
@@ -84,17 +76,15 @@ import {
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
 import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
-import { NewDesign } from "./NewDesign";
 import {
   DocsGate,
-  NewDocButton,
   useCanCreate,
   useDocsCreationAllowed,
   useGate,
 } from "./NewDoc";
 import { MorePins, PinReadError } from "./Pins";
 import { usePromptCopy } from "./PromptCard";
-import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
+import { Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { useLibraryPins } from "./useLibraryPins";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
@@ -104,7 +94,6 @@ import {
   resolveLibraryView,
   writeStoredLibraryView,
 } from "./viewPreference";
-import { WhoCanSeeChips } from "./whoCanSee";
 
 const PATH: Record<Scope, string> = {
   all: "/",
@@ -216,7 +205,6 @@ export function Library({ scope }: { scope: Scope }) {
   };
   const designEnabled = useFlag("design.enabled");
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
-  const headerV2 = useFlag("library.header_v2");
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
   useWelcomeRedirect(scope === "all" && !inspirationEnabled);
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -252,8 +240,8 @@ export function Library({ scope }: { scope: Scope }) {
     const hadFocus = document.activeElement?.matches('[role="tab"]');
     await go(PATH[id as Scope], {
       ...(space ? { space: space.id } : {}),
-      ...(headerV2 && s.view ? { view: s.view } : {}),
-      ...(headerV2 && s.sort ? { sort: s.sort } : {}),
+      ...(s.view ? { view: s.view } : {}),
+      ...(s.sort ? { sort: s.sort } : {}),
     });
     if (hadFocus && document.activeElement === document.body) {
       document
@@ -291,7 +279,7 @@ export function Library({ scope }: { scope: Scope }) {
     space: space?.id,
     audience,
     asks,
-    sort: headerV2 && sort !== "updated" ? sort : undefined,
+    sort: sort !== "updated" ? sort : undefined,
   });
   // A space-scoped 404: the caller's role in it is gone (or the space is), and
   // /me is stale. Refetch /me so it leaves the sidebar; the notice outlives the
@@ -333,16 +321,14 @@ export function Library({ scope }: { scope: Scope }) {
     rows,
   });
   const items = pins.items;
-  // Remember agents seen so far so others stay selectable while one is filtered.
+  // Remember publishers seen so far so others stay selectable while one is filtered.
   // A masked agent (another member's token, shown as "<owner>'s agent") gets
   // no chip: no filter matches it.
-  const seenAgents = useRef(new Set<string>());
   const seenPublishers = useRef(new Map<string, AgentRef>());
   const seenCounts = useRef(new Map<string, number>());
   const currentCounts = new Map<string, number>();
   for (const a of items) {
     if (a.lastAgent && !a.lastAgent.masked) {
-      seenAgents.current.add(a.lastAgent.name);
       const prev = seenPublishers.current.get(a.lastAgent.name);
       if (
         !prev ||
@@ -360,17 +346,14 @@ export function Library({ scope }: { scope: Scope }) {
   for (const [name, count] of currentCounts) {
     seenCounts.current.set(name, count);
   }
-  const agents = [...seenAgents.current].sort();
   const incoming = useIncoming(
     !space && !filtered && scope === "shared" ? authedMe : null,
     "library",
   );
-  const org = authedMe?.instance.name ?? "";
-  // #4163: Q2 multi-member workspace check + unified Agent catalog (ONLY when flag is on).
+  // #4163: Q2 multi-member workspace check + unified Agent catalog.
   const workspaceTier =
     authedMe?.instance.billing?.tier ?? authedMe?.instance.tier;
   const needsTeammatesCheck =
-    headerV2 &&
     authedMe !== null &&
     !guest &&
     !isHostedSolo(authedMe) &&
@@ -381,7 +364,7 @@ export function Library({ scope }: { scope: Scope }) {
     authedMe,
     teammatesQ.data?.members.length,
   );
-  const busEnabled = headerV2 && !guest && canUseBus(authedMe);
+  const busEnabled = !guest && canUseBus(authedMe);
   const busAgentsQ = useBusAgents(busEnabled);
   const busRolesQ = useBusRoles(busEnabled);
   const busAgentsError =
@@ -398,19 +381,16 @@ export function Library({ scope }: { scope: Scope }) {
   const agentCatalog = useMemo(() => {
     void publisherCount;
     void totalCountSum;
-    return headerV2
-      ? buildUnifiedAgentCatalog({
-          busAgents: busAgentsQ.isError ? undefined : busAgentsQ.data?.agents,
-          busRoles: busRolesQ.isError ? undefined : busRolesQ.data?.roles,
-          busAgentsError: busAgentsQ.isError,
-          busRolesError: busRolesQ.isError,
-          publishers: [...seenPublishers.current.values()],
-          artifactCounts: seenCounts.current,
-          selectedAgent: agent,
-        })
-      : [];
+    return buildUnifiedAgentCatalog({
+      busAgents: busAgentsQ.isError ? undefined : busAgentsQ.data?.agents,
+      busRoles: busRolesQ.isError ? undefined : busRolesQ.data?.roles,
+      busAgentsError: busAgentsQ.isError,
+      busRolesError: busRolesQ.isError,
+      publishers: [...seenPublishers.current.values()],
+      artifactCounts: seenCounts.current,
+      selectedAgent: agent,
+    });
   }, [
-    headerV2,
     busAgentsQ.isError,
     busAgentsQ.data?.agents,
     busRolesQ.isError,
@@ -451,7 +431,7 @@ export function Library({ scope }: { scope: Scope }) {
     agentVia,
     audience,
     asks,
-    headerV2 ? sort : undefined,
+    sort,
   ]);
   const [selecting, setSelecting] = useState(false);
   const [prevSelectionResetKey, setPrevSelectionResetKey] =
@@ -462,7 +442,7 @@ export function Library({ scope }: { scope: Scope }) {
   }
   const hasManageableItems =
     !showRevoked && items.some((a) => artifactPermissions(a, hosted).delete);
-  const effectiveSelecting = headerV2 && selecting && hasManageableItems;
+  const effectiveSelecting = selecting && hasManageableItems;
   useEffect(() => {
     if (selecting && !hasManageableItems) {
       setSelecting(false);
@@ -611,33 +591,6 @@ export function Library({ scope }: { scope: Scope }) {
           <InviteStrip />
         </>
       )}
-      {!headerV2 && me.status === "authed" && !guest && (
-        <WhoCanSeeChips
-          value={audience}
-          org={org}
-          onChange={(next) => set({ audience: next })}
-        />
-      )}
-      {!headerV2 && (
-        <Filters
-          outsider={guest}
-          format={format}
-          agent={agent}
-          agents={agents}
-          waiting={asks ? "needs_answer" : undefined}
-          hasAudience={Boolean(audience)}
-          onWaiting={(next) => setAsks(next ? "for_me" : undefined)}
-          via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
-          view={view}
-          onFormat={(format) => set({ format })}
-          onAgent={(agent) => set({ agent, agentVia: undefined })}
-          onClear={clearAllFilters}
-          onView={(v) => {
-            writeStoredLibraryView(v);
-            set({ view: v });
-          }}
-        />
-      )}
       <PinReadError {...pins.status} />
       {incoming.enabled && meId && (
         <Shared
@@ -648,26 +601,9 @@ export function Library({ scope }: { scope: Scope }) {
           localEmpty={q.isSuccess && items.length === 0}
         />
       )}
-      {q.isError &&
-        !showRevoked &&
-        (headerV2 ? (
-          <LibraryErrorV2 onRetry={() => void q.refetch()} />
-        ) : (
-          <div className={ALERT} role="alert">
-            <span className="flex-1">
-              <strong>Couldn't load the library.</strong> Your artifacts are
-              safe; this is usually brief.
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-[length:var(--oa-text-sm)]"
-              onClick={() => void q.refetch()}
-            >
-              Retry
-            </Button>
-          </div>
-        ))}
+      {q.isError && !showRevoked && (
+        <LibraryErrorV2 onRetry={() => void q.refetch()} />
+      )}
       {(pins.loading || (q.isPending && !q.isError)) && (
         <div
           className={view === "grid" ? GRID : LIST}
@@ -695,12 +631,12 @@ export function Library({ scope }: { scope: Scope }) {
               void navigate({ to: viewerPath(artifactId) })
             }
           />
-        ) : headerV2 && asks && !format && !agent && !agentVia && !audience ? (
+        ) : asks && !format && !agent && !agentVia && !audience ? (
           <NeedsMyAnswerEmpty
             where={spaceName ?? "Library"}
             onClear={() => setAsks(undefined)}
           />
-        ) : headerV2 && filtered ? (
+        ) : filtered ? (
           <LibraryEmptyMatchV2
             title="No artifacts match these filters"
             onClear={clearAllFilters}
@@ -708,17 +644,9 @@ export function Library({ scope }: { scope: Scope }) {
         ) : (
           <Empty
             icon={<LibraryIcon />}
-            title={
-              asks
-                ? "No asks need your answer."
-                : filtered
-                  ? "No artifacts match these filters"
-                  : emptyTitle
-            }
+            title={emptyTitle}
             description={
-              filtered ? (
-                "Try removing a filter."
-              ) : canCreate ? (
+              canCreate ? (
                 // What upload opens, before a file is picked (Design, #780).
                 <>
                   {emptyText}
@@ -730,7 +658,7 @@ export function Library({ scope }: { scope: Scope }) {
                 emptyText
               )
             }
-            action={filtered ? undefined : emptyAction}
+            action={emptyAction}
           />
         ))}
       {topFolders.length > 0 && (
@@ -840,9 +768,9 @@ export function Library({ scope }: { scope: Scope }) {
           view={view}
           meId={meId}
           showSpace={!space}
-          selecting={headerV2 ? effectiveSelecting : undefined}
-          onSelectingChange={headerV2 ? setSelecting : undefined}
-          selectionVariant={headerV2 ? "library" : undefined}
+          selecting={effectiveSelecting}
+          onSelectingChange={setSelecting}
+          selectionVariant="library"
         />
       )}
       <MorePins pins={pins} />
@@ -889,90 +817,39 @@ export function Library({ scope }: { scope: Scope }) {
           </span>
         </nav>
       )}
-      {headerV2 ? (
-        <div
-          className={
-            sharedRoot
-              ? "libv2-folder-header flex flex-wrap items-center gap-2"
-              : "libv2-header-row"
-          }
-          data-folder-header={sharedRoot ? "" : undefined}
-          data-library-header-v2=""
-        >
-          {sharedRoot ? (
-            <>
-              <div className="libv2-folder-title-wrap flex min-w-0 flex-1 items-center gap-2">
-                <FolderUsers
-                  className="libv2-folder-icon size-[18px] flex-none text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <h1
-                  className={`${H1} libv2-folder-h1 truncate`}
-                  title={space.name}
-                >
-                  {space.name}
-                </h1>
-              </div>
-              {(!canPublishHere || !canCreate) && (
-                <span className="text-[12px] font-medium whitespace-nowrap text-[var(--oa-text-muted)]">
-                  View only
-                </span>
-              )}
-            </>
-          ) : (
-            <div className="min-w-0">
-              {/* #2590: a guest's home is what was shared with them. */}
-              <h1 className="libv2-h1">
-                {spaceName ?? (guest ? GUEST.home : "Library")}
+      <div
+        className={
+          sharedRoot
+            ? "libv2-folder-header flex flex-wrap items-center gap-2"
+            : "libv2-header-row"
+        }
+        data-folder-header={sharedRoot ? "" : undefined}
+        data-library-header-v2=""
+      >
+        {sharedRoot ? (
+          <>
+            <div className="libv2-folder-title-wrap flex min-w-0 flex-1 items-center gap-2">
+              <FolderUsers
+                className="libv2-folder-icon size-[18px] flex-none text-muted-foreground"
+                aria-hidden="true"
+              />
+              <h1
+                className={`${H1} libv2-folder-h1 truncate`}
+                title={space.name}
+              >
+                {space.name}
               </h1>
-              {myRole && !personal && (
-                <p className="mt-[2px] text-[length:var(--oa-text-sm)] text-muted-foreground">
-                  {ROLE_LINE[myRole]}
-                </p>
-              )}
             </div>
-          )}
-          <LibraryCreationCluster
-            canCreateFolder={canCreateFolder}
-            onNewFolder={() => setNewFolderOpen(true)}
-            upload={
-              guest ? (
-                // #2632: where a member would publish, a guest learns how to.
-                <GuestPublishNote />
-              ) : (
-                (!space || canPublishHere) && (
-                  <DropZone
-                    button
-                    compact
-                    allowed={canCreate}
-                    spaceId={uploadSpace}
-                    filePickerRef={libraryFilePickerRef}
-                  />
-                )
-              )
-            }
-            menu={
-              /* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */
-              canCreate &&
-              (!space || canPublishHere) && (
-                <CreateArtifactMenu
-                  trigger="header"
-                  docs={docs}
-                  spaceId={uploadSpace}
-                  canCreateFolder={canCreateFolder}
-                  onGate={showDocsGate ? gate.show : undefined}
-                  onUploadFiles={() => libraryFilePickerRef.current?.click()}
-                  onNewFolder={() => setNewFolderOpen(true)}
-                />
-              )
-            }
-          />
-        </div>
-      ) : (
-        <div className={BAR}>
+            {(!canPublishHere || !canCreate) && (
+              <span className="text-[12px] font-medium whitespace-nowrap text-[var(--oa-text-muted)]">
+                View only
+              </span>
+            )}
+          </>
+        ) : (
           <div className="min-w-0">
             {/* #2590: a guest's home is what was shared with them. */}
-            <h1 className={H1}>
+            <h1 className="libv2-h1">
               {spaceName ?? (guest ? GUEST.home : "Library")}
             </h1>
             {myRole && !personal && (
@@ -981,38 +858,43 @@ export function Library({ scope }: { scope: Scope }) {
               </p>
             )}
           </div>
-          <span className="flex-1" />
-          {canCreate && !frozen && (!space || canPublishHere) && (
-            <NewDesign spaceId={uploadSpace} />
-          )}
-          {canCreateFolder && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setNewFolderOpen(true)}
-            >
-              <FolderPlus className="size-4" aria-hidden="true" />
-              New folder
-            </Button>
-          )}
-          {/* No Upload inside a space you can only view (Design D4). */}
-          {docs && canCreate && (!space || canPublishHere) && (
-            <NewDocButton
-              docs={docs}
-              spaceId={uploadSpace}
-              onGate={gate.show}
-            />
-          )}
-          {guest ? (
-            // #2632: where a member would publish, a guest learns how to.
-            <GuestPublishNote />
-          ) : (
-            (!space || canPublishHere) && (
-              <DropZone button allowed={canCreate} spaceId={uploadSpace} />
+        )}
+        <LibraryCreationCluster
+          canCreateFolder={canCreateFolder}
+          onNewFolder={() => setNewFolderOpen(true)}
+          upload={
+            guest ? (
+              // #2632: where a member would publish, a guest learns how to.
+              <GuestPublishNote />
+            ) : (
+              (!space || canPublishHere) && (
+                <DropZone
+                  button
+                  compact
+                  allowed={canCreate}
+                  spaceId={uploadSpace}
+                  filePickerRef={libraryFilePickerRef}
+                />
+              )
             )
-          )}
-        </div>
-      )}
+          }
+          menu={
+            /* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */
+            canCreate &&
+            (!space || canPublishHere) && (
+              <CreateArtifactMenu
+                trigger="header"
+                docs={docs}
+                spaceId={uploadSpace}
+                canCreateFolder={canCreateFolder}
+                onGate={showDocsGate ? gate.show : undefined}
+                onUploadFiles={() => libraryFilePickerRef.current?.click()}
+                onNewFolder={() => setNewFolderOpen(true)}
+              />
+            )
+          }
+        />
+      </div>
       {/* One tree whether or not /me has loaded: the results never remount
           when the tabs appear (a remount detaches every card mid-use). */}
       <Tabs
@@ -1021,82 +903,53 @@ export function Library({ scope }: { scope: Scope }) {
         onValueChange={changeScope}
         className="gap-[var(--oa-space-4)]"
       >
-        {headerV2 ? (
-          <LibraryToolbarV2
-            leftElement={
-              sharedRoot ? (
-                <span
-                  className="flex-1 text-[12px] text-muted-foreground"
-                  data-folder-count=""
-                >
-                  {q.isSuccess
-                    ? folderCountLabel(topFolders.length, items.length)
-                    : " "}
-                </span>
-              ) : undefined
-            }
-            filterPopoverLabel={sharedRoot ? "Filter folder" : undefined}
-            pendingShares={incoming.count}
-            authedMember={me.status === "authed" && !guest}
-            inSpace={Boolean(space)}
-            multiMember={multiMember}
-            format={s.format}
-            audience={audience}
-            agent={agent}
-            via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
-            asks={asks}
-            needsCount={
-              q.isSuccess ? needsCount(rows, Boolean(q.hasNextPage)) : undefined
-            }
-            sort={sort}
-            view={view}
-            agentCatalog={agentCatalog}
-            busAgentsError={busAgentsError}
-            onRetryBusAgents={retryBusAgents}
-            onFormat={(format) => set({ format })}
-            onAudience={(next) => set({ audience: next })}
-            onAgent={(next) => set({ agent: next, agentVia: undefined })}
-            onAsks={setAsks}
-            onClearAll={clearAllFilters}
-            onSort={(next) =>
-              set({ sort: next === "updated" ? undefined : next })
-            }
-            onView={(v) => {
-              writeStoredLibraryView(v);
-              set({ view: v });
-            }}
-            canSelect={hasManageableItems}
-            selecting={effectiveSelecting}
-            onSelectingChange={setSelecting}
-          />
-        ) : (
-          /* The strip scrolls, so the hairline is an inset shadow, the
-              underline sits on the bottom edge and the focus ring is inset. */
-          /* A guest has one list and its heading says so: no tab strip. */
-          me.status === "authed" &&
-          !guest && (
-            <TabsList
-              variant="line"
-              className="h-[34px] w-full justify-start gap-[var(--oa-space-4)] overflow-x-auto rounded-none p-0 shadow-[inset_0_-1px_0_var(--color-border)] [scrollbar-width:none]"
-            >
-              {TABS.filter(
-                (t) =>
-                  (!guest || t.id === "shared") &&
-                  // Inside a space: All, Mine and Shared with me.
-                  !(space && t.id === "team"),
-              ).map((t) => (
-                <TabsTrigger
-                  key={t.id}
-                  value={t.id}
-                  className="h-full flex-none px-0 text-[length:var(--oa-text-sm)] group-data-[orientation=horizontal]/tabs:after:bottom-0 group-data-[orientation=horizontal]/tabs:after:h-[2px] focus-visible:outline-offset-[-2px]"
-                >
-                  {t.label}
-                  {t.id === "shared" && <PendingBadge count={incoming.count} />}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          )
-        )}
+        <LibraryToolbarV2
+          leftElement={
+            sharedRoot ? (
+              <span
+                className="flex-1 text-[12px] text-muted-foreground"
+                data-folder-count=""
+              >
+                {q.isSuccess
+                  ? folderCountLabel(topFolders.length, items.length)
+                  : " "}
+              </span>
+            ) : undefined
+          }
+          filterPopoverLabel={sharedRoot ? "Filter folder" : undefined}
+          pendingShares={incoming.count}
+          authedMember={me.status === "authed" && !guest}
+          inSpace={Boolean(space)}
+          multiMember={multiMember}
+          format={s.format}
+          audience={audience}
+          agent={agent}
+          via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
+          asks={asks}
+          needsCount={
+            q.isSuccess ? needsCount(rows, Boolean(q.hasNextPage)) : undefined
+          }
+          sort={sort}
+          view={view}
+          agentCatalog={agentCatalog}
+          busAgentsError={busAgentsError}
+          onRetryBusAgents={retryBusAgents}
+          onFormat={(format) => set({ format })}
+          onAudience={(next) => set({ audience: next })}
+          onAgent={(next) => set({ agent: next, agentVia: undefined })}
+          onAsks={setAsks}
+          onClearAll={clearAllFilters}
+          onSort={(next) =>
+            set({ sort: next === "updated" ? undefined : next })
+          }
+          onView={(v) => {
+            writeStoredLibraryView(v);
+            set({ view: v });
+          }}
+          canSelect={hasManageableItems}
+          selecting={effectiveSelecting}
+          onSelectingChange={setSelecting}
+        />
         {/* Not a tab stop: Tab goes from the tabs straight to the filters. */}
         <TabsContent value={scope} tabIndex={-1} className={PAGE}>
           {showRevoked ? revokedPanel : results}
