@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.610.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.609.0...v0.610.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** restrict historical continuation reasons to the recipient’s Inbox ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5607](https://github.com/open-artifacts-ai/open-artifacts/issues/5607)) ([1595b2d](https://github.com/open-artifacts-ai/open-artifacts/commit/1595b2dee5a2053e31bc4039e5807c6df0aaba93))
+
 ## [0.609.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.608.0...v0.609.0) (2026-12-21)
 
 
