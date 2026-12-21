@@ -156,11 +156,6 @@ export function useAskUndo(
           Undo send
         </button>
       </div>
-      {ask?.options.find((o) => o.id === draft.id)?.action && (
-        <div role="status" className="feedback warn">
-          Approval hasn’t been sent.
-        </div>
-      )}
     </div>
   ) : sending || retracting ? (
     <div role="status" className="ask-undo">

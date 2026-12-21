@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.575.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.574.0...v0.575.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** replace pending peer updates within one Assistant thread ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5468](https://github.com/open-artifacts-ai/open-artifacts/issues/5468)) ([d29b24d](https://github.com/open-artifacts-ai/open-artifacts/commit/d29b24df5a41cbc9c17283d963c488c7ddbf4527))
+
+## [0.574.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.573.0...v0.574.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route private pages and complete bundle revisions through MCP ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5453](https://github.com/open-artifacts-ai/open-artifacts/issues/5453)) ([d6df349](https://github.com/open-artifacts-ai/open-artifacts/commit/d6df3499564b16f06df47e9ed20b58dc99d7b356))
+
+
+### Bug Fixes
+
+* **comments,bus:** settle queued/busy delivery status on in-thread agent reply ([#5458](https://github.com/open-artifacts-ai/open-artifacts/issues/5458)) ([d5f6a20](https://github.com/open-artifacts-ai/open-artifacts/commit/d5f6a208e4cf2ec97333d70ee99ae371e07ce1db))
+
 ## [0.573.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.572.0...v0.573.0) (2026-12-20)
 
 

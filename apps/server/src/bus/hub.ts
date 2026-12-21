@@ -5406,10 +5406,20 @@ export class BusHub extends DurableObject<Env> {
     input: BusSend,
     chainId: string,
     artifactId?: string,
+    threadId?: string,
   ) {
-    const sender = await this.#assistantIdentity(userId, artifactId);
-    if (!sender || !isId(chainId) || !BusSend.safeParse(input).success)
+    const parsed = BusSend.safeParse(input);
+    if (!parsed.success || !isId(chainId))
       return { ok: false as const, error: "bus_unavailable" };
+    input = parsed.data;
+    const keyed = input.replace_key !== undefined;
+    if (
+      keyed &&
+      (!artifactId || !threadId || !isId(artifactId) || !isId(threadId))
+    )
+      return { ok: false as const, error: "bus_unavailable" };
+    const sender = await this.#assistantIdentity(userId, artifactId, keyed);
+    if (!sender) return { ok: false as const, error: "bus_unavailable" };
     if (input.to.toLowerCase() === sender.name.toLowerCase())
       return { ok: false as const, error: "self_send" };
     const now = this.#now();
@@ -5431,7 +5441,17 @@ export class BusHub extends DurableObject<Env> {
       to_name: input.to,
       to_namespace: input.to_namespace,
       body: input.text,
+      // One member has a single Assistant address across projects. Namespace
+      // updates by server-supplied origin so another thread cannot cancel mail.
+      ...(keyed
+        ? {
+            replace_key: createHash("sha256")
+              .update(JSON.stringify([artifactId, threadId, input.replace_key]))
+              .digest("hex"),
+          }
+        : {}),
     };
+    const replaced = new Set<string>();
     const result = this.#queueMail(
       null,
       frame,
@@ -5441,10 +5461,15 @@ export class BusHub extends DurableObject<Env> {
       payloadHash(frame, sender),
       now,
       chainId,
+      replaced,
     );
     if (result.ok) {
       const target = res.agent;
-      const routes = this.#assistantRoutes(now);
+      // Only a genuinely superseded receipt stops counting as an open
+      // request. Delivered messages and unrelated keys remain ambiguous.
+      const routes = this.#assistantRoutes(now).filter(
+        (r) => !replaced.has(r.chainId),
+      );
       routes.push({
         agentId: target.id,
         namespace: target.namespace,
@@ -5459,7 +5484,7 @@ export class BusHub extends DurableObject<Env> {
       );
     }
     await this.#commitArm();
-    return result;
+    return result.ok ? { ...result, replaced: [...replaced] } : result;
   }
 
   #assistantRoutes(now: number) {
@@ -11050,6 +11075,7 @@ export class BusHub extends DurableObject<Env> {
     hash: string,
     now: number,
     msgId: string,
+    replaced?: Set<string>,
   ) {
     const sql = this.ctx.storage.sql;
     const target = res.agent;
@@ -11091,6 +11117,7 @@ export class BusHub extends DurableObject<Env> {
         old.id,
       );
       finalizeKey(sql, old.id, now);
+      replaced?.add(old.id);
       sql.exec("delete from mail where id = ?", old.id);
       this.#release(old.id);
       if (this.#hubBytes)

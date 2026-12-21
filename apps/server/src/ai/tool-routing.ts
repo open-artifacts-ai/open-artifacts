@@ -45,7 +45,11 @@ export function localTools(
 ) {
   return [
     ...authoringTools(
-      hostedAiToolDefinitions(!!ctx.bus, ctx.mention?.key),
+      hostedAiToolDefinitions(
+        !!ctx.bus,
+        ctx.mention?.key,
+        ctx.bus?.replace === true && searchEnabled(flags),
+      ),
       flags,
     ),
     ...(flags ? workspaceReadTools(ctx.env, flags) : []),
@@ -66,6 +70,16 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "memory" && t.name === "save_memory")
+      return searchEnabled(flags) && flags["memory.enabled"]
+        ? [
+            {
+              ...t,
+              summary:
+                "Save a private note. Omit project for global or specify a project key. For updates supply id and expectedVersion. Always-on proposals require owner confirmation. Manage active rules in Memory.",
+            },
+          ]
+        : [];
     if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
     if (t.name === "publish_artifact") {
       const summary =
@@ -138,6 +152,7 @@ export function turnCatalog(
             name: t.name,
             description: t.summary,
             parameters:
+              t.name === "save_memory" ||
               t.name === "publish_artifact" ||
               t.name === "edit_doc" ||
               usesMcpRead(t.name)

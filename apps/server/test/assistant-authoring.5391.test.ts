@@ -515,7 +515,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const releaseTurn = vi.fn(async () => {});
     const turn = await runHostedAiTurn({
       env: { ...ctx.env, AI: { run } as unknown as Ai },
-      user: actor,
+      user: ctx.user,
       caller: ctx.caller,
       prompt: "Save this change",
       entryPoint: "comment_mention",
@@ -539,6 +539,40 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       followUp ? [call.name, lastTool] : [call.name],
     );
     return { turn, settleTurn, releaseTurn };
+  }
+  if (hosted) {
+    it.each(["save_memory", "call_tool"])(
+      "settles a private note once through %s at cutoff (#5429)",
+      async (name) => {
+        const account = await login(
+          `mem-cutoff-${newId().toLowerCase()}@x.com`,
+          "member",
+        );
+        const member = await getUser(env, account.userId);
+        if (!member) throw new Error("Missing member");
+        const ctx = context(
+          member,
+          hosted,
+          `${on},ai.tool_search=true,memory.enabled=true`,
+        );
+        const args = {
+          title: newId(),
+          summary: newId(),
+          body: "One note",
+          confirmNew: true,
+        };
+        const { turn, settleTurn, releaseTurn } = await timeoutAfter(ctx, {
+          name,
+          arguments:
+            name === "call_tool"
+              ? { name: "save_memory", source: "oa", args }
+              : args,
+        });
+        expect(turn.effects.savedMemories).toBe(1);
+        expect(settleTurn).toHaveBeenCalledTimes(1);
+        expect(releaseTurn).not.toHaveBeenCalled();
+      },
+    );
   }
   if (hosted) {
     it("settles only committed folder mutations via call_tool (#5429)", async () => {
