@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.605.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.605.0...v0.605.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ui:** sweep remaining 36-44px mobile button inflations and add CI guardrail ([#5589](https://github.com/open-artifacts-ai/open-artifacts/issues/5589)) ([#5598](https://github.com/open-artifacts-ai/open-artifacts/issues/5598)) ([2acf098](https://github.com/open-artifacts-ai/open-artifacts/commit/2acf0985f28aa850f6f1122073976ffa939f99b9))
+
+## [0.605.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.604.0...v0.605.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review one watch in Inbox and recover lost answers by request ID ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5564](https://github.com/open-artifacts-ai/open-artifacts/issues/5564)) ([a0e91d5](https://github.com/open-artifacts-ai/open-artifacts/commit/a0e91d592411ae11037267798fc19a2914913866))
+
+## [0.604.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.1...v0.604.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind watch limits and single-watch stops to private owner decisions ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5561](https://github.com/open-artifacts-ai/open-artifacts/issues/5561)) ([9e2a198](https://github.com/open-artifacts-ai/open-artifacts/commit/9e2a19887c0d5bfd6eb4a9f8725e6d7044b1d909))
+* **ai:** isolate per-member monthly and assigned prepaid credits ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5583](https://github.com/open-artifacts-ai/open-artifacts/issues/5583)) ([7976216](https://github.com/open-artifacts-ai/open-artifacts/commit/79762160886907cf06df796836cdf2b062a4c8e3))
+
+
+### Bug Fixes
+
+* **inbox:** compact mobile bulk bar to one row with 28px faces ([#5581](https://github.com/open-artifacts-ai/open-artifacts/issues/5581)) ([#5591](https://github.com/open-artifacts-ai/open-artifacts/issues/5591)) ([1f449bf](https://github.com/open-artifacts-ai/open-artifacts/commit/1f449bf5a06d0647942b0e6bb5a85977302ddf54))
+
+## [0.603.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.0...v0.603.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** keep @Assistant universal and remove read-only handle input ([#5584](https://github.com/open-artifacts-ai/open-artifacts/issues/5584)) ([#5588](https://github.com/open-artifacts-ai/open-artifacts/issues/5588)) ([68725af](https://github.com/open-artifacts-ai/open-artifacts/commit/68725af833392763032117be4f6c966c4681b916))
+
+## [0.603.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.602.0...v0.603.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** store per-member credit limits and preserve existing balances ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5582](https://github.com/open-artifacts-ai/open-artifacts/issues/5582)) ([cfd637d](https://github.com/open-artifacts-ai/open-artifacts/commit/cfd637de21d3aa653d7a594c77ea5d58b2dd91d2))
+
+## [0.602.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.601.0...v0.602.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review teammate roles and page visibility in private Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5558](https://github.com/open-artifacts-ai/open-artifacts/issues/5558)) ([109d295](https://github.com/open-artifacts-ai/open-artifacts/commit/109d29554b585ec8e3590ee3b2f1e5861d230f2a))
+
+## [0.601.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.600.0...v0.601.0) (2026-12-21)
+
+
+### Features
+
+* **ios:** Inbox, Library & Agents Web UX parity and native .searchable ([#5493](https://github.com/open-artifacts-ai/open-artifacts/issues/5493) Slice 2) ([#5568](https://github.com/open-artifacts-ai/open-artifacts/issues/5568)) ([a24ed97](https://github.com/open-artifacts-ai/open-artifacts/commit/a24ed97258eba2d312b5f8f42cdf3a246bc16225))
+
 ## [0.600.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.599.0...v0.600.0) (2026-12-21)
 
 

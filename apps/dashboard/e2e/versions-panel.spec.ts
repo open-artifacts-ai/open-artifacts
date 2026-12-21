@@ -102,10 +102,28 @@ for (const scheme of ["light"] as const)
           /^(Version: v21 · Jan 22(, 2026)?|Version 21, not the latest)$/,
         );
         if (width < 600)
-          for (const b of await row.getByRole("button").all())
-            expect((await b.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(
-              44,
-            );
+          for (const b of await row.getByRole("button").all()) {
+            const isRow = (await b.getAttribute("data-version")) !== null;
+            if (isRow) {
+              expect(
+                (await b.boundingBox())?.height ?? 0,
+              ).toBeGreaterThanOrEqual(44);
+            } else {
+              expect((await b.boundingBox())?.height ?? 0).toBe(28);
+              expect(
+                await b.evaluate((el) => {
+                  const r = el.getBoundingClientRect();
+                  return [-7, 7].every((dy) => {
+                    const hit = document.elementFromPoint(
+                      r.x + r.width / 2,
+                      dy < 0 ? r.top + dy : r.bottom + dy,
+                    );
+                    return hit === el || el.contains(hit);
+                  });
+                }),
+              ).toBe(true);
+            }
+          }
         await settle(page);
         v = await axeRun(page);
         expect(v, v.join("\n")).toEqual([]);

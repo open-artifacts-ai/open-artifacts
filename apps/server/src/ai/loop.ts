@@ -28,11 +28,18 @@ import {
 } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
+import { proposeAccess } from "./access.js";
+import { isAccessName } from "./access-target.js";
 import { postConnectorApproval } from "./approval.js";
 import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
 import { proposeAttachment } from "./attachment.js";
-import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
+import {
+  executeBusRead,
+  executeBusStatus,
+  isBusRead,
+  requestWatchReview,
+} from "./bus-reads.js";
 import { requestBusRole } from "./bus-role.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
@@ -549,6 +556,7 @@ export async function runHostedAiTurn(
       opts.triggerId &&
       (entryPoint === "doc_ask" || entryPoint === "comment_mention")
     ) {
+      ctx.watchTrigger = opts.triggerId;
       ctx.mention = await resolveRequestedMention(ctx, {
         triggerId: opts.triggerId,
         prompt,
@@ -933,6 +941,10 @@ export async function runHostedAiTurn(
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
           );
+        } else if (route?.kind === "local" && isAccessName(action.name)) {
+          content = serializeToolResult(
+            await proposeAccess(ctx, action.name, action.arguments),
+          );
         } else if (route?.kind === "local" && isTrashOperation(action.name)) {
           content = serializeToolResult(
             await proposeTrash(ctx, action.name, action.arguments),
@@ -989,6 +1001,13 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(
             await executeCommentTool(ctx, action.name, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "follow" || action.name === "unfollow")
+        ) {
+          content = serializeToolResult(
+            await requestWatchReview(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&
