@@ -1,4 +1,4 @@
-import { MICRO_USD_PER_AI_CREDIT, newId } from "@oa/shared";
+import { MICRO_USD_PER_AI_CREDIT, newId, WatchChoiceSchema } from "@oa/shared";
 import { z } from "zod";
 import { stmt } from "../db/stmt.js";
 import { ApiError } from "../http/errors.js";
@@ -13,13 +13,7 @@ export const NewWatch = z.strictObject({
   thread: key,
   request: key,
   source: z.string().min(1).max(256),
-  event: z.enum(["comment", "version", "pr_opened", "pr_merged"]),
-  hours: z.union([z.literal(1), z.literal(24), z.literal(168)]),
-  credits: z
-    .number()
-    .int()
-    .positive()
-    .max(Math.floor(Number.MAX_SAFE_INTEGER / MICRO_USD_PER_AI_CREDIT)),
+  ...WatchChoiceSchema.shape,
 });
 export type WatchInput = z.infer<typeof NewWatch>;
 export type WatchState =
@@ -43,15 +37,16 @@ export type Watch = Omit<WatchInput, "hours" | "credits"> & {
   started: number | null;
 };
 
-// Caller verifies source, task and destination before inserting. Never store
-// page titles, comment bodies, PR text, model output or permission snapshots.
-export async function insertWatch(
+// Both Settings and the Inbox use the same owner limit and duplicate checks.
+// The one-use Inbox path adds its decision predicate in the write statement.
+export function prepareWatchInsert(
   db: D1Database,
   owner: string,
-  raw: WatchInput,
+  input: WatchInput,
   now: number,
+  id: string,
+  guard: { sql: string; params: unknown[] } = { sql: "1", params: [] },
 ) {
-  const input = NewWatch.parse(raw);
   const {
     operation,
     destination,
@@ -64,7 +59,7 @@ export async function insertWatch(
   } = input;
   const cap = credits * MICRO_USD_PER_AI_CREDIT;
   const duration = hours * 3600000;
-  const created = await stmt(
+  return stmt(
     db,
     `insert into assistant_watches
     (id,owner,operation,destination,thread,request,source,event,created,expires,cap)
@@ -74,23 +69,52 @@ export async function insertWatch(
     and (select count(*) from assistant_watches w where w.owner=?2 and w.state='watching' and w.expires>?9) < ?12
     and not exists(select 1 from assistant_watches w where w.owner=?2 and w.state='watching'
       and w.expires>?9 and w.destination=?4 and w.thread=?5 and w.source=?7 and w.event=?8)
-    on conflict(owner,operation) do nothing returning *`,
-  )
-    .bind(
-      newId(),
-      owner,
-      operation,
-      destination,
-      thread,
-      request,
-      source,
-      event,
-      now,
-      now + duration,
-      cap,
-      MAX_ACTIVE_WATCHES,
-    )
-    .first<Watch>();
+    and (${guard.sql}) on conflict(owner,operation) do nothing returning *`,
+  ).bind(
+    id,
+    owner,
+    operation,
+    destination,
+    thread,
+    request,
+    source,
+    event,
+    now,
+    now + duration,
+    cap,
+    MAX_ACTIVE_WATCHES,
+    ...guard.params,
+  );
+}
+
+// Caller verifies source, task and destination before inserting. Never store
+// page titles, comment bodies, PR text, model output or permission snapshots.
+export async function insertWatch(
+  db: D1Database,
+  owner: string,
+  raw: WatchInput,
+  now: number,
+) {
+  const input = NewWatch.parse(raw);
+  const created = await prepareWatchInsert(
+    db,
+    owner,
+    input,
+    now,
+    newId(),
+  ).first<Watch>();
+  const {
+    operation,
+    destination,
+    thread,
+    request,
+    source,
+    event,
+    hours,
+    credits,
+  } = input;
+  const duration = hours * 3600000;
+  const cap = credits * MICRO_USD_PER_AI_CREDIT;
   if (created) return created;
   const prior = await stmt(
     db,

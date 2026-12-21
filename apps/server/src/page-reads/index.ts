@@ -490,6 +490,7 @@ export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
+export { watchCommitGuard } from "./watch-review.js";
 
 export {
   reviewedAccess,

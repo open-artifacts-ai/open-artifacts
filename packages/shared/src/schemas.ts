@@ -2483,7 +2483,18 @@ export type ArtifactEventBy = z.infer<typeof ArtifactEventBySchema>;
  *   first: a sooner reconnect is refused the same way.
  * Sockets also close with 4408 near the signed-URL TTL: reconnect.
  */
+// Ephemeral, private to the summoner. Never persist as part of a comment.
+export const AssistantCreditDenialSchema = z.strictObject({
+  type: z.literal("assistant_credit_denial"),
+  recipientId: IdSchema,
+  threadId: IdSchema,
+  triggerId: IdSchema,
+  replyId: IdSchema,
+});
+export type AssistantCreditDenial = z.infer<typeof AssistantCreditDenialSchema>;
+
 export const ArtifactEventSchema = z.discriminatedUnion("type", [
+  AssistantCreditDenialSchema,
   z.strictObject({ type: z.literal("agent_run"), run: AgentReceiptSchema }),
   z.object({
     type: z.literal("hello"),

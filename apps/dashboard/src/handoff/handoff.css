@@ -414,7 +414,12 @@ button.oa-handoff {
     padding-bottom: 24px;
   }
   .oa-handoff .box .link {
-    min-height: 42px;
+    position: relative;
+  }
+  .oa-handoff .box .link::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28, -8px) 0;
   }
 }
 @keyframes oa-handoff-spin {

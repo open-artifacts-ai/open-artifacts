@@ -36,11 +36,12 @@ export async function requestSystemAskChallenge(
   id: string,
   optionId: string,
   signal?: AbortSignal,
+  watch?: SystemAskAnswerBody["watch"],
 ): Promise<SystemAskChallengeResponse> {
   return api.send(
     "POST",
     R.systemAskChallenge(id),
-    { optionId },
+    { optionId, ...(watch ? { watch } : {}) },
     SystemAskChallengeResponseSchema,
     signal,
   );
@@ -123,6 +124,7 @@ export async function obtainSystemAskPasskeyAssertion(
   optionId: string,
   signal?: AbortSignal,
   onPromptReady?: () => void,
+  watch?: SystemAskAnswerBody["watch"],
 ): Promise<PasskeyPromptResult> {
   if (
     typeof navigator === "undefined" ||
@@ -137,7 +139,7 @@ export async function obtainSystemAskPasskeyAssertion(
   }
   let challenge: SystemAskChallengeResponse;
   try {
-    challenge = await requestSystemAskChallenge(id, optionId, signal);
+    challenge = await requestSystemAskChallenge(id, optionId, signal, watch);
   } catch (err) {
     const errName = err instanceof Error ? err.name : "";
     if (signal?.aborted || errName === "AbortError") {

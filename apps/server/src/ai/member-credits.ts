@@ -90,13 +90,18 @@ export const CONTINUATION_LIMIT = `
   WITH req(scope, member, period, cap, now_ms, omit_id, projected) AS (VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0)),
   ${MEMBER_BUDGET}
   SELECT CASE
-    WHEN included + prepaid < MAX(0,monthlyLeft-mine) + MAX(0,assignedLeft-assigned) THEN 'workspace'
-    WHEN included + prepaid > 0 THEN 'partial'
-    WHEN mine + assigned > 0 THEN 'reserved'
+    WHEN available < personal AND (personal >= ?6 OR available = 0) THEN 'workspace'
+    WHEN available > 0 THEN 'partial'
+    WHEN held > 0 THEN 'reserved'
     WHEN ?4 = 0 THEN 'prepaid'
     ELSE 'empty'
-  END AS reason FROM balances CROSS JOIN budget
-  WHERE included + prepaid < ?6
+  END AS reason FROM (
+    SELECT included + prepaid AS available,
+      MAX(0,monthlyLeft-mine) + MAX(0,assignedLeft-assigned) AS personal,
+      MIN(monthlyLeft,mine) + MIN(assignedLeft,assigned) AS held
+    FROM balances CROSS JOIN budget
+  )
+  WHERE available < ?6
     AND EXISTS (SELECT 1 FROM users WHERE id=?2 AND ${CREDIT_MEMBER})`;
 
 // Parameters 1..13 match the pooled form. The last two parameters pin
