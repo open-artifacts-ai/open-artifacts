@@ -1,5 +1,4 @@
 import {
-  INBOX_SEARCH_V2_FLAG,
   type Inbox,
   type InboxFacetsResponse,
   type InboxSearchItem,
@@ -266,14 +265,10 @@ function makeSearchResponse(
 }
 
 function setupMock(opts?: {
-  searchV2?: boolean;
-  foldersEnabled?: boolean;
   hosted?: boolean;
   onSearch?: (url: URL) => Response | Promise<Response>;
   onFacets?: (url: URL) => Response;
 }) {
-  const searchV2 = opts?.searchV2 ?? true;
-  const foldersEnabled = opts?.foldersEnabled ?? false;
   const searchCalls: URL[] = [];
   const facetCalls: URL[] = [];
   const filterCalls: URL[] = [];
@@ -282,8 +277,6 @@ function setupMock(opts?: {
     http.get(`*${R.me}`, () => {
       const me = structuredClone(fixtures.me);
       if (opts?.hosted) me.instance.hosted = true;
-      me.flags[INBOX_SEARCH_V2_FLAG] = searchV2;
-      me.flags["folders.enabled"] = foldersEnabled;
       me.inbox = { needsYou: 4, unreadUpdates: 2 };
       return HttpResponse.json(me);
     }),
@@ -444,7 +437,7 @@ describe("standalone system Ask compatibility (#4730)", () => {
       },
     },
   });
-  it("shows time alone in For you and legacy Inbox for link and stream Asks", async () => {
+  it("shows time alone in For you and Inbox for link and stream Asks", async () => {
     const streamQuestion = "Create a write-only key for stream “metrics”?";
     const stream = InboxSearchItemSchema.parse({
       ...item,
@@ -471,7 +464,9 @@ describe("standalone system Ask compatibility (#4730)", () => {
       ...row,
       createdAt: new Date().toISOString(),
     }));
-    setupMock({ searchV2: false });
+    setupMock({
+      onSearch: (url) => HttpResponse.json(makeSearchResponse(url, needsYou)),
+    });
     server.use(
       http.get(`*${R.meInbox}`, () =>
         HttpResponse.json({ ...LEGACY_INBOX, needsYou }),
@@ -493,17 +488,11 @@ describe("standalone system Ask compatibility (#4730)", () => {
       expectTimeAlone(await within(bell).findByText(text));
     }
   });
-  it.each([
-    { hosted: false, searchV2: false },
-    { hosted: true, searchV2: false },
-    { hosted: false, searchV2: true },
-    { hosted: true, searchV2: true },
-  ])(
-    "keeps the existing review link without a page or inline approval (hosted=$hosted, search=$searchV2)",
-    async ({ hosted, searchV2 }) => {
+  it.each([{ hosted: false }, { hosted: true }])(
+    "keeps the existing review link without a page or inline approval (hosted=$hosted)",
+    async ({ hosted }) => {
       setupMock({
         hosted,
-        searchV2,
         onSearch: (url) => HttpResponse.json(makeSearchResponse(url, [item])),
       });
       server.use(
@@ -518,10 +507,9 @@ describe("standalone system Ask compatibility (#4730)", () => {
       const link = await screen.findByRole("link", { name: question });
       expect(link).toHaveAttribute("href", href);
       expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
-      if (searchV2)
-        expect(
-          screen.getByRole("button", { name: `Snooze: ${question}` }),
-        ).toBeEnabled();
+      expect(
+        screen.getByRole("button", { name: `Snooze: ${question}` }),
+      ).toBeEnabled();
       const navigation = watchNavigation(router);
       fireEvent.click(link);
       await waitFor(() =>
@@ -582,7 +570,6 @@ describe("Inbox row details (#4986)", () => {
     const folder = { id: "fld_oa", name: "OPEN_ -  Artifacts" };
     const item = { ...LIVE_ASK_1, folder, project };
     setupMock({
-      foldersEnabled: true,
       onSearch: (url) =>
         HttpResponse.json(makeSearchResponse(url, [item], { total: 26 })),
     });
@@ -617,7 +604,6 @@ describe("Inbox row details (#4986)", () => {
     };
     setupMock({
       hosted: true,
-      foldersEnabled: true,
       onSearch: (url) =>
         HttpResponse.json(makeSearchResponse(url, [item], { total: 26 })),
     });
@@ -647,11 +633,12 @@ describe("Inbox row details (#4986)", () => {
     ]);
   });
 
-  it("keeps all statuses, respects folders.enabled and omits absent metadata", async () => {
+  it("keeps all statuses and omits absent metadata", async () => {
     const item: InboxSearchItem = {
       ...LIVE_ASK_1,
       agentState: "away",
       snoozed: true,
+      folder: null,
       project,
     };
     const bare: InboxSearchItem = {
@@ -664,7 +651,6 @@ describe("Inbox row details (#4986)", () => {
       folder: null,
     };
     setupMock({
-      foldersEnabled: false,
       onSearch: (url) =>
         HttpResponse.json(makeSearchResponse(url, [item, bare])),
     });
@@ -743,7 +729,6 @@ describe("Inbox row details (#4986)", () => {
       };
       setupMock({
         hosted,
-        foldersEnabled: true,
         onSearch: (url) =>
           HttpResponse.json(
             makeSearchResponse(url, [
@@ -957,20 +942,8 @@ describe("Inbox presence and the >7d drawer (#4904)", () => {
 });
 
 describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
-  it("fails closed when inbox.search_v2 is OFF: renders legacy Inbox and makes zero search/facets calls", async () => {
-    const { searchCalls, facetCalls } = setupMock({ searchV2: false });
-    mount("/inbox");
-    await screen.findByRole("tablist", { name: "Inbox views" });
-    await screen.findByRole("link", { name: "Sam asks: Legacy ask question?" });
-    expect(
-      screen.queryByRole("combobox", { name: "Search inbox query" }),
-    ).toBeNull();
-    expect(searchCalls).toHaveLength(0);
-    expect(facetCalls).toHaveLength(0);
-  });
-
-  it("renders Searchable Inbox when inbox.search_v2 is ON with live-vs-away fold and 1-click agent:live", async () => {
-    const { searchCalls } = setupMock({ searchV2: true });
+  it("renders Searchable Inbox with live-vs-away fold and 1-click agent:live", async () => {
+    const { searchCalls } = setupMock();
     const router = mount("/inbox");
 
     await screen.findByRole("combobox", { name: "Search inbox query" });
@@ -1012,7 +985,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("syncs URL params cleanly, falls back safely on invalid params, and resets page on filter change", async () => {
-    const { searchCalls } = setupMock({ searchV2: true });
+    const { searchCalls } = setupMock();
     const router = mount("/inbox?scope=bogus&group=invalid&page=-3");
     await screen.findByRole("combobox", { name: "Search inbox query" });
     // Preset counts use limit=1.
@@ -1058,11 +1031,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
   });
 
-  it("supports interactive qualifier & async facets autocomplete and respects folders.enabled", async () => {
-    const { facetCalls } = setupMock({
-      searchV2: true,
-      foldersEnabled: false,
-    });
+  it("supports interactive qualifier & async facets autocomplete", async () => {
+    setupMock();
     const router = mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -1074,11 +1044,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
     expect(within(listbox).getByText("is:")).toBeInTheDocument();
     expect(within(listbox).getByText("page:")).toBeInTheDocument();
-    // folders.enabled is false -> folder: must NOT be suggested or queried.
-    expect(within(listbox).queryByText("folder:")).toBeNull();
-    expect(
-      facetCalls.some((u) => u.searchParams.get("kind") === "folder"),
-    ).toBe(false);
+    expect(within(listbox).getByText("folder:")).toBeInTheDocument();
 
     // Typing `page:OAuth` triggers async page facets and inserts quoted page token.
     fireEvent.change(input, { target: { value: "page:OAuth" } });
@@ -1095,11 +1061,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
   });
 
-  it("shows folder: autocomplete and queries folder facets when folders.enabled is true", async () => {
-    const { facetCalls } = setupMock({
-      searchV2: true,
-      foldersEnabled: true,
-    });
+  it("shows folder: autocomplete and queries folder facets", async () => {
+    const { facetCalls } = setupMock();
     mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -1124,7 +1087,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("project: autocomplete (and its aliases and negation) shows server facets and inserts the token (#4593)", async () => {
-    const { facetCalls } = setupMock({ searchV2: true });
+    const { facetCalls } = setupMock();
     const router = mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -1186,7 +1149,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         : undefined,
     };
     const { searchCalls } = setupMock({
-      searchV2: true,
       onSearch: (url) => {
         const q = url.searchParams.get("q") ?? "";
         const items = q.includes("agent:live")
@@ -1302,7 +1264,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
 
   it("supports 25/page pagination controls and URL sync", async () => {
     const { searchCalls } = setupMock({
-      searchV2: true,
       onSearch: (url) => {
         const page = Number(url.searchParams.get("page") ?? "1");
         const pageItems = Array.from(
@@ -1352,7 +1313,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("supports keyboard shortcuts (/, j/k, Enter, Escape) and ignores them while typing in inputs", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -1518,7 +1479,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("renders zero-search-matches with Clear filters and API error state with Try again", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox?q=nonexistent");
     await screen.findByText(/No inbox items match/);
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
@@ -1530,7 +1491,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     // Error state + retry recovery.
     let fail = true;
     setupMock({
-      searchV2: true,
       onSearch: (url) => {
         if (fail) {
           return HttpResponse.json(
@@ -1578,7 +1538,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         : undefined,
     };
     setupMock({
-      searchV2: true,
       onSearch: (url) =>
         HttpResponse.json(
           makeSearchResponse(url, [maliciousItem, maliciousItem2]),
@@ -1602,7 +1561,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("does not expose or insert stale facet suggestions during the 140ms debounce window", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -1633,7 +1592,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("renders selected qualifiers as inline chips inside the funnel bar without duplicating them in input, and supports typing + Backspace-to-remove", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     const input = (await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -1689,7 +1648,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("accepts highlighted root qualifier suggestion on ArrowDown + Enter instead of submitting raw query", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     const input = (await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -1718,7 +1677,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("moves keyboard focus to the highlighted row on j/k so Enter opens the row after clicking a preset", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     await screen.findByRole("link", {
       name: "Approve production deploy for v0.42.1?",
@@ -1752,7 +1711,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
 
   it("rewrites -agent:away cleanly to agent:live (never -agent:live) when clicking Only live", async () => {
     setupMock({
-      searchV2: true,
       onSearch: (url) => {
         const q = url.searchParams.get("q") ?? "";
         const items =
@@ -1809,7 +1767,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         : undefined,
     }));
     setupMock({
-      searchV2: true,
       onSearch: (url) => {
         const page = Number(url.searchParams.get("page") ?? "1");
         if (page > 1) {
@@ -1847,7 +1804,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("renders live count badges on quick preset pills and hides them gracefully on error", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     mount("/inbox");
     const presetStrip = await screen.findByRole("group", {
       name: "Quick presets",
@@ -1966,7 +1923,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
 
   it("uses exact agent:live total for the Live agents preset badge rather than the live-or-recent bucket count", async () => {
     setupMock({
-      searchV2: true,
       onSearch: (url) => {
         const q = url.searchParams.get("q") ?? "";
         if (q === "agent:live") {
@@ -2003,7 +1959,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     };
     const page2Requested = new Promise<void>((resolve) => {
       setupMock({
-        searchV2: true,
         onSearch: (url) => {
           const page = Number(url.searchParams.get("page") ?? "1");
           if (page === 2) {
@@ -2085,7 +2040,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
 
   it("keeps ?page=2 intact and Previous enabled when page 2 fails without cached data", async () => {
     setupMock({
-      searchV2: true,
       onSearch: (url) => {
         const page = Number(url.searchParams.get("page") ?? "1");
         if (page === 2) {
@@ -2124,7 +2078,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
 
   it("clamps ?page=2 back to page 1 when total is 0 and replaces pagination with the settled summary", async () => {
     setupMock({
-      searchV2: true,
       onSearch: (url) => {
         const page = Number(url.searchParams.get("page") ?? "1");
         return HttpResponse.json(
@@ -2149,7 +2102,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("uses flat single-column v3 layout: no nested rail, two tabs, contextual Save filter, and ? shortcuts popover", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     mount("/inbox");
 
     const input = await screen.findByRole("combobox", {
@@ -2222,7 +2175,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("supports ARIA tablist roving tabIndex and ArrowLeft/ArrowRight/Home/End keyboard switching on Needs you / Updates", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     await screen.findByRole("combobox", { name: "Search inbox query" });
     const tab = (name: RegExp) =>
@@ -2261,7 +2214,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("does not clear the active query when pressing Home on already-selected Needs you or End on already-selected Updates", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox?q=agent%3Alive");
     await screen.findByRole("combobox", { name: "Search inbox query" });
     const tablist = screen.getByRole("tablist", { name: "Inbox views" });
@@ -2303,7 +2256,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("commits valid typed qualifier tokens into inside-bar chips on blur while keeping invalid qualifiers as raw text", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -2345,7 +2298,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("commits completed qualifiers on blur even when focus moves to controls inside the filter bar, and Clear still clears everything", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -2398,7 +2351,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   });
 
   it("commits a completed qualifier when blurring directly to Save filter without focusing Clear first", async () => {
-    setupMock({ searchV2: true });
+    setupMock();
     const router = mount("/inbox");
     const input = await screen.findByRole("combobox", {
       name: "Search inbox query",
@@ -2445,7 +2398,6 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         : undefined,
     };
     setupMock({
-      searchV2: true,
       onSearch: (url) =>
         HttpResponse.json(
           makeSearchResponse(url, [
@@ -2508,7 +2460,7 @@ describe("#4515 compact Inbox header on phones", () => {
 
   it("puts Saved filters in the title row on phones, with short sort text and a full accessible name", async () => {
     stubPhone(true);
-    setupMock({ searchV2: true });
+    setupMock();
     mount("/inbox");
     await screen.findByRole("combobox", { name: "Search inbox query" });
 
@@ -2530,7 +2482,7 @@ describe("#4515 compact Inbox header on phones", () => {
 
   it("keeps Saved filters at the right of the tab bar on desktop", async () => {
     stubPhone(false);
-    setupMock({ searchV2: true });
+    setupMock();
     mount("/inbox");
     await screen.findByRole("combobox", { name: "Search inbox query" });
 

@@ -45,18 +45,11 @@ it("a guest's empty Shared with me doesn't", async () => {
   expect(screen.queryByText(KINDS)).toBeNull();
 });
 
-it("Upload files has the kinds as its tooltip", async () => {
-  // The legacy header's Upload files button (kill-switch: library.header_v2 off).
-  server.use(
-    http.get(`*${R.me}`, () =>
-      HttpResponse.json({
-        ...fixtures.me,
-        flags: { ...fixtures.me.flags, "library.header_v2": false },
-      }),
-    ),
-  );
+it("Upload popover shows the accepted kinds", async () => {
   mount("/");
-  const button = await screen.findByRole("button", { name: "Upload files" });
-  fireEvent.focus(button);
+  const button = await screen.findByRole("button", {
+    name: "Upload files or folder",
+  });
+  fireEvent.click(button);
   expect((await screen.findAllByText(KINDS)).length).toBeGreaterThan(0);
 });

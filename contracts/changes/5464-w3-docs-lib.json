@@ -1,0 +1,8 @@
+{
+  "compatibility": "compatible",
+  "tests": "Both flags are GA on in prod since 2026-12-14; removing them keeps 100% of ON behavior while preserving /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Shared (flags, schemas), server (flags, skill, docs suggesting/edit-doc/smart-chips/images, json-shapes.snapshot, page-reads-module-lint), and dashboard (library, folders, create-artifact-menu, shell, flags + mock E2E specs) tests cover the GA behavior.",
+  "changes": [
+    "remove runtimeFlags docs.suggesting_and_ask_bar",
+    "remove runtimeFlags library.header_v2"
+  ]
+}

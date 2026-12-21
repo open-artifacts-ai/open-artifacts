@@ -105,9 +105,6 @@ function available(name: ReadName, env: Env, flags: RuntimeFlags) {
   switch (name) {
     case "list_spaces":
       return spacesOn(env);
-    case "suggest_folder":
-    case "get_folder":
-      return flags["folders.enabled"];
     case "design_inspect":
       return flags["design.enabled"];
     default:

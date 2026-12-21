@@ -12,6 +12,7 @@ import {
   type ShareRole,
   viewerPath,
 } from "@oa/shared";
+import { verifyMoveHost } from "../ai/move-access.js";
 import { authorize, withAccessCache } from "../auth/authz.js";
 import {
   askRef,
@@ -297,7 +298,9 @@ export type MoveFolderNoOpResult = {
   folder: Folder;
 };
 
+type AssistantMove = { epoch: number; committed(): void };
 type MoveCardArgs = {
+  review?: AssistantMove;
   env: Env;
   user: Member;
   agent: AgentAttr | null;
@@ -376,6 +379,16 @@ async function postMoveCard(
     previewQuestion,
     widens,
   } = args;
+  if (agent?.hosted && !args.review)
+    throw new ApiError("not_found", "Not found");
+  if (args.review)
+    await verifyMoveHost(
+      env,
+      user.id,
+      askArtifactId,
+      args.review.epoch,
+      args.move.action === "artifact.bulk_move_folder",
+    );
   const confirmId = newId();
   const { artifact: askArtifact } = await authorize(
     env,
@@ -451,6 +464,7 @@ async function postMoveCard(
       threadId: card.threadId,
       actorId: user.id,
       ...args.move,
+      assistantEpoch: args.review?.epoch,
       confirmToken,
       previewBody,
       previewQuestion,
@@ -458,6 +472,7 @@ async function postMoveCard(
       expiresAt: Number.isFinite(expiresAt) ? expiresAt : now + 10 * 60_000,
     });
 
+    args.review?.committed();
     return {
       artifactId: askArtifactId,
       threadId: card.threadId,
@@ -516,6 +531,7 @@ export async function requestArtifactFolderMove(
   agent: AgentAttr | null,
   caller: RequestCaller,
   ctx?: Ctx,
+  review?: AssistantMove,
 ): Promise<MovePreviewResult | MoveArtifactNoOpResult> {
   let snapshot: MovePreviewSnapshot | undefined;
   const step1 = await moveArtifactFolder(
@@ -524,6 +540,7 @@ export async function requestArtifactFolderMove(
     input.id,
     { folderId: input.folderId },
     {
+      assistantPreview: !!agent?.hosted || !!review,
       interactive: false,
       onSnapshot: (s) => {
         snapshot = s;
@@ -557,6 +574,7 @@ export async function requestArtifactFolderMove(
     );
     const askArtifactId = input.askArtifactId ?? input.id;
     const card = await attachConfirmCard({
+      review,
       env,
       user,
       agent,
@@ -608,6 +626,7 @@ export async function requestFolderMove(
   agent: AgentAttr | null,
   caller: RequestCaller,
   ctx?: Ctx,
+  review?: AssistantMove,
 ): Promise<MovePreviewResult | MoveFolderNoOpResult> {
   let snapshot: MovePreviewSnapshot | undefined;
   const step1 = await moveFolder(
@@ -668,6 +687,7 @@ export async function requestFolderMove(
     }
 
     const card = await attachConfirmCard({
+      review,
       env,
       user,
       agent,
@@ -840,6 +860,7 @@ export async function requestBulkFolderMove(
   input: MoveArtifactsFolderToolInput,
   agent: AgentAttr | null,
   caller: RequestCaller,
+  review?: AssistantMove,
 ) {
   const { snapshot, preview, rootLabel, host, titles } =
     await previewBulkFolderMove(env, user, input);
@@ -878,6 +899,7 @@ export async function requestBulkFolderMove(
       preview.roleChanges.some((c) => ROLE_RANK[c.to] > ROLE_RANK[c.from]) ||
       !!preview.commentReadChanges?.gained.people;
     const card = await postMoveCard({
+      review,
       env,
       user,
       agent,

@@ -1067,10 +1067,10 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
       "design.enabled",
       "design.enabled=true",
       "design.enabled=true,slides.enabled=false",
-      "design.enabled,folders.enabled",
-      "design.enabled=1,folders.enabled=0",
-      "design.enabled=on,folders.enabled=off",
-      "design.enabled=yes,folders.enabled=no",
+      "design.enabled,slides.enabled",
+      "design.enabled=1,slides.enabled=0",
+      "design.enabled=on,slides.enabled=off",
+      "design.enabled=yes,slides.enabled=no",
     ])
       expect(err("FLAG_OVERRIDES", ok), ok).toBeUndefined();
   });
@@ -1094,7 +1094,7 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
     const r = resolveVars({
       flags: { FLAG_OVERRIDES: "design.enabled=true" },
       state: { FLAG_OVERRIDES: "slides.enabled=true" },
-      live: { FLAG_OVERRIDES: "folders.enabled=true" },
+      live: { FLAG_OVERRIDES: "library.pins=true" },
     });
     expect(r.values.FLAG_OVERRIDES).toBe("design.enabled=true");
   });
@@ -1103,7 +1103,7 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
     const r = resolveVars({
       flags: {},
       state: { FLAG_OVERRIDES: "slides.enabled=true" },
-      live: { FLAG_OVERRIDES: "folders.enabled=true" },
+      live: { FLAG_OVERRIDES: "library.pins=true" },
     });
     expect(r.values.FLAG_OVERRIDES).toBe("slides.enabled=true");
   });

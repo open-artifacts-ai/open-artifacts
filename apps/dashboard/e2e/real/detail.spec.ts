@@ -20,7 +20,7 @@ const thumbPending = (url: string, status: number) =>
   /\/api\/v1\/artifacts\/[^/]+\/thumbnail$/.test(new URL(url).pathname);
 
 /**
- * The Library header (library.header_v2, GA) asks for the team list, which the
+ * The Library header asks for the team list, which the
  * server serves to an interactive browser session only (interactiveSession).
  * This suite signs in through the dev login, which is not one, so it answers
  * 404 here by design; a real sign-in gets the list.

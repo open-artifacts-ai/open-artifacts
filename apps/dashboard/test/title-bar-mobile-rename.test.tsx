@@ -64,7 +64,7 @@ afterEach(() => {
 function serveEditableArtifactWithPills() {
   const handlers = createHandlers({
     hosted: false,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+    seedFolders: true,
   });
   server.use(...handlers);
   const a = arts[0];
@@ -309,7 +309,7 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     const { artifact } = serveEditableArtifactWithPills();
     lastClient.setQueryData(qk.me, {
       ...fixtures.me,
-      flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      flags: { ...DEFAULT_RUNTIME_FLAGS },
     });
 
     function StrictHarness() {

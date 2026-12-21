@@ -13,12 +13,14 @@ import { attachInput, attachmentAvailable } from "./attachment.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
 import { busToolDefinition, isBusRead } from "./bus-reads.js";
+import { roleAvailable } from "./bus-role.js";
 import { undoInput } from "./design-undo.js";
 import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { designCreationTool } from "./mcp-design-create.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import { forgetAvailable } from "./memory-forget.js";
+import { isMove, movePreviewTool } from "./move-preview.js";
 import { recordCreationTool } from "./record-create.js";
 import { deleteInput } from "./record-delete.js";
 import { restoreAvailable } from "./restore.js";
@@ -84,11 +86,7 @@ function localCatalog(
   }).flatMap((t): CatalogTool[] => {
     if (t.registry === "mcp" && isTrashOperation(t.name)) {
       const folder = t.name.endsWith("folder");
-      if (
-        !ctx.agent.hosted ||
-        !ctx.artifactId ||
-        !trashAvailable(flags, folder)
-      )
+      if (!ctx.agent.hosted || !ctx.artifactId || !trashAvailable(flags))
         return [];
       const move = t.name === "delete_artifact" || t.name === "trash_folder";
       const item = folder
@@ -179,6 +177,8 @@ function localCatalog(
           ]
         : [];
     }
+    if (t.registry === "mcp" && isMove(t.name))
+      return movePreviewTool(ctx, flags, t);
     if (t.registry === "mcp" && t.name === "restore_version") {
       const description =
         "Request a private Inbox review for an earlier version of this unshared personal page. Only the owner can approve publishing a copy. Do not copy private details into replies.";
@@ -203,6 +203,13 @@ function localCatalog(
             },
           ]
         : [];
+    if (t.registry === "mcp" && t.name === "bus_role_propose") {
+      const description =
+        "Request one role change for an open agent via your private Inbox. Use the current project's namespace. Only the owner can decide. No confirmation link or immediate change.";
+      return roleAvailable(ctx, flags)
+        ? [{ ...t, description, summary: description }]
+        : [];
+    }
     if (isBusRead(t.name) || t.name === "set_status")
       return busToolDefinition(ctx, flags, t);
     if (t.name === "artifact_data_set")

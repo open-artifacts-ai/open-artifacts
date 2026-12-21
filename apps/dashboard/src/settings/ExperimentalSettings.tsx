@@ -53,7 +53,6 @@ const KEPT: Record<string, string> = {
   "slides.enabled": "slide decks",
   [SLIDES_MANUAL_EDIT_FLAG]: "slide decks",
   [ESIGNING_FLAG]: "signed documents",
-  "folders.enabled": "folders",
 };
 const kept = (key: string) =>
   KEPT[key] ? `Existing ${KEPT[key]} stay` : "Existing work stays";

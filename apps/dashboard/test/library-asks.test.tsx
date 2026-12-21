@@ -1,9 +1,8 @@
 import type { ArtifactSummary } from "@oa/shared";
-import { LIBRARY_HEADER_V2_FLAG, R } from "@oa/shared";
-import { fixtures } from "@oa/shared/mocks";
+import { R } from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { HttpResponse, http } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { http } from "msw";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { arts, calls, installHarness, mount, page, server } from "./harness";
 
 installHarness();
@@ -33,19 +32,27 @@ function setViewport(width: number) {
   });
 }
 
-describe("Library: asks for you (kill-switch: library.header_v2 off)", () => {
-  // library.header_v2 is GA; its Needs your answer toggle lives in the Filter
-  // popover (library-header-v2.test.tsx). These cover the legacy filter bar.
-  beforeEach(() => {
-    server.use(
-      http.get(`*${R.me}`, () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: { ...fixtures.me.flags, [LIBRARY_HEADER_V2_FLAG]: false },
-        }),
-      ),
+async function openFilterPopover() {
+  const trigger = await waitFor(() => {
+    const el = document.querySelector<HTMLElement>(
+      "[data-library-filter-trigger]",
     );
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
   });
+  if (!document.querySelector("[data-library-filter-popover]")) {
+    fireEvent.click(trigger);
+  }
+  return waitFor(() => {
+    const el = document.querySelector<HTMLElement>(
+      "[data-library-filter-popover]",
+    );
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+}
+
+describe("Library: asks for you", () => {
   it.each([
     ["desktop", 1280],
     ["phone", 390],
@@ -67,26 +74,41 @@ describe("Library: asks for you (kill-switch: library.header_v2 off)", () => {
       expect(
         screen.queryByRole("link", { name: "Needs your answer" }),
       ).toBeNull();
-      const btn = await screen.findByRole("button", {
-        name: "Needs your answer",
-      });
-      expect(btn).toHaveAttribute("aria-pressed", "false");
+      const pop = await openFilterPopover();
+      const toggle = pop.querySelector<HTMLElement>(
+        "[data-needs-answer-toggle]",
+      ) as HTMLElement;
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
 
-      fireEvent.click(btn);
-      await waitFor(() => expect(btn).toHaveAttribute("aria-pressed", "true"));
+      fireEvent.click(toggle);
+      await waitFor(() =>
+        expect(router.state.location.search).toMatchObject({
+          asks: "for_me",
+        }),
+      );
       expect(router.state.location.pathname).toBe("/");
-      expect(router.state.location.search).toMatchObject({
-        asks: "for_me",
-      });
       expect(reqs.some((u) => u.search.get("asks") === "for_me")).toBe(true);
+      if (width <= 600) {
+        fireEvent.click(within(pop).getByRole("button", { name: /^Show / }));
+      }
       const main = within(screen.getByRole("main"));
       await waitFor(() =>
         expect(main.queryByText(rest[0]?.title ?? "")).toBeNull(),
       );
       expect(main.getAllByText(waiting.title).length).toBeGreaterThan(0);
 
-      fireEvent.click(screen.getByRole("button", { name: "All" }));
-      await waitFor(() => expect(btn).toHaveAttribute("aria-pressed", "false"));
+      const pop2 = await openFilterPopover();
+      fireEvent.click(
+        within(pop2).getByRole("button", { name: "Remove Needs my answer" }),
+      );
+      await waitFor(() =>
+        expect(
+          (router.state.location.search as Record<string, unknown>).asks,
+        ).toBeUndefined(),
+      );
+      if (width <= 600) {
+        fireEvent.click(within(pop2).getByRole("button", { name: /^Show / }));
+      }
       expect(router.state.location.pathname).toBe("/");
       await waitFor(() =>
         expect(main.getAllByText(rest[0]?.title ?? "").length).toBeGreaterThan(
@@ -99,14 +121,13 @@ describe("Library: asks for you (kill-switch: library.header_v2 off)", () => {
   it("has no Waiting on agents filter and ignores a stale one in the URL", async () => {
     const reqs = calls("GET");
     mount("/?filter=waiting_on_agents");
-    await screen.findByRole("button", { name: "Needs your answer" });
+    const pop = await openFilterPopover();
     expect(
-      screen.queryByRole("button", { name: "Waiting on agents" }),
+      within(pop).queryByRole("button", { name: /Waiting on agents/ }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(
+      within(pop).getByRole("button", { name: /Needs my answer/ }),
+    ).toHaveAttribute("aria-pressed", "false");
     expect(
       reqs.some((u) => u.search.get("filter") === "waiting_on_agents"),
     ).toBe(false);
@@ -116,10 +137,12 @@ describe("Library: asks for you (kill-switch: library.header_v2 off)", () => {
     server.use(http.get(`*${R.artifacts}`, () => page([], null)));
     mount("/?filter=needs_answer");
     expect(
-      await screen.findByText("No asks need your answer."),
+      await screen.findByText(/Nothing needs your answer/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Needs your answer" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    const pop = await openFilterPopover();
+    expect(pop.querySelector("[data-needs-answer-toggle]")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 });

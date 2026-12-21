@@ -1,13 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-// Walks the legacy Library header (Upload files, Mine tab, Agent picker):
-// library.header_v2 is GA, so the spec pins it off.
-
 const theme = "light";
 test("enabled controls show a pointer and remain actionable", async ({
   page,
 }) => {
-  await page.goto("/?flags=library.header_v2=false");
+  await page.goto("/");
   await page.evaluate((value) => {
     document.documentElement.dataset.theme = value;
   }, theme);
@@ -27,14 +24,23 @@ test("enabled controls show a pointer and remain actionable", async ({
     "collapsed",
   );
 
-  const upload = page.getByRole("button", {
-    name: "Upload files",
+  const uploadTrigger = page.getByRole("button", {
+    name: "Upload files or folder",
     exact: true,
   });
-  await expect(upload).toHaveCSS("cursor", "pointer");
+  await expect(uploadTrigger).toHaveCSS("cursor", "pointer");
+  await uploadTrigger.click();
+  const chooseFiles = page.getByRole("button", {
+    name: "Choose files",
+    exact: true,
+  });
+  await expect(chooseFiles).toBeVisible();
+  await expect(chooseFiles).toHaveCSS("cursor", "pointer");
   const chooser = page.waitForEvent("filechooser");
-  await upload.click();
+  await chooseFiles.click();
   expect((await chooser).isMultiple()).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(chooseFiles).toHaveCount(0);
 
   const mine = page.getByRole("tab", { name: "Mine", exact: true });
   await expect(mine).toHaveCSS("cursor", "pointer");
@@ -49,13 +55,19 @@ test("enabled controls show a pointer and remain actionable", async ({
   await expect(signOut).toBeVisible();
   await expect(signOut).toHaveCSS("cursor", "pointer");
   await page.keyboard.press("Escape");
+  await expect(signOut).toHaveCount(0);
 
-  const agent = page.getByRole("combobox", { name: "Agent", exact: true });
-  await expect(agent).toHaveCSS("cursor", "pointer");
-  await agent.click();
-  const option = page.getByRole("option").first();
-  await expect(option).toBeVisible();
-  await expect(option).toHaveCSS("cursor", "pointer");
-  await option.click();
-  await expect(page.getByRole("listbox")).toHaveCount(0);
+  const filter = page.locator("[data-library-filter-trigger]");
+  await expect(filter).toHaveCSS("cursor", "pointer");
+  await filter.click();
+  const pop = page.locator("[data-library-filter-popover]");
+  const firstFormat = pop
+    .getByRole("group", { name: "Format" })
+    .getByRole("button")
+    .first();
+  await expect(firstFormat).toBeVisible();
+  await expect(firstFormat).toHaveCSS("cursor", "pointer");
+  await firstFormat.click();
+  await page.keyboard.press("Escape");
+  await expect(pop).toHaveCount(0);
 });

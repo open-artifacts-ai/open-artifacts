@@ -28,7 +28,7 @@ const enabled = [
   "artifacts.attachments",
   "docs.enabled",
   "design.enabled",
-  "folders.enabled",
+  "folders.bulk_mcp_move",
   "memory.enabled",
 ]
   .map((flag) => `${flag}=true`)
@@ -72,13 +72,9 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // them. Track unfinished #5429 adapters here, never in the disk exclusions.
 // Remove each entry when its guarded route lands. New gaps fail this test.
 const pending = new Set([
-  "move_artifact_folder",
-  "move_artifacts_folder",
-  "move_folder",
   "share_artifact",
   "unshare_artifact",
   "set_visibility",
-  "bus_role_propose",
   "fetch",
   "follow",
   "unfollow",

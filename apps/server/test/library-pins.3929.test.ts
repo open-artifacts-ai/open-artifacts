@@ -278,12 +278,6 @@ describe("library.pins on", () => {
     const hidden = (await pinnedList(bob)).items.find((row) => row.id === id);
     expect(hidden).toBeDefined();
     expect(hidden).not.toHaveProperty("folder");
-    const off = await pinnedList(
-      alice,
-      "",
-      E("library.pins=true,folders.enabled=false"),
-    );
-    expect(off.items.find((row) => row.id === id)).not.toHaveProperty("folder");
   });
 
   it("pins only pages the caller can read, and drops a pin whose share went", async () => {
