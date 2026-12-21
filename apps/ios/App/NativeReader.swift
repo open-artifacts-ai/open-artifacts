@@ -632,8 +632,10 @@ struct ReaderSurface<Canvas: View>: View {
     header(openCount == 0 ? "Comments" : Presentation.commentsLabel(openCount)) {
       session.sheet = nil
     }
-    @Bindable var session = session
-    ReaderThreadFilterControl(selection: $session.filter, threads: model.threads)
+    ReaderThreadFilterControl(
+      selection: Binding(get: { session.filter }, set: { session.filter = $0 }),
+      threads: model.threads
+    )
 
     if case .failed(let reason) = model.commentsState {
       Text(reason).foregroundStyle(OA.danger)
@@ -721,7 +723,7 @@ struct ReaderSurface<Canvas: View>: View {
   }
 
   @ViewBuilder private func threadCard(_ thread: CommentThread) -> some View {
-    if let askCard = ReaderThreadFilter.primaryAskCard(in: thread) {
+    if let askCard = ReaderThreadFilter.primaryAsk(in: thread) {
       askThreadRow(thread: thread, card: askCard)
     } else if let root = thread.comments.first {
       Button { session.sheet = .thread(thread.id) } label: {
@@ -741,7 +743,7 @@ struct ReaderSurface<Canvas: View>: View {
     }
   }
 
-  private func askThreadRow(thread: CommentThread, card: ReaderModel.AskCard) -> some View {
+  private func askThreadRow(thread: CommentThread, card: ReaderAskSummary) -> some View {
     let ask = card.ask
     let isOpen = ReaderThreadFilter.isOpen(thread)
     let viewerCanAnswer = isOpen && ask.isOpen && (ask.role == "decide" || ask.role == "weigh")

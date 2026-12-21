@@ -5,6 +5,15 @@ import OpenArtifactsCore
 #if canImport(UIKit)
 import UIKit
 
+/// Lightweight value summary of an Ask inside a thread, usable across
+/// app views and tests without requiring `OpenArtifactsCore`'s internal `AskCard` initializer.
+struct ReaderAskSummary: Sendable, Equatable, Identifiable {
+  let threadId: String
+  let comment: Comment
+  var id: String { comment.id }
+  var ask: CommentAsk { comment.ask! }
+}
+
 /// The three Reader thread filters matching web parity and the iOS 26 DoR (`t1ia9hczm6Ud8YjC`).
 /// - `all`: every open thread (comments + open asks + selected open asks).
 /// - `asks`: every open Ask thread (including selected/answered and other recipients).
@@ -58,12 +67,12 @@ enum ReaderThreadFilter: String, CaseIterable, Hashable, Sendable, Identifiable 
 
   /// Only unanswered questions in open threads waiting on this viewer
   /// (`role == "decide" || role == "weigh"`) contribute to the gold jump.
-  static func viewerPendingAsks(in allThreads: [CommentThread]) -> [ReaderModel.AskCard] {
+  static func viewerPendingAsks(in allThreads: [CommentThread]) -> [ReaderAskSummary] {
     allThreads.filter(isOpen).flatMap { thread in
-      thread.comments.compactMap { comment -> ReaderModel.AskCard? in
+      thread.comments.compactMap { comment -> ReaderAskSummary? in
         guard let ask = comment.ask, ask.isOpen,
               let role = ask.role, role == "decide" || role == "weigh" else { return nil }
-        return ReaderModel.AskCard(threadId: thread.id, comment: comment)
+        return ReaderAskSummary(threadId: thread.id, comment: comment)
       }
     }
   }
@@ -84,10 +93,10 @@ enum ReaderThreadFilter: String, CaseIterable, Hashable, Sendable, Identifiable 
 
   /// Select the primary Ask to summarize for an Ask thread card:
   /// prefers an unanswered Ask waiting on this viewer, else any open Ask, else the latest Ask.
-  static func primaryAskCard(in thread: CommentThread) -> ReaderModel.AskCard? {
-    let cards = thread.comments.compactMap { comment -> ReaderModel.AskCard? in
+  static func primaryAsk(in thread: CommentThread) -> ReaderAskSummary? {
+    let cards = thread.comments.compactMap { comment -> ReaderAskSummary? in
       guard comment.ask != nil else { return nil }
-      return ReaderModel.AskCard(threadId: thread.id, comment: comment)
+      return ReaderAskSummary(threadId: thread.id, comment: comment)
     }
     if let viewerOpen = cards.first(where: {
       $0.ask.isOpen && ($0.ask.role == "decide" || $0.ask.role == "weigh")
@@ -116,6 +125,11 @@ extension ReaderModel {
       if page.can?.comment == false { return false }
     }
     return true
+  }
+
+  /// Look up the authoritative `ReaderModel.AskCard` for answering.
+  func askCard(for commentId: String) -> AskCard? {
+    openAsks.first(where: { $0.id == commentId }) ?? decidedAsks.first(where: { $0.id == commentId })
   }
 
   /// True when voice dictation is permitted and available on this device.
@@ -622,13 +636,14 @@ struct CommentsSheet: View {
   @ViewBuilder private var threadList: some View {
     let threads = ReaderThreadFilter.threads(in: model.threads, for: filter)
     ForEach(threads) { thread in
-      if let askCard = ReaderThreadFilter.primaryAskCard(in: thread) {
-        if askCard.ask.isOpen && ReaderThreadFilter.isOpen(thread) {
+      if let askSummary = ReaderThreadFilter.primaryAsk(in: thread) {
+        if askSummary.ask.isOpen && ReaderThreadFilter.isOpen(thread),
+           let askCard = model.askCard(for: askSummary.id) {
           SheetAskCard(card: askCard, sending: model.sending) { optionId in
             Task { await submitAnswer(askCard, optionId: optionId) }
           }
         } else {
-          SheetDecisionCard(card: askCard, resolved: ReaderThreadFilter.isResolved(thread))
+          SheetDecisionCard(card: askSummary, resolved: ReaderThreadFilter.isResolved(thread))
         }
       } else if let root = thread.comments.first {
         SheetCommentCard(
@@ -739,7 +754,7 @@ struct SheetCommentCard: View {
 }
 
 struct SheetDecisionCard: View {
-  let card: ReaderModel.AskCard
+  let card: ReaderAskSummary
   var resolved = false
 
   var body: some View {
