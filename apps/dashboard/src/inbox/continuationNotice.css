@@ -1,0 +1,53 @@
+.oa-continuation {
+  display: grid;
+  min-width: 0;
+  max-width: 356px;
+  margin-top: 5px;
+  gap: 6px;
+  padding: 12px;
+  background: light-dark(#f6f7f9, #101215);
+  color: light-dark(#17191d, #f2f4f7);
+  border: 1px solid light-dark(#dce1e8, #373d47);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  font: 400 13px / 1.48 var(--oa-font-sans);
+}
+.oa-continuation b {
+  font-size: 12px;
+  font-weight: 600;
+}
+.oa-continuation p {
+  margin: 0;
+  font-size: 13px;
+}
+.oa-continuation a {
+  position: relative;
+  z-index: 1;
+  justify-self: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: light-dark(#2451d1, #92afff);
+}
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-continuation a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    margin-block: -6px;
+  }
+}
+/* Both Inbox entry points use the same search results row. */
+@media (max-width: 540px) {
+  .oa-ib-row-body .oa-continuation {
+    max-width: 272px;
+  }
+  [data-for-you-item] .oa-continuation {
+    max-width: 329px;
+  }
+}
+:is(.dark, [data-theme="dark"]) .oa-continuation {
+  color-scheme: dark;
+}
+[data-theme="light"] .oa-continuation {
+  color-scheme: light;
+}

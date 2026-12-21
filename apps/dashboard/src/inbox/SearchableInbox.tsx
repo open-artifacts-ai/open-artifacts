@@ -77,6 +77,11 @@ import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
+import {
+  ContinuationNotice,
+  useContinuationRecipient,
+  visibleResults,
+} from "./ContinuationNotice";
 import { InboxEmpty, InboxSkeleton } from "./InboxListState";
 import { InboxTabBar } from "./InboxTabBar";
 import { InboxTray, useInboxTray, useTrayAnswers } from "./InboxTray";
@@ -780,6 +785,9 @@ function InboxRow({
               {isUnread && <span className="oa-sr">, unread</span>}
             </a>
           </div>
+          {item.assistantLimit && (
+            <ContinuationNotice detail={item.assistantLimit} />
+          )}
           {decided && (
             <>
               <div className="oa-ib-answer">
@@ -1479,7 +1487,12 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const explicitlyAway = parsedLocal.filters.agent.includes("away");
   const effectiveAwayOpen = awayOpen || explicitlyAway;
 
-  const { data, stage, notice } = useTrayAnswers(searchQuery.data);
+  const recipient = useContinuationRecipient(searchQuery.isError ? null : me);
+  const visible = useMemo(
+    () => visibleResults(searchQuery.data, recipient),
+    [searchQuery.data, recipient],
+  );
+  const { data, stage, notice } = useTrayAnswers(visible);
   useRestoreInboxScroll(!!data && !searchQuery.isPlaceholderData);
   const items = data?.items ?? [];
   const splitMeta = data?.splitLiveAway;
