@@ -6,12 +6,14 @@ import {
   R,
   SystemAskSchema,
 } from "@oa/shared";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { proposeSignature } from "../src/ai/signature.js";
 import { signaturePreview } from "../src/ai/signature-preview.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import { canReviewSignatureWithdrawal } from "../src/auth/authz.js";
@@ -28,7 +30,11 @@ import { mintHostedAiJobCaller } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import { registerBegin, registerFinish } from "../src/services/passkeys.js";
 import { putShare } from "../src/services/shares.js";
-import { standaloneSources } from "../src/services/system-ask-inbox.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
+import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
 
@@ -507,4 +513,115 @@ it("sends no invitation until a separate pick on the original page Ask", async (
   expect(f.send).not.toHaveBeenCalled();
   for (let i = 0; i < 2; i++) expect((await pick(send.id)).ok).toBe(true);
   expect(f.send.mock.calls.map(([m]) => m.to)).toEqual(["alex@example.com"]);
+});
+
+describe("signature routing (#5429)", () => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)(
+    "stages through search and shows the review only in the owner's interactive Inbox (hosted=%s, withdraw=%s)",
+    async (hosted, withdraw) => {
+      const f = await decision(hosted);
+      const name = withdraw
+        ? "withdraw_signature_request"
+        : "request_signatures";
+      const request = withdraw
+        ? await createSignatureRequest(f.e, f.user, f.id, { parties: [party] })
+        : null;
+      const catalog = turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []);
+      expect(catalog.allowed.has(name)).toBe(true);
+      expect(catalog.inline.has(name)).toBe(false);
+      const output: string[] = [];
+      const calls = [
+        { name: "search_tools", arguments: { query: name, source: "oa" } },
+        {
+          name: "call_tool",
+          arguments: {
+            name,
+            source: "oa",
+            args: { id: f.id, ...(request ? { requestId: request.id } : {}) },
+          },
+        },
+      ];
+      const AI = {
+        async run(
+          _model: string,
+          input: { messages: Array<{ role: string; content: string }> },
+        ) {
+          const results = input.messages.filter((m) => m.role === "tool");
+          if (results.length)
+            output.push(results[results.length - 1]?.content ?? "");
+          const call = calls.shift();
+          if (!call)
+            return { response: "Review the request in your private Inbox." };
+          return {
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: newId(),
+                      type: "function",
+                      function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.arguments),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      } as unknown as Ai;
+      const turn = await runHostedAiTurn({
+        user: f.user,
+        caller: f.ctx.caller,
+        env: { ...f.e, AI, ASSISTANT_AGENT: undefined },
+        entryPoint: "doc_ask",
+        artifactId: f.id,
+        prompt: "Please request review of this change.",
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(output[0]).toContain(name);
+      expect(output[1]).toContain("confirmation_required");
+      expect(output[1]).not.toMatch(/alex@example|Private page|Bob/);
+      const inbox = (who = f.user) =>
+        systemInboxItems(f.e, who, [], [], Date.now(), "details");
+      const rows = await inbox();
+      expect(rows).toHaveLength(1);
+      const item = rows[0];
+      expect(item?.systemAsk?.signatureReview?.page.id).toBe(f.id);
+      expect(item?.artifact).toBeNull();
+      expect(item?.systemAsk?.signatureReview?.requestId).toBe(
+        request?.id ?? null,
+      );
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const other = await login(`other-${newId()}@x.com`, "member");
+      const stranger = await getUser(f.e, other.userId);
+      if (!stranger) throw new Error("Missing member");
+      expect(await inbox(stranger)).toEqual([]);
+      expect(await f.requests()).toHaveLength(withdraw ? 1 : 0);
+      if (request) expect((await f.requests())[0]?.status).toBe("pending");
+      expect(f.send).not.toHaveBeenCalled();
+      const flags = f.e.FLAG_OVERRIDES ?? "";
+      for (const key of flags.split(",")) {
+        f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
+        expect(
+          turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(
+            name,
+          ),
+        ).toBe(false);
+        expect(await inbox()).toEqual([]);
+      }
+    },
+  );
 });

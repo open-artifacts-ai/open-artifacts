@@ -9,6 +9,8 @@ import { attachmentAvailable, canReviewAttachment } from "../ai/attachment.js";
 import { forgetAvailable } from "../ai/memory-forget.js";
 import { canReviewRecord } from "../ai/record-delete.js";
 import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
+import { canReviewSignature } from "../ai/signature.js";
+import { signatureAvailable } from "../ai/signature-preview.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
 import {
@@ -101,62 +103,78 @@ export async function systemInboxItems(
     canConnect(user)
       ? runtimeFlags(env, user, undefined, { allowStale: false })
           .then(async (flags) => {
-            const [memory, restores, undos, removals, askChanges, attachments] =
-              await Promise.all([
-                forgetAvailable(flags)
-                  ? pendingSystemRowsByKind(
-                      env,
-                      user.id,
-                      "assistant_memory_forget",
-                      now,
-                    ).catch(() => [])
-                  : [],
-                restoreAvailable(flags)
-                  ? pendingSystemRowsByKind(
-                      env,
-                      user.id,
-                      "assistant_version_restore",
-                      now,
-                      MAX_PENDING_REVISIONS,
-                    ).catch(() => [])
-                  : [],
-                restoreAvailable(flags, "undo")
-                  ? pendingSystemRowsByKind(
-                      env,
-                      user.id,
-                      "assistant_design_undo",
-                      now,
-                      MAX_PENDING_REVISIONS,
-                    ).catch(() => [])
-                  : [],
-                restoreAvailable(flags)
-                  ? pendingSystemRowsByKind(
-                      env,
-                      user.id,
-                      "assistant_record_delete",
-                      now,
-                      MAX_PENDING_REVISIONS,
-                    ).catch(() => [])
-                  : [],
-                restoreAvailable(flags)
-                  ? pendingSystemRowsByKind(
-                      env,
-                      user.id,
-                      "assistant_ask_change",
-                      now,
-                      MAX_PENDING_REVISIONS,
-                    ).catch(() => [])
-                  : [],
-                attachmentAvailable(flags)
-                  ? pendingSystemRowsByKind(
-                      env,
-                      user.id,
-                      "assistant_attachment",
-                      now,
-                      MAX_PENDING_REVISIONS,
-                    ).catch(() => [])
-                  : [],
-              ]);
+            const [
+              memory,
+              restores,
+              undos,
+              removals,
+              askChanges,
+              attachments,
+              signatures,
+            ] = await Promise.all([
+              forgetAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_memory_forget",
+                    now,
+                  ).catch(() => [])
+                : [],
+              restoreAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_version_restore",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              restoreAvailable(flags, "undo")
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_design_undo",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              restoreAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_record_delete",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              restoreAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_ask_change",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              attachmentAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_attachment",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              signatureAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_signature",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+            ]);
             const visible = await Promise.all(
               [
                 ...restores,
@@ -164,11 +182,16 @@ export async function systemInboxItems(
                 ...removals,
                 ...askChanges,
                 ...attachments,
+                ...signatures,
               ]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
+                    if (p.source === "signature")
+                      return (await canReviewSignature(env, user, p))
+                        ? [row]
+                        : [];
                     if (p.source === "attachment")
                       return (await canReviewAttachment(env, user, p))
                         ? [row]
