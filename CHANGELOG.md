@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.586.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.585.0...v0.586.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind native Design label undo to one exact owner approval ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5523](https://github.com/open-artifacts-ai/open-artifacts/issues/5523)) ([45ec7ef](https://github.com/open-artifacts-ai/open-artifacts/commit/45ec7efd9ae826df8e2ab3b2f8eff23355134d45))
+
 ## [0.585.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.1...v0.585.0) (2026-12-21)
 
 
