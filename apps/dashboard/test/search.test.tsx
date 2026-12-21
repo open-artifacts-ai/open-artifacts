@@ -229,7 +229,7 @@ describe("Search", () => {
     server.use(
       ...createHandlers({
         hosted: false,
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        seedFolders: true,
       }),
     );
     const router = mount("/f/FldQ4Launch00001");
@@ -265,7 +265,7 @@ describe("Search", () => {
     server.use(
       ...createHandlers({
         hosted: true,
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        seedFolders: true,
       }),
     );
     const router = mount(
@@ -299,7 +299,7 @@ describe("Search", () => {
     server.use(
       ...createHandlers({
         hosted: true,
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        seedFolders: true,
       }),
     );
     const router = mount(
@@ -352,7 +352,7 @@ describe("Search", () => {
     server.use(
       ...createHandlers({
         hosted: false,
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        seedFolders: true,
       }),
     );
     const router = mount("/f/FldQ4Launch00001?view=list");
@@ -428,7 +428,7 @@ describe("Search", () => {
     server.use(
       ...createHandlers({
         hosted: false,
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        seedFolders: true,
       }),
     );
     server.use(

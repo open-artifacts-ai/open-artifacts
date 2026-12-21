@@ -642,12 +642,7 @@ export async function search(
     !(await isAttachmentsEnabled(env, caller))
   )
     opts = { ...opts, includeAttachments: false };
-  const { isFoldersEnabled } = await import("./folders.js");
-  const foldersOn = await isFoldersEnabled(env, caller);
   if (opts?.folderId !== undefined) {
-    // #1499: off (the runtime flag) it is the same 404 as a folder that does
-    // not exist. The search route and MCP tool gate earlier; this is the last line.
-    if (!foldersOn) throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9); 404 for a folder the caller
     // cannot open. The folder fixes the space, and the search covers its subtree.
     const access = await openFolder(env, caller, opts.folderId, {
@@ -686,9 +681,9 @@ export async function search(
     caller,
     page.map((r) => r.lastPub),
   );
-  const folderIds = foldersOn
-    ? page.map((r) => r.a.folderId).filter((id): id is string => id !== null)
-    : [];
+  const folderIds = page
+    .map((r) => r.a.folderId)
+    .filter((id): id is string => id !== null);
   const folderRefsMap =
     folderIds.length > 0 ? await folderRefsBatch(env, caller, folderIds) : null;
   const items: SearchHit[] = [];

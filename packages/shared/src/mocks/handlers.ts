@@ -50,7 +50,6 @@ import {
   earlyAccessFlagKeys,
   FLAG_SLUG_URLS,
   flagRequires,
-  INBOX_SEARCH_V2_FLAG,
   isRuntimeFlagKey,
   LABS_EARLY_ACCESS_FLAG,
   type LabsPrefs,
@@ -275,7 +274,7 @@ export type MockOptions = {
   github?: GithubMockOptions;
   /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
   flags?: Partial<RuntimeFlags> & Record<string, boolean>;
-  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is passed true; folders are GA, but demo data stays opt-in). */
+  /** #1499: seed demo folders (demo data stays opt-in so unrelated Library tests keep unfiled pages at root). */
   seedFolders?: boolean;
   /**
    * #4372: file the first two personal pages into the demo folders (default
@@ -627,10 +626,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (esigningFlagOn) {
     (me.flags as Record<string, boolean>)["artifacts.esigning"] = true;
   }
-  const inboxSearchV2On = () =>
-    Boolean(
-      (me.flags as Record<string, boolean> | undefined)?.[INBOX_SEARCH_V2_FLAG],
-    );
   const inboxDecisions = opts.inboxDecisions
     ? createInboxDecisionsMock(opts.inboxDecisions)
     : null;
@@ -1182,9 +1177,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     needle: string,
   ): SearchHit => {
     const base = withAsks(withShareCount(a, req));
-    const refs = me.flags["folders.enabled"]
-      ? folders.folderRefsFor(a.id)
-      : null;
+    const refs = folders.folderRefsFor(a.id);
     return {
       ...base,
       ...(refs ? { folder: refs.ref, folderBreadcrumb: refs.trail } : {}),
@@ -1246,7 +1239,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     decorate: (a, req) => withAsks(withShareCount(a, req)),
     filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
   });
-  if (opts.seedFolders ?? Boolean(opts.flags?.["folders.enabled"])) {
+  if (opts.seedFolders) {
     folders.seedDemo(
       (me.spaces ?? []).filter((s) => s.kind === "shared").map((s) => s.id),
       { filePages: opts.fileDemoPages ?? true },
@@ -1410,11 +1403,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         redirect: false,
       });
     }),
-    // #4145: inbox search and facets (gated behind inbox.search_v2, GA since
-    // #4323), so VITE_MOCK=1 renders /inbox without unhandled 502s. The mock
-    // holds no search index: every query answers an empty, well-formed page.
+    // #4145: inbox search and facets, so VITE_MOCK=1 renders /inbox without
+    // unhandled 502s. The mock holds no search index: every query answers an
+    // empty, well-formed page.
     http.get(`*${R.inboxSearch}`, ({ request }) => {
-      if (!inboxSearchV2On()) return notFound();
       const parsed = InboxSearchQuerySchema.safeParse(searchParamsOf(request));
       if (!parsed.success) return badRequest("Invalid inbox search");
       const q = parsed.data;
@@ -1437,7 +1429,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return HttpResponse.json(res);
     }),
     http.get(`*${R.inboxFacets}`, ({ request }) => {
-      if (!inboxSearchV2On()) return notFound();
       const parsed = InboxFacetsQuerySchema.safeParse(searchParamsOf(request));
       if (!parsed.success) return badRequest("Invalid inbox facets");
       const seeded = inboxDecisions?.facets(parsed.data);
@@ -1449,9 +1440,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       };
       return HttpResponse.json(res);
     }),
-    // #4145 Slice 2/3B: Saved inbox filters CRUD + bulk triage (gated behind inbox.search_v2).
+    // #4145 Slice 2/3B: Saved inbox filters CRUD + bulk triage.
     http.get(`*${R.inboxFilters}`, () => {
-      if (!inboxSearchV2On()) return notFound();
       const sorted = [...inboxSavedFilters].sort((a, b) =>
         a.position !== b.position
           ? a.position - b.position
@@ -1464,7 +1454,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return HttpResponse.json({ filters: sorted });
     }),
     http.post(`*${R.inboxFilters}`, async ({ request }) => {
-      if (!inboxSearchV2On()) return notFound();
       const r = await body(request, InboxSavedFilterCreateBodySchema);
       if (r.error) return r.error;
       if (inboxSavedFilters.length >= INBOX_SAVED_FILTERS_MAX) {
@@ -1493,7 +1482,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return HttpResponse.json(created, { status: 201 });
     }),
     http.patch("*/api/v1/me/inbox/filters/:id", async ({ params, request }) => {
-      if (!inboxSearchV2On()) return notFound();
       const id = String(params.id);
       const idx = inboxSavedFilters.findIndex((f) => f.id === id);
       if (idx === -1) return notFound();
@@ -1511,7 +1499,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return HttpResponse.json(updated);
     }),
     http.delete("*/api/v1/me/inbox/filters/:id", ({ params }) => {
-      if (!inboxSearchV2On()) return notFound();
       const id = String(params.id);
       const prevLen = inboxSavedFilters.length;
       inboxSavedFilters = inboxSavedFilters.filter((f) => f.id !== id);
@@ -1519,7 +1506,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return new HttpResponse(null, { status: 204 });
     }),
     http.post(`*${R.inboxBulk}`, async ({ request }) => {
-      if (!inboxSearchV2On()) return notFound();
       const r = await body(request, InboxBulkBodySchema);
       if (r.error) return r.error;
       const count = r.data.itemIds?.length ?? 1;
@@ -2020,10 +2006,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             personal: true,
             dataWriters: a.dataWriters,
           });
-        const refs =
-          !isAnon(request) && me.flags["folders.enabled"]
-            ? folders.folderRefsFor(a.id)
-            : null;
+        const refs = !isAnon(request) ? folders.folderRefsFor(a.id) : null;
         return HttpResponse.json({
           ...out,
           ...(refs ? { folder: refs.ref, folderBreadcrumb: refs.trail } : {}),
@@ -2213,20 +2196,16 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           (x, y) =>
             y.deletedAt.localeCompare(x.deletedAt) || y.id.localeCompare(x.id),
         );
-      const foldersOn = Boolean(me.flags["folders.enabled"]);
-      const trashedFolders = foldersOn
-        ? folders.trashedFolders(spaceId)
-        : undefined;
+      const trashedFolders = folders.trashedFolders(spaceId);
       const folderCursor = q.get("folderCursor");
       const artifactCursor = q.get("cursor");
       const pageJson =
-        foldersOn && folderCursor && !artifactCursor
+        folderCursor && !artifactCursor
           ? { items: [] as TrashItem[], nextCursor: null as string | null }
           : ((await paginate(items, q).json()) as {
               items: TrashItem[];
               nextCursor: string | null;
             });
-      if (!foldersOn) return HttpResponse.json(pageJson);
       const limit = p.data.limit;
       const allFolders = trashedFolders ?? [];
       if (artifactCursor && !folderCursor) {

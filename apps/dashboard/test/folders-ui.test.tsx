@@ -49,24 +49,11 @@ function enableFolders(
 ) {
   const handlers = createHandlers({
     hosted: Boolean(opts.hosted),
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true, ...opts.flags },
+    seedFolders: true,
+    flags: { ...DEFAULT_RUNTIME_FLAGS, ...opts.flags },
   });
   server.use(...handlers);
 }
-
-/** Kill-switch: folders.enabled is GA (on by default); pin it off. */
-const foldersOff = <M extends { flags: typeof DEFAULT_RUNTIME_FLAGS }>(
-  m: M,
-) => ({
-  ...m,
-  flags: { ...m.flags, "folders.enabled": false },
-});
-
-/** Serves /me with folders.enabled pinned off (kill-switch). */
-const pinFoldersOff = () =>
-  server.use(
-    http.get("*/api/v1/me", () => HttpResponse.json(foldersOff(fixtures.me))),
-  );
 
 it("moveArtifactFolderRequest sends separate preview and commit POSTs, including moves back to root", async () => {
   enableFolders();
@@ -93,7 +80,7 @@ it("moveArtifactFolderRequest sends separate preview and commit POSTs, including
 });
 
 describe("Folders UI (#1499 Slice 1 PR 5)", () => {
-  it("folders.enabled on by default (GA): the first folder request waits for /me", async () => {
+  it("the first folder request waits for /me", async () => {
     const order: string[] = [];
     server.events.on("response:mocked", ({ request }) => {
       if (new URL(request.url).pathname === R.me) order.push("me:done");
@@ -107,58 +94,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     expect(order.indexOf("me:done")).toBeLessThan(order.indexOf("folders"));
   });
 
-  describe("when folders.enabled is false (kill-switch)", () => {
-    beforeEach(pinFoldersOff);
-
-    it("renders zero folder UI on Library and fires zero /api/v1/folders calls", async () => {
-      mount("/");
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      expect(
-        screen.queryByRole("button", { name: /new folder/i }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("navigation", { name: "My Artifacts" }),
-      ).not.toBeInTheDocument();
-      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
-    });
-
-    it("fails closed on /f/:folderId with Not Found and zero folder API calls", async () => {
-      mount("/f/FldQ4Launch00001");
-      await screen.findByRole("heading", { level: 1, name: /not found/i });
-      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
-    });
-
-    it("does not request ?inherited=1 on artifact Share panel", async () => {
-      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
-      await screen.findByRole("heading", { name: "People" });
-      expect(
-        seen.filter((u) => u.searchParams.get("inherited") === "1"),
-      ).toEqual([]);
-    });
-
-    it("keeps loose shared files reachable and renders no transition banner on hosted installs", async () => {
-      mountHosted("/", true, foldersOff);
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      const spacesNav = await screen.findByRole("navigation", {
-        name: "Shared folders",
-      });
-      expect(
-        within(spacesNav).getByRole("link", { name: "Engineering" }),
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByRole("navigation", { name: "Team folders" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("navigation", { name: "My Artifacts" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByText("Spaces are now team folders"),
-      ).not.toBeInTheDocument();
-      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
-    });
-  });
-
-  describe("when folders.enabled is true", () => {
+  describe("folders workspace", () => {
     it("renders rail folder tree, expands chevrons, and auto-expands along the active path", async () => {
       enableFolders();
       mount("/");
@@ -549,47 +485,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       }
     });
 
-    it("immediately unmounts open FolderNameDialog and hides Share inherited rows on live folders.enabled true -> false transition", async () => {
-      enableFolders();
-      mount("/");
-
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      fireEvent.click(
-        await screen.findByRole("button", { name: /New folder/i }),
-      );
-      await screen.findByRole("dialog", { name: "New folder" });
-
-      // Flip folders.enabled -> false mid-session.
-      server.use(
-        ...createHandlers({
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
-        }),
-      );
-      await lastClient.invalidateQueries({ queryKey: ["me"] });
-
-      await waitFor(() => {
-        expect(
-          screen.queryByRole("dialog", { name: "New folder" }),
-        ).not.toBeInTheDocument();
-      });
-
-      // Now test Share panel inherited rows disappearing on true -> false flip.
-      enableFolders();
-      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
-      await screen.findByText("from Q4 Launch");
-
-      server.use(
-        ...createHandlers({
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
-        }),
-      );
-      await lastClient.invalidateQueries({ queryKey: ["me"] });
-
-      await waitFor(() => {
-        expect(screen.queryByText("from Q4 Launch")).not.toBeInTheDocument();
-      });
-    });
-
     it("shows explicit error with Retry in FolderShareDialog and Share panel when inherited shares fail, and paginates with Load more", async () => {
       enableFolders();
       let failInherited = true;
@@ -758,7 +653,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).toBeEnabled();
     });
 
-    it("cancels scheduled folder query retries when folders.enabled flips false mid-session", async () => {
+    it("cancels scheduled folder query retries when /me loses authentication mid-session", async () => {
       vi.useFakeTimers();
       try {
         let fetches = 0;
@@ -800,7 +695,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         };
         qc.setQueryData(qk.me, {
           ...baseMe,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+          flags: { ...DEFAULT_RUNTIME_FLAGS },
         });
 
         function Probe() {
@@ -817,12 +712,9 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         await firstFetch;
         expect(fetches).toBe(1);
 
-        // Flip folders.enabled off before the retry timer fires.
+        // Clear /me session (sign-out / 401) before the retry timer fires.
         act(() => {
-          qc.setQueryData(qk.me, {
-            ...baseMe,
-            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
-          });
+          qc.setQueryData(qk.me, null);
         });
 
         // Advance well past retryDelay; zero additional /api/v1/folders fetches may occur.
@@ -905,10 +797,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         auth: m.auth
           ? { ...m.auth, readOnly: true, cap: "plan" as const }
           : m.auth,
-        flags: {
-          ...m.flags,
-          "folders.enabled": true,
-        },
       });
       const cappedPersonalForMe = (userId: string) => ({
         ...cappedPersonalArt,
@@ -1291,7 +1179,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         auth: { readOnly: false, cap: null },
         personalSpaceId: "usr_demo",
         spaces: [],
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        flags: { ...DEFAULT_RUNTIME_FLAGS },
       });
 
       function DualObservers({
@@ -1413,17 +1301,14 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(firstAttempts).toBe(1);
     });
 
-    it("hides the empty-space banner when folders.enabled is true and the space has top-level folders", async () => {
+    it("hides the empty-space banner when the space has top-level folders", async () => {
       let personalId = "";
       mountHosted(
         "/",
         true,
         (m) => {
           personalId = m.personalSpaceId ?? m.user.id;
-          return {
-            ...m,
-            flags: { ...m.flags, "folders.enabled": true },
-          };
+          return m;
         },
         [
           http.get(`*${R.artifacts}`, () =>
@@ -1452,37 +1337,29 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
 
       // Navigate into Personal space explicitly where "Only you can see what's here" would appear if empty.
       await waitFor(() => expect(personalId).toBeTruthy());
-      mountHosted(
-        `/?space=${personalId}`,
-        true,
-        (m) => ({
-          ...m,
-          flags: { ...m.flags, "folders.enabled": true },
-        }),
-        [
-          http.get(`*${R.artifacts}`, () =>
-            HttpResponse.json({ items: [], nextCursor: null }),
-          ),
-          http.get(`*${R.folders}`, () =>
-            HttpResponse.json({
-              items: [
-                {
-                  id: "FldSharedTop0001",
-                  spaceId: personalId,
-                  parentId: null,
-                  name: "Shared Folder",
-                  kind: "normal",
-                  depth: 1,
-                  createdAt: new Date().toISOString(),
-                  updatedAt: new Date().toISOString(),
-                  deletedAt: null,
-                },
-              ],
-              nextCursor: null,
-            }),
-          ),
-        ],
-      );
+      mountHosted(`/?space=${personalId}`, true, undefined, [
+        http.get(`*${R.artifacts}`, () =>
+          HttpResponse.json({ items: [], nextCursor: null }),
+        ),
+        http.get(`*${R.folders}`, () =>
+          HttpResponse.json({
+            items: [
+              {
+                id: "FldSharedTop0001",
+                spaceId: personalId,
+                parentId: null,
+                name: "Shared Folder",
+                kind: "normal",
+                depth: 1,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            nextCursor: null,
+          }),
+        ),
+      ]);
 
       const main = await screen.findByRole("main");
       await within(main).findByRole("link", { name: "Shared Folder" });
@@ -1652,10 +1529,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       server.use(
         ...createHandlers({
           hosted: false,
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            "folders.enabled": true,
-          },
+          seedFolders: true,
         }),
       );
       mount("/f/FldQ4Launch00001?view=list");
@@ -2306,7 +2180,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).toBeInTheDocument();
     });
 
-    it("#4198 / #4223: /search?q=...&folderId=... supports folder scope chip when folders.enabled is on and ignores folderId when off", async () => {
+    it("#4198 / #4223: /search?q=...&folderId=... supports folder scope chip and removes it on click", async () => {
       enableFolders();
       const router = mount("/search?q=Meeting&folderId=FldQ4Launch00001");
       expect(
@@ -2330,40 +2204,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         expect(router.state.location.searchStr).not.toContain("folderId=");
       });
       expect(document.querySelector("[data-scope-chip]")).toBeNull();
-    });
-
-    it("#4198 / #4223: /search?q=...&folderId=... and /f/:folderId fail closed with zero folder chip or folder requests when folders.enabled is off", async () => {
-      pinFoldersOff();
-      const folderCalls: string[] = [];
-      const searchCalls: string[] = [];
-      server.events.on("request:start", ({ request }) => {
-        if (request.url.includes("/api/v1/folders"))
-          folderCalls.push(request.url);
-        if (request.url.includes("/api/v1/search"))
-          searchCalls.push(request.url);
-      });
-      mount("/search?q=Meeting&folderId=FldQ4Launch00001");
-      expect(
-        await screen.findByRole("heading", {
-          level: 1,
-          name: "Page not found",
-        }),
-      ).toBeInTheDocument();
-      expect(document.querySelector("[data-folder-scope-chip]")).toBeNull();
-      expect(document.querySelector("[data-scope-chip]")).toBeNull();
-      expect(folderCalls).toEqual([]);
-      expect(searchCalls).toEqual([]);
-
-      cleanup();
-      mount("/f/FldQ4Launch00001");
-      expect(
-        await screen.findByRole("heading", {
-          level: 1,
-          name: "Page not found",
-        }),
-      ).toBeInTheDocument();
-      expect(document.querySelector("[data-scope-chip]")).toBeNull();
-      expect(folderCalls).toEqual([]);
     });
 
     it("#4223: Backspace in an empty folder-scoped /search box returns to Library unscoped and focused", async () => {

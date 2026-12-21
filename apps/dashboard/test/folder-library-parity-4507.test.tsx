@@ -11,9 +11,9 @@ const enable = () =>
   server.use(
     ...createHandlers({
       hosted: false,
+      seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": true,
       },
     }),
   );

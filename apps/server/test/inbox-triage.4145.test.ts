@@ -44,12 +44,7 @@ import { api, deferred, login } from "./helpers.js";
 
 const app = createApp();
 const E = env as unknown as Env;
-const E_ON = {
-  ...E,
-  FLAG_OVERRIDES: "inbox.search_v2=true",
-} as Env;
-// Kill-switch: inbox.search_v2 is GA (default on), so off must be explicit.
-const E_OFF = { ...E, FLAG_OVERRIDES: "inbox.search_v2=false" } as Env;
+const E_ON = { ...E } as Env;
 const tag = newId().slice(0, 6).toLowerCase();
 
 // Keep the initial charge and the capped retry in the same UTC minute.
@@ -149,52 +144,6 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     alice = await mk("s2-alice");
     bob = await mk("s2-bob");
     guest = await mk("s2-guest", "guest");
-  });
-
-  // ----------------------------------------------------------------- Flag off
-  it("fails closed with 404 on ALL new routes when inbox.search_v2 is OFF", async () => {
-    const probes: { method: string; path: string; body?: unknown }[] = [
-      { method: "GET", path: R.inboxFilters },
-      {
-        method: "POST",
-        path: R.inboxFilters,
-        body: { name: "Unread", query: "is:unread" },
-      },
-      {
-        method: "PATCH",
-        path: R.inboxFilter("f_nonexistent"),
-        body: { name: "Renamed" },
-      },
-      { method: "DELETE", path: R.inboxFilter("f_nonexistent") },
-      {
-        method: "POST",
-        path: R.inboxBulk,
-        body: { action: "read", itemIds: ["item_1"] },
-      },
-      {
-        method: "POST",
-        path: R.inboxBulk,
-        body: { action: "unread", itemIds: ["item_1"] },
-      },
-    ];
-
-    for (const p of probes) {
-      for (const auth of [alice.cookie, alice.pat, alice.readPat, null]) {
-        const res = await api(
-          app,
-          p.path,
-          auth,
-          { method: p.method, ...(p.body ? { body: p.body } : {}) },
-          E_OFF,
-        );
-        expect(res.status, `${p.method} ${p.path} (auth=${!!auth})`).toBe(404);
-      }
-    }
-
-    // Existing /api/v1/me/inbox stays untouched.
-    expect((await api(app, R.meInbox, alice.cookie, {}, E_OFF)).status).toBe(
-      200,
-    );
   });
 
   // ------------------------------------------------ Authn, CSRF, PAT, Guest
