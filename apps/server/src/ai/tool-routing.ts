@@ -7,7 +7,9 @@ import {
 } from "@oa/shared";
 import { docsAvailable } from "../services/docs-available.js";
 import { spacesOn } from "../services/spaces.js";
+import { removeSlotInput, withdrawInput } from "./ask-change.js";
 import type { assistant } from "./assistant-stub.js";
+import { attachInput, attachmentAvailable } from "./attachment.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
 import { busToolDefinition, isBusRead } from "./bus-reads.js";
@@ -22,6 +24,7 @@ import { isMove, movePreviewTool } from "./move-preview.js";
 import { recordCreationTool } from "./record-create.js";
 import { deleteInput } from "./record-delete.js";
 import { restoreAvailable } from "./restore.js";
+import { signatureAvailable } from "./signature-preview.js";
 import {
   type CatalogTool,
   connectorSource,
@@ -79,6 +82,60 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (
+      t.registry === "mcp" &&
+      (t.name === "request_signatures" ||
+        t.name === "withdraw_signature_request")
+    ) {
+      if (!ctx.agent.hosted || !ctx.artifactId || !signatureAvailable(flags))
+        return [];
+      const description =
+        t.name === "request_signatures"
+          ? "Request private owner review to freeze this private page revision and post signer emails on the page. Omit parties to read HTML signer hints. Invitations need a second owner decision. Never repeat signer details in replies."
+          : "Request private owner review to withdraw one pending signature request on this private page. Sent mail cannot be recalled. Never repeat signer details in replies.";
+      return [{ ...t, description, summary: description }];
+    }
+    if (
+      t.registry === "mcp" &&
+      (t.name === "attach_artifact" || t.name === "detach_artifact")
+    ) {
+      const add = t.name === "attach_artifact";
+      const description = add
+        ? "Request owner review to link an existing private page to the current private page or change a link label. Omit label for an unlabelled new link. Explicit null clears a label. Do not copy private details into replies."
+        : "Request owner review to remove a single link on this private page. Keep both pages and all permissions. Do not copy private details into replies.";
+      return ctx.agent.hosted && ctx.artifactId && attachmentAvailable(flags)
+        ? [
+            {
+              ...t,
+              description,
+              summary: description,
+              ...(add ? { schema: () => schemaFor(attachInput) } : {}),
+            },
+          ]
+        : [];
+    }
+    if (
+      t.registry === "mcp" &&
+      (t.name === "withdraw_ask" || t.name === "remove_ask_slot")
+    ) {
+      const withdraw = t.name === "withdraw_ask";
+      const description = withdraw
+        ? "Request private owner review to withdraw one unanswered Assistant Ask on this unshared page. No replacement, answer or notification. Never repeat the private question in your reply."
+        : "Request private owner review to remove one slot on this unshared page for an Assistant Ask on the same page. Its thread, answers and other placements remain. Never repeat private content.";
+      return ctx.artifactId && restoreAvailable(flags)
+        ? [
+            {
+              ...t,
+              description,
+              summary: description,
+              schema: () =>
+                withdraw
+                  ? schemaFor(withdrawInput)
+                  : schemaFor(removeSlotInput),
+            },
+          ]
+        : [];
+    }
     if (t.registry === "mcp" && t.name === "artifact_data_delete") {
       const description =
         "Request one private Inbox decision to delete a single record written by the owner on the current unshared page. First call artifact_data_get in this turn. Pass pageVersion as expectedVersion and doc.updatedAt as expectedUpdatedAt. Only the owner can approve. Do not copy private values into replies.";

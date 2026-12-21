@@ -21,7 +21,6 @@ export function moveEnabled(flags: RuntimeFlags, bulk: boolean) {
     flags[HOSTED_AI_FLAG] &&
     flags[AI_TOOL_SEARCH_FLAG] &&
     flags[AI_GUARDED_AUTHORING_FLAG] &&
-    flags["folders.enabled"] &&
     (!bulk || flags[BULK_MCP_MOVE_FLAG])
   );
 }

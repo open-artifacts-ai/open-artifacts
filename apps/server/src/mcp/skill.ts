@@ -34,7 +34,6 @@ import {
   coreFormatHabits,
   docFormatLine,
   type FormatFeatures,
-  foldersPublishingLine,
   planText,
   slidesFormatLine,
 } from "./instructions.js";
@@ -118,7 +117,6 @@ export function formatFeaturesOf(
     docs,
     docCreation: docsCreationOpenFor(env, flags),
     slides: flags["slides.enabled"] === true,
-    folders: flags["folders.enabled"] === true,
     reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
     memory: flags[MEMORY_FLAG] === true,
     instanceConfig: flags[MCP_INSTANCE_CONFIG_FLAG] === true,
@@ -127,15 +125,11 @@ export function formatFeaturesOf(
 
 /** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
 const flagMemoKey = (f: FormatFeatures): string =>
-  `${f.docCreation ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}${f.instanceConfig ? 1 : 0}`;
+  `${f.docCreation ? 1 : 0}${f.slides ? 1 : 0}${f.instanceConfig ? 1 : 0}`;
 
 const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
   Boolean(
-    f.docCreation === false ||
-      f.docCreation ||
-      f.slides ||
-      f.folders ||
-      f.instanceConfig,
+    f.docCreation === false || f.docCreation || f.slides || f.instanceConfig,
   );
 
 /** Parts whose rendered output and ETag depend on runtime feature flags. */
@@ -162,7 +156,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|slides|folders|reactRuntime|github|bus|memory|instanceConfig)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|slides|reactRuntime|github|bus|memory|instanceConfig)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -190,7 +184,6 @@ export const applyFeatureGates = (
           | "docs"
           | "docCreation"
           | "slides"
-          | "folders"
           | "reactRuntime"
           | "memory"
           | "github"
@@ -360,7 +353,6 @@ const fillSkillTokens = (
         features.docCreation !== false,
       ),
       slidesFormat: slidesFormatLine(Boolean(features.slides)),
-      foldersLine: foldersPublishingLine(Boolean(features.folders)),
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.
@@ -497,7 +489,7 @@ export const skillPartEtag = (
       : flagAware && hasRuntimeFormatFlag(features)
         ? fnv(
             part === "files"
-              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
+              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}`
               : `${baseHash}\0tools\0${flagMemoKey(features)}`,
           )
         : baseHash;

@@ -111,8 +111,7 @@ export async function followDecisions(
     )
       throw missing();
   } else if (scope === "folder") {
-    const folder =
-      flags["folders.enabled"] && (await folderLevel(env, caller, id));
+    const folder = await folderLevel(env, caller, id);
     if (!folder || folder.folder.kind === "sealed") throw missing();
   } else {
     try {
@@ -221,10 +220,9 @@ export async function decisionFollowers(
   const flags = await flagsFor(env, caller);
   if (!flags["asks.decision_subscriptions"]) return [];
   const page = access.artifact;
-  const folders =
-    flags["folders.enabled"] && page.folderId
-      ? await pageFolderRefs(env, caller, page)
-      : null;
+  const folders = page.folderId
+    ? await pageFolderRefs(env, caller, page)
+    : null;
   const space =
     page.spaceId === caller.user.id || access.spaceRank > 0
       ? page.spaceId

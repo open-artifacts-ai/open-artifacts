@@ -175,7 +175,6 @@ export function FolderView({ folderId }: { folderId: string }) {
   const me = useMe();
   const hosted = useHosted();
   const { spaces, personalSpaceId, soloPaused } = hosted;
-  const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as FolderSearch;
@@ -281,13 +280,12 @@ export function FolderView({ folderId }: { folderId: string }) {
 
   // Strictly gate every folder action on server-computed `folder.can.*` (fail closed when absent).
   const can = folder?.can;
-  const canRename = foldersEnabled && Boolean(can?.rename);
-  const canMove = foldersEnabled && Boolean(can?.move);
-  const canShare = foldersEnabled && Boolean(can?.share);
-  const canTrash = foldersEnabled && Boolean(can?.trash);
-  const canCreateFolder = foldersEnabled && Boolean(can?.createFolder);
-  const canCreatePage =
-    foldersEnabled && !soloPaused && Boolean(can?.createPage);
+  const canRename = Boolean(can?.rename);
+  const canMove = Boolean(can?.move);
+  const canShare = Boolean(can?.share);
+  const canTrash = Boolean(can?.trash);
+  const canCreateFolder = Boolean(can?.createFolder);
+  const canCreatePage = !soloPaused && Boolean(can?.createPage);
   const projects = useProjectLinks(
     canCreatePage &&
       isPersonal &&
@@ -902,7 +900,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       {/* Dialogs */}
-      {foldersEnabled && dialog?.kind === "new" && (
+      {dialog?.kind === "new" && (
         <FolderNameDialog
           mode="create"
           parentId={dialog.parentId ?? folder.id}
@@ -910,14 +908,14 @@ export function FolderView({ folderId }: { folderId: string }) {
           onClose={() => setDialog(null)}
         />
       )}
-      {foldersEnabled && dialog?.kind === "rename" && (
+      {dialog?.kind === "rename" && (
         <FolderNameDialog
           mode="rename"
           folder={dialog.folder}
           onClose={() => setDialog(null)}
         />
       )}
-      {foldersEnabled && dialog?.kind === "move" && (
+      {dialog?.kind === "move" && (
         <FolderMoveDialog
           target={{
             kind: "folder",
@@ -930,7 +928,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           onClose={() => setDialog(null)}
         />
       )}
-      {foldersEnabled && dialog?.kind === "merge" && (
+      {dialog?.kind === "merge" && (
         <FolderMergeDialog
           source={{
             id: dialog.folder.id,
@@ -948,13 +946,13 @@ export function FolderView({ folderId }: { folderId: string }) {
           }}
         />
       )}
-      {foldersEnabled && dialog?.kind === "share" && (
+      {dialog?.kind === "share" && (
         <FolderShareDialog
           folder={dialog.folder}
           onClose={() => setDialog(null)}
         />
       )}
-      {foldersEnabled && dialog?.kind === "trash" && (
+      {dialog?.kind === "trash" && (
         <ConfirmDialog
           open
           onClose={() => setDialog(null)}

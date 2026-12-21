@@ -14,7 +14,7 @@ const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
-const FLAGS_DND = "flags=folders.enabled";
+const FLAGS_DND = "folders=1";
 
 type DropLog = { prevented: boolean }[];
 

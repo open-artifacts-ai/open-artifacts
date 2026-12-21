@@ -12,7 +12,7 @@ const project = "github.com/open-artifacts-ai/open-artifacts";
 const projects = "/agents/projects";
 const path = `*${R.folderProjectLinks}`;
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
-function fixture(on = true, folders = true) {
+function fixture(on = true) {
   const links = new Map<string, FolderProjectLink>();
   const counts: Record<string, number> = {};
   function set(namespace: string, id = folderId, folderTrashed = false) {
@@ -30,9 +30,9 @@ function fixture(on = true, folders = true) {
   server.use(
     ...createHandlers({
       bus: true,
+      seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": folders,
         "folders.project_links": on,
         "agents.consolidated_view": true,
       },
@@ -90,20 +90,14 @@ it("hides folder controls and sends no link request when off", async () => {
   expect(screen.queryByText("Auto-filing from")).toBeNull();
   expect(seen.some((r) => r.path === R.folderProjectLinks)).toBe(false);
 });
-it.each([
-  [false, true],
-  [true, false],
-])(
-  "hides Projects controls if either rollout is off (%s, %s)",
-  async (on, folders) => {
-    fixture(on, folders);
-    const seen = calls();
-    mount(projects);
-    await screen.findByRole("table", { name: "Namespaces" });
-    expect(screen.queryByText("Files into")).toBeNull();
-    expect(seen.some((r) => r.path === R.folderProjectLinks)).toBe(false);
-  },
-);
+it("hides Projects controls when folders.project_links is off", async () => {
+  fixture(false);
+  const seen = calls();
+  mount(projects);
+  await screen.findByRole("table", { name: "Namespaces" });
+  expect(screen.queryByText("Files into")).toBeNull();
+  expect(seen.some((r) => r.path === R.folderProjectLinks)).toBe(false);
+});
 it("links from the menu, asks again after a partial move, and pins each batch to the chosen folder", async () => {
   const { counts } = fixture();
   counts[project] = 523;

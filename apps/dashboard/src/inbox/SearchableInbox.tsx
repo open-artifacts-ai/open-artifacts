@@ -484,12 +484,10 @@ function RowIcon({ name }: { name: keyof typeof rowIcons }) {
 function RowMetadata({
   item,
   groupedChild,
-  foldersEnabled,
   onClickProject,
 }: {
   item: InboxSearchItem;
   groupedChild?: boolean;
-  foldersEnabled: boolean;
   onClickProject: (label: string) => void;
 }) {
   const pageName =
@@ -516,7 +514,7 @@ function RowMetadata({
   // A waiting status can outlive the machine's socket.
   const ms = away || item.liveBucket === "away" ? undefined : waitMs(item);
   const until = item.snoozedUntil ? new Date(item.snoozedUntil) : null;
-  const folder = foldersEnabled ? item.folder?.name : undefined;
+  const folder = item.folder?.name;
   const project = item.project?.label ? item.project : null;
   const sameLocation =
     folder && project && locationKey(folder) === locationKey(project.label);
@@ -639,7 +637,6 @@ function InboxRow({
   selected,
   groupedChild,
   selectDisabled,
-  foldersEnabled,
   snoozeMenuOpen,
   snoozeMenuId,
   snoozeFirstItemRef,
@@ -658,7 +655,6 @@ function InboxRow({
   selected: boolean;
   groupedChild?: boolean;
   selectDisabled?: boolean;
-  foldersEnabled: boolean;
   snoozeMenuOpen: boolean;
   snoozeMenuId: string;
   snoozeFirstItemRef?: (el: HTMLButtonElement | null) => void;
@@ -758,6 +754,9 @@ function InboxRow({
       ) : item.systemAsk?.kind === "assistant_memory_forget" ||
         item.systemAsk?.kind === "assistant_version_restore" ||
         item.systemAsk?.kind === "assistant_design_undo" ||
+        item.systemAsk?.kind === "assistant_ask_change" ||
+        item.systemAsk?.kind === "assistant_signature" ||
+        item.systemAsk?.kind === "assistant_attachment" ||
         item.systemAsk?.kind === "assistant_record_delete" ? (
         <div className="oa-ib-row-body">
           <PrivateReview systemAsk={item.systemAsk} />
@@ -799,7 +798,6 @@ function InboxRow({
           <RowMetadata
             item={item}
             groupedChild={groupedChild}
-            foldersEnabled={foldersEnabled}
             onClickProject={onClickProject}
           />
         </div>
@@ -976,7 +974,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   useDocumentTitle(trayOpen ? null : "Inbox");
   const navigate = useNavigate();
   const openHref = useOpenHref(tray.open);
-  const foldersEnabled = useFlag("folders.enabled");
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const userId = me?.user.id ?? null;
@@ -1222,8 +1219,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   // Contextual autocomplete + live async facets
   const acCtx = useMemo(
-    () => getAutocompleteContext(inputText, cursorPos, foldersEnabled),
-    [inputText, cursorPos, foldersEnabled],
+    () => getAutocompleteContext(inputText, cursorPos),
+    [inputText, cursorPos],
   );
 
   const facetNeedle = acCtx.mode === "value" ? acCtx.valuePrefix : "";
@@ -1258,7 +1255,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       q: activeFacetKind === "folder" ? debouncedFacetNeedle : "",
       scope: searchScope,
     },
-    acOpen && foldersEnabled && activeFacetKind === "folder",
+    acOpen && activeFacetKind === "folder",
   );
 
   const projectFacets = useInboxFacets(
@@ -1272,7 +1269,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const { leftOptions, rightOptions, allOptions, facetsLoading } =
     useMemo(() => {
-      const staticOpts = getStaticSuggestions(acCtx, foldersEnabled);
+      const staticOpts = getStaticSuggestions(acCtx);
       if (acCtx.mode === "root") {
         const right: AutocompleteOption[] = [];
         for (const f of (fromFacets.data?.facets ?? []).slice(0, 3)) {
@@ -1354,7 +1351,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     }, [
       acCtx,
       activeFacetKind,
-      foldersEnabled,
       isFacetDebouncing,
       fromFacets.data,
       fromFacets.isFetching,
@@ -2753,7 +2749,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         focused={item.id === focusedRowId}
         selected={selectedIds.has(item.id)}
         selectDisabled={triageDisabled}
-        foldersEnabled={foldersEnabled}
         snoozeMenuOpen={rowSnoozeOpen}
         snoozeMenuId={`${snoozeMenuId}-row-${item.id}`}
         snoozeFirstItemRef={(el) => {
@@ -2921,7 +2916,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     ? `${loadedCount} of ${totalInGroup} items`
                     : `${totalInGroup} ${totalInGroup === 1 ? "item" : "items"}`}
                 </span>
-                {foldersEnabled && grp.folder && (
+                {grp.folder && (
                   <span className="oa-ib-pill oa-ib-pill-muted">
                     {grp.folder.name}
                   </span>
@@ -3780,9 +3775,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                       ? "Live Folders"
                       : activeFacetKind === "project"
                         ? "Live Projects"
-                        : foldersEnabled
-                          ? "Live Facets (Agents · Pages · Folders)"
-                          : "Live Facets (Agents · Pages)"}
+                        : "Live Facets (Agents · Pages · Folders)"}
                 </div>
                 {facetsLoading && rightOptions.length === 0 ? (
                   <div className="oa-ib-ac-empty">Loading facets…</div>

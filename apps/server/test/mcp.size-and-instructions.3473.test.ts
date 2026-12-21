@@ -1204,8 +1204,7 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
       ["none", {}],
       ["docs", { docs: true }],
       ["slides", { slides: true }],
-      ["folders", { folders: true }],
-      ["all", { docs: true, slides: true, folders: true }],
+      ["all", { docs: true, slides: true }],
     ];
     for (const plan of ["free", "paid"] as const) {
       for (const spaces of [false, true]) {

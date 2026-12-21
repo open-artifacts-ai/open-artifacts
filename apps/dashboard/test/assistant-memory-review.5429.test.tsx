@@ -53,6 +53,8 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "memory.enabled": true,
       "ai.workspace_reads": true,
       "design.enabled": true,
+      "artifacts.attachments": true,
+      "artifacts.esigning": true,
       [off]: false,
     },
   });
@@ -657,3 +659,368 @@ it("never displays a mixed Memory or record request", () => {
   const mixed = { ...fixture(), recordReview: removalFixture().recordReview };
   expect(mount(mixed).container.textContent).toBe("");
 });
+
+function askFixture(slot: boolean): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "ask_change_Wa9fT3p7Qe2Ls5hN",
+    kind: "assistant_ask_change",
+    ask: {
+      ...base.ask,
+      question: slot ? "Remove this placement?" : "Withdraw this Ask?",
+    },
+    askReview: {
+      pageId: "L4qZ7eN8uS6jH3cP",
+      title: "Launch checklist",
+      workspace: "acme.open-artifacts.app:8443",
+      currentVersion: 12,
+      threadId: "9Kd3mXc7KpR4tWbZ",
+      commentId: "Bd4mXc7KpR4tWbZ9",
+      question: "<script>Should we open early access on Thursday?",
+      operation: slot
+        ? { name: "remove_ask_slot", key: "launch-decision" }
+        : { name: "withdraw_ask" },
+      state: "proposal",
+    },
+  };
+}
+
+it.each([true, false])(
+  "shows the full Ask separately and recovers only the original operation (slot=%s)",
+  async (slot) => {
+    const card = askFixture(slot);
+    if (!card.askReview) throw Error();
+    const receipt: SystemAsk = {
+      ...card,
+      ask: {
+        ...card.ask,
+        closed: true,
+        answer: {
+          by: owner,
+          typed: true,
+          at: new Date().toISOString(),
+          optionId: "approve_once",
+          yes: true,
+        },
+      },
+      askReview: { ...card.askReview, state: "completed" },
+    };
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+    const view = mount(card);
+    for (const text of [
+      card.ask.question,
+      card.askReview.threadId,
+      card.askReview.commentId,
+      card.askReview.question,
+      "Request Wa9fT3p7Qe2Ls5hN",
+      slot ? "launch-decision" : "Assistant · Unanswered at review",
+      slot ? "On this page" : "Nobody will be notified.",
+    ])
+      expect(view.container.textContent).toContain(text);
+    expect(view.container.querySelector("script,a")).toBeNull();
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    expect(
+      await screen.findByText(
+        slot
+          ? "Placement removed. The original Ask, its answers and other placements are unchanged."
+          : "Ask withdrawn. It remains in the thread and can no longer be answered.",
+      ),
+    ).toBeTruthy();
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["action", "key", "question", "threadId", "commentId"])(
+  "refuses a receipt with changed %s",
+  async (field) => {
+    const card = askFixture(true);
+    const next = structuredClone(card);
+    const r = next.askReview;
+    if (!r) throw Error();
+    if (field === "action") r.operation = { name: "withdraw_ask" };
+    else if (field === "key")
+      r.operation = { name: "remove_ask_slot", key: "changed" };
+    else if (
+      field === "threadId" ||
+      field === "commentId" ||
+      field === "question"
+    )
+      r[field] += "x";
+    vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+      systemAsk: next,
+      result: {},
+    });
+    const view = mount(card);
+    fireEvent.click(screen.getByText("Approve once"));
+    await waitFor(() => expect(view.container.textContent).toBe(""));
+  },
+);
+it.each([
+  "other",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "asks.system",
+])("hides private Ask reviews for %s", (off) => {
+  expect(
+    mount(askFixture(true), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe("");
+});
+
+function linkFixture(
+  mode: "link" | "change" | "clear" | "remove" = "change",
+): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "attachment_La7kP2s8mQ4zV6tN",
+    kind: "assistant_attachment",
+    ask: {
+      ...base.ask,
+      options: [
+        {
+          id: "approve_once",
+          label: "Approve once",
+          action: mode === "remove" ? "delete" : "command",
+        },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+    attachmentReview: {
+      workspace: "acme.open-artifacts.app",
+      state: "proposal",
+      parent: { id: "L4qZ7eN8uS6jH3cP", title: "Launch", version: 12 },
+      child: { id: "U7jd4LzQ8fK5x3aB", title: "<script>Notes", version: 7 },
+      before:
+        mode === "link" ? null : { label: mode === "clear" ? "Notes" : null },
+      after:
+        mode === "remove"
+          ? null
+          : { label: mode === "clear" ? null : "No label" },
+    },
+  };
+}
+it.each(["link", "change", "remove", "clear"] as const)(
+  "shows exactly the reviewed pages and label states for %s",
+  async (mode) => {
+    const card = linkFixture(mode);
+    const r = card.attachmentReview;
+    if (!r) throw Error();
+    const receipt: SystemAsk = {
+      ...card,
+      ask: {
+        ...card.ask,
+        closed: true,
+        answer: {
+          by: owner,
+          typed: true,
+          at: new Date().toISOString(),
+          optionId: "approve_once",
+          yes: true,
+        },
+      },
+      attachmentReview: { ...r, state: "completed" },
+    };
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+    const view = mount(card);
+    for (const text of [
+      r.parent.id,
+      r.child.id,
+      r.child.title,
+      "Request La7kP2s8mQ4zV6tN",
+      mode === "link" ? "No link" : "No label",
+      mode === "remove"
+        ? "No link"
+        : mode === "clear"
+          ? "Clear this link’s label?"
+          : "“No label”",
+    ])
+      expect(view.container.textContent).toContain(text);
+    expect(view.container.querySelector("script,a")).toBeNull();
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    await screen.findByText("Action completed");
+    if (mode === "clear")
+      expect(view.container.textContent).toContain(
+        "Label cleared. The link and both pages were kept.",
+      );
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);
+it.each(["before", "after", "parent", "child", "title", "workspace"])(
+  "refuses a link receipt with a changed %s",
+  async (key) => {
+    const card = linkFixture();
+    const next = structuredClone(card);
+    const r = next.attachmentReview;
+    if (!r) throw Error();
+    if (key === "parent") r.parent.version++;
+    if (key === "child") r.child.id = "L4qZ7eN8uS6jH3cP";
+    if (key === "title") r.child.title = "Changed";
+    if (key === "before") r.before = null;
+    if (key === "after") r.after = { label: "Changed" };
+    if (key === "workspace") r.workspace = "example.test";
+    vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+      systemAsk: next,
+      result: {},
+    });
+    const view = mount(card);
+    fireEvent.click(screen.getByText("Approve once"));
+    await waitFor(() => expect(view.container.textContent).toBe(""));
+  },
+);
+it.each([
+  "artifacts.attachments",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "asks.system",
+])("hides link review without %s", (flag) =>
+  expect(mount(linkFixture(), "owner", flag).container.textContent).toBe(""),
+);
+function signingFixture(withdraw = false): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "signature_Cr8sJ6x9Yp3Na2Wv",
+    kind: "assistant_signature",
+    ask: {
+      ...base.ask,
+      question: withdraw
+        ? "Withdraw this pending request?"
+        : "Create this signature request?",
+      options: [
+        {
+          id: "approve_once",
+          label: "Approve once",
+          action: withdraw ? "delete" : "command",
+        },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+    signatureReview: {
+      workspace: "acme.open-artifacts.app",
+      state: "proposal",
+      page: { id: "L4qZ7eN8uS6jH3cP", title: "Service agreement", version: 12 },
+      requestId: withdraw ? "Qg6Yp2Ks8tL3Nc4W" : null,
+      title: null,
+      message: "<b>Line one</b>\nLine two",
+      parties: Array.from({ length: 25 }, (_, i) => ({
+        name: `Signer ${i + 1}`,
+        email: `signer${i}@example.com`,
+        role: "signer",
+        org: null,
+      })),
+    },
+  };
+}
+it.each([false, true])(
+  "shows the full signing proposal and checks status without retry (withdraw=%s)",
+  async (withdraw) => {
+    const card = signingFixture(withdraw);
+    const r = card.signatureReview;
+    if (!r) throw Error();
+    const receipt: SystemAsk = {
+      ...card,
+      ask: {
+        ...card.ask,
+        closed: true,
+        answer: {
+          by: owner,
+          typed: true,
+          at: new Date().toISOString(),
+          optionId: "approve_once",
+          yes: true,
+        },
+      },
+      signatureReview: { ...r, state: "completed" },
+    };
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+    const view = mount(card);
+    for (const text of [
+      r.page.id,
+      "Signer 25 of 25",
+      "signer24@example.com",
+      "Not supplied",
+      "<b>Line one</b>\nLine two",
+      "Request Cr8sJ6x9Yp3Na2Wv",
+      withdraw
+        ? "Qg6Yp2Ks8tL3Nc4W"
+        : "Sending invitations requires a separate confirmation.",
+    ])
+      expect(view.container.textContent).toContain(text);
+    expect(view.container.querySelector("code b,a")).toBeNull();
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    await screen.findByText("Action completed");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).toContain(
+      withdraw
+        ? "No further signatures can be added."
+        : "No invitations were sent.",
+    );
+  },
+);
+it.each([
+  "request",
+  "email",
+  "order",
+  "page",
+  "version",
+  "host",
+  "title",
+  "message",
+  "organization",
+  "role",
+])("refuses a signing receipt with a changed %s", async (key) => {
+  const card = signingFixture(true);
+  const next = structuredClone(card);
+  const r = next.signatureReview;
+  const first = r?.parties[0];
+  if (!r || !first) throw Error();
+  if (key === "request") r.requestId = null;
+  if (key === "order") r.parties.reverse();
+  if (key === "email") first.email = "elsewhere@example.org";
+  if (key === "role") first.role = "witness";
+  if (key === "organization") first.org = "Group";
+  if (key === "page") r.page.id = "U7jd4LzQ8fK5x3aB";
+  if (key === "version") r.page.version++;
+  if (key === "host") r.workspace = "example.org";
+  if (key === "title") r.title = "Changed";
+  if (key === "message") r.message = null;
+  vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+    systemAsk: next,
+    result: {},
+  });
+  const view = mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  await waitFor(() => expect(view.container.textContent).toBe(""));
+});
+it.each([
+  "other",
+  "artifacts.esigning",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "asks.system",
+])("hides private signing requests for %s", (off) =>
+  expect(
+    mount(signingFixture(), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe(""),
+);

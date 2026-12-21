@@ -248,7 +248,7 @@ describe("agentCatalog pure helpers (#4163)", () => {
 
 describe("Library header v2 (#4163)", () => {
   it("renders compact 1-row toolbar, hides legacy filter bars, and hides Team on solo workspaces", async () => {
-    withHeaderV2({ "folders.enabled": true });
+    withHeaderV2({});
     mount("/");
 
     const tablist = await screen.findByRole("tablist", {
@@ -887,7 +887,7 @@ describe("Library header v2 (#4163)", () => {
   });
 
   it("#4252: places Select inline in toolbar beside Filter with zero orphaned row below Folders and runs active selection mode", async () => {
-    withHeaderV2({ "folders.enabled": true }, {}, [
+    withHeaderV2({}, {}, [
       http.get(`*${R.folders}`, () =>
         HttpResponse.json({
           items: [

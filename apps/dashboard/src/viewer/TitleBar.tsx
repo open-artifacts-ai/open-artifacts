@@ -528,13 +528,11 @@ export function TitleBar({
   const [movingFolder, setMovingFolder] = useState(false);
   // Passive /me read via useHosted: never refetch a failed (anonymous) /me.
   const hosted = useHosted();
-  const foldersEnabled = useFlag("folders.enabled");
   const pin = useViewerPin(
     artifact,
     authed && !gone ? (meId ?? undefined) : undefined,
   );
   const canMoveFolder =
-    foldersEnabled &&
     authed &&
     !outsider &&
     canMoveArtifactToFolder(
@@ -611,7 +609,7 @@ export function TitleBar({
     pictureOnly,
     [
       artifact.title,
-      foldersEnabled ? (artifact.folder?.name ?? "") : "",
+      artifact.folder?.name ?? "",
       artifact.visibility,
       pin?.pinned,
       org,
@@ -639,7 +637,7 @@ export function TitleBar({
     barStageActive,
     [
       artifact.title,
-      foldersEnabled ? (artifact.folder?.name ?? "") : "",
+      artifact.folder?.name ?? "",
       artifact.visibility,
       pin?.pinned,
       org,
@@ -916,7 +914,6 @@ export function TitleBar({
         )}
         {!phone && !titleEditing && docSync}
         {!hideCompactPills &&
-          foldersEnabled &&
           authed &&
           artifact.folder &&
           (() => {

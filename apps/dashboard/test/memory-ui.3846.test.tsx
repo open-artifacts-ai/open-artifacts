@@ -389,7 +389,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
         configurable: true,
         value: { writeText },
       });
-      setFlags({ "memory.enabled": true, "folders.enabled": true });
+      setFlags({ "memory.enabled": true });
       server.use(
         http.get(`*${R.folders}`, () =>
           HttpResponse.json({ items: [makeSealedRoot()], nextCursor: null }),
@@ -442,7 +442,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   );
 
   it("when memory.enabled=false, FolderView hides a loaded/cached sealed memory folder behind Folder not found instead of rendering cached sealed contents", async () => {
-    setFlags({ "folders.enabled": true, "memory.enabled": false });
+    setFlags({ "memory.enabled": false });
     const root = makeSealedRoot({ memory: undefined });
     server.use(
       http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}`, () =>
@@ -470,7 +470,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("when memory.enabled=false, filters cached sealed subfolders out of FolderView and FolderTree", async () => {
-    setFlags({ "folders.enabled": true, "memory.enabled": false });
+    setFlags({ "memory.enabled": false });
     const normalParentId = "FldNormPar000001";
     const normalChildId = "FldNormChd000001";
     const normalParent: FolderDetail = {
@@ -549,7 +549,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("when memory.enabled=true, renders sealed Memory folder banner, 100,000-char always-on meter, Always-on blue badges + char counts, project subfolders, and no Share button", async () => {
-    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    setFlags({ "memory.enabled": true });
     const baseRoot = makeSealedRoot();
     const root = makeSealedRoot({
       memory: baseRoot.memory
@@ -660,7 +660,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("renders the project scope meter and scope-full cap warning", async () => {
-    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    setFlags({ "memory.enabled": true });
     const fullProject = makeSealedProject({
       memory: {
         scope: "project",
@@ -698,7 +698,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("limits the empty folder's setup instructions to users who can connect", async () => {
-    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    setFlags({ "memory.enabled": true });
     const emptyRoot = makeSealedRoot({
       memory: {
         scope: "global",
@@ -747,7 +747,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("sealed memory page Share panel renders locked notice with zero invite controls when memory.enabled=true", async () => {
-    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    setFlags({ "memory.enabled": true });
     const sealedArtifact: ArtifactSummary = {
       ...BASE_ARTIFACT,
       title: "Writing style: no em dashes, terse replies",

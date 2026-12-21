@@ -68,7 +68,6 @@ export function FolderShareDialog({
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
 
-  const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
   const memoryLocked = memoryEnabled && folder.kind === "sealed";
   const directQ = useFolderShares(folder.id, { enabled: !memoryLocked });
@@ -130,13 +129,11 @@ export function FolderShareDialog({
     }
   };
 
-  const directRows = foldersEnabled ? (directQ.data ?? []) : [];
-  const inheritedRows = foldersEnabled
-    ? (inheritedQ.data?.pages.flatMap((p) => p.inherited) ?? [])
-    : [];
+  const directRows = directQ.data ?? [];
+  const inheritedRows =
+    inheritedQ.data?.pages.flatMap((p) => p.inherited) ?? [];
   const loadError =
     directQ.isError || (inheritedQ.isError && !inheritedQ.isFetchNextPageError);
-  if (!foldersEnabled) return null;
 
   if (memoryLocked) {
     return (
