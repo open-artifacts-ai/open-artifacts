@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.595.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.594.0...v0.595.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review private page links and label changes in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5543](https://github.com/open-artifacts-ai/open-artifacts/issues/5543)) ([93e197c](https://github.com/open-artifacts-ai/open-artifacts/commit/93e197c1fb45a95c7c35dfa15161723b46542a9f))
+
 ## [0.594.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.593.0...v0.594.0) (2026-12-21)
 
 
