@@ -35,6 +35,11 @@ import { useMarkRead } from "../api/inbox-read";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
+import {
+  ContinuationNotice,
+  useContinuationRecipient,
+  visibleUpdate,
+} from "../inbox/ContinuationNotice";
 import { InstanceConfigAskCard } from "../inbox/InstanceConfigAskCard";
 import { PrivateReview } from "../inbox/PrivateReview";
 import { useWatchRecovery, WatchRecovery } from "../inbox/WatchRecovery";
@@ -124,6 +129,7 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   const me = state.status === "authed" ? state.me : null;
   const [open, setOpen] = useState(false);
   const list = useInbox(open && !!me?.inbox, { unreadOnly: true });
+  const recipient = useContinuationRecipient(list.isError ? null : me);
   // Focus and every minute while visible (#2512); Me.inbox also follows every list fetch and change here.
   useInboxCounts(!!me?.inbox);
   const phone = useMedia(PHONE);
@@ -148,7 +154,12 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   );
   const panel = list.inbox ? (
     <ForYouPanel
-      data={list.inbox}
+      data={{
+        ...list.inbox,
+        updates: list.inbox.updates.filter((item) =>
+          visibleUpdate(item, recipient),
+        ),
+      }}
       more={
         list.hasNextPage
           ? {
@@ -920,6 +931,11 @@ function Row({
               title
             )}
           </div>
+          {x.assistantLimit && (
+            <div className="-mr-7">
+              <ContinuationNotice detail={x.assistantLimit} close={close} />
+            </div>
+          )}
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
             {contextLine(x)}
             {away && isUnread && (

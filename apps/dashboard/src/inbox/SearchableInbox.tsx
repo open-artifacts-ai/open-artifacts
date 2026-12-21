@@ -77,6 +77,11 @@ import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
+import {
+  ContinuationNotice,
+  useContinuationRecipient,
+  visibleResults,
+} from "./ContinuationNotice";
 import { InboxEmpty, InboxSkeleton } from "./InboxListState";
 import { InboxTabBar } from "./InboxTabBar";
 import { InboxTray, useInboxTray, useTrayAnswers } from "./InboxTray";
@@ -783,6 +788,9 @@ function InboxRow({
               {isUnread && <span className="oa-sr">, unread</span>}
             </a>
           </div>
+          {item.assistantLimit && (
+            <ContinuationNotice detail={item.assistantLimit} />
+          )}
           {decided && (
             <>
               <div className="oa-ib-answer">
@@ -1485,7 +1493,12 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const explicitlyAway = parsedLocal.filters.agent.includes("away");
   const effectiveAwayOpen = awayOpen || explicitlyAway;
 
-  const { data, stage, notice } = useTrayAnswers(searchQuery.data);
+  const recipient = useContinuationRecipient(searchQuery.isError ? null : me);
+  const visible = useMemo(
+    () => visibleResults(searchQuery.data, recipient),
+    [searchQuery.data, recipient],
+  );
+  const { data, stage, notice } = useTrayAnswers(visible);
   useRestoreInboxScroll(!!data && !searchQuery.isPlaceholderData);
   const items = data?.items ?? [];
   const splitMeta = data?.splitLiveAway;
@@ -1585,7 +1598,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   // Prune vanished item IDs after refetches on the same view/page.
   useEffect(() => {
     if (!data || isPlaceholder) return;
-    const valid = new Set(searchQuery.data?.items.map((it) => it.id));
+    const valid = new Set(data.items.map((it) => it.id));
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
       let changed = false;
@@ -1596,7 +1609,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
       return changed ? next : prev;
     });
-  }, [data, searchQuery.data, isPlaceholder]);
+  }, [data, isPlaceholder]);
 
   // Close Snooze popover on outside pointer down or when bulk selection empties.
   useEffect(() => {
