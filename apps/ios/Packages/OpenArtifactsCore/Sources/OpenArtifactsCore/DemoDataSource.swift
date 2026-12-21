@@ -221,7 +221,7 @@ struct DemoFixtures {
     )
     let needsYou: [InboxItem]
     switch scenario {
-    case .standard, .voice, .nativeReader: needsYou = [ask, mention]
+    case .standard, .voice, .scrollLibrary, .nativeReader: needsYou = [ask, mention]
     case .swipe: needsYou = [ask, swipeRow]
     case .caughtUp: needsYou = []
     }
@@ -359,7 +359,7 @@ struct DemoFixtures {
     return artifacts + extras.enumerated().map { index, item in
       ArtifactSummary(
         id: item.0, title: item.1, description: item.2, format: item.3, owner: Self.owner,
-        currentVersion: 1, createdAt: ago(10000 + index * 120), updatedAt: ago(240 + index * 60)
+        currentVersion: 1, createdAt: ago(Double(10000 + index * 120)), updatedAt: ago(Double(240 + index * 60))
       )
     }
   }
