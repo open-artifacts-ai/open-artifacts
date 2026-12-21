@@ -36,6 +36,7 @@ type Progress =
       expected?: Assignment;
       name?: string;
     }
+  | { phase: "rejected"; retryAfter: number }
   | { phase: "changed" | "unavailable" };
 
 function readPending(key: string) {
@@ -166,7 +167,10 @@ export function CreditAssignments({
   });
   const [saved, setSaved] = useState("");
   const [path, setPath] = useState([""]);
-  const [previous, setPrevious] = useState<CreditPage | null>(null);
+  const [previous, setPrevious] = useState<{
+    rows: CreditPage;
+    depth: number;
+  } | null>(null);
   const current = useCreditPage(
     owner,
     path.at(-1) ?? "",
@@ -183,7 +187,10 @@ export function CreditAssignments({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  const page = current.data ?? previous;
+  // Preserve the rows AND their range while a cursor or workspace balance
+  // changes. The parent remounts this component on a change of owner.
+  const page = current.data ?? previous?.rows;
+  const depth = current.data ? path.length : (previous?.depth ?? 1);
   const confirm = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
@@ -191,8 +198,16 @@ export function CreditAssignments({
     if (progress?.phase === "review") confirm.current?.focus();
   }, [progress]);
   useEffect(() => {
-    if (current.data) setPrevious(null);
-  }, [current.data]);
+    if (current.data) setPrevious({ rows: current.data, depth: path.length });
+  }, [current.data, path.length]);
+  useEffect(() => {
+    if (progress?.phase !== "rejected" || !progress.retryAfter) return;
+    const timeout = window.setTimeout(
+      () => setProgress({ phase: "rejected", retryAfter: 0 }),
+      progress.retryAfter * 1000,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [progress]);
   const refresh = current.refetch;
   useEffect(() => {
     const receipt = lookup.data?.receipt;
@@ -264,6 +279,12 @@ export function CreditAssignments({
     } catch (error) {
       if (
         error instanceof ApiClientError &&
+        [400, 422, 429].includes(error.status)
+      ) {
+        clearPending(key, requestId);
+        setProgress({ phase: "rejected", retryAfter: error.retryAfter ?? 0 });
+      } else if (
+        error instanceof ApiClientError &&
         (error.status === 409 || denied(error))
       ) {
         clearPending(key, requestId);
@@ -284,14 +305,14 @@ export function CreditAssignments({
     setSaved("");
     if (checking) void lookup.refetch();
     else if (!busy.current) setProgress(null);
-    setPrevious(null);
+    void client.invalidateQueries({ queryKey: aiQk.credits });
     void refresh();
   }
   const failed =
     denied(current.error) ||
     denied(lookup.error) ||
     progress?.phase === "unavailable";
-  const pageError = current.isError && previous && !failed;
+  const pageError = current.isError && depth !== path.length && !failed;
   if (failed || (!pageError && current.isError))
     return (
       <div className="oa-assign">
@@ -309,21 +330,23 @@ export function CreditAssignments({
   const total = page.prepaidBalanceMicroUsd;
   const free = page.unassignedMicroUsd;
   const empty = !page.members.length;
-  const many = path.length > 1 || page.next;
-  const start = 50 * (path.length - 1) + 1;
+  const many = depth > 1 || page.next;
+  const start = 50 * (depth - 1) + 1;
   const locked = current.isFetching || !!pageError;
   const status =
-    !!checking || progress?.phase === "saving" || progress?.phase === "changed";
+    !!checking ||
+    progress?.phase === "saving" ||
+    progress?.phase === "changed" ||
+    progress?.phase === "rejected";
   function navigate(next: string[]) {
-    setPrevious(current.data ?? null);
     setPath(next);
     setSaved("");
     panel.current?.scrollIntoView?.({ block: "start" });
   }
   const pager = pageError ? (
     <div className="box" role="alert">
-      Couldn’t load the {previous.next === path.at(-1) ? "next" : "previous"}{" "}
-      recipients. Your current list is unchanged.
+      Couldn’t load the {depth < path.length ? "next" : "previous"} recipients.
+      Your current list is unchanged.
       <div>
         <button
           type="button"
@@ -342,7 +365,7 @@ export function CreditAssignments({
         </b>
       )}
       <div className="actions">
-        {path.length > 1 && (
+        {depth > 1 && (
           <button
             type="button"
             disabled={locked}
@@ -483,7 +506,41 @@ export function CreditAssignments({
           </div>
         </div>
       )}
-      {checking && (
+      {progress?.phase === "rejected" && (
+        <div className="box" role="alert">
+          <b>Assignment declined</b>
+          <p>No credits were assigned. Refresh balances before trying again.</p>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={progress.retryAfter > 0 || current.isFetching}
+              onClick={reload}
+            >
+              Refresh balances
+            </button>
+          </div>
+        </div>
+      )}
+      {checking && lookup.isError && (
+        <div className="box" role="alert">
+          <b>Couldn’t check assignment status</b>
+          <p>
+            We still don’t know whether the credits were assigned. Check again
+            in a moment.
+          </p>
+          <span className="mini">Request · {checking.requestId}</span>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={lookup.isFetching}
+              onClick={() => void lookup.refetch()}
+            >
+              Check status
+            </button>
+          </div>
+        </div>
+      )}
+      {checking && !lookup.isError && (
         <div className="box" role="status">
           {checking.expected ? (
             <>

@@ -16,6 +16,7 @@
     system-ui;
 }
 :is(.dark, [data-theme="dark"]) :is(.oa-assign, .oa-assign-tag) {
+  color-scheme: dark;
   --paper: #181a1e;
   --bg: #101215;
   --ink: #f2f4f7;
@@ -24,6 +25,19 @@
   --blue: #92afff;
   --green: #65d893;
   --bad: #ff9e95;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) :is(.oa-assign, .oa-assign-tag) {
+    color-scheme: dark;
+    --paper: #181a1e;
+    --bg: #101215;
+    --ink: #f2f4f7;
+    --sub: #adb6c4;
+    --rule: #373d47;
+    --blue: #92afff;
+    --green: #65d893;
+    --bad: #ff9e95;
+  }
 }
 .oa-assign-tag {
   font-size: 12px;
@@ -197,7 +211,7 @@
     button::after {
       content: "";
       position: absolute;
-      inset: -7px 0;
+      inset: -8px -1px;
     }
     .actions {
       row-gap: 15px;
