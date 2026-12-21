@@ -25,7 +25,8 @@ import { login } from "./helpers.js";
 const SELF_HOSTED = {
   ...(env as unknown as Env),
   HOSTED: undefined,
-  FLAG_OVERRIDES: "docs.enabled=true,docs.suggesting_and_ask_bar=true",
+  FLAG_OVERRIDES:
+    "docs.enabled=true,docs.suggesting_and_ask_bar=true,artifacts.relink_agent=true,folders.project_links=true,slides.enabled=true,slides.live_present=true",
 } as unknown as Env;
 
 const HOSTED = {
@@ -471,6 +472,47 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
     });
     expect(makeFld.status).toBe(403);
 
+    // Self-hosted guest Editor cannot unlink an artifact's linked agent -> 403
+    const unlinkRes = await req(
+      SELF_HOSTED,
+      R.artifactLinkedAgent(sharedId),
+      guestEditor.cookie,
+      { method: "PUT", body: { agentKey: null } },
+    );
+    expect(unlinkRes.status).toBe(403);
+
+    // Self-hosted guest Editor on a native Slides deck cannot start a live presentation -> 403
+    const { id: slidesId } = await publish(
+      SELF_HOSTED,
+      owner.member,
+      {
+        title: `Slides-${tag}`,
+        format: "slides",
+        entry: "index.html",
+        files: {
+          "index.html":
+            "<!doctype html><html><body><section>Slide 1</section></body></html>",
+          "slides.json": JSON.stringify({
+            schemaVersion: 1,
+            assets: [],
+            slides: [{ id: "cover", title: "Cover", text: "Slide 1", alt: [] }],
+          }),
+        },
+        visibility: "private",
+      },
+      null,
+      undefined,
+      "create",
+    );
+    await sharePage(slidesId, guestEditor.email, "editor");
+    const presentRes = await req(
+      SELF_HOSTED,
+      R.presentation(slidesId),
+      guestEditor.cookie,
+      { method: "POST", body: { action: "start", slideIndex: 0 } },
+    );
+    expect(presentRes.status).toBe(403);
+
     // Workspace admin/settings/members routes -> 404/403
     expect((await req(SELF_HOSTED, R.members, guestEditor.cookie)).status).toBe(
       404,
@@ -486,6 +528,147 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
         })
       ).status,
     ).toBe(404);
+  });
+
+  it("self-hosted guest owning a legacy personal folder is refused across all personal-folder operations and reports Folder.can.* === false", async () => {
+    const f1 = await insertFolder({
+      spaceId: guestEditor.userId,
+      createdBy: guestEditor.userId,
+      name: `LegacyF1-${tag}`,
+    });
+    const f2 = await insertFolder({
+      spaceId: guestEditor.userId,
+      createdBy: guestEditor.userId,
+      name: `LegacyF2-${tag}`,
+    });
+    const trashedF = await insertFolder({
+      spaceId: guestEditor.userId,
+      createdBy: guestEditor.userId,
+      name: `LegacyTrash-${tag}`,
+      deletedAt: Date.now() - 1000,
+    });
+    const ownedArtId = newId();
+    await SELF_HOSTED.DB.prepare(
+      `insert into artifacts (id, owner_id, space_id, title, format, visibility, current_version, created_at, updated_at)
+       values (?, ?, ?, 'Legacy Guest Page', 'markdown', 'private', 1, 1, 1)`,
+    )
+      .bind(ownedArtId, guestEditor.userId, guestEditor.userId)
+      .run();
+
+    // Folder detail reports all can.* === false for a guest
+    const detailRes = await req(SELF_HOSTED, R.folder(f1), guestEditor.cookie);
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as {
+      can: Record<string, boolean>;
+    };
+    expect(detail.can).toEqual({
+      rename: false,
+      move: false,
+      share: false,
+      trash: false,
+      createFolder: false,
+      createPage: false,
+    });
+
+    // Rename, trash, restore, move, merge, share, artifact-folder all refused (403/404)
+    expect(
+      (
+        await req(SELF_HOSTED, R.folder(f1), guestEditor.cookie, {
+          method: "PATCH",
+          body: { name: "Renamed" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(SELF_HOSTED, R.trashFolder(f1), guestEditor.cookie, {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(SELF_HOSTED, R.restoreFolder(trashedF), guestEditor.cookie, {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(SELF_HOSTED, R.moveFolder(f1), guestEditor.cookie, {
+          method: "POST",
+          body: { parentId: f2 },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(SELF_HOSTED, R.mergeFolder(f1), guestEditor.cookie, {
+          method: "POST",
+          body: { targetFolderId: f2 },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(SELF_HOSTED, R.folderShares(f1), guestEditor.cookie, {
+          method: "PUT",
+          body: { email: owner.email, role: "viewer" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await req(
+          SELF_HOSTED,
+          R.moveArtifactFolder(ownedArtId),
+          guestEditor.cookie,
+          { method: "POST", body: { folderId: f1 } },
+        )
+      ).status,
+    ).toBe(403);
+
+    // Project links refused (403/404) and list returns empty
+    expect([403, 404]).toContain(
+      (
+        await req(SELF_HOSTED, R.folderProjectLinks, guestEditor.cookie, {
+          method: "PUT",
+          body: { namespace: "ns-test", folderId: f1 },
+        })
+      ).status,
+    );
+    expect([403, 404]).toContain(
+      (
+        await req(SELF_HOSTED, R.folderProjectBackfill, guestEditor.cookie, {
+          method: "POST",
+          body: { namespace: "ns-test", folderId: f1 },
+        })
+      ).status,
+    );
+    expect([403, 404]).toContain(
+      (
+        await req(
+          SELF_HOSTED,
+          `${R.folderProjectLinks}?namespace=ns-test`,
+          guestEditor.cookie,
+          { method: "DELETE" },
+        )
+      ).status,
+    );
+    const linksRes = await req(
+      SELF_HOSTED,
+      R.folderProjectLinks,
+      guestEditor.cookie,
+    );
+    expect(linksRes.status).toBe(200);
+    expect(await linksRes.json()).toEqual({ items: [], unfiledCounts: {} });
+
+    // Trashed folders list returns empty for guest
+    const trashListRes = await req(SELF_HOSTED, R.trash, guestEditor.cookie);
+    expect(trashListRes.status).toBe(200);
+    expect(
+      ((await trashListRes.json()) as { folders?: unknown[] }).folders ?? [],
+    ).toEqual([]);
   });
 
   it("hosted (HOSTED=1) keeps guest Editor shares 100% capped at viewer across all edit paths", async () => {

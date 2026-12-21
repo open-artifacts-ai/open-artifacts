@@ -18,26 +18,6 @@ const SHARES = "Your shares that are view-only";
 const OWNERS = "Guests who own artifacts";
 const shares = () => screen.findByRole("list", { name: SHARES });
 
-const withGuestsReadOnly = (
-  over?: (m: import("@oa/shared").Me) => import("@oa/shared").Me,
-) => {
-  return (m: import("@oa/shared").Me) => {
-    const base = {
-      ...m,
-      instance: {
-        ...m.instance,
-        features: [
-          ...new Set([
-            ...(m.instance.features ?? []),
-            "guests_read_only" as const,
-          ]),
-        ],
-      },
-    };
-    return over ? over(base) : base;
-  };
-};
-
 it("self-hosted without guests_read_only never shows the guest view-only banner", async () => {
   mountHosted("/", { selfHosted: true, guestShares: 2, guestOwners: 1 });
   await screen.findAllByText("Landing page");
@@ -47,7 +27,7 @@ it("self-hosted without guests_read_only never shows the guest view-only banner"
 });
 
 it("a member sees each changed share on their artifacts, linked", async () => {
-  mountHosted("/", { selfHosted: true, guestShares: 2 }, withGuestsReadOnly());
+  mountHosted("/", { guestShares: 2, spaces: false });
   const items = within(await shares()).getAllByRole("listitem");
   expect(items).toHaveLength(2);
   expect(items[0]).toHaveTextContent("Landing page · guest");
@@ -58,11 +38,7 @@ it("a member sees each changed share on their artifacts, linked", async () => {
 });
 
 it("the notices' copy", async () => {
-  mountHosted(
-    "/",
-    { selfHosted: true, guestShares: 2, guestOwners: 1 },
-    withGuestsReadOnly(),
-  );
+  mountHosted("/", { guestShares: 2, guestOwners: 1, spaces: false });
   await shares();
   for (const text of [
     "Guests can only view",
@@ -93,56 +69,48 @@ it.each([
 ])(
   "the summary's counts agree on their own: %i shares, %i people",
   async (shares_, owners, text) => {
-    mountHosted(
-      "/",
-      { selfHosted: true, guestShares: 1 },
-      withGuestsReadOnly((m) => ({
-        ...m,
-        notices: {
-          ...m.notices,
-          guestSummary: {
-            shares: shares_,
-            owners,
-            guestOwners: [],
-            more: false,
-          },
+    mountHosted("/", { guestShares: 1, spaces: false }, (m) => ({
+      ...m,
+      notices: {
+        ...m.notices,
+        guestSummary: {
+          shares: shares_,
+          owners,
+          guestOwners: [],
+          more: false,
         },
-      })),
-    );
+      },
+    }));
     expect(await screen.findByText(text)).toBeVisible();
   },
 );
 
 it("a released address never shows, in either notice", async () => {
   const gone = "removed+Xy12@invalid";
-  mountHosted(
-    "/",
-    { selfHosted: true, guestShares: 1 },
-    withGuestsReadOnly((m) => ({
-      ...m,
-      notices: {
-        guestShares: {
-          items: [
-            {
-              artifactId: "a1",
-              title: "Plan",
-              guestEmail: gone,
-              role: "editor",
-            },
-          ],
-          more: false,
-        },
-        guestSummary: {
-          shares: 1,
-          owners: 1,
-          guestOwners: [
-            { userId: "u1", email: gone, artifacts: 1, status: "active" },
-          ],
-          more: false,
-        },
+  mountHosted("/", { guestShares: 1, spaces: false }, (m) => ({
+    ...m,
+    notices: {
+      guestShares: {
+        items: [
+          {
+            artifactId: "a1",
+            title: "Plan",
+            guestEmail: gone,
+            role: "editor",
+          },
+        ],
+        more: false,
       },
-    })),
-  );
+      guestSummary: {
+        shares: 1,
+        owners: 1,
+        guestOwners: [
+          { userId: "u1", email: gone, artifacts: 1, status: "active" },
+        ],
+        more: false,
+      },
+    },
+  }));
   await shares();
   expect(
     screen.getByRole("button", {
@@ -155,7 +123,7 @@ it("a released address never shows, in either notice", async () => {
 
 it("Got it dismisses guest_shares only", async () => {
   const seen = calls("POST");
-  mountHosted("/", { selfHosted: true, guestShares: 1 }, withGuestsReadOnly());
+  mountHosted("/", { guestShares: 1, spaces: false });
   await shares();
   const summary = await screen.findByText(
     "Guests can only view, everywhere on this instance",
@@ -173,7 +141,7 @@ it("Got it dismisses guest_shares only", async () => {
 });
 
 it("a failed dismiss toasts and the notice comes back", async () => {
-  mountHosted("/", { selfHosted: true, guestShares: 1 }, withGuestsReadOnly(), [
+  mountHosted("/", { guestShares: 1, spaces: false }, undefined, [
     http.post(`*${R.noticeDismiss("guest_shares")}`, () =>
       HttpResponse.json(
         { error: { code: "internal", message: "Dismiss failed" } },
@@ -188,7 +156,7 @@ it("a failed dismiss toasts and the notice comes back", async () => {
 });
 
 it("more than 50 says there are others", async () => {
-  mountHosted("/", { selfHosted: true, guestShares: 51 }, withGuestsReadOnly());
+  mountHosted("/", { guestShares: 51, spaces: false });
   expect(within(await shares()).getAllByRole("listitem")).toHaveLength(50);
   expect(
     screen.getByText(
@@ -199,11 +167,7 @@ it("more than 50 says there are others", async () => {
 
 it("the owner's summary: counts, and Transfer for a guest who owns artifacts", async () => {
   const seen = calls("POST");
-  mountHosted(
-    "/",
-    { selfHosted: true, guestShares: 2, guestOwners: 1 },
-    withGuestsReadOnly(),
-  );
+  mountHosted("/", { guestShares: 2, guestOwners: 1, spaces: false });
   expect(
     await screen.findByText(
       "2 guest shares set to edit access, on 1 person's artifacts, work as view-only. People who can manage those artifacts see their own list.",
@@ -238,16 +202,9 @@ it("the owner's summary: counts, and Transfer for a guest who owns artifacts", a
   );
 });
 
-it("direct login (not Access-only) and hosted: no notices", async () => {
-  mountHosted("/", { selfHosted: true, mode: "direct", guestShares: 2 });
+it("direct login (not Access-only): no notices", async () => {
+  mountHosted("/", { mode: "direct", guestShares: 2 });
   await screen.findAllByText("Landing page");
   expect(screen.queryByRole("list", { name: SHARES })).toBeNull();
   expect(screen.queryByText(/everywhere on this instance/)).toBeNull();
-});
-
-it("hosted: no notices", async () => {
-  mountHosted("/", { guestShares: 2, guestOwners: 1 });
-  await screen.findAllByText("Landing page");
-  expect(screen.queryByRole("list", { name: SHARES })).toBeNull();
-  expect(screen.queryByRole("list", { name: OWNERS })).toBeNull();
 });

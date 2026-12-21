@@ -594,11 +594,10 @@ describe("mock guest share notices (parity 2)", () => {
   const dismiss = (id: "guest_shares" | "guest_summary") =>
     call("POST", R.noticeDismiss(id));
 
-  it("Access-only self-host: the caller's shares, capped at the limit with more, until dismissed (per user)", async () => {
+  it("Access-only with guests_read_only: the caller's shares, capped at the limit with more, until dismissed (per user)", async () => {
     server.use(
       ...createHandlers({
         hosted: {
-          selfHosted: true,
           guestShares: GUEST_SHARES_NOTICE_LIMIT + 1,
         },
       }),
@@ -625,9 +624,7 @@ describe("mock guest share notices (parity 2)", () => {
   });
 
   it("guestOwners: the owner's summary lists guests who own artifacts, until dismissed; transfer takes a guest", async () => {
-    server.use(
-      ...createHandlers({ hosted: { selfHosted: true, guestOwners: 2 } }),
-    );
+    server.use(...createHandlers({ hosted: { guestOwners: 2 } }));
     const n = await notices();
     expect(n?.guestShares).toBeUndefined();
     expect(n?.guestSummary).toEqual({
@@ -693,23 +690,25 @@ describe("mock guest share notices (parity 2)", () => {
     ).toBe(409);
   });
 
-  it("absent with no guest shares, on hosted, and on direct sign-in; admins get no summary (dismiss 404)", async () => {
-    server.use(...createHandlers({ hosted: { selfHosted: true } }));
+  it("absent with no guest shares, on self-hosted, and on direct sign-in; admins get no summary (dismiss 404)", async () => {
+    server.use(...createHandlers({ hosted: { mode: "access" } }));
     expect(await notices()).toBeUndefined();
     server.resetHandlers();
-    server.use(...createHandlers({ hosted: { guestShares: 2 } }));
+    server.use(
+      ...createHandlers({ hosted: { selfHosted: true, guestShares: 2 } }),
+    );
     expect(await notices()).toBeUndefined();
     server.resetHandlers();
     server.use(
       ...createHandlers({
-        hosted: { selfHosted: true, guestShares: 2, mode: "direct" },
+        hosted: { guestShares: 2, mode: "direct" },
       }),
     );
     expect(await notices()).toBeUndefined();
     server.resetHandlers();
     server.use(
       ...createHandlers({
-        hosted: { selfHosted: true, guestShares: 2, actAs: "admin" },
+        hosted: { guestShares: 2, actAs: "admin" },
       }),
     );
     const n = await notices();

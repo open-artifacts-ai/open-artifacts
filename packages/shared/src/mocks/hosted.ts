@@ -192,12 +192,13 @@ export type HostedMockOptions = {
   heldUnreadable?: boolean;
   /**
    * Parity 2: seed this many guests, each holding an editor share on the
-   * caller's "Landing page" (default 0). With selfHosted on an Access-only
-   * install (`mode` defaults to "access" when this or guestOwners is set),
-   * the caller (any non-guest) sees Me.notices.guestShares for artifacts they
-   * own (at most 50 items, `more` past that) until POST
-   * R.noticeDismiss("guest_shares") (per user), and the uncapped owner sees
-   * Me.notices.guestSummary (counts only) until R.noticeDismiss("guest_summary").
+   * caller's "Landing page" (default 0). On an Access-only install where
+   * guestsReadOnly is on (`mode` defaults to "access" when this or guestOwners
+   * is set; omitted when `selfHosted` is true), the caller (any non-guest)
+   * sees Me.notices.guestShares for artifacts they own (at most 50 items,
+   * `more` past that) until POST R.noticeDismiss("guest_shares") (per user),
+   * and the uncapped owner sees Me.notices.guestSummary (counts only) until
+   * R.noticeDismiss("guest_summary").
    */
   guestShares?: number;
   /**
@@ -1228,8 +1229,10 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
       cap: myCap,
       expiresAt: me.auth?.expiresAt ?? "2026-12-31T00:00:00.000Z",
     };
-    // Parity 2: guest notices, Access-only self-host installs, computed live.
-    const accessOnly = !!o.selfHosted && mode === "access";
+    // Parity 2: guest notices only emit when guests are read-only on an
+    // Access-only install (never on self-hosted installs, where guests with
+    // Editor access can edit directly).
+    const accessOnly = guestsReadOnly() && mode === "access";
     const guestShares =
       accessOnly && me.user.role !== "guest" && !sharesDismissed.has(me.user.id)
         ? guestSharesNotice()

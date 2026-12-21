@@ -413,8 +413,17 @@ describe.each([
       { method: "PUT", body: { agentKey: HOSTED_AI_AGENT_KEY } },
       OUTSIDE_ON,
     );
-    // Guests are blocked at the route layer (404) or fail closed with 400 in relinkAgent.
-    expect([400, 404]).toContain(gPut.status);
+    // Guests are blocked at the route layer (404 on hosted) or refused with 403 in relinkAgent.
+    expect([403, 404]).toContain(gPut.status);
+    // Guests also cannot unlink an artifact's linked agent on self-hosted.
+    const gUnlink = await api(
+      app,
+      R.artifactLinkedAgent(editId),
+      guest.cookie,
+      { method: "PUT", body: { agentKey: null } },
+      OUTSIDE_ON,
+    );
+    expect([403, 404]).toContain(gUnlink.status);
 
     // Guest and outside member never see @Assistant.
     const gView = await api(app, R.artifact(id), guest.cookie, {}, OUTSIDE_ON);

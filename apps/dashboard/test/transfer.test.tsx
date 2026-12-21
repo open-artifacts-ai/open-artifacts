@@ -950,7 +950,7 @@ describe("the dialog on what the install can do", () => {
     );
     return screen.findByRole("dialog");
   };
-  const notices = { selfHosted: true, guestOwners: 1 };
+  const notices = { guestOwners: 1, spaces: false };
 
   it("spaces off: no space option, and no spaces request", async () => {
     const seen = calls("GET");
@@ -1038,9 +1038,9 @@ describe("the dialog on what the install can do", () => {
 
   describe("a guest who has left", () => {
     const gone = {
-      selfHosted: true,
       guestOwners: 2,
       departedGuestOwner: true,
+      spaces: false,
     } as const;
     const openGone = async () => {
       fireEvent.click(

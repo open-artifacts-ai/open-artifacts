@@ -1043,7 +1043,7 @@ export function TitleBar({
             org={org}
             open={sheet}
             onOpenChange={setSheet}
-            canSeeVersions={authed && !outsider}
+            canSeeVersions={authed && (!outsider || can.edit)}
             canRelink={canRelink}
             onVersions={() => {
               if (!versionsOpen) onVersions();

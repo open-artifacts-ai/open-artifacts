@@ -785,10 +785,11 @@ export const SURFACES: readonly Surface[] = [
     fixture: "slides",
   },
   // #5256: real-time Live Presentation control (gated behind slides.live_present).
+  // Team editors only (guests rejected with 403 forbidden).
   {
     ...rest(
       "rest live presentation",
-      "publish",
+      "agent.actions",
       [`POST ${ARTS}/presentation`],
       exact(
         "POST",
@@ -1461,16 +1462,18 @@ export const SURFACES: readonly Surface[] = [
     }),
   ),
   // #4286: click-to-relink agent override (gated by artifacts.relink_agent).
-  // Owner or editor only (publish); passing { agentKey: null } unlinks (204).
+  // Team owner or editor only (guests refused with 403 forbidden); passing
+  // { agentKey: null } unlinks (204).
   rest(
     "relink agent",
-    "publish",
+    "agent.actions",
     [`PUT ${ARTS}/linked-agent`],
     exact(
       "PUT",
       (id) => `${A(id)}/linked-agent`,
       () => ({ body: { agentKey: null } }),
       status(204),
+      (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
   // #4400: doc images (gated by docs.images). Upload: publish (editor/owner,

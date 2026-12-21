@@ -62,22 +62,8 @@ it("spaces on: a guest with no artifacts has the menu, without the item", async 
   expect(within(menu).getByRole("menuitem", { name: "Remove…" })).toBeTruthy();
 });
 
-const withGuestsReadOnly = (m: import("@oa/shared").Me) => ({
-  ...m,
-  instance: {
-    ...m.instance,
-    features: [
-      ...new Set([...(m.instance.features ?? []), "guests_read_only" as const]),
-    ],
-  },
-});
-
 it("the item stays after the notice is dismissed", async () => {
-  mountHosted(
-    "/settings/members",
-    { selfHosted: true, guestOwners: 1 },
-    withGuestsReadOnly,
-  );
+  mountHosted("/settings/members", { guestOwners: 1, spaces: false });
   fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Got it" })).toBeNull(),
@@ -87,11 +73,7 @@ it("the item stays after the notice is dismissed", async () => {
 });
 
 it("no warning on Got it", async () => {
-  mountHosted(
-    "/settings/members",
-    { selfHosted: true, guestOwners: 1 },
-    withGuestsReadOnly,
-  );
+  mountHosted("/settings/members", { guestOwners: 1, spaces: false });
   fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Got it" })).toBeNull(),
