@@ -503,3 +503,5 @@ export {
   type TrashDecision,
 } from "./trash-review.js";
 export { signatureCommitGuard } from "./signature-review.js";
+
+export { readContinuationUpdates } from "./inbox-continuations.js";

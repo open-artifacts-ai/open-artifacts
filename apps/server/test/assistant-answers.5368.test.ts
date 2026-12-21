@@ -8,11 +8,14 @@ import {
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_KIND,
   HOSTED_AI_IDENTITY_NAMESPACE,
+  InboxSchema,
+  InboxSearchResponseSchema,
   type Member,
   newId,
   R,
 } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { noteMissedTurn } from "../src/ai/continuation-notice.js";
 import { createHostedAiMeter } from "../src/ai/credits.js";
 import { hostedAiParticipantKey } from "../src/ai/identity.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
@@ -27,7 +30,15 @@ import {
 import { runtimeStub } from "../src/runtime/do.js";
 import { agentKey } from "../src/services/comment-agents.js";
 import { addMute } from "../src/services/inbox-mutes.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import {
+  cachePlan,
+  clearBilling,
+  fakeBilling,
+  H,
+  send,
+} from "./billing-helpers.js";
 import { api, login } from "./helpers.js";
 
 const on = `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true`;
@@ -520,6 +531,183 @@ describe("Assistant Ask resumption", () => {
         key: expect.stringMatching(/^assistant-limit:answer:reserved:/),
       },
     ]);
+    const read = async (
+      path: string,
+      flags: Partial<Env> = {},
+      cookie = f.user.cookie,
+      headers?: Record<string, string>,
+    ) => {
+      const r = await api(
+        app as never,
+        path,
+        cookie,
+        { headers },
+        { ...local, ...flags },
+      );
+      expect(r.status, path).toBe(200);
+      const body = await r.json();
+      expect(JSON.stringify(body)).not.toContain("assistant-limit:");
+      return body;
+    };
+    const outcome = "Your answer was saved. Assistant couldn’t continue.";
+    const expected = {
+      assistantLimit: {
+        recipientId: f.user.userId,
+        source: "answer",
+        reason: "reserved",
+      },
+      excerpt: outcome,
+      text: outcome,
+    };
+    expect(InboxSchema.parse(await read(R.meInbox)).updates).toContainEqual(
+      expect.objectContaining(expected),
+    );
+    // The classification survives a release and change to a different plan.
+    const grouped = InboxSearchResponseSchema.parse(
+      await read(`${R.inboxSearch}?group=page`, { TIER: "solo" }),
+    );
+    expect(grouped.groups?.flatMap((g) => g.items)).toContainEqual(
+      expect.objectContaining(expected),
+    );
+    expect(
+      InboxSearchResponseSchema.parse(await read(R.inboxSearch)).items,
+    ).toContainEqual(expect.objectContaining(expected));
+    expect(
+      InboxSearchResponseSchema.parse(await read(`${R.inboxSearch}?q=reserved`))
+        .total,
+    ).toBe(0);
+    for (const flags of [
+      { HOSTED: undefined },
+      { FLAG_OVERRIDES: on },
+      { FLAG_OVERRIDES: "agents.hosted_ai=false,ai.member_credits=true" },
+    ]) {
+      expect(JSON.stringify(await read(R.meInbox, flags))).not.toContain(
+        "assistantLimit",
+      );
+      expect(JSON.stringify(await read(R.inboxSearch, flags))).not.toContain(
+        "assistantLimit",
+      );
+    }
+    const other = await login(
+      `reader-${newId().toLowerCase()}@x.com`,
+      "member",
+    );
+    expect(
+      JSON.stringify(await read(R.meInbox, {}, other.cookie)),
+    ).not.toContain("assistantLimit");
+    expect(
+      JSON.stringify(
+        await read(R.meInbox, {}, f.user.cookie, {
+          Authorization: "Basic ignored",
+        }),
+      ),
+    ).not.toContain("assistantLimit");
+    // Neither text nor a forged actor can turn a generic reply into a private reason.
+    await env.DB.prepare(
+      "UPDATE inbox_items SET key=replace(key,':reserved:',':unknown:') WHERE artifact_id=?",
+    )
+      .bind(f.id)
+      .run();
+    const unknown = InboxSchema.parse(await read(R.meInbox)).updates.find(
+      (i) => i.assistantLimit,
+    );
+    expect(unknown?.assistantLimit).toEqual({
+      recipientId: f.user.userId,
+      source: "answer",
+    });
+    expect(unknown?.text).toBe(outcome);
+    await env.DB.prepare(
+      "UPDATE inbox_items SET actor=json_set(actor,'$.ref',?) WHERE artifact_id=?",
+    )
+      .bind(other.userId, f.id)
+      .run();
+    expect(JSON.stringify(await read(R.meInbox))).not.toContain(
+      "assistantLimit",
+    );
+    await env.DB.prepare("UPDATE artifacts SET comments=0 WHERE id=?")
+      .bind(f.id)
+      .run();
+    expect(InboxSchema.parse(await read(R.meInbox)).updates).toEqual([]);
+  });
+  it("retains a member's history under a plan cap, but not during suspension or an outage", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(clearBilling);
+    const f = await fixture();
+    const owner = await getUser(env, f.user.userId);
+    if (!owner) throw new Error("Missing owner");
+    const email = `reviewer-${newId().toLowerCase()}@x.com`;
+    const peer = await login(email, "member");
+    await putShare(env, owner, f.id, { email, role: "commenter" });
+    const now = Date.now();
+    await env.DB.prepare("UPDATE users SET last_seen_at=? WHERE id IN (?,?)")
+      .bind(now, peer.userId, owner.id)
+      .run();
+    const e = {
+      ...H,
+      OWNER_EMAIL: owner.email,
+      TIER: "team",
+      FLAG_OVERRIDES: `${on},ai.member_credits=true`,
+    } as Env;
+    const { props } = fakeBilling();
+    await noteMissedTurn(e, {
+      userId: peer.userId,
+      artifactId: f.id,
+      threadId: f.threadId,
+      model: "test",
+      source: "answer",
+      reason: "partial",
+      delivery: [newId()],
+      now,
+    });
+    const plan = (status: "lapsed" | "suspended", version: number) =>
+      cachePlan(
+        { tier: "team", status, trialEndsAt: null, graceUntil: null, version },
+        now,
+        e,
+      );
+    await plan("lapsed", 1);
+    const me = await send(props, R.me, peer.cookie, { e });
+    expect(await me.json()).toMatchObject({
+      auth: { readOnly: true, cap: "plan" },
+      canConnect: true,
+    });
+    const paths = [R.meInbox, R.inboxSearch];
+    for (const path of paths) {
+      const privateRead = await send(props, path, peer.cookie, { e });
+      expect(privateRead.status).toBe(200);
+      expect(privateRead.headers.get("cache-control")).toContain("no-store");
+      expect(await privateRead.text()).toContain('"reason":"partial"');
+      const shared = await send(props, path, f.user.cookie, { e });
+      expect(shared.status).toBe(200);
+      expect(await shared.text()).not.toContain("assistantLimit");
+    }
+    const fail = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 503 }));
+    try {
+      for (const path of paths) {
+        const generic = await send(props, path, peer.cookie, {
+          e: {
+            ...e,
+            FLAG_OVERRIDES: on,
+            QUONFIG_SDK_KEY: "inbox-history-outage",
+          },
+        });
+        expect(generic.status).toBe(200);
+        const body = await generic.text();
+        expect(body).toContain("Assistant couldn’t complete this request.");
+        expect(body).not.toContain("assistantLimit");
+      }
+      expect(fail).toHaveBeenCalled();
+    } finally {
+      fail.mockRestore();
+    }
+    await plan("suspended", 2);
+    for (const path of paths) {
+      const hidden = await send(props, path, peer.cookie, { e });
+      expect(await hidden.text()).not.toContain("assistantLimit");
+    }
   });
   it("cannot spend on a hosted continuation with no remaining credit", async () => {
     const f = await fixture(on, true);

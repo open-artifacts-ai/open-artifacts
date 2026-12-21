@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { HOSTED_AI_AGENT_KEY, newId, R } from "@oa/shared";
+import { HOSTED_AI_AGENT_KEY, InboxSchema, newId, R } from "@oa/shared";
 import { expect, it, vi } from "vitest";
 import { createHostedAiMeter } from "../src/ai/credits.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
@@ -117,6 +117,7 @@ async function setup(event: Watch["event"], response = "Event reviewed.") {
   };
   return {
     id,
+    cookie,
     thread,
     read,
     watch,
@@ -234,6 +235,18 @@ it("skips a member-limited event without ending the watch, charging or replaying
       key: expect.stringMatching(/^assistant-limit:comment:partial:/),
     },
   ]);
+  const response = await api(app as never, R.meInbox, f.cookie, {}, local);
+  expect(response.status).toBe(200);
+  expect(InboxSchema.parse(await response.json()).updates).toContainEqual(
+    expect.objectContaining({
+      text: "Assistant couldn’t run for this event. Your watch settings stayed the same.",
+      assistantLimit: {
+        recipientId: owner,
+        source: "watch",
+        reason: "partial",
+      },
+    }),
+  );
   expect(
     await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM push_pending WHERE key LIKE 'assistant-limit:%'",
