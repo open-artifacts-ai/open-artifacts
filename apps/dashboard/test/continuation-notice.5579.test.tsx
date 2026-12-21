@@ -1,9 +1,20 @@
 import { type InboxSearchItem, newId, parseInboxQuery, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it, vi } from "vitest";
+import { inboxSearchKeys } from "../src/api/inbox-search";
 import { qk } from "../src/api/queries";
+import {
+  ContinuationNotice,
+  visibleResults,
+} from "../src/inbox/ContinuationNotice";
 import { installHarness, lastClient, mount, server } from "./harness";
 
 installHarness();
@@ -40,6 +51,13 @@ function setup(mode: string) {
       reason: mode === "missing" ? undefined : "reserved",
     },
   };
+  const normal = {
+    ...item,
+    id: newId(),
+    assistantLimit: undefined,
+    text: "Another reply",
+  };
+  const items = mode === "mixed" ? [item, normal] : [item];
   const reads = vi.fn(() => HttpResponse.error());
   server.use(
     http.get(`*${R.me}`, () => HttpResponse.json(me)),
@@ -53,25 +71,25 @@ function setup(mode: string) {
       }),
     ),
     http.get(`*${R.inboxFilters}`, () => HttpResponse.json({ filters: [] })),
-    http.get(`*${R.inboxSearch}`, () =>
+    http.get(`*${R.inboxSearch}`, ({ request }) =>
       HttpResponse.json({
         parsed: parseInboxQuery(""),
         pageSize: 25,
         page: 1,
         scope: "updates",
-        group: "page",
-        total: 1,
+        group: new URL(request.url).searchParams.get("group") ?? "date",
+        total: items.length,
         hasMore: false,
-        items: [item],
+        items,
         groups: [
           {
             key: "one",
             artifact: item.artifact,
             folder: null,
-            count: 1,
-            totalInGroup: 1,
+            count: items.length,
+            totalInGroup: items.length,
             latestAt: item.createdAt,
-            items: [item],
+            items,
           },
         ],
       }),
@@ -118,3 +136,144 @@ it.each(["other", "self", "restricted", "legacy", "off", "missing"])(
     expect(reads).not.toHaveBeenCalled();
   },
 );
+
+it.each(["date", "page"])(
+  "preserves ordinary replies, totals and selection in %s after flag loss",
+  async (group) => {
+    const { item, me } = setup("mixed");
+    mount(`/inbox?scope=updates&group=${group}`);
+    if (group === "page")
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Release notes",
+          expanded: false,
+        }),
+      );
+    await screen.findByText("Only you");
+    const box = screen.getByRole("checkbox", { name: `Select ${item.text}` });
+    fireEvent.click(box);
+    expect(box).toBeChecked();
+    lastClient.setQueryData(qk.me, {
+      ...me,
+      flags: { ...me.flags, "ai.member_credits": false },
+    });
+    await waitFor(() => expect(screen.queryByText("Only you")).toBeNull());
+    expect(screen.getByText("Another reply")).toBeTruthy();
+    expect(screen.queryByText(/1 of 2 items|2 results|1 selected/)).toBeNull();
+    expect(screen.getByText("1 result")).toBeTruthy();
+    lastClient.setQueryData(qk.me, me);
+    if (group === "page") {
+      const toggle = await screen.findByRole("button", {
+        name: "Release notes",
+      });
+      if (toggle.getAttribute("aria-expanded") === "false")
+        fireEvent.click(toggle);
+    }
+    expect(
+      await screen.findByRole("checkbox", { name: `Select ${item.text}` }),
+    ).not.toBeChecked();
+  },
+);
+it("keeps off-page results and split counts when removing a single visible update", () => {
+  const { item } = setup("on");
+  const result = visibleResults(
+    {
+      parsed: parseInboxQuery(""),
+      pageSize: 1,
+      page: 1,
+      scope: "updates",
+      group: "page",
+      total: 3,
+      hasMore: true,
+      items: [item],
+      splitLiveAway: {
+        enabled: true,
+        liveCount: 2,
+        awayCount: 1,
+        staleDays: 7,
+      },
+      groups: [
+        {
+          key: "one",
+          artifact: item.artifact,
+          folder: null,
+          count: 1,
+          totalInGroup: 1,
+          latestAt: item.createdAt,
+          items: [item],
+        },
+      ],
+    },
+    null,
+  );
+  expect(result).toMatchObject({
+    items: [],
+    groups: [],
+    total: 2,
+    hasMore: true,
+    splitLiveAway: { liveCount: 1, awayCount: 1 },
+  });
+});
+it.each([
+  ["partial", "Some credits were available, but not enough for this request."],
+  ["reserved", "Other work had reserved credits needed for this request."],
+  ["empty", "You had no Assistant credits left for this request."],
+  ["workspace", "The workspace spending limit prevented this request."],
+  [
+    "prepaid",
+    "You had no monthly allowance or available prepaid credits at the time.",
+  ],
+] as const)(
+  "keeps the %s watch notice after a plan change",
+  async (reason, message) => {
+    const { item, me } = setup("watch");
+    me.auth = { readOnly: true, cap: "plan", method: "test", expiresAt: null };
+    item.assistantLimit = { recipientId: me.user.id, source: "watch", reason };
+    item.text =
+      "Assistant couldn’t run for this event. Your watch settings stayed the same.";
+    mount("/inbox?scope=updates");
+    await screen.findByText(message);
+    expect(screen.getByText(item.text)).toBeTruthy();
+  },
+);
+it("opens settings and closes For You", async () => {
+  setup("on");
+  mount("/");
+  fireEvent.click(await screen.findByRole("button", { name: /^For you/ }));
+  fireEvent.click(
+    await screen.findByRole("link", { name: "Check current credits →" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "For you" })).toBeNull(),
+  );
+});
+it("removes a cached private search result after access loss", async () => {
+  const { item } = setup("on");
+  mount("/inbox?scope=updates");
+  await screen.findByText("Only you");
+  server.use(
+    http.get(
+      `*${R.inboxSearch}`,
+      () => new HttpResponse(null, { status: 403 }),
+    ),
+  );
+  await lastClient.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+  await waitFor(() => expect(screen.queryByText("Only you")).toBeNull());
+  expect(screen.queryByText(item.text)).toBeNull();
+});
+it("keeps the plain outcome in search when a reason is missing", async () => {
+  const { item } = setup("missing");
+  mount("/inbox?scope=updates");
+  await screen.findByText(item.text);
+  expect(screen.queryByText("Only you")).toBeNull();
+});
+it("never guesses an unknown historical reason", () => {
+  const detail = {
+    recipientId: newId(),
+    source: "watch" as const,
+    reason: "constructor" as never,
+  };
+  expect(
+    render(<ContinuationNotice detail={detail} />).container,
+  ).toBeEmptyDOMElement();
+});

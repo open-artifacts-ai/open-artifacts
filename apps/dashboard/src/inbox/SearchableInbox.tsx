@@ -1592,7 +1592,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   // Prune vanished item IDs after refetches on the same view/page.
   useEffect(() => {
     if (!data || isPlaceholder) return;
-    const valid = new Set(searchQuery.data?.items.map((it) => it.id));
+    const valid = new Set(data.items.map((it) => it.id));
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
       let changed = false;
@@ -1603,7 +1603,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
       return changed ? next : prev;
     });
-  }, [data, searchQuery.data, isPlaceholder]);
+  }, [data, isPlaceholder]);
 
   // Close Snooze popover on outside pointer down or when bulk selection empties.
   useEffect(() => {

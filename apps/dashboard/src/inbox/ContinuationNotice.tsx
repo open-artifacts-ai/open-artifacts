@@ -1,10 +1,12 @@
 import {
+  AI_MEMBER_CREDITS_FLAG,
   HOSTED_AI_FLAG,
   type InboxItem,
   type InboxSearchResponse,
   type Me,
 } from "@oa/shared";
 import { useFlag } from "../api/useFlag";
+import { editSearchPage } from "../foryou/pendingRoleProposals";
 import { AppLink } from "../library/AppLink";
 import "./continuationNotice.css";
 
@@ -22,13 +24,13 @@ const messages: Record<NonNullable<Limit["reason"]>, string> = {
 // tier to reinterpret a past refusal.
 export function useContinuationRecipient(me: Me | null) {
   const hostedAi = useFlag(HOSTED_AI_FLAG);
-  const personal = useFlag("ai.member_credits");
+  const personal = useFlag(AI_MEMBER_CREDITS_FLAG);
   return me?.instance?.hosted &&
     hostedAi &&
     personal &&
     me.canConnect &&
     me.user.role !== "guest" &&
-    !me.auth?.readOnly &&
+    (!me.auth?.readOnly || me.auth.cap === "plan") &&
     me.instance.billing?.reason !== "suspended" &&
     me.instance.billing?.status !== "suspended"
     ? me.user.id
@@ -48,19 +50,11 @@ export function visibleResults(
   viewer: string | null,
 ) {
   if (!data) return data;
-  const show = (item: InboxItem) => visibleUpdate(item, viewer);
-  if (
-    data.items.every(show) &&
-    data.groups?.some((group) => !group.items.every(show)) !== true
-  )
-    return data;
-  return {
-    ...data,
-    items: data.items.filter(show),
-    groups: data.groups
-      ?.map((group) => ({ ...group, items: group.items.filter(show) }))
-      .filter((group) => group.items.length),
-  };
+  return editSearchPage(
+    data,
+    (item) => !visibleUpdate(item, viewer),
+    new Map(),
+  );
 }
 
 export function ContinuationNotice({
@@ -70,13 +64,28 @@ export function ContinuationNotice({
   detail: Limit;
   close?: () => void;
 }) {
-  const message = detail.reason && messages[detail.reason];
+  const message =
+    detail.reason &&
+    Object.hasOwn(messages, detail.reason) &&
+    messages[detail.reason];
   if (!message) return null;
   return (
     <aside className="oa-continuation">
       <b>Only you</b>
       <p>{message}</p>
-      <AppLink href="/settings/agents" onClick={close}>
+      <AppLink
+        href="/settings/agents"
+        onClick={(e) => {
+          if (
+            e.button === 0 &&
+            !e.metaKey &&
+            !e.ctrlKey &&
+            !e.shiftKey &&
+            !e.altKey
+          )
+            close?.();
+        }}
+      >
         Check current credits →
       </AppLink>
     </aside>

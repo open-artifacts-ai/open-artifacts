@@ -32,8 +32,13 @@
   .oa-continuation a {
     display: flex;
     align-items: center;
-    min-height: 44px;
-    margin-block: -6px;
+    line-height: 20px;
+    margin-block: 6px;
+  }
+  .oa-continuation a::after {
+    content: "";
+    position: absolute;
+    inset: -12px 0;
   }
 }
 /* Both Inbox entry points use the same search results row. */
@@ -50,4 +55,9 @@
 }
 [data-theme="light"] .oa-continuation {
   color-scheme: light;
+}
+
+.oa-continuation a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
 }
