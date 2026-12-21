@@ -2210,6 +2210,119 @@ describe("per-member Team and Business limits (#5579)", () => {
       return row;
     };
 
+    it.each(["prepaid_topup", "auto_reload"] as const)(
+      "uses sync time for an expired hold and the original purchase date for %s",
+      async (kind) => {
+        await split(3_750_000, 3_750_000);
+        const pending = await hold(member.userId, 3_000_000);
+        const now = (pending.expiresAt as number) + 1;
+        await setBalance(1_000_000);
+        const createdAt = DEC_2026 - 60000;
+        await ingestConfirmedAiTopups(
+          enabled(),
+          [{ grantId: "delayed", kind, packUsd: 10, createdAt }],
+          { now },
+        );
+        expect(await balances()).toEqual({
+          owner: 500_000,
+          member: 500_000,
+          pool: 8_500_000,
+        });
+        expect(
+          await env.DB.prepare(
+            "SELECT MIN(updated_at) FROM ai_credit_allocations",
+          ).first("MIN(updated_at)"),
+        ).toBe(now);
+        expect(
+          await env.DB.prepare(
+            "SELECT created_at FROM ai_credit_ledger WHERE idempotency_key='billing:grant:delayed'",
+          ).first("created_at"),
+        ).toBe(createdAt);
+      },
+    );
+
+    it("never revives a released seat's expired hold during delayed grant ingestion", async () => {
+      await split(3_750_000, 3_750_000);
+      const pending = await hold(member.userId, 3_000_000);
+      const now = (pending.expiresAt as number) + 1;
+      // The unspent share, including the expired hold, was reassigned.
+      await env.DB.prepare(
+        "UPDATE ai_credit_allocations SET remaining_micro_usd=0,revision='released' WHERE user_id=?",
+      )
+        .bind(member.userId)
+        .run();
+      await env.DB.prepare(
+        "UPDATE ai_credit_allocations SET remaining_micro_usd=7500000 WHERE user_id=?",
+      )
+        .bind(owner.userId)
+        .run();
+      await ingestConfirmedAiTopups(
+        enabled(),
+        [{ grantId: "backdated", packUsd: 10, createdAt: DEC_2026 }],
+        { now },
+      );
+      expect(await balances()).toEqual({
+        owner: 7_500_000,
+        member: 0,
+        pool: 15_000_000,
+      });
+    });
+
+    it("does not expire a live hold when a grant has a later purchase date", async () => {
+      await split(3_250_000, 4_250_000);
+      const pending = await hold(member.userId, 3_000_000);
+      await setBalance(3_500_000);
+      await ingestConfirmedAiTopups(
+        enabled(),
+        [
+          {
+            grantId: "ahead",
+            packUsd: 10,
+            createdAt: (pending.expiresAt as number) + 1,
+          },
+        ],
+        { now: DEC_2026 },
+      );
+      expect(await balances()).toEqual({
+        owner: 1_250_000,
+        member: 2_250_000,
+        pool: 11_000_000,
+      });
+    });
+
+    it.each([null, 250_000])(
+      "protects only backed holds when the member's remaining allocation is %s",
+      async (left) => {
+        await split(3_750_000, 3_750_000);
+        await hold(member.userId, 3_000_000);
+        // Erasure removes the allocation. A smaller active allocation can
+        // back at most its remaining amount. Neither case is a released seat.
+        if (left === null)
+          await env.DB.prepare(
+            "DELETE FROM ai_credit_allocations WHERE user_id=?",
+          )
+            .bind(member.userId)
+            .run();
+        else
+          await env.DB.prepare(
+            "UPDATE ai_credit_allocations SET remaining_micro_usd=? WHERE user_id=?",
+          )
+            .bind(left, member.userId)
+            .run();
+        await setBalance(3_750_000 + (left ?? 0));
+        await creditPrepaidTopUp(enabled(), {
+          packUsd: 10,
+          idempotencyKey: "paid:orphan",
+          now: DEC_2026,
+        });
+        expect(await balances()).toEqual({
+          owner: 3_750_000,
+          member: left,
+          pool: 11_250_000 + (left ?? 0),
+        });
+      },
+    );
+
     it("uses unassigned funds first and does not invalidate fully backed allocations", async () => {
       await split(2_000_000, 3_000_000);
       const snapshot = async () =>

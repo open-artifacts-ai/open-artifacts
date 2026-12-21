@@ -1578,7 +1578,10 @@ export interface CreditPrepaidTopUpInput {
    */
   enforceAutoReloadCap?: boolean;
   metadata?: Record<string, unknown>;
+  /** Effective purchase timestamp for the immutable ledger and billing month. */
   now?: number;
+  /** Live ingestion time for deciding which reservations are still active. */
+  reconcileNow?: number;
 }
 
 export interface CreditPrepaidTopUpResult {
@@ -1603,6 +1606,7 @@ export async function creditPrepaidTopUp(
 ): Promise<CreditPrepaidTopUpResult> {
   const scopeId = input.scopeId ?? DEFAULT_CREDIT_SCOPE;
   const now = input.now ?? Date.now();
+  const reconcileNow = input.reconcileNow ?? now;
   const periodKey = utcPeriodKey(now);
   const kind = input.kind ?? "prepaid_topup";
   const chargeMicroUsd = input.packUsd * MICRO_USD_PER_USD;
@@ -1705,7 +1709,7 @@ export async function creditPrepaidTopUp(
         now,
       ),
       insertLedgerStmt,
-      env.DB.prepare(RECONCILE_PREPAID).bind(scopeId, ledgerId, now),
+      env.DB.prepare(RECONCILE_PREPAID).bind(scopeId, ledgerId, reconcileNow),
       env.DB.prepare(
         `UPDATE ai_credit_accounts
          SET prepaid_balance_micro_usd = prepaid_balance_micro_usd + ?1,
@@ -1839,7 +1843,7 @@ export async function creditPrepaidTopUp(
       metaJson,
       now,
     ),
-    env.DB.prepare(RECONCILE_PREPAID).bind(scopeId, ledgerId, now),
+    env.DB.prepare(RECONCILE_PREPAID).bind(scopeId, ledgerId, reconcileNow),
     env.DB.prepare(
       `UPDATE ai_credit_accounts
        SET prepaid_balance_micro_usd = prepaid_balance_micro_usd + ?1,

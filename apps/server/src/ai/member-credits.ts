@@ -155,9 +155,14 @@ export const RECONCILE_PREPAID = `
         WHERE id=?2 AND scope_id=?1 AND prepaid_delta_micro_usd<>0)
   ),
   held AS (
-    SELECT user_id, SUM(held_prepaid_micro_usd) AS amount FROM ai_credit_reservations
-    WHERE scope_id=?1 AND state='active' AND expires_at>?3 AND held_prepaid_micro_usd>0
-    GROUP BY user_id
+    -- Erasure removes the allocation. A released seat keeps its live holds
+    -- despite having zero spendable funds. Other holds need a backing share.
+    SELECT r.user_id, CASE WHEN a.revision='released' THEN SUM(r.held_prepaid_micro_usd)
+      ELSE MIN(a.remaining_micro_usd,SUM(r.held_prepaid_micro_usd)) END AS amount
+    FROM ai_credit_reservations r
+    JOIN ai_credit_allocations a ON a.scope_id=r.scope_id AND a.user_id=r.user_id
+    WHERE r.scope_id=?1 AND r.state='active' AND r.expires_at>?3 AND r.held_prepaid_micro_usd>0
+    GROUP BY r.user_id,a.revision,a.remaining_micro_usd
   ),
   weights AS (
     SELECT a.user_id, COALESCE(h.amount,0) AS protected,
