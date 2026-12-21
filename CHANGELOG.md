@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.580.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.579.0...v0.580.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route verified comments and ordinary Asks through MCP ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5476](https://github.com/open-artifacts-ai/open-artifacts/issues/5476)) ([6a97a68](https://github.com/open-artifacts-ai/open-artifacts/commit/6a97a688d7547dbfd6faef0afb5d47a0bc8be872))
+* **inbox:** review one Assistant Memory removal in private ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5459](https://github.com/open-artifacts-ai/open-artifacts/issues/5459)) ([630ede3](https://github.com/open-artifacts-ai/open-artifacts/commit/630ede36a84d21fce456a4f6a7f19ec73d23b3d1))
+
+
+### Bug Fixes
+
+* **ios:** fix real-device voice dictation crashes, audio session lifecycle & transcript loss ([#5496](https://github.com/open-artifacts-ai/open-artifacts/issues/5496)) ([5f5d58b](https://github.com/open-artifacts-ai/open-artifacts/commit/5f5d58bcc77891ebfdf03a49088d06e1e4b33884))
+
 ## [0.579.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.578.0...v0.579.0) (2026-12-21)
 
 
