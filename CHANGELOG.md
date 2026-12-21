@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.587.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.586.0...v0.587.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a private owner preview for page and folder moves ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5534](https://github.com/open-artifacts-ai/open-artifacts/issues/5534)) ([2664277](https://github.com/open-artifacts-ai/open-artifacts/commit/266427732cc342fcb9fe8479745fc5c47c72ee6b))
+
 ## [0.586.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.585.0...v0.586.0) (2026-12-21)
 
 
