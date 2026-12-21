@@ -1,5 +1,80 @@
 # Changelog
 
+## [0.610.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.609.0...v0.610.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** restrict historical continuation reasons to the recipient’s Inbox ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5607](https://github.com/open-artifacts-ai/open-artifacts/issues/5607)) ([1595b2d](https://github.com/open-artifacts-ai/open-artifacts/commit/1595b2dee5a2053e31bc4039e5807c6df0aaba93))
+
+## [0.609.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.608.0...v0.609.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show each member their private Assistant allowance ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5596](https://github.com/open-artifacts-ai/open-artifacts/issues/5596)) ([d352e4b](https://github.com/open-artifacts-ai/open-artifacts/commit/d352e4bbf2ef628a9e639352de6dc24584792608))
+
+## [0.608.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.607.0...v0.608.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review prepaid credit assignments in Plan and billing ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5594](https://github.com/open-artifacts-ai/open-artifacts/issues/5594)) ([a5bc0b8](https://github.com/open-artifacts-ai/open-artifacts/commit/a5bc0b8270cd7b669a402bd1b79d5b48b7e27bde))
+* **ai:** send private comment credit denials only to the requesting member ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5600](https://github.com/open-artifacts-ai/open-artifacts/issues/5600)) ([8424261](https://github.com/open-artifacts-ai/open-artifacts/commit/84242610e1969706402119ae050451d96bdbea7f))
+
+
+### Bug Fixes
+
+* **ai:** preserve saved answers and watches on member credit refusals ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5605](https://github.com/open-artifacts-ai/open-artifacts/issues/5605)) ([d711fd6](https://github.com/open-artifacts-ai/open-artifacts/commit/d711fd679df550a8d81f7d3953706965d6278bbf))
+
+## [0.607.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.606.0...v0.607.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show only personal credit availability and keep shared errors private ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5590](https://github.com/open-artifacts-ai/open-artifacts/issues/5590)) ([7b61e66](https://github.com/open-artifacts-ai/open-artifacts/commit/7b61e66ae381e8d07d5d0bd99ddeeec4cebc5d3f))
+
+## [0.606.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.605.1...v0.606.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** assign prepaid shares once from an owner session ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5587](https://github.com/open-artifacts-ai/open-artifacts/issues/5587)) ([cf276de](https://github.com/open-artifacts-ai/open-artifacts/commit/cf276de00402467f170edc6eeff390e04e745a46))
+
+## [0.605.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.605.0...v0.605.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ui:** sweep remaining 36-44px mobile button inflations and add CI guardrail ([#5589](https://github.com/open-artifacts-ai/open-artifacts/issues/5589)) ([#5598](https://github.com/open-artifacts-ai/open-artifacts/issues/5598)) ([2acf098](https://github.com/open-artifacts-ai/open-artifacts/commit/2acf0985f28aa850f6f1122073976ffa939f99b9))
+
+## [0.605.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.604.0...v0.605.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review one watch in Inbox and recover lost answers by request ID ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5564](https://github.com/open-artifacts-ai/open-artifacts/issues/5564)) ([a0e91d5](https://github.com/open-artifacts-ai/open-artifacts/commit/a0e91d592411ae11037267798fc19a2914913866))
+
+## [0.604.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.1...v0.604.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind watch limits and single-watch stops to private owner decisions ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5561](https://github.com/open-artifacts-ai/open-artifacts/issues/5561)) ([9e2a198](https://github.com/open-artifacts-ai/open-artifacts/commit/9e2a19887c0d5bfd6eb4a9f8725e6d7044b1d909))
+* **ai:** isolate per-member monthly and assigned prepaid credits ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5583](https://github.com/open-artifacts-ai/open-artifacts/issues/5583)) ([7976216](https://github.com/open-artifacts-ai/open-artifacts/commit/79762160886907cf06df796836cdf2b062a4c8e3))
+
+
+### Bug Fixes
+
+* **inbox:** compact mobile bulk bar to one row with 28px faces ([#5581](https://github.com/open-artifacts-ai/open-artifacts/issues/5581)) ([#5591](https://github.com/open-artifacts-ai/open-artifacts/issues/5591)) ([1f449bf](https://github.com/open-artifacts-ai/open-artifacts/commit/1f449bf5a06d0647942b0e6bb5a85977302ddf54))
+
+## [0.603.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.0...v0.603.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** keep @Assistant universal and remove read-only handle input ([#5584](https://github.com/open-artifacts-ai/open-artifacts/issues/5584)) ([#5588](https://github.com/open-artifacts-ai/open-artifacts/issues/5588)) ([68725af](https://github.com/open-artifacts-ai/open-artifacts/commit/68725af833392763032117be4f6c966c4681b916))
+
 ## [0.603.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.602.0...v0.603.0) (2026-12-21)
 
 

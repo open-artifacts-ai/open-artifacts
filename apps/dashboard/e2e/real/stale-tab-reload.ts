@@ -365,8 +365,19 @@ for (const width of [1280, 390]) {
           expect(notice.y + notice.height).toBeLessThanOrEqual(844 - 84);
           for (const button of [reload(page), dismiss(page)]) {
             const box = await button.boundingBox();
-            expect(box?.width).toBeGreaterThanOrEqual(44);
-            expect(box?.height).toBeGreaterThanOrEqual(44);
+            expect(box?.height).toBe(28);
+            expect(
+              await button.evaluate((el) => {
+                const r = el.getBoundingClientRect();
+                return [-7, 7].every((dy) => {
+                  const hit = document.elementFromPoint(
+                    r.x + r.width / 2,
+                    dy < 0 ? r.top + dy : r.bottom + dy,
+                  );
+                  return hit === el || el.contains(hit);
+                });
+              }),
+            ).toBe(true);
           }
         }
       }
