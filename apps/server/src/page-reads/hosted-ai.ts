@@ -1,15 +1,11 @@
-import {
-  type Capabilities,
-  CapabilitiesSchema,
-  HOSTED_AI_IDENTITY_ID,
-  type Member,
-} from "@oa/shared";
+import { HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
 import {
   callerOf,
   capOfCaller,
   planOfMember,
+  privateRevisionTarget,
   withCap,
   withPlan,
 } from "../auth/authz.js";
@@ -76,34 +72,9 @@ export function assistantRestoreTarget(
   proof: PageProof<"restore" | "publish">,
 ) {
   pageOf(proof, proof.action);
-  const a = proof.artifact;
-  // A prior page could run code with the current page’s capabilities.
-  // Never apply this plain version approval to a privileged page.
-  let caps: Capabilities | undefined;
-  try {
-    caps = CapabilitiesSchema.strict().safeParse(
-      JSON.parse(a.capabilities),
-    ).data;
-  } catch {
-    return false;
-  }
-  if (!caps || a.archived !== 0) return false;
   return (
-    !caps.agent &&
-    !caps.viewer &&
-    !caps.storage &&
-    !caps.db &&
-    !caps.streams?.length &&
     proof.caller.kind === "user" &&
-    !proof.sealed &&
-    a.ownerId === proof.caller.user.id &&
-    a.spaceId === proof.caller.user.id &&
-    a.visibility === "private" &&
-    a.folderId === null &&
-    a.attachmentOnly === 0 &&
-    a.doc !== 1 &&
-    a.nativeDesign === (proof.action === "publish" ? 1 : 0) &&
-    a.slides !== 1
+    privateRevisionTarget(proof.caller.user, proof, proof.action === "publish")
   );
 }
 

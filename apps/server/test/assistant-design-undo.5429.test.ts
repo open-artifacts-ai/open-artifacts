@@ -27,7 +27,9 @@ import {
   createDesign,
   inspectDesign,
 } from "../src/services/design.js";
+import { registerBegin, registerFinish } from "../src/services/passkeys.js";
 import { api, login } from "./helpers.js";
+import { FakeAuthenticator } from "./passkey-helper.js";
 
 const flags =
   "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,ai.workspace_reads=true,asks.system=true,design.enabled=true";
@@ -126,12 +128,16 @@ async function fixture(hosted = false) {
     const app = createApp();
     const get = (cookie = session.cookie) =>
       api(app, R.systemAsk(row.id), cookie, {}, e);
-    const answer = (optionId = "approve_once", cookie = session.cookie) =>
+    const answer = (
+      optionId = "approve_once",
+      cookie = session.cookie,
+      assertion?: unknown,
+    ) =>
       api(
         app,
         R.systemAskAnswer(row.id),
         cookie,
-        { method: "POST", body: { optionId } },
+        { method: "POST", body: { optionId, assertion } },
         e,
       );
     const card = async () => SystemAskSchema.parse(await (await get()).json());
@@ -508,6 +514,79 @@ describe("one-use Design undo decision (#5429)", () => {
       expect((await a.answer()).ok).toBe(true);
       expect((await a.card()).undoReview?.state).toBe("changed");
       expect((await f.read()).version).toBe(3);
+    },
+  );
+  it("requires a passkey when policy applies and binds the challenge to one action", async () => {
+    const f = await fixture();
+    await f.apply(["Pay later"]);
+    const prior = await f.stage();
+    const auth = await FakeAuthenticator.create();
+    const origin = `http://${f.e.APP_HOST}`;
+    const rpId = f.e.APP_HOST.split(":")[0] as string;
+    const begin = await registerBegin(f.e, f.user, undefined);
+    const key = await registerFinish(
+      f.e,
+      f.user,
+      await auth.attest({
+        challenge: begin.options.challenge as string,
+        origin,
+        rpId,
+      }),
+      "Test Key",
+      undefined,
+    );
+    await f.e.DB.prepare("update passkeys set created_at=? where id=?")
+      .bind(Date.now() - 48 * 3600000, key.id)
+      .run();
+    expect((await prior.answer()).ok).toBe(false);
+    expect((await f.read()).version).toBe(2);
+    expect((await prior.answer("cancel")).ok).toBe(true);
+    const cancel = await f.stage();
+    expect((await cancel.answer("cancel")).ok).toBe(true);
+    const a = await f.stage();
+    expect((await a.card()).ask.confirm).toBe("passkey");
+    expect((await a.answer()).status).toBe(403);
+    expect((await f.read()).version).toBe(2);
+    const ch = await api(
+      createApp(),
+      R.systemAskChallenge(a.id),
+      f.session.cookie,
+      { method: "POST", body: { optionId: "approve_once" } },
+      f.e,
+    );
+    expect(ch.status).toBe(200);
+    const { options } = (await ch.json()) as {
+      options: { challenge: string; rpId: string };
+    };
+    const assertion = await auth.assert({ ...options, origin });
+    expect(
+      (await a.answer("approve_once", f.session.cookie, assertion)).status,
+    ).toBe(200);
+    expect((await a.card()).undoReview?.state).toBe("completed");
+    expect((await f.read()).version).toBe(3);
+  });
+  it.each(["session", "capabilities", "deadline"])(
+    "cannot approve after a change to the %s",
+    async (change) => {
+      const f = await fixture();
+      await f.apply(["Pay later"]);
+      const a = await f.stage();
+      if (change === "session")
+        await f.e.DB.prepare(
+          "update users set session_epoch=session_epoch+1 where id=?",
+        )
+          .bind(f.user.id)
+          .run();
+      if (change === "capabilities")
+        await f.e.DB.prepare("update artifacts set capabilities=? where id=?")
+          .bind(JSON.stringify({ agent: true }), f.id)
+          .run();
+      if (change === "deadline")
+        await f.e.DB.prepare("update ask_effects set expires_at=? where id=?")
+          .bind(Date.now() - 1000, a.id)
+          .run();
+      expect((await a.answer()).ok).toBe(false);
+      expect((await f.read()).version).toBe(2);
     },
   );
   it("requires the current unshared page, all flags and live membership", async () => {
