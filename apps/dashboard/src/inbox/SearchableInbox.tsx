@@ -757,7 +757,8 @@ function InboxRow({
         </div>
       ) : item.systemAsk?.kind === "assistant_memory_forget" ||
         item.systemAsk?.kind === "assistant_version_restore" ||
-        item.systemAsk?.kind === "assistant_design_undo" ? (
+        item.systemAsk?.kind === "assistant_design_undo" ||
+        item.systemAsk?.kind === "assistant_record_delete" ? (
         <div className="oa-ib-row-body">
           <PrivateReview systemAsk={item.systemAsk} />
         </div>

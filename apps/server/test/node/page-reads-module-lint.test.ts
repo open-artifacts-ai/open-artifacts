@@ -138,6 +138,7 @@ const API = [
   "reviewedAccess",
   "reviewedAttachment",
   "reviewedTrashTarget",
+  "trashBatch",
   "authorizeInlineEdit",
   "authorizePage",
   "authorizeSlidesEdit",

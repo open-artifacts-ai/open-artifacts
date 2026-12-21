@@ -545,3 +545,115 @@ it.each([undefined, 14])(
     expect(submit).toHaveBeenCalledTimes(1);
   },
 );
+
+function removalFixture(): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "record_D9nQ7jV4kM2wS8eX",
+    kind: "assistant_record_delete",
+    ask: { ...base.ask, question: "Delete this record?" },
+    recordReview: {
+      pageId: "L4qZ7eN8uS6jH3cP",
+      title: "Launch checklist",
+      workspace: "acme.open-artifacts.app:8443",
+      currentVersion: 12,
+      collection: "tasks",
+      docId: "review_042",
+      updatedAt: "2026-12-20T20:54:18.347Z",
+      state: "proposal",
+      data: { title: "<script>  demo", build: "007", priority: 2, done: false },
+    },
+  };
+}
+function removed(card: SystemAsk): SystemAsk {
+  if (!card.recordReview) throw Error();
+  return {
+    ...card,
+    ask: {
+      ...card.ask,
+      closed: true,
+      answer: {
+        by: owner,
+        typed: true,
+        at: new Date().toISOString(),
+        optionId: "approve_once",
+        yes: true,
+      },
+    },
+    recordReview: { ...card.recordReview, state: "completed" },
+  };
+}
+it.each([
+  "other",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "asks.system",
+])("hides private record content for %s", (off) => {
+  expect(
+    mount(removalFixture(), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe("");
+});
+it("shows the exact typed record and complete request before a single pick", async () => {
+  const card = removalFixture();
+  const submit = vi
+    .spyOn(system, "submitSystemAskAnswer")
+    .mockResolvedValue({ systemAsk: removed(card), result: {} });
+  const view = mount(card, "owner", "design.enabled");
+  expect(view.container.querySelector("script,a")).toBeNull();
+  for (const text of [
+    "Current page · v12",
+    "Launch checklist",
+    "L4qZ7eN8uS6jH3cP",
+    "acme.open-artifacts.app:8443",
+    "tasks",
+    "review_042",
+    "2026-12-20T20:54:18.347Z",
+    "Request D9nQ7jV4kM2wS8eX",
+  ])
+    expect(view.container.textContent).toContain(text);
+  expect(view.container.querySelector("pre code")?.textContent).toBe(
+    JSON.stringify(card.recordReview?.data, null, 2),
+  );
+  const button = screen.getByText("Approve once");
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(
+    await screen.findByText(
+      "Deleted one record. Other records were unchanged.",
+    ),
+  ).toBeTruthy();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+it("checks a lost result without resubmitting a deletion", async () => {
+  const card = removalFixture();
+  const submit = vi
+    .spyOn(system, "submitSystemAskAnswer")
+    .mockRejectedValue(new Error("lost"));
+  vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(removed(card));
+  mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  fireEvent.click(await screen.findByText("Check status"));
+  expect(await screen.findByText("Completed")).toBeTruthy();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+it("drops a receipt for a different record even if it has the same timestamp", async () => {
+  const card = removalFixture();
+  const next = removed(structuredClone(card));
+  if (!next.recordReview) throw Error();
+  next.recordReview.data.build = 7;
+  vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+    systemAsk: next,
+    result: {},
+  });
+  const view = mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  await waitFor(() => expect(view.container.textContent).toBe(""));
+});
+it("never displays a mixed Memory or record request", () => {
+  const mixed = { ...fixture(), recordReview: removalFixture().recordReview };
+  expect(mount(mixed).container.textContent).toBe("");
+});
