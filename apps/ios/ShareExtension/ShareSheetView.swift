@@ -508,14 +508,10 @@ struct ShareSheetView: View {
     .disabled(!model.canSave)
   }
 
-  private func savedActions(_ outcome: ShareOutcome) -> some View {
-    HStack(spacing: 10) {
-      Button("Done", action: model.close)
-        .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
-      if let openInApp = model.openInApp {
-        Button("Open in app") { openInApp(outcome) }
-          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-      }
+  @ViewBuilder private func savedActions(_ outcome: ShareOutcome) -> some View {
+    if let openInApp = model.openInApp {
+      Button("Open in app") { openInApp(outcome) }
+        .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
     }
   }
 

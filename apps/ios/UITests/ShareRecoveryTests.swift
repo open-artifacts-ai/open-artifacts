@@ -52,6 +52,7 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Note posted to the new page."].waitForExistence(timeout: 5))
     XCTAssertFalse(retry.exists)
     XCTAssertFalse(app.buttons["Save to Open Artifacts"].exists)
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
     capture(app, "share-note-recovered")
   }
 
@@ -64,6 +65,7 @@ final class ShareRecoveryTests: XCTestCase {
     capture(app, "share-save-error")
     save.tap()
     XCTAssertTrue(app.staticTexts["Saved to Open Artifacts"].waitForExistence(timeout: 5))
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
     capture(app, "share-saved")
   }
 }

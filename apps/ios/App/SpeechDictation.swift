@@ -188,15 +188,34 @@ final class SpeechDictation {
 
   #if DEBUG
   /// Demo screenshots: the DoR's dictation states without a microphone
-  /// (`-OADemoScreen voice|voice-permission|voice-review|voice-denied|voice-interrupted|voice-silence`).
+  /// (`-OADemoScreen voice|voice-permission|voice-fallback|voice-listening-empty|voice-finishing|voice-review|voice-denied|voice-interrupted|voice-silence`).
   private func playDemo() {
     let screen = LaunchOptions.demoScreen
     if screen == "voice-permission" || screen == "m1-permission" {
       awaitingPermissionPrompt = true
       return
     }
-    guard screen != "voice-denied" else { return state.permission(granted: false) }
+    if screen == "voice-fallback" {
+      state.begin(base: "Keep the December cohort in the renewal chart.")
+      awaitingNetworkFallback = true
+      return
+    }
+    guard screen != "voice-denied" else {
+      state.permission(granted: false, reason: .microphone)
+      return
+    }
     state.permission(granted: true)
+    if screen == "voice-listening-empty" {
+      for v in [0.0, 2, 1, 3, 1, 2, 0] { state.level(v / 19) }
+      state.tick(1)
+      return
+    }
+    if screen == "voice-finishing" {
+      state.partial("@Product highlight the 2.8x conversion rate in Slide 4.")
+      state.tick(6)
+      isFinishing = true
+      return
+    }
     if screen == "voice-interrupted" {
       state.partial("Keep the December cohort in the renewal chart.")
       noticeKind = .interrupted
@@ -243,6 +262,13 @@ final class SpeechDictation {
     guard awaitingNetworkFallback else { return }
     allowNetworkFallback = true
     awaitingNetworkFallback = false
+    #if DEBUG
+    if LaunchOptions.demoMode {
+      state.permission(granted: true)
+      state.tick(1)
+      return
+    }
+    #endif
     runId += 1
     beginAudioCapture(run: runId)
   }

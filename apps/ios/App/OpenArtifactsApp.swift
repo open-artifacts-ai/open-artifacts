@@ -368,7 +368,8 @@ struct TabShell: View {
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library", openSheet: false
       ))]
     case "reader", "sheet", "voice", "voice-review", "voice-denied",
-         "voice-permission", "voice-interrupted", "voice-silence":
+         "voice-permission", "voice-fallback", "voice-listening-empty",
+         "voice-finishing", "voice-interrupted", "voice-silence":
       // The voice states anchor the comment to the DoR's highlighted text.
       let anchored = initialScreen != "voice-denied" && initialScreen.hasPrefix("voice")
       libraryPath = [.reader(ReaderTarget(
