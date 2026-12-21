@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.588.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.587.1...v0.588.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review every Design label before one-use undo in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5528](https://github.com/open-artifacts-ai/open-artifacts/issues/5528)) ([37e7110](https://github.com/open-artifacts-ai/open-artifacts/commit/37e711047f73bb061979c23733085790cf5468e9))
+
 ## [0.587.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.587.0...v0.587.1) (2026-12-21)
 
 
