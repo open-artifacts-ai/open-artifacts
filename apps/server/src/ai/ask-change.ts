@@ -81,6 +81,11 @@ export async function canReviewAskChange(env: Env, user: Member, p: Proposal) {
 }
 
 // No caller-supplied question, destination page or replacement is accepted.
+export const withdrawInput = WithdrawAskInputSchema.omit({
+  replacedBy: true,
+  verbose: true,
+}).strict();
+export const removeSlotInput = RemoveAskSlotInputSchema.strict();
 export async function proposeAskChange(
   ctx: HostedAiToolContext,
   name: Operation["name"],
@@ -92,10 +97,8 @@ export async function proposeAskChange(
     const epoch = fresh.sessionEpoch;
     const input =
       name === "withdraw_ask"
-        ? WithdrawAskInputSchema.omit({ replacedBy: true, verbose: true })
-            .strict()
-            .parse(raw)
-        : RemoveAskSlotInputSchema.strict().parse(raw);
+        ? withdrawInput.parse(raw)
+        : removeSlotInput.parse(raw);
     const { id } = input;
     if (
       !ctx.agent.hosted ||

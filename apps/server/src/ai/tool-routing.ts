@@ -7,6 +7,7 @@ import {
 } from "@oa/shared";
 import { docsAvailable } from "../services/docs-available.js";
 import { spacesOn } from "../services/spaces.js";
+import { removeSlotInput, withdrawInput } from "./ask-change.js";
 import type { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
@@ -79,6 +80,28 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (
+      t.registry === "mcp" &&
+      (t.name === "withdraw_ask" || t.name === "remove_ask_slot")
+    ) {
+      const withdraw = t.name === "withdraw_ask";
+      const description = withdraw
+        ? "Request private owner review to withdraw one unanswered Assistant Ask on this unshared page. No replacement, answer or notification. Never repeat the private question in your reply."
+        : "Request private owner review to remove one slot on this unshared page for an Assistant Ask on the same page. Its thread, answers and other placements remain. Never repeat private content.";
+      return ctx.artifactId && restoreAvailable(flags)
+        ? [
+            {
+              ...t,
+              description,
+              summary: description,
+              schema: () =>
+                withdraw
+                  ? schemaFor(withdrawInput)
+                  : schemaFor(removeSlotInput),
+            },
+          ]
+        : [];
+    }
     if (t.registry === "mcp" && t.name === "artifact_data_delete") {
       const description =
         "Request one private Inbox decision to delete a single record written by the owner on the current unshared page. First call artifact_data_get in this turn. Pass pageVersion as expectedVersion and doc.updatedAt as expectedUpdatedAt. Only the owner can approve. Do not copy private values into replies.";
