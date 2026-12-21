@@ -35,6 +35,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       "/docs/setup/",
       "/privacy/",
       "/terms/",
+      "/dpa/",
     ]) {
       const response = await page.goto(new URL(path, base).href);
       expect(response?.status()).toBe(200);
