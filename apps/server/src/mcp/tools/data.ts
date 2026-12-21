@@ -220,15 +220,24 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_update"),
     (i) =>
       guard(async () => {
+        const guardRecord = t.agent?.hosted ? t.assistantRecord : undefined;
+        if (t.agent?.hosted && !guardRecord)
+          throw new ApiError("not_found", "Not found");
         const { s, creator } = await storeOf(t, i.id, "data.write");
-        await freeDataCap(t.env, s, i.collection, i.docId, true, creator);
-        const touch = await agentTouch(
+        // An Assistant patch can only change a previously read row. Ordinary
+        // MCP retains its upsert and viewer activity behavior.
+        await freeDataCap(
           t.env,
-          i.id,
-          t.viewerAgent,
-          true,
-          i.activity,
+          s,
+          i.collection,
+          i.docId,
+          !guardRecord,
+          creator,
         );
+        const expected = await guardRecord?.claim(i, creator);
+        const touch = guardRecord
+          ? undefined
+          : await agentTouch(t.env, i.id, t.viewerAgent, true, i.activity);
         const doc = await runtimeCall(() =>
           s.update(
             i.collection,
@@ -237,8 +246,10 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
             actor,
             isGuestRole(t.user.role),
             touch,
+            expected,
           ),
         );
+        guardRecord?.committed(doc.updatedAt);
         await counted(creator);
         return ok(`Updated "${i.docId}" in ${where(i.id, i.collection)}`, doc);
       }),
