@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -21,7 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { processArgs, realCtx } from "../src/context.ts";
 import { guardServiceManager, makeExec, resolveCmd } from "../src/deps.ts";
 import {
-  type CliSource,
+  cliSource,
   installCli,
   isDefaultHome,
   isOurDaemon,
@@ -162,21 +162,35 @@ describe("installCli", () => {
     expect(existsSync(join(home, "bin/bin"))).toBe(false);
   });
 
-  it("before the bundle, writes a shim that runs these sources", () => {
-    const home = join(tmp(), ".oa-bus");
-    const src: CliSource = {
-      kind: "dev",
-      main: new URL("../src/main.ts", import.meta.url).pathname,
-      jiti: import.meta.resolve("jiti"),
-    };
-    const entry = installCli(home, src);
+  it("runs a TypeScript entry through the installed shim and forwards arguments and exit status", ({
+    onTestFinished,
+  }) => {
+    // index.test.ts runs the whole CLI from source. Keep this check about
+    // the installed shim independent of a cold compile of every command.
+    const root = tmp();
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, ".oa-bus");
+    const src = cliSource();
+    if (src.kind !== "dev") throw Error("Expected the development CLI");
+    expect(existsSync(src.main)).toBe(true);
+    const main = join(root, "test entry.ts");
+    writeFileSync(
+      main,
+      `export async function main(args: string[]): Promise<number> {
+      console.log(JSON.stringify(args));
+      return 23;
+    }`,
+    );
+    const entry = installCli(home, { ...src, main });
     expect(entry).toBe(join(home, "bin/oa-bus.js"));
-    const out = execFileSync(process.execPath, [entry, "version"], {
+    const args = ["version", "two words"];
+    const child = spawnSync(process.execPath, [entry, ...args], {
       env: { ...process.env, OA_BUS_HOME: home, NO_COLOR: "1" },
       encoding: "utf8",
     });
-    expect(out).toMatch(/^oa-bus \d+\.\d+\.\d+/);
-    // Measures jiti's cold transpile on a loaded runner, not the shim (#1478).
+    expect(child.error).toBeUndefined();
+    expect(child.status, child.stderr).toBe(23);
+    expect(JSON.parse(child.stdout)).toEqual(args);
   }, 30_000);
 });
 
