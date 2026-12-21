@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.614.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.614.1...v0.614.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** remove @Assistant background watches (ai.assistant_watches) ([#5620](https://github.com/open-artifacts-ai/open-artifacts/issues/5620)) ([#5622](https://github.com/open-artifacts-ai/open-artifacts/issues/5622)) ([52c53a0](https://github.com/open-artifacts-ai/open-artifacts/commit/52c53a02d7972c57e0867f3dd537987032d9d52b))
+
 ## [0.614.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.614.0...v0.614.1) (2026-12-21)
 
 
