@@ -112,6 +112,7 @@ import {
   writePinnedSavedFilterIds,
 } from "./searchModel";
 import { resolveItemHref } from "./trayNavigation";
+import { useWatchRecovery, WatchRecovery } from "./WatchRecovery";
 import "./searchable-inbox.css";
 
 const SORT_OPTIONS: readonly {
@@ -755,6 +756,7 @@ function InboxRow({
         item.systemAsk?.kind === "assistant_version_restore" ||
         item.systemAsk?.kind === "assistant_design_undo" ||
         item.systemAsk?.kind === "assistant_ask_change" ||
+        item.systemAsk?.kind === "assistant_watch" ||
         item.systemAsk?.kind === "assistant_access" ||
         item.systemAsk?.kind === "assistant_trash" ||
         item.systemAsk?.kind === "assistant_signature" ||
@@ -2663,6 +2665,15 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   };
 
   const allPillCount = viewCountFor("needs_you");
+  const recovery = useWatchRecovery();
+  const recover = recovery.items.filter(
+    (m) =>
+      state.scope === "needs_you" &&
+      !state.q.trim() &&
+      state.page === 1 &&
+      !isTyping &&
+      !searchQuery.data?.items.some((i) => i.systemAsk?.id === m.id),
+  );
 
   const presetCountFor = (presetId: string): number | undefined => {
     if (
@@ -4337,6 +4348,21 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           data-inbox-stream=""
           aria-busy={isBusy || undefined}
         >
+          {recover.length > 0 && searchQuery.data && !searchQuery.isError && (
+            <ul className="oa-ib-list">
+              {recover.map((m) => (
+                <li key={m.id} className="oa-ib-row needs">
+                  <div className="oa-ib-row-body" style={{ gridColumn: 3 }}>
+                    <WatchRecovery
+                      marker={m}
+                      onHidden={() => recovery.hide(m)}
+                      terminal={(c) => <PrivateReview systemAsk={c} />}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
           {searchQuery.isError && !isTyping ? (
             <div role="alert" data-inbox-error="" className="oa-ib-state-body">
               {historySearch ? (
@@ -4357,7 +4383,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             </div>
           ) : showSkeleton ? (
             <InboxSkeleton phone={isPhone} />
-          ) : hasSettledEmpty ? (
+          ) : hasSettledEmpty && !recover.length ? (
             <InboxEmpty
               query={state.q.trim()}
               scope={state.scope}

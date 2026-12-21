@@ -10,6 +10,10 @@ import { mintHostedAiJobCaller, watchTasks } from "../src/page-reads/index.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
 import { putGithubRepo, setGithubRepoAccess } from "../src/services/github.js";
 import { registerBegin, registerFinish } from "../src/services/passkeys.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
 import { api, login } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
 
@@ -641,3 +645,83 @@ it("never duplicates a matching Settings watch and allows a different event", as
   expect((await b.card())?.state).toBe("completed");
   expect(await f.rows()).toHaveLength(2);
 });
+it.each(["follow", "unfollow"] as const)(
+  "routes %s to the owner's private Inbox only after the actual reply",
+  async (name) => {
+    const f = await fixture();
+    if (name === "unfollow")
+      await f.post(R.aiWatches, {
+        ...choice,
+        ...f.task,
+        source: f.task.destination,
+        operation: newId(),
+      });
+    const before = await f.rows(),
+      target = f.task.destination;
+    const calls = [
+      { name: "search_tools", arguments: { query: name, source: "oa" } },
+      {
+        name: "call_tool",
+        arguments: { name, args: { target }, source: "oa" },
+      },
+    ];
+    const inbox = () =>
+      systemInboxItems(f.e, f.actor.user, [], [], Date.now(), "details");
+    const outputs: string[] = [];
+    f.e.AI = {
+      async run(
+        _model: string,
+        input: { messages: Array<{ role: string; content: string }> },
+      ) {
+        const tools = input.messages.filter((m) => m.role === "tool");
+        if (tools.length) outputs.push(tools[tools.length - 1]?.content ?? "");
+        const call = calls.shift();
+        if (!call)
+          return {
+            response: "Check your private Inbox for an eligible watch.",
+          };
+        return {
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    id: newId(),
+                    type: "function",
+                    function: {
+                      name: call.name,
+                      arguments: JSON.stringify(call.arguments),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      },
+    } as unknown as Ai;
+    await f.post(R.artifactAiAsk(target), {
+      threadId: f.task.thread,
+      prompt: name === "follow" ? "Watch this page." : "Stop this watch.",
+    });
+    expect(outputs[0]).toContain(name);
+    expect(outputs[1]).toContain("confirmation_required");
+    expect(outputs[1]).not.toMatch(/Project|approve_once|Summarize blockers/);
+    const items = await inbox();
+    expect(items).toHaveLength(1);
+    expect(items[0]?.systemAsk?.watchReview).toMatchObject({
+      name,
+      source: target,
+      destination: target,
+      thread: f.task.thread,
+      prompt: name === "follow" ? "Watch this page." : "Summarize blockers",
+      state: "proposal",
+    });
+    expect(await standaloneSources(f.e, f.actor.user, Date.now())).toEqual([]);
+    expect(await f.rows()).toEqual(before);
+    for (const gate of flags.split(",")) {
+      f.e.FLAG_OVERRIDES = flags.replace(gate, gate.replace("true", "false"));
+      expect((await inbox()).some((i) => i.systemAsk?.watchReview)).toBe(false);
+    }
+  },
+);
