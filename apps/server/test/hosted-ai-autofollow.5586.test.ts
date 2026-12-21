@@ -13,11 +13,12 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   executeHostedAiCommentReplyJob,
   runHostedAiAsk,
   runHostedAiDraft,
+  setHostedAiTaskObserver,
 } from "../src/ai/dispatch.js";
 import {
   HOSTED_AI_PARTICIPANT_KEY_PREFIX,
@@ -98,11 +99,21 @@ function envWith(overrides: Partial<Env>): Env {
   return { ...(env as Env), ...overrides };
 }
 
+const pendingHostedAiTasks: Promise<unknown>[] = [];
+
+async function flushHostedAiTasks(): Promise<void> {
+  while (pendingHostedAiTasks.length > 0) {
+    const batch = pendingHostedAiTasks.splice(0, pendingHostedAiTasks.length);
+    await Promise.all(batch);
+  }
+}
+
 async function listQueuedJobs(
   e: Env,
   artifactId: string,
   threadId: string,
 ): Promise<{ user_id: string; prompt: string }[]> {
+  await flushHostedAiTasks();
   return runInDurableObject(
     runtimeStub(e, artifactId) as unknown as DurableObjectStub<ArtifactRuntime>,
     (_i, state) =>
@@ -140,6 +151,9 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
   let aliceSecretPageId: string;
 
   beforeAll(async () => {
+    setHostedAiTaskObserver((task) => {
+      pendingHostedAiTasks.push(task);
+    });
     alice = await login("alice-5586@corp.example", "owner");
     bob = await login("bob-5586@corp.example", "member");
     charlie = await login("charlie-5586@corp.example", "member");
@@ -211,7 +225,12 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
     );
   });
 
+  afterAll(() => {
+    setHostedAiTaskObserver(null);
+  });
+
   afterEach(async () => {
+    await flushHostedAiTasks();
     registerHostedAiMeter(null);
     // Restore Charlie to unrestricted active member after each test.
     await env.DB.prepare(
@@ -253,6 +272,16 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
       );
       expect(share.ok).toBe(true);
     }
+    // Prevent ArtifactRuntime alarms from draining queued hosted_ai_jobs before assertions read them (#5586).
+    await runInDurableObject(
+      runtimeStub(e, page.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      async (instance, state) => {
+        await state.storage.deleteAlarm();
+        (
+          instance as unknown as { armAt: (at: number) => Promise<void> }
+        ).armAt = async () => {};
+      },
+    );
     return page.id;
   }
 
@@ -646,7 +675,11 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
       alice.cookie,
       {
         method: "POST",
-        body: { anchor: { kind: "note" }, body: "Legacy seed" },
+        body: {
+          anchor: { kind: "note" },
+          body: "Legacy seed",
+          notifyPageAgent: false,
+        },
       },
       testEnv,
     );
