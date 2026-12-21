@@ -1,15 +1,15 @@
 // #4329: the Create artifact dialog drops "Message (optional)" and gains a
 // Folder picker (Design of Record q5NbEZHpfhNp6wfz v1): the space's root plus
 // its folders, nested ones indented; preselected to the open folder; reset to
-// the new space's root on a Space change; hidden when folders.enabled is off.
+// the new space's root on a Space change.
 
-import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
+import { R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/api/client";
-import { arts, calls, installHarness, mount, seen, server } from "./harness";
+import { arts, calls, installHarness, mount, server } from "./harness";
 
 installHarness();
 
@@ -23,14 +23,10 @@ afterEach(() => vi.restoreAllMocks());
 
 const ENG = "SpEngNpQrSt2uVwX";
 
-const withFolders = (opts: { hosted?: boolean; on?: boolean } = {}) =>
+const withFolders = (opts: { hosted?: boolean } = {}) =>
   server.use(
     ...createHandlers({
       hosted: Boolean(opts.hosted),
-      flags: {
-        ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": opts.on ?? true,
-      },
       seedFolders: true,
     }),
   );
@@ -258,18 +254,6 @@ describe("Create artifact dialog: Folder picker (#4329)", () => {
     expect(
       within(d).queryByText("Folder reset to Engineering root."),
     ).toBeNull();
-  });
-
-  it("folders.enabled off: no Folder picker, no folder requests, no folderId", async () => {
-    withFolders({ on: false });
-    const posts = calls("POST");
-    mount("/");
-    const d = await openUpload();
-    expect(within(d).queryByRole("combobox", { name: "Folder" })).toBeNull();
-    expect(within(d).queryByText("Folder")).toBeNull();
-    expect(d.querySelector("#up-message")).toBeNull();
-    expect(await create(posts)).not.toHaveProperty("folderId");
-    expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
   });
 
   describe("subfolder paging stops where the artifacts begin", () => {

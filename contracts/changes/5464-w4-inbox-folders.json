@@ -1,0 +1,15 @@
+{
+  "compatibility": "compatible",
+  "tests": "Both flags are GA on in prod since 2026-12-14; removing them keeps 100% of ON behavior while preserving /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Shared (flags, schemas, folders.mock), server (flags, skill, folders.*, inbox-search/triage, assistant-authoring/workspace-reads, json-shapes.snapshot, page-reads-module-lint), and dashboard (inbox, folders, library, search, palette, shortcuts, trash, upload, share, flags + mock E2E specs) tests cover the GA behavior.",
+  "changes": [
+    "remove runtimeFlags folders.enabled",
+    "remove runtimeFlags inbox.search_v2",
+    "change routes DELETE /api/v1/me/inbox/filters/:id",
+    "change routes GET /api/v1/inbox/facets",
+    "change routes GET /api/v1/inbox/search",
+    "change routes GET /api/v1/me/inbox/filters",
+    "change routes PATCH /api/v1/me/inbox/filters/:id",
+    "change routes POST /api/v1/me/inbox/bulk",
+    "change routes POST /api/v1/me/inbox/filters"
+  ]
+}

@@ -5,7 +5,7 @@
 // read-only titles), while preserving the <= 600px two-row mobile layout.
 import { expect, type Page, test } from "@playwright/test";
 
-const ARTIFACT_ID = "Cd5fGhJkLm6nPqRs"; // Landing page (filed in Q4 Launch when folders.enabled)
+const ARTIFACT_ID = "Cd5fGhJkLm6nPqRs"; // Landing page (filed in Q4 Launch when folders=1)
 const LONG_TITLE =
   "Quarterly planning notes: calibration study, harness results and the follow-ups nobody owns yet";
 
@@ -94,12 +94,12 @@ for (const width of [1280, 1024] as const) {
     {
       name: "editable title",
       editable: true,
-      url: `/a/${ARTIFACT_ID}/v/2?flags=folders.enabled&widest=1&mock=foryou`,
+      url: `/a/${ARTIFACT_ID}/v/2?folders=1&widest=1&mock=foryou`,
     },
     {
       name: "read-only title",
       editable: false,
-      url: `/a/${ARTIFACT_ID}/v/2?flags=folders.enabled&widest=1&role=guest`,
+      url: `/a/${ARTIFACT_ID}/v/2?folders=1&widest=1&role=guest`,
     },
   ] as const) {
     test(`${width}px ${mode.name}: single-row TitleBar, ellipsis truncation, and full-title tooltip on hover`, async ({
@@ -174,9 +174,7 @@ test("390px mobile preserves two-row phone layout with long title + folder pill"
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(
-    `/a/${ARTIFACT_ID}/v/2?flags=folders.enabled&widest=1&mock=foryou`,
-  );
+  await page.goto(`/a/${ARTIFACT_ID}/v/2?folders=1&widest=1&mock=foryou`);
 
   const bar = page.locator(".oa-vt").first();
   await expect(bar.locator("h1 [data-rename-title]")).toBeVisible();
@@ -216,7 +214,7 @@ for (const width of [1280, 390] as const) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 844 });
-    await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
+    await page.goto(`/a/${ARTIFACT_ID}?folders=1`);
 
     const bar = page.locator(".oa-vt").first();
     const renameBtn = bar.locator("h1 [data-rename-title]");

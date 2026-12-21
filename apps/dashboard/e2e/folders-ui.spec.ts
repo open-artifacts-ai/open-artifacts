@@ -31,63 +31,14 @@ const trackErrors = (page: Page) => {
   return errs;
 };
 
-test("folders.enabled off (kill-switch): zero folder UI, zero folder requests, and zero errors", async ({
-  page,
-}) => {
-  const errs = trackErrors(page);
-  const folderRequests: string[] = [];
-  page.on("request", (req) => {
-    if (req.url().includes("/api/v1/folders")) folderRequests.push(req.url());
-  });
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?flags=folders.enabled=false");
-  await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-  await expect(page.getByRole("button", { name: /New folder/i })).toHaveCount(
-    0,
-  );
-  await expect(
-    page.getByRole("navigation", { name: "My Artifacts" }),
-  ).toHaveCount(0);
-  await expect(page.getByText("Spaces are now team folders")).toHaveCount(0);
-  await noOverflow(page);
-  expect(folderRequests).toEqual([]);
-  expect(errs).toEqual([]);
-});
-
-test("folders.enabled off on hosted Spaces: shared links preserved, no banner, no folder controls", async ({
-  page,
-}) => {
-  const errs = trackErrors(page);
-  const folderRequests: string[] = [];
-  page.on("request", (req) => {
-    if (req.url().includes("/api/v1/folders")) folderRequests.push(req.url());
-  });
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?hosted=1&flags=folders.enabled=false");
-  await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-  await expect(
-    page.getByRole("navigation", { name: "Shared folders" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("navigation", { name: "Team folders" }),
-  ).toHaveCount(0);
-  await expect(page.getByText("Spaces are now team folders")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /New folder/i })).toHaveCount(
-    0,
-  );
-  await noOverflow(page);
-  expect(folderRequests).toEqual([]);
-  expect(errs).toEqual([]);
-});
-
 for (const scheme of ["light", "dark"] as const) {
-  test(`folders.enabled on at desktop 1280px (${scheme}): rail, folder view, dialogs, trash`, async ({
+  test(`folders at desktop 1280px (${scheme}): rail, folder view, dialogs, trash`, async ({
     page,
   }) => {
     const errs = trackErrors(page);
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/?flags=folders.enabled");
+    await page.goto("/?folders=1");
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
 
     // Rail keeps Inbox, shows My Artifacts folders, and expands chevron
@@ -140,13 +91,13 @@ for (const scheme of ["light", "dark"] as const) {
     expect(errs).toEqual([]);
   });
 
-  test(`folders.enabled on at phone 390px (${scheme}): responsive layout, bottom sheet, no overflow`, async ({
+  test(`folders at phone 390px (${scheme}): responsive layout, bottom sheet, no overflow`, async ({
     page,
   }) => {
     const errs = trackErrors(page);
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
@@ -170,13 +121,13 @@ for (const scheme of ["light", "dark"] as const) {
     expect(errs).toEqual([]);
   });
 
-  test(`folders.enabled on hosted Spaces (${scheme}): shared folders, Inbox and nested links`, async ({
+  test(`folders on hosted Spaces (${scheme}): shared folders, Inbox and nested links`, async ({
     page,
   }) => {
     const errs = trackErrors(page);
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/?hosted=1&flags=folders.enabled");
+    await page.goto("/?hosted=1&folders=1");
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
 
     // Primary rail keeps Inbox; personal space stays My Artifacts; shared spaces use "Shared folders".
@@ -198,7 +149,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByText("Spaces are now team folders")).toHaveCount(0);
 
     // Tree auto-expands along active path on direct folder load.
-    await page.goto("/f/FldDesignSpecs02?hosted=1&flags=folders.enabled");
+    await page.goto("/f/FldDesignSpecs02?hosted=1&folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Design Specs" }),
     ).toBeVisible();
@@ -220,7 +171,7 @@ for (const scheme of ["light", "dark"] as const) {
 
     // Desktop 1280px: defaults to preview grid (ArtifactCard).
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?folders=1");
     await page.evaluate(() => localStorage.removeItem("oa.library.view"));
     await page.reload();
     await expect(
@@ -442,12 +393,12 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.locator(".lib-row").first()).toBeVisible();
 
     // Persists across navigation to root Library.
-    await page.goto("/?hosted=solo&flags=folders.enabled");
+    await page.goto("/?hosted=solo&folders=1");
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
     await expect(page.locator(".lib-row").first()).toBeVisible();
 
     // Switch back to Grid inside folder (#4382: LibraryToolbarV2 View layout toggle).
-    await page.goto("/f/FldQ4Launch00001?hosted=solo&flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?hosted=solo&folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
@@ -465,7 +416,7 @@ for (const scheme of ["light", "dark"] as const) {
 
     // Inclusive breakpoint check at exact 600px (bottom-docked selection bar).
     await page.setViewportSize({ width: 600, height: 844 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
@@ -484,7 +435,7 @@ for (const scheme of ["light", "dark"] as const) {
 
     // Mobile 390px: Grid default and List switched, compact subfolder chip, Select/Done, 0px overflow.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
@@ -587,7 +538,7 @@ for (const scheme of ["light", "dark"] as const) {
 
     // Desktop 1280x800
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
@@ -664,7 +615,7 @@ for (const scheme of ["light", "dark"] as const) {
     await noOverflow(page);
 
     // Long folder name truncates cleanly inside top SearchBox chip at desktop 1280x800 and 390x844 with 0px overflow.
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
@@ -704,7 +655,7 @@ for (const scheme of ["light", "dark"] as const) {
     await snap(page, `folder-long-mobile-390-${scheme}`);
 
     // Mobile 390x844 Normal folder & Unscoped state.
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto("/f/FldQ4Launch00001?folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();

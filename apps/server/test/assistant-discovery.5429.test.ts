@@ -27,7 +27,6 @@ const enabled = [
   "artifacts.esigning",
   "docs.enabled",
   "design.enabled",
-  "folders.enabled",
   "folders.bulk_mcp_move",
   "memory.enabled",
 ]

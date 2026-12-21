@@ -44,7 +44,6 @@ const hosted: Me = {
     [ANALYTICS_ONBOARDING_FLAG]: true,
     "onboarding.inspiration_v1": true,
     "memory.enabled": true,
-    "folders.enabled": true,
   },
 };
 

@@ -84,7 +84,6 @@ export function buildInboxFacetsUrl(params: InboxFacetsParams): string {
 
 /**
  * ACL-scoped GitHub-style inbox search hook (#4145 Slice 3A).
- * Caller MUST pass `enabled: false` whenever `inbox.search_v2` is off.
  */
 export function useInboxSearch(params: InboxSearchParams, enabled: boolean) {
   const pending = usePendingRoleProposals();
@@ -191,7 +190,6 @@ function sortSavedFilters(
 
 /**
  * Per-user saved inbox filters query (#4145 Slice 3B).
- * Caller MUST pass `enabled: false` whenever `inbox.search_v2` is off.
  */
 export function useInboxSavedFilters(enabled: boolean) {
   return useQuery<InboxSavedFiltersResponse>({

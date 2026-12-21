@@ -1,4 +1,4 @@
-// #4145 Slice 3A: Searchable Inbox UI behind inbox.search_v2.
+// #4145 Slice 3A: Searchable Inbox UI.
 // Covers desktop 1280x800 and phone 390x844 in light & dark modes:
 // flag-off parity, search bar + autocomplete popover, built-in presets,
 // Group by Date vs Page, live-vs-away fold + 1-click agent:live,
@@ -8,7 +8,6 @@
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
-  INBOX_SEARCH_V2_FLAG,
   type Inbox,
   type InboxFacetsResponse,
   type InboxSearchItem,
@@ -478,22 +477,17 @@ function buildSearchPayload(
 async function mockInboxEnv(
   page: Page,
   opts: {
-    searchV2: boolean;
     hosted?: boolean;
-    foldersEnabled?: boolean;
     paginate?: boolean;
     updates?: InboxSearchItem[];
     failSearch?: boolean;
     palette?: boolean;
-  },
+  } = {},
 ) {
   const searchCalls: string[] = [];
   const facetCalls: string[] = [];
   const handlers = createHandlers({
-    flags: {
-      [INBOX_SEARCH_V2_FLAG]: opts.searchV2,
-      "folders.enabled": opts.foldersEnabled ?? true,
-    },
+    seedFolders: true,
   });
 
   await page.route("**/api/v1/**", async (route) => {
@@ -503,11 +497,9 @@ async function mockInboxEnv(
       if (opts.hosted !== undefined) {
         me.instance.hosted = opts.hosted;
       }
-      me.flags[INBOX_SEARCH_V2_FLAG] = opts.searchV2;
       if (opts.palette) {
         me.flags["app.command_palette"] = true;
       }
-      me.flags["folders.enabled"] = opts.foldersEnabled ?? true;
       me.inbox = { needsYou: 5, unreadUpdates: 2 };
       return route.fulfill({ json: me });
     }
@@ -613,7 +605,6 @@ for (const vp of [
         localStorage.setItem("oa:shortcuts", "on"),
       );
       await mockInboxEnv(page, {
-        searchV2: true,
         updates: [
           UPDATE_1,
           {
@@ -677,7 +668,7 @@ for (const vp of [
       await page.clock.setFixedTime(FIXED_NOW);
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-      await mockInboxEnv(page, { searchV2: true });
+      await mockInboxEnv(page);
       const project = {
         label: "open-artifacts",
         namespace: "github.com/open-artifacts-ai/open-artifacts",
@@ -883,7 +874,7 @@ for (const vp of [
             project: null,
           },
         ];
-        await mockInboxEnv(page, { searchV2: true, hosted, updates });
+        await mockInboxEnv(page, { hosted, updates });
         await page.goto("/inbox?mock=off&scope=updates");
         await page.evaluate(() => document.fonts.ready);
 
@@ -933,7 +924,6 @@ for (const vp of [
         localStorage.setItem("oa:shortcuts", "on"),
       );
       const { searchCalls } = await mockInboxEnv(page, {
-        searchV2: true,
         palette: true,
       });
       await page.route(`**${R.inboxFilters}`, (route) =>
@@ -1036,7 +1026,7 @@ for (const vp of [
       await page.clock.setFixedTime(FIXED_NOW);
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await mockInboxEnv(page, { searchV2: true });
+      await mockInboxEnv(page);
       await page.goto("/decisions?mock=off&q=is%3Achanged+regional");
       await expect(page).toHaveURL(
         /\/inbox\?q=is%3Adecided\+is%3Achanged\+regional$/,
@@ -1079,7 +1069,7 @@ for (const vp of [
       await page.clock.setFixedTime(FIXED_NOW);
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await mockInboxEnv(page, { searchV2: true });
+      await mockInboxEnv(page);
 
       const hold = () => {
         let release = () => {};
@@ -1201,37 +1191,13 @@ for (const vp of [
       await expect(list).not.toHaveAttribute("data-flashed", "true");
     });
 
-    test(`flag-off parity at ${vp.label} ${theme}`, async ({ page }) => {
-      await page.clock.setFixedTime(FIXED_NOW);
-      await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width: vp.width, height: vp.height });
-      const { searchCalls, facetCalls } = await mockInboxEnv(page, {
-        searchV2: false,
-      });
-
-      await page.goto("/inbox?mock=off");
-      await expect(
-        page.getByRole("tablist", { name: "Inbox views" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("link", {
-          name: /Approve production deploy for v0\.42\.1/,
-        }),
-      ).toBeVisible();
-      await expect(page.locator("[data-inbox-search-v2]")).toHaveCount(0);
-      expect(searchCalls).toHaveLength(0);
-      expect(facetCalls).toHaveLength(0);
-      await checkNoOverflow(page, vp.width);
-      await saveShot(page, `01-flag-off-${vp.label}-${theme}`);
-    });
-
     test(`searchable inbox core flows at ${vp.label} ${theme}`, async ({
       page,
     }) => {
       await page.clock.setFixedTime(FIXED_NOW);
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await mockInboxEnv(page, { searchV2: true, foldersEnabled: true });
+      await mockInboxEnv(page);
 
       await page.goto("/inbox?mock=off");
       const searchInput = page.getByRole("combobox", {
@@ -1383,7 +1349,7 @@ for (const vp of [
       await page.clock.setFixedTime(FIXED_NOW);
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await mockInboxEnv(page, { searchV2: true, foldersEnabled: true });
+      await mockInboxEnv(page);
       await page.goto("/inbox?mock=off");
       await expect(
         page.getByRole("combobox", { name: "Search inbox query" }),
@@ -1480,7 +1446,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.clock.setFixedTime(FIXED_NOW);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: theme });
-    await mockInboxEnv(page, { searchV2: true, paginate: true });
+    await mockInboxEnv(page, { paginate: true });
 
     await page.goto("/inbox?mock=off");
     await expect(
@@ -1510,7 +1476,7 @@ for (const theme of ["light", "dark"] as const) {
 
     // Zero search matches + Clear filters.
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    await mockInboxEnv(page, { searchV2: true });
+    await mockInboxEnv(page);
     await page.goto("/inbox?mock=off&q=empty-query-xyz");
     await expect(page.locator("[data-inbox-empty]")).toContainText(
       "No inbox items match",
@@ -1519,7 +1485,7 @@ for (const theme of ["light", "dark"] as const) {
 
     // Error state.
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    await mockInboxEnv(page, { searchV2: true, failSearch: true });
+    await mockInboxEnv(page, { failSearch: true });
     await page.goto("/inbox?mock=off");
     await expect(page.locator("[data-inbox-error]")).toContainText(
       "Couldn't load Inbox.",
@@ -1531,7 +1497,7 @@ for (const theme of ["light", "dark"] as const) {
 test("Snoozed to All hides the old results before the new page arrives", async ({
   page,
 }) => {
-  await mockInboxEnv(page, { searchV2: true });
+  await mockInboxEnv(page);
   let release = () => {};
   const pending = new Promise<void>((resolve) => {
     release = resolve;
@@ -1565,7 +1531,7 @@ test("Snoozed to All hides the old results before the new page arrives", async (
 });
 
 // #4676: opening a destination is not proof that its thread was visible.
-for (const source of ["Open", "title", "keyboard", "legacy", "bell"] as const) {
+for (const source of ["Open", "title", "keyboard", "bell"] as const) {
   test(`opening an unread update via ${source} waits for the Viewer`, async ({
     page,
   }) => {
@@ -1583,19 +1549,13 @@ for (const source of ["Open", "title", "keyboard", "legacy", "bell"] as const) {
       .route("**/a/a_docs?*", (route) =>
         route.fulfill({ contentType: "text/html", body: "Loading" }),
       );
-    await mockInboxEnv(page, { searchV2: source !== "legacy" });
-    await page.goto(
-      source === "legacy"
-        ? "/inbox?mock=off&tab=updates"
-        : "/inbox?mock=off&scope=updates",
-    );
+    await mockInboxEnv(page);
+    await page.goto("/inbox?mock=off&scope=updates");
     if (source === "bell") await page.locator("[data-for-you-bell]").click();
     const row = page.locator(
       source === "bell"
         ? '[data-for-you-item="u_1"]'
-        : source === "legacy"
-          ? '[data-inbox-item="u_1"]'
-          : '[data-inbox-search-row="u_1"]',
+        : '[data-inbox-search-row="u_1"]',
     );
     const unreadLink = row.getByRole("link", { name: /, unread$/ });
     await expect(unreadLink).toBeVisible();

@@ -257,19 +257,13 @@ export function Library({ scope }: { scope: Scope }) {
       search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
     } as never);
 
-  const foldersEnabled = useFlag("folders.enabled");
-  const sharedRoot =
-    foldersEnabled && space?.kind === "shared" && scope === "all";
+  const sharedRoot = space?.kind === "shared" && scope === "all";
   const filtered = Boolean(format || agent || agentVia || asks || audience);
   const guest = me.status === "authed" && me.me.user.role === "guest";
   // #4372: the unfiltered Library root (the views that draw the Folders strip)
   // lists only unfiled pages; a filter, Shared with me, Team, a guest's home
   // and Search stay cross-folder.
-  const unfiled =
-    foldersEnabled &&
-    !filtered &&
-    !guest &&
-    (scope === "all" || scope === "mine");
+  const unfiled = !filtered && !guest && (scope === "all" || scope === "mine");
   const q = useLibraryQuery({
     scope,
     unfiled: unfiled || undefined,
@@ -454,14 +448,12 @@ export function Library({ scope }: { scope: Scope }) {
   // Personal-root folder creation is permitted for the personal owner even under a plan cap
   // (apps/server/src/page-reads/folders-lifecycle.ts:326); shared spaces keep uncapped publish rules.
   const canCreateFolder =
-    foldersEnabled &&
     me.status === "authed" &&
     !guest &&
     (!space || personal
       ? cap === null || cap === "plan"
       : canCreate && canPublishHere);
   const showTopFolders =
-    foldersEnabled &&
     !guest &&
     !filtered &&
     !showRevoked &&
@@ -955,7 +947,7 @@ export function Library({ scope }: { scope: Scope }) {
           {showRevoked ? revokedPanel : results}
         </TabsContent>
       </Tabs>
-      {foldersEnabled && newFolderOpen && (
+      {newFolderOpen && (
         <FolderNameDialog
           mode="create"
           spaceId={space?.id}

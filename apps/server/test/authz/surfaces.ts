@@ -2737,7 +2737,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/xshare/inbox/:id/open": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
-  // #4145 Slice 2: saved inbox filters and bulk triage (gated behind inbox.search_v2).
+  // #4145 Slice 2: saved inbox filters and bulk triage.
   "POST /api/v1/me/inbox/filters": {
     refuse: invalid(),
     real: {

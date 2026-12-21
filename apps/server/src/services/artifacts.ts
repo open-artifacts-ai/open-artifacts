@@ -1264,11 +1264,6 @@ export async function list(
   )
     q = { ...q, includeAttachments: false };
   if (q.folderId !== undefined) {
-    // #1499: off (the runtime flag) it is the same 404 as a folder that does
-    // not exist. The HTTP route and MCP tool gate earlier; this is the last line.
-    const { isFoldersEnabled } = await import("./folders.js");
-    if (!(await isFoldersEnabled(env, caller)))
-      throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
     const access =

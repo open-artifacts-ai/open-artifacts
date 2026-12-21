@@ -15,7 +15,6 @@ import { type FlagCache, resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
   coreFormatHabits,
   docFormatLine,
-  foldersPublishingLine,
   INSTRUCTIONS,
   INSTRUCTIONS_MAX_CHARS,
   LINK_RULE,
@@ -65,8 +64,6 @@ import {
   skillOrigin,
 } from "../src/mcp/skill-common.js";
 import {
-  FOLDER_DISABLED_NOTE,
-  FOLDER_GATED_TOOLS,
   INSTANCE_CONFIG_GATED_TOOLS,
   renderSkillPartTemplate,
   renderSkillTemplate,
@@ -136,9 +133,7 @@ function toolSections(md: string): Map<string, string> {
   return out;
 }
 
-// GA flags that change what the skill advertises default on; "all off" must
-// set their kill-switch explicitly.
-const GA_SKILL_OFF = "folders.enabled=false";
+const GA_SKILL_OFF = "";
 
 describe("skill.md drift", () => {
   it("guides concise chat without internal staging or style rules", async () => {
@@ -252,7 +247,6 @@ describe("skill.md drift", () => {
           features.docCreation !== false,
         ),
         slidesFormat: slidesFormatLine(Boolean(features.slides)),
-        foldersLine: foldersPublishingLine(Boolean(features.folders)),
       };
       const fresh = applyFeatureGates(renderSkillTemplate(spaces), {
         ...features,
@@ -287,13 +281,10 @@ describe("skill.md drift", () => {
     ["spaces off", ""],
     ["spaces on", "spaces"],
   ])(
-    "%s: tool headings equal tools/list with folders.enabled=false and folders.enabled=true; every input property is in its section",
+    "%s: tool headings equal tools/list; every input property is in its section",
     async (_, FEATURES) => {
       const u = await login(`skill-${newId().slice(0, 6).toLowerCase()}@x.com`);
       const pat = (await createPat(env, u.userId, "s")).token;
-      // The skill documents the exact tool set tools/list offers in both
-      // folders.enabled=false and folders.enabled=true so clients never hit a
-      // tools/list vs /skill/tools.md refetch loop.
       const offEnv = E({ FEATURES, FLAG_OVERRIDES: GA_SKILL_OFF });
       const cOff = await connect(pat, { env: offEnv });
       const { tools: offTools } = await cOff.listTools();
@@ -305,7 +296,7 @@ describe("skill.md drift", () => {
 
       const onEnv = E({
         FEATURES,
-        FLAG_OVERRIDES: "docs.enabled,slides.enabled,folders.enabled",
+        FLAG_OVERRIDES: "docs.enabled,slides.enabled",
       });
       const cOn = await connect(pat, { env: onEnv });
       const { tools: onTools } = await cOn.listTools();
@@ -2025,7 +2016,7 @@ describe("flag-aware format selection & collaboration habits", () => {
   afterEach(() => {
     DOC_SWITCH.creation = priorSwitch;
   });
-  it("all optional flags OFF: includes HTML and Ask cards, omits Docs, Slides, and Folders", async () => {
+  it("all optional flags OFF: includes HTML, Ask cards, and GA Folders; omits Docs and Slides", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2046,23 +2037,21 @@ describe("flag-aware format selection & collaboration habits", () => {
       expect(text, `${label}: html prototypes`).toContain("prototypes");
       expect(text, `${label}: html status pages`).toContain("status pages");
       expect(text, `${label}: ask cards`).toContain("place_ask");
+      expect(text, `${label}: GA folders`).toContain("suggest_folder");
+      expect(text, `${label}: GA folderId`).toContain("folderId");
       expect(text, `${label}: no em dash`).not.toContain("\u2014");
       expect(text, `${label}: no raw tokens`).not.toContain("{{");
-      // Disabled formats & folders must not be advertised when their flag is OFF.
+      // Disabled formats must not be advertised when their flag is OFF.
       expect(text, `${label}: omits slides`).not.toContain("presenterNotes");
       expect(text, `${label}: omits slides.json`).not.toContain("slides.json");
       expect(text, `${label}: omits raw HTML decks`).not.toContain(
         "HTML decks",
       );
       expect(text, `${label}: omits edit_doc`).not.toContain("edit_doc");
-      expect(text, `${label}: omits suggest_folder`).not.toContain(
-        "suggest_folder",
-      );
-      expect(text, `${label}: omits folderId`).not.toContain("folderId");
     }
   });
 
-  it("slides.enabled ON: advertises Native Slides without advertising disabled Docs or Folders, with distinct ETag", async () => {
+  it("slides.enabled ON: advertises Native Slides without advertising disabled Docs, with distinct ETag", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2071,7 +2060,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const slidesEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
+      FLAG_OVERRIDES: "slides.enabled",
     });
     const core = await skill(slidesEnv);
     const files = await skillPart("files", slidesEnv);
@@ -2080,7 +2069,6 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(core).toContain("presenterNotes");
     expect(core).toContain("instead of raw HTML decks");
     expect(core).not.toContain("edit_doc");
-    expect(core).not.toContain("suggest_folder");
 
     expect(files).toContain("native presentation decks");
     expect(files).toContain("progressive builds");
@@ -2088,7 +2076,6 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(files).toContain("slides.json");
     expect(files).toContain("instead of hand-rolling raw HTML decks");
     expect(files).not.toContain("edit_doc");
-    expect(files).not.toContain("suggest_folder");
 
     const offEtag = skillEtag(offEnv);
     const slidesEtag = skillEtag(slidesEnv);
@@ -2131,19 +2118,14 @@ describe("flag-aware format selection & collaboration habits", () => {
     );
   });
 
-  it("folders.enabled ON: advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
-    const offEnv = E({
+  it("Folders (GA): always advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
+    const baseEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
-    const foldersEnv = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
-    });
-    const core = await skill(foldersEnv);
-    const files = await skillPart("files", foldersEnv);
+    const core = await skill(baseEnv);
+    const files = await skillPart("files", baseEnv);
 
     expect(core).toContain("folderId");
     expect(core).toContain("suggest_folder");
@@ -2155,8 +2137,6 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(files).toContain("folderId");
     expect(files).not.toContain("presenterNotes");
     expect(files).not.toContain("edit_doc");
-
-    expect(skillEtag(foldersEnv)).not.toBe(skillEtag(offEnv));
   });
 
   it("Collaborative Docs ON: advertises format doc + edit_doc with suggest: true, and stays fail-closed when docs are OFF", async () => {
@@ -2209,8 +2189,8 @@ describe("flag-aware format selection & collaboration habits", () => {
       const insOff = cOff.getInstructions() ?? "";
       expect(insOff).toContain('"html"');
       expect(insOff).toContain("place_ask");
+      expect(insOff).toContain("suggest_folder");
       expect(insOff).not.toContain("presenterNotes");
-      expect(insOff).not.toContain("suggest_folder");
       expect(insOff).not.toContain("edit_doc");
       const rtOff = (
         (await cOff.readResource({ uri: RUNTIME_DOC_URI })).contents[0] as {
@@ -2218,7 +2198,7 @@ describe("flag-aware format selection & collaboration habits", () => {
         }
       )?.text;
       expect(rtOff).not.toContain("slides.json");
-      expect(rtOff).not.toContain("suggest_folder");
+      expect(rtOff).toContain("suggest_folder");
       expect(rtOff).not.toContain("- doc:");
     } finally {
       await cOff.close();
@@ -2227,7 +2207,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const onEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.enabled,slides.enabled,folders.enabled",
+      FLAG_OVERRIDES: "docs.enabled,slides.enabled",
     });
     const cOn = await connect(pat, { env: onEnv });
     try {
@@ -2265,7 +2245,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     }
   });
 
-  it("/skill/tools.md gates slides docs, folder tools, and edit_doc suggest: true strictly on their flags", async () => {
+  it("/skill/tools.md gates slides docs and edit_doc on their flags while always advertising GA folder tools and params", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2278,19 +2258,11 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(toolsOff).not.toContain("<!--if:");
     expect(toolsOff).not.toContain("<!--/if:");
 
-    // All 8 folder tools stay listed 1:1 with tools/list when folders.enabled is
-    // OFF, carrying a clear disabled note; folder params on non-folder tools stay omitted.
-    for (const name of FOLDER_GATED_TOOLS) {
-      expect(offMap.has(name), `off keeps ${name}`).toBe(true);
-      expect(offMap.get(name), `off notes disabled on ${name}`).toContain(
-        FOLDER_DISABLED_NOTE,
-      );
-    }
-    expect(offMap.get("publish_artifact")).not.toContain("folderId");
-    expect(offMap.get("publish_artifact")).not.toContain("folderPath");
-    expect(offMap.get("publish_artifact")).not.toContain("autoFile");
-    expect(offMap.get("list_artifacts")).not.toContain("folderId");
-    expect(offMap.get("search_artifacts")).not.toContain("folderId");
+    // Folder tools and folder params are GA (always advertised).
+    expect(offMap.get("publish_artifact")).toContain("`folderId?`");
+    expect(offMap.get("publish_artifact")).toContain("`autoFile?`");
+    expect(offMap.get("list_artifacts")).toContain("Pass folderId");
+    expect(offMap.get("search_artifacts")).toContain("folderId");
 
     // Slides docs and params are omitted when slides.enabled is OFF.
     expect(toolsOff).not.toContain("slides.json");
@@ -2303,11 +2275,11 @@ describe("flag-aware format selection & collaboration habits", () => {
       "Otherwise the entry decides",
     );
 
-    // slides.enabled ON: adds Slides docs/params without enabling folders or edit_doc.
+    // slides.enabled ON: adds Slides docs/params without enabling edit_doc.
     const slidesEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
+      FLAG_OVERRIDES: "slides.enabled",
     });
     const toolsSlides = await skillPart("tools", slidesEnv);
     const slidesMap = toolSections(toolsSlides);
@@ -2317,41 +2289,8 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(slidesMap.get("list_artifacts")).toContain('"slides"');
     expect(slidesMap.get("search_artifacts")).toContain('"slides"');
     expect(slidesMap.get("suggest_folder")).toContain('"slides"');
-    for (const name of FOLDER_GATED_TOOLS) {
-      expect(slidesMap.has(name), `slides-only keeps ${name}`).toBe(true);
-      expect(
-        slidesMap.get(name),
-        `slides-only notes disabled on ${name}`,
-      ).toContain(FOLDER_DISABLED_NOTE);
-    }
     expect(slidesMap.has("edit_doc")).toBe(false);
     expect(skillPartEtag("tools", slidesEnv)).not.toBe(
-      skillPartEtag("tools", offEnv),
-    );
-
-    // folders.enabled ON: drops disabled note on all 8 folder tools + adds folder params without exposing Slides.
-    const foldersEnv = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
-    });
-    const toolsFolders = await skillPart("tools", foldersEnv);
-    const foldersMap = toolSections(toolsFolders);
-    for (const name of FOLDER_GATED_TOOLS) {
-      expect(foldersMap.has(name), `folders-on includes ${name}`).toBe(true);
-      expect(
-        foldersMap.get(name),
-        `folders-on omits disabled note on ${name}`,
-      ).not.toContain(FOLDER_DISABLED_NOTE);
-    }
-    expect(foldersMap.get("publish_artifact")).toContain("`folderId?`");
-    expect(foldersMap.get("publish_artifact")).toContain("`autoFile?`");
-    expect(foldersMap.get("list_artifacts")).toContain("Pass folderId");
-    expect(foldersMap.get("search_artifacts")).toContain("folderId");
-    expect(toolsFolders).not.toContain("slides.json");
-    expect(toolsFolders).not.toContain("presenterNotes");
-    expect(toolsFolders).not.toContain('"slides"');
-    expect(skillPartEtag("tools", foldersEnv)).not.toBe(
       skillPartEtag("tools", offEnv),
     );
 
@@ -2385,7 +2324,6 @@ describe("flag-aware format selection & collaboration habits", () => {
     const ins = INSTRUCTIONS("paid", `${APP}/skill.md`, undefined, true, {
       docs: true,
       slides: true,
-      folders: true,
     });
     expect(ins).toContain(
       "recommend one except on shares, deletes or access/visibility changes",
@@ -2478,33 +2416,30 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        `${GA_SKILL_OFF},memory.enabled=false`,
+        "memory.enabled=false",
         {
           docs: false,
           slides: false,
-          folders: false,
           memory: false,
         },
       ],
       [
         "all-on-except-memory",
         "1",
-        "docs.enabled,slides.enabled,folders.enabled,memory.enabled=false",
+        "docs.enabled,slides.enabled,memory.enabled=false",
         {
           docs: true,
           slides: true,
-          folders: true,
           memory: false,
         },
       ],
       [
         "all-on",
         "1",
-        "docs.enabled,slides.enabled,folders.enabled,memory.enabled",
+        "docs.enabled,slides.enabled,memory.enabled",
         {
           docs: true,
           slides: true,
-          folders: true,
           memory: true,
         },
       ],

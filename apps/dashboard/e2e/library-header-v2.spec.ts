@@ -9,7 +9,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
-const FLAG_WITH_FOLDERS = "flags=folders.enabled";
+const FLAG_WITH_FOLDERS = "folders=1";
 const SHOTS_DIR =
   process.env.OA_4252_SHOTS_DIR || process.env.OA_4163_SHOTS_DIR;
 const MOCK_HTML = existsSync("/tmp/dor-4252-v7.html")

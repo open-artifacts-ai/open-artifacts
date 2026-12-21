@@ -30,14 +30,6 @@ const ON = {
   ...(env as object),
   PLAN: "paid",
   FEATURES: "spaces",
-  FLAG_OVERRIDES: "folders.enabled=true",
-} as Env;
-const OFF = {
-  ...(env as object),
-  PLAN: "paid",
-  FEATURES: "spaces",
-  // Kill-switch: folders are GA (default on), so off must be explicit.
-  FLAG_OVERRIDES: "folders.enabled=false",
 } as Env;
 
 const db = () => getDb(env);
@@ -337,22 +329,6 @@ describe("folder-scoped search (#4198)", () => {
         .status,
     ).toBe(404);
 
-    // Flag off (`folders.enabled=false`) fails closed with 404 on folderId search,
-    // while unscoped search still returns 200.
-    const flagOffScoped = await call(
-      spViewer,
-      `${R.search}?q=${teamWord}&folderId=${sharedTop.id}`,
-      {},
-      OFF,
-    );
-    expect(flagOffScoped.status).toBe(404);
-    const flagOffArtifactsScoped = await call(
-      spViewer,
-      `${R.artifacts}?folderId=${sharedTop.id}&q=${teamWord}`,
-      {},
-      OFF,
-    );
-    expect(flagOffArtifactsScoped.status).toBe(404);
     // Authz parity on GET /api/v1/artifacts?folderId=...&q=...
     expect(
       (
@@ -370,16 +346,5 @@ describe("folder-scoped search (#4198)", () => {
     expect(
       (await json<Page<SearchHit>>(artifactsViewerRes)).items.map((a) => a.id),
     ).toEqual([pTeam]);
-    const flagOffUnscoped = await call(
-      spViewer,
-      `${R.search}?q=${teamWord}`,
-      {},
-      OFF,
-    );
-    expect(flagOffUnscoped.status).toBe(200);
-    const flagOffHits = await json<Page<SearchHit>>(flagOffUnscoped);
-    expect(
-      flagOffHits.items.find((a) => a.id === pTeam)?.folder,
-    ).toBeUndefined();
   });
 });

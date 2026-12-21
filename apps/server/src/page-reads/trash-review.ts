@@ -104,7 +104,6 @@ export async function reviewedTrashTarget(
       deletedAt: a.deletedAt,
     };
   } else {
-    if (!flags["folders.enabled"]) return;
     const access = await folderLevel(env, actor.caller, id, {
       allowDeleted: operation === "restore_folder",
     });

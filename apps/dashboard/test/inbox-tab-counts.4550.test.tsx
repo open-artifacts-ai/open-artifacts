@@ -1,12 +1,7 @@
 // #4550: the Updates tab shows its unread count on load (from /me, no extra
 // fetch), and switching tabs never flashes another tab's number while the
 // new tab's search is still loading (keepPreviousData's placeholder).
-import {
-  INBOX_SEARCH_V2_FLAG,
-  type InboxSearchResponse,
-  parseInboxQuery,
-  R,
-} from "@oa/shared";
+import { type InboxSearchResponse, parseInboxQuery, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -63,7 +58,6 @@ function setup(opts: {
   server.use(
     http.get(`*${R.me}`, () => {
       const me = structuredClone(fixtures.me);
-      me.flags[INBOX_SEARCH_V2_FLAG] = true;
       me.inbox = opts.inbox;
       return HttpResponse.json(me);
     }),
