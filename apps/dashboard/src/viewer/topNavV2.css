@@ -787,6 +787,7 @@
       .shelf-tabs-row {
         flex: none;
         height: 45px;
+        gap: 9px;
         padding: 0 10px;
         background: var(--oa-surface-2);
         .shelf-tabs {
@@ -808,10 +809,16 @@
           }
         }
         > button.vbtn {
+          position: relative;
           flex: none;
-          width: 44px;
-          height: 44px;
+          width: 28px;
+          height: 28px;
           margin: 0;
+          &::after {
+            content: "";
+            position: absolute;
+            inset: var(--oa-touch-inset-28-bordered, -9px);
+          }
         }
       }
       .shelf-comments {

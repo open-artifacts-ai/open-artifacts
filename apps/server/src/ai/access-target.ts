@@ -15,6 +15,9 @@ export const accessInputs = {
   set_visibility: SetVisibilityInputSchema.pick({ id: true, visibility: true }),
 };
 export type AccessName = keyof typeof accessInputs;
+export function isAccessName(name: string): name is AccessName {
+  return Object.hasOwn(accessInputs, name);
+}
 
 const page = z.strictObject({
   id: IdSchema,

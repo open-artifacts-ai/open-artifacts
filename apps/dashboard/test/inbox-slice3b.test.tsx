@@ -13,7 +13,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { beginTriage } from "../src/api/inbox-optimistic";
 import { inboxSearchKeys } from "../src/api/inbox-search";
 import { qk } from "../src/api/queries";
@@ -3189,4 +3189,74 @@ describe("Safe multi-select and background triage", () => {
       await waitFor(() => expect(lastClient.isMutating()).toBe(0));
     },
   );
+
+  it("#5581 renders mobile Snooze menu outside the scrollable strip with accessible names and Escape focus return", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 640px)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      setupMock({
+        items: [
+          {
+            ...LIVE_1,
+            canWithdraw: true,
+            withdrawTarget: { threadId: "t_rel", commentId: "c_live_1" },
+          },
+          MENTION_1,
+        ],
+      });
+      mount("/inbox");
+      await ready();
+
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      const toolbar = screen.getByRole("toolbar", {
+        name: "Bulk triage actions",
+      });
+      const strip = toolbar.querySelector(
+        "[data-inbox-bulk-strip]",
+      ) as HTMLElement;
+      expect(strip).not.toBeNull();
+
+      const snoozeBtn = within(toolbar).getByRole("button", { name: "Snooze" });
+      const muteBtn = within(toolbar).getByRole("button", {
+        name: "Mute source",
+      });
+      const clearBtn = within(toolbar).getByRole("button", {
+        name: "Clear selection",
+      });
+      expect(snoozeBtn).toHaveAttribute("title", "Snooze");
+      expect(muteBtn).toHaveAttribute("title", "Mute source");
+      expect(clearBtn).toHaveAttribute("title", "Clear selection");
+      expect(strip.contains(snoozeBtn)).toBe(true);
+      expect(strip.contains(muteBtn)).toBe(true);
+      expect(strip.contains(clearBtn)).toBe(false);
+
+      // Opening Snooze renders the menu inside the bulk bar but outside the scrollable strip.
+      fireEvent.click(snoozeBtn);
+      const menu = screen.getByRole("menu", { name: "Snooze duration" });
+      expect(toolbar.contains(menu)).toBe(true);
+      expect(strip.contains(menu)).toBe(false);
+
+      // ArrowDown moves between menuitems; Escape closes and returns focus to Snooze.
+      const items = within(menu).getAllByRole("menuitem");
+      items[0]?.focus();
+      fireEvent.keyDown(menu, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items[1]);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
+        screen.queryByRole("menu", { name: "Snooze duration" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(snoozeBtn);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });
