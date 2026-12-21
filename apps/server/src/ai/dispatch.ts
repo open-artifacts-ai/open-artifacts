@@ -1,5 +1,6 @@
 import {
   type AnchorInput,
+  type AssistantCreditDenial,
   COMMENT_BODY_MAX,
   COMMENT_DELETED_BODY,
   HOSTED_AI_DEFAULT_MODEL,
@@ -17,8 +18,8 @@ import {
   planOfMember,
   publishTarget,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
-import { requireTeamPlan } from "../billing/plan.js";
+import { can, capsReads } from "../auth/policy.js";
+import { billingOn, requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
@@ -39,9 +40,9 @@ import {
   type CommentWho,
   listThread,
 } from "../services/comments.js";
-import { isOutsideUser } from "../services/mention-guards.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type BusPeerMessage, busCaller } from "./bus.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import {
   type HostedAiStatusUpdate,
@@ -51,6 +52,7 @@ import {
   SYNC_HTTP_TOKEN_BUDGET,
   SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "./loop.js";
+import { memberCreditsEnabled } from "./member-credits.js";
 import type { HostedAiMeter } from "./meter-types.js";
 import { isQuietUpdate } from "./quiet-update.js";
 import { type HostedAiToolSideEffects, wrapUntrustedContent } from "./tools.js";
@@ -104,6 +106,7 @@ async function threadContext(args: {
   anchor?: AnchorInput;
   model?: string;
   prompt: string;
+  onOwnTrigger?: (id: string) => void;
 }): Promise<string[]> {
   const { env, user, caller, artifactId, threadId, commentId, prompt } = args;
   const proof = await authorizePage(env, caller, artifactId, "comments.read");
@@ -141,6 +144,9 @@ async function threadContext(args: {
       (comments[end].body === COMMENT_DELETED_BODY && !comments[end].typed)
     )
       throw new ApiError("not_found", "Comment unavailable.");
+    const trigger = comments[end];
+    if (trigger.typed && trigger.author.kind === "user" && trigger.author.me)
+      args.onOwnTrigger?.(trigger.id);
   } else {
     // Older queued jobs did not store their triggering comment ID.
     for (let i = comments.length - 1; i >= 0; i--) {
@@ -196,7 +202,7 @@ export async function runHostedAiAsk(args: {
   now?: () => number;
 }): Promise<HostedAiAskResult> {
   const { env, user, caller, proof, input, exec, meter, now } = args;
-  if (isGuestRole(user.role) || isOutsideUser(env, user)) {
+  if (!isEligibleForHostedAi(env, user)) {
     throw new ApiError(
       "forbidden",
       "Only team members can invoke @Assistant here.",
@@ -332,6 +338,15 @@ export async function runHostedAiAsk(args: {
     replyCommentId = reply.id;
   }
 
+  if (replyCommentId)
+    await reviewAfterReply(
+      env,
+      user.id,
+      artifact.id,
+      threadId,
+      commentId,
+      turn.effects.watchRequest,
+    );
   return {
     threadId,
     ...(replyCommentId ? { commentId: replyCommentId } : {}),
@@ -362,7 +377,7 @@ export async function runHostedAiDraft(args: {
   now?: () => number;
 }): Promise<HostedAiDraftResult> {
   const { env, user, caller, input, exec, meter, now } = args;
-  if (isGuestRole(user.role) || isOutsideUser(env, user)) {
+  if (!isEligibleForHostedAi(env, user)) {
     throw new ApiError(
       "forbidden",
       "Only team members can draft with @Assistant.",
@@ -475,6 +490,7 @@ export async function executeHostedAiCommentReplyJob(args: {
   meter?: HostedAiMeter | null;
   now?: () => number;
   onStatus?: (status: HostedAiStatusUpdate) => Promise<void> | void;
+  onCreditDenial?: (event: AssistantCreditDenial) => void;
 }): Promise<boolean> {
   const { env, artifactId, threadId, userId, prompt, exec, meter, now } = args;
   const auth = await mintHostedAiJobCaller(env, userId);
@@ -493,8 +509,11 @@ export async function executeHostedAiCommentReplyJob(args: {
     return false;
   }
   if (proof.artifact.comments !== 1) return false;
+  let triggerId: string | undefined;
+  let privateDenial = false;
   let replyText: string;
   let model: string = HOSTED_AI_DEFAULT_MODEL;
+  let watchRequest: HostedAiToolSideEffects["watchRequest"];
   const postedComments: HostedAiToolSideEffects["postedComments"] = [];
 
   try {
@@ -522,6 +541,9 @@ export async function executeHostedAiCommentReplyJob(args: {
           artifactId,
           threadId,
           commentId: args.commentId,
+          onOwnTrigger: (id) => {
+            triggerId = id;
+          },
           prompt,
         })),
       ],
@@ -529,6 +551,7 @@ export async function executeHostedAiCommentReplyJob(args: {
         args.onStatus ?? ((status) => broadcastAiStatus(env, proof, status)),
     });
     replyText = turn.reply;
+    watchRequest = turn.effects.watchRequest;
     model = turn.model;
   } catch (err) {
     if (
@@ -544,12 +567,13 @@ export async function executeHostedAiCommentReplyJob(args: {
         err.code === "hosted_ai_credits_exhausted" ||
         err.code === "ai_unavailable")
     ) {
+      privateDenial =
+        err.code === "hosted_ai_credits_exhausted" &&
+        (err.details as { canTopUp?: boolean } | undefined)?.canTopUp === false;
       replyText =
         err.code === "ai_unavailable"
           ? "Assistant is temporarily unavailable. Try again in a moment."
-          : err.code === "hosted_ai_credits_exhausted" &&
-              (err.details as { canTopUp?: boolean } | undefined)?.canTopUp ===
-                false
+          : privateDenial
             ? "Assistant couldn’t complete this request."
             : "There are not enough AI credits for this request. Check the workspace balance before trying again.";
     } else if (err instanceof ApiError && err.code === "rate_limited") {
@@ -565,18 +589,77 @@ export async function executeHostedAiCommentReplyJob(args: {
     }
   }
 
-  if (
+  const posted =
     postedComments.some(
       (c) => c.artifactId === artifactId && c.threadId === threadId,
-    )
-  )
-    return true;
+    ) ||
+    (await postJobReply(
+      { env, userId, artifactId, threadId, exec },
+      model,
+      replyText,
+    ));
+  if (
+    typeof posted === "string" &&
+    privateDenial &&
+    triggerId &&
+    args.onCreditDenial &&
+    billingOn(env)
+  ) {
+    // The reply is committed. A disconnected viewer or an unavailable flag
+    // must never turn this into another attempt.
+    try {
+      if (await memberCreditsEnabled(env))
+        args.onCreditDenial({
+          type: "assistant_credit_denial",
+          recipientId: userId,
+          threadId,
+          triggerId,
+          replyId: posted,
+        });
+    } catch {
+      /* The generic reply stands alone. */
+    }
+  }
+  if (posted)
+    await reviewAfterReply(
+      env,
+      userId,
+      artifactId,
+      threadId,
+      args.commentId,
+      watchRequest,
+    );
+  return !!posted;
+}
 
-  return postJobReply(
-    { env, userId, artifactId, threadId, exec },
-    model,
-    replyText,
-  );
+// A pending proposal cannot start a watch. The original task must already
+// contain both the owner's typed request and the verified Assistant reply.
+async function reviewAfterReply(
+  env: Env,
+  owner: string,
+  destination: string,
+  thread: string,
+  request: string | undefined,
+  proposal: HostedAiToolSideEffects["watchRequest"],
+) {
+  if (!request || !proposal) return;
+  try {
+    const { queueWatchReview } = await import("./watch-decision.js");
+    await queueWatchReview(
+      env,
+      owner,
+      proposal.epoch,
+      { destination, thread, request },
+      proposal.name,
+      { target: proposal.target },
+    );
+  } catch (err) {
+    logWarn(
+      "hosted_ai_watch_review_failed",
+      err instanceof Error ? err.name : "unknown",
+      { artifactId: destination, threadId: thread },
+    );
+  }
 }
 
 async function postJobReply(
@@ -589,7 +672,7 @@ async function postJobReply(
   },
   model: string,
   replyText: string,
-): Promise<boolean> {
+): Promise<string | false> {
   const { env, userId, artifactId, threadId, exec } = target;
   // A turn may outlive access or the feature flag. Never write an error (or
   // a successful answer) using the stale permission snapshot.
@@ -632,7 +715,7 @@ async function postJobReply(
     caller: current.caller,
     agent: agentAttr,
   };
-  await addReply(
+  const reply = await addReply(
     env,
     artifactId,
     threadId,
@@ -642,7 +725,7 @@ async function postJobReply(
     {},
     { moderator, after },
   );
-  return true;
+  return reply.id;
 }
 
 /**

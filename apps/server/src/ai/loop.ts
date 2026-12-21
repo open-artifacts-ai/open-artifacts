@@ -34,7 +34,12 @@ import { postConnectorApproval } from "./approval.js";
 import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
 import { proposeAttachment } from "./attachment.js";
-import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
+import {
+  executeBusRead,
+  executeBusStatus,
+  isBusRead,
+  requestWatchReview,
+} from "./bus-reads.js";
 import { requestBusRole } from "./bus-role.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
@@ -42,6 +47,7 @@ import {
   calculateTurnCostMicroUsd,
   createHostedAiMeter as createD1CreditsMeter,
 } from "./credits.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
 import { assistantGithubRevision } from "./github-grant.js";
 import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
@@ -364,6 +370,13 @@ export async function runHostedAiTurn(
         )
       : 0;
 
+  if (!isEligibleForHostedAi(env, user)) {
+    throw new ApiError(
+      "forbidden",
+      "Only team members can invoke @Assistant here.",
+    );
+  }
+
   if (!env.AI || typeof env.AI.run !== "function") {
     throw new ApiError(
       "ai_unavailable",
@@ -551,6 +564,7 @@ export async function runHostedAiTurn(
       opts.triggerId &&
       (entryPoint === "doc_ask" || entryPoint === "comment_mention")
     ) {
+      ctx.watchTrigger = opts.triggerId;
       ctx.mention = await resolveRequestedMention(ctx, {
         triggerId: opts.triggerId,
         prompt,
@@ -995,6 +1009,13 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(
             await executeCommentTool(ctx, action.name, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "follow" || action.name === "unfollow")
+        ) {
+          content = serializeToolResult(
+            await requestWatchReview(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&

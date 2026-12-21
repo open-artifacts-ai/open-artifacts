@@ -52,10 +52,11 @@ describe("full-screen controls: CSS", () => {
     );
   });
 
-  it("touch: 44px tap targets", () => {
+  it("touch: 44px tap targets without inflating the 32px bar", () => {
     const touch = media("(pointer: coarse)");
-    expect(touch).toMatch(/\.oa-fsbar \{\s*height:\s*44px/);
+    expect(touch).not.toMatch(/\.oa-fsbar\s*\{\s*height:\s*44px/);
     expect(touch).toMatch(/min-width:\s*44px/);
+    expect(touch).toMatch(/::after[\s\S]*inset:\s*-6px 0/);
   });
 
   it("hidden when printed", () => {

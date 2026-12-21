@@ -24,9 +24,11 @@ import type { AnswerTask, answerContext } from "../runtime/assistant-answer.js";
 import { addReply } from "../services/comments.js";
 import { mutedSet } from "../services/inbox-mutes.js";
 import { assistant } from "./assistant-stub.js";
+import { noteMissedTurn } from "./continuation-notice.js";
 import { calculateTurnCostMicroUsd, createHostedAiMeter } from "./credits.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { HOSTED_AI_TURNS_PER_MIN } from "./loop.js";
+import { ContinuationLimit } from "./member-credits.js";
 import { isModel } from "./models.js";
 import { wrapUntrustedContent } from "./tools.js";
 import { invokeWorkersAiChat, type WorkersAiChatInput } from "./workers-ai.js";
@@ -171,14 +173,20 @@ export async function executeAnswer(
     });
   try {
     if (hosted) {
+      let limit: ContinuationLimit | undefined;
       const held = await meter
         .reserveTurn({
+          continuation: true,
           userId,
           model,
           estimatedMicroUsd,
           now: now(),
         })
         .catch((err: unknown) => {
+          if (err instanceof ContinuationLimit) {
+            limit = err;
+            return null;
+          }
           if (
             err instanceof ApiError &&
             [
@@ -190,6 +198,20 @@ export async function executeAnswer(
             return null;
           throw err;
         });
+      if (limit) {
+        if (!(await current())) return false;
+        await noteMissedTurn(env, {
+          userId,
+          artifactId,
+          threadId,
+          model,
+          source: "answer",
+          delivery: [task.requestId, task.commentId],
+          reason: limit.reason,
+          now: now(),
+        });
+        return true;
+      }
       if (!held) return await post(expired);
       reservation = held.reservationId;
       if (!reservation || held.reservedMicroUsd < estimatedMicroUsd)

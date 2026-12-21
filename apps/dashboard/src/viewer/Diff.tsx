@@ -501,7 +501,7 @@ function Compare({
             >
               <Button
                 variant={side === "before" ? "secondary" : "outline"}
-                className="h-11"
+                className="oa-touch-hit h-7 [--oa-touch-inset-y:-9px]"
                 aria-pressed={side === "before"}
                 type="button"
                 onClick={() => setSide("before")}
@@ -510,7 +510,7 @@ function Compare({
               </Button>
               <Button
                 variant={side === "after" ? "secondary" : "outline"}
-                className="h-11"
+                className="oa-touch-hit h-7 [--oa-touch-inset-y:-9px]"
                 aria-pressed={side === "after"}
                 type="button"
                 onClick={() => setSide("after")}

@@ -92,11 +92,23 @@
       env(safe-area-inset-left, 0px) -
       env(safe-area-inset-right, 0px)
     );
-    padding: 4px 4px 4px 14px;
-    gap: 2px;
+    padding: 6px 8px 6px 14px;
+    gap: 8px;
     & button {
-      min-height: 44px;
-      min-width: 44px;
+      position: relative;
+      height: 28px;
+      min-height: 28px;
+    }
+    & button::after {
+      content: "";
+      position: absolute;
+      inset: var(--oa-touch-inset-28, -8px) 0;
+    }
+    & button:disabled::after {
+      pointer-events: none;
+    }
+    & .dismiss::after {
+      inset: var(--oa-touch-inset-28, -8px) -7px;
     }
     & > svg {
       margin-right: 6px;

@@ -11,7 +11,11 @@ struct ArtifactWebView: UIViewRepresentable {
   let source: ReaderSource
   let workspaceOrigin: String
   var selection: ReaderSelection? = nil
+  /// Extra bottom scroll inset so the last line scrolls cleanly above the
+  /// floating dock (or above a half-height sheet for `#1865` quote clearance).
+  var extraBottomInset: CGFloat = 84
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
 
   func makeCoordinator() -> Coordinator {
     Coordinator(workspaceOrigin: workspaceOrigin, dismiss: dismiss)
@@ -34,13 +38,24 @@ struct ArtifactWebView: UIViewRepresentable {
     webView.backgroundColor = .clear
     webView.scrollView.backgroundColor = .clear
     webView.scrollView.contentInsetAdjustmentBehavior = .never
+    webView.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
     // Room for the floating dock over the end of the page.
-    webView.scrollView.contentInset.bottom = 72
-    webView.scrollView.verticalScrollIndicatorInsets.bottom = 72
+    webView.additionalBottomInset = extraBottomInset
+    webView.applyBottomInset()
     return webView
   }
 
   func updateUIView(_ webView: WKWebView, context: Context) {
+    // Keep the existing WKWebView theme bridge synced with SwiftUI colorScheme
+    // (propagates root .preferredColorScheme without overriding authored content).
+    let interfaceStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+    if webView.overrideUserInterfaceStyle != interfaceStyle {
+      webView.overrideUserInterfaceStyle = interfaceStyle
+    }
+    if let readerWebView = webView as? ReaderWebView {
+      readerWebView.additionalBottomInset = extraBottomInset
+      readerWebView.applyBottomInset()
+    }
     guard context.coordinator.loaded != source else { return }
     context.coordinator.loaded = source
     selection?.reset()
