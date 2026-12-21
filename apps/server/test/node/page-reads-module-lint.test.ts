@@ -135,6 +135,7 @@ const API = [
   "attachmentsOf",
   "applyReviewedAttachment",
   "reviewedAttachment",
+  "reviewedTrashTarget",
   "authorizeInlineEdit",
   "authorizePage",
   "authorizeSlidesEdit",
