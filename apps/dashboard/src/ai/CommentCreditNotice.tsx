@@ -1,4 +1,9 @@
-import type { AssistantCreditDenial, CommentThread, Me } from "@oa/shared";
+import {
+  type AssistantCreditDenial,
+  type CommentThread,
+  HOSTED_AI_FLAG,
+  type Me,
+} from "@oa/shared";
 import {
   createContext,
   useCallback,
@@ -12,29 +17,34 @@ import { useFlag } from "../api/useFlag";
 import "./creditAssignments.css";
 
 type Denials = readonly AssistantCreditDenial[];
-const empty: Denials = [];
-export const CommentDenials = createContext<Denials>(empty);
+export const emptyDenials: Denials = [];
+export const CommentDenials = createContext<Denials>(emptyDenials);
 
 // Bound to this page's mounted viewer and socket. No query cache, storage,
 // notifications or replay. Frames may arrive before the comment refetch.
 export function useCommentDenials(me: Me | undefined) {
   const personal = useFlag("ai.member_credits");
+  const hostedAi = useFlag(HOSTED_AI_FLAG);
   const owner =
-    personalCreditScope(me, personal) &&
+    personalCreditScope(me, personal && hostedAi) &&
     me?.canConnect &&
+    me.auth?.readOnly !== true &&
     me.user.role !== "guest" &&
     me.instance.billing?.reason !== "suspended" &&
     me.instance.billing?.status !== "suspended"
       ? me.user.id
       : undefined;
-  const [events, setEvents] = useState<Denials>(empty);
+  const [events, setEvents] = useState<Denials>(emptyDenials);
   useEffect(() => {
-    if (!owner) setEvents(empty);
-    else setEvents((prev) => (prev[0]?.recipientId === owner ? prev : empty));
+    if (!owner) setEvents(emptyDenials);
+    else
+      setEvents((prev) =>
+        prev[0]?.recipientId === owner ? prev : emptyDenials,
+      );
   }, [owner]);
   const receive = useCallback(
     (event: AssistantCreditDenial | null) => {
-      if (!event) setEvents(empty);
+      if (!event) setEvents(emptyDenials);
       else if (owner && event.recipientId === owner) {
         setEvents((prev) => [
           event,
@@ -51,7 +61,7 @@ export function useCommentDenials(me: Me | undefined) {
   );
   return {
     receive: owner ? receive : undefined,
-    events: owner && events[0]?.recipientId === owner ? events : empty,
+    events: owner && events[0]?.recipientId === owner ? events : emptyDenials,
   };
 }
 

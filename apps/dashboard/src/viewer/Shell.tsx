@@ -36,7 +36,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { CommentDenials, useCommentDenials } from "../ai/CommentCreditNotice";
+import {
+  CommentDenials,
+  emptyDenials,
+  useCommentDenials,
+} from "../ai/CommentCreditNotice";
 import type { AiStatusFrame } from "../api/ai";
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
@@ -4683,7 +4687,7 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   return (
     <LiveAssistantContext
       statuses={hostedAiOn ? aiStatuses : EMPTY_AI_STATUSES}
-      denials={live.gone ? [] : denials.events}
+      denials={live.gone || lost ? emptyDenials : denials.events}
     >
       <div
         className="oa-vstack"

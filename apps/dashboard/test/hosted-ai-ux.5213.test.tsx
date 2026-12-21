@@ -1122,6 +1122,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       },
     );
     it("requires a live personal denial for this exact comment and clears it on disconnect or identity change", async () => {
+      const ledger = vi.fn(() => HttpResponse.error());
       mountHosted(
         "/",
         { billing: { ...PAID_BILLING, tier: "team" } },
@@ -1134,7 +1135,10 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
             "ai.member_credits": true,
           },
         }),
-        [],
+        [
+          http.get("*/api/v1/billing/ai-credits", ledger),
+          http.get("*/api/v1/me/ai-credits", ledger),
+        ],
       );
       await screen.findByRole("heading", { name: "Library" });
       const me = lastClient.getQueryData<Me>(qk.me);
@@ -1157,8 +1161,8 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       const spy = vi
         .spyOn(sockets, "connectArtifactEvents")
         .mockReturnValue({ resume: vi.fn(), retry: vi.fn(), close: vi.fn() });
-      function View({ viewer }: { viewer: Me }) {
-        const denials = useCommentDenials(viewer);
+      function View({ viewer, loading }: { viewer: Me; loading?: boolean }) {
+        const denials = useCommentDenials(loading ? undefined : viewer);
         useLiveVersions({
           id: "art_1",
           embed: false,
@@ -1175,7 +1179,7 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
               value={
                 makeFakeCommentsApi([thread], {
                   viewerId: viewer.user.id,
-                  active: thread.id,
+                  active: null,
                 }) as never
               }
             >
@@ -1185,7 +1189,11 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         );
       }
       try {
-        const { rerender } = render(<View viewer={owner} />, { wrapper });
+        const { rerender } = render(<View viewer={owner} loading />, {
+          wrapper,
+        });
+        rerender(<View viewer={owner} />);
+        expect(spy).toHaveBeenCalledTimes(1);
         const emit = (patch: Partial<typeof event> = {}) =>
           act(() => spy.mock.calls.at(-1)?.[0].onEvent({ ...event, ...patch }));
         expect(
@@ -1208,6 +1216,21 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
             .getByRole("link", { name: "Configure assistant →" })
             .getAttribute("href"),
         ).toBe("/settings/agents");
+        reply.editedAt = reply.createdAt;
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        reply.editedAt = null;
+        trigger.typed = false;
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        trigger.typed = true;
+        thread.comments.unshift(
+          { ...trigger, id: newId(), body: "Root" },
+          { ...trigger, id: newId(), body: "Previous reply" },
+        );
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        thread.comments.splice(0, 2);
         trigger.author.me = false;
         rerender(<View viewer={owner} />);
         expect(screen.queryByText("Only you")).toBeNull();
@@ -1222,6 +1245,79 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         expect(screen.queryByText("Only you")).toBeNull();
         rerender(<View viewer={owner} />);
         expect(screen.queryByText("Only you")).toBeNull();
+        thread.comments.pop();
+        emit();
+        expect(screen.queryByText("Only you")).toBeNull();
+        thread.comments.push(reply);
+        rerender(<View viewer={owner} />);
+        expect(screen.getByText("Only you")).toBeTruthy();
+        for (let i = 0; i < 31; i++) emit({ replyId: newId() });
+        expect(screen.getByText("Only you")).toBeTruthy();
+        emit({ replyId: newId() });
+        expect(screen.queryByText("Only you")).toBeNull();
+        emit();
+        act(() =>
+          spy.mock.calls.at(-1)?.[0].onEvent({ type: "hello", version: 1 }),
+        );
+        expect(screen.queryByText("Only you")).toBeNull();
+        for (const viewer of [
+          { ...owner, canConnect: false },
+          { ...owner, user: { ...owner.user, role: "guest" as const } },
+          {
+            ...owner,
+            auth: {
+              method: "test" as const,
+              cap: null,
+              expiresAt: null,
+              readOnly: true,
+            },
+          },
+          { ...owner, instance: { ...owner.instance, hosted: false } },
+          ...(["solo", "free", "trial"] as const).map((tier) => ({
+            ...owner,
+            instance: { ...owner.instance, billing: { ...PAID_BILLING, tier } },
+          })),
+          {
+            ...owner,
+            instance: {
+              ...owner.instance,
+              billing: {
+                ...PAID_BILLING,
+                tier: "team" as const,
+                status: "suspended" as const,
+              },
+            },
+          },
+        ]) {
+          rerender(<View viewer={viewer} />);
+          emit();
+          expect(screen.queryByText("Only you")).toBeNull();
+        }
+        rerender(<View viewer={owner} />);
+        for (const flag of [HOSTED_AI_FLAG, "ai.member_credits"]) {
+          const toggle = (value: boolean) =>
+            lastClient.setQueryData(qk.me, {
+              ...me,
+              flags: { ...me.flags, [flag]: value },
+            });
+          emit();
+          expect(screen.getByText("Only you")).toBeTruthy();
+          toggle(false);
+          await waitFor(() =>
+            expect(screen.queryByText("Only you")).toBeNull(),
+          );
+          emit();
+          expect(screen.queryByText("Only you")).toBeNull();
+          toggle(true);
+          await waitFor(() => {
+            emit();
+            expect(screen.getByText("Only you")).toBeTruthy();
+          });
+        }
+        expect(spy).toHaveBeenCalledTimes(1);
+        act(() => spy.mock.calls.at(-1)?.[0].onGone("deleted"));
+        expect(screen.queryByText("Only you")).toBeNull();
+        expect(ledger).not.toHaveBeenCalled();
         expect(JSON.stringify(thread)).not.toContain("Only you");
       } finally {
         spy.mockRestore();
