@@ -24,7 +24,8 @@ export function insertSystemAsks(
   const dedupe =
     rows.length === 1 &&
     (rows[0]?.kind === "assistant_memory_forget" ||
-      rows[0]?.kind === "assistant_version_restore")
+      rows[0]?.kind === "assistant_version_restore" ||
+      rows[0]?.kind === "assistant_design_undo")
       ? `and not exists (select 1 from ask_effects prev where prev.kind=json_extract(?1,'$[0].kind')
     and prev.actor_id=json_extract(?1,'$[0].actorId') and prev.target_artifact_id=json_extract(?1,'$[0].targetArtifactId')
     and prev.status='pending' and prev.expires_at>cast(unixepoch('subsec')*1000 as integer))`
@@ -158,7 +159,7 @@ export function sweepSystemAsks(env: Env, now: number) {
      and ask_ref='system:'||id and coalesce(claim_until,0)<=?5 and expires_at<=?1
      and expires_at<=case kind when 'stream_key_mint' then ?1
        when 'bus_reach_link' then ?2 when 'bus_role_handover' then ?3
-       when 'assistant_memory_forget' then ?2 when 'assistant_version_restore' then ?2
+       when 'assistant_memory_forget' then ?2 when 'assistant_version_restore' then ?2 when 'assistant_design_undo' then ?2
        when 'instance_config_change' then ?3
        when 'held_agent_request' then ?4 end
      order by expires_at limit 1000)`)

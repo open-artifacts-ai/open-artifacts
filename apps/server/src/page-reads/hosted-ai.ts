@@ -1,4 +1,5 @@
 import {
+  type Capabilities,
   CapabilitiesSchema,
   HOSTED_AI_IDENTITY_ID,
   type Member,
@@ -70,14 +71,15 @@ export async function assistantPrivateRecordPage(
   return row?.grants === 0;
 }
 
-/** The first restore adapter handles ordinary, unfiled personal pages.
- * Docs and native Design use different writers and need their own guards. */
-export function assistantRestoreTarget(proof: PageProof<"restore">) {
-  pageOf(proof, "restore");
+/** Whole-page restores and native label undos use distinct proof actions. */
+export function assistantRestoreTarget(
+  proof: PageProof<"restore" | "publish">,
+) {
+  pageOf(proof, proof.action);
   const a = proof.artifact;
   // A prior page could run code with the current page’s capabilities.
   // Never apply this plain version approval to a privileged page.
-  let caps;
+  let caps: Capabilities | undefined;
   try {
     caps = CapabilitiesSchema.strict().safeParse(
       JSON.parse(a.capabilities),
@@ -100,7 +102,7 @@ export function assistantRestoreTarget(proof: PageProof<"restore">) {
     a.folderId === null &&
     a.attachmentOnly === 0 &&
     a.doc !== 1 &&
-    a.nativeDesign !== 1 &&
+    a.nativeDesign === (proof.action === "publish" ? 1 : 0) &&
     a.slides !== 1
   );
 }
