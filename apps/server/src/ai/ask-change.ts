@@ -83,6 +83,7 @@ export async function canReviewAskChange(env: Env, user: Member, p: Proposal) {
 // No caller-supplied question, destination page or replacement is accepted.
 export const withdrawInput = WithdrawAskInputSchema.omit({
   replacedBy: true,
+  verbose: true,
 }).strict();
 export const removeSlotInput = RemoveAskSlotInputSchema.strict();
 export async function proposeAskChange(
@@ -99,7 +100,11 @@ export async function proposeAskChange(
         ? withdrawInput.parse(raw)
         : removeSlotInput.parse(raw);
     const { id } = input;
-    if (id !== ctx.artifactId || capOfCaller(ctx.caller) !== null)
+    if (
+      !ctx.agent.hosted ||
+      id !== ctx.artifactId ||
+      capOfCaller(ctx.caller) !== null
+    )
       return denied;
     const operation: Operation =
       "key" in input

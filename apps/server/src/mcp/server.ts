@@ -93,6 +93,7 @@ export type McpContext = {
   assistantDeleteRecord?: {
     claim(input: ArtifactDataDeleteInput): Promise<{
       expected: DataDoc & { collection: string };
+      recheck(): Promise<void>;
       reviewedAt: number;
       expiresAt: number;
     }>;

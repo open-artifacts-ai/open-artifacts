@@ -272,9 +272,12 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
           throw new ApiError("not_found", "Not found");
         const { s, creator } = await storeOf(t, i.id, "data.write");
         if (approval && !creator) throw new ApiError("not_found", "Not found");
+        const grant = await approval?.claim(i);
         await freeDataCap(t.env, s, i.collection, i.docId, false, creator);
         if (approval) {
-          const { expected, reviewedAt, expiresAt } = await approval.claim(i);
+          if (!grant) throw new ApiError("not_found", "Not found");
+          if (activeFreeCaps(t.env)) await grant.recheck();
+          const { expected, reviewedAt, expiresAt } = grant;
           const deleted = await runtimeCall(() =>
             s.deleteReviewedRecord(
               i.collection,

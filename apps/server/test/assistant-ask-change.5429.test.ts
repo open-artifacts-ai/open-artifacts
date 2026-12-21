@@ -244,6 +244,16 @@ describe("private Ask controls (#5429)", () => {
       ).ok,
     ).toBe(false);
     expect((await propose({ id: newId() })).ok).toBe(false);
+    expect((await propose({ verbose: true })).ok).toBe(false);
+    expect(
+      (
+        await proposeAskChange(
+          { ...f.ctx, agent: { ...f.ctx.agent, hosted: undefined } },
+          "withdraw_ask",
+          f.target,
+        )
+      ).ok,
+    ).toBe(false);
     for (const key of flags.split(",")) {
       f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
       expect((await propose()).ok, key).toBe(false);
