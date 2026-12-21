@@ -653,6 +653,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         await api(app as never, R.comments(id), cookie, {}, ctx.env)
       ).text();
     const before = await comments();
+    expect(before).not.toContain('"withdrawn"');
     expect(before).toContain("👀");
     expect(before).toContain('"status":"resolved"');
     expect(
