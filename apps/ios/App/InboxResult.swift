@@ -43,7 +43,7 @@ struct InboxResult: View {
 
   private var buttonTitle: String {
     if showsInlineChoices { return "Open page" }
-    switch item.kind {
+    return switch item.kind {
     case "ask": "Review ask"
     case "role", "request": "Review"
     case "mention", "comment", "reply": "Reply"
