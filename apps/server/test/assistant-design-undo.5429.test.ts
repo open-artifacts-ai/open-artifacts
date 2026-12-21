@@ -14,10 +14,14 @@ import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { proposeDesignUndo } from "../src/ai/restore.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
+import { privateRevisionTarget } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
 import { createServer } from "../src/mcp/server.js";
-import { mintHostedAiJobCaller } from "../src/page-reads/index.js";
+import {
+  authorizePage,
+  mintHostedAiJobCaller,
+} from "../src/page-reads/index.js";
 import {
   commitDesign,
   createDesign,
@@ -210,16 +214,16 @@ describe("private Design undo preview (#5429)", () => {
         "Delivery",
         "Totals",
       ]);
-      await expect(f.preview()).rejects.toThrow();
+      await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
     },
   );
   it("refuses a stale revision even after its text changes back", async () => {
     const f = await fixture();
     await f.apply(["Place order", "Shipping"]);
     await f.apply(["Next week"], 1);
-    await expect(f.preview()).rejects.toThrow();
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
     await f.apply(["Shipping"], 1);
-    await expect(f.preview()).rejects.toThrow();
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
     expect((await f.read()).version).toBe(4);
   });
   it("rejects a mixed style and label change as a whole", async () => {
@@ -248,15 +252,17 @@ describe("private Design undo preview (#5429)", () => {
       },
       f.agent,
     );
-    await expect(f.preview()).rejects.toThrow();
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
   });
   it("rejects model-supplied reversals, unreviewable values and missing receipts", async () => {
     const f = await fixture();
-    await expect(f.preview()).rejects.toThrow();
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
     await f.apply(["Click https://example.com"]);
-    await expect(f.preview()).rejects.toThrow();
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
     const raw = { ...f.input, fields: [] };
-    await expect(previewLabelUndo(f.e, f.caller, raw)).rejects.toThrow();
+    await expect(previewLabelUndo(f.e, f.caller, raw)).rejects.toMatchObject({
+      code: "not_found",
+    });
   });
   it("does not undo a change across a whole-board restore", async () => {
     const f = await fixture();
@@ -275,7 +281,7 @@ describe("private Design undo preview (#5429)", () => {
       { id: f.id, version: 2 },
     );
     expect(result?.structuredContent).toMatchObject({ version: 4 });
-    await expect(f.preview()).rejects.toThrow();
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
   });
   it("refuses even a current editor's own native receipt on another owner's page", async () => {
     const f = await fixture();
@@ -314,9 +320,93 @@ describe("private Design undo preview (#5429)", () => {
     );
     await expect(
       previewLabelUndo(f.e, editor.caller, f.input),
-    ).rejects.toThrow();
-    await expect(f.preview()).rejects.toThrow();
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
     expect((await f.read()).version).toBe(2);
+  });
+  it("fails closed on every private target condition before returning labels", async () => {
+    const f = await fixture();
+    await f.apply(["Pay later"]);
+    const proof = await authorizePage(f.e, f.caller, f.id, "publish");
+    expect(privateRevisionTarget(f.user, proof, true)).toBe(true);
+    for (const patch of [
+      { folderId: newId() },
+      { spaceId: newId() },
+      { ownerId: newId() },
+      { capabilities: "invalid" },
+      { archived: 1 },
+      { attachmentOnly: 1 },
+    ])
+      expect(
+        privateRevisionTarget(
+          f.user,
+          { ...proof, artifact: { ...proof.artifact, ...patch } },
+          true,
+        ),
+      ).toBe(false);
+    for (const [field, next, initial] of [
+      ["visibility", "team", "private"],
+      ["archived", 1, 0],
+      ["attachment_only", 1, 0],
+      ...[
+        ...["db", "viewer", "agent", "storage"].map((name) =>
+          JSON.stringify({ [name]: true }),
+        ),
+        JSON.stringify({ streams: ["events"] }),
+        '{"other":true}',
+      ].map((v) => ["capabilities", v, "{}"] as const),
+    ] as const) {
+      await f.e.DB.prepare(`update artifacts set ${field}=? where id=?`)
+        .bind(next, f.id)
+        .run();
+      await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
+      await f.e.DB.prepare(`update artifacts set ${field}=? where id=?`)
+        .bind(initial, f.id)
+        .run();
+    }
+    const other = await login(`share-${newId()}@x.com`, "member");
+    const viewer = await mintHostedAiJobCaller(f.e, other.userId);
+    expect(
+      (
+        await api(
+          createApp(),
+          R.shares(f.id),
+          f.session.cookie,
+          {
+            method: "PUT",
+            body: { email: viewer?.user.email, role: "viewer" },
+          },
+          f.e,
+        )
+      ).status,
+    ).toBe(200);
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
+  });
+  it("normalizes malformed and oversized inverse receipts without echoing input", async () => {
+    const f = await fixture();
+    await f.apply(["Pay later"]);
+    const column = await f.e.DB.prepare(
+      "select inverse from design_requests where artifact_id=? and version=2",
+    )
+      .bind(f.id)
+      .first<string>("inverse");
+    const records = JSON.parse(column ?? "[]");
+    for (const value of [
+      "{",
+      JSON.stringify({ schemaVersion: 1, changes: records, guards: [] }),
+      JSON.stringify(Array(9).fill(records[0])),
+      JSON.stringify([{ ...records[0], value: null }]),
+    ]) {
+      await f.e.DB.prepare(
+        "update design_requests set inverse=? where artifact_id=? and version=2",
+      )
+        .bind(value, f.id)
+        .run();
+      await expect(f.preview()).rejects.toMatchObject({
+        code: "not_found",
+        message: "Authoring unavailable.",
+      });
+    }
   });
   it("requires live Design authorization", async () => {
     const f = await fixture(true);
@@ -326,12 +416,12 @@ describe("private Design undo preview (#5429)", () => {
     if (!actor) throw Error("Missing actor");
     await expect(
       previewLabelUndo(f.e, actor.caller, f.input),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: "not_found" });
     f.e.FLAG_OVERRIDES = flags.replace(
       "design.enabled=true",
       "design.enabled=false",
     );
-    await expect(f.preview()).rejects.toThrow();
+    await expect(f.preview()).rejects.toMatchObject({ code: "not_found" });
   });
 });
 describe("one-use Design undo decision (#5429)", () => {

@@ -1,15 +1,16 @@
 import { DesignElementIdSchema, DesignLabelSchema } from "@oa/shared";
 import { z } from "zod";
-import { capOfCaller } from "../auth/authz.js";
-import { ownsArtifact } from "../auth/policy.js";
+import { capOfCaller, privateRevisionTarget } from "../auth/authz.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { toolConfig } from "../mcp/tool-defs.js";
 import {
   authorizePage,
+  mintHostedAiJobCaller,
   nativeCommandState,
   type RequestCaller,
 } from "../page-reads/index.js";
-import { requireDesignEnabled } from "../services/design-enabled.js";
+import { getSummary } from "../services/artifacts.js";
 import { unavailable } from "./author-access.js";
 import { hostedAiAgentAttr } from "./identity.js";
 
@@ -40,13 +41,49 @@ export async function previewLabelUndo(
   who: RequestCaller,
   request: z.infer<typeof undoInput>,
 ) {
-  const { id, ...command } = undoInput.parse(request);
-  if (who.kind !== "user" || capOfCaller(who) !== null || command.version < 2)
+  try {
+    return await readPreview(env, who, request);
+  } catch {
+    // Invalid receipts, hidden properties and revoked rights all look the
+    // same to the proposal service. Never include a label in an error.
     throw unavailable();
-  await requireDesignEnabled(env, who);
-  const proof = await authorizePage(env, who, id, "publish");
-  if (!ownsArtifact(who.user, proof.artifact) || proof.sealed)
+  }
+}
+
+async function readPreview(
+  env: Env,
+  who: RequestCaller,
+  request: z.infer<typeof undoInput>,
+) {
+  const parsed = undoInput.safeParse(request);
+  if (
+    !parsed.success ||
+    who.kind !== "user" ||
+    capOfCaller(who) !== null ||
+    parsed.data.version < 2
+  )
     throw unavailable();
+  const { id, ...command } = parsed.data;
+  const owner = who.user.id;
+  const target = async () => {
+    const actor = await mintHostedAiJobCaller(env, owner);
+    if (
+      !actor ||
+      capOfCaller(actor.caller) !== null ||
+      !(await runtimeFlags(env, actor.user, undefined, { allowStale: false }))[
+        "design.enabled"
+      ]
+    )
+      throw unavailable();
+    const proof = await authorizePage(env, actor.caller, id, "publish");
+    if (
+      !privateRevisionTarget(actor.user, proof, true) ||
+      (await getSummary(env, actor.caller, id)).shareCount !== 0
+    )
+      throw unavailable();
+    return { proof, epoch: actor.sessionEpoch };
+  };
+  const { proof, epoch } = await target();
   const state = await nativeCommandState(
     env,
     proof,
@@ -94,11 +131,10 @@ export async function previewLabelUndo(
     }
     throw unavailable();
   });
-  const fresh = await authorizePage(env, who, id, "publish");
+  const fresh = await target();
   if (
-    !ownsArtifact(who.user, fresh.artifact) ||
-    fresh.sealed ||
-    fresh.artifact.currentVersion !== snapshot.version
+    fresh.epoch !== epoch ||
+    fresh.proof.artifact.currentVersion !== snapshot.version
   )
     throw unavailable();
   return {
