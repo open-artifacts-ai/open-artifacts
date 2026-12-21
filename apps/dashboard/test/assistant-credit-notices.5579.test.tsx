@@ -51,6 +51,7 @@ function setup(
   blank: boolean,
   read: ReturnType<typeof http.get>,
   write = vi.fn(() => HttpResponse.error()),
+  viewer = me,
 ) {
   const ledger = vi.fn(() => HttpResponse.error());
   // A prior billing visit may have left an exhausted workspace in cache.
@@ -58,7 +59,7 @@ function setup(
     totalRemainingCredits: 0,
     unmetered: false,
   });
-  lastClient.setQueryData(qk.me, me);
+  lastClient.setQueryData(qk.me, viewer);
   server.use(
     read,
     http.get("*/api/v1/billing/ai-credits", ledger),
@@ -132,6 +133,14 @@ describe.each([false, true])(
       await screen.findByText("The workspace has reached its spending limit");
       expect(input.value).toBe("Private draft");
       expect(submit.disabled).toBe(true);
+      available = true;
+      await lastClient.invalidateQueries({
+        queryKey: ["ai", "personal-credits"],
+      });
+      await waitFor(() => expect(submit.disabled).toBe(false));
+      expect(
+        screen.queryByText("Assistant couldn’t complete this request."),
+      ).toBeNull();
       expect(write).toHaveBeenCalledTimes(1);
       expect(ledger).not.toHaveBeenCalled();
     });
@@ -231,29 +240,7 @@ it("guards the live Ask form and preserves the prompt with a workspace denial", 
     ),
     http.post("*/api/v1/artifacts/art_doc1/ai/ask", send),
   );
-  render(
-    <AskAgentComposer
-      selection={{
-        choice: { kind: "default" },
-        setChoice: vi.fn(),
-        last: null,
-      }}
-      artifactId="art_doc1"
-      title="Q1 Plan"
-      version={1}
-      isEmptyDoc={false}
-      capturedAnchor={{ kind: "whole", label: "Whole doc" }}
-      canMention
-      synced
-      guest={false}
-      mac
-      composerRef={createRef()}
-      askInputRef={createRef()}
-      onClose={vi.fn()}
-      onAskPosted={vi.fn()}
-    />,
-    { wrapper },
-  );
+  renderAsk();
   await screen.findByText("The workspace has reached its spending limit");
   const input = screen.getByLabelText(
     "Ask Agent prompt",
@@ -301,6 +288,14 @@ it("never silently drops a live credit refusal if the follow-up read has already
   fireEvent.click(submit);
   await screen.findByText("Assistant couldn’t complete this request.");
   expect(input.value).toBe("Private draft");
+  fireEvent.change(input, { target: { value: "A different draft" } });
+  expect(
+    screen.queryByText("Assistant couldn’t complete this request."),
+  ).toBeNull();
+  fireEvent.change(input, { target: { value: "Private draft" } });
+  expect(
+    screen.queryByText("Assistant couldn’t complete this request."),
+  ).toBeNull();
   expect(write).toHaveBeenCalledTimes(1);
 });
 
@@ -347,12 +342,90 @@ it.each([401, 403, 404])(
     // The global 401 handler clears the signed-in member and picker.
     if (status === 401) expect(picker).toBeNull();
     else fireEvent.click(screen.getByLabelText("Choose model for this draft"));
-    expect(submit.disabled).toBe(true);
+    expect(submit.disabled).toBe(status === 401);
     expect(
       screen.queryByText(
         /Your credits ·|Shared AI credit pool|Couldn’t load credits|Billing →/,
       ),
     ).toBeNull();
     expect(ledger).not.toHaveBeenCalled();
+  },
+);
+
+function renderAsk() {
+  render(
+    <AskAgentComposer
+      selection={{
+        choice: { kind: "default" },
+        setChoice: vi.fn(),
+        last: null,
+      }}
+      artifactId="art_doc1"
+      title="Q1 Plan"
+      version={1}
+      isEmptyDoc={false}
+      capturedAnchor={{ kind: "whole", label: "Whole doc" }}
+      canMention
+      synced
+      guest={false}
+      mac
+      composerRef={createRef()}
+      askInputRef={createRef()}
+      onClose={vi.fn()}
+      onAskPosted={vi.fn()}
+    />,
+    { wrapper },
+  );
+}
+
+describe.each(["draft", "blank", "ask"])(
+  "personal eligibility on %s",
+  (surface) => {
+    it.each(["member", "off", "suspended"])(
+      "allows a member to use the standard submission path (%s)",
+      async (mode) => {
+        const viewer = {
+          ...me,
+          user: { ...me.user, role: "member" },
+          flags: { ...me.flags, "ai.member_credits": mode !== "off" },
+          instance: {
+            ...me.instance,
+            billing: {
+              ...me.instance.billing,
+              status: mode === "suspended" ? "suspended" : "active",
+            },
+          },
+        };
+        const read = vi.fn(() => HttpResponse.json(partial));
+        let submit: HTMLButtonElement;
+        if (surface === "ask") {
+          lastClient.setQueryData(qk.me, viewer);
+          server.use(
+            http.get(personal, read),
+            http.get("*/api/v1/artifacts/art_doc1/agents", () =>
+              HttpResponse.json([HOSTED_AGENT]),
+            ),
+          );
+          renderAsk();
+          fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
+            target: { value: "Try it" },
+          });
+          submit = screen.getByRole("button", {
+            name: /Send/i,
+          }) as HTMLButtonElement;
+        } else {
+          const turn = setup(
+            surface === "blank",
+            http.get(personal, read),
+            undefined,
+            viewer,
+          );
+          submit = turn.submit;
+          expect(turn.ledger).not.toHaveBeenCalled();
+        }
+        await waitFor(() => expect(submit.disabled).toBe(false));
+        expect(read).toHaveBeenCalledTimes(mode === "member" ? 1 : 0);
+      },
+    );
   },
 );

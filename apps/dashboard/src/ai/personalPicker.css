@@ -34,7 +34,7 @@
     color: var(--oa-text-muted);
   }
 }
-@media (max-width: 540px), (pointer: coarse) {
+@media (max-width: 540px) {
   .oa-ai-mp-menu[data-personal] .oa-ai-mp-opt {
     min-height: 44px;
   }

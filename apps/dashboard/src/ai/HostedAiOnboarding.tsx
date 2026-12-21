@@ -11,7 +11,7 @@ import {
   useHostedAiDraft,
 } from "../api/ai";
 import { errorCopy } from "../api/errorCopy";
-import { useTurnCredits } from "../api/personalCredits";
+import { useTurnCredits, useTurnRefusal } from "../api/personalCredits";
 import { useMe } from "../auth/useMe";
 import { AppLink } from "../library/AppLink";
 import {
@@ -62,6 +62,7 @@ export function HostedAiEmptyLibraryCard({
   const draft = useHostedAiDraft();
 
   const [prompt, setPrompt] = useState("");
+  const turnRefused = useTurnRefusal(creditsQ, draft, prompt);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [exhausted, setExhausted] = useState<{
     planTier: typeof planTier;
@@ -158,10 +159,7 @@ export function HostedAiEmptyLibraryCard({
           </form>
 
           {!draft.isPending && (
-            <TurnCreditNotice
-              credits={creditsQ}
-              refused={isCreditsExhaustedError(draft.error)}
-            />
+            <TurnCreditNotice credits={creditsQ} refused={turnRefused} />
           )}
           <div className="oa-ai-starters">
             {EMPTY_STARTERS.map((s) => (
@@ -260,6 +258,7 @@ export function BlankDocAssistantPrompt({
   const ask = useHostedAiAsk(artifactId);
 
   const [prompt, setPrompt] = useState("");
+  const turnRefused = useTurnRefusal(creditsQ, ask, prompt);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [exhausted, setExhausted] = useState(false);
 
@@ -346,10 +345,7 @@ export function BlankDocAssistantPrompt({
       )}
 
       {!ask.isPending && (
-        <TurnCreditNotice
-          credits={creditsQ}
-          refused={isCreditsExhaustedError(ask.error)}
-        />
+        <TurnCreditNotice credits={creditsQ} refused={turnRefused} />
       )}
       {ask.isPending && (
         <div className="mt-2">

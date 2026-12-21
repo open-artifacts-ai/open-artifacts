@@ -5,7 +5,8 @@ import {
   R,
 } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
-import { useAiCredits } from "./ai";
+import { useEffect } from "react";
+import { isCreditsExhaustedError, useAiCredits } from "./ai";
 import { ApiClientError, api } from "./client";
 import { useFlag, useMePassiveQuery } from "./useFlag";
 
@@ -82,7 +83,9 @@ export function useTurnCredits(
   const personal = usePersonalCredits(me, active);
   const sessionError = useMePassiveQuery().error;
   const signedOut =
-    sessionError instanceof ApiClientError && sessionError.status === 401;
+    (sessionError instanceof ApiClientError && sessionError.status === 401) ||
+    (personal.balance.error instanceof ApiClientError &&
+      personal.balance.error.status === 401);
   const legacy = !signedOut && active && canManageBilling && !personal.scoped;
   const workspace = useAiCredits(legacy);
   const data = legacy ? workspace.data : undefined;
@@ -94,7 +97,30 @@ export function useTurnCredits(
   // model weight is the estimate, not the minimum admission requirement.
   const blocked =
     signedOut ||
-    (personal.scoped && (!balance || balance.availableMicroUsd === 0));
+    (personal.enabled && (!balance || balance.availableMicroUsd === 0));
   return { data, personal, blocked };
 }
 export type TurnCredits = ReturnType<typeof useTurnCredits>;
+
+// Keep an immediate refusal visible if the server still reports a positive
+// balance. Once a limit notice takes over, never resurrect the old refusal
+// on recovery, another prompt, or a switch back from a different agent.
+export function useTurnRefusal(
+  credits: TurnCredits,
+  {
+    error,
+    variables,
+    reset,
+  }: { error: unknown; variables?: { prompt: string }; reset: () => void },
+  prompt: string,
+) {
+  const refused = isCreditsExhaustedError(error);
+  const current =
+    credits.personal.enabled &&
+    !credits.blocked &&
+    variables?.prompt === prompt.trim();
+  useEffect(() => {
+    if (refused && !current) reset();
+  }, [refused, current, reset]);
+  return refused && current;
+}

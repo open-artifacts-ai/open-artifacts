@@ -176,14 +176,20 @@ export function HostedAiModelPicker({
         menuDirection === "up"
           ? above < menu.scrollHeight && below > above
           : below >= menu.scrollHeight || below > above;
-      menu.style.left = left - rect.left + "px";
-      menu.style.maxHeight = Math.max(0, down ? below : above) + "px";
+      menu.style.left = `${left - rect.left}px`;
+      menu.style.maxHeight = `${Math.max(0, down ? below : above)}px`;
       menu.classList.toggle("down", down);
     };
     position();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(position);
+    observer?.observe(menu);
     window.addEventListener("resize", position);
     document.addEventListener("scroll", position, true);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", position);
       document.removeEventListener("scroll", position, true);
     };

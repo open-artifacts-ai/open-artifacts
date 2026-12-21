@@ -79,7 +79,7 @@ import {
 } from "../../api/ai";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
-import { useTurnCredits } from "../../api/personalCredits";
+import { useTurnCredits, useTurnRefusal } from "../../api/personalCredits";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
@@ -648,6 +648,7 @@ export function AskAgentComposer({
     canManageAiBilling,
     isHostedTarget,
   );
+  const turnRefused = useTurnRefusal(assistantCreditsQ, hostedAsk, prompt);
   const creditBlocked = isHostedTarget && assistantCreditsQ.blocked;
   const isAskPending = createThread.isPending || hostedAsk.isPending;
   const effectiveModel = "deepseek" as const;
@@ -1228,10 +1229,7 @@ export function AskAgentComposer({
         </div>
       )}
       {isHostedTarget && !hostedAsk.isPending && (
-        <TurnCreditNotice
-          credits={assistantCreditsQ}
-          refused={isCreditsExhaustedError(hostedAsk.error)}
-        />
+        <TurnCreditNotice credits={assistantCreditsQ} refused={turnRefused} />
       )}
       {isHostedTarget &&
         !assistantCreditsQ.personal.scoped &&
@@ -1251,6 +1249,7 @@ export function AskAgentComposer({
       {isHostedTarget &&
         !hostedAsk.isPending &&
         !creditBlocked &&
+        !turnRefused &&
         !hostedExhausted &&
         !visibleSubmitError &&
         !submitNotice && (
