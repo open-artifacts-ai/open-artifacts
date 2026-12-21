@@ -4,7 +4,6 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
-const FLAGS = "flags=comments.ask_cards_v2";
 const OUT = process.env.DESIGN_SHOTS_DIR;
 const shot = async (
   loc: { screenshot: (o: { path: string }) => Promise<unknown> },
@@ -23,7 +22,7 @@ for (const w of [1280, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 1600 : 900 });
-      await page.goto(`/a/${ID}?mock=deciders&ownwords=1&${FLAGS}`);
+      await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
       if (
         !(await page
           .getByRole("complementary", { name: "Comments" })
@@ -112,44 +111,4 @@ for (const w of [1280, 390]) {
       await shot(own, `product-own-answer-${w}-${theme}`);
     });
   }
-}
-
-for (const w of [1280, 390]) {
-  test(`${w} comments.ask_cards_v2 kill-switched off: legacy weigh-in line and Send button`, async ({
-    page,
-  }) => {
-    await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
-    await page.setViewportSize({ width: w, height: w < 600 ? 1600 : 900 });
-    await page.goto(
-      `/a/${ID}?mock=deciders&ownwords=1&flags=comments.ask_cards_v2=false`,
-    );
-    if (
-      !(await page.getByRole("complementary", { name: "Comments" }).isVisible())
-    )
-      await page
-        .getByRole("button", { name: /asks? for you$|comments/i })
-        .first()
-        .click();
-
-    const weigh = page
-      .locator("[data-comment]")
-      .filter({ hasText: "Which pricing table goes on the landing page?" });
-    await weigh.getByRole("button", { name: /two columns/ }).click();
-    const line = weigh.locator("[data-ask-answer]");
-    await expect(line).toHaveText("Your view is in. · Change");
-
-    const own = page
-      .locator("[data-comment]")
-      .filter({ hasText: "Which hero image goes on the launch post?" });
-    await own.getByRole("button", { name: /Something else/ }).click();
-    await own
-      .getByPlaceholder("Say what you'd like instead")
-      .fill("Legacy own-words answer");
-    await expect(
-      own.getByRole("button", { name: "Send", exact: true }),
-    ).toBeEnabled();
-    await expect(
-      own.getByRole("button", { name: "Decide: my own answer" }),
-    ).toHaveCount(0);
-  });
 }

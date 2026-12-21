@@ -65,7 +65,7 @@ describe("useFlag (#3947)", () => {
       ...fixtures.me,
       flags: {
         "folders.enabled": true,
-        "comments.ask_cards_v2": false,
+        "library.header_v2": false,
         // agents.consolidated_view intentionally absent
       } as Me["flags"],
     });
@@ -74,7 +74,7 @@ describe("useFlag (#3947)", () => {
     });
     expect(result.current).toBe(false);
     // A missing GA flag falls back on.
-    const { result: ga } = renderHook(() => useFlag("asks.phase2"), {
+    const { result: ga } = renderHook(() => useFlag("inbox.search_v2"), {
       wrapper,
     });
     expect(ga.current).toBe(true);
@@ -122,7 +122,7 @@ describe("useFlag (#3947)", () => {
           ),
         ),
       );
-      const { result } = renderHook(both("comments.ask_cards_v2"), {
+      const { result } = renderHook(both("folders.enabled"), {
         wrapper: noRetryWrapper(),
       });
       await waitFor(() => expect(result.current.me.status).toBe("error"));
@@ -131,7 +131,7 @@ describe("useFlag (#3947)", () => {
 
     it("turns a GA flag off in embed mode", () => {
       setEmbedForTests(true);
-      const { result } = renderHook(() => useFlag("comments.ask_cards_v2"), {
+      const { result } = renderHook(() => useFlag("folders.enabled"), {
         wrapper: noRetryWrapper(),
       });
       expect(result.current).toBe(false);
@@ -143,7 +143,7 @@ describe("useFlag (#3947)", () => {
           HttpResponse.json({ ...fixtures.me, flags: DEFAULT_RUNTIME_FLAGS }),
         ),
       );
-      const { result } = renderHook(both("comments.ask_cards_v2"), {
+      const { result } = renderHook(both("folders.enabled"), {
         wrapper: noRetryWrapper(),
       });
       await waitFor(() => expect(result.current.me.status).toBe("authed"));

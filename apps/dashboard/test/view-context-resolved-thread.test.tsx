@@ -144,15 +144,7 @@ const reportSlots = (
     );
   });
 
-const enablePhase2 = () => {
-  server.use(
-    http.get(`*${R.me}`, () => {
-      const me = structuredClone(fixtures.me);
-      me.flags = { ...me.flags, "asks.phase2": true };
-      return HttpResponse.json(me);
-    }),
-  );
-};
+const enablePhase2 = () => {};
 
 const viewport = (width: number, reducedMotion = false) => {
   const eval_ = (q: string) =>
@@ -643,55 +635,6 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       within(panel).getByRole("button", { name: "Hide resolved" }),
     ).toHaveAttribute("aria-pressed", "true");
     // ScrollArea viewport is scrolled even on first mount of SidePanel.
-    expect(scrollToSpy).toHaveBeenCalledWith({
-      top: 440,
-      behavior: "auto",
-    });
-  });
-
-  it("opens and expands Resolved for a Phase 1 same-page ask summary click (kill-switch: asks.phase2 off)", async () => {
-    viewport(1280);
-    // asks.phase2 is GA; the Phase 1 summary card is its kill-switch path.
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = structuredClone(fixtures.me);
-        me.flags = { ...me.flags, "asks.phase2": false };
-        return HttpResponse.json(me);
-      }),
-    );
-    serveThreadsAndSlots(
-      [slot("resolved", { threadId: "t-resolved", commentId: "c-t-resolved" })],
-      [
-        mkThread("t-open", "open", "Open discussion thread"),
-        mkThread("t-resolved", "resolved", "Ship it Friday?", ask()),
-      ],
-    );
-
-    mount(viewerPath(OWNED));
-    await reportSlots([{ key: "resolved" }]);
-
-    const askCard = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        '[data-ask-slot="resolved"]',
-      );
-      if (!el) throw new Error("missing ask slot");
-      return el;
-    });
-
-    fireEvent.click(
-      within(askCard).getByRole("button", { name: /Atlas asks/ }),
-    );
-
-    const column = await screen.findByRole("complementary", {
-      name: "Comments",
-    });
-    await waitFor(() => {
-      const threadEl = column.querySelector<HTMLElement>(
-        '[data-thread="t-resolved"][data-active]',
-      );
-      expect(threadEl).not.toBeNull();
-      expect(document.activeElement).toBe(threadEl);
-    });
     expect(scrollToSpy).toHaveBeenCalledWith({
       top: 440,
       behavior: "auto",

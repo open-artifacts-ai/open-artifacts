@@ -70,7 +70,7 @@ export type PaletteAccess = {
   slidesEnabled: boolean;
   designEnabled: boolean;
   memoryEnabled: boolean;
-  /** `asks.phase2`: the Decided search in Inbox. */
+  /** The Decided search in Inbox (requires `inbox.search_v2`). */
   decisionsEnabled: boolean;
 };
 

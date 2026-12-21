@@ -198,7 +198,7 @@ describe("hello / welcome", () => {
     send({ oa: 1, type: "hello", protocol: PROTOCOL_VERSION, kind: "html" });
     const types = post.mock.calls.map((c) => c[0].type);
     expect(types.slice(0, 2)).toEqual(["welcome", "shell.protocol"]);
-    expect(post.mock.calls[1]?.[0].protocol).toBe(PROTOCOL_BLOCK_ANCHORS);
+    expect(post.mock.calls[1]?.[0].protocol).toBe(PROTOCOL_VERSION);
   });
 
   it("does not announce to a runtime older than the announcement (#2408)", () => {
@@ -721,7 +721,7 @@ describe("comments (#682)", () => {
   describe("ask slots (#2426 B, protocol 8)", () => {
     const rect = { x: 1, y: 2, width: 300, height: 40 };
     const slots = [{ key: "launch-day", rect }];
-    const withSlots = (liveAsks = false) => {
+    const withSlots = () => {
       const onAskSlots = vi.fn();
       const b = createBridge({
         iframe,
@@ -732,33 +732,35 @@ describe("comments (#682)", () => {
         theme: "light",
         onPdfText: vi.fn(),
         onThumb: vi.fn(),
-        liveAsks,
         onAskSlots,
       });
       live.push(b);
       return { b, onAskSlots };
     };
 
-    it.each([false, true])(
-      "negotiates live marker reports with phase2=%s",
-      (enabled) => {
-        const { onAskSlots } = withSlots(enabled);
-        const ref = { ...slots[0], kind: "reference", instance: 1 };
-        send({
-          oa: 1,
-          type: "hello",
-          protocol: PROTOCOL_VERSION,
-          kind: "html",
-        });
-        expect(post.mock.calls[1]?.[0].protocol).toBe(
-          enabled ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
-        );
-        send({ oa: 1, type: "ask.slots", slots: [ref, ...slots] });
-        expect(onAskSlots).toHaveBeenCalledWith(
-          enabled ? [ref, ...slots] : slots,
-        );
-      },
-    );
+    it("negotiates live marker reports only for runtimes supporting PROTOCOL_LIVE_ASKS", () => {
+      const { onAskSlots } = withSlots();
+      const ref = { ...slots[0], kind: "reference", instance: 1 };
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_BLOCK_ANCHORS,
+        kind: "html",
+      });
+      send({ oa: 1, type: "ask.slots", slots: [ref, ...slots] });
+      expect(onAskSlots).toHaveBeenCalledWith(slots);
+      post.mockClear();
+      onAskSlots.mockClear();
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_VERSION,
+        kind: "html",
+      });
+      expect(post.mock.calls[1]?.[0].protocol).toBe(PROTOCOL_VERSION);
+      send({ oa: 1, type: "ask.slots", slots: [ref, ...slots] });
+      expect(onAskSlots).toHaveBeenCalledWith([ref, ...slots]);
+    });
     it("takes ask.slots only from a frame that said protocol 8", () => {
       const { onAskSlots } = withSlots();
       send({ oa: 1, type: "hello", protocol: 7, kind: "html" });
@@ -785,7 +787,7 @@ describe("comments (#682)", () => {
     });
 
     it("sends only marker identity and bounded wheel input to a supporting runtime", () => {
-      const { b } = withSlots(true);
+      const { b } = withSlots();
       const marker = {
         key: "gate",
         kind: "reference" as const,

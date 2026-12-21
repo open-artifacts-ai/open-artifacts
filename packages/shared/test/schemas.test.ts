@@ -409,12 +409,10 @@ describe("fix round 3", () => {
       needsDisplayName: true,
       flags: {
         "folders.enabled": false,
-        "comments.ask_cards_v2": false,
         "agents.consolidated_view": false,
         "slides.enabled": false,
         "auth.readonly_tokens": false,
         "artifacts.streams": false,
-        "asks.phase2": false,
         "artifacts.slug_urls": false,
         "artifacts.esigning": false,
         "inbox.search_v2": false,

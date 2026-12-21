@@ -66,14 +66,12 @@ describe("evaluateSnapshot (#3947)", () => {
       "slides.manual_edit": false,
       "slides.live_present": false,
       "folders.enabled": true,
-      "comments.ask_cards_v2": true,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
       "artifacts.streams": false,
-      "asks.phase2": true,
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
@@ -303,8 +301,6 @@ describe("evaluateSnapshot (#3947)", () => {
 describe("GA flags keep their Quonfig kill-switch", () => {
   const GA = [
     "folders.enabled",
-    "comments.ask_cards_v2",
-    "asks.phase2",
     "library.header_v2",
     "inbox.search_v2",
     "docs.suggesting_and_ask_bar",
