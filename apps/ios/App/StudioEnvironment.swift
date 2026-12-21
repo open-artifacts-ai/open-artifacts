@@ -53,10 +53,14 @@ final class StudioEnvironment {
       Task { @MainActor in self?.confirmation = nil }
     }
   }
-  /// The selected tab, shared by the tab roots' `StudioTabBar`.
+  /// The selected tab in the root `TabView`.
   var tab: OATab = .inbox
   var agentsPath: [StudioRoute] = []
-  /// The amber count on the Inbox tab (kept current by `TabShell`).
+  /// Tabs with an active search (focused field or non-empty query), keeping the
+  /// tab bar unminimized on iOS 26+ even after the keyboard dismisses.
+  var activeSearchTabs: Set<OATab> = []
+  var isSearching: Bool { activeSearchTabs.contains(tab) }
+  /// The pending Needs you count on the Inbox tab (kept current by `TabShell`).
   var inboxBadge = 0
   /// Opens the workspace switcher; the app root presents it.
   var showWorkspacesAction: () -> Void = {}
@@ -75,6 +79,14 @@ final class StudioEnvironment {
 
   func showWorkspaces() { showWorkspacesAction() }
 
+  func setSearching(_ active: Bool, for tab: OATab) {
+    if active {
+      activeSearchTabs.insert(tab)
+    } else {
+      activeSearchTabs.remove(tab)
+    }
+  }
+
   /// A failed machine check in Updates must reach the roster even if a
   /// folder or a page was still open on the Agents tab.
   func showAgentStatus() {
@@ -86,28 +98,6 @@ final class StudioEnvironment {
   func pageURL(artifactId: String) -> URL? {
     guard let encoded = artifactId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
     return URL(string: "\(workspaceOrigin)/a/\(encoded)")
-  }
-}
-
-/// The DoR tab bar as the last row of a tab root (Inbox, Library, Settings,
-/// Agents, and a pushed folder). A pushed Reader has none, as drawn. Like
-/// the system bar, it stays under the keyboard instead of riding above it.
-struct StudioTabBar: View {
-  @Environment(StudioEnvironment.self) private var env
-  @State private var keyboardUp = false
-
-  var body: some View {
-    Group {
-      if !keyboardUp {
-        OATabBar(active: env.tab, inboxBadge: env.inboxBadge) { env.tab = $0 }
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-      keyboardUp = true
-    }
-    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-      keyboardUp = false
-    }
   }
 }
 
