@@ -44,13 +44,12 @@ export function PersonalCredits({
   const limited = data.workspaceLimited && available === 0;
   const held = !available && reserved > 0 && !limited;
   const exhausted = !available && !reserved && !limited;
-  const resets =
-    new Date(data.resetsAt).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      timeZone: "UTC",
-    }) + " UTC";
+  const resets = `${new Date(data.resetsAt).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  })} UTC`;
   const hint = limited
     ? "Your remaining credits are temporarily unavailable."
     : data.workspaceLimited
@@ -63,7 +62,9 @@ export function PersonalCredits({
           ? "Monthly credits are used first."
           : extra
             ? "New requests use your prepaid credits."
-            : "Your monthly allowance resets on " + resets + ".";
+            : allowance
+              ? `Your monthly allowance resets on ${resets}.`
+              : "No monthly allowance is available right now.";
   return (
     <div className="oa-assign personal">
       <div className="stack">
@@ -74,20 +75,28 @@ export function PersonalCredits({
       <div className="meters">
         <div className="box">
           <b className="sub">Monthly allowance</b>
-          <strong className="num">
-            {creditAmount(included)} / {creditAmount(allowance)} credits
-          </strong>
-          <div className="meter">
-            <i
-              style={{
-                width:
-                  (allowance
-                    ? Math.min(100, (100 * included) / allowance)
-                    : 0) + "%",
-              }}
-            />
-          </div>
-          <span className="mini">Resets {resets}</span>
+          {allowance ? (
+            <>
+              <strong className="num">
+                {creditAmount(included)} / {creditAmount(allowance)} credits
+              </strong>
+              <div className="meter">
+                <i
+                  style={{
+                    width: `${Math.min(100, (100 * included) / allowance)}%`,
+                  }}
+                />
+              </div>
+              <span className="mini">Resets {resets}</span>
+            </>
+          ) : (
+            <>
+              <strong className="num">0 credits</strong>
+              <span className="mini">
+                No monthly credits included right now.
+              </span>
+            </>
+          )}
         </div>
         <div className="box">
           <b className="sub">Your prepaid credits</b>
@@ -102,12 +111,16 @@ export function PersonalCredits({
           <b>
             {limited
               ? "The workspace has reached its spending limit"
-              : "You’ve used all your Assistant credits"}
+              : allowance
+                ? "You’ve used all your Assistant credits"
+                : "No prepaid credits available"}
           </b>
           <span>
             {limited
               ? "Ask the workspace owner to review the spending limit. Your allowance hasn’t changed."
-              : "Ask the owner to assign prepaid credits or wait for the monthly reset."}
+              : allowance
+                ? "Ask the owner to assign prepaid credits or wait for the monthly reset."
+                : "Ask the workspace owner about prepaid credits."}
           </span>
           <span className="mini">Only you can see this notice.</span>
         </div>
