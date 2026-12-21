@@ -128,7 +128,7 @@ describe("MSW folder mock inherited shares cursor pagination", () => {
 describe("MSW folder-scoped subtree search (#4198)", () => {
   it("matches padded q on GET /api/v1/artifacts?folderId=...&q=... and returns snippet + folder", async () => {
     const handlers = createHandlers({
-      flags: { "folders.enabled": true },
+      seedFolders: true,
     });
     const req = new Request(
       "http://mock.test/api/v1/artifacts?folderId=FldQ4Launch00001&q=%20Meeting%20",

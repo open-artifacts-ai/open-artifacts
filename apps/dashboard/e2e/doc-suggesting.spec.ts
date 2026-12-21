@@ -1,6 +1,6 @@
 // #4142 Slice 1: Docs Suggesting mode, top-right mode pill, Comments sidebar
 // suggestion cards (Replace grouping, Accept/Reject, Undo, threaded replies),
-// Commenter mode-lock, and flag-off fail-closed behavior. Zero sleeps.
+// and Commenter mode-lock. Zero sleeps.
 
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
@@ -9,7 +9,6 @@ import { expect, type Page, test } from "@playwright/test";
 import { startRoom, stopRoom } from "./room";
 
 const LANDING = "Cd5fGhJkLm6nPqRs";
-const FLAG = "flags=docs.suggesting_and_ask_bar";
 const SHOTS_DIR = process.env.OA_4142_SHOTS_DIR;
 
 async function snap(page: Page, name: string) {
@@ -41,30 +40,6 @@ async function selectWordInEditor(page: Page, word: string) {
   }, word);
 }
 
-test.describe("flag OFF (fail closed)", () => {
-  let room: ChildProcess | undefined;
-  test.beforeEach(async ({ page }, info) => {
-    room = await startRoom(info, page, []);
-  });
-  test.afterEach(async () => {
-    await stopRoom(room);
-  });
-
-  test("preserves existing Docs UI with no mode pill or suggestion rail tabs", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(
-      `/a/${LANDING}?mock=doc&flags=docs.suggesting_and_ask_bar=false`,
-    );
-    await expect(page.locator(".ProseMirror")).toBeVisible();
-    await expect(page.getByRole("toolbar")).toBeVisible();
-    await expect(page.locator("[data-doc-mode]")).toHaveCount(0);
-    await page.getByRole("button", { name: /^Comments/ }).click();
-    await expect(page.locator("[data-rfilter='suggestions']")).toHaveCount(0);
-  });
-});
-
 for (const scheme of ["light", "dark"] as const) {
   test.describe(`Editor Suggesting flow (${scheme}, 1280px)`, () => {
     test.use({
@@ -82,7 +57,7 @@ for (const scheme of ["light", "dark"] as const) {
     test("switches Editing -> Suggesting, groups Replace, replies, Accepts, Undoes, and Rejects", async ({
       page,
     }) => {
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}`);
+      await page.goto(`/a/${LANDING}?mock=doc`);
       const editor = page.locator(".ProseMirror");
       await expect(editor).toBeVisible();
       await expect(editor).toContainText("Thursday");
@@ -256,7 +231,7 @@ test.describe("Commenter & Read-only Viewer roles", () => {
   }, info) => {
     room = await startRoom(info, page, ["--hello", "suggest"]);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${LANDING}?mock=doc-commenter&${FLAG}`);
+    await page.goto(`/a/${LANDING}?mock=doc-commenter`);
     const editor = page.locator(".ProseMirror");
     await expect(editor).toBeVisible();
     await expect(editor).toContainText("Thursday");
@@ -310,7 +285,7 @@ test.describe("Commenter & Read-only Viewer roles", () => {
   }, info) => {
     room = await startRoom(info, page, ["--hello", "read:access"]);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${LANDING}?mock=doc-viewer&${FLAG}`);
+    await page.goto(`/a/${LANDING}?mock=doc-viewer`);
     const editor = page.locator(".ProseMirror");
     await expect(editor).toBeVisible();
     await expect(editor).toHaveAttribute("contenteditable", "false");
@@ -340,7 +315,7 @@ for (const scheme of ["light", "dark"] as const) {
     test("zero horizontal overflow and 40px+ mobile touch buttons on suggestion sheet", async ({
       page,
     }) => {
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}`);
+      await page.goto(`/a/${LANDING}?mock=doc`);
       const editor = page.locator(".ProseMirror");
       await expect(editor).toBeVisible();
 

@@ -55,7 +55,6 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "design.enabled": true,
       "artifacts.attachments": true,
       "artifacts.esigning": true,
-      "folders.enabled": true,
       [off]: false,
     },
   });
@@ -1109,7 +1108,6 @@ for (const folder of [false, true])
     });
   }
 it.each([
-  "folders.enabled",
   "agents.hosted_ai",
   "asks.system",
   "ai.tool_search",

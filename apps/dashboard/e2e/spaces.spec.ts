@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { DEFAULT_RUNTIME_FLAGS, type Me, R } from "@oa/shared";
+import { type Me, R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { getResponse } from "msw";
@@ -47,7 +47,7 @@ async function paid(
 ) {
   const handlers = createHandlers({
     hosted: true,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+    seedFolders: true,
   });
   let fail = scene === "retry";
   await page.route("**/api/v1/**", async (route) => {

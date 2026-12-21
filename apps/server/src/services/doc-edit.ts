@@ -4,7 +4,6 @@
 import type { SuggestionItem } from "@oa/doc-schema";
 import {
   DOCS_IMAGES_FLAG,
-  DOCS_SUGGESTING_FLAG,
   type DocSaveVersionBody,
   type DocVersionResult,
   type EditDocBody,
@@ -179,13 +178,13 @@ async function checkImageOps(
 
 /**
  * Authorizes `editDoc`:
- * - `suggest: true`: gated by Quonfig `docs.suggesting_and_ask_bar`, allows
- *   Owner, Editor, and explicit non-guest Commenter (`role: "commenter"`,
- *   never inherited public/team/space viewer comment access) when comments are
- *   enabled. Viewers, capped guests, and commenters with comments disabled get 403.
- * - `suggest: false` / omitted: requires `publish` (Owner / Editor). When
- *   `docs.suggesting_and_ask_bar` is ON, explicit Commenters get 403 telling
- *   them to pass `suggest: true`; Viewers and flag-off callers keep 404 unchanged.
+ * - `suggest: true`: allows Owner, Editor, and explicit non-guest Commenter
+ *   (`role: "commenter"`, never inherited public/team/space viewer comment
+ *   access) when comments are enabled. Viewers, capped guests, and commenters
+ *   with comments disabled get 403.
+ * - `suggest: false` / omitted: requires `publish` (Owner / Editor). Explicit
+ *   Commenters with comments enabled get 403 telling them to pass
+ *   `suggest: true`; Viewers keep 404 unchanged.
  */
 export async function authorizeDocEdit(
   env: Env,
@@ -193,7 +192,7 @@ export async function authorizeDocEdit(
   user: Member,
   id: string,
   suggestMode: boolean,
-  exec?: Pick<ExecutionContext, "waitUntil">,
+  _exec?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Access> {
   const access = await authorize(env, who, id, "view");
   const ctx = accessCtx(who, access);
@@ -205,16 +204,6 @@ export async function authorizeDocEdit(
   );
 
   if (suggestMode) {
-    const flags = await runtimeFlags(env, flagUserOf(who), exec, {
-      allowStale: false,
-    });
-    if (!flags[DOCS_SUGGESTING_FLAG]) {
-      throw new ApiError(
-        "forbidden",
-        "Suggesting mode is disabled on this instance.",
-        { path: "suggest", reason: "feature_disabled" },
-      );
-    }
     if (canEdit) return access;
     if (isExplicitCommenter && access.artifact.comments === 1) return access;
     await refusePlanLocked(env, who, user, id, access);
@@ -233,25 +222,19 @@ export async function authorizeDocEdit(
   if (canEdit) return access;
   await refusePlanLocked(env, who, user, id, access);
   if (isExplicitCommenter && access.artifact.comments === 1) {
-    const flags = await runtimeFlags(env, flagUserOf(who), exec, {
-      allowStale: false,
-    });
-    if (flags[DOCS_SUGGESTING_FLAG]) {
-      throw new ApiError(
-        "forbidden",
-        "Commenters can only make tracked suggestions. Pass suggest: true to propose changes.",
-      );
-    }
+    throw new ApiError(
+      "forbidden",
+      "Commenters can only make tracked suggestions. Pass suggest: true to propose changes.",
+    );
   }
   throw new ApiError("not_found", "Not found");
 }
 
 /**
  * Applies `body.ops` to doc `id`. Direct edits need publish access (Owner /
- * Editor); `suggest: true` (behind `docs.suggesting_and_ask_bar`) also allows
- * explicit Commenters and writes tracked suggestion marks plus paired Comments
- * sidebar threads. Refused, nothing applied: not a doc, stale expectedVersion,
- * flag off, or any doc-ops error.
+ * Editor); `suggest: true` also allows explicit Commenters and writes tracked
+ * suggestion marks plus paired Comments sidebar threads. Refused, nothing
+ * applied: not a doc, stale expectedVersion, or any doc-ops error.
  */
 export async function editDoc(
   env: Env,

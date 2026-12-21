@@ -142,6 +142,10 @@ describe("roles and links before and after the first connection", () => {
         idFromName: (name: string) => name,
         get: () => ({
           pendingRoleMoveAudits: async () => [],
+          pendingProposalSources: async () => ({
+            credentials: [],
+            machines: [],
+          }),
           listRoles: read,
           listRoleProposals: async () => ({ proposals: [], expired: [] }),
           listLinks: read,

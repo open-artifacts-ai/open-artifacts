@@ -9,7 +9,6 @@
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
-  INBOX_SEARCH_V2_FLAG,
   type InboxBulkBody,
   type InboxSavedFilter,
   type InboxSearchItem,
@@ -247,10 +246,7 @@ async function mockTriageEnv(
   const bulkCalls: InboxBulkBody[] = [];
 
   const handlers = createHandlers({
-    flags: {
-      [INBOX_SEARCH_V2_FLAG]: true,
-      "folders.enabled": true,
-    },
+    seedFolders: true,
   });
 
   await page.route("**/api/v1/**", async (route) => {
@@ -260,8 +256,6 @@ async function mockTriageEnv(
 
     if (url.pathname === R.me) {
       const me = structuredClone(fixtures.me);
-      me.flags[INBOX_SEARCH_V2_FLAG] = true;
-      me.flags["folders.enabled"] = true;
       me.inbox = {
         needsYou: items.filter((i) => !i.snoozed).length,
         unreadUpdates: 2,

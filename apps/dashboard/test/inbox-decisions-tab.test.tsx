@@ -1,5 +1,4 @@
 import {
-  INBOX_SEARCH_V2_FLAG,
   type InboxFacetsResponse,
   type InboxSearchItem,
   type InboxSearchResponse,
@@ -155,8 +154,6 @@ function setup(opts?: {
   server.use(
     http.get(`*${R.me}`, () => {
       const me = structuredClone(fixtures.me);
-      me.flags[INBOX_SEARCH_V2_FLAG] = true;
-      me.flags["folders.enabled"] = true;
       me.inbox = { needsYou: 4, unreadUpdates: 6, openDecisions: 1 };
       return HttpResponse.json(me);
     }),

@@ -227,12 +227,9 @@ function DiffRoute() {
   return <Diff key={`${id}:${a}:${b}`} id={id} from={a} to={b} />;
 }
 
-/** #1499: folder view, strictly gated behind Quonfig `folders.enabled` (fail closed when off). */
+/** #1499: folder view. */
 function FolderRoute() {
-  const on = useFlagState("folders.enabled");
   const { folderId } = useParams({ strict: false }) as { folderId: string };
-  if (on === null) return null;
-  if (!on) return <NotFound />;
   return <FolderView key={folderId} folderId={folderId} />;
 }
 
