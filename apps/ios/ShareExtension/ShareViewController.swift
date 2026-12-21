@@ -3,17 +3,25 @@ import UIKit
 import UniformTypeIdentifiers
 import OpenArtifactsCore
 
-/// The Share Extension's entry point: reads the shared item, then shows the
-/// SwiftUI sheet (DoR screen 6).
+/// The Share Extension's entry point: reads the shared item, applies the shared
+/// per-device appearance preference (#4657 / #5493), and hosts the SwiftUI sheet.
 final class ShareViewController: UIViewController {
+  private let appearance = AppearanceStore()
+  private weak var hostingController: UIViewController?
+
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .clear
+    syncAppearance()
+
     let model = ShareModel(close: { [weak self] in
       self?.extensionContext?.completeRequest(returningItems: nil)
     })
-    let host = UIHostingController(rootView: ShareSheetView(model: model).tint(OA.accent))
+    let host = UIHostingController(rootView: ShareExtensionRoot(model: model, appearance: appearance))
     host.view.backgroundColor = .clear
+    host.overrideUserInterfaceStyle = appearance.selection.userInterfaceStyle
+    hostingController = host
+
     addChild(host)
     host.view.frame = view.bounds
     host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -24,6 +32,30 @@ final class ShareViewController: UIViewController {
       .flatMap { $0.attachments ?? [] }
     let pageTitle = (extensionContext?.inputItems.first as? NSExtensionItem)?.attributedContentText?.string
     Task { await model.start { try await SharedItemLoader.load(providers, pageTitle: pageTitle) } }
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    syncAppearance()
+  }
+
+  private func syncAppearance() {
+    appearance.reload()
+    let style = appearance.selection.userInterfaceStyle
+    overrideUserInterfaceStyle = style
+    hostingController?.overrideUserInterfaceStyle = style
+  }
+}
+
+private struct ShareExtensionRoot: View {
+  let model: ShareModel
+  @State var appearance: AppearanceStore
+
+  var body: some View {
+    ShareSheetView(model: model)
+      .environment(appearance)
+      .oaAppearance(appearance.selection)
+      .tint(OA.accent)
   }
 }
 

@@ -26,6 +26,13 @@ enum LaunchOptions {
     #endif
   }
   static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
+  static var resetAppearance: Bool {
+    #if DEBUG
+    UserDefaults.standard.bool(forKey: "OAResetAppearance")
+    #else
+    false
+    #endif
+  }
 
   #if DEBUG
   static let allowDevHTTP = true
@@ -48,6 +55,8 @@ final class AppRouter {
 @main
 struct OpenArtifactsApp: App {
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var appearance: AppearanceStore
   @State private var workspaceStore: WorkspaceStore
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
@@ -58,6 +67,11 @@ struct OpenArtifactsApp: App {
   private let credentialStore: any CredentialStore
 
   init() {
+    let appearance = AppearanceStore.shared
+    if LaunchOptions.resetAppearance {
+      appearance.selection = .system
+    }
+    _appearance = State(initialValue: appearance)
     let router = AppRouter()
     _router = State(initialValue: router)
     if LaunchOptions.demoMode {
@@ -120,8 +134,14 @@ struct OpenArtifactsApp: App {
           router.addingWorkspace = false
           Task { await workspaceChanged() }
         }
+        .preferredColorScheme(appearance.selection.colorScheme)
       }
+      .environment(appearance)
+      .oaAppearance(appearance.selection)
       .tint(OA.accent)
+      .onChange(of: scenePhase) { _, phase in
+        if phase == .active { appearance.reload() }
+      }
       .safeAreaInset(edge: .top, spacing: 0) {
         if let linkMessage {
           ActionErrorBanner(message: linkMessage) { self.linkMessage = nil }

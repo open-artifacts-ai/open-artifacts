@@ -1,7 +1,135 @@
 import SwiftUI
+import OpenArtifactsCore
 
 #if canImport(UIKit)
 import UIKit
+
+/// Per-device appearance preference (#4657 / #5493), stored locally in the
+/// shared App Group `UserDefaults` so both the main app and Share Extension
+/// render with the same theme on this device.
+enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
+  case system
+  case light
+  case dark
+
+  static let storageKey = "oa.appearance"
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .system: "System"
+    case .light: "Light"
+    case .dark: "Dark"
+    }
+  }
+
+  /// SwiftUI `.preferredColorScheme(_:)` value (`nil` follows the system).
+  var colorScheme: ColorScheme? {
+    switch self {
+    case .system: nil
+    case .light: .light
+    case .dark: .dark
+    }
+  }
+
+  /// UIKit interface style applied to the hosting `UIWindow` so app-owned
+  /// `WKWebView` chrome and UIKit presentations follow the effective theme
+  /// without overriding authored document colors.
+  var userInterfaceStyle: UIUserInterfaceStyle {
+    switch self {
+    case .system: .unspecified
+    case .light: .light
+    case .dark: .dark
+    }
+  }
+
+  static func load(from defaults: UserDefaults = AppGroup.defaults(), key: String = storageKey) -> AppAppearance {
+    guard let raw = defaults.string(forKey: key), let value = AppAppearance(rawValue: raw) else {
+      return .system
+    }
+    return value
+  }
+
+  func save(to defaults: UserDefaults = AppGroup.defaults(), key: String = Self.storageKey) {
+    defaults.set(rawValue, forKey: key)
+  }
+}
+
+/// Observable per-device appearance store backed by the shared App Group
+/// `UserDefaults` (falling back to `.standard` in unsigned/test environments).
+@MainActor
+@Observable
+final class AppearanceStore {
+  static let shared = AppearanceStore()
+
+  private let defaults: UserDefaults
+  private let key: String
+
+  var selection: AppAppearance {
+    didSet {
+      guard selection != oldValue else { return }
+      selection.save(to: defaults, key: key)
+    }
+  }
+
+  init(defaults: UserDefaults = AppGroup.defaults(), key: String = AppAppearance.storageKey) {
+    self.defaults = defaults
+    self.key = key
+    self.selection = AppAppearance.load(from: defaults, key: key)
+  }
+
+  /// Reload from shared defaults (e.g. when returning to foreground or
+  /// presenting a warm Share Extension after changing Settings in the app).
+  func reload() {
+    let stored = AppAppearance.load(from: defaults, key: key)
+    if stored != selection {
+      selection = stored
+    }
+  }
+}
+
+private struct WindowAppearanceSyncView: UIViewRepresentable {
+  let style: UIUserInterfaceStyle
+
+  func makeUIView(context: Context) -> SyncView {
+    let view = SyncView()
+    view.isHidden = true
+    view.isUserInteractionEnabled = false
+    view.targetStyle = style
+    return view
+  }
+
+  func updateUIView(_ uiView: SyncView, context: Context) {
+    uiView.targetStyle = style
+    uiView.applyStyle()
+  }
+
+  final class SyncView: UIView {
+    var targetStyle: UIUserInterfaceStyle = .unspecified
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      applyStyle()
+    }
+
+    func applyStyle() {
+      guard let window, window.overrideUserInterfaceStyle != targetStyle else { return }
+      window.overrideUserInterfaceStyle = targetStyle
+    }
+  }
+}
+
+extension View {
+  /// Applies the per-device appearance preference to both SwiftUI
+  /// (`.preferredColorScheme`) and the hosting `UIWindow`
+  /// (`overrideUserInterfaceStyle`) so embedded `WKWebView` chrome and
+  /// UIKit sheets stay in sync without overriding authored content.
+  func oaAppearance(_ appearance: AppAppearance) -> some View {
+    preferredColorScheme(appearance.colorScheme)
+      .background(WindowAppearanceSyncView(style: appearance.userInterfaceStyle))
+  }
+}
 
 /// Tokens from the iOS Studio UI DoR (artifact dM8aCSRgMuvHGHD1 v1),
 /// light and dark, as dynamic colors.

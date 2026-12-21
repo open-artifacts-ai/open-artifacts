@@ -7,33 +7,44 @@ import OpenArtifactsCore
 /// app; only `ShareSheetView` is product UI.
 struct ShareDemoScreen: View {
   @State var model: ShareModel
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
-    ZStack(alignment: .bottom) {
-      // `.ios-body`: the status strip stays `--ios-bg`, undimmed.
-      OA.bg.ignoresSafeArea()
-      // `.safari-bg`: surface, padding 14 16, gap 10, the whole group at 48%.
-      VStack(alignment: .leading, spacing: 10) {
-        Text("Attachment Preview").oaText(12).foregroundStyle(OA.muted)
-        Text("Q4 Vendor Contract Draft").oaText(17, 700).foregroundStyle(OA.text)
-        Text("Section 1. Scope of Services and Annual Licensing Terms...")
-          .oaText(12)
-          .foregroundStyle(OA.muted)
-          // `padding: 14px` inside a full 1px border, 260 high in all.
-          .padding(14 + 1)
-          .frame(maxWidth: .infinity, alignment: .topLeading)
-          .frame(height: 260, alignment: .top)
-          .background(OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .circular))
-          .overlay(RoundedRectangle(cornerRadius: 10, style: .circular).strokeBorder(OA.sep, lineWidth: 1))
+    GeometryReader { geo in
+      ZStack(alignment: .bottom) {
+        // `.ios-body`: the status strip stays `--ios-bg`, undimmed.
+        OA.bg.ignoresSafeArea()
+        // `.safari-bg`: surface, padding 14 16, gap 10, the whole group at 48%.
+        VStack(alignment: .leading, spacing: 10) {
+          Text("Attachment Preview").oaText(12).foregroundStyle(OA.muted)
+          Text("Q4 Vendor Contract Draft").oaText(17, 700).foregroundStyle(OA.text)
+          Text("Section 1. Scope of Services and Annual Licensing Terms...")
+            .oaText(12)
+            .foregroundStyle(OA.muted)
+            // `padding: 14px` inside a full 1px border, 260 high in all.
+            .padding(14 + 1)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(height: 260, alignment: .top)
+            .background(OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .circular))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .circular).strokeBorder(OA.sep, lineWidth: 1))
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(OA.surface.ignoresSafeArea(edges: .bottom))
+        .compositingGroup()
+        .opacity(0.48)
+
+        OA.scrim.ignoresSafeArea(edges: .bottom)
+
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24, style: .continuous)
+        ShareSheetView(model: model)
+          .frame(height: max(360, geo.size.height * 0.78))
+          .clipShape(shape)
+          .overlay(shape.strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast)))
+          .shadow(OA.sheetShadow)
+          .ignoresSafeArea(edges: .bottom)
       }
-      .padding(.vertical, 14)
-      .padding(.horizontal, 16)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(OA.surface.ignoresSafeArea(edges: .bottom))
-      .compositingGroup()
-      .opacity(0.48)
-      OA.scrim.ignoresSafeArea(edges: .bottom)
-      ShareSheetView(model: model)
     }
   }
 }

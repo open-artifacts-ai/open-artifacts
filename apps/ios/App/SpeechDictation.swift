@@ -65,6 +65,18 @@ enum SpeechErrorKind: Sendable, Equatable {
   }
 }
 
+enum SpeechRecognitionAvailability: Sendable, Equatable {
+  case onDevice
+  case serverFallbackRequired
+  case unavailable
+}
+
+enum VoiceNoticeKind: Sendable, Equatable {
+  case info
+  case silence
+  case interrupted
+}
+
 enum SpeechInputEvent: Sendable {
   case result(text: String?, isFinal: Bool, error: (any Error)?)
   case interrupted(notice: String)
@@ -72,12 +84,26 @@ enum SpeechInputEvent: Sendable {
 
 @MainActor
 protocol SpeechInput: AnyObject {
+  var recognitionAvailability: SpeechRecognitionAvailability { get }
   func authorizationStatus() -> SpeechAuthorization?
   func authorize() async -> SpeechAuthorization
+  func start(allowNetworkFallback: Bool,
+             level: @escaping @MainActor (Double) -> Void,
+             event: @escaping @MainActor (SpeechInputEvent) -> Void) throws
   func start(level: @escaping @MainActor (Double) -> Void,
              event: @escaping @MainActor (SpeechInputEvent) -> Void) throws
   func endAudio()
   func cancel()
+}
+
+extension SpeechInput {
+  var recognitionAvailability: SpeechRecognitionAvailability { .onDevice }
+
+  func start(allowNetworkFallback: Bool,
+             level: @escaping @MainActor (Double) -> Void,
+             event: @escaping @MainActor (SpeechInputEvent) -> Void) throws {
+    try start(level: level, event: event)
+  }
 }
 
 /// Live dictation only fills the draft. Posting requires an explicit tap.
@@ -85,6 +111,9 @@ protocol SpeechInput: AnyObject {
 @Observable
 final class SpeechDictation {
   var state = DictationState()
+  private(set) var isFinishing = false
+  private(set) var awaitingNetworkFallback = false
+  private(set) var noticeKind: VoiceNoticeKind = .info
 
   private let input: any SpeechInput
   private let finalTimeout: Duration
@@ -92,17 +121,18 @@ final class SpeechDictation {
   private var finishing: CheckedContinuation<Bool, Never>?
   private var timeout: Task<Void, Never>?
   private var runId = 0
+  private var allowNetworkFallback = false
 
   init(input: any SpeechInput = AppleSpeechInput(), finalTimeout: Duration = .seconds(2)) {
     self.input = input
     self.finalTimeout = finalTimeout
   }
 
-  var isFinishing: Bool { finishing != nil }
-
   /// Start (or restart) dictation on top of `base`.
   func start(base: String) async {
     teardown()
+    noticeKind = .info
+    awaitingNetworkFallback = false
     state.begin(base: base)
     #if DEBUG
     if LaunchOptions.demoMode { return playDemo() }
@@ -135,11 +165,33 @@ final class SpeechDictation {
   /// "Dictate more" from review.
   func resume() async {
     teardown()
+    noticeKind = .info
+    awaitingNetworkFallback = false
     state.resume()
     #if DEBUG
     if LaunchOptions.demoMode { state.permission(granted: true); return }
     #endif
     await listen()
+  }
+
+  /// Acknowledge Apple online speech processing when on-device recognition is
+  /// unavailable, then start capturing audio.
+  func confirmNetworkFallback() async {
+    guard awaitingNetworkFallback else { return }
+    allowNetworkFallback = true
+    awaitingNetworkFallback = false
+    runId += 1
+    beginAudioCapture(run: runId)
+  }
+
+  /// Stop capturing immediately on audio interruption, route change, or app
+  /// backgrounding. Always preserves the partial transcript in editable review
+  /// and never auto-sends even if finalization was in flight.
+  func handleInterruption(notice: String = "Dictation interrupted. Your draft is saved.") {
+    guard state.isListening else { return }
+    noticeKind = .interrupted
+    state.stop(notice: notice)
+    teardown(completed: false)
   }
 
   /// Re-check permissions when returning from iOS Settings after a denial.
@@ -159,10 +211,21 @@ final class SpeechDictation {
     let run = runId
     let authorization = await input.authorize()
     guard !Task.isCancelled, runId == run else { return }
-    state.permission(granted: authorization == .authorized, reason: authorization.deniedReason)
-    guard authorization == .authorized else { return }
+    guard authorization == .authorized else {
+      state.permission(granted: false, reason: authorization.deniedReason)
+      return
+    }
+    if input.recognitionAvailability == .serverFallbackRequired && !allowNetworkFallback {
+      awaitingNetworkFallback = true
+      return
+    }
+    beginAudioCapture(run: run)
+  }
+
+  private func beginAudioCapture(run: Int) {
+    state.permission(granted: true, reason: nil)
     do {
-      try input.start { [weak self] level in
+      try input.start(allowNetworkFallback: allowNetworkFallback) { [weak self] level in
         guard let self, self.runId == run else { return }
         self.state.level(level)
       } event: { [weak self] event in
@@ -193,9 +256,7 @@ final class SpeechDictation {
   private func handle(_ event: SpeechInputEvent) {
     switch event {
     case .interrupted(let notice):
-      guard state.isListening else { return }
-      state.stop(notice: notice)
-      teardown(completed: state.phase == .review)
+      handleInterruption(notice: notice)
     case .result(let text, let isFinal, let error):
       if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         state.partial(text)
@@ -214,12 +275,14 @@ final class SpeechDictation {
     guard state.isListening, !isFinishing else { return false }
     #if DEBUG
     if LaunchOptions.demoMode {
+      noticeKind = .info
       state.stop()
       return !requireTranscript || !state.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     #endif
     clock?.cancel()
     clock = nil
+    isFinishing = true
     let completed = await withCheckedContinuation { continuation in
       finishing = continuation
       timeout = Task { [weak self, finalTimeout] in
@@ -241,6 +304,7 @@ final class SpeechDictation {
     let hasTranscript = !state.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
     if userStopped {
+      noticeKind = .info
       state.stop(notice: notice)
       teardown(completed: state.phase == .review)
       return
@@ -249,14 +313,17 @@ final class SpeechDictation {
     if let error {
       switch SpeechErrorKind.classify(error, elapsed: state.elapsed) {
       case .noSpeechDetected:
+        noticeKind = .silence
         let note = hasTranscript
           ? "Dictation paused after silence. Review your transcript or record again."
-          : "No speech detected. Tap Record again to dictate or type below."
+          : "No speech detected. Your draft is still here. Tap Record again to dictate or type below."
         state.stop(notice: notice ?? note)
       case .timeLimitReached:
         if hasTranscript {
+          noticeKind = .info
           state.stop(notice: notice ?? "Reached the 60-second dictation limit. Review your transcript or record again to add more.")
         } else {
+          noticeKind = .info
           state.recognizerEnded(
             error: true,
             message: "Reached the 60-second dictation limit. Tap Record again to continue, or type instead."
@@ -264,8 +331,10 @@ final class SpeechDictation {
         }
       case .networkUnavailable:
         if hasTranscript {
+          noticeKind = .interrupted
           state.stop(notice: notice ?? "Connection interrupted. Review what was captured or record again.")
         } else {
+          noticeKind = .info
           state.recognizerEnded(
             error: true,
             message: "Speech recognition needs a network connection or downloaded dictation language. Check your connection and try again, or type instead."
@@ -273,8 +342,10 @@ final class SpeechDictation {
         }
       case .restrictedOrDisabled:
         if hasTranscript {
+          noticeKind = .interrupted
           state.stop(notice: notice ?? "Speech recognition stopped because Dictation is turned off or restricted in Settings.")
         } else {
+          noticeKind = .info
           state.recognizerEnded(
             error: true,
             message: "Speech recognition is turned off or restricted in iOS Settings. Enable Dictation in Settings, or type instead."
@@ -282,8 +353,10 @@ final class SpeechDictation {
         }
       case .cancelled:
         if hasTranscript {
+          noticeKind = .info
           state.stop(notice: notice)
         } else {
+          noticeKind = .info
           state.recognizerEnded(
             error: true,
             message: "Dictation stopped. Tap Record again, or type instead."
@@ -291,8 +364,10 @@ final class SpeechDictation {
         }
       case .other:
         if hasTranscript {
+          noticeKind = .interrupted
           state.stop(notice: notice ?? "Dictation stopped early. Review what was captured or record again.")
         } else {
+          noticeKind = .info
           state.recognizerEnded(
             error: true,
             message: "Speech recognition couldn't finish. Check your connection and try again, or type instead."
@@ -300,17 +375,22 @@ final class SpeechDictation {
         }
       }
     } else {
+      noticeKind = .info
       state.stop(notice: notice)
     }
     teardown(completed: state.phase == .review)
   }
 
   func cancel() -> String {
+    awaitingNetworkFallback = false
+    noticeKind = .info
     teardown()
     return state.cancel()
   }
 
   func typeInstead() {
+    awaitingNetworkFallback = false
+    noticeKind = .info
     teardown()
     state.typeInstead()
   }
@@ -322,6 +402,7 @@ final class SpeechDictation {
     timeout?.cancel()
     timeout = nil
     input.cancel()
+    isFinishing = false
     finishing?.resume(returning: completed)
     finishing = nil
   }
@@ -386,7 +467,23 @@ final class AppleSpeechInput: SpeechInput {
     return result
   }
 
+  var recognitionAvailability: SpeechRecognitionAvailability {
+    let locales = Self.locales(current: .current, preferred: Locale.preferredLanguages,
+                               supported: SFSpeechRecognizer.supportedLocales())
+    guard let recognizer = locales.lazy.compactMap({ SFSpeechRecognizer(locale: $0) })
+      .first(where: { $0.isAvailable }) else {
+      return .unavailable
+    }
+    return recognizer.supportsOnDeviceRecognition ? .onDevice : .serverFallbackRequired
+  }
+
   func start(level: @escaping @MainActor (Double) -> Void,
+             event: @escaping @MainActor (SpeechInputEvent) -> Void) throws {
+    try start(allowNetworkFallback: false, level: level, event: event)
+  }
+
+  func start(allowNetworkFallback: Bool,
+             level: @escaping @MainActor (Double) -> Void,
              event: @escaping @MainActor (SpeechInputEvent) -> Void) throws {
     cancel()
     runToken += 1
@@ -416,9 +513,9 @@ final class AppleSpeechInput: SpeechInput {
       let request = SFSpeechAudioBufferRecognitionRequest()
       request.shouldReportPartialResults = true
       request.addsPunctuation = true
-      // Hardware support does not guarantee that the language assets are installed.
-      // Let Speech use Apple's service when local recognition is unavailable.
-      request.requiresOnDeviceRecognition = false
+      // Prefer on-device recognition when supported; only fall back to Apple's
+      // online service after explicit user confirmation.
+      request.requiresOnDeviceRecognition = !allowNetworkFallback && recognizer.supportsOnDeviceRecognition
 
       // Use a fresh AVAudioEngine per recording run so stale hardware graphs
       // across Bluetooth/AirPods route changes never crash installTap.

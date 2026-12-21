@@ -224,56 +224,84 @@ final class ShareModel {
   #endif
 }
 
-/// DoR screen 6: the Open Artifacts share sheet.
+/// DoR Share Extension sheet: native NavigationStack, toolbar chrome (Liquid
+/// Glass on iOS 26+, system bars on iOS 17/18), semantic grouped surfaces, and
+/// shared App Group appearance parity (#4657 / #5493).
 struct ShareSheetView: View {
   @Bindable var model: ShareModel
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+  private var isCompletedCleanly: Bool {
+    if case .saved(let outcome) = model.phase {
+      return outcome.pendingNote == nil
+    }
+    return false
+  }
 
   var body: some View {
-    GeometryReader { geo in
-      VStack(spacing: 0) {
-        Spacer(minLength: 0)
-        // `.ios-sheet`: grabber, padding, 11pt gap, top hairline and shadow.
-        OASheet(maxHeight: geo.size.height * 0.78) {
-          HStack {
-            HStack(spacing: 7) {
-              OAMark(size: 17)
-              Text("Open Artifacts").font(.oa(15, .bold)).foregroundStyle(OA.text)
-            }
-            Spacer()
-            Button("Cancel", action: model.close).buttonStyle(OAButtonStyle())
-              .disabled(model.phase == .saving || model.postingNote)
-          }
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
           content
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
+      .scrollBounceBehavior(.basedOnSize)
+      .background(sheetBackground.ignoresSafeArea())
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .principal) {
+          HStack(spacing: 7) {
+            OAMark(size: 16)
+            Text("Open Artifacts")
+              .font(.headline)
+              .foregroundStyle(OA.text)
+          }
+          .accessibilityElement(children: .combine)
+          .accessibilityAddTraits(.isHeader)
+        }
+        ToolbarItem(placement: isCompletedCleanly ? .confirmationAction : .cancellationAction) {
+          Button(isCompletedCleanly ? "Done" : "Cancel", action: model.close)
+            .disabled(model.phase == .saving || model.postingNote)
+        }
+      }
+      .oaAnimation(.snappy(duration: 0.2), value: model.phase)
     }
+  }
+
+  private var sheetBackground: Color {
+    reduceTransparency ? OA.surface : OA.bg
   }
 
   @ViewBuilder private var content: some View {
     switch model.phase {
     case .loading:
-      ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30)
+      ProgressView("Loading shared item\u{2026}")
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
     case .signedOut:
       StateMessage(
         systemImage: "person.crop.circle.badge.questionmark", title: "Sign in first",
         message: "Open the Open Artifacts app and sign in to a workspace, then share again.",
-        tint: OA.muted, tintSoft: OA.fill
+        tint: OA.muted, tintSoft: OA.fill, topPadding: 18
       )
-      .padding(.top, -30)
       .padding(.bottom, 12)
     case .nothing:
       StateMessage(
         systemImage: "questionmark.square.dashed", title: "Nothing to save",
-        message: "Share a link, text, a photo, a PDF, or a Markdown or HTML file.", tint: OA.muted, tintSoft: OA.fill
+        message: "Share a link, text, a photo, a PDF, or a Markdown or HTML file.",
+        tint: OA.muted, tintSoft: OA.fill, topPadding: 18
       )
-      .padding(.top, -30)
       .padding(.bottom, 12)
     case .refused(let message):
       StateMessage(
         systemImage: "exclamationmark.triangle", title: "Can't save this", message: message,
-        tint: OA.danger, tintSoft: OA.dangerSoft
+        tint: OA.danger, tintSoft: OA.dangerSoft, topPadding: 18
       )
-      .padding(.top, -30)
       .padding(.bottom, 12)
     case .saved(let outcome):
       if outcome.pendingNote != nil || model.noteRetried {
@@ -288,31 +316,56 @@ struct ShareSheetView: View {
 
   @ViewBuilder private var form: some View {
     let revision = model.choices.revision
+    let border = OA.dividerColor(for: contrast)
+    let borderWidth = OA.dividerWidth(for: contrast)
+
     if let item = model.item { ItemRow(item: item, source: model.sourceApp) }
+
     Picker("Destination mode", selection: $model.mode) {
       Text("New artifact").tag(ShareModel.Mode.newArtifact)
       Text("Attach to page").tag(ShareModel.Mode.attach)
     }
     .pickerStyle(.segmented)
     .labelsHidden()
-    VStack(spacing: 7) {
+
+    VStack(spacing: 0) {
       ShareRow(label: "Workspace") {
         Menu {
           ForEach(model.workspaces) { ws in
-            Button(ws.displayName ?? ws.address.host) { Task { await model.pick(ws) } }
+            Button {
+              Task { await model.pick(ws) }
+            } label: {
+              if ws.id == model.workspace?.id {
+                Label(ws.displayName ?? ws.address.host, systemImage: "checkmark")
+              } else {
+                Text(ws.displayName ?? ws.address.host)
+              }
+            }
           }
         } label: {
           RowValue(text: model.workspace?.address.host ?? "Choose")
         }
       }
+      OAHairline()
+        .padding(.leading, 14)
       if model.mode == .attach {
         ShareRow(label: "Target page") {
           if model.choices.pagesFailed || model.choices.pages.isEmpty {
-            Text("Choose a page").oaText(13.5, 600).foregroundStyle(OA.muted)
+            Text("Choose a page")
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(OA.muted)
           } else {
             Menu {
               ForEach(model.choices.pages) { page in
-                Button(page.title) { model.choices.select(page: page, revision: revision) }
+                Button {
+                  model.choices.select(page: page, revision: revision)
+                } label: {
+                  if page.id == model.target?.id {
+                    Label(page.title, systemImage: "checkmark")
+                  } else {
+                    Text(page.title)
+                  }
+                }
               }
             } label: {
               RowValue(text: model.target?.title ?? "Choose a page", accent: true)
@@ -323,12 +376,32 @@ struct ShareSheetView: View {
       } else {
         ShareRow(label: "Folder") {
           if model.choices.foldersFailed {
-            Text("Unfiled (folders unavailable)").oaText(13.5, 600).foregroundStyle(OA.muted)
+            Text("Unfiled (folders unavailable)")
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(OA.muted)
+              .lineLimit(1)
+              .truncationMode(.tail)
           } else {
             Menu {
-              Button("Unfiled") { model.choices.select(folder: nil, revision: revision) }
+              Button {
+                model.choices.select(folder: nil, revision: revision)
+              } label: {
+                if model.folder == nil {
+                  Label("Unfiled", systemImage: "checkmark")
+                } else {
+                  Text("Unfiled")
+                }
+              }
               ForEach(model.choices.folders) { f in
-                Button(f.name) { model.choices.select(folder: f, revision: revision) }
+                Button {
+                  model.choices.select(folder: f, revision: revision)
+                } label: {
+                  if f.id == model.folder?.id {
+                    Label(f.name, systemImage: "checkmark")
+                  } else {
+                    Text(f.name)
+                  }
+                }
               }
             } label: {
               RowValue(text: model.folder?.name ?? "Unfiled")
@@ -338,39 +411,76 @@ struct ShareSheetView: View {
         }
       }
     }
+    .background(OA.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(border, lineWidth: borderWidth))
+
     if model.destinationFailed, let workspace = model.workspace {
-      HStack(spacing: 8) {
+      HStack(spacing: 10) {
         let kind = model.mode == .attach ? "pages" : "folders"
+        Image(systemName: "exclamationmark.triangle.fill")
+          .font(.subheadline)
+          .foregroundStyle(OA.danger)
+          .accessibilityHidden(true)
         Text("Couldn't load \(kind) from \(workspace.address.host).")
-          .oaText(12).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
+          .font(.footnote)
+          .foregroundStyle(OA.danger)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
         Button("Retry") { Task { await model.retryDestinations() } }
-          .buttonStyle(OAButtonStyle(size: .retry, hPadding: 10))
+          .buttonStyle(OAButtonStyle(size: .retry, hPadding: 10, minimumHitSize: 44))
       }
-      .padding(.vertical, 9).padding(.horizontal, 11)
-      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+      .padding(.vertical, 10)
+      .padding(.horizontal, 12)
+      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(OA.danger.opacity(contrast == .increased ? 0.6 : 0.25), lineWidth: borderWidth)
+      )
     }
+
     let prompt = "Optional note (e.g. @Product summarize terms)"
-    TextField(prompt, text: $model.note, prompt: OA.prompt(prompt)).oaInput(.sheet)
+    TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
+      .lineLimit(1...4)
+      .font(.subheadline)
+      .foregroundStyle(OA.text)
+      .tint(OA.accent)
+      .padding(.horizontal, 14)
+      .padding(.vertical, 11)
+      .frame(minHeight: 44)
+      .background(OA.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(border, lineWidth: borderWidth))
+
     if model.mode == .newArtifact || model.target != nil {
-      HStack(spacing: 6) {
-        OAIcon(.lock, size: 12)
+      HStack(alignment: .top, spacing: 6) {
+        Image(systemName: "lock")
+          .font(.caption)
+          .padding(.top, 2)
+          .accessibilityHidden(true)
         if model.mode == .attach, let target = model.target {
-          Text("Inherits access from \(target.title).").oaText(11.5)
+          Text("Inherits access from \(target.title).")
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
         } else {
-          Text("Saved privately (Only me). Share anytime in Open Artifacts.").oaText(11.5)
+          Text("Saved privately (Only me). Share anytime in Open Artifacts.")
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
-      .foregroundStyle(OA.muted).padding(.horizontal, 2)
+      .foregroundStyle(OA.muted)
+      .padding(.horizontal, 4)
     }
+
     if case .failed(let message) = model.phase {
       Text(message)
-        .font(.oa(12))
+        .font(.footnote)
         .foregroundStyle(OA.danger)
-        .padding(.vertical, 9)
-        .padding(.horizontal, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
+
     Button {
       Task { await model.save() }
     } label: {
@@ -380,83 +490,112 @@ struct ShareSheetView: View {
         Text(model.saveTitle).lineLimit(1).truncationMode(.tail)
       }
     }
-    .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+    .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
     .disabled(!model.canSave)
   }
 
   private func savedActions(_ outcome: ShareOutcome) -> some View {
-    HStack(spacing: 8) {
-      Button("Done", action: model.close).buttonStyle(OAButtonStyle(fullWidth: true))
+    HStack(spacing: 10) {
+      Button("Done", action: model.close)
+        .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
       if let openInApp = model.openInApp {
         Button("Open in app") { openInApp(outcome) }
-          .buttonStyle(OAButtonStyle(kind: .accent, fullWidth: true))
+          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
       }
     }
   }
 
   private func noteRecovery(_ outcome: ShareOutcome) -> some View {
-    VStack(alignment: .leading, spacing: 11) {
+    let border = OA.dividerColor(for: contrast)
+    let borderWidth = OA.dividerWidth(for: contrast)
+    return VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 10) {
-        Text("✓").oaText(17, 700).foregroundStyle(OA.success)
-          .frame(width: 36, height: 36).background(OA.successSoft, in: Circle())
-        VStack(alignment: .leading, spacing: 0) {
+        Image(systemName: "checkmark")
+          .font(.system(size: 16, weight: .bold))
+          .foregroundStyle(OA.success)
+          .frame(width: 36, height: 36)
+          .background(OA.successSoft, in: Circle())
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
           let destination = model.mode == .attach ? model.target?.title : model.folder?.name
-          Text("File saved to \(destination ?? "Unfiled")").oaText(15.5, 700).foregroundStyle(OA.text)
+          Text("File saved to \(destination ?? "Unfiled")")
+            .font(.headline)
+            .foregroundStyle(OA.text)
+            .fixedSize(horizontal: false, vertical: true)
           let name = Text(model.item?.displayName ?? outcome.title).font(.oaMono(12))
-          Text("\(name) uploaded safely.").oaText(12).foregroundStyle(OA.text2)
+          Text("\(name) uploaded safely.")
+            .font(.footnote)
+            .foregroundStyle(OA.text2)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
       if let pending = outcome.pendingNote {
-        let shape = RoundedRectangle(cornerRadius: 11)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
-          Text("Your note wasn't posted").oaText(13, 700).foregroundStyle(OA.amber)
+          Text("Your note wasn't posted")
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(OA.amber)
           Text("The file is already saved and won't be uploaded again. Retry posting your note below:")
-            .oaText(12, lineHeight: 1.4).foregroundStyle(OA.text2)
-          Text(pending.text).oaText(12.5).foregroundStyle(OA.text)
-            .padding(.vertical, 8).padding(.horizontal, 10)
+            .font(.footnote)
+            .foregroundStyle(OA.text2)
+            .fixedSize(horizontal: false, vertical: true)
+          Text(pending.text)
+            .font(.subheadline)
+            .foregroundStyle(OA.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(OA.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(OA.sep, lineWidth: OA.hairline))
-          HStack(spacing: 7) {
+            .background(OA.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(border, lineWidth: borderWidth))
+          HStack(spacing: 8) {
             Button("Retry note") { Task { await model.retryNote() } }
-              .buttonStyle(OAButtonStyle(kind: .accent, fullWidth: true))
-            Button("Skip & Done", action: model.close).buttonStyle(OAButtonStyle(fullWidth: true))
+              .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
+            Button("Skip & Done", action: model.close)
+              .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
           }
           .disabled(model.postingNote)
           .padding(.top, 2)
         }
-        .padding(.vertical, 12).padding(.horizontal, 13)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
         .background(OA.amberSoft, in: shape)
-        .overlay(shape.strokeBorder(OA.amberDot.opacity(0.34), lineWidth: 1))
+        .overlay(shape.strokeBorder(OA.amberDot.opacity(contrast == .increased ? 0.65 : 0.34), lineWidth: 1))
       } else {
         Text(model.mode == .attach ? "Note posted to the page." : "Note posted to the new page.")
-          .oaText(12.5, 600).foregroundStyle(OA.success)
-          .padding(.vertical, 11).padding(.horizontal, 12)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(OA.success)
+          .padding(.vertical, 11)
+          .padding(.horizontal, 12)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background(OA.successSoft, in: RoundedRectangle(cornerRadius: 11))
+          .background(OA.successSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         savedActions(outcome)
       }
     }
-    .padding(EdgeInsets(top: 10, leading: 4, bottom: 6, trailing: 4))
+    .padding(.top, 6)
   }
 
   private func saved(_ outcome: ShareOutcome) -> some View {
-    VStack(spacing: 10) {
+    VStack(spacing: 12) {
       Image(systemName: "checkmark")
         .font(.system(size: 22, weight: .bold))
         .foregroundStyle(OA.success)
         .frame(width: 52, height: 52)
         .background(OA.successSoft, in: Circle())
-      Text("Saved to Open Artifacts").oaText(17, 700).foregroundStyle(OA.text)
+        .accessibilityHidden(true)
+      Text("Saved to Open Artifacts")
+        .font(.headline)
+        .foregroundStyle(OA.text)
       Text(savedLine(outcome))
-        .oaText(13)
+        .font(.subheadline)
         .foregroundStyle(OA.text2)
         .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
       savedActions(outcome)
         .padding(.top, 6)
     }
     .frame(maxWidth: .infinity)
-    .padding(EdgeInsets(top: 26, leading: 8, bottom: 18, trailing: 8))
+    .padding(EdgeInsets(top: 24, leading: 8, bottom: 16, trailing: 8))
   }
 
   /// Built from runs, so `*` or backticks in names are shown as typed.
@@ -485,26 +624,36 @@ struct ShareSheetView: View {
 private struct ItemRow: View {
   let item: SharedItem
   var source: String? = nil
+  @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
-    HStack(spacing: 10) {
-      Group {
-        if icon == "doc" { OAIcon(.pdf, size: 18) }
-        else { Image(systemName: icon).font(.system(size: 16, weight: .medium)) }
-      }
+    HStack(spacing: 12) {
+      Image(systemName: icon)
+        .font(.system(size: 17, weight: .semibold))
         .foregroundStyle(OA.accentFg)
-        .frame(width: 36, height: 36)
-        .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-      VStack(alignment: .leading, spacing: 0) {
-        Text(item.displayName).oaText(13.5, 650).foregroundStyle(OA.text).lineLimit(1).truncationMode(.middle)
-        Text(item.detail(source: source)).oaText(11.5).foregroundStyle(OA.muted).lineLimit(1)
+        .frame(width: 38, height: 38)
+        .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(item.displayName)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(OA.text)
+          .lineLimit(2)
+          .truncationMode(.middle)
+        Text(item.detail(source: source))
+          .font(.caption)
+          .foregroundStyle(OA.muted)
+          .lineLimit(1)
       }
       Spacer(minLength: 0)
     }
-    .padding(.horizontal, 12 + OA.hairline)
-    .padding(.vertical, 10 + OA.hairline)
-    .background(OA.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
+    .background(OA.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast))
+    )
   }
 
   private var icon: String {
@@ -514,7 +663,7 @@ private struct ItemRow: View {
     case .file(_, let name, _):
       switch ShareComposer.kindLabel(filename: name) {
       case "Image": "photo"
-      case "PDF Document": "doc"
+      case "PDF Document": "doc.richtext"
       default: "doc.text"
       }
     }
@@ -526,15 +675,15 @@ private struct ShareRow<Value: View>: View {
   @ViewBuilder var value: Value
 
   var body: some View {
-    HStack(spacing: 8) {
-      Text(label).oaText(13.5).foregroundStyle(OA.text2)
+    HStack(spacing: 10) {
+      Text(label)
+        .font(.subheadline)
+        .foregroundStyle(OA.text2)
       Spacer(minLength: 8)
       value
     }
-    .padding(.horizontal, 12 + OA.hairline)
-    .padding(.vertical, 10 + OA.hairline)
-    .background(OA.surface2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
+    .padding(.horizontal, 14)
+    .frame(minHeight: 44)
   }
 }
 
@@ -543,10 +692,17 @@ private struct RowValue: View {
   var accent = false
 
   var body: some View {
-    Text("\(text) \u{25BE}")
-      .oaText(13.5, 600)
-      .foregroundStyle(accent ? OA.accentFg : OA.text)
-      .lineLimit(1)
-      .truncationMode(.middle)
+    HStack(spacing: 5) {
+      Text(text)
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Image(systemName: "chevron.up.chevron.down")
+        .font(.caption2.weight(.semibold))
+        .accessibilityHidden(true)
+    }
+    .foregroundStyle(accent ? OA.accentFg : OA.text)
+    .frame(minHeight: 44, alignment: .trailing)
+    .contentShape(Rectangle())
   }
 }

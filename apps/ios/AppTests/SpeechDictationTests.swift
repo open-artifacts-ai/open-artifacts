@@ -5,11 +5,13 @@ import XCTest
 
 @MainActor
 private final class FakeSpeech: SpeechInput {
+  var recognitionAvailability: SpeechRecognitionAvailability = .onDevice
   var status: SpeechAuthorization? = .authorized
   var authResult: SpeechAuthorization = .authorized
   var emit: (@MainActor (SpeechInputEvent) -> Void)?
   var onEnd: (() -> Void)?
   var startCount = 0
+  var lastAllowNetworkFallback: Bool?
   var endAudioCount = 0
   var cancelCount = 0
   var cancelled = false
@@ -17,6 +19,13 @@ private final class FakeSpeech: SpeechInput {
 
   func authorizationStatus() -> SpeechAuthorization? { status }
   func authorize() async -> SpeechAuthorization { authResult }
+
+  func start(allowNetworkFallback: Bool,
+             level: @escaping @MainActor (Double) -> Void,
+             event: @escaping @MainActor (SpeechInputEvent) -> Void) throws {
+    lastAllowNetworkFallback = allowNetworkFallback
+    try start(level: level, event: event)
+  }
 
   func start(level: @escaping @MainActor (Double) -> Void,
              event: @escaping @MainActor (SpeechInputEvent) -> Void) throws {
@@ -360,5 +369,93 @@ final class SpeechDictationTests: XCTestCase {
       preferred: ["xx", "fr-FR"], supported: supported), [french, english])
     XCTAssertEqual(AppleSpeechInput.locales(current: Locale(identifier: "en-US"),
       preferred: ["fr-FR"], supported: supported), [english, french])
+  }
+
+  @MainActor
+  func testInterruptionDuringSendNowNeverAutoSends() async {
+    let input = FakeSpeech()
+    let speech = SpeechDictation(input: input)
+    await speech.start(base: "")
+    input.emit?(.result(text: "Keep the December cohort", isFinal: false, error: nil))
+    input.onEnd = { [weak input] in
+      Task { @MainActor in
+        input?.emit?(.interrupted(notice: "Dictation interrupted. Your draft is saved."))
+      }
+    }
+
+    let shouldSend = await speech.stop(requireTranscript: true)
+    XCTAssertFalse(shouldSend, "Interruption during Send now finalization must return to review without auto-sending")
+    XCTAssertFalse(speech.isFinishing)
+    XCTAssertEqual(speech.state.phase, .review)
+    XCTAssertEqual(speech.noticeKind, .interrupted)
+    XCTAssertEqual(speech.state.text, "Keep the December cohort")
+    XCTAssertTrue(input.cancelled)
+  }
+
+  @MainActor
+  func testBackgroundInterruptionStopsAudioAndPreservesPartial() async {
+    let input = FakeSpeech()
+    let speech = SpeechDictation(input: input)
+    await speech.start(base: "Draft")
+    input.emit?(.result(text: "with partial words", isFinal: false, error: nil))
+
+    speech.handleInterruption()
+
+    XCTAssertEqual(speech.state.phase, .review)
+    XCTAssertEqual(speech.noticeKind, .interrupted)
+    XCTAssertEqual(speech.state.text, "Draft with partial words")
+    XCTAssertEqual(speech.state.notice, "Dictation interrupted. Your draft is saved.")
+    XCTAssertTrue(input.cancelled)
+
+    input.emit?(.result(text: "late audio", isFinal: false, error: nil))
+    XCTAssertEqual(speech.state.text, "Draft with partial words")
+  }
+
+  @MainActor
+  func testNetworkFallbackRequiresConfirmationBeforeStartingAudio() async {
+    let input = FakeSpeech()
+    input.recognitionAvailability = .serverFallbackRequired
+    let speech = SpeechDictation(input: input)
+
+    await speech.start(base: "Manual draft")
+    XCTAssertTrue(speech.awaitingNetworkFallback)
+    XCTAssertFalse(speech.state.isListening)
+    XCTAssertEqual(input.startCount, 0)
+    XCTAssertEqual(speech.state.text, "Manual draft")
+
+    // Choosing "Type instead" preserves draft without starting audio.
+    speech.typeInstead()
+    XCTAssertFalse(speech.awaitingNetworkFallback)
+    XCTAssertEqual(speech.state.phase, .review)
+    XCTAssertEqual(input.startCount, 0)
+    XCTAssertEqual(speech.state.text, "Manual draft")
+
+    // Starting again still asks until confirmed; confirming starts with fallback allowed.
+    await speech.start(base: "Manual draft")
+    XCTAssertTrue(speech.awaitingNetworkFallback)
+    XCTAssertEqual(input.startCount, 0)
+
+    await speech.confirmNetworkFallback()
+    XCTAssertFalse(speech.awaitingNetworkFallback)
+    XCTAssertEqual(speech.state.phase, .listening)
+    XCTAssertEqual(input.startCount, 1)
+    XCTAssertEqual(input.lastAllowNetworkFallback, true)
+  }
+
+  @MainActor
+  func testSilenceAndInterruptionSetDistinctNoticeKinds() async {
+    let input = FakeSpeech()
+    let speech = SpeechDictation(input: input)
+
+    await speech.start(base: "draft")
+    let silence = NSError(domain: "kAFAssistantErrorDomain", code: 1110)
+    input.emit?(.result(text: nil, isFinal: false, error: silence))
+    XCTAssertEqual(speech.state.phase, .review)
+    XCTAssertEqual(speech.noticeKind, .silence)
+
+    await speech.start(base: "draft")
+    input.emit?(.interrupted(notice: "Audio device changed. Review your transcript or record again."))
+    XCTAssertEqual(speech.state.phase, .review)
+    XCTAssertEqual(speech.noticeKind, .interrupted)
   }
 }
