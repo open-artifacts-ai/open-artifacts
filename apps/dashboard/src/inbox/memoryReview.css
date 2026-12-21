@@ -15,3 +15,6 @@
 .oa-memory-review footer button::after {
   border-radius: 6px;
 }
+.oa-memory-review .label {
+  overflow-wrap: anywhere;
+}
