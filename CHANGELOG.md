@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.605.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.604.0...v0.605.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review one watch in Inbox and recover lost answers by request ID ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5564](https://github.com/open-artifacts-ai/open-artifacts/issues/5564)) ([a0e91d5](https://github.com/open-artifacts-ai/open-artifacts/commit/a0e91d592411ae11037267798fc19a2914913866))
+
 ## [0.604.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.1...v0.604.0) (2026-12-21)
 
 
