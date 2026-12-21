@@ -777,11 +777,14 @@ export async function commitDesign(
   command: Apply | Undo,
   agent: AgentAttr | null,
   ctx?: Ctx,
-  options?: { exactBase: boolean },
+  options?: { exactBase: boolean; assistantUndoId?: string },
 ) {
   await requireDesignEnabled(env, who, ctx);
   const htmlEnabled = await isDesignHtmlArtboardsEnabled(env, who, ctx);
   const applying = "baseVersion" in command;
+  const approval = options?.assistantUndoId;
+  if (Boolean(approval) !== Boolean(agent?.hosted && !applying))
+    throw new ApiError("not_found", "Not found");
   const op = "componentOp" in command ? command.componentOp : undefined;
   if ("changes" in command)
     command = { ...command, changes: normalize(command.changes) };
@@ -793,7 +796,8 @@ export async function commitDesign(
       agent,
       command,
     );
-  const replay = async () => (await readState()).receipt;
+  // Never claim an existing command receipt as this approval's result.
+  const replay = async () => (approval ? null : (await readState()).receipt);
   const result = (version: number) => ({
     id,
     version,
@@ -802,6 +806,7 @@ export async function commitDesign(
   });
   for (let attempt = 0; attempt < 5; attempt++) {
     const state = await readState();
+    if (state.receipt && approval) throw new ApiError("not_found", "Not found");
     if (state.receipt) return state.receipt;
     if (!state.current || !state.base || !state.authority)
       throw new Error("native command state missing");
@@ -973,12 +978,18 @@ export async function commitDesign(
       const published = await commitNativeVersion(
         env,
         state.authority,
-        { source: next, inverse: JSON.stringify(receiptInverse), htmlBlobs },
+        {
+          source: next,
+          inverse: JSON.stringify(receiptInverse),
+          htmlBlobs,
+          assistantUndoId: approval,
+        },
         ctx,
       );
       return result(published.version);
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
+      if (approval) throw e;
       if (e.code !== "version_conflict") {
         // Materialization may see the winning retry's upload as consumed.
         const duplicate = await replay();
