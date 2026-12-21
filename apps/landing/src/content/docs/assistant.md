@@ -1,7 +1,7 @@
 ---
 title: Built-in assistant and connectors
 description: Mention @Assistant in any comment thread and connect personal external tools with granular write permissions.
-order: 5
+order: 12.5
 section: Guides
 ---
 
@@ -31,7 +31,7 @@ When personal connectors are enabled on your workspace, open **Settings → Conn
 Select **Add connector** and choose a tab:
 
 - **Directory:** Pick a supported service and connect with one-click OAuth 2.1.
-- **Custom MCP:** Enter a public HTTPS server URL (Streamable HTTP or SSE). Choose **OAuth**, **Bearer token** or **Public** authentication. Private, local and non-HTTPS addresses are blocked automatically.
+- **Custom MCP:** Enter a public HTTPS server URL (Streamable HTTP or SSE). Choose **OAuth 2.1 (auto-discover)**, **Bearer token / API key** or **None (public read-only)** authentication. Private, local and non-HTTPS addresses are blocked automatically.
 
 ## Control what each connector can do
 

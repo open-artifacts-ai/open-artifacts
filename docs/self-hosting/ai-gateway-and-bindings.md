@@ -11,7 +11,15 @@ Built-in `@Assistant` runs through the Workers `AI` binding (`apps/server/src/ai
 | `AI_GATEWAY_ID` unset or empty (default) | Invokes the default Workers AI model (`@cf/deepseek-ai/deepseek-v4.1-flash-1214`) directly on your Cloudflare account. Non-native providers throw `Model unavailable`. |
 | `AI_GATEWAY_ID` set to a gateway ID | Routes native Workers AI requests through that Cloudflare AI Gateway and enables multi-provider Unified Billing models (`gpt-6-luna`, `gpt-6.1-terra`, `claude-sonnet-5-5`) via `createGatewayFetch`. |
 
-Set `AI_GATEWAY_ID` in `vars` inside `apps/server/wrangler.jsonc` (or as a plain Worker variable in the Cloudflare dashboard):
+Set `AI_GATEWAY_ID` with `oa:setup` so it is preserved across upgrades (or pass `--var AI_GATEWAY_ID=` to clear it):
+
+```sh
+pnpm oa:setup --upgrade --var AI_GATEWAY_ID=your-gateway-id
+```
+
+`AI_GATEWAY_ID` is registered as a setup tunable (`packages/shared/src/tunables.ts`), so dashboard-set values are also preserved on `--upgrade` unless overridden with `--var`.
+
+In `apps/server/wrangler.jsonc`, this renders under `vars`:
 
 ```json
 {

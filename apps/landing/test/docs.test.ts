@@ -9,7 +9,13 @@ const index = read("llms.txt");
 const full = read("llms-full.txt");
 
 describe("Feature guides", () => {
-  const guides = ["asks-and-comments", "formats", "memory", "sharing"];
+  const guides = [
+    "asks-and-comments",
+    "formats",
+    "memory",
+    "sharing",
+    "assistant",
+  ];
 
   it("keeps T3 Code pairing consistent in the bus guide and agent docs", () => {
     const md = read("docs/agent-bus.md");
