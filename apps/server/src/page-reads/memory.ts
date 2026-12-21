@@ -18,10 +18,8 @@ import {
   type MemorySource,
   MemorySourcesSchema,
   newId,
-  PLAN_STALE_MS,
   type ProjectKey,
   ProjectKeySchema,
-  parseTier,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
   type SaveMemoryOutput,
@@ -36,9 +34,9 @@ import {
 import { orgCan } from "../auth/policy.js";
 import { sealedKindRaw } from "../auth/sealed.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
+import { billingCreateEntitlementSql } from "../billing/memory.js";
 import {
   billingActive,
-  CHECK_KEY,
   PLAN_KEY,
   planError,
   refuseViewOnly,
@@ -50,6 +48,7 @@ import { ApiError } from "../http/errors.js";
 import {
   type MemoryCredential,
   type MemoryWriteGuard,
+  memoryCredentialGuardSql,
   memoryReadCredentialGuardSql,
   verifyMemoryReadCredential,
 } from "../mcp/memory-auth.js";
@@ -94,48 +93,6 @@ const utf8 = (s: string) => new TextEncoder().encode(s).length;
 const code = (e: unknown) => (e instanceof ApiError ? e.code : "");
 const isUniqueErr = (e: unknown): boolean =>
   /UNIQUE constraint failed/i.test(String((e as Error)?.message));
-
-/**
- * Hosted billing create/write entitlement predicate in SQLite matching
- * `effectivePlan` + `withEpoch` + `mayCreate` (`refuseViewOnly` + `cap = "plan"`):
- * - Blocks EVERYONE (including billing contact) under unpaid-Solo `viewOnly`
- *   (lapsed or past-due grace expired on Solo / expired Trial).
- * - Blocks every non-billing-contact member whenever `plan.lock !== null`
- *   (solo, free, ended trial, suspended, lapsed, expired past-due, or >7d
- *   billing outage) so a mid-request billing downgrade can NEVER create or
- *   mutate memory.
- */
-function billingCreateEntitlementSql(env: Env): {
-  sql: string;
-  params: unknown[];
-} {
-  if (!billingActive(env)) return { sql: "", params: [] };
-  const provisioned = parseTier(env.TIER);
-  const provPaid = provisioned === "team" || provisioned === "business" ? 1 : 0;
-  const provUncapped =
-    provisioned === "team" ||
-    provisioned === "business" ||
-    provisioned === "trial"
-      ? 1
-      : 0;
-  const bp = `(select bs.value from settings bs where bs.key = '${PLAN_KEY}' and json_valid(bs.value))`;
-  const bc = `(select bcs.value from settings bcs where bcs.key = '${CHECK_KEY}' and json_valid(bcs.value))`;
-  const nowMs = `cast(round(unixepoch('subsec') * 1000) as integer)`;
-  const isContact = `(mu.role = 'owner' and mu.id is ${contactIdSql("?")})`;
-  const noRow = `(${bp} is null or (json_extract(${bp}, '$.version') = 0 and ${provPaid} = 1))`;
-  const good = `max(coalesce(json_extract(${bp}, '$.asOf'), -1), coalesce(json_extract(${bc}, '$.lastGoodAt'), -1))`;
-  const since = `(case when ${good} >= 0 then ${good} else json_extract(${bc}, '$.failingSince') end)`;
-  const stale = `(${since} is not null and (${nowMs} - ${since}) > ${PLAN_STALE_MS})`;
-  const effTier = `(case when ${noRow} then '${provisioned ?? "solo"}' when json_extract(${bp}, '$.tier') = 'trial' and json_extract(${bp}, '$.trialEndsAt') is not null and ${nowMs} > json_extract(${bp}, '$.trialEndsAt') then 'solo' else coalesce(json_extract(${bp}, '$.tier'), 'solo') end)`;
-  const effStatus = `(case when ${noRow} then 'active' else coalesce(json_extract(${bp}, '$.status'), 'active') end)`;
-  const graceOver = `(${effStatus} = 'past_due' and ${nowMs} > coalesce(json_extract(${bp}, '$.graceUntil'), coalesce(json_extract(${bp}, '$.asOf'), ${nowMs}) + ${PLAN_STALE_MS}))`;
-  const isViewOnly = `(not ${stale} and ${effTier} = 'solo' and (${effStatus} = 'lapsed' or ${graceOver}))`;
-  const isUncapped = `(not ${stale} and ${effStatus} not in ('suspended', 'lapsed') and not ${graceOver} and (case when ${noRow} then ${provUncapped} = 1 else (${effTier} in ('team', 'business') or (${effTier} = 'trial' and json_extract(${bp}, '$.trialEndsAt') is not null and ${nowMs} <= json_extract(${bp}, '$.trialEndsAt'))) end))`;
-  return {
-    sql: ` and not ${isViewOnly} and (${isUncapped} or ${isContact})`,
-    params: [configuredOwnerEmail(env)],
-  };
-}
 
 /**
  * #3895: live member eligibility predicate embedded directly inside every
@@ -1284,6 +1241,24 @@ export async function saveMemoryCore(
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
   const { id, title, summary, body, alwaysOn, sources, ttl } = input;
+  const credential = opts?.credential;
+  if (
+    credential?.kind === "assistant_read" ||
+    (credential?.kind === "assistant_save" &&
+      (credential.userId !== user.id || credential.target !== (id ?? null)))
+  )
+    throw new ApiError(
+      "insufficient_scope",
+      "Only the requested note can be saved.",
+    );
+  if (credential?.kind === "assistant_save")
+    opts = {
+      ...opts,
+      writeGuard: memoryCredentialGuardSql(env, user.id, credential, {
+        operation: "save_memory",
+        target: id ?? null,
+      }),
+    };
   // #4447: auto-default from bus namespace when project is omitted, unless
   // alwaysOn is set (an Always-on change targets a project only when `project`
   // is passed explicitly, #4446) or we are updating an existing global item by
@@ -1318,6 +1293,14 @@ export async function saveMemoryCore(
   const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard, {
     requireCreate: true,
   });
+  // Updating an active rule would turn it off immediately, even if a new
+  // proposal follows. Leave that setting to its owner. Recheck at commit in
+  // case a pending rule was approved while the Assistant was saving.
+  if (opts?.credential?.kind === "assistant_save" && id !== undefined) {
+    guard.sql +=
+      " and not exists (select 1 from memory_meta where artifact_id = ? and always_on = 1)";
+    guard.params.push(id);
+  }
   const scope = project === undefined ? "global" : "project";
   const files = { [MEMORY_FILE]: body };
   const content = {

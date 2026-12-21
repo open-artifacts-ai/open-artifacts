@@ -15,6 +15,7 @@ import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { executeCommentTool } from "../src/ai/mcp-comment-tools.js";
 import { executeDocEdit } from "../src/ai/mcp-doc.js";
+import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { executePublish } from "../src/ai/mcp-publish.js";
 import { turnCatalog } from "../src/ai/tool-routing.js";
 import {
@@ -26,6 +27,7 @@ import { app } from "../src/app.js";
 import { callerOf, withCap } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
+import { createServer } from "../src/mcp/server.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   commitDesign,
@@ -435,7 +437,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const releaseTurn = vi.fn(async () => {});
     const turn = await runHostedAiTurn({
       env: { ...ctx.env, AI: { run } as unknown as Ai },
-      user: actor,
+      user: ctx.user,
       caller: ctx.caller,
       prompt: "Save this change",
       entryPoint: "comment_mention",
@@ -459,6 +461,40 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       followUp ? [call.name, lastTool] : [call.name],
     );
     return { turn, settleTurn, releaseTurn };
+  }
+  if (hosted) {
+    it.each(["save_memory", "call_tool"])(
+      "settles a private note once through %s at cutoff (#5429)",
+      async (name) => {
+        const account = await login(
+          `mem-cutoff-${newId().toLowerCase()}@x.com`,
+          "member",
+        );
+        const member = await getUser(env, account.userId);
+        if (!member) throw new Error("Missing member");
+        const ctx = context(
+          member,
+          hosted,
+          `${on},ai.tool_search=true,memory.enabled=true`,
+        );
+        const args = {
+          title: newId(),
+          summary: newId(),
+          body: "One note",
+          confirmNew: true,
+        };
+        const { turn, settleTurn, releaseTurn } = await timeoutAfter(ctx, {
+          name,
+          arguments:
+            name === "call_tool"
+              ? { name: "save_memory", source: "oa", args }
+              : args,
+        });
+        expect(turn.effects.savedMemories).toBe(1);
+        expect(settleTurn).toHaveBeenCalledTimes(1);
+        expect(releaseTurn).not.toHaveBeenCalled();
+      },
+    );
   }
   if (hosted) {
     it.each(["create", "rename", "unchanged", "stale"])(
@@ -1413,6 +1449,69 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       route,
       target,
     };
+  }
+  it("requires a turn snapshot for registered Assistant updates but keeps regular MCP upserts (#5429)", async () => {
+    const l = await live();
+    const flags = await runtimeFlags(l.ctx.env, actor);
+    const call = (agent: HostedAiToolContext["agent"] | null) =>
+      callRegisteredTool(
+        createServer({
+          env: l.ctx.env,
+          user: actor,
+          sessionEpoch: 0,
+          agent,
+          flags,
+        }),
+        "artifact_data_update",
+        {
+          ...l.target,
+          docId: "new",
+          patch: { status: "done" },
+        },
+      );
+    expect(await call(l.ctx.agent)).toBeNull();
+    const result = await call(null);
+    expect(result?.structuredContent).toMatchObject({
+      id: "new",
+      data: { status: "done" },
+    });
+  });
+  if (hosted) {
+    it("settles one registered record update at cutoff through tool search (#5429)", async () => {
+      const l = await live();
+      l.ctx.env.FLAG_OVERRIDES = `${on},ai.workspace_reads=true,ai.tool_search=true`;
+      const { turn, settleTurn, releaseTurn } = await timeoutAfter(
+        l.ctx,
+        {
+          name: "call_tool",
+          arguments: {
+            name: "artifact_data_get",
+            source: "oa",
+            args: l.target,
+          },
+        },
+        (message) => {
+          const { output } = JSON.parse(message);
+          const { pageVersion, doc } = JSON.parse(
+            output.content.split("\n")[1],
+          );
+          return {
+            name: "artifact_data_update",
+            source: "oa",
+            args: {
+              ...l.target,
+              expectedVersion: pageVersion,
+              expectedUpdatedAt: doc.updatedAt,
+              patch: { status: "done" },
+            },
+          };
+        },
+      );
+      expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(settleTurn).toHaveBeenCalledOnce();
+      expect(releaseTurn).not.toHaveBeenCalled();
+    });
   }
   if (hosted) {
     it.each(["read", "stale", "saved"])(

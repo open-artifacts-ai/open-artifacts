@@ -4,7 +4,9 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import {
+  type ArtifactDataUpdateInput,
   type Comment,
+  type DataDoc,
   type DataLimitEnv,
   dataLimits,
   MCP_PATH,
@@ -82,6 +84,11 @@ export type McpContext = {
   agent: AgentAttr | null;
   /** For waitUntil work (search indexing after publish). */
   exec?: Pick<ExecutionContext, "waitUntil">;
+  /** A one-use, turn-local record snapshot. Never populated from tool arguments. */
+  assistantRecord?: {
+    claim(input: ArtifactDataUpdateInput, creator: boolean): Promise<DataDoc>;
+    committed(updatedAt: string): void;
+  };
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
