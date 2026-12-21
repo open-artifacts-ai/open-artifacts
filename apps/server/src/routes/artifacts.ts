@@ -37,6 +37,7 @@ import {
   TrashQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
+import { getCookie } from "hono/cookie";
 import { assistant } from "../ai/assistant-stub.js";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -49,6 +50,7 @@ import {
 } from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import { mw } from "../auth/route-policy.js";
+import { readSession, sessionCookieName } from "../auth/session.js";
 import {
   contentViewer,
   publicPrefix,
@@ -689,7 +691,12 @@ export function mountArtifacts(app: AppType): void {
     const who = requestCaller(c);
     const missingPdf = () =>
       new ApiError("not_found", "PDF download unavailable.");
-    if (who.kind !== "user" || !c.var.sessionExp || !c.env.ASSISTANT_AGENT)
+    if (
+      who.kind !== "user" ||
+      !interactiveSession(c) ||
+      !c.var.sessionExp ||
+      !c.env.ASSISTANT_AGENT
+    )
       throw missingPdf();
     const receipt = c.req.param("id");
     if (!isId(receipt)) throw missingPdf();
@@ -707,6 +714,13 @@ export function mountArtifacts(app: AppType): void {
       epoch,
     } = selected;
     const verify = async () => {
+      // Logout revokes a single session without changing the member epoch.
+      const session = await readSession(
+        c.env,
+        getCookie(c, sessionCookieName(c.env)),
+      );
+      if (!session || session.uid !== who.user.id || (session.e ?? 0) !== epoch)
+        throw missingPdf();
       const current = await mintHostedAiJobCaller(c.env, who.user.id);
       if (
         !current ||
@@ -733,8 +747,8 @@ export function mountArtifacts(app: AppType): void {
         throw missingPdf();
       return current.caller;
     };
-    await checkPdfRate(c, id);
     const caller = await verify();
+    await checkPdfRate(c, id);
     const exportInfo = await mintPdfExport(
       c.env,
       caller,

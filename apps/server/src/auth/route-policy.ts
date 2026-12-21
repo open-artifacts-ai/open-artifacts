@@ -314,9 +314,11 @@ export const enforcePolicy = (
       }
     }
     const githubGrant = t.path === R.aiGithubReads;
+    const assistantPdf = t.path === "/api/v1/ai/pdf/:id";
     if (
       (reqFlags.includes(AI_CONNECTORS_FLAG) ||
         githubGrant ||
+        assistantPdf ||
         reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)) &&
       (isEmbedRequest(c.req.raw) ||
         c.req.header("x-oa-embed") === "1" ||
@@ -328,11 +330,13 @@ export const enforcePolicy = (
     ) {
       throw new ApiError(
         "members_only",
-        githubGrant
-          ? "Sign in as a workspace member to manage GitHub repo reads for Assistant."
-          : reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)
-            ? "Sign in as a workspace member to manage watches."
-            : "Sign in as a workspace member to manage personal connectors.",
+        assistantPdf
+          ? "Sign in as a workspace member to download this PDF."
+          : githubGrant
+            ? "Sign in as a workspace member to manage GitHub repo reads for Assistant."
+            : reqFlags.includes(AI_ASSISTANT_WATCHES_FLAG)
+              ? "Sign in as a workspace member to manage watches."
+              : "Sign in as a workspace member to manage personal connectors.",
       );
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.

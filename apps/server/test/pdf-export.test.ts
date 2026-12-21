@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import {
+  AUTH,
   DESIGN_CREATE_PATH,
   DesignCommitSchema,
   HOSTED_AI_DEFAULT_MODEL,
@@ -16,6 +17,7 @@ import { executeMcpRead } from "../src/ai/mcp-reads.js";
 import { turnCatalog } from "../src/ai/tool-routing.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { contentApp } from "../src/content/app.js";
 import { PRINT_STYLE_TAG } from "../src/content/inject.js";
 import {
@@ -1686,11 +1688,54 @@ describe("Assistant private PDF delivery (#5429)", () => {
           key,
         ).toBe(false);
       }
+      for (const headers of [
+        { authorization: "Basic test" },
+        { "x-oa-embed": "1" },
+      ] as Record<string, string>[]) {
+        const blocked = await api(
+          app,
+          url.pathname,
+          otherCookie,
+          { headers },
+          local,
+        );
+        expect(blocked.status).toBe(403);
+      }
+      const dev = await signSession(local, other.id, Date.now(), {
+        provider: "dev",
+        epoch: stored.epoch,
+      });
+      expect((await read(`${sessionCookieName(local)}=${dev}`)).status).toBe(
+        403,
+      );
       const ok = await read(otherCookie);
       expect(ok.status).toBe(200);
       expect(ok.headers.get("cache-control")).toBe("private, no-store");
       expect(ok.headers.get("content-disposition")).toContain("attachment");
       expect(new Uint8Array(await ok.arrayBuffer())).toEqual(FAKE_PDF);
+      const second = await signSession(local, other.id, Date.now(), {
+        provider: "access",
+        epoch: stored.epoch,
+      });
+      const loggedOut = `${sessionCookieName(local)}=${second}`;
+      const logoutDuringRender = makeFakeBrowser({
+        async onLaunch() {
+          const logout = await api(
+            app,
+            AUTH.logout,
+            loggedOut,
+            { method: "POST" },
+            local,
+          );
+          expect(logout.status).toBe(204);
+        },
+      });
+      const stopped = await read(loggedOut, {
+        ...local,
+        BROWSER: logoutDuringRender.binding,
+      });
+      expect(stopped.status).toBe(404);
+      expect(stopped.headers.has("content-disposition")).toBe(false);
       const revokedDuringRender = makeFakeBrowser({
         async onLaunch() {
           await deleteShare(env as Env, owner, pub.id, other.email);
@@ -1702,7 +1747,11 @@ describe("Assistant private PDF delivery (#5429)", () => {
       });
       expect(revoked.status).toBe(404);
       expect(revoked.headers.has("content-disposition")).toBe(false);
-      expect((await read(otherCookie)).status).toBe(404);
+      const limit = vi.fn(async () => ({ success: false }));
+      expect(
+        (await read(otherCookie, { ...local, RL_ANON: { limit } })).status,
+      ).toBe(404);
+      expect(limit).not.toHaveBeenCalled();
       expect((await executeMcpRead(ctx, "download_pdf", args)).ok).toBe(false);
     },
   );
