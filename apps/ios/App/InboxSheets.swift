@@ -40,11 +40,32 @@ struct InboxFilterSheet: View {
 struct SavedSearchSheet: View {
   let model: InboxSearchModel
   let close: () -> Void
-  @State var name = ""
+  @State var name: String
   @State private var renaming: SavedSearch?
-  @State private var renameDraft = ""
-  @State private var deleting: SavedSearch?
+  @State private var renameDraft: String
+  @State private var localDeleting: SavedSearch?
+  private let externalDeleting: Binding<SavedSearch?>?
   @FocusState private var focused: Bool
+
+  init(
+    model: InboxSearchModel,
+    close: @escaping () -> Void,
+    name: String = "",
+    renaming: SavedSearch? = nil,
+    renameDraft: String = "",
+    deleting: Binding<SavedSearch?>? = nil
+  ) {
+    self.model = model
+    self.close = close
+    _name = State(initialValue: name)
+    _renaming = State(initialValue: renaming)
+    _renameDraft = State(initialValue: renameDraft)
+    self.externalDeleting = deleting
+  }
+
+  private var deleting: Binding<SavedSearch?> {
+    externalDeleting ?? $localDeleting
+  }
 
   var body: some View {
     if let target = renaming {
@@ -98,7 +119,7 @@ struct SavedSearchSheet: View {
                   Label("Rename", systemImage: "pencil")
                 }
                 Button(role: .destructive) {
-                  deleting = search
+                  deleting.wrappedValue = search
                 } label: {
                   Label("Delete", systemImage: "trash")
                 }
@@ -122,7 +143,7 @@ struct SavedSearchSheet: View {
                 Label("Rename", systemImage: "pencil")
               }
               Button(role: .destructive) {
-                deleting = search
+                deleting.wrappedValue = search
               } label: {
                 Label("Delete", systemImage: "trash")
               }
@@ -132,15 +153,15 @@ struct SavedSearchSheet: View {
         .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
         .confirmationDialog(
           "Delete saved search?",
-          isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+          isPresented: Binding(get: { deleting.wrappedValue != nil }, set: { if !$0 { deleting.wrappedValue = nil } }),
           titleVisibility: .visible,
-          presenting: deleting
+          presenting: deleting.wrappedValue
         ) { target in
           Button("Delete saved search", role: .destructive) {
-            deleting = nil
+            deleting.wrappedValue = nil
             Task { _ = await model.deleteSaved(target) }
           }
-          Button("Cancel", role: .cancel) { deleting = nil }
+          Button("Cancel", role: .cancel) { deleting.wrappedValue = nil }
         } message: { target in
           Text("Remove “\(target.name)” from saved searches. Your Inbox stays unchanged.")
         }
