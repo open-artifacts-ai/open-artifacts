@@ -143,7 +143,7 @@ export async function placeAskSlot(
   env: Env,
   caller: RequestCaller,
   input: PlaceAskInput,
-  placer: { userId: string; agent?: string | null },
+  placer: { userId: string; agent?: string | null; createOnly?: boolean },
 ): Promise<{
   id: string;
   key: string;
@@ -214,7 +214,8 @@ export async function placeAskSlot(
     );
 
   const note = input.note?.trim() || null;
-  await stmt(
+  // A hosted placement must never displace another binding without review.
+  const inserted = await stmt(
     env.DB,
     `insert into artifact_ask_slots
        (artifact_id, slot_key, home_artifact_id, thread_id, comment_id, note, placed_by, placed_agent, created_at)
@@ -226,7 +227,7 @@ export async function placeAskSlot(
        note = excluded.note,
        placed_by = excluded.placed_by,
        placed_agent = excluded.placed_agent,
-       created_at = excluded.created_at`,
+       created_at = excluded.created_at where ? = 0`,
   )
     .bind(
       input.id,
@@ -238,9 +239,11 @@ export async function placeAskSlot(
       placer.userId,
       placer.agent ?? null,
       new Date().toISOString(),
+      placer.createOnly ? 1 : 0,
     )
     .run();
-
+  if (placer.createOnly && !inserted.meta.changes)
+    throw new ApiError("conflict", "This placement is already in use.");
   invalidateAskSlotsCache(input.id, env);
 
   return {
@@ -258,15 +261,25 @@ export async function removeAskSlot(
   caller: Caller,
   artifactId: string,
   key: string,
+  review?: {
+    placement(
+      id: string,
+      key: string,
+    ): Promise<{ sql: string; params: unknown[] }>;
+  },
 ): Promise<{ id: string; key: string; removed: boolean }> {
   await authorize(env, caller, artifactId, "publish");
   if (!ASK_SLOT_KEY.test(key))
     throw new ApiError("bad_request", "Slot key must match [a-z0-9-]{1,64}.");
+  const guard = review
+    ? await review.placement(artifactId, key)
+    : { sql: "", params: [] };
   const r = await stmt(
     env.DB,
-    "delete from artifact_ask_slots where artifact_id = ? and slot_key = ?",
+    "delete from artifact_ask_slots where artifact_id = ? and slot_key = ?" +
+      guard.sql,
   )
-    .bind(artifactId, key)
+    .bind(artifactId, key, ...guard.params)
     .run();
   invalidateAskSlotsCache(artifactId, env);
   return { id: artifactId, key, removed: (r.meta?.changes ?? 0) > 0 };

@@ -87,6 +87,7 @@ import {
   reserveAskAnswerLock,
   retractAskPick,
   setThreadStatus,
+  withdrawReviewedAsk,
 } from "../page-reads/index.js";
 import {
   askDeleteError,
@@ -5648,6 +5649,20 @@ export async function withdrawAsk<V extends CommentViewer | null>(
   replacedBy?: ReplacesRef,
   preAuth?: typeof CROSS_REPLACE_PREAUTH,
   rollback?: typeof MEMORY_PROPOSAL_ROLLBACK,
+  review?: {
+    withdrawal(
+      id: string,
+      threadId: string,
+      commentId: string,
+    ): Promise<{
+      proof: PageProof<"comments.write">;
+      createdAt: string;
+      question: string;
+      reviewedAt: number;
+      expiresAt: number;
+    }>;
+    committed(): void;
+  },
 ): Promise<V extends null ? boolean : Comment> {
   if (who.kind !== "user") throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
   if (preAuth !== CROSS_REPLACE_PREAUTH) {
@@ -5667,19 +5682,29 @@ export async function withdrawAsk<V extends CommentViewer | null>(
     if (replacedBy)
       await checkCrossReplace(env, who, replacedBy, viewer?.caller, true);
   }
+  const input = { threadId, commentId, by: actorOf(who), rate: rateKeyOf(who) };
+  const checked = review
+    ? await review.withdrawal(artifactId, threadId, commentId)
+    : undefined;
+  if (review && !checked) throw new ApiError("not_found", "Not found");
   const out = await call(() =>
-    stub(env, artifactId).commentsWithdraw({
-      threadId,
-      commentId,
-      by: actorOf(who),
-      rate: rateKeyOf(who),
-      ...(replacedBy ? { replacedBy } : {}),
-      ...(rollback === MEMORY_PROPOSAL_ROLLBACK
-        ? { memoryProposalRollback: true }
-        : {}),
-    }),
+    checked
+      ? withdrawReviewedAsk(env, checked.proof, artifactId, input, {
+          question: checked.question,
+          createdAt: checked.createdAt,
+          reviewedAt: checked.reviewedAt,
+          expiresAt: checked.expiresAt,
+        })
+      : stub(env, artifactId).commentsWithdraw({
+          ...input,
+          ...(replacedBy ? { replacedBy } : {}),
+          ...(rollback === MEMORY_PROPOSAL_ROLLBACK
+            ? { memoryProposalRollback: true }
+            : {}),
+        }),
   );
   if (out.changed) {
+    review?.committed();
     await indexDeleted(env, artifactId, threadId, commentId, false);
     invalidateAskSlotsCache(artifactId, env);
     try {
