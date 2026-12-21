@@ -948,7 +948,15 @@
   }
   @media (max-width: 600px) {
     .hm .btn {
-      min-height: 36px;
+      position: relative;
+    }
+    .hm .btn::after {
+      content: "";
+      position: absolute;
+      inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+    }
+    .hm .btn:disabled::after {
+      pointer-events: none;
     }
     .hm .s-card-ft {
       padding: var(--oa-space-3);

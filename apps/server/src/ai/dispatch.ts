@@ -17,7 +17,7 @@ import {
   planOfMember,
   publishTarget,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import { can, capsReads } from "../auth/policy.js";
 import { requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -39,9 +39,9 @@ import {
   type CommentWho,
   listThread,
 } from "../services/comments.js";
-import { isOutsideUser } from "../services/mention-guards.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type BusPeerMessage, busCaller } from "./bus.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import {
   type HostedAiStatusUpdate,
@@ -196,7 +196,7 @@ export async function runHostedAiAsk(args: {
   now?: () => number;
 }): Promise<HostedAiAskResult> {
   const { env, user, caller, proof, input, exec, meter, now } = args;
-  if (isGuestRole(user.role) || isOutsideUser(env, user)) {
+  if (!isEligibleForHostedAi(env, user)) {
     throw new ApiError(
       "forbidden",
       "Only team members can invoke @Assistant here.",
@@ -332,6 +332,15 @@ export async function runHostedAiAsk(args: {
     replyCommentId = reply.id;
   }
 
+  if (replyCommentId)
+    await reviewAfterReply(
+      env,
+      user.id,
+      artifact.id,
+      threadId,
+      commentId,
+      turn.effects.watchRequest,
+    );
   return {
     threadId,
     ...(replyCommentId ? { commentId: replyCommentId } : {}),
@@ -362,7 +371,7 @@ export async function runHostedAiDraft(args: {
   now?: () => number;
 }): Promise<HostedAiDraftResult> {
   const { env, user, caller, input, exec, meter, now } = args;
-  if (isGuestRole(user.role) || isOutsideUser(env, user)) {
+  if (!isEligibleForHostedAi(env, user)) {
     throw new ApiError(
       "forbidden",
       "Only team members can draft with @Assistant.",
@@ -495,6 +504,7 @@ export async function executeHostedAiCommentReplyJob(args: {
   if (proof.artifact.comments !== 1) return false;
   let replyText: string;
   let model: string = HOSTED_AI_DEFAULT_MODEL;
+  let watchRequest: HostedAiToolSideEffects["watchRequest"];
   const postedComments: HostedAiToolSideEffects["postedComments"] = [];
 
   try {
@@ -529,6 +539,7 @@ export async function executeHostedAiCommentReplyJob(args: {
         args.onStatus ?? ((status) => broadcastAiStatus(env, proof, status)),
     });
     replyText = turn.reply;
+    watchRequest = turn.effects.watchRequest;
     model = turn.model;
   } catch (err) {
     if (
@@ -565,18 +576,55 @@ export async function executeHostedAiCommentReplyJob(args: {
     }
   }
 
-  if (
+  const posted =
     postedComments.some(
       (c) => c.artifactId === artifactId && c.threadId === threadId,
-    )
-  )
-    return true;
+    ) ||
+    (await postJobReply(
+      { env, userId, artifactId, threadId, exec },
+      model,
+      replyText,
+    ));
+  if (posted)
+    await reviewAfterReply(
+      env,
+      userId,
+      artifactId,
+      threadId,
+      args.commentId,
+      watchRequest,
+    );
+  return posted;
+}
 
-  return postJobReply(
-    { env, userId, artifactId, threadId, exec },
-    model,
-    replyText,
-  );
+// A pending proposal cannot start a watch. The original task must already
+// contain both the owner's typed request and the verified Assistant reply.
+async function reviewAfterReply(
+  env: Env,
+  owner: string,
+  destination: string,
+  thread: string,
+  request: string | undefined,
+  proposal: HostedAiToolSideEffects["watchRequest"],
+) {
+  if (!request || !proposal) return;
+  try {
+    const { queueWatchReview } = await import("./watch-decision.js");
+    await queueWatchReview(
+      env,
+      owner,
+      proposal.epoch,
+      { destination, thread, request },
+      proposal.name,
+      { target: proposal.target },
+    );
+  } catch (err) {
+    logWarn(
+      "hosted_ai_watch_review_failed",
+      err instanceof Error ? err.name : "unknown",
+      { artifactId: destination, threadId: thread },
+    );
+  }
 }
 
 async function postJobReply(

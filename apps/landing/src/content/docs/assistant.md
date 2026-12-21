@@ -22,7 +22,7 @@ Open **Settings → Agents** (under **Your built-in assistant**) to view your as
 - **Hosted workspaces:** All models draw from one shared workspace credit pool. Owners and admins can check remaining credits on this card and compare allowances under **Settings → Plan and billing**.
 - **Self-hosted workspaces:** `@Assistant` runs directly on your self-hosted AI provider. Open Artifacts does not meter or bill self-hosted usage.
 
-Custom handles, additional model choices and custom instructions appear on the card as coming soon.
+Additional model choices and custom instructions appear on the card as coming soon.
 
 ## Connect personal tools (Connectors)
 

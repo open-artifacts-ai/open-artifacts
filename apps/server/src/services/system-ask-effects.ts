@@ -50,6 +50,7 @@ import {
   systemId,
   trashPayload,
   undoPayload,
+  watchPayload,
 } from "./system-ask-bindings.js";
 
 // Original browser pages need the hub's detailed refusal or success copy.
@@ -295,6 +296,7 @@ function privatePageEffect<
     | z.infer<typeof restorePayload>
     | z.infer<typeof undoPayload>
     | z.infer<typeof signaturePayload>
+    | z.infer<typeof watchPayload>
     | z.infer<typeof accessPayload>
     | z.infer<typeof trashPayload>
     | z.infer<typeof attachmentPayload>
@@ -313,6 +315,12 @@ function privatePageEffect<
       const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
       if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
         conflict();
+      if (row.kind === "assistant_watch") {
+        const { executeApprovedWatch } = await import(
+          "../ai/watch-decision.js"
+        );
+        return executeApprovedWatch(env, c.user, row, c.body);
+      }
       if (row.kind === "assistant_access") {
         const { executeApprovedAccess } = await import("../ai/access.js");
         return executeApprovedAccess(env, c.user, row);
@@ -429,6 +437,7 @@ export const systemEffects = {
   assistant_design_undo: privatePageEffect(undoPayload),
   assistant_record_delete: privatePageEffect(recordPayload),
   assistant_signature: privatePageEffect(signaturePayload),
+  assistant_watch: privatePageEffect(watchPayload),
   assistant_access: privatePageEffect(accessPayload),
   assistant_trash: privatePageEffect(trashPayload),
   assistant_attachment: privatePageEffect(attachmentPayload),

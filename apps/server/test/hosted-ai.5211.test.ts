@@ -36,7 +36,10 @@ import {
   executeHostedAiCommentReplyJob,
   scheduleHostedAiCommentReply,
 } from "../src/ai/dispatch.js";
-import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import {
+  hostedAiAgentAttr,
+  hostedAiParticipantKey,
+} from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import {
   DEFAULT_MAX_STEPS,
@@ -3711,17 +3714,14 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           }),
         ).toBe(false);
 
-        // Restricted user -> cap = "restricted" (blocked from comments.write on Alice's private page).
+        // Restricted user -> mintHostedAiJobCaller fails closed (#5586).
         await env.DB.prepare(
           "update users set status = 'active', restricted_manual = 1 where id = ?",
         )
           .bind(bob.userId)
           .run();
         const restrictedAuth = await mintHostedAiJobCaller(onEnv, bob.userId);
-        expect(restrictedAuth?.caller.kind).toBe("user");
-        if (restrictedAuth?.caller.kind === "user") {
-          expect(restrictedAuth.caller.cap).toBe("restricted");
-        }
+        expect(restrictedAuth).toBeNull();
         expect(
           await executeHostedAiCommentReplyJob({
             env: onEnv,
@@ -4614,9 +4614,19 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           .find((t) => t.id === threadId)
           ?.agents?.find((a) => a.key === key);
       };
+      // Before Bob summons @Assistant, Alice's participation is not exposed to Bob (#5586).
+      expect(await agent(bob.cookie)).toBeUndefined();
+      // Bob explicitly mentions @Assistant to activate his own independent participation.
+      await reply(
+        "@Assistant join for Bob",
+        true,
+        undefined,
+        hosted,
+        bob.cookie,
+      );
       expect(await agent(bob.cookie)).toMatchObject({
         canMute: true,
-        canRemove: false,
+        canRemove: true,
       });
       for (const method of ["POST", "DELETE"]) {
         const result = await api(
@@ -5202,7 +5212,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       });
       expect(mentionMsg?.notified ?? []).toHaveLength(0);
 
-      // 2b: Canonical removed=1 alongside active legacy removed=0 must stay removed=true (never resurrect, #5415).
+      // 2b: Authoritative per-user row removed=1 alongside active legacy removed=0 must stay removed=true (never resurrect, #5415, #5586).
+      const aliceScopedKey = hostedAiParticipantKey(alice.userId);
       await runInDurableObject(
         runtimeStub(
           onEnv,
@@ -5212,7 +5223,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           state.storage.sql.exec(
             "update comment_participants set removed = 1 where thread_id = ? and key = ?",
             created.id,
-            HOSTED_AI_AGENT_KEY,
+            aliceScopedKey,
           );
           state.storage.sql.exec(
             "update comment_participants set removed = 0 where thread_id = ? and key = ?",
@@ -5235,10 +5246,10 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       expect(activeThread?.agents?.[0]?.key).toBe(HOSTED_AI_AGENT_KEY);
       expect(activeThread?.agents?.[0]?.removed).toBe(true);
 
-      // assistantFollowsThread must also honor canonical removed=1 over a stale active legacy row (#5415).
+      // assistantFollowsThread must also honor authoritative removed=1 over a stale active legacy row (#5415, #5586).
       const aliceMember = await getUser(onEnv, alice.userId);
       if (!aliceMember) throw new Error("Expected alice user");
-      // Ensure Alice is not muted from an earlier test in this suite so false proves canonical removed=1 won.
+      // Ensure Alice is not muted from an earlier test in this suite so false proves authoritative removed=1 won.
       await onEnv.DB.prepare("DELETE FROM inbox_mutes WHERE user_id = ?")
         .bind(alice.userId)
         .run();
@@ -5252,7 +5263,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         await assistantFollowsThread(onEnv, proof, created.id, alice.userId),
       ).toBe(false);
 
-      // 2c: setParticipantRemoved(HOSTED_AI_AGENT_KEY, true) marks BOTH canonical and legacy rows removed atomically.
+      // 2c: setParticipantRemoved(HOSTED_AI_AGENT_KEY, true, alice.userId) marks BOTH scoped and legacy rows for Alice removed atomically.
       await runInDurableObject(
         runtimeStub(
           onEnv,
@@ -5269,6 +5280,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
               created.id,
               HOSTED_AI_AGENT_KEY,
               true,
+              alice.userId,
             ),
           ).toBe(true);
           const rows = state.storage.sql
@@ -5279,7 +5291,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             .toArray();
           expect(rows).toEqual(
             [
-              { key: HOSTED_AI_AGENT_KEY, removed: 1 },
+              { key: aliceScopedKey, removed: 1 },
               { key: legacyKey, removed: 1 },
             ].sort((a, b) => a.key.localeCompare(b.key)),
           );
@@ -5287,7 +5299,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       );
 
       // 2d: ownThreadAgentIdentity resolves HOSTED_AI_AGENT_KEY on a legacy-only hosted row (Mute no longer 404s),
-      // and a non-readd canonical write (e.g. an in-flight error reply) keeps removed=1 (#5415).
+      // and a non-readd write (e.g. an in-flight error reply) keeps removed=1 (#5415, #5586).
       await runInDurableObject(
         runtimeStub(
           onEnv,
@@ -5297,7 +5309,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           state.storage.sql.exec(
             "delete from comment_participants where thread_id = ? and key = ?",
             created.id,
-            HOSTED_AI_AGENT_KEY,
+            aliceScopedKey,
           );
           addParticipants(state.storage.sql, created.id, [
             {
@@ -5312,18 +5324,18 @@ describe("Hosted built-in agent runtime (#5211)", () => {
               },
             },
           ]);
-          const canonicalRow = state.storage.sql
+          const scopedRow = state.storage.sql
             .exec<{ removed: number }>(
               "select removed from comment_participants where thread_id = ? and key = ?",
               created.id,
-              HOSTED_AI_AGENT_KEY,
+              aliceScopedKey,
             )
             .toArray()[0];
-          expect(canonicalRow?.removed).toBe(1);
+          expect(scopedRow?.removed).toBe(1);
           state.storage.sql.exec(
             "delete from comment_participants where thread_id = ? and key = ?",
             created.id,
-            HOSTED_AI_AGENT_KEY,
+            aliceScopedKey,
           );
         },
       );
@@ -5427,8 +5439,9 @@ describe("Hosted built-in agent runtime (#5211)", () => {
       },
     );
 
-    it("denies a non-owner with a legacy hosted row from removing another user's canonical @Assistant (#5415)", async () => {
+    it("prevents a non-owner with a legacy hosted row from removing another user's @Assistant (#5415, #5586)", async () => {
       const { id, threadId, hosted, key } = await assistantThread("1");
+      const aliceScopedKey = hostedAiParticipantKey(alice.userId);
       const bobLegacyKey = await agentKey(id, bob.userId, {
         namespace: HOSTED_AI_IDENTITY_NAMESPACE,
         name: HOSTED_AI_AGENT_NAME,
@@ -5455,6 +5468,16 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           );
         },
       );
+      // Bob cannot target Alice's scoped key directly (404).
+      const directOther = await api(
+        app as never,
+        R.commentThreadAgent(id, threadId, aliceScopedKey),
+        bob.cookie,
+        { method: "DELETE" },
+        hosted,
+      );
+      expect(directOther.status).toBe(404);
+      // Bob removing his own legacy key or HOSTED_AI_AGENT_KEY updates ONLY Bob's row, never Alice's.
       for (const targetKey of [bobLegacyKey, key]) {
         const res = await api(
           app as never,
@@ -5463,7 +5486,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           { method: "DELETE" },
           hosted,
         );
-        expect(res.status).toBe(403);
+        expect(res.status).toBe(204);
       }
       await runInDurableObject(
         runtimeStub(
@@ -5479,8 +5502,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             .toArray();
           expect(rows).toEqual(
             [
-              { key, removed: 0 },
-              { key: bobLegacyKey, removed: 0 },
+              { key: aliceScopedKey, removed: 0 },
+              { key: bobLegacyKey, removed: 1 },
             ].sort((a, b) => a.key.localeCompare(b.key)),
           );
         },

@@ -139,6 +139,8 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
  * to close. Each entry says why; a stale entry fails the test below.
  */
 const WIDENS: Readonly<Record<string, string>> = {
+  "ai/watch-store.ts:prepareWatchInsert":
+    "checks restrictions when preparing an insert",
   "ai/watch-store.ts:insertWatch":
     "reads the owner restriction flags to gate watch creation",
   "auth/xshare.ts:sharingMember":

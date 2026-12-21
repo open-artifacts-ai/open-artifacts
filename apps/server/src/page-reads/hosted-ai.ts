@@ -1,6 +1,12 @@
 import { type DataDoc, HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
 import { and, eq, isNull } from "drizzle-orm";
-import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
+import {
+  hostedAiParticipantKey,
+  isHostedAiAgentKey,
+  isHostedAiIdentity,
+  isHostedAiParticipantKey,
+} from "../ai/identity.js";
 import {
   callerOf,
   capOfCaller,
@@ -9,7 +15,6 @@ import {
   withCap,
   withPlan,
 } from "../auth/authz.js";
-import { isGuestRole } from "../auth/policy.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import { seedPlan } from "../billing/features.js";
 import {
@@ -25,7 +30,6 @@ import type { AnswerTask } from "../runtime/assistant-answer.js";
 import { runtimeStub } from "../runtime/do.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { mutedSet } from "../services/inbox-mutes.js";
-import { isOutsideUser } from "../services/mention-guards.js";
 import { getUserWithEpoch } from "../services/users.js";
 import {
   mintRequestCaller,
@@ -134,7 +138,7 @@ export async function mintHostedAiJobCaller(
   const row = await getUserWithEpoch(env, userId);
   if (!row) return null;
   const loaded = row.user;
-  if (isGuestRole(loaded.role) || isOutsideUser(env, loaded)) {
+  if (!isEligibleForHostedAi(env, loaded)) {
     return null;
   }
   let user = loaded;
@@ -185,24 +189,40 @@ export async function mintHostedAiJobCaller(
   };
 }
 
-/** Check membership independently of bus quotas, holds and delivery (#5360). */
+/** Check per-user membership independently of bus quotas, holds and delivery (#5360, #5586). */
 export async function assistantFollowsThread(
   env: Env,
   proof: PageProof<"comments.write">,
   threadId: string,
   userId: string,
 ): Promise<boolean> {
+  if (
+    proof.caller.kind !== "user" ||
+    proof.caller.user.id !== userId ||
+    !isEligibleForHostedAi(env, proof.caller.user)
+  ) {
+    return false;
+  }
   const artifactId = pageOf(proof, "comments.write");
   const rows = await runtimeStub(env, artifactId).commentsParticipants({
     threadIds: [threadId],
     openOnly: true,
   });
   const participants = new Map(rows).get(threadId) ?? [];
-  const canonical = participants.find((p) => isHostedAiAgentKey(p.key));
-  if (canonical?.removed) return false;
-  const active = canonical
-    ? [canonical]
-    : participants.filter((p) => !p.removed && isHostedAiIdentity(p.identity));
+  const userHosted = participants.filter(
+    (p) =>
+      p.owner === userId &&
+      (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity)),
+  );
+  if (!userHosted.length) return false;
+  const scopedKey = hostedAiParticipantKey(userId);
+  const authoritative =
+    userHosted.find((p) => p.key === scopedKey) ??
+    userHosted.find((p) => isHostedAiAgentKey(p.key));
+  if (authoritative?.removed) return false;
+  const active = authoritative
+    ? [authoritative]
+    : userHosted.filter((p) => !p.removed);
   if (!active.length) return false;
   const { agents } = await mutedSet(env, userId);
   return (
