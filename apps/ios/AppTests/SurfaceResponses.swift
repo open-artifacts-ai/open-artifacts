@@ -13,6 +13,8 @@ actor SurfaceResponses: HTTPTransport {
   func showOnlyOwn(_ value: Bool) { ownOnly = value }
   private var emptyBoard = false
   func showEmptyBoard() { emptyBoard = true }
+  private var failInlineAnswer = false
+  func setFailInlineAnswer(_ value: Bool) { failInlineAnswer = value }
 
   private var waiting = Set<String>()
   private var ready: XCTestExpectation?
@@ -24,8 +26,15 @@ actor SurfaceResponses: HTTPTransport {
   }
 
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-    guard let url = request.url, url.host == "studio.example.com", request.httpMethod == "GET",
-          request.value(forHTTPHeaderField: "Cookie") == "__Host-oa_session=simulator",
+    guard let url = request.url, url.host == "studio.example.com",
+          request.value(forHTTPHeaderField: "Cookie") == "__Host-oa_session=simulator"
+    else { throw APIError.unauthorized }
+    if request.httpMethod == "POST", failInlineAnswer, url.path.hasSuffix("/answer") {
+      guard let failed = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)
+      else { throw APIError.unauthorized }
+      return (Data("{}".utf8), failed)
+    }
+    guard request.httpMethod == "GET",
           let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
     else { throw APIError.unauthorized }
     let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -49,12 +58,41 @@ actor SurfaceResponses: HTTPTransport {
       ]]
     case "/api/v1/artifacts/memo/comments":
       let maya: Object = ["name": "Maya Chen", "kind": "user", "me": false]
-      let ask: Object = ["question": "Send the memo to Finance?", "decider": maya,
-                         "to": [maya, ["name": "You", "kind": "user", "me": true] as Object]]
-      let comment: Object = ["id": "own", "author": ["name": "You", "kind": "user", "me": true] as Object,
-                             "ask": ask, "body": "Send the memo to Finance?", "createdAt": time(8)]
-      let thread: Object = ["id": "t-own", "status": "open", "createdAt": time(8), "comments": [comment]]
-      body = ["open": 1, "truncated": false, "threads": [thread]]
+      let ownAsk: Object = ["question": "Send the memo to Finance?", "decider": maya,
+                            "to": [maya, ["name": "You", "kind": "user", "me": true] as Object]]
+      let ownComment: Object = ["id": "own", "author": ["name": "You", "kind": "user", "me": true] as Object,
+                                "ask": ownAsk, "body": "Send the memo to Finance?", "createdAt": time(8)]
+      let ownThread: Object = ["id": "t-own", "status": "open", "createdAt": time(8), "comments": [ownComment]]
+      let arrAsk: Object = [
+        "question": "Use $4.2M as the headline ARR in the board deck?",
+        "role": "decide",
+        "options": [
+          ["id": "use", "label": "Use $4.2M"],
+          ["id": "hold", "label": "Hold for review"],
+        ],
+      ]
+      let arrComment: Object = [
+        "id": "arr", "author": ["name": "Product", "kind": "agent", "me": false] as Object,
+        "ask": arrAsk, "body": "Use $4.2M as the headline ARR in the board deck?", "createdAt": time(2),
+      ]
+      let arrThread: Object = ["id": "t-arr", "status": "open", "createdAt": time(2), "comments": [arrComment]]
+      body = ["open": 2, "truncated": false, "threads": [arrThread, ownThread]]
+    case "/api/v1/artifacts/cover/comments":
+      let coverAsk: Object = [
+        "question": "Which cover should we use for the board deck?",
+        "role": "decide",
+        "confirm": "passkey",
+        "options": [
+          ["id": "blue", "label": "Blue cover"],
+          ["id": "minimal", "label": "Minimal cover"],
+        ],
+      ]
+      let coverComment: Object = [
+        "id": "cover", "author": ["name": "Design", "kind": "agent", "me": false] as Object,
+        "ask": coverAsk, "body": "Which cover should we use for the board deck?", "createdAt": time(41),
+      ]
+      let coverThread: Object = ["id": "t-cover", "status": "open", "createdAt": time(41), "comments": [coverComment]]
+      body = ["open": 1, "truncated": false, "threads": [coverThread]]
     case "/api/v1/folders":
       body = ["items": [folder("board", "Q4 Board"), folder("design", "Design"), folder("finance", "Finance")]]
     case "/api/v1/folders/board/children" where !emptyBoard:

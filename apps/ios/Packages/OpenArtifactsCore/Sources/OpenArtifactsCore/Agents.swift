@@ -32,6 +32,7 @@ public struct BusAgent: Decodable, Identifiable, Sendable, Equatable {
   public let animal: MentionTarget.Animal?
 
   public var displayName: String { role ?? name }
+  public var roleName: String? { role }
   public var harness: String { product ?? kind }
   public var machine: String? {
     let label = machineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -179,6 +180,7 @@ public final class AgentsModel {
   public private(set) var lastSeen: Date?
   public private(set) var unavailable = false
   public private(set) var incomplete = false
+  public var query = ""
   private let client: APIClient
   private let features: StudioFeatures
   private var revision = 0
@@ -189,6 +191,34 @@ public final class AgentsModel {
   public init(client: APIClient, features: StudioFeatures) {
     self.client = client
     self.features = features
+  }
+
+  /// Filter agents by name, role, machine, harness, project/namespace, folder, or artifact
+  /// while preserving the project group hierarchy.
+  public var filteredGroups: [AgentGroup] {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !needle.isEmpty else { return groups }
+    return groups.compactMap { group in
+      if group.title.localizedCaseInsensitiveContains(needle)
+        || group.id.localizedCaseInsensitiveContains(needle) {
+        return group
+      }
+      let cards = group.cards.filter { card in
+        let fields = [
+          card.agent.displayName,
+          card.agent.name,
+          card.agent.roleName,
+          card.agent.harness,
+          card.agent.machine,
+          card.agent.namespace,
+          card.agent.activity,
+          card.folder?.name,
+          card.artifact?.title,
+        ].compactMap { $0 }
+        return fields.contains { $0.localizedCaseInsensitiveContains(needle) }
+      }
+      return cards.isEmpty ? nil : AgentGroup(id: group.id, title: group.title, cards: cards)
+    }
   }
 
   /// A failed presence check is different from a live, empty roster. Keep

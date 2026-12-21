@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Empty and populated migration fixtures preserve pooled reservations, allowances, ledger entries and account balances. Member erasure releases only their assigned share. Old code omits the nullable hold fields.",
+  "changes": ["add migrations 0128_ai_member_credits.sql"]
+}

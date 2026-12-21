@@ -1,5 +1,92 @@
 # Changelog
 
+## [0.603.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.603.0...v0.603.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** keep @Assistant universal and remove read-only handle input ([#5584](https://github.com/open-artifacts-ai/open-artifacts/issues/5584)) ([#5588](https://github.com/open-artifacts-ai/open-artifacts/issues/5588)) ([68725af](https://github.com/open-artifacts-ai/open-artifacts/commit/68725af833392763032117be4f6c966c4681b916))
+
+## [0.603.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.602.0...v0.603.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** store per-member credit limits and preserve existing balances ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5582](https://github.com/open-artifacts-ai/open-artifacts/issues/5582)) ([cfd637d](https://github.com/open-artifacts-ai/open-artifacts/commit/cfd637de21d3aa653d7a594c77ea5d58b2dd91d2))
+
+## [0.602.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.601.0...v0.602.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review teammate roles and page visibility in private Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5558](https://github.com/open-artifacts-ai/open-artifacts/issues/5558)) ([109d295](https://github.com/open-artifacts-ai/open-artifacts/commit/109d29554b585ec8e3590ee3b2f1e5861d230f2a))
+
+## [0.601.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.600.0...v0.601.0) (2026-12-21)
+
+
+### Features
+
+* **ios:** Inbox, Library & Agents Web UX parity and native .searchable ([#5493](https://github.com/open-artifacts-ai/open-artifacts/issues/5493) Slice 2) ([#5568](https://github.com/open-artifacts-ai/open-artifacts/issues/5568)) ([a24ed97](https://github.com/open-artifacts-ai/open-artifacts/commit/a24ed97258eba2d312b5f8f42cdf3a246bc16225))
+
+## [0.600.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.599.0...v0.600.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a private owner decision before changing access ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5557](https://github.com/open-artifacts-ai/open-artifacts/issues/5557)) ([2ab06df](https://github.com/open-artifacts-ai/open-artifacts/commit/2ab06df35c1ad5c86e880697bc814f239bf8f6a0))
+* **ios:** Appearance theme picker, Share Extension Liquid Glass & voice/a11y polish ([#5493](https://github.com/open-artifacts-ai/open-artifacts/issues/5493) Slice 4, [#4657](https://github.com/open-artifacts-ai/open-artifacts/issues/4657)) ([#5566](https://github.com/open-artifacts-ai/open-artifacts/issues/5566)) ([7d01428](https://github.com/open-artifacts-ai/open-artifacts/commit/7d0142886b9ded6d7ff7733c4c78c3505c5a2b8b))
+
+## [0.599.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.598.0...v0.599.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review one Trash or Restore action with the real deadline in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5552](https://github.com/open-artifacts-ai/open-artifacts/issues/5552)) ([81714e8](https://github.com/open-artifacts-ai/open-artifacts/commit/81714e8353657fdf4dd61e58bb1b27075a13e284))
+
+## [0.598.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.597.0...v0.598.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a separate owner decision for Trash and Restore ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5551](https://github.com/open-artifacts-ai/open-artifacts/issues/5551)) ([ff9c8ab](https://github.com/open-artifacts-ai/open-artifacts/commit/ff9c8ab20038b943ceca4899d88bb9114f3f6e1f))
+* **ios:** adopt iOS 26 Liquid Glass and native SwiftUI navigation ([#5493](https://github.com/open-artifacts-ai/open-artifacts/issues/5493) Slice 1) ([#5563](https://github.com/open-artifacts-ai/open-artifacts/issues/5563)) ([8a15687](https://github.com/open-artifacts-ai/open-artifacts/commit/8a15687614a902b15546a9c9cdb88b2e893e0a56))
+
+## [0.597.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.596.0...v0.597.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show every signer before private Inbox approval ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5547](https://github.com/open-artifacts-ai/open-artifacts/issues/5547)) ([b084473](https://github.com/open-artifacts-ai/open-artifacts/commit/b08447350acc5dc4816680da913330e167423bd7))
+
+## [0.596.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.595.0...v0.596.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require distinct owner decisions for signing and withdrawal ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5546](https://github.com/open-artifacts-ai/open-artifacts/issues/5546)) ([5c4e10c](https://github.com/open-artifacts-ai/open-artifacts/commit/5c4e10c25128c0641893a1e28f55ce62f5704193))
+
+## [0.595.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.594.0...v0.595.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review private page links and label changes in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5543](https://github.com/open-artifacts-ai/open-artifacts/issues/5543)) ([93e197c](https://github.com/open-artifacts-ai/open-artifacts/commit/93e197c1fb45a95c7c35dfa15161723b46542a9f))
+
+## [0.594.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.593.0...v0.594.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require one owner decision per private page link change ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5540](https://github.com/open-artifacts-ai/open-artifacts/issues/5540)) ([ce4a897](https://github.com/open-artifacts-ai/open-artifacts/commit/ce4a8979266f6e5740462e203287e8931c557265))
+
+## [0.593.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.592.0...v0.593.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** distinguish withdrawing an Ask from removing one placement in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5533](https://github.com/open-artifacts-ai/open-artifacts/issues/5533)) ([cc21f50](https://github.com/open-artifacts-ai/open-artifacts/commit/cc21f50780c68d9867dbf0f57537f530654d2057))
+* **ai:** validate private watch review sources and single-watch stops ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5560](https://github.com/open-artifacts-ai/open-artifacts/issues/5560)) ([124c0ff](https://github.com/open-artifacts-ai/open-artifacts/commit/124c0ff90eed22c50b2bdd9bb57cbcf87bff6258))
+
 ## [0.592.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.591.0...v0.592.0) (2026-12-21)
 
 

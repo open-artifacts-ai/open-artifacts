@@ -192,8 +192,8 @@ struct PresentationTests {
     #expect(Presentation.artifactMeta(memo, now: now) == "Doc · 12m ago")
     // The DoR's four cards, in order.
     #expect(DemoFixtures(now: now).artifacts.map { Presentation.artifactMeta($0, now: now) }
-      == ["Doc · 12m ago", "HTML · 1h ago", "Slides · v4", "HTML · 3h ago"])
-    #expect(Presentation.formatLabel("html") == "HTML")
+      == ["Doc · 12m ago", "Page · 1h ago", "Slides · v4", "Page · 3h ago"])
+    #expect(Presentation.formatLabel("html") == "Page")
     #expect(Presentation.formatLabel("widget") == "Widget")
     #expect(Presentation.versionLabel(4) == "v4 · Current")
     #expect(Presentation.asksForYouLabel(0) == nil)

@@ -11,17 +11,17 @@ struct LibraryFilterTests {
 
   @Test func formatsAndSummary() {
     #expect(LibraryFormat.allCases.map(\.label) ==
-            ["HTML", "Doc", "Slides", "PDF", "Design", "Image", "Markdown", "Code", "CSV", "JSON"])
+            ["Page", "Doc", "Slides", "PDF", "Design", "Image", "Markdown", "Code", "CSV", "JSON"])
     var filters = LibraryFilters()
     #expect(filters.count == 0 && filters.formats.isEmpty)
     filters.toggle(.markdown)
     filters.toggle(.html)
     filters.scope = .shared
-    #expect(filters.summary == ["HTML", "Markdown", "Shared"])
+    #expect(filters.summary == ["Page", "Markdown", "Shared with me"])
     #expect(filters.serverFormat == nil && filters.count == 3)
     filters.remove("Markdown")
     #expect(filters.serverFormat == "html")
-    filters.remove("Shared")
+    filters.remove("Shared with me")
     #expect(filters.scope == .all && filters.count == 1)
     filters.toggle(.html)
     #expect(filters == LibraryFilters())

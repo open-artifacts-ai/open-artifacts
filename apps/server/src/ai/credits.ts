@@ -54,6 +54,12 @@ import {
 import { memberCount } from "../billing/seats.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import {
+  MEMBER_DEBIT,
+  MEMBER_RESERVATION,
+  MEMBER_SETTLEMENT,
+  memberCreditsEnabled,
+} from "./member-credits.js";
 import { models } from "./models.js";
 
 /** Default workspace-level credit scope identifier. */
@@ -866,6 +872,33 @@ export function evaluateAutoReload(
   };
 }
 
+// Keep legacy installs, non-seat plans and in-flight pre-rollout turns on
+// pooled accounting. The rate checks and ledger writes below are shared.
+const POOLED_RESERVATION = `
+  WITH balance AS (
+    SELECT
+      COALESCE((SELECT MAX(0, granted_micro_usd - used_micro_usd) FROM ai_credit_allowances WHERE scope_id = ?2 AND period_key = ?4), 0)
+      + COALESCE((SELECT prepaid_balance_micro_usd FROM ai_credit_accounts WHERE scope_id = ?2), 0)
+      - COALESCE((SELECT SUM(reserved_micro_usd) FROM ai_credit_reservations WHERE scope_id = ?2 AND state = 'active' AND expires_at > ?7), 0) AS available
+  )
+  INSERT INTO ai_credit_reservations (
+    id, scope_id, user_id, period_key, model, reserved_micro_usd, state, created_at, expires_at
+  )
+  SELECT ?1, ?2, ?3, ?4, ?5, MIN(?6, available), 'active', ?7, ?8
+  FROM balance WHERE available > 0`;
+
+const POOLED_SETTLEMENT = `
+  WITH balance AS (
+    SELECT MIN(?7, MAX(0, COALESCE(al.granted_micro_usd - al.used_micro_usd, 0))) AS monthly,
+      COALESCE(ac.prepaid_balance_micro_usd, 0) AS prepaid
+    FROM ai_credit_reservations r
+    LEFT JOIN ai_credit_allowances al ON al.scope_id = r.scope_id AND al.period_key = r.period_key
+    LEFT JOIN ai_credit_accounts ac ON ac.scope_id = r.scope_id
+    WHERE r.id = ?11
+  ), charge AS (
+    SELECT monthly, MIN(?7 - monthly, prepaid) AS extra FROM balance
+  )`;
+
 /** Create a D1-backed HostedAiMeter for the given Worker environment. */
 export function createHostedAiMeter(
   env: Env,
@@ -935,6 +968,13 @@ export function createHostedAiMeter(
         );
       }
 
+      const memberLimit =
+        PLAN_MONTHLY_ALLOWANCE_MICRO_USD[ensured.tier].perMember &&
+        (await memberCreditsEnabled(env))
+          ? ensured.allowanceEligible
+            ? monthlyAllowanceForPlan(ensured.tier)
+            : 0
+          : null;
       const reservationId = `res_${newId()}`;
       const ttlMs =
         input.ttlMs !== undefined && Number.isFinite(input.ttlMs)
@@ -956,22 +996,7 @@ export function createHostedAiMeter(
            WHERE scope_id = ?2 AND state = 'active' AND expires_at <= ?1`,
         ).bind(now, scopeId),
         env.DB.prepare(
-          `INSERT INTO ai_credit_reservations (
-            id, scope_id, user_id, period_key, model, reserved_micro_usd, state, created_at, expires_at
-          )
-          SELECT
-            ?1, ?2, ?3, ?4, ?5,
-            MIN(?6, (
-              COALESCE((SELECT MAX(0, granted_micro_usd - used_micro_usd) FROM ai_credit_allowances WHERE scope_id = ?2 AND period_key = ?4), 0)
-              + COALESCE((SELECT prepaid_balance_micro_usd FROM ai_credit_accounts WHERE scope_id = ?2), 0)
-              - COALESCE((SELECT SUM(reserved_micro_usd) FROM ai_credit_reservations WHERE scope_id = ?2 AND state = 'active' AND expires_at > ?7), 0)
-            )),
-            'active', ?7, ?8
-          WHERE (
-            COALESCE((SELECT MAX(0, granted_micro_usd - used_micro_usd) FROM ai_credit_allowances WHERE scope_id = ?2 AND period_key = ?4), 0)
-            + COALESCE((SELECT prepaid_balance_micro_usd FROM ai_credit_accounts WHERE scope_id = ?2), 0)
-            - COALESCE((SELECT SUM(reserved_micro_usd) FROM ai_credit_reservations WHERE scope_id = ?2 AND state = 'active' AND expires_at > ?7), 0)
-          ) > 0
+          `${memberLimit !== null ? MEMBER_RESERVATION : POOLED_RESERVATION}
           AND (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?2 AND user_id = ?3 AND state = 'active' AND expires_at > ?7) < ?9
           AND (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?2 AND state = 'active' AND expires_at > ?7) < ?10
           AND (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?2 AND user_id = ?3 AND created_at >= ?11) < ?12
@@ -991,6 +1016,7 @@ export function createHostedAiMeter(
           windowStart,
           limits.maxTurnsPerUserPerWindow,
           limits.maxTurnsPerWorkspacePerWindow,
+          ...(memberLimit === null ? [] : [memberLimit]),
         ),
       ]);
 
@@ -1062,6 +1088,28 @@ export function createHostedAiMeter(
         );
       }
 
+      if (memberLimit !== null) {
+        // Never include workspace balances or a purchase action in a member refusal.
+        throw new ApiError(
+          "hosted_ai_credits_exhausted",
+          "There are no credits available for this request.",
+          {
+            remainingMicroUsd: 0,
+            includedRemainingMicroUsd: 0,
+            prepaidBalanceMicroUsd: 0,
+            reservedMicroUsd: 0,
+            includedRemainingCredits: 0,
+            prepaidCredits: 0,
+            totalRemainingCredits: 0,
+            planTier: ensured.tier,
+            periodKey: ensured.periodKey,
+            canTopUp: false,
+            canUpgrade: false,
+            byoHarnessHint: BYO_HARNESS_HINT,
+          } satisfies HostedAiCreditsExhaustedDetails,
+        );
+      }
+
       const snap = await getCreditBalanceSnapshot(env, {
         scopeId,
         now,
@@ -1102,7 +1150,7 @@ export function createHostedAiMeter(
       }
 
       const reservation = await env.DB.prepare(
-        "SELECT id, scope_id, user_id, period_key, reserved_micro_usd, state FROM ai_credit_reservations WHERE id = ?1",
+        "SELECT id, scope_id, user_id, period_key, reserved_micro_usd, member_limit_micro_usd, state FROM ai_credit_reservations WHERE id = ?1",
       )
         .bind(input.reservationId)
         .first<{
@@ -1110,6 +1158,7 @@ export function createHostedAiMeter(
           scope_id: string;
           user_id: string;
           period_key: string;
+          member_limit_micro_usd: number | null;
           reserved_micro_usd: number;
           state: string;
         }>();
@@ -1121,6 +1170,7 @@ export function createHostedAiMeter(
         );
       }
 
+      const memberMetered = reservation.member_limit_micro_usd !== null;
       const idempotencyKey = `turn:${reservation.id}`;
       const ledgerId = `led_${newId()}`;
       const metaJson = JSON.stringify({
@@ -1131,13 +1181,15 @@ export function createHostedAiMeter(
 
       // Single atomic D1 batch transaction:
       // 1. Compute live included-first then prepaid split inside SQLite and
-      //    insert the immutable ledger row ONLY if reservation is still active.
+      //    insert the immutable ledger row only for active or expired holds.
       // 2. Apply exact included delta to ai_credit_allowances.
       // 3. Apply exact prepaid delta to ai_credit_accounts (never below 0).
-      // 4. Mark reservation 'settled'.
+      // 4. Decrement the member share, if any, using the same ledger row.
+      // 5. Mark reservation 'settled'.
       const batch = await env.DB.batch([
         env.DB.prepare(
-          `INSERT OR IGNORE INTO ai_credit_ledger (
+          `${memberMetered ? MEMBER_SETTLEMENT : POOLED_SETTLEMENT}
+          INSERT OR IGNORE INTO ai_credit_ledger (
             id, scope_id, user_id, kind, period_key, model, tariff_version,
             input_tokens, cached_input_tokens, output_tokens,
             amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd,
@@ -1146,24 +1198,9 @@ export function createHostedAiMeter(
           SELECT
             ?1, r.scope_id, r.user_id, 'turn_usage', r.period_key, ?2, ?3,
             ?4, ?5, ?6,
-            -(
-              MIN(?7, MAX(0, COALESCE(al.granted_micro_usd - al.used_micro_usd, 0)))
-              + MIN(
-                  ?7 - MIN(?7, MAX(0, COALESCE(al.granted_micro_usd - al.used_micro_usd, 0))),
-                  COALESCE(ac.prepaid_balance_micro_usd, 0)
-                )
-            ),
-            -MIN(?7, MAX(0, COALESCE(al.granted_micro_usd - al.used_micro_usd, 0))),
-            -MIN(
-              ?7 - MIN(?7, MAX(0, COALESCE(al.granted_micro_usd - al.used_micro_usd, 0))),
-              COALESCE(ac.prepaid_balance_micro_usd, 0)
-            ),
+            -(monthly + extra), -monthly, -extra,
             r.id, ?8, ?9, ?10
-          FROM ai_credit_reservations r
-          LEFT JOIN ai_credit_allowances al
-            ON al.scope_id = r.scope_id AND al.period_key = r.period_key
-          LEFT JOIN ai_credit_accounts ac
-            ON ac.scope_id = r.scope_id
+          FROM ai_credit_reservations r CROSS JOIN charge
           WHERE r.id = ?11 AND r.state IN ('active', 'expired')
           RETURNING id, amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd`,
         ).bind(
@@ -1205,6 +1242,16 @@ export function createHostedAiMeter(
                WHERE id = ?1 AND prepaid_delta_micro_usd < 0
              )`,
         ).bind(ledgerId, now, reservation.scope_id),
+        ...(memberMetered
+          ? [
+              env.DB.prepare(MEMBER_DEBIT).bind(
+                ledgerId,
+                now,
+                reservation.scope_id,
+                reservation.user_id,
+              ),
+            ]
+          : []),
         env.DB.prepare(
           `UPDATE ai_credit_reservations
            SET state = 'settled', settled_at = ?1

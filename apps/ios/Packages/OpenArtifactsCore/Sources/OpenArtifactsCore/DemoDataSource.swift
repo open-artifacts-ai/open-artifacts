@@ -32,6 +32,8 @@ public actor DemoDataSource: StudioDataSource {
     case caughtUp
     /// The Reader page as the voice states draw it behind the composer.
     case voice
+    /// Extended Library list so UI tests can scroll content under the tab bar.
+    case scrollLibrary
     case nativeReader(String)
 
     /// The scenario a `-OADemoScreen` name stands for.
@@ -40,6 +42,7 @@ public actor DemoDataSource: StudioDataSource {
       case let s where s.hasPrefix("m1-"): self = .nativeReader(s)
       case "inbox-swipe": self = .swipe
       case "inbox-empty": self = .caughtUp
+      case "library-scroll": self = .scrollLibrary
       case let s where s.hasPrefix("voice"): self = .voice
       default: self = .standard
       }
@@ -75,7 +78,7 @@ public actor DemoDataSource: StudioDataSource {
     if case .nativeReader(let screen) = scenario {
       threadsByArtifact["a-q4-memo"] = fixtures.readerThreads(screen)
     }
-    artifacts = fixtures.artifacts
+    artifacts = scenario == .scrollLibrary ? fixtures.longLibraryArtifacts : fixtures.artifacts
     folders = fixtures.folders
     folderContents = fixtures.folderContents
   }
@@ -85,6 +88,22 @@ public actor DemoDataSource: StudioDataSource {
   public func snoozeInboxItem(id: String) async throws { dropInboxItem(id) }
 
   public func markInboxDone(ids: [String]) async throws { ids.forEach(dropInboxItem) }
+
+  public func markAllUpdatesRead() async throws {
+    inboxState = InboxResponse(
+      needsYou: inboxState.needsYou,
+      later: inboxState.later,
+      updates: inboxState.updates.map { item in
+        InboxItem(
+          id: item.id, level: item.level, kind: item.kind, artifact: item.artifact,
+          actor: item.actor, text: item.text, excerpt: item.excerpt, href: item.href,
+          createdAt: item.createdAt, readAt: item.readAt ?? now.ISO8601Format()
+        )
+      },
+      cursor: inboxState.cursor,
+      counts: InboxCounts(needsYou: inboxState.counts.needsYou, unreadUpdates: 0)
+    )
+  }
 
   private func dropInboxItem(_ id: String) {
     let wasNeeds = inboxState.needsYou.contains { $0.id == id }
@@ -218,7 +237,7 @@ struct DemoFixtures {
     )
     let needsYou: [InboxItem]
     switch scenario {
-    case .standard, .voice, .nativeReader: needsYou = [ask, mention]
+    case .standard, .voice, .scrollLibrary, .nativeReader: needsYou = [ask, mention]
     case .swipe: needsYou = [ask, swipeRow]
     case .caughtUp: needsYou = []
     }
@@ -336,6 +355,45 @@ struct DemoFixtures {
         currentVersion: 1, createdAt: ago(5000), updatedAt: ago(180), thumbnailUrl: "demo-thumb://roi"
       ),
     ]
+  }
+
+  var longLibraryArtifacts: [ArtifactSummary] {
+    let extras: [(String, String, String, String)] = [
+      ("a-q4-plan", "Q4 Launch Plan", "Release milestones and rollout gates.", "doc"),
+      ("a-pricing", "Pricing Matrix", "Tier breakdown and annual discount table.", "html"),
+      ("a-security", "Security Review", "SOC 2 Type II readiness checklist.", "doc"),
+      ("a-design-sys", "Design Tokens", "Light and dark semantic surface palette.", "html"),
+      ("a-onboarding", "Guided Onboarding", "First-run setup flow for new teams.", "slides"),
+      ("a-retention", "Cohort Retention", "12-month net dollar retention summary.", "doc"),
+      ("a-infra", "Edge Architecture", "Regional failover and storage topology.", "doc"),
+      ("a-support", "Support SLA", "Response targets by workspace tier.", "html"),
+      ("a-mobile", "iOS 26 Readiness", "Liquid Glass adoption and navigation audit.", "doc"),
+      ("a-roadmap", "H1 Product Roadmap", "Prioritized bets across Studio and Bus.", "slides"),
+      ("a-brand", "Brand Guidelines", "Typography, mark usage, and contrast rules.", "html"),
+      ("a-changelog", "December Changelog", "Highlights shipped across desktop and iPhone.", "doc"),
+      ("a-enterprise", "Enterprise FAQ", "SSO, SCIM, and audit export answers.", "doc"),
+      ("a-billing", "Usage Metering", "Monthly seat and storage billing details.", "html"),
+      ("a-api-spec", "Public API Spec", "Endpoints, scopes, and pagination notes.", "doc"),
+      ("a-webhooks", "Webhook Delivery", "Retry cadence and signature verification.", "doc"),
+      ("a-search", "Search Indexing", "Folder-scoped and qualifier query behavior.", "html"),
+      ("a-offline", "Offline Cache", "Read-only saved copies and sync recovery.", "doc"),
+      ("a-voice", "Voice Dictation", "On-device recognition and review states.", "doc"),
+      ("a-share-ext", "Share Extension", "Host sheet handoff and destination picker.", "slides"),
+      ("a-accessibility", "Accessibility Audit", "Dynamic Type, Contrast, and Reduce Motion.", "doc"),
+      ("a-push", "APNs Enrollment", "Quiet Hours and per-workspace push alerts.", "html"),
+      ("a-bus", "Agent Bus Protocol", "Presence, roles, and machine handoffs.", "doc"),
+      ("a-metrics", "Weekly Metrics", "Active workspaces, asks answered, and NPS.", "slides"),
+      ("a-field", "Customer Notes", "Interviews from ten December design partners.", "doc"),
+      ("a-migration", "Schema Migrations", "Additive rollout and zero-downtime policy.", "doc"),
+      ("a-incidents", "Incident Runbook", "Escalation tree and status page templates.", "html"),
+      ("a-retro", "Q4 Retrospective", "Wins, gaps, and carry-forward experiments.", "doc"),
+    ]
+    return artifacts + extras.enumerated().map { index, item in
+      ArtifactSummary(
+        id: item.0, title: item.1, description: item.2, format: item.3, owner: Self.owner,
+        currentVersion: 1, createdAt: ago(Double(10000 + index * 120)), updatedAt: ago(Double(240 + index * 60))
+      )
+    }
   }
 
   var folders: [Folder] {

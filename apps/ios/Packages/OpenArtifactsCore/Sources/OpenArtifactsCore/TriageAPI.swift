@@ -139,6 +139,22 @@ extension APIClient {
     return try Self.decode(SavedSearch.self, data)
   }
 
+  func renameSearch(id: String, name: String) async throws -> SavedSearch {
+    let (data, _) = try await authenticatedRequest(
+      path: "/api/v1/me/inbox/filters/\(try Self.pathSegment(id))",
+      method: "PATCH",
+      body: Self.json(["name": name])
+    )
+    return try Self.decode(SavedSearch.self, data)
+  }
+
+  func deleteSearch(id: String) async throws {
+    _ = try await authenticatedRequest(
+      path: "/api/v1/me/inbox/filters/\(try Self.pathSegment(id))",
+      method: "DELETE"
+    )
+  }
+
   /// Never trust a stale row or a truncated search excerpt for confirmation.
   func ownAsk(_ item: InboxItem) async throws -> CommentAsk {
     guard item.isOwnOpenAsk, let artifact = item.artifact, let target = item.withdrawTarget else {

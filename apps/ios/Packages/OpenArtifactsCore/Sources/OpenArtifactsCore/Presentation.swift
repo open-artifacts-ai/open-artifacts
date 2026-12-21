@@ -87,7 +87,7 @@ public enum Presentation {
 
   public static func formatLabel(_ format: String) -> String {
     switch format.lowercased() {
-    case "html": return "HTML"
+    case "html": return "Page"
     case "doc": return "Doc"
     case "slides": return "Slides"
     case "markdown", "md": return "Markdown"
