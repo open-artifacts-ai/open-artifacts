@@ -60,6 +60,94 @@ describe("ArtifactRuntime docs", () => {
     expect(await s.get("other", "b")).toBeNull();
   });
 
+  it("deletes exactly one reviewed owner record, never a later replacement (#5429)", async () => {
+    const s = stubFor();
+    let now = 1_700_000_000_000;
+    await inDo(s, (i) => {
+      i.now = () => now;
+    });
+    const original = await s.set("votes", "one", { n: 2 }, "u:1");
+    await s.set("votes", "two", { n: 2 }, "u:1");
+    const reviewed = now + 1;
+    const deadline = now + 60_000;
+    const remove = (
+      doc: DataDoc = original,
+      actor = "u:1",
+      at = reviewed,
+      end = deadline,
+    ) =>
+      s.deleteReviewedRecord(
+        "votes",
+        "one",
+        actor,
+        { collection: "votes", ...doc },
+        at,
+        end,
+      );
+    expect(await codeOf(remove())).toBe("conflict");
+    now += 2;
+    expect(await codeOf(remove(original, "u:1", reviewed, now))).toBe(
+      "conflict",
+    );
+    expect(await codeOf(remove(original, "u:1", now - 2))).toBe("conflict");
+    expect(await codeOf(remove(original, "u:2"))).toBe("conflict");
+    for (const override of [
+      { id: "two" },
+      { collection: "other" },
+      { updatedBy: "u:2" },
+      { data: { n: 1 } },
+      { updatedAt: "" },
+      { outsider: true as const },
+    ])
+      expect(await codeOf(remove({ ...original, ...override }))).toBe(
+        "conflict",
+      );
+    expect(await s.get("votes", "one")).toEqual(original);
+    const results = await Promise.allSettled([remove(), remove()]);
+    expect(results.filter((x) => x.status === "fulfilled")).toEqual([
+      { status: "fulfilled", value: true },
+    ]);
+    expect(await s.get("votes", "one")).toBeNull();
+    expect((await s.get("votes", "two"))?.data).toEqual({ n: 2 });
+    const replacement = await s.set("votes", "one", { n: 2 }, "u:1");
+    expect(await codeOf(remove())).toBe("conflict");
+    expect(await s.get("votes", "one")).toEqual(replacement);
+  });
+
+  it("refuses ambiguous raw JSON, outsider data and same-timestamp changes (#5429)", async () => {
+    const s = stubFor();
+    let now = 1_700_000_000_000;
+    await inDo(s, (i) => {
+      i.now = () => now;
+    });
+    const prior = await s.set("votes", "one", { n: 2 }, "u:1");
+    await s.set("votes", "one", { n: 3 }, "u:1");
+    await s.setRaw("votes", "two", '{"n":1,"n":2}', "u:1");
+    await s.set("votes", "three", { n: 2 }, "u:1", true);
+    now += 2;
+    for (const record of [
+      prior,
+      await s.get("votes", "two"),
+      await s.get("votes", "three"),
+    ]) {
+      if (!record) throw Error();
+      const { outsider: _, ...expected } = record;
+      expect(
+        await codeOf(
+          s.deleteReviewedRecord(
+            "votes",
+            record.id,
+            "u:1",
+            { collection: "votes", ...expected },
+            now - 1,
+            now + 1,
+          ),
+        ),
+      ).toBe("conflict");
+      expect(await s.get("votes", record.id)).not.toBeNull();
+    }
+  });
+
   it("rejects a stale guarded patch even at the same timestamp and never revives a deleted record", async () => {
     const s = stubFor();
     const current = await s.set("votes", "one", { n: 2 }, "u:1");

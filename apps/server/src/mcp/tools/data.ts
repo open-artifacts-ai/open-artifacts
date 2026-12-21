@@ -267,6 +267,8 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_delete"),
     (i) =>
       guard(async () => {
+        // A hosted call must never inherit ordinary MCP's unconditional delete.
+        if (t.agent?.hosted) throw new ApiError("not_found", "Not found");
         const { s, creator } = await storeOf(t, i.id, "data.write");
         await freeDataCap(t.env, s, i.collection, i.docId, false, creator);
         const touch = await agentTouch(
