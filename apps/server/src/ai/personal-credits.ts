@@ -1,8 +1,14 @@
-import { type Member, PersonalAiCreditsSchema } from "@oa/shared";
+import {
+  HOSTED_AI_FLAG,
+  type Member,
+  PersonalAiCreditsSchema,
+} from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { billingOn } from "../billing/plan.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
+import { isOutsideUser } from "../services/mention-guards.js";
 import {
   DEFAULT_CREDIT_SCOPE,
   monthlyAllowanceForPlan,
@@ -16,6 +22,10 @@ export async function personalAiCredits(env: Env, user: Member, epoch: number) {
   if (
     !billingOn(env) ||
     !canConnect(user) ||
+    isOutsideUser(env, user) ||
+    !(await runtimeFlags(env, user, undefined, { allowStale: false }))[
+      HOSTED_AI_FLAG
+    ] ||
     !(await memberCreditsEnabled(env))
   )
     throw hidden();

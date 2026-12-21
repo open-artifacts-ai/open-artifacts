@@ -854,6 +854,8 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   "site.upsert": () => "Pointed a custom domain at an artifact",
   "site.delete": () => "Stopped serving a custom domain",
   "settings.change": (e) => {
+    if (e.detail?.creditAssignment === true)
+      return "Assigned prepaid AI credits";
     if (e.detail?.optoutRemoved === true)
       return "Removed an email opt-out for outside shares";
     if (e.detail?.loginDomains !== undefined)

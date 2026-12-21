@@ -43,6 +43,7 @@ import {
   monthlyCreditsForPlan,
   updateAutoReloadConfig,
 } from "../src/ai/credits.js";
+import { personalAiCredits } from "../src/ai/personal-credits.js";
 import { createPat } from "../src/auth/pat.js";
 import {
   ingestConfirmedAiTopups,
@@ -50,6 +51,7 @@ import {
 } from "../src/billing/ai-credits-sync.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
+import { getUserWithEpoch } from "../src/services/users.js";
 import { TEST_BROKER_KEY } from "./auth-helpers.js";
 import { cachePlan, clearBilling, send } from "./billing-helpers.js";
 import { login } from "./helpers.js";
@@ -2323,6 +2325,90 @@ describe("per-member Team and Business limits (#5579)", () => {
       resetsAt: Date.UTC(2027, 1, 1),
     });
   });
+  it("hides private balances from outside, unbilled and stale sessions", async () => {
+    const e = enabled();
+    for (const over of [
+      { AUTH_DOMAINS: "other.example.com" },
+      { TIER: "solo" },
+      { TIER: "trial" },
+    ]) {
+      const res = await send({}, R.myAiCredits, member.cookie, {
+        e: hostedEnv({ ...e, ...over }),
+      });
+      expect(res.status).toBe(404);
+    }
+    const live = await getUserWithEpoch(e, member.userId, { cookie: true });
+    if (!live) throw Error("missing user");
+    await expect(
+      personalAiCredits(e, live.user, live.sessionEpoch + 1),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      personalAiCredits(
+        hostedEnv({ ...e, FLAG_OVERRIDES: "ai.member_credits=true" }),
+        live.user,
+        live.sessionEpoch,
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
+    const invite = await login(newId() + "@example.com", "member");
+    expect((await send({}, R.myAiCredits, invite.cookie, { e })).status).toBe(
+      404,
+    );
+    const pending = await getUserWithEpoch(e, invite.userId, { cookie: true });
+    if (!pending) throw Error("missing invitee");
+    await env.DB.prepare(
+      "UPDATE users SET last_seen_at=?, erase_claimed_at=? WHERE id=?",
+    )
+      .bind(Date.now(), Date.now(), invite.userId)
+      .run();
+    await expect(
+      personalAiCredits(e, pending.user, pending.sessionEpoch),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+  it("honors explicit overrides during a flag outage but never falls back to a pooled balance", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 503 }));
+    const e = hostedEnv({
+      ...enabled(),
+      QUONFIG_SDK_KEY: "credit-view-outage",
+    });
+    expect((await send({}, R.myAiCredits, member.cookie, { e })).status).toBe(
+      200,
+    );
+    const unavailable = hostedEnv({
+      ...e,
+      FLAG_OVERRIDES: undefined,
+      QUONFIG_SDK_KEY: "credit-view-unavailable",
+    });
+    const response = await send({}, R.myAiCredits, member.cookie, {
+      e: unavailable,
+    });
+    expect([404, 503]).toContain(response.status);
+    expect(await response.text()).not.toContain("availableMicroUsd");
+    expect(fetch).toHaveBeenCalled();
+  });
+  it("shows a business member's allowance and hides it on suspension", async () => {
+    const e = hostedEnv({ ...enabled(), TIER: "business" });
+    const ok = await send({}, R.myAiCredits, member.cookie, { e });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({
+      monthlyAllowanceMicroUsd: 5000000,
+    });
+    await cachePlan(
+      {
+        tier: "business",
+        status: "suspended",
+        trialEndsAt: null,
+        graceUntil: null,
+        version: 1,
+      },
+      DEC_2026,
+      e,
+    );
+    expect((await send({}, R.myAiCredits, member.cookie, { e })).status).toBe(
+      404,
+    );
+  });
   it("shows a workspace ceiling without exposing the workspace balance", async () => {
     await meter().getBalance();
     await env.DB.prepare(
@@ -2351,6 +2437,12 @@ describe("per-member Team and Business limits (#5579)", () => {
       DEC_2026,
       e,
     );
+    const response = await send({}, R.myAiCredits, member.cookie, { e });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      monthlyAllowanceMicroUsd: 0,
+      availableMicroUsd: 25000,
+    });
     const service = createHostedAiMeter(e);
     await expect(
       service.reserveTurn({ userId: owner.userId }),

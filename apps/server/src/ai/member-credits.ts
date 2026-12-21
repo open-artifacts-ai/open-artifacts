@@ -4,6 +4,10 @@ import type { Env } from "../env.js";
 import { runtimeFlagsDetailed } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 
+export const CREDIT_MEMBER = `${BILLED_MEMBER} AND erased_at IS NULL AND erase_claimed_at IS NULL
+  AND NOT (EXISTS(SELECT 1 FROM directory_state WHERE key='sync.state' AND value='customer_mismatch')
+    AND EXISTS(SELECT 1 FROM identities WHERE user_id=users.id AND provider='google' AND directory_bound=1))`;
+
 // Resolve once per reservation against the install, independent of the member
 // or entry point. Falling back to shared spend during an outage would allow
 // members to use unassigned prepaid funds.
@@ -52,7 +56,10 @@ balances AS (
       WHERE l.scope_id = q.scope AND l.user_id = q.member
         AND l.period_key = q.period AND l.kind = 'turn_usage'
     ), 0)) AS monthlyLeft,
-    COALESCE(a.remaining_micro_usd, 0) AS assignedLeft, h.mine, h.assigned
+    CASE WHEN a.revision='released' AND q.omit_id IS NOT NULL THEN
+      h.assigned + COALESCE((SELECT held_prepaid_micro_usd FROM ai_credit_reservations
+        WHERE id=q.omit_id AND state='active' AND expires_at>q.now_ms),0)
+    ELSE COALESCE(a.remaining_micro_usd, 0) END AS assignedLeft, h.mine, h.assigned
   FROM req q CROSS JOIN holds h
   LEFT JOIN ai_credit_allowances al ON al.scope_id = q.scope AND al.period_key = q.period
   LEFT JOIN ai_credit_accounts ac ON ac.scope_id = q.scope
@@ -78,7 +85,7 @@ export const MEMBER_RESERVATION = `
     ?14, MIN(prepaid, MAX(0, ?6 - included))
   FROM budget
   WHERE included + prepaid > 0
-    AND EXISTS (SELECT 1 FROM users WHERE id = ?3 AND ${BILLED_MEMBER})`;
+    AND EXISTS (SELECT 1 FROM users WHERE id = ?3 AND ${CREDIT_MEMBER})`;
 
 // Settlement may exceed an estimate, or arrive after expiry. Recompute the
 // remaining share excluding this hold, protecting all other live holds.
@@ -96,7 +103,7 @@ export const MEMBER_DEBIT = `
   UPDATE ai_credit_allocations SET remaining_micro_usd = remaining_micro_usd + (
     SELECT prepaid_delta_micro_usd FROM ai_credit_ledger WHERE id = ?1
   ), updated_at = ?2, revision = ?1
-  WHERE scope_id = ?3 AND user_id = ?4
+  WHERE scope_id = ?3 AND user_id = ?4 AND revision!='released'
     AND EXISTS (SELECT 1 FROM ai_credit_ledger WHERE id = ?1 AND prepaid_delta_micro_usd < 0)`;
 
 // Projection for the signed-in member only. A workspace ceiling can limit
@@ -112,4 +119,4 @@ export const PERSONAL_BALANCE = `
       WHERE scope_id=?1 AND user_id=?2 AND state='active' AND expires_at>?5),0) AS reservedMicroUsd,
     (included + prepaid < MAX(0,monthlyLeft-mine) + MAX(0,assignedLeft-assigned)) AS limited
   FROM balances CROSS JOIN budget
-  WHERE EXISTS (SELECT 1 FROM users WHERE id=?2 AND session_epoch=?6 AND ${BILLED_MEMBER})`;
+  WHERE EXISTS (SELECT 1 FROM users WHERE id=?2 AND session_epoch=?6 AND ${CREDIT_MEMBER})`;
