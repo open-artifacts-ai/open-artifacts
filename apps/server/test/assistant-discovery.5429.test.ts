@@ -91,7 +91,6 @@ const pending = new Set([
   "artifact_data_delete",
   "withdraw_ask",
   "remove_ask_slot",
-  "bus_role_propose",
   "fetch",
   "set_status",
   "follow",

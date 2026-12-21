@@ -1340,3 +1340,180 @@ it("keeps the bus tools out of disabled turns and their descriptions free of inf
     /cloudflare|workers ai|ai gateway|\bd1\b|\br2\b/i,
   );
 });
+
+const reviewFlags = `${search},ai.guarded_authoring=true,asks.system=true`;
+const request = {
+  action: "set",
+  name: "Lead",
+  agent: "Product",
+  namespace: "project",
+};
+async function proposeRole(
+  s: Scene,
+  origin: Awaited<ReturnType<typeof thread>>,
+  options = reviewFlags,
+  args: object = request,
+) {
+  const auth = await mintHostedAiJobCaller(e, s.userId);
+  if (!auth) throw Error("missing user");
+  const call = {
+    name: "call_tool",
+    arguments: { name: "bus_role_propose", source: "oa", args },
+  };
+  const model = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        {
+          name: "search_tools",
+          arguments: { query: "bus_role_propose", source: "oa" },
+        },
+        call,
+        call,
+      ],
+    })
+    .mockResolvedValue({ response: "Done." });
+  const env = { ...e, AI: ai(model), FLAG_OVERRIDES: options };
+  const turn = await runHostedAiTurn({
+    ...auth,
+    ...origin,
+    env,
+    entryPoint: "doc_ask",
+    prompt: "Please propose a role.",
+    skipRateLimit: true,
+  });
+  const outputs: string[] = model.mock.calls[1][1].messages
+    .filter((m: { role: string }) => m.role === "tool")
+    .map((m: { content: string }) => m.content);
+  return { outputs, turn, env };
+}
+
+it("offers only an Inbox role decision, never the secret or an immediate role", async () => {
+  const s = await scene();
+  const origin = await thread(s);
+  const { outputs, turn, env } = await proposeRole(s, origin);
+  expect(outputs[0]).toContain("Inbox");
+  expect(outputs.join(" ")).not.toMatch(
+    /confirmUrl|\/bus\/roles|\bsecret\b|Laptop/,
+  );
+  expect(JSON.parse(outputs[1] ?? "")).toEqual({
+    ok: true,
+    output: { requested: true, changed: false },
+  });
+  expect(JSON.parse(outputs[2] ?? "").ok).toBe(false);
+  expect(turn.effects.workspaceWrites).toBe(1);
+  // A later turn cannot stack another decision behind the first one.
+  const second = await proposeRole(s, origin, reviewFlags, {
+    ...request,
+    name: "Other",
+  });
+  expect(JSON.parse(second.outputs[1] ?? "").ok).toBe(false);
+  expect(await s.hub.listRoles()).toEqual([]);
+  const { proposals } = await s.hub.listRoleProposals();
+  expect(proposals).toHaveLength(1);
+  const id = proposals[0]?.id;
+  if (!id) throw Error("missing request");
+  const row = () =>
+    env.DB.prepare(
+      "select status,payload_json from ask_effects where id=? and actor_id=? and kind='bus_role_handover'",
+    )
+      .bind(`role_${id}`, s.userId)
+      .first();
+  expect(await row()).toMatchObject({
+    status: "pending",
+    payload_json: expect.stringContaining("Product"),
+  });
+  const confirm = () =>
+    api(
+      app as never,
+      R.busRoleProposal(id),
+      s.cookie,
+      { method: "POST", body: { decision: "confirm" } },
+      env,
+    );
+  expect((await confirm()).status).toBe(200);
+  expect((await row())?.status).not.toBe("pending");
+  expect((await confirm()).status).toBe(409);
+  expect(await s.hub.listRoles()).toMatchObject([{ name: "Lead" }]);
+  s.d.close();
+});
+
+it.each(["ai.tool_search", "ai.guarded_authoring", "asks.system"])(
+  "denies role proposals without %s",
+  async (flag) => {
+    const s = await scene();
+    await proposeRole(
+      s,
+      await thread(s),
+      reviewFlags.replace(`${flag}=true`, `${flag}=false`),
+    );
+    expect((await s.hub.listRoleProposals()).proposals).toHaveLength(0);
+    s.d.close();
+  },
+);
+
+it.each(["signout", "flags", "new role", "shared"])(
+  "refuses approval after %s",
+  async (change) => {
+    const s = await scene();
+    const origin = await thread(s);
+    const { env } = await proposeRole(s, origin);
+    const proposal = (await s.hub.listRoleProposals()).proposals[0];
+    if (!proposal) throw Error("missing request");
+    if (change === "signout")
+      await e.DB.prepare(
+        "update users set session_epoch=session_epoch+1 where id=?",
+      )
+        .bind(s.userId)
+        .run();
+    if (change === "shared")
+      await e.DB.prepare("update artifacts set visibility='public' where id=?")
+        .bind(origin.artifactId)
+        .run();
+    if (change === "flags")
+      env.FLAG_OVERRIDES = reviewFlags.replace(
+        "asks.system=true",
+        "asks.system=false",
+      );
+    if (change === "new role") {
+      const agent = (await s.hub.snapshot()).agents[0];
+      if (!agent) throw Error("missing peer");
+      expect((await s.hub.putRole("project", "Other", agent.id)).ok).toBe(true);
+    }
+    const answer = await api(
+      app as never,
+      R.busRoleProposal(proposal.id),
+      s.cookie,
+      { method: "POST", body: { decision: "confirm" } },
+      env,
+    );
+    expect(answer.ok).toBe(false);
+    expect((await s.hub.listRoles()).map((r) => r.name)).toEqual(
+      change === "new role" ? ["Other"] : [],
+    );
+    s.d.close();
+  },
+);
+
+it("rejects cross-project requests and proposals that would vacate another role", async () => {
+  const s = await scene();
+  const origin = await thread(s);
+  await e.DB.prepare("UPDATE artifacts SET linked_agent_identity=? WHERE id=?")
+    .bind(
+      JSON.stringify({
+        namespace: "other",
+        kind: "codex",
+        identityId: newId(),
+        name: "Product",
+      }),
+      origin.artifactId,
+    )
+    .run();
+  await proposeRole(s, origin);
+  const peer = (await s.hub.snapshot()).agents[0];
+  if (!peer) throw Error("missing peer");
+  expect((await s.hub.putRole("project", "Other", peer.id)).ok).toBe(true);
+  await proposeRole(s, await thread(s));
+  expect((await s.hub.listRoleProposals()).proposals).toEqual([]);
+  s.d.close();
+});

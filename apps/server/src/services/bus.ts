@@ -41,6 +41,7 @@ import {
   type RoleCard,
   type RoleTransferCounts,
 } from "@oa/shared";
+import { activeRoleSource, roleSource } from "../ai/bus-role-access.js";
 import type { Cred } from "../auth/cred.js";
 import type { LinkReport, LinkVerdictArgs } from "../bus/link-creds.js";
 import type {
@@ -2812,6 +2813,8 @@ async function credentialGone(
   userId: string,
   credential: string,
 ): Promise<boolean> {
+  if (credential.startsWith("a:"))
+    return !(await activeRoleSource(env, userId, credential));
   const id = credential.slice(2);
   if (credential.startsWith("t:")) {
     const row = await stmt(
@@ -2892,6 +2895,7 @@ export async function proposeBusRole(
   input: BusRoleProposeInput,
   /** The PAT or OAuth grant the request authenticated with (#1403): revoking it expires the proposal. */
   via?: Via,
+  assistant?: { page: string; epoch: number; committed(): void },
 ): Promise<{ proposal: BusRoleProposal; confirmUrl: string }> {
   if (input.action === "set" && input.agent === undefined)
     throw new ApiError("bad_request", "agent is required to set a role", {
@@ -2902,6 +2906,11 @@ export async function proposeBusRole(
       field: "agent",
     });
   const hub = await proposalHub(env, userId);
+  const key = assistant
+    ? roleSource(assistant.epoch, assistant.page, input.namespace)
+    : undefined;
+  if (key && (via || !(await activeRoleSource(env, userId, key))))
+    throw new ApiError("not_found", "Not found");
   const secret = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
   const r = await roleCall(
     hub.proposeRole(
@@ -2910,11 +2919,12 @@ export async function proposeBusRole(
         namespace: input.namespace,
         name: input.name,
         agent: input.agent ?? null,
-        credential: via ? viaKey(via) : null,
+        credential: key ?? (via ? viaKey(via) : null),
       },
       await sha256Hex(secret),
     ),
   );
+  if (r.ok) assistant?.committed();
   await auditExpired(env, userId, r.expired);
   if (!r.ok) {
     if (r.reason === "invalid")
@@ -2950,7 +2960,9 @@ export async function proposeBusRole(
   await recordBusSystemAsk(env, userId, p);
   return {
     proposal: p,
-    confirmUrl: `${appOrigin(env)}${ROLE_CONFIRM_PATH}#${secret}`,
+    confirmUrl: assistant
+      ? ""
+      : `${appOrigin(env)}${ROLE_CONFIRM_PATH}#${secret}`,
   };
 }
 
