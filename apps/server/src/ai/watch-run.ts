@@ -260,17 +260,34 @@ export async function runWatch(
       // Consume this event once. A later top-up must never replay it.
       // Keep the watch eligible for the next distinct event.
       reason = null;
-      if ((await active()) && (await liveTask(env, row)))
-        await noteMissedTurn(env, {
-          userId: row.owner,
-          artifactId: row.destination,
-          threadId: row.thread,
-          model,
-          source: row.event,
-          delivery: [row.id, delivery],
-          reason: e.reason,
-          now: Date.now(),
-        });
+      if (!(await active())) return;
+      try {
+        if (!(await liveTask(env, row))) {
+          reason = "access";
+          return;
+        }
+      } catch (check) {
+        if (check instanceof WatchPaused) return;
+        if (
+          check instanceof ApiError &&
+          ["not_found", "forbidden", "comments_off"].includes(check.code)
+        ) {
+          reason = "access";
+          return;
+        }
+        throw check;
+      }
+      if (!(await active())) return;
+      await noteMissedTurn(env, {
+        userId: row.owner,
+        artifactId: row.destination,
+        threadId: row.thread,
+        model,
+        source: row.event,
+        delivery: [row.id, delivery],
+        reason: e.reason,
+        now: Date.now(),
+      });
       return;
     }
     if (e instanceof WatchPaused) {

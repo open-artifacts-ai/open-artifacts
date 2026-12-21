@@ -14,6 +14,8 @@ import {
   R,
 } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { noteMissedTurn } from "../src/ai/continuation-notice.js";
+import { ensureScopeAndAllowance } from "../src/ai/credits.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -269,6 +271,54 @@ describe("GET /api/v1/desktop/feed: what it holds (#4270)", () => {
     expect(Number.isNaN(Date.parse(item?.createdAt ?? ""))).toBe(false);
     expect(f.counts.asks).toBeGreaterThanOrEqual(1);
     expect(f.cursor.length).toBeGreaterThan(0);
+  });
+
+  it("keeps a missed continuation in one private Inbox across a new grant, never the desktop feed", async () => {
+    const id = await mkPage(me, [mate]);
+    const threadId = await typesThread(me, id, "Continue here");
+    const now = Date.now();
+    const event = {
+      userId: me.userId,
+      artifactId: id,
+      threadId,
+      source: "answer",
+      model: "test",
+      delivery: [newId()],
+      reason: "reserved",
+      now,
+    } as const;
+    const record = () =>
+      noteMissedTurn(E, { ...event, delivery: [...event.delivery] });
+    await record();
+    const rows = async () =>
+      (
+        await E.DB.prepare(
+          "SELECT user_id,key,excerpt,created_at FROM inbox_items WHERE artifact_id=?",
+        )
+          .bind(id)
+          .all()
+      ).results;
+    const saved = await rows();
+    expect(saved).toEqual([
+      {
+        user_id: me.userId,
+        key: expect.stringMatching(/^assistant-limit:answer:reserved:/),
+        excerpt: "Assistant couldn’t complete this request.",
+        created_at: now,
+      },
+    ]);
+    await ensureScopeAndAllowance(
+      { ...E, HOSTED: "1" },
+      { now: now + 32 * 86400000, tierOverride: "team", seatCountOverride: 2 },
+    );
+    await record();
+    expect(await rows()).toEqual(saved);
+    expect(on(await feed(me), id)).toEqual([]);
+    expect(on(await feed(mate), id)).toEqual([]);
+    await agentReplies(mate, id, threadId, "A real reply.");
+    expect(on(await feed(me), id)).toMatchObject([
+      { kind: "reply", text: "A real reply." },
+    ]);
   });
 
   it("an agent's reply in a thread the caller typed in shows; a person's reply does not", async () => {
