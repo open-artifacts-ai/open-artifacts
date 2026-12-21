@@ -289,10 +289,12 @@ struct ShareSheetView: View {
   @ViewBuilder private var form: some View {
     let revision = model.choices.revision
     if let item = model.item { ItemRow(item: item, source: model.sourceApp) }
-    OASegmented(
-      items: [.init(tag: ShareModel.Mode.newArtifact, title: "New artifact"), .init(tag: .attach, title: "Attach to page")],
-      selection: $model.mode
-    )
+    Picker("Destination mode", selection: $model.mode) {
+      Text("New artifact").tag(ShareModel.Mode.newArtifact)
+      Text("Attach to page").tag(ShareModel.Mode.attach)
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
     VStack(spacing: 7) {
       ShareRow(label: "Workspace") {
         Menu {
