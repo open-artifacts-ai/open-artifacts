@@ -83,7 +83,6 @@ const pending = new Set([
   "set_visibility",
   "delete_artifact",
   "undelete_artifact",
-  "artifact_data_delete",
   "withdraw_ask",
   "remove_ask_slot",
   "fetch",

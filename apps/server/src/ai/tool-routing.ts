@@ -20,6 +20,7 @@ import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import { forgetAvailable } from "./memory-forget.js";
 import { isMove, movePreviewTool } from "./move-preview.js";
 import { recordCreationTool } from "./record-create.js";
+import { deleteInput } from "./record-delete.js";
 import { restoreAvailable } from "./restore.js";
 import {
   type CatalogTool,
@@ -78,6 +79,20 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "mcp" && t.name === "artifact_data_delete") {
+      const description =
+        "Request one private Inbox decision to delete a single record written by the owner on the current unshared page. First call artifact_data_get in this turn. Pass pageVersion as expectedVersion and doc.updatedAt as expectedUpdatedAt. Only the owner can approve. Do not copy private values into replies.";
+      return ctx.artifactId && restoreAvailable(flags)
+        ? [
+            {
+              ...t,
+              description,
+              summary: description,
+              schema: () => schemaFor(deleteInput),
+            },
+          ]
+        : [];
+    }
     if (t.registry === "mcp" && t.name === "design_undo") {
       const description =
         "Request an owner-only Inbox review to undo one to eight ordinary labels changed together on this private Design page. Supply the change version and a new UUID requestId. Do not copy labels into replies. Only the owner can approve.";
