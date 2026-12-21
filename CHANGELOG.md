@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.597.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.596.0...v0.597.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show every signer before private Inbox approval ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5547](https://github.com/open-artifacts-ai/open-artifacts/issues/5547)) ([b084473](https://github.com/open-artifacts-ai/open-artifacts/commit/b08447350acc5dc4816680da913330e167423bd7))
+
 ## [0.596.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.595.0...v0.596.0) (2026-12-21)
 
 
