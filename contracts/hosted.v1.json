@@ -9,6 +9,9 @@
     "AI": {
       "type": "ai"
     },
+    "AI_GATEWAY_ID": {
+      "type": "plain_text"
+    },
     "APP_HOST": {
       "type": "plain_text"
     },
@@ -105,6 +108,12 @@
       "type": "ratelimit"
     },
     "RL_DIRECTORY": {
+      "type": "ratelimit"
+    },
+    "RL_GITHUB_READ": {
+      "type": "ratelimit"
+    },
+    "RL_GITHUB_WEBHOOK": {
       "type": "ratelimit"
     },
     "RL_HOOKS": {
@@ -954,6 +963,17 @@
         "agents.hosted_ai",
         "ai.tool_search",
         "ai.workspace_reads"
+      ]
+    },
+    "GET /api/v1/ai/pdf/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.tool_search",
+        "ai.workspace_reads",
+        "artifacts.pdf_export"
       ]
     },
     "GET /api/v1/ai/watches": {

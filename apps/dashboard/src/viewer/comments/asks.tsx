@@ -287,6 +287,14 @@ export function asksForMe(threads: readonly CommentThread[]): string[] {
     .map((t) => t.id);
 }
 
+/** Open threads containing an ask (unanswered or answered/selected), in the given order. */
+export function openAsks(threads: readonly CommentThread[]): string[] {
+  return threads
+    .filter((t) => t.status === "open")
+    .filter((t) => t.comments.some((c) => Boolean(c.ask)))
+    .map((t) => t.id);
+}
+
 /**
  * The next unanswered ask for the viewer after `fromId`, in page order (whole-page
  * asks, then by position, then earlier text), wrapping. Never `fromId` itself.

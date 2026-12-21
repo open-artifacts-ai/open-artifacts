@@ -1,21 +1,21 @@
 import {
   AI_GUARDED_AUTHORING_FLAG,
   AI_WORKSPACE_READS_FLAG,
+  ANALYTICS_MCP_TRACKING_FLAG,
   ArtifactDataUpdateInputSchema,
   type DataDoc,
   HOSTED_AI_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
 import { z } from "zod";
+import { capOfCaller } from "../auth/authz.js";
 import { capsOf, dataWriteCreates } from "../auth/policy.js";
-import { requireFreeData } from "../billing/caps.js";
-import { recordDataCreator } from "../billing/creators.js";
 import { ApiError } from "../http/errors.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
-import { store } from "../mcp/tools/data.js";
+import { createServer } from "../mcp/server.js";
 import { authorizePage, refuseMemoryWrite } from "../page-reads/index.js";
-import { runtimeCall } from "../runtime/do.js";
 import { currentAuthor, unavailable } from "./author-access.js";
+import { callRegisteredTool } from "./mcp-handler.js";
 import type { HostedAiToolContext } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
@@ -105,7 +105,7 @@ export async function updateRecord(
     docId,
     patch: raw.patch,
   });
-  const { user, caller } = fresh;
+  const { user } = fresh;
   const { env } = ctx;
   // An owner cannot read a sealed note with artifact_data_get. Return the
   // Memory refusal before suggesting a retry that can never succeed.
@@ -140,7 +140,13 @@ export async function updateRecord(
     )
   )
     throw new ApiError("bad_request", "Patch one to eight scalar fields only.");
-  const verify = async () => {
+  if (
+    !ctx.agent.hosted ||
+    capOfCaller(ctx.caller) !== null ||
+    capOfCaller(fresh.caller) !== null
+  )
+    throw unavailable();
+  const verify = async (caller: HostedAiToolContext["caller"]) => {
     const p = await authorizePage(env, caller, id, "data.write");
     if (p.sealed || !capsOf(p.artifact.capabilities).db) throw unavailable();
     if (p.artifact.currentVersion !== expectedVersion)
@@ -150,28 +156,57 @@ export async function updateRecord(
       );
     return dataWriteCreates(p.level);
   };
-  const creator = await verify();
-  const runtime = await store({ env, caller }, id, "data.write");
-  await requireFreeData(
+  await verify(ctx.caller);
+  const creator = await verify(fresh.caller);
+  let updatedAt: string | undefined;
+  let claimed = false;
+  const server = createServer({
     env,
-    () => runtimeCall(() => runtime.capUsage(collection, docId)),
-    false,
-    !creator,
-  );
-  if ((await verify()) !== creator) throw unavailable();
-  const result = await runtimeCall(() =>
-    runtime.update(
-      collection,
-      docId,
-      patch,
-      `u:${user.id}`,
-      false,
-      undefined,
-      read.doc,
-    ),
-  );
-  // The record is durable even if follow-up accounting fails.
-  ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
-  if (creator) await recordDataCreator(env, user.id, Date.now());
-  return { updated: true, updatedAt: result.updatedAt };
+    user,
+    agent: ctx.agent,
+    exec: ctx.exec,
+    sessionEpoch: fresh.sessionEpoch,
+    flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+    assistantRecord: {
+      async claim(input, counted) {
+        if (
+          claimed ||
+          counted !== creator ||
+          input.id !== id ||
+          input.collection !== collection ||
+          input.docId !== docId ||
+          input.activity !== undefined ||
+          JSON.stringify(input.patch) !== JSON.stringify(patch)
+        )
+          throw unavailable();
+        claimed = true;
+        const current = await currentAuthor(ctx);
+        if (
+          !enabled(current.flags) ||
+          current.fresh.sessionEpoch !== fresh.sessionEpoch ||
+          capOfCaller(current.fresh.caller) !== null ||
+          (await verify(current.fresh.caller)) !== creator
+        )
+          throw unavailable();
+        return read.doc;
+      },
+      committed(at) {
+        // The record is durable even if follow-up accounting fails.
+        updatedAt = at;
+        ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
+      },
+    },
+  });
+  await callRegisteredTool(server, "artifact_data_update", {
+    id,
+    collection,
+    docId,
+    patch,
+  });
+  if (!updatedAt)
+    throw new ApiError(
+      "conflict",
+      "Check access and read the current record before updating it.",
+    );
+  return { updated: true, updatedAt };
 }

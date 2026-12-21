@@ -4047,6 +4047,15 @@ function orgProbe(
       if (r.status === 403 && r.code === "members_only") return "deny";
       // #4308: a member or guest on an Owner/Admin settings page: told, refused.
       if (r.status === 403 && r.code === "admins_only") return "deny";
+      if (route === "GET /api/v1/ai/pdf/:id")
+        return classify(
+          route,
+          r,
+          (x) =>
+            x.status === 404 &&
+            x.code === "not_found" &&
+            x.message === "PDF download unavailable.",
+        );
       // #5431: a missing handoff is distinct from a policy-gate 404.
       if (route === "GET /api/v1/ai/connectors/handoffs/:token")
         return classify(route, r, noHandoff);
@@ -4300,6 +4309,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/design", org("artifact.create")],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
+  ["GET /api/v1/ai/pdf/:id", org("mcp.connect")],
   ["GET /api/v1/ai/watches", org("mcp.connect"), [200], undefined, HOSTED_ONLY],
   ["POST /api/v1/ai/watches", org("mcp.connect"), [], undefined, HOSTED_ONLY],
   [
