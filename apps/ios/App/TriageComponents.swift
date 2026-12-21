@@ -35,42 +35,6 @@ extension LoadState {
   }
 }
 
-/// The compact v4 Studio header. Folder pushes substitute a back link for
-/// the workspace capsule, keeping the title on its own line.
-struct TriageHeader<Trailing: View, Bottom: View>: View {
-  let title: String
-  var backTitle: String?
-  @ViewBuilder var trailing: Trailing
-  @ViewBuilder var bottom: Bottom
-  @Environment(StudioEnvironment.self) private var env
-  @Environment(\.dismiss) private var dismiss
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      HStack(spacing: 8) {
-        if let backTitle {
-          Button { dismiss() } label: {
-            HStack(spacing: 8) {
-              Image(systemName: "chevron.left").font(.oa(12))
-              Text(backTitle).font(.oa(15, .semibold)).lineLimit(1)
-            }.foregroundStyle(OA.accentFg).frame(height: 44).contentShape(OAHitArea())
-          }
-          .buttonStyle(.plain)
-        } else {
-          WorkspaceCapsule(label: env.workspaceLabel, action: env.showWorkspaces, minimumHitSize: 44)
-        }
-        Spacer(minLength: 0)
-        trailing
-      }
-      .frame(minHeight: 30)
-      Text(title).oaText(28, 700, lineHeight: 1.15, tracking: -0.7)
-        .foregroundStyle(OA.text).lineLimit(2).accessibilityAddTraits(.isHeader)
-      bottom
-    }
-    .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 10)
-  }
-}
-
 struct TriageCaption: View {
   let text: String
   var body: some View {

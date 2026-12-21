@@ -313,9 +313,8 @@ struct OpenArtifactsApp: App {
   }
 }
 
-/// The tabs: Inbox, Library, Agents, Settings. The system tab bar is hidden;
-/// each tab root draws the DoR bar (`StudioTabBar`) as its last row, so a
-/// pushed Reader has none.
+/// The four native tabs: Inbox, Library, Agents, Settings. Each tab owns its
+/// own `NavigationStack`; the system tab bar hides only when pushed into Reader.
 struct TabShell: View {
   @Environment(\.scenePhase) private var phase
   @Environment(StudioEnvironment.self) private var env
@@ -361,32 +360,41 @@ struct TabShell: View {
     }
   }
 
+  private var shouldMinimizeTabBar: Bool {
+    env.tab != .settings && !env.isSearching
+  }
+
   var body: some View {
     @Bindable var env = env
     TabView(selection: $env.tab) {
-      Group {
+      ZStack {
         if let inbox { InboxView(model: inbox) } else { ProgressView() }
       }
-      .toolbar(.hidden, for: .tabBar)
+      .tabItem { Label(OATab.inbox.title, systemImage: OATab.inbox.systemImage) }
+      .badge(env.inboxBadge)
       .tag(OATab.inbox)
 
-      Group {
+      ZStack {
         if let library { LibraryView(model: library, initialPath: libraryPath) } else { ProgressView() }
       }
-      .toolbar(.hidden, for: .tabBar)
+      .tabItem { Label(OATab.library.title, systemImage: OATab.library.systemImage) }
       .tag(OATab.library)
 
       AgentsView()
-        .toolbar(.hidden, for: .tabBar)
+        .tabItem { Label(OATab.agents.title, systemImage: OATab.agents.systemImage) }
         .tag(OATab.agents)
 
-      Group {
+      ZStack {
         if let settings { SettingsView(model: settings) } else { Color.clear }
       }
-      .toolbar(.hidden, for: .tabBar)
+      .tabItem { Label(OATab.settings.title, systemImage: OATab.settings.systemImage) }
       .tag(OATab.settings)
     }
+    .oaTabBarMinimize(shouldMinimizeTabBar)
     .tint(OA.accent)
+    .onChange(of: env.tab) { _, _ in
+      env.isSearching = false
+    }
     .overlay(alignment: .bottom) {
       if let text = env.confirmation { ActionToast(text: text).allowsHitTesting(false) }
     }
@@ -429,18 +437,6 @@ struct TabShell: View {
       }
       #endif
     }
-  }
-}
-
-/// Keep the edge-swipe back gesture while the system nav bar is hidden.
-extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
-  override open func viewDidLoad() {
-    super.viewDidLoad()
-    interactivePopGestureRecognizer?.delegate = self
-  }
-
-  public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    viewControllers.count > 1
   }
 }
 #endif

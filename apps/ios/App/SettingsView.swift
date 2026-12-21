@@ -95,14 +95,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct SettingsView: View {
   @State var model: SettingsModel
   @Environment(StudioEnvironment.self) private var env
+  @State private var path: [StudioRoute] = []
 
   var body: some View {
-    VStack(spacing: 0) {
-      StudioHeader(title: "Settings", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-        if let pill = model.headerPill { OAPill(text: pill.text, tone: pill.tone) }
-      } bottom: {
-        EmptyView()
-      }
+    NavigationStack(path: $path) {
       ScrollView {
         VStack(spacing: 11) {
           notificationsCard
@@ -117,9 +113,23 @@ struct SettingsView: View {
         .padding(.bottom, 18)
       }
       .refreshable { await refresh() }
-      StudioTabBar()
+      .background(OA.bg.ignoresSafeArea())
+      .navigationTitle("Settings")
+      .navigationBarTitleDisplayMode(.large)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+        if let pill = model.headerPill {
+          ToolbarItem(placement: .topBarTrailing) {
+            OAPill(text: pill.text, tone: pill.tone)
+          }
+        }
+      }
+      .navigationDestination(for: StudioRoute.self) { route in
+        route.destination(env: env)
+      }
     }
-    .background(OA.bg.ignoresSafeArea())
     .task { await refresh() }
   }
 

@@ -17,7 +17,8 @@ struct ReaderView: View {
   @State private var replyThreadId: String?
   @FocusState private var composerFocused: Bool
   @Environment(StudioEnvironment.self) private var env
-  @Environment(\.dismiss) private var dismiss
+
+  private var navTitle: String { model.title.isEmpty ? " " : model.title }
 
   init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool = false, replyThreadId: String? = nil) {
     _model = State(initialValue: model)
@@ -56,74 +57,84 @@ struct ReaderView: View {
   }
 
   private var legacyReader: some View {
-    VStack(spacing: 0) {
-      nav
-      // The DoR's body: the page, the dock, and the sheets with their scrim.
-      // The top bar is outside it, so a sheet never dims the bar.
-      ZStack(alignment: .bottom) {
-        OA.bg.ignoresSafeArea(edges: .bottom)
-        ZStack {
-          OA.surface.ignoresSafeArea(edges: .bottom)
-          page(for: model.source)
-        }
-        // The voice states fade the page to 45% behind the composer: one
-        // group over `--ios-bg`, not each layer on its own.
-        .compositingGroup()
-        .opacity(voiceOpen ? 0.45 : 1)
-        if !sheetOpen && !voiceOpen {
-          ReaderDock(
-            commentsLabel: Presentation.commentsLabel(model.commentCount),
-            askLabel: model.askPillLabel,
-            onComments: { open(tab: .comments) },
-            onAsks: { open(tab: .comments) },
-            onMic: { openVoice(fromSheet: false) }
-          )
-          .padding(.horizontal, 12)
-          .padding(.bottom, 12)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
+    ZStack(alignment: .bottom) {
+      OA.bg.ignoresSafeArea(edges: .bottom)
+      ZStack {
+        OA.surface.ignoresSafeArea(edges: .bottom)
+        page(for: model.source)
       }
-      .oaSheet(isPresented: $sheetOpen) {
-        CommentsSheet(
-          model: model, composerFocused: $composerFocused, onDone: { sheetOpen = false },
-          onVoice: { openVoice(fromSheet: true) }
+      // The voice states fade the page to 45% behind the composer: one
+      // group over `--ios-bg`, not each layer on its own.
+      .compositingGroup()
+      .opacity(voiceOpen ? 0.45 : 1)
+      if !sheetOpen && !voiceOpen {
+        ReaderDock(
+          commentsLabel: Presentation.commentsLabel(model.commentCount),
+          askLabel: model.askPillLabel,
+          onComments: { open(tab: .comments) },
+          onAsks: { open(tab: .comments) },
+          onMic: { openVoice(fromSheet: false) }
         )
-      }
-      // Dictation ends on Cancel, Send or the back control, not on a stray tap.
-      .oaSheet(isPresented: $voiceOpen, dismissOnScrimTap: false) {
-        VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .toolbar(.hidden, for: .navigationBar)
-    .toolbar(.hidden, for: .tabBar)
-    .animation(.snappy(duration: 0.22), value: sheetOpen)
-    .animation(.snappy(duration: 0.22), value: voiceOpen)
-    .task { await model.load() }
-  }
-
-  /// `.reader-nav`. The voice states draw their own variant: the back
-  /// control reads "Reader" and closes the composer, the title is bold with
-  /// no version line, and a blank 42pt spacer holds the share button's place.
-  @ViewBuilder private var nav: some View {
-    let title = model.title.isEmpty ? " " : model.title
-    if voiceOpen {
-      ReaderStyleNav(backTitle: "Reader", title: title, subtitle: nil, titleWeight: 700, onBack: closeVoice) {
-        Color.clear.frame(width: 42, height: 1)
-      }
-    } else {
-      ReaderStyleNav(
-        backTitle: backTitle,
-        title: title,
-        subtitle: model.version > 0 ? Presentation.versionLabel(model.version) : nil,
-        onBack: { dismiss() }
-      ) {
+    .oaSheet(isPresented: $sheetOpen) {
+      CommentsSheet(
+        model: model, composerFocused: $composerFocused, onDone: { sheetOpen = false },
+        onVoice: { openVoice(fromSheet: true) }
+      )
+    }
+    // Dictation ends on Cancel, Send or the back control, not on a stray tap.
+    .oaSheet(isPresented: $voiceOpen, dismissOnScrimTap: false) {
+      VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
+    }
+    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarBackButtonHidden(voiceOpen)
+    .toolbar {
+      if voiceOpen {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Reader", action: closeVoice)
+        }
+        ToolbarItem(placement: .principal) {
+          Text(navTitle)
+            .font(.headline)
+            .foregroundStyle(OA.text)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .accessibilityAddTraits(.isHeader)
+        }
+      } else {
+        ToolbarItem(placement: .principal) {
+          VStack(spacing: 0) {
+            Text(navTitle)
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(OA.text)
+              .lineLimit(1)
+              .truncationMode(.tail)
+            if model.version > 0 {
+              Text(Presentation.versionLabel(model.version))
+                .font(.caption2)
+                .foregroundStyle(OA.muted)
+                .lineLimit(1)
+            }
+          }
+          .accessibilityElement(children: .combine)
+          .accessibilityAddTraits(.isHeader)
+        }
         if let url = env.pageURL(artifactId: model.artifactId) {
-          ShareLink(item: url) { OAIcon(.share, size: 16) }
-            .buttonStyle(OAButtonStyle(kind: .text, hPadding: 6))
-            .accessibilityLabel("Share")
+          ToolbarItem(placement: .topBarTrailing) {
+            ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+              .accessibilityLabel("Share")
+          }
         }
       }
     }
+    .toolbar(.hidden, for: .tabBar)
+    .oaAnimation(.snappy(duration: 0.22), value: sheetOpen)
+    .oaAnimation(.snappy(duration: 0.22), value: voiceOpen)
+    .task { await model.load() }
   }
 
   private func open(tab: ReaderModel.SheetTab) {
@@ -209,13 +220,7 @@ struct ReaderDock: View {
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 7)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .background {
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .fill(OA.chrome)
-        .shadow(color: OA.dockShadow.color, radius: OA.dockShadow.radius, y: OA.dockShadow.y)
-    }
-    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
+    .oaGlassCapsule()
   }
 }
 
@@ -233,14 +238,15 @@ struct CommentsSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack(spacing: 8) {
-        OASegmented(
-          items: [
-            .init(tag: ReaderModel.SheetTab.comments, title: Presentation.commentsLabel(model.commentCount)),
-            .init(tag: .decisions, title: "Decisions"),
-          ],
-          selection: $model.sheetTab
-        )
-        .frame(width: 210)
+        Picker("Sheet section", selection: $model.sheetTab) {
+          Text(Presentation.commentsLabel(model.commentCount))
+            .tag(ReaderModel.SheetTab.comments)
+          Text("Decisions")
+            .tag(ReaderModel.SheetTab.decisions)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(maxWidth: 220)
         Spacer(minLength: 8)
         Button("Done", action: onDone).buttonStyle(OAButtonStyle())
       }

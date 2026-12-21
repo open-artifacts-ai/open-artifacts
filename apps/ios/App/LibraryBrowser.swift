@@ -46,24 +46,15 @@ struct LibraryBrowser: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      TriageHeader(title: title, backTitle: model.folder == nil ? nil : backTitle) {
-        Button { showingFilters = true } label: {
-          HStack(spacing: 8) {
-            if actions { ActionIcon("ListFilter", 18) }
-            else { Image(systemName: "line.3.horizontal.decrease") }
-            Text(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
-          }
-        }
-        .buttonStyle(OAButtonStyle(minimumHitSize: 44)).fixedSize().frame(minHeight: 44)
-        .accessibilityIdentifier("library-filters")
-        if addAvailable {
-          Button(action: add) { ActionIcon("Plus", 21).frame(width: 44, height: 44) }
-            .foregroundStyle(OA.accentFg).accessibilityLabel("Add").accessibilityIdentifier("library-add")
-        }
-      } bottom: {
-        SearchField(text: $model.query, prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
-                    live: true)
-      }
+      SearchField(
+        text: $model.query,
+        prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
+        live: true,
+        onFocus: { env.isSearching = $0 }
+      )
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+      .padding(.bottom, 10)
       ScrollView {
         VStack(alignment: .leading, spacing: 11) {
           if actions && model.folder != nil && (model.disconnected || env.workspace?.offline == true) {
@@ -115,9 +106,38 @@ struct LibraryBrowser: View {
       .scrollDismissesKeyboard(.interactively)
       .scrollPosition(id: $model.row)
       .refreshable { await retry() }
-      StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
+    .navigationTitle(title)
+    .navigationBarTitleDisplayMode(model.folder == nil ? .large : .inline)
+    .toolbar {
+      if model.folder == nil {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+      }
+      ToolbarItemGroup(placement: .topBarTrailing) {
+        Button { showingFilters = true } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "line.3.horizontal.decrease")
+            if model.filters.count > 0 {
+              Text("\(model.filters.count)")
+                .font(.footnote.weight(.semibold))
+            }
+          }
+        }
+        .accessibilityLabel(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
+        .accessibilityIdentifier("library-filters")
+
+        if addAvailable {
+          Button(action: add) {
+            Image(systemName: "plus")
+          }
+          .accessibilityLabel("Add")
+          .accessibilityIdentifier("library-add")
+        }
+      }
+    }
     .overlay(alignment: .bottom) {
       if let page = hiddenUpload {
         ActionToast(text: "Uploaded " + page.title) {
@@ -129,7 +149,6 @@ struct LibraryBrowser: View {
     .navigationDestination(item: $created) { folder in
       StudioRoute.folder(folder, backTitle: title).destination(env: env)
     }
-    .toolbar(.hidden, for: .navigationBar)
     .announceChanges(model.loadError ?? model.state.triageFailure)
     .task(id: selection) { await update(selection) }
     .task(id: actions && env.workspace?.offline == false) {
@@ -148,6 +167,7 @@ struct LibraryBrowser: View {
       if model.offline { model.useSavedPages(env.workspace?.recent ?? []) }
     }
     .onDisappear {
+      env.isSearching = false
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
     }
     .oaSheet(isPresented: $showingFilters, triage: true) {

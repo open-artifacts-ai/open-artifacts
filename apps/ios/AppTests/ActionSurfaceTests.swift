@@ -45,10 +45,12 @@ final class ActionSurfaceTests: XCTestCase {
 
   private func reader(_ s: Session, flow: ReaderActionSession? = nil,
                       conversation: ReaderConversation? = nil) -> some View {
-    ReaderSurface(session: conversation ?? ReaderConversation(s.model), selection: ReaderSelection(),
-                  backTitle: "Library", flow: flow) { _ in
-      ArtifactWebView(source: .html(ReaderExample.html(ReaderExample.document, inset: s.model.earlier ? 16 : 20)),
-                      workspaceOrigin: s.env.workspaceOrigin).ignoresSafeArea(edges: .bottom)
+    NavigationStack {
+      ReaderSurface(session: conversation ?? ReaderConversation(s.model), selection: ReaderSelection(),
+                    backTitle: "Library", flow: flow) { _ in
+        ArtifactWebView(source: .html(ReaderExample.html(ReaderExample.document, inset: s.model.earlier ? 16 : 20)),
+                        workspaceOrigin: s.env.workspaceOrigin).ignoresSafeArea(edges: .bottom)
+      }
     }
   }
 

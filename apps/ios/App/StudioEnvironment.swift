@@ -53,10 +53,12 @@ final class StudioEnvironment {
       Task { @MainActor in self?.confirmation = nil }
     }
   }
-  /// The selected tab, shared by the tab roots' `StudioTabBar`.
+  /// The selected tab in the root `TabView`.
   var tab: OATab = .inbox
   var agentsPath: [StudioRoute] = []
-  /// The amber count on the Inbox tab (kept current by `TabShell`).
+  /// Whether an active search field is focused, keeping the tab bar expanded on iOS 26+.
+  var isSearching = false
+  /// The pending Needs you count on the Inbox tab (kept current by `TabShell`).
   var inboxBadge = 0
   /// Opens the workspace switcher; the app root presents it.
   var showWorkspacesAction: () -> Void = {}
@@ -86,28 +88,6 @@ final class StudioEnvironment {
   func pageURL(artifactId: String) -> URL? {
     guard let encoded = artifactId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
     return URL(string: "\(workspaceOrigin)/a/\(encoded)")
-  }
-}
-
-/// The DoR tab bar as the last row of a tab root (Inbox, Library, Settings,
-/// Agents, and a pushed folder). A pushed Reader has none, as drawn. Like
-/// the system bar, it stays under the keyboard instead of riding above it.
-struct StudioTabBar: View {
-  @Environment(StudioEnvironment.self) private var env
-  @State private var keyboardUp = false
-
-  var body: some View {
-    Group {
-      if !keyboardUp {
-        OATabBar(active: env.tab, inboxBadge: env.inboxBadge) { env.tab = $0 }
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-      keyboardUp = true
-    }
-    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-      keyboardUp = false
-    }
   }
 }
 

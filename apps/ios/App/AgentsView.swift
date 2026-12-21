@@ -12,9 +12,8 @@ struct AgentsView: View {
   var body: some View {
     @Bindable var env = env
     NavigationStack(path: $env.agentsPath) {
-      VStack(spacing: 0) {
+      Group {
         if let studio = env.triage {
-          TriageHeader(title: "Agents") { EmptyView() } bottom: { EmptyView() }
           list(studio.agents)
             .task(id: visible) {
               guard visible else { return }
@@ -41,18 +40,20 @@ struct AgentsView: View {
             }
             .onChange(of: visible) { _, visible in if !visible { opening = nil } }
         } else {
-          StudioHeader(title: "Agents", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-            EmptyView()
-          } bottom: { EmptyView() }
           ScrollView {
             StateMessage(systemImage: "hammer", title: "Coming soon",
                          message: "Your agents and their status land in a later slice.", tint: OA.muted, tintSoft: OA.fill)
           }
         }
-        StudioTabBar()
       }
       .background(OA.bg.ignoresSafeArea())
-      .toolbar(.hidden, for: .navigationBar)
+      .navigationTitle("Agents")
+      .navigationBarTitleDisplayMode(.large)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+      }
       .navigationDestination(for: StudioRoute.self) { $0.destination(env: env) }
     }
   }

@@ -22,22 +22,28 @@ struct InboxView: View {
   private var legacyInbox: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
-        StudioHeader(title: "Inbox", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-          EmptyView()
-        } bottom: {
-          OASegmented(
-            items: [
-              .init(tag: InboxModel.Segment.needsYou, title: "Needs you", badge: model.badgeCount),
-              .init(tag: .updates, title: "Updates"),
-            ],
-            selection: $model.segment
-          )
+        Picker("Inbox section", selection: $model.segment) {
+          Text(model.badgeCount > 0 ? "Needs you (\(model.badgeCount))" : "Needs you")
+            .tag(InboxModel.Segment.needsYou)
+          Text("Updates")
+            .tag(InboxModel.Segment.updates)
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Inbox section")
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
         content
-        StudioTabBar()
       }
       .background(OA.bg.ignoresSafeArea())
-      .toolbar(.hidden, for: .navigationBar)
+      .navigationTitle("Inbox")
+      .navigationBarTitleDisplayMode(.large)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+      }
       .navigationDestination(for: StudioRoute.self) { route in
         route.destination(env: env)
       }

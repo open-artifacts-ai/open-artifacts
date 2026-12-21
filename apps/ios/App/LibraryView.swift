@@ -24,7 +24,6 @@ struct LibraryView: View {
           legacyLibrary
         }
       }
-      .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: StudioRoute.self) { route in
         route.destination(env: env)
       }
@@ -33,16 +32,29 @@ struct LibraryView: View {
 
   private var legacyLibrary: some View {
     VStack(spacing: 0) {
-      StudioHeader(title: "Library", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-        FilterMenu(format: $model.format) { Task { await model.search() } }
-      } bottom: {
-        SearchField(text: $model.query, prompt: "Search artifacts and folders",
-                    onSubmit: { Task { await model.search() } })
-      }
+      SearchField(
+        text: $model.query,
+        prompt: "Search artifacts and folders",
+        onFocus: { env.isSearching = $0 },
+        onSubmit: { Task { await model.search() } }
+      )
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+      .padding(.bottom, 10)
       content
-      StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
+    .navigationTitle("Library")
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        FilterMenu(format: $model.format) { Task { await model.search() } }
+      }
+    }
+    .onDisappear { env.isSearching = false }
     .task { if model.state == .idle { await model.load() } }
   }
 
@@ -91,19 +103,15 @@ struct LibraryView: View {
 struct FolderView: View {
   @State var model: FolderModel
   let backTitle: String
-  @Environment(\.dismiss) private var dismiss
+  @Environment(StudioEnvironment.self) private var env
 
   var body: some View {
     VStack(spacing: 0) {
-      navigation
-      HStack(spacing: 10) {
-        SearchField(text: $model.query, prompt: "Search this folder")
-        FilterMenu(format: $model.format, inFolder: true)
-      }
-      .padding(.horizontal, 16)
-      .padding(.top, 12)
-      .padding(.bottom, 8)
-      .disabled(model.state != .loaded)
+      SearchField(text: $model.query, prompt: "Search this folder", onFocus: { env.isSearching = $0 })
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .disabled(model.state != .loaded)
       ScrollView {
         VStack(alignment: .leading, spacing: 11) {
           switch model.state {
@@ -128,10 +136,17 @@ struct FolderView: View {
         .padding(.bottom, 18)
       }
       .refreshable { await model.load() }
-      StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
-    .toolbar(.hidden, for: .navigationBar)
+    .navigationTitle(model.folder.name)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        FilterMenu(format: $model.format, inFolder: true)
+          .disabled(model.state != .loaded)
+      }
+    }
+    .onDisappear { env.isSearching = false }
     .task {
       guard model.state == .idle else { return }
       if LaunchOptions.demoMode && model.folder.id == "f-oa" && !model.isFiltering {
@@ -145,35 +160,6 @@ struct FolderView: View {
       }
       await model.load()
     }
-  }
-
-  private var navigation: some View {
-    GeometryReader { proxy in
-      let width = max(0, proxy.size.width - 40)
-      let side = width / (backTitle == "Library" ? 3.8 : 3)
-      HStack(spacing: 8) {
-        Button { dismiss() } label: {
-          ViewThatFits(in: .horizontal) {
-            Text("‹ " + backTitle).fixedSize()
-            Text("‹")
-          }
-          .oaText(13, 550)
-          .foregroundStyle(OA.accentFg)
-          .frame(width: side, height: 44, alignment: .leading)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Back to " + backTitle)
-        Text(model.folder.name).oaText(14, 700).foregroundStyle(OA.text)
-          .lineLimit(1).frame(width: width - 2 * side)
-          .accessibilityAddTraits(.isHeader)
-          .contextMenu { Text(model.folder.name) }
-      }
-      .padding(.horizontal, 12)
-    }
-    .frame(height: 44)
-    .background(OA.chrome, ignoresSafeAreaEdges: [])
-    .overlay(alignment: .bottom) { OAHairline() }
   }
 
   @ViewBuilder private var children: some View {
@@ -291,7 +277,7 @@ struct SearchField: View {
   }
 }
 
-/// The zero-row Filter control (#4391): a menu, no filter rows on the page.
+/// The zero-row Filter control (#4391): a native toolbar menu.
 struct FilterMenu: View {
   @Binding var format: String?
   var inFolder = false
@@ -305,14 +291,11 @@ struct FilterMenu: View {
         }
       }
     } label: {
-      Text(format.map { "\(Presentation.formatLabel($0)) \u{25BE}" } ?? "Filter \u{25BE}")
-        .font(.oa(12, .semibold))
-        .foregroundStyle(inFolder && format != nil ? OA.accentFg : OA.text)
-        .padding(.horizontal, inFolder ? 10 : 12)
-        .frame(height: inFolder ? 30 : 28)
-        .background(inFolder && format != nil ? OA.accentSoft : OA.surface,
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
+      HStack(spacing: 4) {
+        Image(systemName: "line.3.horizontal.decrease")
+        Text(format.map(Presentation.formatLabel) ?? "Filter")
+      }
+      .foregroundStyle(format != nil ? OA.accentFg : OA.text)
     }
     .onChange(of: format) { onChange?() }
     .accessibilityLabel("Filter")

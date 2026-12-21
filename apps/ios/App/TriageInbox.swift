@@ -17,7 +17,7 @@ struct TriageInbox: View {
   var body: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
-        header
+        controls
         if let message = model.error {
           ActionErrorBanner(message: message) { model.error = nil }.padding(.horizontal, 16)
         }
@@ -42,13 +42,30 @@ struct TriageInbox: View {
               }
           }
         }
-        StudioTabBar()
       }
       .background(OA.bg.ignoresSafeArea())
+      .navigationTitle("Inbox")
+      .navigationBarTitleDisplayMode(.large)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button { present(.saved) } label: {
+            Image(systemName: "bookmark")
+          }
+          .accessibilityLabel("Saved searches")
+
+          Button { present(.filters) } label: {
+            Image(systemName: "slider.horizontal.3")
+          }
+          .accessibilityLabel("Filters")
+        }
+      }
+      .onDisappear { env.isSearching = false }
       .announceChanges(model.error ?? model.state.triageFailure)
       .announceChanges(model.notice)
       .announceChanges(checking == nil ? nil : "Checking the current ask")
-      .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: StudioRoute.self) { $0.destination(env: env) }
       .task(id: model.filters) { await reload(debounce: true) }
       .task(id: checking?.id) {
@@ -79,28 +96,37 @@ struct TriageInbox: View {
     if !Task.isCancelled, !editing { await model.refreshBadge() }
   }
 
-  private var header: some View {
-    TriageHeader(title: "Inbox") {
-      Button { present(.saved) } label: { Image(systemName: "bookmark").frame(width: 44, height: 44) }
-        .accessibilityLabel("Saved searches")
-      Button { present(.filters) } label: { Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44) }
-        .accessibilityLabel("Filters")
-    } bottom: {
-      OASegmented<InboxModel.Segment?>(
-        items: [
-          .init(tag: .needsYou, title: "Needs you", badge: model.badge),
-          .init(tag: .updates, title: "Updates"),
-        ],
-        selection: Binding(get: { model.filters.history ? nil : model.filters.segment }, set: { value in
+  private var controls: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Picker("Inbox section", selection: Binding<InboxModel.Segment?>(
+        get: { model.filters.history ? nil : model.filters.segment },
+        set: { value in
           if let value { model.filters.select(value) }
-        }),
-        minimumHitSize: 44
+        }
+      )) {
+        Text(model.badge > 0 ? "Needs you (\(model.badge))" : "Needs you")
+          .tag(Optional(InboxModel.Segment.needsYou))
+        Text("Updates")
+          .tag(Optional(InboxModel.Segment.updates))
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .accessibilityLabel("Inbox section")
+
+      SearchField(
+        text: Binding(get: { model.filters.text }, set: { model.filters.search($0) }),
+        prompt: "Search Inbox",
+        live: true,
+        onFocus: { focused in
+          editing = focused
+          env.isSearching = focused
+        }
       )
-      SearchField(text: Binding(get: { model.filters.text }, set: { model.filters.search($0) }),
-                  prompt: "Search Inbox", live: true, onFocus: { editing = $0 })
       FilterStrip(choices: model.filters.chips, selected: model.filters.chip) { model.filters.select($0) }
     }
-    .tint(OA.accentFg)
+    .padding(.horizontal, 16)
+    .padding(.top, 4)
+    .padding(.bottom, 10)
   }
 
   private var suggestions: some View {
