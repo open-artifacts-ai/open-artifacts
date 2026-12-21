@@ -41,38 +41,128 @@ struct SavedSearchSheet: View {
   let model: InboxSearchModel
   let close: () -> Void
   @State var name = ""
+  @State private var renaming: SavedSearch?
+  @State private var renameDraft = ""
+  @State private var deleting: SavedSearch?
   @FocusState private var focused: Bool
 
   var body: some View {
-    TriageSheetTitle(title: "Saved searches", button: "Done", close: close)
-    if !model.saved.isEmpty {
-      VStack(spacing: 0) {
-        ForEach(model.saved) { search in
-          TriageSheetLine(icon: "bookmark", title: search.name, last: search.id == model.saved.last?.id) {
-            model.restore(search)
-            close()
+    if let target = renaming {
+      TriageSheetTitle(title: "Rename saved search", button: "Cancel") {
+        renaming = nil
+        renameDraft = ""
+      }
+      Text(target.query).triageText(13).foregroundStyle(OA.text2)
+      TextField("Name", text: $renameDraft, prompt: OA.prompt("Search name"))
+        .focused($focused).oaInput(focused: focused, error: renameDraft.utf16.count > 64)
+      if let error = model.saveError {
+        ActionErrorBanner(message: error) { model.saveError = nil }
+      }
+      Button("Save") {
+        Task {
+          if await model.renameSaved(target, to: renameDraft) {
+            renaming = nil
+            renameDraft = ""
           }
         }
       }
-      .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+      .disabled(model.saving || renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || renameDraft.utf16.count > 64)
+      .announceChanges(model.saving ? "Renaming search" : model.saveError)
+    } else {
+      TriageSheetTitle(title: "Saved searches", button: "Done", close: close)
+      if !model.saved.isEmpty {
+        VStack(spacing: 0) {
+          ForEach(model.saved) { search in
+            let last = search.id == model.saved.last?.id
+            HStack(spacing: 8) {
+              Button {
+                model.restore(search)
+                close()
+              } label: {
+                HStack(spacing: 12) {
+                  Image(systemName: "bookmark").foregroundStyle(OA.accentFg).frame(width: 19)
+                  Text(search.name).triageText(15).foregroundStyle(OA.text).multilineTextAlignment(.leading)
+                  Spacer(minLength: 0)
+                }
+                .frame(minHeight: 48).contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+
+              Menu {
+                Button {
+                  model.saveError = nil
+                  renameDraft = search.name
+                  renaming = search
+                } label: {
+                  Label("Rename", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                  deleting = search
+                } label: {
+                  Label("Delete", systemImage: "trash")
+                }
+              } label: {
+                Image(systemName: "ellipsis")
+                  .font(.system(size: 14, weight: .semibold))
+                  .foregroundStyle(OA.muted)
+                  .frame(minWidth: 32, minHeight: 44)
+                  .contentShape(OAHitArea())
+              }
+              .accessibilityLabel("Actions for \(search.name)")
+            }
+            .padding(.horizontal, 13)
+            .overlay(alignment: .bottom) { if !last { OAHairline() } }
+            .contextMenu {
+              Button {
+                model.saveError = nil
+                renameDraft = search.name
+                renaming = search
+              } label: {
+                Label("Rename", systemImage: "pencil")
+              }
+              Button(role: .destructive) {
+                deleting = search
+              } label: {
+                Label("Delete", systemImage: "trash")
+              }
+            }
+          }
+        }
+        .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+        .confirmationDialog(
+          "Delete saved search?",
+          isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+          titleVisibility: .visible,
+          presenting: deleting
+        ) { target in
+          Button("Delete saved search", role: .destructive) {
+            deleting = nil
+            Task { _ = await model.deleteSaved(target) }
+          }
+          Button("Cancel", role: .cancel) { deleting = nil }
+        } message: { target in
+          Text("Remove “\(target.name)” from saved searches. Your Inbox stays unchanged.")
+        }
+      }
+      Text("Save this view").triageText(15, 700).foregroundStyle(OA.text)
+      let view = model.filters
+      Text([view.text.isEmpty ? "All items" : view.text, view.chip.rawValue, view.order.rawValue,
+            view.group == .none ? nil : view.group.rawValue].compactMap { $0 }.joined(separator: " · "))
+        .triageText(13).foregroundStyle(OA.text2)
+      TextField("Search name", text: $name, prompt: OA.prompt("Search name"))
+        .focused($focused).oaInput(focused: focused, error: name.utf16.count > 64)
+      if let error = model.saveError {
+        ActionErrorBanner(message: error) { model.saveError = nil }
+      }
+      Button("Save search") {
+        Task { if await model.save(name: name) { close() } }
+      }
+      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+      .disabled(model.saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > 64)
+      .announceChanges(model.saving ? "Saving search" : model.saveError)
+      .task { await model.loadSaved() }
     }
-    Text("Save this view").triageText(15, 700).foregroundStyle(OA.text)
-    let view = model.filters
-    Text([view.text.isEmpty ? "All items" : view.text, view.chip.rawValue, view.order.rawValue,
-          view.group == .none ? nil : view.group.rawValue].compactMap { $0 }.joined(separator: " · "))
-      .triageText(13).foregroundStyle(OA.text2)
-    TextField("Search name", text: $name, prompt: OA.prompt("Search name"))
-      .focused($focused).oaInput(focused: focused, error: name.utf16.count > 64)
-    if let error = model.saveError {
-      ActionErrorBanner(message: error) { model.saveError = nil }
-    }
-    Button("Save search") {
-      Task { if await model.save(name: name) { close() } }
-    }
-    .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
-    .disabled(model.saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > 64)
-    .announceChanges(model.saving ? "Saving search" : model.saveError)
-    .task { await model.loadSaved() }
   }
 }
 

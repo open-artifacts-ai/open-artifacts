@@ -4,6 +4,7 @@ import SwiftUI
 struct AgentsView: View {
   @Environment(StudioEnvironment.self) private var env
   @Environment(\.scenePhase) private var scenePhase
+  @State private var searchPresented = false
   @State private var opening: FolderRef?
   @State private var error: String?
 
@@ -15,6 +16,18 @@ struct AgentsView: View {
       Group {
         if let studio = env.triage {
           list(studio.agents)
+            .background {
+              SearchStateBridge { env.isSearching = $0 }
+            }
+            .searchable(
+              text: Binding(get: { studio.agents.query }, set: { studio.agents.query = $0 }),
+              isPresented: $searchPresented,
+              placement: .navigationBarDrawer(displayMode: .always),
+              prompt: "Search agents"
+            )
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .onChange(of: searchPresented) { _, active in env.isSearching = active }
             .task(id: visible) {
               guard visible else { return }
               // Match desktop presence polling. Refresh the more expensive
@@ -54,12 +67,15 @@ struct AgentsView: View {
           WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
         }
       }
+      .onDisappear { env.isSearching = false }
       .navigationDestination(for: StudioRoute.self) { $0.destination(env: env) }
     }
   }
 
   private func list(_ model: AgentsModel) -> some View {
-    ScrollView {
+    let visibleGroups = model.filteredGroups
+    let hasQuery = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    return ScrollView {
       LazyVStack(alignment: .leading, spacing: 11) {
         if let error { ActionErrorBanner(message: error) { self.error = nil } }
         if model.unavailable || model.incomplete {
@@ -74,8 +90,13 @@ struct AgentsView: View {
         } else if !model.unavailable && model.groups.isEmpty {
           TriageEmpty(icon: "dot.radiowaves.left.and.right", title: "No agents connected",
                       message: "Connected agents will appear here when they join \(env.workspaceLabel).")
+        } else if hasQuery && visibleGroups.isEmpty {
+          TriageEmpty(icon: "magnifyingglass", title: "No matching agents",
+                      message: "Try another name or project.", button: "Clear search") {
+            model.query = ""
+          }
         }
-        ForEach(model.groups) { group in
+        ForEach(visibleGroups) { group in
           TriageCaption(text: group.title)
           ForEach(group.cards) { card in
             AgentStatusCard(card: card, stale: model.unavailable, opening: opening?.id == card.folder?.id) {
@@ -86,6 +107,7 @@ struct AgentsView: View {
       }
       .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
     }
+    .scrollDismissesKeyboard(.interactively)
     .refreshable { await model.refresh() }
     .announceChanges(model.unavailable || model.incomplete ? retryLabel(model) : error)
     .announceChanges(opening.map { "Opening folder \($0.name)" })

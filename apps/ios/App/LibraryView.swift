@@ -9,6 +9,7 @@ struct LibraryView: View {
   @Bindable var model: LibraryModel
   @Environment(StudioEnvironment.self) private var env
   @State private var path: [StudioRoute]
+  @State private var searchPresented = false
 
   init(model: LibraryModel, initialPath: [StudioRoute] = []) {
     self.model = model
@@ -31,31 +32,36 @@ struct LibraryView: View {
   }
 
   private var legacyLibrary: some View {
-    VStack(spacing: 0) {
-      SearchField(
+    content
+      .background {
+        SearchStateBridge { env.isSearching = $0 }
+      }
+      .background(OA.bg.ignoresSafeArea())
+      .navigationTitle("Library")
+      .navigationBarTitleDisplayMode(.large)
+      .searchable(
         text: $model.query,
-        prompt: "Search artifacts and folders",
-        onFocus: { env.isSearching = $0 },
-        onSubmit: { Task { await model.search() } }
+        isPresented: $searchPresented,
+        placement: .navigationBarDrawer(displayMode: .always),
+        prompt: "Search artifacts and folders"
       )
-      .padding(.horizontal, 16)
-      .padding(.top, 4)
-      .padding(.bottom, 10)
-      content
-    }
-    .background(OA.bg.ignoresSafeArea())
-    .navigationTitle("Library")
-    .navigationBarTitleDisplayMode(.large)
-    .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+      .autocorrectionDisabled()
+      .textInputAutocapitalization(.never)
+      .onSubmit(of: .search) { Task { await model.search() } }
+      .onChange(of: searchPresented) { _, active in env.isSearching = active }
+      .onChange(of: model.query) { old, next in
+        if !old.isEmpty && next.isEmpty { Task { await model.search() } }
       }
-      ToolbarItem(placement: .topBarTrailing) {
-        FilterMenu(format: $model.format) { Task { await model.search() } }
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          FilterMenu(format: $model.format) { Task { await model.search() } }
+        }
       }
-    }
-    .onDisappear { env.isSearching = false }
-    .task { if model.state == .idle { await model.load() } }
+      .onDisappear { env.isSearching = false }
+      .task { if model.state == .idle { await model.load() } }
   }
 
   @ViewBuilder private var content: some View {
@@ -104,42 +110,48 @@ struct FolderView: View {
   @State var model: FolderModel
   let backTitle: String
   @Environment(StudioEnvironment.self) private var env
+  @State private var searchPresented = false
 
   var body: some View {
-    VStack(spacing: 0) {
-      SearchField(text: $model.query, prompt: "Search this folder", onFocus: { env.isSearching = $0 })
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        .disabled(model.state != .loaded)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          switch model.state {
-          case .idle, .loading:
-            message {
-              FolderLoadingRing()
-              Text("Loading folder")
-            }
-          case .failed:
-            message {
-              OAIcon(.folder, size: 15).foregroundStyle(OA.muted)
-              Text("Couldn't open this folder").bold().foregroundStyle(OA.text)
-              Text("Check your connection and try again.")
-              Button("Try again") { Task { await model.load() } }.buttonStyle(OAButtonStyle(size: .small))
-            }
-          case .loaded:
-            children
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        switch model.state {
+        case .idle, .loading:
+          message {
+            FolderLoadingRing()
+            Text("Loading folder")
           }
+        case .failed:
+          message {
+            OAIcon(.folder, size: 15).foregroundStyle(OA.muted)
+            Text("Couldn't open this folder").bold().foregroundStyle(OA.text)
+            Text("Check your connection and try again.")
+            Button("Try again") { Task { await model.load() } }.buttonStyle(OAButtonStyle(size: .small))
+          }
+        case .loaded:
+          children
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
       }
-      .refreshable { await model.load() }
+      .padding(.horizontal, 16)
+      .padding(.top, 10)
+      .padding(.bottom, 18)
+    }
+    .refreshable { await model.load() }
+    .background {
+      SearchStateBridge { env.isSearching = $0 }
     }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle(model.folder.name)
     .navigationBarTitleDisplayMode(.inline)
+    .searchable(
+      text: $model.query,
+      isPresented: $searchPresented,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: "Search this folder"
+    )
+    .autocorrectionDisabled()
+    .textInputAutocapitalization(.never)
+    .onChange(of: searchPresented) { _, active in env.isSearching = active }
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         FilterMenu(format: $model.format, inFolder: true)

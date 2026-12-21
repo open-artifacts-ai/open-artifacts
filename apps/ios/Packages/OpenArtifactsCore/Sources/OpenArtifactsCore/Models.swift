@@ -415,6 +415,8 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   public private(set) var confirm: String?
   public private(set) var shape: String?
   public private(set) var irreversible: Bool?
+  public private(set) var hasConnectorApproval: Bool = false
+  public private(set) var hasMemoryProposal: Bool = false
 
   public init(
     question: String, options: [AskOption], recommended: AskRecommendation? = nil, role: String? = nil,
@@ -432,6 +434,24 @@ public struct CommentAsk: Sendable, Codable, Equatable {
     answer == nil && withdrawn == nil && closed != true && replacedBy == nil && signoffState != "ready"
   }
 
+  private static let reservedImmediateOptionPrefixes = [
+    "send_signing_invites_",
+    "confirm_folder_move_",
+    "confirm_memory_always_on_",
+  ]
+
+  /// True when an open Ask can be answered inline in Inbox using the 5-second grace period.
+  /// Passkey confirmations, one-use/irreversible actions, server-executed shapes/options,
+  /// connector/memory proposals, and non-decider asks must open in full page context.
+  public var isEligibleForInlineChoice: Bool {
+    guard role == "decide", isOpen, !options.isEmpty else { return false }
+    guard confirm == nil, shape == nil, irreversible != true,
+          !hasConnectorApproval, !hasMemoryProposal else { return false }
+    return !options.contains { option in
+      option.action != nil || Self.reservedImmediateOptionPrefixes.contains { option.id.hasPrefix($0) }
+    }
+  }
+
   /// When another member decides, the server also includes the asker in
   /// "to" so they can take the decision back. Don't list them as waiting.
   public var waitingFor: [String] {
@@ -440,14 +460,18 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState, confirm, shape, irreversible
+    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState, confirm, shape, irreversible, connectorApproval, memoryProposal
   }
+
+  private struct AnyDecodablePresence: Decodable {}
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     confirm = try c.decodeIfPresent(String.self, forKey: .confirm)
     shape = try c.decodeIfPresent(String.self, forKey: .shape)
     irreversible = try c.decodeIfPresent(Bool.self, forKey: .irreversible)
+    hasConnectorApproval = (try? c.decodeIfPresent(AnyDecodablePresence.self, forKey: .connectorApproval)) != nil
+    hasMemoryProposal = (try? c.decodeIfPresent(AnyDecodablePresence.self, forKey: .memoryProposal)) != nil
     question = try c.decode(String.self, forKey: .question)
     options = try c.decodeIfPresent([AskOption].self, forKey: .options) ?? []
     recommended = try? c.decodeIfPresent(AskRecommendation.self, forKey: .recommended)

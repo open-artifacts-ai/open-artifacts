@@ -25,7 +25,7 @@ struct InboxView: View {
         Picker("Inbox section", selection: $model.segment) {
           Text(model.badgeCount > 0 ? "Needs you (\(model.badgeCount))" : "Needs you")
             .tag(InboxModel.Segment.needsYou)
-          Text("Updates")
+          Text(model.unreadUpdatesCount > 0 ? "Updates (\(model.unreadUpdatesCount))" : "Updates")
             .tag(InboxModel.Segment.updates)
         }
         .pickerStyle(.segmented)
@@ -34,6 +34,23 @@ struct InboxView: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 10)
+        if model.segment == .updates && model.unreadUpdatesCount > 0 {
+          HStack {
+            Text("\(model.unreadUpdatesCount) unread")
+              .font(.footnote)
+              .foregroundStyle(OA.text2)
+            Spacer()
+            Button("Mark all read") {
+              Task { await model.markAllUpdatesRead() }
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(OA.accentFg)
+            .disabled(model.markingAllRead)
+            .accessibilityIdentifier("inbox-mark-all-read")
+          }
+          .padding(.horizontal, 16)
+          .padding(.bottom, 8)
+        }
         content
       }
       .background(OA.bg.ignoresSafeArea())
@@ -124,33 +141,26 @@ struct InboxView: View {
         onInspect: { open(item, sheet: false) }
       )
     } else if Presentation.allowsSwipeActions(item) {
-      // `.swipe-wrap`: drawn from `model.revealedItemId`, so one row is open
-      // at a time and a state (or a drag) can open it. The system
-      // `.swipeActions` cannot be opened from state, nor drawn as the DoR's.
-      OASwipeRow(
-        isOpen: Binding(
-          get: { model.revealedItemId == item.id },
-          set: { model.revealedItemId = $0 ? item.id : (model.revealedItemId == item.id ? nil : model.revealedItemId) }
-        ),
-        actions: [
-          OASwipeAction(id: "snooze", title: "Snooze", subtitle: "1 hour", color: OA.swipeSnooze, label: "Snooze 1 hour") {
-            Task { await model.snooze(item) }
-          },
-          OASwipeAction(id: "done", title: "Done", subtitle: "Clear", color: OA.swipeDone, label: "Done") {
-            Task { await model.markDone(item) }
-          },
-        ]
-      ) { revealed in
-        if revealed {
-          SwipeFrontRow(item: item)
-        } else {
-          UpdateInboxCard(
-            item: item,
-            onRead: { open(item, sheet: false) },
-            onReply: { open(item, sheet: false, voice: true) },
-            chrome: false
-          )
+      UpdateInboxCard(
+        item: item,
+        onRead: { open(item, sheet: false) },
+        onReply: { open(item, sheet: false, voice: true) },
+        onSnooze: { Task { await model.snooze(item) } },
+        onDone: { Task { await model.markDone(item) } }
+      )
+      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+        Button {
+          Task { await model.markDone(item) }
+        } label: {
+          Label("Done", systemImage: "checkmark")
         }
+        .tint(OA.swipeDone)
+        Button {
+          Task { await model.snooze(item) }
+        } label: {
+          Label("Snooze", systemImage: "clock")
+        }
+        .tint(OA.swipeSnooze)
       }
     } else {
       UpdateInboxCard(
@@ -162,6 +172,10 @@ struct InboxView: View {
   }
 
   private func open(_ item: InboxItem, sheet: Bool, voice: Bool = false) {
+    if item.kind == "machine_update" {
+      env.showAgentStatus()
+      return
+    }
     guard let artifact = item.artifact else { return }
     path.append(.reader(ReaderTarget(
       artifactId: artifact.id, title: artifact.title, version: 0, backTitle: "Inbox", openSheet: sheet,
@@ -304,12 +318,36 @@ struct UpdateInboxCard: View {
   let item: InboxItem
   let onRead: () -> Void
   let onReply: () -> Void
+  var onSnooze: (() -> Void)? = nil
+  var onDone: (() -> Void)? = nil
   /// `false` inside an `OASwipeRow`, which draws the card's chrome.
   var chrome = true
 
   var body: some View {
     OACard(chrome: chrome) {
-      CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
+      HStack(spacing: 6) {
+        CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
+        if onSnooze != nil || onDone != nil {
+          Menu {
+            if let onSnooze {
+              Button(action: onSnooze) { Label("Snooze 1 hour", systemImage: "clock") }
+            }
+            if let onDone {
+              Button(action: onDone) { Label("Mark done", systemImage: "checkmark") }
+            }
+            if item.artifact != nil {
+              Button(action: onRead) { Label("Read", systemImage: "doc.text") }
+            }
+          } label: {
+            Image(systemName: "ellipsis")
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(OA.muted)
+              .frame(minWidth: 28, minHeight: 28)
+              .contentShape(OAHitArea())
+          }
+          .accessibilityLabel("More actions")
+        }
+      }
       Text(item.artifact?.title ?? item.text)
         .oaText(14.5, 650)
         .foregroundStyle(OA.text)
@@ -331,6 +369,10 @@ struct UpdateInboxCard: View {
         }
         .padding(.top, 2)
       }
+    }
+    .accessibilityActions {
+      if let onSnooze { Button("Snooze 1 hour", action: onSnooze) }
+      if let onDone { Button("Mark done", action: onDone) }
     }
   }
 }

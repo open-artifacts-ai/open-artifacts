@@ -21,7 +21,10 @@ final class NativeTriage {
     self.features = features
     libraryFormats = features.libraryFormats
     inbox = features.inboxSearch ? InboxSearchModel(
-      client: client, account: origin + "|" + me.user.id, badge: me.inbox?.needsYou ?? 0
+      client: client,
+      account: origin + "|" + me.user.id,
+      badge: me.inbox?.needsYou ?? 0,
+      unreadUpdates: me.inbox?.unreadUpdates ?? 0
     ) : nil
     agents = AgentsModel(client: client, features: features)
   }
