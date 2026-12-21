@@ -5,6 +5,7 @@ import {
   ASK_PASSES_MAX,
   ASK_RETRACT_MS,
   ASK_TO_MAX,
+  type AssistantCreditDenial,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
   COMMENT_DELETED_BODY,
@@ -613,8 +614,31 @@ const DATA_IP_TAG = "~d:ip";
 export const EVENTS_VERSION_HEADER = "X-OA-Version";
 export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
+export const EVENTS_CREDIT_HEADER = "X-OA-Credit-Member";
+
 export const EVENTS_AGENT_HEADER = "X-OA-Agent-Runs";
 const agentTag = (actor: string) => `~ev:agent:${actor}`;
+
+// Private and live only. Never use the page-wide comments or status channel.
+export function sendCreditDenial(
+  ctx: DurableObjectState,
+  event: AssistantCreditDenial,
+) {
+  const message = JSON.stringify(event);
+  for (const ws of ctx.getWebSockets(`ea:u:${event.recipientId}`)) {
+    try {
+      const meta = ws.deserializeAttachment() as SocketMeta | null;
+      if (
+        meta?.creditMember === event.recipientId &&
+        ws.readyState === WebSocket.OPEN
+      )
+        ws.send(message);
+    } catch {
+      /* Already disconnected. */
+    }
+  }
+}
+
 type WithdrawalReview = {
   question: string;
   createdAt: string;
@@ -2037,6 +2061,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
     let tags: string[];
     let hello: string | null = null;
+    let creditMember: string | undefined;
     let named: boolean | undefined;
     let livePresent = false;
     let livePresentUser: ReturnType<typeof parseLivePresentFlagMeta> = null;
@@ -2060,8 +2085,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
         return new Response("Too many subscribers", { status: 429 });
       named = req.headers.get(EVENTS_NAMED_HEADER) === "1";
       tags = [EVENTS_TAG, pool, named ? EVENTS_NAMED_TAG : EVENTS_ANON_TAG];
-      if (req.headers.get(EVENTS_COMMENTS_HEADER) === "1")
+      if (req.headers.get(EVENTS_COMMENTS_HEADER) === "1") {
         tags.push(EVENTS_COMMENTS_TAG);
+        if (userId && req.headers.get(EVENTS_CREDIT_HEADER) === "1")
+          creditMember = userId;
+      }
       if (req.headers.get(EVENTS_LIVE_PRESENT_HEADER) === "1") {
         livePresent = true;
         livePresentUser = parseLivePresentFlagMeta(
@@ -2168,6 +2196,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (pair[1].readyState !== WebSocket.OPEN)
       return new Response(null, { status: 101, webSocket: pair[0] });
     if (hello) pair[1].send(hello);
+    // Attach only after the access-change and per-actor revocation checks.
+    if (creditMember)
+      pair[1].serializeAttachment({
+        ...(pair[1].deserializeAttachment() as SocketMeta),
+        creditMember,
+      } satisfies SocketMeta);
     if (livePresent) await this.livePresent().onConnect(pair[1]);
     if (viewer)
       await this.viewers.join(
@@ -3493,6 +3527,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       prompt: job.prompt,
       exec,
       onStatus,
+      onCreditDenial: (event) => sendCreditDenial(this.ctx, event),
     });
   };
 

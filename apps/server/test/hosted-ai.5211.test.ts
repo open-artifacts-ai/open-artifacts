@@ -870,7 +870,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         ] as const) {
           const mock = makeMockAi(() => ({ response: "should not run" }));
           const local = envWith({
-            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.member_credits=true`,
             AI: mock.AI,
           });
           const root = await api(
@@ -884,7 +884,11 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             local,
           );
           expect(root.status).toBe(201);
-          const { id } = (await root.json()) as { id: string };
+          const {
+            id,
+            comments: [trigger],
+          } = (await root.json()) as CommentList["threads"][number];
+          const onCreditDenial = vi.fn();
           const meter = makeMeter().meter;
           meter.reserveTurn = async () => {
             throw failure;
@@ -894,6 +898,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
               env: envWith({ ...local, HOSTED: "1", TIER: "team" }),
               artifactId: failurePage,
               threadId: id,
+              commentId: trigger.id,
+              onCreditDenial,
               userId: responder.userId,
               prompt: "Try it",
               meter,
@@ -912,6 +918,19 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           expect(comments?.[1].body).toContain(expected);
           expect(comments?.[1].body).not.toContain("internal details");
           expect(mock.calls).toHaveLength(0);
+          if (expected.startsWith("Assistant couldn’t")) {
+            expect(onCreditDenial.mock.calls).toEqual([
+              [
+                {
+                  type: "assistant_credit_denial",
+                  recipientId: responder.userId,
+                  threadId: id,
+                  triggerId: trigger.id,
+                  replyId: comments?.[1].id,
+                },
+              ],
+            ]);
+          } else expect(onCreditDenial).not.toHaveBeenCalled();
         }
       });
 
