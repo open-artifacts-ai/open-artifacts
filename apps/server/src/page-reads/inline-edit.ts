@@ -215,6 +215,7 @@ export async function readVersionSnapshotForSigning(
   who: Caller,
   artifactId: string,
   requestedVersion?: number,
+  budget?: { files: number; bytes: number },
 ): Promise<SigningVersionSnapshot> {
   await authorize(env, who, artifactId, "publish");
   const row =
@@ -248,6 +249,14 @@ export async function readVersionSnapshotForSigning(
     throw new ApiError("bad_request", "Artifact version has no files to sign");
   }
 
+  if (
+    budget &&
+    (sorted.length > budget.files ||
+      sorted.some((f) => !Number.isSafeInteger(f.size) || f.size < 0) ||
+      sorted.reduce((total, f) => total + f.size, 0) > budget.bytes)
+  ) {
+    throw new ApiError("bad_request", "This version is too large to review.");
+  }
   const files: SigningManifestFile[] = [];
   for (const entry of sorted) {
     const obj = await env.FILES.get(entry.key);
