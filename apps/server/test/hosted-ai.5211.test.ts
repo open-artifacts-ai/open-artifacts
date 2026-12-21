@@ -83,6 +83,7 @@ import {
   setParticipantRemoved,
 } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { publish } from "../src/services/artifacts.js";
 import { installDelivery } from "../src/services/bus-delivery.js";
 import { agentKey } from "../src/services/comment-agents.js";
 import * as commentServices from "../src/services/comments.js";
@@ -4170,6 +4171,93 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         ctx.mention = await resolveRequestedMention(ctx, request);
         return { ctx, input, deliver, key, request, address };
       }
+      it.each([false, true])(
+        "never auto-notifies a local publisher for a new Assistant note or Ask (search=%s)",
+        async (search) => {
+          const actor = await login(
+            `publisher-${newId().toLowerCase()}@x.com`,
+            "member",
+          );
+          const user = await getUser(env, actor.userId);
+          if (!user) throw Error("Missing publisher owner");
+          const identity = {
+            identityId: "local-reviewer",
+            namespace: "review",
+            name: "Product",
+            kind: "claude-code" as const,
+          };
+          await connectBusAgents(user.id, [identity]);
+          const { id } = await publish(
+            env,
+            user,
+            {
+              title: "Local publish",
+              format: "html",
+              content: "<p>Ready</p>",
+              comments: "signed-in",
+              visibility: "private",
+            },
+            { name: identity.name, version: null, identity },
+            undefined,
+            "create",
+          );
+          const deliver = spyOnDelivery();
+          const local = envWith({
+            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,ai.tool_search=${search}`,
+          });
+          const human = await api(
+            app as never,
+            R.comments(id),
+            actor.cookie,
+            {
+              method: "POST",
+              body: { body: "Check the text.", anchor: { kind: "note" } },
+            },
+            local,
+          );
+          expect(human.status).toBe(201);
+          expect(
+            deliver.mock.calls.some(
+              ([, , notice]) => notice.to.name === identity.name,
+            ),
+          ).toBe(true);
+          deliver.mockClear();
+          const ctx: HostedAiToolContext = {
+            env: local,
+            user,
+            caller: mintRequestCaller(callerOf(user)),
+            agent: hostedAiAgentAttr(),
+            images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+            effects: {
+              postedComments: [],
+              published: [],
+              editedDocs: [],
+              savedMemories: 0,
+            },
+          };
+          for (const fields of [
+            {},
+            {
+              ask: {
+                question: "Choose a format",
+                options: [
+                  { id: "a", label: "One" },
+                  { id: "b", label: "Two" },
+                ],
+                to: [{ key: "me" }],
+              },
+            },
+          ]) {
+            const args = { id, body: "Please review.", ...fields };
+            const result = search
+              ? await executeAddComment(ctx, args)
+              : await executeHostedAiTool(ctx, "add_comment", args);
+            expect(result.ok).toBe(true);
+          }
+          expect(ctx.effects.postedComments).toHaveLength(2);
+          expect(deliver.mock.calls.length).toBe(0);
+        },
+      );
       it("permits a lowercase Assistant trigger with a canonical display name", async () => {
         const { ctx, key } = await mentionFixture(
           "@assistant, notify @Product",

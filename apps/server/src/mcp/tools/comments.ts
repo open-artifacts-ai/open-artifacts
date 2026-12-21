@@ -594,6 +594,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         viewer,
         {
           anchor: i.anchor ?? { kind: "note" },
+          ...(t.agent?.hosted ? { notifyPageAgent: false } : {}),
           body: i.body,
           ...extras,
         },

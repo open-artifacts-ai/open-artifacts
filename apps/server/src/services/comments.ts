@@ -3984,6 +3984,8 @@ async function addThreadInner(
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
     who.kind === "user" &&
+    // An Assistant-authored note never authorizes a second agent turn.
+    !who.agent?.hosted &&
     !outsider(viewer)
       ? await pagePublisher(env, a, who)
       : null;

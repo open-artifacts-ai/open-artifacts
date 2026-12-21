@@ -130,6 +130,7 @@ export async function claimRequestedMention(
     if (
       !target ||
       target.used ||
+      input.mentions.length !== 1 ||
       input.id !== ctx.artifactId ||
       !input.threadId ||
       input.threadId !== ctx.threadId ||

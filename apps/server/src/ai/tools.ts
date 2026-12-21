@@ -1242,6 +1242,7 @@ export async function executeHostedAiTool(
           viewer,
           {
             anchor: input.anchor ?? { kind: "note" },
+            notifyPageAgent: false,
             body: input.body,
             ...(input.ask ? { ask: input.ask } : {}),
           },
