@@ -1528,6 +1528,69 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       target,
     };
   }
+  it("requires a turn snapshot for registered Assistant updates but keeps regular MCP upserts (#5429)", async () => {
+    const l = await live();
+    const flags = await runtimeFlags(l.ctx.env, actor);
+    const call = (agent: HostedAiToolContext["agent"] | null) =>
+      callRegisteredTool(
+        createServer({
+          env: l.ctx.env,
+          user: actor,
+          sessionEpoch: 0,
+          agent,
+          flags,
+        }),
+        "artifact_data_update",
+        {
+          ...l.target,
+          docId: "new",
+          patch: { status: "done" },
+        },
+      );
+    expect(await call(l.ctx.agent)).toBeNull();
+    const result = await call(null);
+    expect(result?.structuredContent).toMatchObject({
+      id: "new",
+      data: { status: "done" },
+    });
+  });
+  if (hosted) {
+    it("settles one registered record update at cutoff through tool search (#5429)", async () => {
+      const l = await live();
+      l.ctx.env.FLAG_OVERRIDES = `${on},ai.workspace_reads=true,ai.tool_search=true`;
+      const { turn, settleTurn, releaseTurn } = await timeoutAfter(
+        l.ctx,
+        {
+          name: "call_tool",
+          arguments: {
+            name: "artifact_data_get",
+            source: "oa",
+            args: l.target,
+          },
+        },
+        (message) => {
+          const { output } = JSON.parse(message);
+          const { pageVersion, doc } = JSON.parse(
+            output.content.split("\n")[1],
+          );
+          return {
+            name: "artifact_data_update",
+            source: "oa",
+            args: {
+              ...l.target,
+              expectedVersion: pageVersion,
+              expectedUpdatedAt: doc.updatedAt,
+              patch: { status: "done" },
+            },
+          };
+        },
+      );
+      expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(settleTurn).toHaveBeenCalledOnce();
+      expect(releaseTurn).not.toHaveBeenCalled();
+    });
+  }
   if (hosted) {
     it.each(["read", "stale", "saved"])(
       "settles a live data timeout only after a committed patch (%s)",
