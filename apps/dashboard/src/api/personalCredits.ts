@@ -7,7 +7,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useAiCredits } from "./ai";
 import { ApiClientError, api } from "./client";
-import { useFlag } from "./useFlag";
+import { useFlag, useMePassiveQuery } from "./useFlag";
 
 const display = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
 export function creditAmount(microUsd: number) {
@@ -80,7 +80,10 @@ export function useTurnCredits(
   active = true,
 ) {
   const personal = usePersonalCredits(me, active);
-  const legacy = active && canManageBilling && !personal.scoped;
+  const sessionError = useMePassiveQuery().error;
+  const signedOut =
+    sessionError instanceof ApiClientError && sessionError.status === 401;
+  const legacy = !signedOut && active && canManageBilling && !personal.scoped;
   const workspace = useAiCredits(legacy);
   const data = legacy ? workspace.data : undefined;
   const balance =
@@ -90,7 +93,8 @@ export function useTurnCredits(
   // Ordinary Ask and Draft turns can reserve a fraction of a credit. The
   // model weight is the estimate, not the minimum admission requirement.
   const blocked =
-    personal.scoped && (!balance || balance.availableMicroUsd === 0);
+    signedOut ||
+    (personal.scoped && (!balance || balance.availableMicroUsd === 0));
   return { data, personal, blocked };
 }
 export type TurnCredits = ReturnType<typeof useTurnCredits>;

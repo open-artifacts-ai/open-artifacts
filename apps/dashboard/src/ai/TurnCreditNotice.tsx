@@ -2,6 +2,8 @@ import { MICRO_USD_PER_AI_CREDIT } from "@oa/shared";
 import { creditAmount, type TurnCredits } from "../api/personalCredits";
 import "./creditAssignments.css";
 
+const noGrant = "No monthly allowance is available right now.";
+const prepaid = "New requests use your prepaid credits.";
 function reservedCopy(amount: number) {
   const subject =
     amount <= MICRO_USD_PER_AI_CREDIT ? "credit is" : "credits are";
@@ -21,10 +23,14 @@ export function PersonalModelFooter({ credits }: { credits: TurnCredits }) {
   const detail = workspaceLimited
     ? `${creditAmount(includedRemainingMicroUsd)} monthly credits left · ${creditAmount(assignedMicroUsd)} prepaid credits assigned`
     : availableMicroUsd
-      ? "Up to 1 credit per reply."
+      ? balance.data.monthlyAllowanceMicroUsd
+        ? "Up to 1 credit per reply."
+        : prepaid
       : reservedMicroUsd
         ? reservedCopy(reservedMicroUsd)
-        : null;
+        : balance.data.monthlyAllowanceMicroUsd
+          ? null
+          : noGrant;
   return (
     <div className="oa-ai-mp-personal" role="status">
       <b>Your credits · {creditAmount(availableMicroUsd)} available</b>
@@ -82,6 +88,14 @@ export function TurnCreditNotice({
           </div>
         </div>
       );
+    if (!workspaceLimited && !balance.data.monthlyAllowanceMicroUsd)
+      return (
+        <div className="oa-assign">
+          <p className="sub">
+            {creditAmount(balance.data.availableMicroUsd)} available · {prepaid}
+          </p>
+        </div>
+      );
     return workspaceLimited ? (
       <div className="oa-assign">
         <div className="box" role="status">
@@ -96,6 +110,17 @@ export function TurnCreditNotice({
       <div className="oa-assign oa-held-notice">
         <div className="box" role="status">
           {reservedCopy(reservedMicroUsd)}
+        </div>
+      </div>
+    );
+  }
+  if (!workspaceLimited && !balance.data.monthlyAllowanceMicroUsd) {
+    return (
+      <div className="oa-assign">
+        <div className="box" role="alert">
+          <b>No prepaid credits available</b>
+          <span>{noGrant} Ask the workspace owner about prepaid credits.</span>
+          <span className="mini">Only you can see this notice.</span>
         </div>
       </div>
     );

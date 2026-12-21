@@ -303,3 +303,56 @@ it("never silently drops a live credit refusal if the follow-up read has already
   expect(input.value).toBe("Private draft");
   expect(write).toHaveBeenCalledTimes(1);
 });
+
+it.each([0, 1875])(
+  "uses only assigned funds when the monthly allowance is zero (%i)",
+  async (amount) => {
+    const { submit } = setup(
+      true,
+      http.get(personal, () =>
+        HttpResponse.json({
+          ...zero,
+          monthlyAllowanceMicroUsd: 0,
+          assignedMicroUsd: amount,
+          availableMicroUsd: amount,
+        }),
+      ),
+    );
+    await screen.findByText(
+      amount
+        ? "0.375 available · New requests use your prepaid credits."
+        : "No prepaid credits available",
+    );
+    expect(submit.disabled).toBe(!amount);
+    fireEvent.click(screen.getByLabelText("Choose model for this draft"));
+    expect(
+      screen.getByText(
+        amount
+          ? "New requests use your prepaid credits."
+          : "No monthly allowance is available right now.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Jan 1, 2027|monthly reset/)).toBeNull();
+  },
+);
+it.each([401, 403, 404])(
+  "hides private controls and stale ledger data after a %i response",
+  async (status) => {
+    const { submit, ledger } = setup(
+      true,
+      http.get(personal, () => new HttpResponse(null, { status })),
+    );
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    const picker = screen.queryByLabelText("Choose model for this draft");
+    // The global 401 handler clears the signed-in member and picker.
+    if (status === 401) expect(picker).toBeNull();
+    else fireEvent.click(screen.getByLabelText("Choose model for this draft"));
+    expect(submit.disabled).toBe(true);
+    expect(
+      screen.queryByText(
+        /Your credits ·|Shared AI credit pool|Couldn’t load credits|Billing →/,
+      ),
+    ).toBeNull();
+    expect(ledger).not.toHaveBeenCalled();
+  },
+);
