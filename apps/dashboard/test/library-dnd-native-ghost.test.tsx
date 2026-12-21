@@ -25,9 +25,9 @@ function enableFlags() {
     ...createHandlers({
       // #4372: the root lists unfiled pages; keep the demo pages there.
       fileDemoPages: false,
+      seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": true,
       },
     }),
   );

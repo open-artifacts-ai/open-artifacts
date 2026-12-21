@@ -15,7 +15,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useFlag } from "../api/useFlag";
 import {
   artifactPermissions,
   type Hosted,
@@ -50,7 +49,7 @@ import "./libraryHeaderV2.css";
 import { useCanCreate } from "./NewDoc";
 import { PinButton, PinHeading, pinMenuAction } from "./Pins";
 import { relativeTime } from "./time";
-import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
+import { GRID, LIST } from "./ui";
 import { useArchive } from "./useArchive";
 import type { LibraryPins } from "./useLibraryPins";
 
@@ -169,7 +168,6 @@ export function LibraryItems({
   currentFolderId,
   currentFolderName,
   folderSealed = false,
-  mobileSingleColumn = false,
   selecting,
   onSelectingChange,
   selectionVariant = "folder",
@@ -184,8 +182,6 @@ export function LibraryItems({
   currentFolderId?: string | null;
   currentFolderName?: string | null;
   folderSealed?: boolean;
-  /** Legacy (library.header_v2 off) FolderView only: one full-width column on phones. */
-  mobileSingleColumn?: boolean;
   /** When provided, selection mode is controlled externally (e.g. LibraryToolbarV2 or FolderView header Select/Done) with zero standalone Select row at rest. */
   selecting?: boolean;
   onSelectingChange?: (next: boolean) => void;
@@ -197,7 +193,6 @@ export function LibraryItems({
   const me = useMe();
   const hosted = useHosted();
   const canCreate = useCanCreate();
-  const foldersEnabled = useFlag("folders.enabled");
   const dnd = useFolderDnd();
   const ctx = useLibraryContextMenu();
   const archive = useArchive(true);
@@ -279,7 +274,7 @@ export function LibraryItems({
   });
 
   const canMoveBatch = (list: ArtifactSummary[]): boolean => {
-    if (!foldersEnabled || list.length === 0) return false;
+    if (list.length === 0) return false;
     const allMovable = list.every((it) =>
       canMoveArtifactToFolder(it, hosted, meId, folderSealed),
     );
@@ -329,8 +324,12 @@ export function LibraryItems({
 
     const isSheet = mode === "sheet" || (mode !== "menu" && isPhoneViewport());
     const can = artifactPermissions(a, hosted);
-    const canMoveFolder =
-      foldersEnabled && canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+    const canMoveFolder = canMoveArtifactToFolder(
+      a,
+      hosted,
+      meId,
+      folderSealed,
+    );
     const canDuplicate = authed && canCreate;
     const built = buildArtifactMenuGroups({
       artifact: a,
@@ -413,13 +412,7 @@ export function LibraryItems({
   ) => (
     <div
       className={
-        (compact
-          ? "pin-cap-grid"
-          : view === "grid"
-            ? mobileSingleColumn
-              ? GRID_MOBILE_SINGLE
-              : GRID
-            : LIST) +
+        (compact ? "pin-cap-grid" : view === "grid" ? GRID : LIST) +
         (selected
           ? controlled
             ? " libv2-folder-sel-pad"
@@ -432,9 +425,12 @@ export function LibraryItems({
       )}
       {group.map((a, index) => {
         const can = artifactPermissions(a, hosted);
-        const canMoveFolder =
-          foldersEnabled &&
-          canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+        const canMoveFolder = canMoveArtifactToFolder(
+          a,
+          hosted,
+          meId,
+          folderSealed,
+        );
         const isSelected = Boolean(
           selected && can.delete && selected.has(a.id),
         );
@@ -661,16 +657,14 @@ export function LibraryItems({
                   {picked.length} selected
                 </span>
                 <div className="libv2-lib-sel-actions">
-                  {foldersEnabled && (
-                    <button
-                      type="button"
-                      className="libv2-btn libv2-btn-xs"
-                      disabled={!canMoveBatch(picked) || archive.isPending}
-                      onClick={() => setMovingMany(picked)}
-                    >
-                      Move
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="libv2-btn libv2-btn-xs"
+                    disabled={!canMoveBatch(picked) || archive.isPending}
+                    onClick={() => setMovingMany(picked)}
+                  >
+                    Move
+                  </button>
                   <button
                     type="button"
                     className="libv2-btn libv2-btn-xs"
@@ -828,7 +822,7 @@ export function LibraryItems({
           }}
         />
       )}
-      {foldersEnabled && moving && (
+      {moving && (
         <FolderMoveDialog
           target={{
             kind: "artifact",
@@ -844,7 +838,7 @@ export function LibraryItems({
           onClose={() => setMoving(null)}
         />
       )}
-      {foldersEnabled && movingMany && movingMany.length > 0 && (
+      {movingMany && movingMany.length > 0 && (
         <FolderMoveDialog
           target={{
             kind: "artifacts",

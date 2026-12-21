@@ -1069,6 +1069,8 @@ async function startMocks() {
     commentSignoffViewers: params.get("signoff") === "viewers",
     // &flags=design.enabled (#3947): runtime feature flags in Me.flags.
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
+    // &folders=1 (#1499): seed demo folders in mock mode (demo data stays opt-in).
+    seedFolders: params.get("folders") === "1",
     // &flags=labs.early_access=1,memory.enabled=1 (#4336): Settings >
     // Experimental's Always-on limit; &memlimit=10000 a stored override,
     // &memusage=14200 the usage, &memceiling=150000 the install ceiling,

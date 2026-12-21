@@ -187,7 +187,6 @@ describe("the catalog (GET)", () => {
       "labs.early_access",
       "analytics.mcp_tracking",
       "analytics.onboarding",
-      "library.header_v2",
     ])
       expect(v.features.map((f) => f.key)).not.toContain(internal);
     for (const f of v.features) {

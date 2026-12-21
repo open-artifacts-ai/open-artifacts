@@ -62,7 +62,7 @@ afterEach(() => {
 function serveLongTitleArtifact({ editable }: { editable: boolean }) {
   const handlers = createHandlers({
     hosted: false,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+    seedFolders: true,
   });
   server.use(...handlers);
   const a = arts[0];

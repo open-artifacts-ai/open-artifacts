@@ -20,7 +20,6 @@ import {
   useState,
 } from "react";
 import { useFolder, useFolderChildren, useTopFolders } from "../api/folders";
-import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import {
@@ -50,7 +49,7 @@ export function folderIdFromPath(path: string): string | undefined {
 /**
  * Returns the active folder id, its spaceId, and the set of ancestor folder ids
  * that should be auto-expanded in the sidebar rail (Gap 19).
- * Fires zero queries when `folders.enabled` is false or when not on `/f/:id`.
+ * Fires zero queries when not on `/f/:id`.
  */
 export function useActiveFolderPath(path: string) {
   const activeFolderId = folderIdFromPath(path);
@@ -522,9 +521,8 @@ export function FolderTree({
   activeFolderId?: string;
   ancestorIds: ReadonlySet<string>;
 }) {
-  const enabled = useFlag("folders.enabled");
   const spaceId = root?.id;
-  const topQ = useTopFolders(spaceId, { enabled });
+  const topQ = useTopFolders(spaceId);
   // #4374+#4384: filter sealed Memory folders from the tree — Memory is now in Primary nav.
   const folders = (topQ.data?.pages.flatMap((p) => p.items) ?? []).filter(
     (f) => f.kind !== "sealed",
@@ -532,19 +530,12 @@ export function FolderTree({
   const { hasNextPage, isFetching, isError, fetchNextPage } = topQ;
   // A page containing only sealed folders doesn't establish that this is a leaf.
   useEffect(() => {
-    if (enabled && !folders.length && hasNextPage && !isFetching && !isError)
+    if (!folders.length && hasNextPage && !isFetching && !isError)
       void fetchNextPage();
-  }, [
-    enabled,
-    folders.length,
-    hasNextPage,
-    isFetching,
-    isError,
-    fetchNextPage,
-  ]);
+  }, [folders.length, hasNextPage, isFetching, isError, fetchNextPage]);
 
   const tree =
-    enabled && folders.length > 0 ? (
+    folders.length > 0 ? (
       <ul className="oa-ft-list" data-folder-tree={spaceId ?? "personal"}>
         {folders.map((f) => (
           <FolderBranch
@@ -577,9 +568,9 @@ export function FolderTree({
       root={root}
       active={activeRoot}
       inActivePath={inActivePath}
-      loading={enabled && (activeRoot || inActivePath) && !tree && isFetching}
+      loading={(activeRoot || inActivePath) && !tree && isFetching}
       retry={
-        enabled && isError
+        isError
           ? () =>
               void (topQ.isFetchNextPageError
                 ? fetchNextPage()

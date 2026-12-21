@@ -139,6 +139,7 @@ export type DecideOutcome =
   | Exclude<DecideResult, { ok: true }>;
 
 type StoredProposal = {
+  assistant: number;
   id: string;
   tokenHash: string;
   action: BusRoleProposalAction;
@@ -161,7 +162,7 @@ type StoredProposal = {
 // The names are the ones stored when the proposal was made: what the member
 // is asked about. An agent renamed since makes the confirm refuse `changed`
 // (blocker), so a proposer can't rename itself after the fact.
-const PROPOSAL_SELECT = `select p.id, p.token_hash as tokenHash, p.action, p.namespace, p.name, p.lname,
+const PROPOSAL_SELECT = `select p.credential glob 'a:*' as assistant, p.id, p.token_hash as tokenHash, p.action, p.namespace, p.name, p.lname,
     p.role_id as roleId, p.agent_id as agentId, p.agent_name as agentName,
     p.prior_agent_id as priorAgentId, p.prior_holder_name as priorHolderName,
     p.freed_role as freedRole,
@@ -435,6 +436,25 @@ export function propose(
       c.heldByTarget.find((r) => c.existing === null || r.id !== c.existing.id)
         ?.name ?? null;
   }
+  // Assistant may request only the displayed role. Never also vacate
+  // a different role, or stack a second pending owner decision.
+  if (input.credential?.startsWith("a:")) {
+    if (freedRole !== null)
+      return {
+        ok: false,
+        reason: "holds_role",
+        currentRole: freedRole,
+        expired,
+      };
+    if (
+      one(
+        sql,
+        "select 1 from role_proposals where org_id=? and status='pending' and credential glob 'a:*' limit 1",
+        orgId,
+      )
+    )
+      return { ok: false, reason: "proposal_limit", expired };
+  }
   const pending =
     one<{ n: number }>(
       sql,
@@ -513,6 +533,8 @@ function blocker(
     now,
     maxRoles,
   );
+  if (p.assistant && c.ok && c.heldByTarget.some((r) => r.id !== p.roleId))
+    return "changed";
   return c.ok ? null : c.reason;
 }
 

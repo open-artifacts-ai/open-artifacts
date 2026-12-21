@@ -49,7 +49,6 @@ import {
   shownLastAgent,
   toSummary,
 } from "./artifacts.js";
-import { isFoldersEnabled } from "./folders.js";
 import { spacesOn } from "./spaces.js";
 
 const DAY = 86_400_000;
@@ -76,7 +75,7 @@ export async function listTrash(
   env: Env,
   c: Caller,
   q: TrashQuery,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
+  _ctx?: Pick<ExecutionContext, "waitUntil">,
   opts?: { excludeMemory?: boolean },
 ): Promise<
   Page<TrashItem> & {
@@ -89,7 +88,6 @@ export async function listTrash(
   const capped = capOfCaller(c) != null;
   const on = spacesOn(env);
   const db = getDb(env);
-  const foldersOn = await isFoldersEnabled(env, c, ctx);
 
   // Which trash: personal (the caller's own space id), one shared space, or
   // everything they may restore.
@@ -117,7 +115,6 @@ export async function listTrash(
   } else if (q.spaceId !== undefined) shared = null;
   // Trash is for those who can restore: never capped callers (except plan-capped personal folders).
   if (capped) {
-    if (!foldersOn) return { items: [], nextCursor: null };
     const f =
       q.folderCursor !== undefined || q.cursor === undefined
         ? await listTrashedFolders(env, c, {
@@ -135,7 +132,7 @@ export async function listTrash(
   }
 
   // Paginating trashed folders only (artifact stream already exhausted).
-  if (foldersOn && q.folderCursor !== undefined && q.cursor === undefined) {
+  if (q.folderCursor !== undefined && q.cursor === undefined) {
     const f = await listTrashedFolders(env, c, {
       spaceId: q.spaceId,
       cursor: q.folderCursor,
@@ -172,8 +169,8 @@ export async function listTrash(
     gte(artifacts.deletedAt, Date.now() - TRASH_MS),
     // Pages inside a trashed folder (or a folder with a trashed ancestor)
     // cannot be restored individually (`parent_in_trash`); they restore with
-    // the folder. Keep flag-off legacy trash listing unchanged.
-    foldersOn ? notInTrashedFolderSql() : undefined,
+    // the folder.
+    notInTrashedFolderSql(),
     or(...branches),
   ];
   if (q.cursor !== undefined) {
@@ -245,17 +242,15 @@ export async function listTrash(
         ? encodeCursor({ u: last.a.deletedAt as number, i: last.a.id })
         : null,
   };
-  if (foldersOn) {
-    const f =
-      q.folderCursor !== undefined || q.cursor === undefined
-        ? await listTrashedFolders(env, c, {
-            spaceId: q.spaceId,
-            cursor: q.folderCursor,
-            limit: q.limit,
-          })
-        : { folders: [], nextCursor: null };
-    out.folders = f.folders;
-    out.nextFolderCursor = f.nextCursor;
-  }
+  const f =
+    q.folderCursor !== undefined || q.cursor === undefined
+      ? await listTrashedFolders(env, c, {
+          spaceId: q.spaceId,
+          cursor: q.folderCursor,
+          limit: q.limit,
+        })
+      : { folders: [], nextCursor: null };
+  out.folders = f.folders;
+  out.nextFolderCursor = f.nextCursor;
   return out;
 }

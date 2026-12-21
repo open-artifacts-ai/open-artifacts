@@ -10,8 +10,8 @@ import { startRoom, stopRoom } from "./room";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const DIR = process.env.SHOTS_DIR;
-const ON = "flags=docs.suggesting_and_ask_bar,docs.images=1";
-const OFF = "flags=docs.suggesting_and_ask_bar,docs.images=0";
+const ON = "flags=docs.images=1";
+const OFF = "flags=docs.images=0";
 // A 1x1 PNG.
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

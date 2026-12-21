@@ -107,7 +107,7 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
     await expect(libCard).not.toContainText(RAW_OAUTH_CLIENT);
 
     // Selecting the displayed renamed agent in Library Agent filter must keep the page visible.
-    // library.header_v2 is GA: the Agent picker lives in the header's Filter popover.
+    // The Agent picker lives in the header's Filter popover.
     await ownerPage.locator("[data-library-filter-trigger]").click();
     const [filteredOwnerRes] = await Promise.all([
       ownerPage.waitForResponse(

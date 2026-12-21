@@ -127,10 +127,7 @@ describe("folder targets never claim an external file (#4332)", () => {
     });
     server.use(
       ...createHandlers({
-        flags: {
-          ...DEFAULT_RUNTIME_FLAGS,
-          "folders.enabled": true,
-        },
+        seedFolders: true,
       }),
     );
   });

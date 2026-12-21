@@ -1005,7 +1005,7 @@ export const inboxMutes = sqliteTable(
   ],
 );
 
-// #4145 Slice 2: per-user saved inbox filter queries (gated behind inbox.search_v2).
+// #4145 Slice 2: per-user saved inbox filter queries.
 // Strictly user-owned (no page links): ordered by (position, created_at, id).
 export const inboxSavedFilters = sqliteTable(
   "inbox_saved_filters",
