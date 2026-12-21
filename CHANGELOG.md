@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.614.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.613.0...v0.614.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show the private denial only below the matching comment reply ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5603](https://github.com/open-artifacts-ai/open-artifacts/issues/5603)) ([2907ce7](https://github.com/open-artifacts-ai/open-artifacts/commit/2907ce72000811f30b4e7ca3c38785211221db8e))
+
 ## [0.613.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.612.0...v0.613.0) (2026-12-21)
 
 
