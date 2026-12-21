@@ -94,6 +94,11 @@ export type McpContext = {
   tokenScope?: TokenScope;
   /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
   oauthScopes?: readonly string[];
+  /** Server-only, single invocation binding for hosted configuration calls. */
+  assistantConfig?: {
+    claim(name: string): Promise<{ afterRead: boolean }>;
+    committed(): void;
+  };
   /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
   credential?: MemoryCredential;
   /** Server-bound revision of the member's Assistant grant. Never from MCP arguments. */

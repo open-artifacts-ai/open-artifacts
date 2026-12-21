@@ -365,6 +365,7 @@ const API = [
   "memoryFolderMeta",
   "memoryItemForAlwaysOnToggle",
   "mintHostedAiJobCaller",
+  "sameConfigActor",
   "watchTask",
   "watchTasks",
   "widenBounds",
