@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.584.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.0...v0.584.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** refuse unbound record deletes and compare the entire reviewed record ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5519](https://github.com/open-artifacts-ai/open-artifacts/issues/5519)) ([818ee50](https://github.com/open-artifacts-ai/open-artifacts/commit/818ee5062c53f13ddf204cc346caaf1b99aa50e2))
+
 ## [0.584.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.583.1...v0.584.0) (2026-12-21)
 
 
