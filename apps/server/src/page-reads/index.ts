@@ -498,3 +498,8 @@ export {
   trashBatch,
   type TrashDecision,
 } from "./trash-review.js";
+export {
+  reviewedAccess,
+  accessBatch,
+  type AccessDecision,
+} from "./access-review.js";
