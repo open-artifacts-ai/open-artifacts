@@ -2,13 +2,17 @@ import {
   AI_MODEL_CREDIT_WEIGHTS,
   type AiCreditsView,
   type ArtifactAgent,
+  AssistantCreditDenialSchema,
   type CommentThread,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_FLAG,
+  type Me,
   MICRO_USD_PER_USD,
+  newId,
 } from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -19,6 +23,10 @@ import {
 import { HttpResponse, http } from "msw";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  CommentDenials,
+  useCommentDenials,
+} from "../src/ai/CommentCreditNotice";
 import {
   HostedAiCreditsExhaustedCard,
   HostedAiModelPicker,
@@ -39,6 +47,8 @@ import {
   AskAgentComposer,
   pickDefaultAgent,
 } from "../src/viewer/doc/DocBottomBar";
+import * as sockets from "../src/viewer/liveEvents";
+import { useLiveVersions } from "../src/viewer/useLiveVersions";
 import {
   arts,
   installHarness,
@@ -1107,6 +1117,112 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         expect(box).toBeEnabled();
       },
     );
+    it("requires a live personal denial for this exact comment and clears it on disconnect or identity change", async () => {
+      mountHosted(
+        "/",
+        { billing: { ...PAID_BILLING, tier: "team" } },
+        (m) => ({
+          ...m,
+          canConnect: true,
+          flags: {
+            ...m.flags,
+            [HOSTED_AI_FLAG]: true,
+            "ai.member_credits": true,
+          },
+        }),
+        [],
+      );
+      await screen.findByRole("heading", { name: "Library" });
+      const me = lastClient.getQueryData<Me>(qk.me);
+      if (!me) throw new Error("Missing member");
+      const owner = { ...me, user: { ...me.user, id: newId() } };
+      const thread = makeExhaustedThread(
+        "Assistant couldn’t complete this request.",
+      );
+      thread.id = newId();
+      const [trigger, reply] = thread.comments;
+      trigger.id = newId();
+      reply.id = newId();
+      const event = AssistantCreditDenialSchema.parse({
+        type: "assistant_credit_denial",
+        recipientId: owner.user.id,
+        threadId: thread.id,
+        triggerId: trigger.id,
+        replyId: reply.id,
+      });
+      const spy = vi
+        .spyOn(sockets, "connectArtifactEvents")
+        .mockReturnValue({ resume: vi.fn(), retry: vi.fn(), close: vi.fn() });
+      function View({ viewer }: { viewer: Me }) {
+        const denials = useCommentDenials(viewer);
+        useLiveVersions({
+          id: "art_1",
+          embed: false,
+          chromeless: false,
+          explicit: undefined,
+          data: undefined,
+          frame: () => ({ hello: true, dirty: false, engaged: false }),
+          chromeOpen: () => false,
+          onCreditDenial: denials.receive,
+        });
+        return (
+          <CommentDenials.Provider value={denials.events}>
+            <CommentsProvider
+              value={
+                makeFakeCommentsApi([thread], {
+                  viewerId: viewer.user.id,
+                  active: thread.id,
+                }) as never
+              }
+            >
+              <CommentsBody />
+            </CommentsProvider>
+          </CommentDenials.Provider>
+        );
+      }
+      try {
+        const { rerender } = render(<View viewer={owner} />, { wrapper });
+        const emit = (patch: Partial<typeof event> = {}) =>
+          act(() => spy.mock.calls.at(-1)?.[0].onEvent({ ...event, ...patch }));
+        expect(
+          screen.getByText("Assistant couldn’t complete this request."),
+        ).toBeTruthy();
+        expect(screen.queryByText("Only you")).toBeNull();
+        for (const patch of [
+          { recipientId: newId() },
+          { threadId: newId() },
+          { replyId: newId() },
+          { triggerId: newId() },
+        ]) {
+          emit(patch);
+          expect(screen.queryByText("Only you")).toBeNull();
+        }
+        emit();
+        expect(screen.getByText("Only you")).toBeTruthy();
+        expect(
+          screen
+            .getByRole("link", { name: "Configure assistant →" })
+            .getAttribute("href"),
+        ).toBe("/settings/agents");
+        trigger.author.me = false;
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        trigger.author.me = true;
+        rerender(<View viewer={owner} />);
+        expect(screen.getByText("Only you")).toBeTruthy();
+        act(() => spy.mock.calls.at(-1)?.[0].onDown());
+        expect(screen.queryByText("Only you")).toBeNull();
+        emit();
+        expect(screen.getByText("Only you")).toBeTruthy();
+        rerender(<View viewer={me} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        expect(JSON.stringify(thread)).not.toContain("Only you");
+      } finally {
+        spy.mockRestore();
+      }
+    });
     it("renders built-in assistant at index 0 followed by people and connected local agents in exact array order", () => {
       const onConfigure = vi.fn();
       const ordered = [HOSTED_AGENT, PERSON_ENTRY, LOCAL_AGENT];
