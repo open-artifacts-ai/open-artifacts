@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.582.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.581.0...v0.582.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** expose scoped bus status through the shared catalog ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5504](https://github.com/open-artifacts-ai/open-artifacts/issues/5504)) ([fd4cdb2](https://github.com/open-artifacts-ai/open-artifacts/commit/fd4cdb2bb50774ff55708489c84fd82c6d636d11))
+
 ## [0.581.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.580.0...v0.581.0) (2026-12-21)
 
 
