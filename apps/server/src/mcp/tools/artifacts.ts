@@ -793,7 +793,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
     guard(async () => {
-      if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
+      if (t.agent?.hosted || t.agentNow()?.hosted) {
+        if (!t.assistantTrash) throw notFound();
+        await t.assistantTrash.apply("trash_folder", input.id);
+        return ok("Review applied.", { applied: true });
+      }
       const r = await trashFolder(env, user, input.id, t.exec);
       return ok(
         `Trashed folder ${input.id} with ${plural(r.pages, "artifact")}`,
@@ -807,7 +811,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("restore_folder", sp),
     (input) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantTrash) throw notFound();
+          await t.assistantTrash.apply("restore_folder", input.id);
+          return ok("Review applied.", { applied: true });
+        }
         const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
         return ok(`Restored folder "${f.name}" ${f.id}`, f);
       }),
@@ -1089,7 +1097,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("delete_artifact", sp),
     (input) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantTrash) throw notFound();
+          await t.assistantTrash.apply("delete_artifact", input.id);
+          return ok("Review applied.", { applied: true });
+        }
         await softDelete(env, user, input.id);
         return ok(
           `Deleted ${input.id}. Restore it from Trash in the dashboard, or with undelete_artifact, within 30 days: ${appOrigin(env)}/`,
@@ -1103,7 +1115,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("undelete_artifact", sp),
     (input) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantTrash) throw notFound();
+          await t.assistantTrash.apply("undelete_artifact", input.id);
+          return ok("Review applied.", { applied: true });
+        }
         const a = await undelete(env, user, input.id);
         return ok(`Restored "${a.title}" (${a.id}): ${viewUrl(env, a.id)}`, a);
       }),

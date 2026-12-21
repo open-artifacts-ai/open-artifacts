@@ -2197,7 +2197,10 @@ export async function softDelete(
       ]),
   );
   if (!res[0]?.meta.changes) {
-    if (opts.decision) throw notFound();
+    if (opts.decision) {
+      if (res[0]?.meta.changes === 0) opts.decision.onDispatch?.(false);
+      throw notFound();
+    }
     if (wg) {
       const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
         .bind(...wg.params)
@@ -2227,6 +2230,7 @@ export async function softDelete(
       .first();
     if (live) throw notFound();
   }
+  if (res[0]?.meta.changes) opts.decision?.onTrash?.(now);
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id, env);
   // Includes forget_memory. The delete trigger already durably queued the
@@ -2326,12 +2330,15 @@ export async function undelete(
         );
         break;
       } catch (e) {
+        if (isScopeCap(e) || isSlugUniqueConflict(e))
+          decision?.onDispatch?.(false);
         if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
         if (isSlugUniqueConflict(e) && attempt < maxAttempts - 1) continue;
         throw e;
       }
     }
     if (!r?.meta.changes) {
+      if (r?.meta.changes === 0) decision?.onDispatch?.(false);
       if (await inTrashedFolder(env, id)) throw parentInTrash();
       throw notFound();
     }

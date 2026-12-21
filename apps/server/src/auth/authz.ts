@@ -225,6 +225,20 @@ export async function accessLevel(
   return loadAccess(env, c, artifactId, opts);
 }
 
+/** Owner-only scope for private reviews. Recheck grants and revision at write time. */
+export function privateUnfiledPage(user: Member, access: Access) {
+  const a = access.artifact;
+  return (
+    !access.sealed &&
+    a.archived === 0 &&
+    a.attachmentOnly === 0 &&
+    a.ownerId === user.id &&
+    a.spaceId === user.id &&
+    a.visibility === "private" &&
+    a.folderId === null
+  );
+}
+
 /** A page whose prior revision can be reviewed privately. Check grants
  * separately with a live summary and repeat the predicate at mutation time. */
 export function privateRevisionTarget(
@@ -234,13 +248,7 @@ export function privateRevisionTarget(
 ) {
   const a = access.artifact;
   if (
-    access.sealed ||
-    a.archived !== 0 ||
-    a.attachmentOnly !== 0 ||
-    a.ownerId !== user.id ||
-    a.spaceId !== user.id ||
-    a.visibility !== "private" ||
-    a.folderId !== null ||
+    !privateUnfiledPage(user, access) ||
     a.doc !== 0 ||
     a.nativeDesign !== (native ? 1 : 0) ||
     a.slides !== 0

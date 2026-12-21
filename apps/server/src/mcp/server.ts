@@ -116,6 +116,7 @@ export type McpContext = {
   assistantRestoreId?: string;
   assistantUndoId?: string;
   /** Callbacks exist only while dispatching a consumed owner decision. */
+  assistantTrash?: { apply(name: string, id: string): Promise<void> };
   assistantSignature?: {
     apply(
       name: "request_signatures" | "withdraw_signature_request",
