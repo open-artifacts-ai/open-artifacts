@@ -92,6 +92,18 @@ function hostedTier(raw: string | undefined): Tier | null {
   return t;
 }
 
+/**
+ * Wire-only compatibility shim for recently removed GA flags (#5464).
+ * Pre-change browser/Electron tabs require `artifacts.pdf_export` as a boolean
+ * (no default in older `RuntimeFlagsSchema`), and shipped iOS builds read
+ * `flags["artifacts.pdf_export"]`. Kept out of `RUNTIME_FLAGS` and Quonfig
+ * evaluation; remove once old clients have aged out.
+ */
+const LEGACY_GA_FLAGS = {
+  "artifacts.pdf_export": true,
+  "library.dnd_context_menu": true,
+} as const;
+
 async function toMe(
   c: Context<AppEnv>,
   user: Member,
@@ -304,6 +316,8 @@ async function toMe(
   me.canConnect = who ? canConnect(who) : false;
   // #1293: the dashboard's bus pages show only while the bus answers.
   me.busOn = busOn(c.env);
+  // Keep removed GA flags pinned true on the /me wire payload for older clients.
+  me.flags = { ...(me.flags ?? flags), ...LEGACY_GA_FLAGS } as Me["flags"];
   return me;
 }
 
