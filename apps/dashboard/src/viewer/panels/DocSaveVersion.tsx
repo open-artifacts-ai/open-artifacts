@@ -68,7 +68,7 @@ export function DocSaveVersion({ id }: { id: string }) {
         <ShButton
           type="submit"
           size="xs"
-          className={`${SM} max-[600px]:h-11`}
+          className={`${SM} oa-touch-hit max-[600px]:h-7 [--oa-touch-inset-y:-8px]`}
           disabled={save.isPending}
         >
           {SAVE_VERSION}

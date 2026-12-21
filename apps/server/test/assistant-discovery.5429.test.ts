@@ -56,6 +56,7 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
     agent: hostedAiAgentAttr(),
     artifactId: newId(),
     threadId: newId(),
+    watchTrigger: newId(),
     githubGrant: hosted ? undefined : "fixture",
     bus: { attempts: 0, sent: 0, replace: true },
     images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
@@ -68,18 +69,10 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
   };
 }
 
-// Inventory coverage alone misses tools filtered out before the model sees
-// them. Track unfinished #5429 adapters here, never in the disk exclusions.
-// Remove each entry when its guarded route lands. New gaps fail this test.
-const pending = new Set([
-  "share_artifact",
-  "unshare_artifact",
-  "set_visibility",
-  "fetch",
-  "follow",
-  "unfollow",
-  "propose_reach",
-]);
+// #5429: Assistant receives the full peer reply inline (#5577). Only a
+// local role holder can request wider project reach. The hosted proposal
+// is design only. Fail on any new or stale exception to catalog parity.
+const localBus = ["fetch", "propose_reach"];
 const registry = oaInventory({ docs: true, spaces: true });
 const github = [
   "github_get_pr",
@@ -113,12 +106,9 @@ it.each([true, false])(
     const missing = registry
       .filter((t) => !catalog.allowed.has(t.name))
       .map((t) => t.name);
-    expect([...pending].filter((name) => catalog.allowed.has(name))).toEqual(
-      [],
-    );
-    expect(missing.filter((name) => !pending.has(name)).sort()).toEqual(
-      hosted ? [...github].sort() : ["following"],
-    );
+    // Exact equality also catches a local name that left the registry.
+    const unavailable = hosted ? github : ["follow", "following", "unfollow"];
+    expect(missing.sort()).toEqual([...localBus, ...unavailable].sort());
     const route = (name: string, args: Record<string, unknown>) =>
       routeTool(ctx, catalog, null, { id: newId(), name, arguments: args });
     for (const name of [...missing, ...HOSTED_EXCLUDED_DISK_TOOLS]) {

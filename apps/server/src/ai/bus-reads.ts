@@ -17,6 +17,7 @@ import {
   wrapUntrustedContent,
 } from "./tools.js";
 import { threadWatches } from "./watch-access.js";
+import { watchReviewEnabled, watchSource } from "./watch-review.js";
 
 export function isBusRead(name: string) {
   return name === "self" || name === "list_agents" || name === "following";
@@ -27,6 +28,15 @@ function available(
   flags: RuntimeFlags,
   name: string,
 ) {
+  if (name === "follow" || name === "unfollow")
+    return !!(
+      ctx.agent.hosted &&
+      ctx.artifactId &&
+      ctx.threadId &&
+      ctx.watchTrigger &&
+      billingOn(ctx.env) &&
+      watchReviewEnabled(flags)
+    );
   if (
     !flags[HOSTED_AI_FLAG] ||
     !flags[AI_TOOL_SEARCH_FLAG] ||
@@ -54,6 +64,35 @@ export function busToolDefinition(
   t: CatalogTool,
 ): CatalogTool[] {
   if (t.registry !== "bus" || !available(ctx, flags, t.name)) return [];
+  if (t.name === "follow" || t.name === "unfollow") {
+    const description =
+      t.name === "follow"
+        ? "Request one watch in this private task. Supply one page ID or repository root. Only the owner can select the event, expiry and total credit cap in their Inbox."
+        : "Request a stop for the only active watch of one page or repository in this private task. The owner must confirm. Use Settings for multiple matches.";
+    return [
+      {
+        ...t,
+        description,
+        summary: description,
+        schema: () => {
+          const { artifact, target } = t.schema().properties as Record<
+            string,
+            unknown
+          >;
+          return {
+            ...t.schema(),
+            properties: {
+              artifact,
+              target: {
+                ...(target as object),
+                description: "Page ID or link, or repository owner/name.",
+              },
+            },
+          };
+        },
+      },
+    ];
+  }
   const description =
     t.name === "set_status"
       ? "Report your own status on the member's bus roster for up to 15 minutes. Keep labels brief and free of private details. No notification or role change."
@@ -71,6 +110,33 @@ const denied: HostedAiToolOutcome = {
   ok: false,
   output: { error: "unavailable" },
 };
+export async function requestWatchReview(
+  ctx: HostedAiToolContext,
+  name: "follow" | "unfollow",
+  raw: unknown,
+): Promise<HostedAiToolOutcome> {
+  try {
+    const { fresh, flags } = await currentAuthor(ctx);
+    if (!available(ctx, flags, name) || ctx.effects.watchRequest) return denied;
+    const source = watchSource(ctx.env, raw);
+    if (!source) return denied;
+    ctx.effects.watchRequest = {
+      epoch: fresh.sessionEpoch,
+      name,
+      target: source.source,
+    };
+    return {
+      ok: true,
+      output: {
+        status: "confirmation_required",
+        message:
+          "No watch changed. Check your private Inbox for an eligible request. Do not claim a request was created.",
+      },
+    };
+  } catch {
+    return denied;
+  }
+}
 export async function executeBusStatus(
   ctx: HostedAiToolContext,
   args: Record<string, unknown>,

@@ -4,6 +4,7 @@ import {
   type Member,
   STREAMS_FLAG,
 } from "@oa/shared";
+import { accessAvailable, canReviewAccess } from "../ai/access.js";
 import { canReviewAskChange } from "../ai/ask-change.js";
 import { attachmentAvailable, canReviewAttachment } from "../ai/attachment.js";
 import { forgetAvailable } from "../ai/memory-forget.js";
@@ -12,6 +13,8 @@ import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
 import { canReviewSignature } from "../ai/signature.js";
 import { signatureAvailable } from "../ai/signature-preview.js";
 import { canReviewTrash, trashAvailable } from "../ai/trash.js";
+import { canReviewWatch, refreshStopCredits } from "../ai/watch-decision.js";
+import { watchReviewEnabled } from "../ai/watch-review.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
 import {
@@ -112,6 +115,8 @@ export async function systemInboxItems(
               askChanges,
               attachments,
               signatures,
+              accessRows,
+              watches,
               trash,
             ] = await Promise.all([
               forgetAvailable(flags)
@@ -176,6 +181,24 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
+              accessAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_access",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              watchReviewEnabled(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_watch",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
               trashAvailable(flags)
                 ? pendingSystemRowsByKind(
                     env,
@@ -194,12 +217,18 @@ export async function systemInboxItems(
                 ...askChanges,
                 ...attachments,
                 ...signatures,
+                ...accessRows,
+                ...watches,
                 ...trash,
               ]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
+                    if (p.source === "watch")
+                      return (await canReviewWatch(env, user, p)) ? [row] : [];
+                    if (p.source === "access")
+                      return (await canReviewAccess(env, user, p)) ? [row] : [];
                     if (p.source === "trash")
                       return (await canReviewTrash(env, user, p)) ? [row] : [];
                     if (p.source === "signature")
@@ -245,28 +274,38 @@ export async function systemInboxItems(
     envelopes.set(source.id, item);
   }
   const pending = await pendingBindings(env, user.id, sources);
-  return [...pending.values(), ...privateReviews].map((row): InboxItem => {
-    const systemAsk = systemCard(row, user);
-    // Keep the addressable review link while the session needs a step-up.
-    // Redact before search, facets, grouping and Snooze see the item.
-    if (systemAsk.kind === "bus_reach_link" && access !== "details")
-      systemAsk.ask.question = row.id.startsWith("link_")
-        ? "Confirm a link change"
-        : "Confirm a reach change";
-    const envelope = envelopes.get(row.id);
-    if (envelope) return { ...envelope, systemAsk };
-    return {
-      id: row.askRef,
-      level: "needs_you",
-      kind: "ask",
-      urgency: "approval",
-      actor: null,
-      artifact: null,
-      text: systemAsk.ask.question,
-      href: systemHref(row.id),
-      createdAt: systemAsk.createdAt,
-      readAt: null,
-      systemAsk,
-    };
-  });
+  const items = [...pending.values(), ...privateReviews].map(
+    (row): InboxItem => {
+      const systemAsk = systemCard(row, user);
+      // Keep the addressable review link while the session needs a step-up.
+      // Redact before search, facets, grouping and Snooze see the item.
+      if (systemAsk.kind === "bus_reach_link" && access !== "details")
+        systemAsk.ask.question = row.id.startsWith("link_")
+          ? "Confirm a link change"
+          : "Confirm a reach change";
+      const envelope = envelopes.get(row.id);
+      if (envelope) return { ...envelope, systemAsk };
+      return {
+        id: row.askRef,
+        level: "needs_you",
+        kind: "ask",
+        urgency: "approval",
+        actor: null,
+        artifact: null,
+        text: systemAsk.ask.question,
+        href: systemHref(row.id),
+        createdAt: systemAsk.createdAt,
+        readAt: null,
+        systemAsk,
+      };
+    },
+  );
+  await Promise.all(
+    items.map((item) =>
+      item.systemAsk?.watchReview
+        ? refreshStopCredits(env, user, item.systemAsk.watchReview)
+        : undefined,
+    ),
+  );
+  return items;
 }
