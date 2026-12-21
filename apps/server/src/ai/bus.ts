@@ -1,4 +1,5 @@
 import {
+  type AgentStatus,
   BUS_TOOL_DEFS,
   BusNameSchema,
   ReplaceKeySchema,
@@ -61,7 +62,14 @@ export type BusSend = z.infer<typeof BusSend>;
 
 export type BusRoster = {
   ok: true;
-  agents: { name: string; namespace: string; state: string }[];
+  agents: {
+    name: string;
+    namespace: string;
+    state: string;
+    status?: AgentStatus["state"];
+    status_label?: string;
+    status_at?: string;
+  }[];
   roles: { name: string; namespace: string }[];
 };
 export type BusReceipt =

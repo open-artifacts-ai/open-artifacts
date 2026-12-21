@@ -10,7 +10,7 @@ import { spacesOn } from "../services/spaces.js";
 import type { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
-import { busReadDefinition, isBusRead } from "./bus-reads.js";
+import { busToolDefinition, isBusRead } from "./bus-reads.js";
 import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { designCreationTool } from "./mcp-design-create.js";
@@ -89,7 +89,8 @@ function localCatalog(
             },
           ]
         : [];
-    if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
+    if (isBusRead(t.name) || t.name === "set_status")
+      return busToolDefinition(ctx, flags, t);
     if (t.name === "design_create") return designCreationTool(t, flags);
     if (t.name === "publish_artifact") {
       const summary =

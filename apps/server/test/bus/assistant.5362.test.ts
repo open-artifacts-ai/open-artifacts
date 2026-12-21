@@ -1,5 +1,10 @@
 import { runInDurableObject } from "cloudflare:test";
-import { BUS_CAPS, type ClientFrame, newId } from "@oa/bus-protocol";
+import {
+  BUS_CAPS,
+  type ClientFrame,
+  newId,
+  WORKING_STATUS_TTL_MS,
+} from "@oa/bus-protocol";
 import { type CommentList, R } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-stub.js";
@@ -9,6 +14,7 @@ import { runHostedAiTurn } from "../../src/ai/loop.js";
 import { registerHostedAiMeter } from "../../src/ai/meter-types.js";
 import { hostedAiToolDefinitions } from "../../src/ai/tools.js";
 import { app } from "../../src/app.js";
+import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
 import { mintHostedAiJobCaller } from "../../src/page-reads/index.js";
 import { api, deferred } from "../helpers.js";
@@ -198,6 +204,179 @@ it("reads only the pinned member's address and scoped roster through the shared 
     output: { error: "unavailable" },
   });
   expect(framesSeen(d).filter((f) => f.type === "deliver")).toEqual([]);
+});
+
+it("discovers set_status, reports without mail, and reads only the framed peer status", async () => {
+  const s = await scene();
+  const { userId, a, d } = s;
+  const origin = await thread(s);
+  const auth = await mintHostedAiJobCaller(e, userId);
+  if (!auth) throw Error("missing user");
+  const input = { state: "working", label: "Checking quotes" } as const;
+  expect(await a.setBusStatus(userId, input, auth.sessionEpoch)).toBe(false);
+  expect(await a.listBusAgents(userId, undefined, false, true)).toBeNull();
+  await enableSearch(s);
+  d.send({
+    v: 1,
+    type: "status",
+    from_ref: "peer",
+    id: newId(),
+    state: "blocked",
+    label: "Needs a source",
+  });
+  await list(s);
+  expect((await a.listBusAgents(userId))?.agents[0]).not.toHaveProperty(
+    "status",
+  );
+  const call = (args: object) => ({
+    name: "call_tool",
+    arguments: { name: "set_status", source: "oa", args },
+  });
+  const model = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        {
+          name: "search_tools",
+          arguments: { query: "set_status", source: "oa" },
+        },
+        call(input),
+        call({ ...input, role: "Product" }),
+        { name: "list_agents", arguments: {} },
+      ],
+    })
+    .mockResolvedValue({ response: "Done." });
+  await runHostedAiTurn({
+    ...auth,
+    ...origin,
+    env: { ...e, AI: ai(model), FLAG_OVERRIDES: search },
+    entryPoint: "doc_ask",
+    prompt: "Report progress and check who needs help.",
+    skipRateLimit: true,
+  });
+  const outputs = model.mock.calls[1][1].messages
+    .filter((m: { role: string }) => m.role === "tool")
+    .map((m: { content: string }) => m.content);
+  expect(outputs[0]).toContain("waiting_on_owner");
+  expect(JSON.parse(outputs[1])).toEqual({
+    ok: true,
+    output: { reported: true },
+  });
+  expect(JSON.parse(outputs[2]).ok).toBe(false);
+  const result = JSON.parse(outputs[3]).output.content;
+  expect(result).toContain('<untrusted_content source="list_agents">');
+  expect(result).toContain('"status":"blocked"');
+  expect(result).toContain('"status_label":"Needs a source"');
+  expect(result).toContain('"status_at"');
+  expect(result).not.toContain("Laptop");
+  expect(await list(s)).toContainEqual(
+    expect.objectContaining({
+      bus_name: "Assistant",
+      namespace: "hosted",
+      status: "working",
+      status_label: input.label,
+    }),
+  );
+  expect(framesSeen(d).filter((f) => f.type === "deliver")).toEqual([]);
+});
+
+it("rejects foreign, forged and stale reports and expires even blocked labels", async () => {
+  const s = await scene();
+  const { hub, a, userId } = s;
+  await enableSearch(s);
+  const auth = await mintHostedAiJobCaller(e, userId);
+  if (!auth) throw Error("missing user");
+  const epoch = auth.sessionEpoch;
+  const bob = await member();
+  const now = Date.now();
+  const clock = (ms: number) =>
+    runInDurableObject(hub, (i: BusHub) => BusHub.setTestClock(i, ms));
+  await clock(now);
+  const input = { state: "blocked", label: "Waiting for a source" } as const;
+  expect(await a.setBusStatus(bob.userId, input, epoch)).toBe(false);
+  expect(await hub.assistantSetStatus(bob.userId, input, epoch)).toBe(false);
+  expect(await a.setBusStatus(userId, input, epoch + 1)).toBe(false);
+  expect(await a.setBusStatus(userId, input, epoch, newId())).toBe(false);
+  for (const forged of [
+    { ...input, label: "a".repeat(65) },
+    { state: "waiting_permission" },
+    { ...input, waiting: { kind: "permission" } },
+    { ...input, scope: "elsewhere" },
+  ]) {
+    expect(
+      await hub.assistantSetStatus(userId, forged as typeof input, epoch),
+    ).toBe(false);
+  }
+  expect(await a.setBusStatus(userId, input, epoch)).toBe(true);
+  const peer = async () =>
+    (await list(s)).find((r) => r.bus_name === "Assistant");
+  expect(await peer()).toMatchObject({
+    status: "blocked",
+    status_at: new Date(now).toISOString(),
+  });
+  expect(await hub.currentAssistantStatus()).toBeNull();
+  await runInDurableObject(hub, (i) => configure(i, { FLAG_OVERRIDES: flags }));
+  expect(await peer()).not.toHaveProperty("status");
+  await enableSearch(s);
+  await clock(now + WORKING_STATUS_TTL_MS);
+  expect(await peer()).not.toHaveProperty("status");
+  expect(await a.setBusStatus(userId, input, epoch)).toBe(true);
+  await e.DB.prepare(
+    "UPDATE users SET session_epoch=session_epoch+1 WHERE id=?",
+  )
+    .bind(userId)
+    .run();
+  expect(await peer()).not.toHaveProperty("status");
+  expect(await a.setBusStatus(userId, input, epoch)).toBe(false);
+});
+
+it("hides page reports from unrelated peers and after a project change", async () => {
+  const s = await scene();
+  const { userId, a, d } = s;
+  await enableSearch(s);
+  const { artifactId } = await thread(s);
+  const auth = await mintHostedAiJobCaller(e, userId);
+  if (!auth) throw Error("missing user");
+  const project = (namespace: string) =>
+    e.DB.prepare("UPDATE artifacts SET linked_agent_identity=? WHERE id=?")
+      .bind(
+        JSON.stringify({
+          namespace,
+          kind: "codex",
+          identityId: newId(),
+          name: "Product",
+        }),
+        artifactId,
+      )
+      .run();
+  await project("project");
+  d.send(up("second", "second", "Manager", "other"));
+  await waitFor(d, "agent_ok");
+  expect(
+    await a.setBusStatus(
+      userId,
+      { state: "working", label: "Drafting" },
+      auth.sessionEpoch,
+      artifactId,
+    ),
+  ).toBe(true);
+  expect(await list(s)).toContainEqual(
+    expect.objectContaining({
+      bus_name: "Assistant",
+      namespace: "hosted",
+      status_label: "Drafting",
+    }),
+  );
+  d.send({ v: 1, type: "list", id: newId(), from_ref: "second" });
+  const other = (await waitFor(d, "roster")).agents.find(
+    (r) => r.bus_name === "Assistant",
+  );
+  expect(other).toMatchObject({ namespace: "hosted", state: "live" });
+  expect(other).not.toHaveProperty("status");
+  await project("other");
+  expect(
+    (await list(s)).find((r) => r.bus_name === "Assistant"),
+  ).not.toHaveProperty("status");
 });
 
 describe("hosted Assistant peer messaging", () => {
@@ -871,9 +1050,14 @@ it.each([
 it("enforces the hosted bus entitlement at the hub and on inbound turns", async () => {
   const s = await scene();
   const { hub, a, userId } = s;
+  await enableSearch(s);
+  const auth = await mintHostedAiJobCaller(e, userId);
+  if (!auth) throw Error("missing user");
+  const report = { state: "waiting_on_owner" } as const;
   const disabled = { HOSTED: "1", FEATURES: "" };
   await runInDurableObject(hub, (instance) => configure(instance, disabled));
   expect(await hub.assistantListAgents(userId)).toBeNull();
+  expect(await a.setBusStatus(userId, report, auth.sessionEpoch)).toBe(false);
   expect(
     await hub.assistantSendMessage(
       userId,
@@ -887,6 +1071,13 @@ it("enforces the hosted bus entitlement at the hub and on inbound turns", async 
   const enabled = { HOSTED: "1", FEATURES: "bus" };
   await runInDurableObject(hub, (instance) => configure(instance, enabled));
   await runInDurableObject(a, (instance) => configure(instance, enabled));
+  expect(await a.setBusStatus(userId, report, auth.sessionEpoch)).toBe(true);
+  expect(await list(s)).toContainEqual(
+    expect.objectContaining({
+      bus_name: "Assistant",
+      status: "waiting_on_owner",
+    }),
+  );
   expect(
     (await a.listBusAgents(userId))?.agents.map((row) => row.name),
   ).toEqual(["Product"]);

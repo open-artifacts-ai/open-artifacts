@@ -30,7 +30,7 @@ import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { assistant } from "./assistant-stub.js";
-import { executeBusRead, isBusRead } from "./bus-reads.js";
+import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
@@ -929,6 +929,10 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(
             await executeCommentTool(ctx, action.name, action.arguments),
+          );
+        } else if (route?.kind === "local" && action.name === "set_status") {
+          content = serializeToolResult(
+            await executeBusStatus(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && isBusRead(action.name)) {
           content = serializeToolResult(

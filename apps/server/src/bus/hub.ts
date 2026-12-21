@@ -4,6 +4,8 @@ import {
   AGENT_CAP_MESSAGES,
   type AgentKind,
   AgentRefSchema,
+  type AgentStatus,
+  AgentStatusSchema,
   type AgentUpFrame,
   AWAY_RETAIN_MS,
   BUS_CAPS,
@@ -5280,10 +5282,15 @@ export class BusHub extends DurableObject<Env> {
     userId: string | null,
     artifactId?: string,
     extended = false,
+    epoch?: number,
   ): Promise<AgentRow | null> {
     if (!userId || userId !== this.#userId()) return null;
     const auth = await busCaller(this.env, userId, extended);
-    if (auth?.caller.kind !== "user") return null;
+    if (
+      auth?.caller.kind !== "user" ||
+      (epoch !== undefined && auth.sessionEpoch !== epoch)
+    )
+      return null;
     // A project page narrows outbound reach to that project, direct links
     // and globals. Neither the model nor the peer chooses the source scope.
     let project: string | undefined;
@@ -5363,10 +5370,80 @@ export class BusHub extends DurableObject<Env> {
     };
   }
 
-  async assistantListAgents(userId: string, artifactId?: string, all = false) {
-    const sender = await this.#assistantIdentity(userId, artifactId, all).catch(
+  // Keep the synthetic peer's latest report separate from automatic turn
+  // telemetry. No agent registration, mail, alarm, role or permission wait.
+  async assistantSetStatus(
+    userId: string,
+    input: AgentStatus,
+    epoch: number,
+    artifactId?: string,
+  ) {
+    const status = AgentStatusSchema.safeParse(input);
+    if (!status.success || !Number.isSafeInteger(epoch)) return false;
+    const peer = await this.#assistantIdentity(
+      userId,
+      artifactId,
+      true,
+      epoch,
+    ).catch(() => null);
+    if (!peer) return false;
+    this.ctx.storage.kv.put("assistant:peerStatus", {
+      ...status.data,
+      epoch,
+      artifactId,
+      scope: peer.namespace,
+      at: this.#now(),
+    });
+    return true;
+  }
+
+  async #assistantRosterPeer() {
+    const key = "assistant:peerStatus";
+    const report = this.ctx.storage.kv.get<
+      AgentStatus & {
+        epoch: number;
+        artifactId?: string;
+        scope: string;
+        at: number;
+      }
+    >(key);
+    if (report) {
+      if (this.#now() >= report.at + WORKING_STATUS_TTL_MS) {
+        this.ctx.storage.kv.delete(key);
+      } else {
+        // Recheck the originating page and scope before releasing any label.
+        const peer = await this.#assistantIdentity(
+          this.#userId(),
+          report.artifactId,
+          true,
+          report.epoch,
+        ).catch(() => null);
+        if (
+          peer &&
+          peer.namespace === report.scope &&
+          this.#now() < report.at + WORKING_STATUS_TTL_MS
+        ) {
+          return { peer, report };
+        }
+      }
+    }
+    const peer = await this.#assistantIdentity(this.#userId()).catch(
       () => null,
     );
+    return { peer, report: undefined };
+  }
+
+  async assistantListAgents(
+    userId: string,
+    artifactId?: string,
+    all = false,
+    includeStatus = false,
+  ) {
+    const sender = await this.#assistantIdentity(
+      userId,
+      artifactId,
+      all || includeStatus,
+    ).catch(() => null);
     if (!sender) return null;
     const frame = roster(
       this.ctx,
@@ -5393,11 +5470,16 @@ export class BusHub extends DurableObject<Env> {
             (sender.global === 1 || scope.has(role.namespace)),
         )
         .map(({ name, namespace }) => ({ name, namespace })),
-      agents: frame.agents.map(({ bus_name, namespace, state }) => ({
-        name: bus_name,
-        namespace,
-        state,
-      })),
+      agents: frame.agents.map(
+        ({ bus_name, namespace, state, status, status_label, status_at }) => ({
+          name: bus_name,
+          namespace,
+          state,
+          ...(includeStatus && status
+            ? { status, ...(status_label ? { status_label } : {}), status_at }
+            : {}),
+        }),
+      ),
     };
   }
 
@@ -9446,9 +9528,7 @@ export class BusHub extends DurableObject<Env> {
       case "list":
         if (sender) {
           const sendRoster = async () => {
-            const peer = await this.#assistantIdentity(this.#userId()).catch(
-              () => null,
-            );
+            const { peer, report } = await this.#assistantRosterPeer();
             if (ws.readyState !== OPEN || isReplaced(ws) || isRevokedSocket(ws))
               return;
             const current = registeredAgent(sql, machineId, sender.nativeRef);
@@ -9474,10 +9554,21 @@ export class BusHub extends DurableObject<Env> {
             )
               frame.agents.push({
                 bus_name: peer.name,
-                namespace: peer.namespace,
+                namespace: HOSTED_AI_IDENTITY_NAMESPACE,
                 global: true,
                 kind: peer.kind,
                 state: "live",
+                ...(report &&
+                (peer.global === 1 || current.namespace === report.scope)
+                  ? statusWire(
+                      {
+                        status: report.state,
+                        statusLabel: report.label,
+                        statusAt: report.at,
+                      },
+                      this.#now(),
+                    )
+                  : {}),
               });
             sendFrame(ws, frame);
           };
