@@ -9,6 +9,11 @@ struct LibraryView: View {
   @Bindable var model: LibraryModel
   @Environment(StudioEnvironment.self) private var env
   @State private var path: [StudioRoute]
+  @State private var searchFocused = false
+
+  private var searchActive: Bool {
+    searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   init(model: LibraryModel, initialPath: [StudioRoute] = []) {
     self.model = model
@@ -35,7 +40,7 @@ struct LibraryView: View {
       SearchField(
         text: $model.query,
         prompt: "Search artifacts and folders",
-        onFocus: { env.isSearching = $0 },
+        onFocus: { searchFocused = $0 },
         onSubmit: { Task { await model.search() } }
       )
       .padding(.horizontal, 16)
@@ -54,7 +59,11 @@ struct LibraryView: View {
         FilterMenu(format: $model.format) { Task { await model.search() } }
       }
     }
-    .onDisappear { env.isSearching = false }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: .library)
+    }
+    .onAppear { env.setSearching(searchActive, for: .library) }
+    .onDisappear { searchFocused = false }
     .task { if model.state == .idle { await model.load() } }
   }
 
@@ -104,10 +113,15 @@ struct FolderView: View {
   @State var model: FolderModel
   let backTitle: String
   @Environment(StudioEnvironment.self) private var env
+  @State private var searchFocused = false
+
+  private var searchActive: Bool {
+    searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   var body: some View {
     VStack(spacing: 0) {
-      SearchField(text: $model.query, prompt: "Search this folder", onFocus: { env.isSearching = $0 })
+      SearchField(text: $model.query, prompt: "Search this folder", onFocus: { searchFocused = $0 })
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 8)
@@ -146,7 +160,11 @@ struct FolderView: View {
           .disabled(model.state != .loaded)
       }
     }
-    .onDisappear { env.isSearching = false }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: env.tab)
+    }
+    .onAppear { env.setSearching(searchActive, for: env.tab) }
+    .onDisappear { searchFocused = false }
     .task {
       guard model.state == .idle else { return }
       if LaunchOptions.demoMode && model.folder.id == "f-oa" && !model.isFiltering {

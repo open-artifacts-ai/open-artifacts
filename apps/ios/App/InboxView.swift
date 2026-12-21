@@ -102,7 +102,7 @@ struct InboxView: View {
           .transition(.move(edge: .top).combined(with: .opacity))
       }
     }
-    .animation(.snappy(duration: 0.2), value: model.actionError)
+    .oaAnimation(.snappy(duration: 0.2), value: model.actionError)
   }
 
   @ViewBuilder private func row(_ item: InboxItem) -> some View {

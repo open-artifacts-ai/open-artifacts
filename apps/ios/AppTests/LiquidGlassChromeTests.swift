@@ -18,8 +18,32 @@ final class LiquidGlassChromeTests: XCTestCase {
     XCTAssertEqual(OA.dividerWidth(for: .increased), 1)
   }
 
-  func testProgressiveGlassHelpersMeasureCleanly() {
-    let sample = OAGlassContainer(spacing: 8) {
+  func testActiveSearchPersistsPerTabAcrossSwitches() {
+    let source = DemoDataSource()
+    let env = StudioEnvironment(
+      source: source,
+      workspaceLabel: "acme.open-artifacts.app",
+      workspaceOrigin: "https://acme.open-artifacts.app",
+      thumbnailLoader: ThumbnailLoader(client: nil)
+    )
+    XCTAssertFalse(env.isSearching)
+
+    env.tab = .inbox
+    env.setSearching(true, for: .inbox)
+    XCTAssertTrue(env.isSearching)
+
+    env.tab = .library
+    XCTAssertFalse(env.isSearching)
+
+    env.tab = .inbox
+    XCTAssertTrue(env.isSearching)
+
+    env.setSearching(false, for: .inbox)
+    XCTAssertFalse(env.isSearching)
+  }
+
+  func testProgressiveGlassHelpersMeasureWithoutNesting() {
+    let siblings = OAGlassContainer(spacing: 8) {
       HStack(spacing: 8) {
         Text("Comments (3)")
           .padding(.horizontal, 12)
@@ -29,22 +53,51 @@ final class LiquidGlassChromeTests: XCTestCase {
           .padding(.horizontal, 12)
           .padding(.vertical, 8)
           .oaGlassCapsule(interactive: true, fallback: .thin)
-        OAHairline()
       }
-      .padding(8)
-      .oaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    let standardSize = UIHostingController(rootView: sample).sizeThatFits(in: CGSize(width: 390, height: 200))
-    XCTAssertGreaterThan(standardSize.width, 0)
-    XCTAssertGreaterThan(standardSize.height, 0)
+    let standaloneSurface = VStack(spacing: 8) {
+      Text("Floating bar")
+      OAHairline()
+    }
+    .padding(10)
+    .oaGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .oaAnimation(.snappy(duration: 0.22), value: true)
 
-    let accessible = sample
-      .environment(\.dynamicTypeSize, .accessibility3)
-    let accessibleHost = UIHostingController(rootView: accessible)
+    let standardSiblings = UIHostingController(rootView: siblings)
+      .sizeThatFits(in: CGSize(width: 390, height: 200))
+    let standardStandalone = UIHostingController(rootView: standaloneSurface)
+      .sizeThatFits(in: CGSize(width: 390, height: 200))
+    XCTAssertGreaterThan(standardSiblings.width, 0)
+    XCTAssertGreaterThan(standardSiblings.height, 0)
+    XCTAssertGreaterThan(standardStandalone.width, 0)
+    XCTAssertGreaterThan(standardStandalone.height, 0)
+
+    let accessibleHost = UIHostingController(rootView: VStack(spacing: 12) {
+      siblings
+      standaloneSurface
+    }.environment(\.dynamicTypeSize, .accessibility3))
     accessibleHost.traitOverrides.accessibilityContrast = .high
-    let accessibleSize = accessibleHost.sizeThatFits(in: CGSize(width: 390, height: 400))
-    XCTAssertGreaterThanOrEqual(accessibleSize.height, standardSize.height)
+    let accessibleSize = accessibleHost.sizeThatFits(in: CGSize(width: 390, height: 500))
+    XCTAssertGreaterThan(accessibleSize.height, standardSiblings.height + standardStandalone.height)
+  }
+
+  func testTabBarMinimizeHelperComposesInStandardAndAccessibilitySizes() {
+    let minimized = TabView {
+      Text("Inbox").tabItem { Label("Inbox", systemImage: "tray") }
+    }
+    .oaTabBarMinimize(true)
+
+    let pinned = TabView {
+      Text("Settings").tabItem { Label("Settings", systemImage: "gearshape") }
+    }
+    .oaTabBarMinimize(false)
+    .environment(\.dynamicTypeSize, .accessibility3)
+
+    let minSize = UIHostingController(rootView: minimized).sizeThatFits(in: CGSize(width: 390, height: 844))
+    let pinSize = UIHostingController(rootView: pinned).sizeThatFits(in: CGSize(width: 390, height: 844))
+    XCTAssertGreaterThan(minSize.height, 0)
+    XCTAssertGreaterThan(pinSize.height, 0)
   }
 
   func testSettingsViewAndTabShellRenderNatively() async throws {

@@ -56,8 +56,10 @@ final class StudioEnvironment {
   /// The selected tab in the root `TabView`.
   var tab: OATab = .inbox
   var agentsPath: [StudioRoute] = []
-  /// Whether an active search field is focused, keeping the tab bar expanded on iOS 26+.
-  var isSearching = false
+  /// Tabs with an active search (focused field or non-empty query), keeping the
+  /// tab bar unminimized on iOS 26+ even after the keyboard dismisses.
+  var activeSearchTabs: Set<OATab> = []
+  var isSearching: Bool { activeSearchTabs.contains(tab) }
   /// The pending Needs you count on the Inbox tab (kept current by `TabShell`).
   var inboxBadge = 0
   /// Opens the workspace switcher; the app root presents it.
@@ -76,6 +78,14 @@ final class StudioEnvironment {
   }
 
   func showWorkspaces() { showWorkspacesAction() }
+
+  func setSearching(_ active: Bool, for tab: OATab) {
+    if active {
+      activeSearchTabs.insert(tab)
+    } else {
+      activeSearchTabs.remove(tab)
+    }
+  }
 
   /// A failed machine check in Updates must reach the roster even if a
   /// folder or a page was still open on the Agents tab.
