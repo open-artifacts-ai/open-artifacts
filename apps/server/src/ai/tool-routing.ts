@@ -46,7 +46,11 @@ export function localTools(
 ) {
   return [
     ...authoringTools(
-      hostedAiToolDefinitions(!!ctx.bus, ctx.mention?.key),
+      hostedAiToolDefinitions(
+        !!ctx.bus,
+        ctx.mention?.key,
+        ctx.bus?.replace === true && searchEnabled(flags),
+      ),
       flags,
     ),
     ...(flags ? workspaceReadTools(ctx.env, flags) : []),

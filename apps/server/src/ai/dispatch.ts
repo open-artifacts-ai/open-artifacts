@@ -42,7 +42,7 @@ import {
 import { isFoldersEnabled } from "../services/folders.js";
 import { isOutsideUser } from "../services/mention-guards.js";
 import { requireSpaces } from "../services/spaces.js";
-import { BUS_ACK, type BusPeerMessage, busCaller } from "./bus.js";
+import { type BusPeerMessage, busCaller } from "./bus.js";
 import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import {
   type HostedAiStatusUpdate,
@@ -53,6 +53,7 @@ import {
   SYNC_HTTP_WALL_CLOCK_BUDGET_MS,
 } from "./loop.js";
 import type { HostedAiMeter } from "./meter-types.js";
+import { isQuietUpdate } from "./quiet-update.js";
 import { type HostedAiToolSideEffects, wrapUntrustedContent } from "./tools.js";
 
 /** Optional test-only callback sink for observing waitUntil tasks without storing Promises in module scope. */
@@ -723,12 +724,7 @@ export async function runBusPeerTurn(
     wallClockBudgetMs: 20000,
     onAdmitted,
   });
-  if (
-    turn.stoppedReason !== "completed" ||
-    /^SKIP[.! ]*$/i.test(turn.reply) ||
-    BUS_ACK.test(turn.reply)
-  )
-    return;
+  if (turn.stoppedReason !== "completed" || isQuietUpdate(turn.reply)) return;
   const fresh = await busCaller(env, user.id);
   if (!fresh) return;
   const { artifactId, threadId } = origin;

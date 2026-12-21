@@ -413,6 +413,200 @@ it("preserves existing role names and reserves the actual hosted address against
   });
 });
 
+async function receipt(s: Scene, id: string) {
+  return runInDurableObject(s.hub, (_, state) =>
+    state.storage.sql
+      .exec<{
+        state: string;
+        reason: string | null;
+        key: string | null;
+      }>("select state,reason,replace_key as key from receipts where id=?", id)
+      .one(),
+  );
+}
+it("supersedes one pending thread update through inline and searched sends, preserving one reply route", async () => {
+  const s = await scene();
+  await enableSearch(s);
+  const origin = await thread(s);
+  const auth = await mintHostedAiJobCaller(e, s.userId);
+  if (!auth) throw Error("missing user");
+  const args = {
+    to: "Product",
+    text: "First estimate",
+    replace_key: "review/pr:5",
+  };
+  const model = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        { name: "send_message", arguments: args },
+        {
+          name: "call_tool",
+          arguments: {
+            name: "send_message",
+            source: "oa",
+            args: { ...args, text: "Final estimate" },
+          },
+        },
+      ],
+    })
+    .mockResolvedValue({ response: "Updated." });
+  await runHostedAiTurn({
+    ...auth,
+    ...origin,
+    env: { ...e, AI: ai(model), FLAG_OVERRIDES: search },
+    entryPoint: "doc_ask",
+    prompt: "Update Product",
+  });
+  const tool = model.mock.calls[0][1].tools.find(
+    (t: { function: { name: string } }) => t.function.name === "send_message",
+  );
+  expect(tool.function.parameters.properties.replace_key.maxLength).toBe(64);
+  const result = model.mock.calls[1][1].messages
+    .filter((m: { role: string }) => m.role === "tool")
+    .map((m: { content: string }) => JSON.parse(m.content));
+  expect(result).toHaveLength(2);
+  for (const r of result) {
+    expect(r.ok).toBe(true);
+    expect(r.output).not.toHaveProperty("replaced");
+  }
+  const old = await receipt(s, result[0].output.msg_id);
+  const fresh = await receipt(s, result[1].output.msg_id);
+  expect(old).toMatchObject({ state: "expired", reason: "superseded" });
+  expect(fresh).toMatchObject({ state: "pending", key: old.key });
+  expect(fresh.key).not.toBe(args.replace_key);
+  expect(
+    await runInDurableObject(s.a, (_, state) =>
+      state.storage.kv.get("bus:origins"),
+    ),
+  ).toEqual([expect.objectContaining({ chainId: result[1].output.msg_id })]);
+  s.d.send(inbound());
+  expect(await waitFor(s.d, "receipt_update")).toMatchObject({
+    state: "delivered",
+  });
+  await Promise.all(tasks);
+  expect(s.run).toHaveBeenCalledOnce();
+  expect(await comments(s, origin.artifactId)).toHaveLength(2);
+});
+it("isolates pending keys by thread, destination and key, and preserves delivered receipts", async () => {
+  const s = await scene();
+  await enableSearch(s);
+  const first = await thread(s);
+  const second = await startThread(s.cookie, first.artifactId);
+  s.d.send(up("second", "second", "Design", "project"));
+  await waitFor(s.d, "agent_ok");
+  const send = async (
+    origin = first,
+    to = "Product",
+    replace_key = "status",
+  ) => {
+    const r = await s.a.sendBusMessage(
+      s.userId,
+      { to, text: "Estimate", replace_key },
+      origin,
+    );
+    if (!r?.ok) throw Error("missing receipt");
+    return r.msg_id;
+  };
+  const delivered = await send();
+  await waitFor(s.d, "deliver");
+  s.d.send({ v: 1, type: "ack", id: "ack", msg_id: delivered });
+  await list(s);
+  const before = await send();
+  const other = await send(second);
+  const separate = await send(first, "Design");
+  const different = await send(first, "Product", "status-2");
+  const after = await send();
+  expect((await receipt(s, delivered)).state).toBe("delivered");
+  expect((await receipt(s, before)).reason).toBe("superseded");
+  for (const id of [after, other, separate, different])
+    expect((await receipt(s, id)).state).toBe("pending");
+  expect((await receipt(s, other)).key).not.toBe((await receipt(s, after)).key);
+  s.d.send(inbound());
+  expect(await waitFor(s.d, "receipt_update")).toMatchObject({
+    state: "refused",
+  });
+  expect(s.run).not.toHaveBeenCalled();
+});
+it("requires the live search gate, a server origin and a valid key for replacement", async () => {
+  const s = await scene();
+  const origin = await thread(s);
+  const args = { to: "Product", text: "Progress", replace_key: "build" };
+  expect(await s.a.sendBusMessage(s.userId, args, origin)).toMatchObject({
+    ok: false,
+  });
+  await enableSearch(s);
+  expect(await s.a.sendBusMessage(s.userId, args)).toMatchObject({ ok: false });
+  for (const replace_key of ["", "a b", "a".repeat(65)])
+    expect(
+      await s.a.sendBusMessage(s.userId, { ...args, replace_key }, origin),
+    ).toBeNull();
+  const auth = await mintHostedAiJobCaller(e, s.userId);
+  if (!auth) throw Error("missing user");
+  for (const [scope, mode] of [
+    [{}, search],
+    [origin, flags],
+  ] as const) {
+    const model = vi
+      .fn()
+      .mockResolvedValueOnce({
+        tool_calls: [{ name: "send_message", arguments: args }],
+      })
+      .mockResolvedValue({ response: "Unavailable." });
+    await runHostedAiTurn({
+      ...auth,
+      ...scope,
+      env: { ...e, AI: ai(model), FLAG_OVERRIDES: mode },
+      entryPoint: "doc_ask",
+      prompt: "Update Product",
+    });
+    const tool = model.mock.calls[0][1].tools.find(
+      (t: { function: { name: string } }) => t.function.name === "send_message",
+    );
+    expect(tool.function.parameters.properties).not.toHaveProperty(
+      "replace_key",
+    );
+    expect(JSON.stringify(model.mock.calls)).toContain("bus_unavailable");
+  }
+  await list(s);
+  expect(framesSeen(s.d).filter((f) => f.type === "deliver")).toHaveLength(0);
+});
+
+it("keeps the previous request intact when search is revoked at the hub", async () => {
+  const s = await scene();
+  await enableSearch(s);
+  const origin = await thread(s);
+  const args = {
+    to: "Product",
+    text: "Initial update",
+    replace_key: "release",
+  };
+  const sent = await s.a.sendBusMessage(s.userId, args, origin);
+  if (!sent?.ok) throw Error("missing receipt");
+  await waitFor(s.d, "deliver");
+  await runInDurableObject(s.hub, (instance) =>
+    configure(instance, { FLAG_OVERRIDES: flags }),
+  );
+  expect(
+    await s.a.sendBusMessage(
+      s.userId,
+      { ...args, text: "Second update" },
+      origin,
+    ),
+  ).toMatchObject({ ok: false });
+  expect((await receipt(s, sent.msg_id)).state).toBe("pending");
+  expect(
+    await runInDurableObject(s.a, (_, state) =>
+      state.storage.kv.get("bus:origins"),
+    ),
+  ).toEqual([expect.objectContaining({ chainId: sent.msg_id })]);
+  s.d.send(inbound());
+  expect(await waitFor(s.d, "receipt_update")).toMatchObject({
+    state: "delivered",
+  });
+  await Promise.all(tasks);
+  expect(s.run).toHaveBeenCalledOnce();
+});
 it("limits send attempts across a turn, including batches, and rejects injected routing arguments", async () => {
   const s = await scene();
   const auth = await mintHostedAiJobCaller(e, s.userId);
