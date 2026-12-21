@@ -271,6 +271,9 @@ export function useHostedAiDraft() {
   return useMutation({
     mutationFn: (input: HostedAiDraftInput) =>
       api.send("POST", "/api/v1/ai/draft", input, HostedAiDraftResultSchema),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["ai", "personal-credits"] });
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: aiQk.credits });
@@ -304,6 +307,9 @@ export function useHostedAiAsk(artifactId: string) {
         HostedAiAskResultSchema,
         signal,
       ),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["ai", "personal-credits"] });
+    },
     onSuccess: ({ commentId, connectorTrace, connectorPrompt }) => {
       if (
         me?.flags["ai.connectors"] &&

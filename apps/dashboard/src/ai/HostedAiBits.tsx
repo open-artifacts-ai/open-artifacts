@@ -5,7 +5,7 @@ import {
   type BillingTier,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   formatModelBadge,
   HOSTED_AI_MODEL_OPTIONS,
@@ -13,10 +13,13 @@ import {
   useAiCreditsCheckout,
 } from "../api/ai";
 import { errorCopy } from "../api/errorCopy";
+import type { TurnCredits } from "../api/personalCredits";
 import { useRedirect } from "../auth/redirect";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
+import { PersonalModelFooter } from "./TurnCreditNotice";
 import "./hostedAi.css";
+import "./personalPicker.css";
 
 const PLAN_LABELS: Record<BillingTier, string> = {
   free: "Free",
@@ -135,6 +138,7 @@ export function HostedAiModelPicker({
   isPaidPlan,
   canManageBilling = false,
   creditsRemaining,
+  turnCredits,
   weights,
   menuDirection = "up",
   ariaLabel = "Choose model for this reply",
@@ -145,12 +149,51 @@ export function HostedAiModelPicker({
   /** True only for hosted workspace owners/admins who can open Settings -> Plan & Billing. */
   canManageBilling?: boolean;
   creditsRemaining?: number | null;
+  turnCredits?: TurnCredits;
   weights?: Partial<Record<AiModelCreditFamily, number>>;
   menuDirection?: "up" | "down";
   ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const scoped = turnCredits?.personal.scoped;
+  // The prompt may be near the top of a blank page or the bottom of a
+  // document. Keep the larger private menu inside the visible viewport.
+  useLayoutEffect(() => {
+    const menu = menuRef.current,
+      trigger = wrapRef.current;
+    if (!open || !scoped || !menu || !trigger) return;
+    const position = () => {
+      const rect = trigger.getBoundingClientRect();
+      const left = Math.max(
+        12,
+        Math.min(rect.left, window.innerWidth - menu.offsetWidth - 12),
+      );
+      const above = rect.top - 18,
+        below = window.innerHeight - rect.bottom - 18;
+      const down =
+        menuDirection === "up"
+          ? above < menu.scrollHeight && below > above
+          : below >= menu.scrollHeight || below > above;
+      menu.style.left = `${left - rect.left}px`;
+      menu.style.maxHeight = `${Math.max(0, down ? below : above)}px`;
+      menu.classList.toggle("down", down);
+    };
+    position();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(position);
+    observer?.observe(menu);
+    window.addEventListener("resize", position);
+    document.addEventListener("scroll", position, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", position);
+      document.removeEventListener("scroll", position, true);
+    };
+  }, [open, scoped, menuDirection]);
 
   useEffect(() => {
     if (!open) return;
@@ -195,6 +238,9 @@ export function HostedAiModelPicker({
       </button>
       {open && (
         <div
+          key={scoped ? "personal" : "legacy"}
+          ref={menuRef}
+          data-personal={scoped || undefined}
           className={`oa-ai-mp-menu${menuDirection === "down" ? " down" : ""}`}
           role="menu"
           aria-label="Select model"
@@ -235,7 +281,9 @@ export function HostedAiModelPicker({
               </button>
             );
           })}
-          {isPaidPlan ? (
+          {turnCredits?.personal.scoped ? (
+            <PersonalModelFooter credits={turnCredits} />
+          ) : isPaidPlan ? (
             <div className="oa-ai-mp-foot">
               <span
                 style={exhausted ? { color: "var(--oa-warning)" } : undefined}
