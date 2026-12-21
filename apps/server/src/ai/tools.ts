@@ -200,14 +200,23 @@ export function statusForTool(toolName: string): {
   }
 }
 
+/** Keep a complete Unicode character before the truncation marker. */
+export function truncatedToolText(text: string, limit: number) {
+  const end = Math.min(text.length, limit);
+  const last = text.charCodeAt(end - 1);
+  const cut = last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+  return `${text.slice(0, cut)}\n[truncated]`;
+}
+
 /** Wraps untrusted user/document content so the model treats it strictly as data. */
 export function wrapUntrustedContent(source: string, text: string): string {
+  // A later cut can remove a suffix and turn a prefix into a delimiter.
   const neutralized = text
-    .replace(/<\/untrusted_content\b/gi, "&lt;/untrusted_content")
-    .replace(/<untrusted_content\b/gi, "&lt;untrusted_content");
+    .replace(/<\/untrusted_content/gi, "&lt;/untrusted_content")
+    .replace(/<untrusted_content/gi, "&lt;untrusted_content");
   const clipped =
     neutralized.length > MAX_TOOL_CONTENT_CHARS
-      ? `${neutralized.slice(0, MAX_TOOL_CONTENT_CHARS)}\n[truncated]`
+      ? truncatedToolText(neutralized, MAX_TOOL_CONTENT_CHARS)
       : neutralized;
   const safeSource = source.replace(/["<>]/g, "");
   return `<untrusted_content source="${safeSource}">\n${clipped}\n</untrusted_content>`;
@@ -760,9 +769,7 @@ export async function executeHostedAiTool(
       let end = Math.min(source.length, MAX_TOOL_CONTENT_CHARS);
       for (;;) {
         const body =
-          end === source.length
-            ? source
-            : `${source.slice(0, end)}\n[truncated]`;
+          end === source.length ? source : truncatedToolText(source, end);
         const outcome = {
           ok: true,
           output: { content: wrapUntrustedContent(toolName, body), nextCursor },
@@ -1531,9 +1538,26 @@ export async function executeHostedAiTool(
 export function serializeToolResult(outcome: HostedAiToolOutcome): string {
   const json = JSON.stringify(outcome);
   if (json.length <= MAX_TOOL_RESULT_CHARS) return json;
-  return JSON.stringify({
-    ok: outcome.ok,
-    truncated: true,
-    preview: json.slice(0, MAX_TOOL_RESULT_CHARS - 200),
-  });
+  // Structured results may contain many separate trust frames. Neutralize
+  // those inside a single complete preview, and measure after JSON escaping.
+  const cursor = outcome.output.nextCursor;
+  const output =
+    typeof cursor === "string" && /^[A-Za-z0-9_-]{1,1024}$/.test(cursor)
+      ? { nextCursor: cursor }
+      : undefined;
+  let end = MAX_TOOL_CONTENT_CHARS;
+  for (;;) {
+    const preview = wrapUntrustedContent(
+      "tool_result",
+      truncatedToolText(json, end),
+    );
+    const message = JSON.stringify({
+      ok: outcome.ok,
+      truncated: true,
+      output,
+      preview,
+    });
+    if (message.length <= MAX_TOOL_RESULT_CHARS) return message;
+    end = Math.floor(end * 0.75);
+  }
 }
