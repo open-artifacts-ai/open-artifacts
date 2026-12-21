@@ -226,6 +226,7 @@ struct SettingsView: View {
         Spacer(minLength: 8)
         if let pill = model.headerPill {
           OAPill(text: pill.text, tone: pill.tone)
+            .textCase(nil)
         }
       }
     } footer: {

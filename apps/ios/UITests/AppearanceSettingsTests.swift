@@ -22,17 +22,27 @@ final class AppearanceSettingsTests: XCTestCase {
 
     lightButton.tap()
     XCTAssertTrue(lightButton.isSelected)
+    capture(app, "settings-appearance-light")
 
     darkButton.tap()
     XCTAssertTrue(darkButton.isSelected)
+    capture(app, "settings-appearance-dark")
 
     // Restore System so subsequent test runs inherit simulator appearance.
     systemButton.tap()
     XCTAssertTrue(systemButton.isSelected)
+    capture(app, "settings-appearance-system")
 
     // Notifications, Quiet Hours, and Workspace remain independent and accessible.
     XCTAssertTrue(app.staticTexts["iPhone Push Alerts"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Quiet Hours"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["Switch or add workspace"].waitForExistence(timeout: 5))
+  }
+
+  private func capture(_ app: XCUIApplication, _ name: String) {
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = name
+    shot.lifetime = .keepAlways
+    add(shot)
   }
 }

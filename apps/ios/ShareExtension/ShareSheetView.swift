@@ -214,6 +214,8 @@ final class ShareModel {
         artifactId: "a-contract", title: "Q4-Vendor-Contract.pdf", url: "",
         pendingNote: .init(targetId: "a-contract", text: m.note)
       ))
+    case "share-save-error":
+      m.phase = .failed("Couldn't save to acme.open-artifacts.app. Check your connection and try again.")
     case "share-saved":
       m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Q4-Vendor-Contract.pdf", url: ""))
     default:
@@ -471,14 +473,26 @@ struct ShareSheetView: View {
     }
 
     if case .failed(let message) = model.phase {
-      Text(message)
-        .font(.footnote)
-        .foregroundStyle(OA.danger)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      HStack(alignment: .top, spacing: 10) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .font(.subheadline)
+          .foregroundStyle(OA.danger)
+          .padding(.top, 1)
+          .accessibilityHidden(true)
+        Text(message)
+          .font(.footnote)
+          .foregroundStyle(OA.danger)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(.vertical, 10)
+      .padding(.horizontal, 12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(OA.danger.opacity(contrast == .increased ? 0.6 : 0.25), lineWidth: borderWidth)
+      )
     }
 
     Button {

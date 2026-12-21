@@ -112,6 +112,7 @@ extension SpeechInput {
 final class SpeechDictation {
   var state = DictationState()
   private(set) var isFinishing = false
+  private(set) var awaitingPermissionPrompt = false
   private(set) var awaitingNetworkFallback = false
   private(set) var noticeKind: VoiceNoticeKind = .info
 
@@ -128,10 +129,55 @@ final class SpeechDictation {
     self.finalTimeout = finalTimeout
   }
 
+  /// Prepare dictation on sheet appear. When microphone or speech permission is
+  /// undetermined (`authorizationStatus() == nil`), pause on the in-context
+  /// explanation card (`Continue` / `Type instead`) instead of auto-triggering
+  /// the OS system prompt.
+  func prepare(base: String) async {
+    teardown()
+    noticeKind = .info
+    awaitingPermissionPrompt = false
+    awaitingNetworkFallback = false
+    state.begin(base: base)
+    #if DEBUG
+    if LaunchOptions.demoMode { return playDemo() }
+    #endif
+    switch input.authorizationStatus() {
+    case nil:
+      awaitingPermissionPrompt = true
+    case .authorized:
+      await listen()
+    case .microphoneDenied:
+      state.permission(granted: false, reason: .microphone)
+    case .speechDenied:
+      state.permission(granted: false, reason: .speech)
+    case .speechRestricted:
+      state.permission(granted: false, reason: .restricted)
+    }
+  }
+
+  /// Continue from the in-context permission explanation to request OS access
+  /// and start dictation.
+  func confirmPermissionPrompt() async {
+    guard awaitingPermissionPrompt else { return }
+    awaitingPermissionPrompt = false
+    #if DEBUG
+    if LaunchOptions.demoMode {
+      state.permission(granted: true)
+      state.partial("@Product highlight the 2.8x conversion rate in Slide 4 and add a quick note on iPhone beta timing.")
+      for v in [1.0, 13, 6, 17, 3, 11, 0] { state.level(v / 19) }
+      state.tick(6)
+      return
+    }
+    #endif
+    await listen()
+  }
+
   /// Start (or restart) dictation on top of `base`.
   func start(base: String) async {
     teardown()
     noticeKind = .info
+    awaitingPermissionPrompt = false
     awaitingNetworkFallback = false
     state.begin(base: base)
     #if DEBUG
@@ -142,11 +188,27 @@ final class SpeechDictation {
 
   #if DEBUG
   /// Demo screenshots: the DoR's dictation states without a microphone
-  /// (`-OADemoScreen voice|voice-review|voice-denied`).
+  /// (`-OADemoScreen voice|voice-permission|voice-review|voice-denied|voice-interrupted|voice-silence`).
   private func playDemo() {
     let screen = LaunchOptions.demoScreen
+    if screen == "voice-permission" || screen == "m1-permission" {
+      awaitingPermissionPrompt = true
+      return
+    }
     guard screen != "voice-denied" else { return state.permission(granted: false) }
     state.permission(granted: true)
+    if screen == "voice-interrupted" {
+      state.partial("Keep the December cohort in the renewal chart.")
+      noticeKind = .interrupted
+      state.stop(notice: "Dictation interrupted. Your draft is saved.")
+      return
+    }
+    if screen == "voice-silence" {
+      state.partial("Keep the December cohort in the renewal chart.")
+      noticeKind = .silence
+      state.stop(notice: "Your draft is still here. Try again or type your comment.")
+      return
+    }
     if screen.hasPrefix("m1-") {
       state.partial("Add the renewal chart and link the December cohort.")
       state.tick(6)
@@ -166,6 +228,7 @@ final class SpeechDictation {
   func resume() async {
     teardown()
     noticeKind = .info
+    awaitingPermissionPrompt = false
     awaitingNetworkFallback = false
     state.resume()
     #if DEBUG
@@ -382,6 +445,7 @@ final class SpeechDictation {
   }
 
   func cancel() -> String {
+    awaitingPermissionPrompt = false
     awaitingNetworkFallback = false
     noticeKind = .info
     teardown()
@@ -389,6 +453,7 @@ final class SpeechDictation {
   }
 
   func typeInstead() {
+    awaitingPermissionPrompt = false
     awaitingNetworkFallback = false
     noticeKind = .info
     teardown()

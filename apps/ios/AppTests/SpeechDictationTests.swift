@@ -10,6 +10,7 @@ private final class FakeSpeech: SpeechInput {
   var authResult: SpeechAuthorization = .authorized
   var emit: (@MainActor (SpeechInputEvent) -> Void)?
   var onEnd: (() -> Void)?
+  var authorizeCount = 0
   var startCount = 0
   var lastAllowNetworkFallback: Bool?
   var endAudioCount = 0
@@ -18,7 +19,10 @@ private final class FakeSpeech: SpeechInput {
   var startError: (any Error)?
 
   func authorizationStatus() -> SpeechAuthorization? { status }
-  func authorize() async -> SpeechAuthorization { authResult }
+  func authorize() async -> SpeechAuthorization {
+    authorizeCount += 1
+    return authResult
+  }
 
   func start(allowNetworkFallback: Bool,
              level: @escaping @MainActor (Double) -> Void,
@@ -457,5 +461,45 @@ final class SpeechDictationTests: XCTestCase {
     input.emit?(.interrupted(notice: "Audio device changed. Review your transcript or record again."))
     XCTAssertEqual(speech.state.phase, .review)
     XCTAssertEqual(speech.noticeKind, .interrupted)
+  }
+
+  @MainActor
+  func testUndeterminedPermissionShowsPrePromptBeforeRequestingSystemAccess() async {
+    let input = FakeSpeech()
+    input.status = nil
+    input.authResult = .authorized
+    let speech = SpeechDictation(input: input)
+
+    await speech.prepare(base: "Typed draft")
+    XCTAssertTrue(speech.awaitingPermissionPrompt)
+    XCTAssertFalse(speech.state.isListening)
+    XCTAssertEqual(input.authorizeCount, 0)
+    XCTAssertEqual(input.startCount, 0)
+    XCTAssertEqual(speech.state.text, "Typed draft")
+
+    // Choosing "Type instead" never prompts OS or starts mic and preserves draft.
+    speech.typeInstead()
+    XCTAssertFalse(speech.awaitingPermissionPrompt)
+    XCTAssertEqual(speech.state.phase, .review)
+    XCTAssertEqual(input.authorizeCount, 0)
+    XCTAssertEqual(input.startCount, 0)
+    XCTAssertEqual(speech.state.text, "Typed draft")
+
+    // Continuing triggers OS authorization once and starts listening.
+    await speech.prepare(base: "Typed draft")
+    XCTAssertTrue(speech.awaitingPermissionPrompt)
+    await speech.confirmPermissionPrompt()
+    XCTAssertFalse(speech.awaitingPermissionPrompt)
+    XCTAssertEqual(input.authorizeCount, 1)
+    XCTAssertEqual(input.startCount, 1)
+    XCTAssertEqual(speech.state.phase, .listening)
+
+    // Already-denied permission transitions straight to denied without prompting again.
+    input.status = .microphoneDenied
+    await speech.prepare(base: "Typed draft")
+    XCTAssertFalse(speech.awaitingPermissionPrompt)
+    XCTAssertEqual(speech.state.phase, .denied)
+    XCTAssertEqual(speech.state.deniedReason, .microphone)
+    XCTAssertEqual(input.authorizeCount, 1)
   }
 }

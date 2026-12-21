@@ -24,7 +24,7 @@ struct VoiceComposerSheet: View {
   /// The sheet's rows, for an `OASheet` (which supplies the grabber, the
   /// padding and the 11pt gap).
   var body: some View {
-    VStack(alignment: .leading, spacing: 11) {
+    VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
       HStack {
         Text("Voice Comment")
           .font(.oa(16, .bold))
@@ -46,13 +46,16 @@ struct VoiceComposerSheet: View {
           .foregroundStyle(OA.muted)
           .fixedSize(horizontal: false, vertical: true)
       }
-      if !model.mentionableAgents.isEmpty, dictation.state.phase != .denied, !dictation.awaitingNetworkFallback {
+      if !model.mentionableAgents.isEmpty,
+         dictation.state.phase != .denied,
+         !dictation.awaitingPermissionPrompt,
+         !dictation.awaitingNetworkFallback {
         MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
           .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
       }
       phaseBody
     }
-    .task { await dictation.start(base: model.draft) }
+    .task { await dictation.prepare(base: model.draft) }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
         Task { await dictation.recheckIfDenied(base: model.draft) }
@@ -84,7 +87,16 @@ struct VoiceComposerSheet: View {
   }
 
   @ViewBuilder private var phaseBody: some View {
-    if dictation.awaitingNetworkFallback {
+    if dictation.awaitingPermissionPrompt {
+      VoicePermissionCard(
+        draft: dictation.state.text,
+        onContinue: { Task { await dictation.confirmPermissionPrompt() } },
+        onType: {
+          dictation.typeInstead()
+          editorFocused = true
+        }
+      )
+    } else if dictation.awaitingNetworkFallback {
       VoiceServiceFallbackCard(
         draft: dictation.state.text,
         onContinue: { Task { await dictation.confirmNetworkFallback() } },
@@ -96,7 +108,7 @@ struct VoiceComposerSheet: View {
     } else {
       switch dictation.state.phase {
       case .idle, .requestingPermission:
-        VoicePermissionCard()
+        VoicePermissionCard(draft: "", onContinue: nil, onType: nil)
       case .denied:
         DeniedCard(
           title: legacyDeniedTitle,
@@ -162,7 +174,7 @@ struct VoiceComposerSheet: View {
             .scrollContentBackground(.hidden)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .frame(minHeight: 92)
+            .frame(minHeight: 72, maxHeight: 84)
             .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
             .overlay(
               RoundedRectangle(cornerRadius: 14)
@@ -192,6 +204,7 @@ struct VoiceComposerSheet: View {
             .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, minimumHitSize: 44))
             .disabled(!dictation.state.canPost || posting)
         }
+        .padding(.bottom, 4)
       }
     }
   }
@@ -273,22 +286,51 @@ private struct MentionChips: View {
 }
 
 private struct VoicePermissionCard: View {
+  let draft: String
+  let onContinue: (@MainActor () -> Void)?
+  let onType: (@MainActor () -> Void)?
   @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
-    HStack(alignment: .center, spacing: 12) {
-      ProgressView()
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Microphone and speech access")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(OA.text)
-        Text("Allow access to dictate a comment.")
-          .font(.footnote)
-          .foregroundStyle(OA.text2)
-          .fixedSize(horizontal: false, vertical: true)
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .center, spacing: 12) {
+        if onContinue != nil {
+          Image(systemName: "mic.badge.plus")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(OA.accentFg)
+            .accessibilityHidden(true)
+        } else {
+          ProgressView()
+            .accessibilityHidden(true)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Microphone and speech access")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(OA.text)
+          Text("Allow access to dictate a comment.")
+            .font(.footnote)
+            .foregroundStyle(OA.text2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 0)
       }
-      Spacer(minLength: 0)
+      if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        Text(draft)
+          .font(.footnote)
+          .foregroundStyle(OA.text)
+          .lineLimit(3)
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(OA.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+      if let onContinue, let onType {
+        HStack(spacing: 8) {
+          Button("Continue", action: onContinue)
+            .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
+          Button("Type instead", action: onType)
+            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
+        }
+      }
     }
     .padding(14)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,8 +339,6 @@ private struct VoicePermissionCard: View {
       RoundedRectangle(cornerRadius: 14, style: .continuous)
         .strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast))
     )
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("Microphone and speech access. Allow access to dictate a comment.")
   }
 }
 
@@ -596,8 +636,8 @@ struct NativeVoiceComposer: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if !dictation.awaitingNetworkFallback && dictation.state.phase != .denied {
+    VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 12) {
+      if !dictation.awaitingPermissionPrompt && !dictation.awaitingNetworkFallback && dictation.state.phase != .denied {
         MentionList(session: session, query: session.draft.query ?? "", quick: true) { target in
           if dictation.state.isListening {
             dictation.state.mention(target, in: &session.draft)
@@ -607,10 +647,19 @@ struct NativeVoiceComposer: View {
         }
         .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
       }
-      if !dictation.awaitingNetworkFallback {
+      if !dictation.awaitingPermissionPrompt && !dictation.awaitingNetworkFallback {
         transcriptBox
       }
-      if dictation.awaitingNetworkFallback {
+      if dictation.awaitingPermissionPrompt {
+        VoicePermissionCard(
+          draft: session.draft.text,
+          onContinue: { Task { await dictation.confirmPermissionPrompt() } },
+          onType: {
+            dictation.typeInstead()
+            focus = (focus ?? 0) + 1
+          }
+        )
+      } else if dictation.awaitingNetworkFallback {
         VoiceServiceFallbackCard(
           draft: session.draft.text,
           onContinue: { Task { await dictation.confirmNetworkFallback() } },
@@ -622,7 +671,7 @@ struct NativeVoiceComposer: View {
       } else {
         switch dictation.state.phase {
         case .idle, .requestingPermission:
-          VoicePermissionCard()
+          VoicePermissionCard(draft: "", onContinue: nil, onType: nil)
         case .listening:
           if dictation.isFinishing {
             VoiceFinishingBanner()
@@ -691,7 +740,10 @@ struct NativeVoiceComposer: View {
         }
       }
     }
-    .task { await dictation.start(base: session.draft.text) }
+    // Offset NativeReader's `-16pt` sheet bottom padding so the action row
+    // stays completely clear of the keyboard in review and editing states.
+    .padding(.bottom, 16)
+    .task { await dictation.prepare(base: session.draft.text) }
     .onChange(of: dictation.state.text) { _, value in session.draft.update(value) }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
@@ -703,6 +755,14 @@ struct NativeVoiceComposer: View {
     .onChange(of: dictation.isFinishing) { _, finishing in
       if finishing {
         UIAccessibility.post(notification: .announcement, argument: "Finishing dictation. Waiting for the last words.")
+      }
+    }
+    .onChange(of: dictation.awaitingNetworkFallback) { _, waiting in
+      if waiting {
+        UIAccessibility.post(
+          notification: .announcement,
+          argument: "On-device recognition is unavailable. Apple may process speech online."
+        )
       }
     }
     .onChange(of: dictation.state.notice) { _, notice in
@@ -741,8 +801,8 @@ struct NativeVoiceComposer: View {
         }
       }
     }
-    .padding(13)
-    .frame(minHeight: 104, maxHeight: 140)
+    .padding(dictation.state.phase == .review ? 10 : 13)
+    .frame(height: dictation.state.phase == .review ? 76 : 104)
     .background(OA.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(borderColor, lineWidth: borderWidth))
   }
