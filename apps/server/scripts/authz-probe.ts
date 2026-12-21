@@ -68,6 +68,8 @@ type CredsFile = {
   org?: OrgTarget;
   space?: SpaceTarget;
   contentBase?: string;
+  /** Whether the target install caps guests as read-only (hosted: true, self-hosted: false). Defaults to true. */
+  guestsReadOnly?: boolean;
 };
 
 export type Deps = {
@@ -159,6 +161,7 @@ export async function main(
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
     ...(file.contentBase ? { contentBase: file.contentBase } : {}),
   };
+  const guestsReadOnly = file.guestsReadOnly ?? true;
   const callers = CALLERS.filter((c) => file.callers?.[c] !== undefined);
   const arts = ARTIFACTS.filter((a) => file.artifacts?.[a] !== undefined);
   let cells = 0;
@@ -212,7 +215,15 @@ export async function main(
         surfaceArts.map((art) =>
           check(
             `${s.name} ${who} ${art}`,
-            expected(who, art, s.action, s.via),
+            expected(
+              who,
+              art,
+              s.action,
+              s.via,
+              undefined,
+              "viewers",
+              guestsReadOnly,
+            ),
             () =>
               s.probe(
                 args.base,
@@ -232,13 +243,19 @@ export async function main(
       if (s.refuseNeeds && file.org[s.refuseNeeds] === undefined) continue;
       await Promise.all(
         callers.map((who) =>
-          check(`${s.route} ${who}`, orgExpected(who, s.rule, s.route), () =>
-            s.probe(
-              args.base,
-              file.callers[who] as Cred,
-              file.org as OrgTarget,
-              io,
-            ),
+          check(
+            `${s.route} ${who}`,
+            orgExpected(who, s.rule, s.route, {
+              hostedOnly: s.hostedOnly,
+              hosted: guestsReadOnly,
+            }),
+            () =>
+              s.probe(
+                args.base,
+                file.callers[who] as Cred,
+                file.org as OrgTarget,
+                io,
+              ),
           ),
         ),
       );
@@ -248,13 +265,16 @@ export async function main(
       if (s.mutates || !only(s.name)) continue;
       await Promise.all(
         callers.map((who) =>
-          check(`space ${s.name} ${who}`, spaceExpected(who, s.rule), () =>
-            s.probe(
-              args.base,
-              file.callers[who] as Cred,
-              file.space as SpaceTarget,
-              io,
-            ),
+          check(
+            `space ${s.name} ${who}`,
+            spaceExpected(who, s.rule, guestsReadOnly),
+            () =>
+              s.probe(
+                args.base,
+                file.callers[who] as Cred,
+                file.space as SpaceTarget,
+                io,
+              ),
           ),
         ),
       );

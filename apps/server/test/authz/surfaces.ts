@@ -1338,7 +1338,7 @@ export const SURFACES: readonly Surface[] = [
   ),
   rest(
     "signature sign",
-    "copy",
+    "signature.act",
     [`POST ${ARTS}/signatures/:requestId/sign`],
     exact(
       "POST",
@@ -1349,7 +1349,7 @@ export const SURFACES: readonly Surface[] = [
   ),
   rest(
     "signature decline",
-    "copy",
+    "signature.act",
     [`POST ${ARTS}/signatures/:requestId/decline`],
     exact(
       "POST",
@@ -1434,12 +1434,14 @@ export const SURFACES: readonly Surface[] = [
     ),
   ),
   // #5034: the matrix pages deliberately have no agent capability. Only an
-  // authorized editor reaches that explicit refusal. No probe wakes a session.
+  // authorized team editor reaches that explicit refusal (guests get 403 forbidden).
+  // No probe wakes a session.
   ...(["GET", "POST"] as const).flatMap((method) =>
-    ["", method === "GET" ? "/:runId" : "/:runId/cancel"].map((suffix) =>
-      rest(
+    ["", method === "GET" ? "/:runId" : "/:runId/cancel"].map((suffix) => {
+      const postRoot = method === "POST" && !suffix;
+      return rest(
         `agent actions ${method}${suffix}`,
-        "publish",
+        postRoot ? "publish" : "agent.actions",
         [`${method} ${ARTS}/agent-actions${suffix}`],
         byCookie(
           exact(
@@ -1447,13 +1449,16 @@ export const SURFACES: readonly Surface[] = [
             (id) =>
               `${A(id)}/agent-actions${suffix.replace(":runId", SOME_ID)}`,
             () => (method === "POST" ? { body: {} } : {}),
-            method === "POST" && !suffix
+            postRoot
               ? badRequest
               : (r) => r.status === 403 && r.code === "capability_denied",
+            postRoot
+              ? undefined
+              : (r) => r.status === 403 && r.code === "forbidden",
           ),
         ),
-      ),
-    ),
+      );
+    }),
   ),
   // #4286: click-to-relink agent override (gated by artifacts.relink_agent).
   // Owner or editor only (publish); passing { agentKey: null } unlinks (204).
@@ -1510,7 +1515,7 @@ export const SURFACES: readonly Surface[] = [
   // #5211: Hosted AI "Ask Agent" on an artifact (signed-in uncapped commenters; empty body fails schema at 400).
   rest(
     "hosted ai ask",
-    "copy",
+    "ai.ask",
     [`POST ${ARTS}/ai/ask`],
     exact(
       "POST",

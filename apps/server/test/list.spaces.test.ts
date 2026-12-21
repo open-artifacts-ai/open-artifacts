@@ -453,8 +453,14 @@ describe("list levels come from SQL and equal authorize()", () => {
       expect((await listAll("s1Viewer"))[id]).toBe("editor");
       expect((await searchAll("s1Viewer"))[id]).toBe("editor");
     }
-    for (const id of ids.guest)
-      expect((await listAll("guest"))[id]).toBe("viewer");
+    // fS1 has a Commenter row for guest (viewer); fA2 has a Commenter row on
+    // the folder plus a direct Editor share on one page (editor on self-hosted).
+    const guestListed = await listAll("guest");
+    for (const id of inFolder("fS1")) expect(guestListed[id]).toBe("viewer");
+    const fA2Levels = inFolder("fA2")
+      .map((id) => guestListed[id])
+      .sort();
+    expect(fA2Levels).toEqual(["editor", "viewer"]);
     for (const id of ids.memberB)
       expect((await listAll("memberB"))[id]).toBe("viewer");
     // The trashed folder's row (s1Viewer, Editor) reaches its page: nothing.

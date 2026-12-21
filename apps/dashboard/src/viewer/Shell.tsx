@@ -2124,11 +2124,7 @@ function Viewer({
   }, []);
   const docCanEdit = can.edit && !readOnly && !mockDocReadOnly();
   const docCanComment =
-    cmt.enabled &&
-    cmt.canComment &&
-    authed &&
-    role !== "guest" &&
-    !mockDocNoComment();
+    cmt.enabled && cmt.canComment && authed && !readOnly && !mockDocNoComment();
   const docCanAcceptReject =
     docCanEdit && docRoomRole !== "read" && docRoomRole !== "suggest";
   const effectiveDocMode: DocMode = !showDocSuggestions

@@ -41,7 +41,7 @@ Open Artifacts stores no passwords. Users sign in through the workspace's config
 
 - **Roles:** the owner and admins manage members and settings. Members publish. Guests see only what's shared with them.
 - **Restored members** get their shared folder roles back. They have to log in again and reconnect their agents. Old tokens stay revoked. A former admin comes back as a member.
-- **[Shares](/docs/sharing/)** grant access by email. A Viewer can read the artifact. A Commenter can also read and post comments when they're on. An Editor, the default for new shares, can also publish new versions, edit the title and description, and restore versions. A guest assigned Editor can only view until they join the team. A direct Viewer share preserves commenting rights the person already has through their team, a folder or a public link.
+- **[Shares](/docs/sharing/)** grant access by email. A Viewer can read the artifact. A Commenter can also read and post comments when they're on. An Editor, the default for new shares, can also publish new versions, edit the title and description, and restore versions. On self-hosted instances, a guest granted Editor can edit the shared artifact or folder directly, while still seeing only what is shared with them. On hosted workspaces, guests stay view-only (or commenting when granted Commenter) until they join the team. A direct Viewer share preserves commenting rights the person already has through their team, a folder or a public link.
 - **Owners and shared folder managers** can share an artifact, change its visibility or delete it. Being an admin alone doesn't grant access to other people's private artifacts.
 - **No access looks like no artifact.** Anything you can't see returns `404`, never `403`.
 

@@ -863,9 +863,14 @@ export function mountCodes(app: AppType): void {
       tenant,
     });
     // As the session's next request will see it (middleware; GET /me's
-    // auth.cap): the member's own cap (guest, or restricted by the manual
-    // flag or a restricted group), and a guest code session is capped too.
-    const cap = capOfCaller(callerOf(user)) ?? (guest ? "guest" : null);
+    // auth.cap): the member's own cap (guest when guestsReadOnly, or restricted
+    // by the manual flag or a restricted group); a guest code session is only
+    // forced read-only when guestsReadOnly is on or the row is not a guest.
+    const cap =
+      capOfCaller(callerOf(user)) ??
+      (guest && (cfg.guestsReadOnly || !isGuestRole(user.role))
+        ? "guest"
+        : null);
     const res = c.json({
       next: p.next,
       user: hostedFields(

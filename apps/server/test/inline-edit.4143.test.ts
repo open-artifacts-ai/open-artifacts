@@ -289,12 +289,17 @@ describe("inline edit (#4143 slice 1)", () => {
     );
     expect(commenterRes.status).toBe(403);
 
-    // Guest (even with editor share, capped under guests_read_only) -> rejected (404 by readOnlyCap middleware, or 403 when uncapped).
-    const guestRes = await sendReq(ON_ENV, R.inlineEdit(id), guest.cookie, {
-      method: "POST",
-      body: payload,
-    });
-    expect([403, 404]).toContain(guestRes.status);
+    // Hosted guest (even with editor share, capped under guests_read_only) -> rejected (404 by readOnlyCap middleware).
+    const hostedGuestRes = await sendReq(
+      { ...ON_ENV, HOSTED: "1" } as Env,
+      R.inlineEdit(id),
+      guest.cookie,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+    expect([403, 404]).toContain(hostedGuestRes.status);
 
     // Stranger (no access) -> 404 (no existence oracle)
     const strangerRes = await sendReq(
@@ -317,6 +322,32 @@ describe("inline edit (#4143 slice 1)", () => {
     const parsed = InlineEditResultSchema.parse(await editorRes.json());
     expect(parsed.version).toBe(2);
     expect(parsed.coalesced).toBe(false);
+
+    // Self-hosted guest with explicit Editor share -> 201 allowed
+    const selfHostedGuestRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(id),
+      guest.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-guest-edit",
+          expectedVersion: 2,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Edited",
+              afterText: "Guest Edited",
+            },
+          ],
+        },
+      },
+    );
+    expect(selfHostedGuestRes.status).toBe(201);
+    const guestParsed = InlineEditResultSchema.parse(
+      await selfHostedGuestRes.json(),
+    );
+    expect(guestParsed.version).toBe(3);
   });
 
   it("coalesces pauses within the same editSessionId by the same editor, preserves untouched HTML bytes verbatim, and allocates new versions across sessions or actors", async () => {

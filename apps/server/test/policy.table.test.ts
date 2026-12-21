@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CanCtx,
   can,
+  canSuggestAsCommenter,
   capOf,
   type DecisionInput,
   decide,
@@ -563,11 +564,38 @@ describe("orgCan", () => {
       }),
     ).toBe(false);
   });
-  it("artifact.create refuses capped members", () => {
+  it("artifact.create refuses guests and capped members", () => {
     expect(
       orgCan(member("member"), "artifact.create", { cap: "restricted" }),
     ).toBe(false);
+    expect(orgCan(member("guest"), "artifact.create")).toBe(false);
+    expect(
+      orgCan(member("guest"), "space.members", { spaceRole: "manager" }),
+    ).toBe(false);
     expect(orgCan(member("member"), "artifact.create")).toBe(true);
+  });
+  it("canSuggestAsCommenter allows uncapped guest commenters (self-hosted) and refuses capped guests (hosted)", () => {
+    expect(
+      canSuggestAsCommenter(
+        member("guest"),
+        { cap: null, shareRole: "commenter" },
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      canSuggestAsCommenter(
+        member("guest"),
+        { cap: "guest", shareRole: "commenter" },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canSuggestAsCommenter(
+        member("guest"),
+        { cap: null, shareRole: "viewer" },
+        false,
+      ),
+    ).toBe(false);
   });
   it.each([
     "directory.manage",

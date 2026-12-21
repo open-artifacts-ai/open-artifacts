@@ -29,6 +29,7 @@ import {
   type DocRoom,
   FORBIDDEN_EDIT_FRAME,
 } from "../../src/docs/room.js";
+import type { Env } from "../../src/env.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
 import { editDoc } from "../../src/services/doc-edit.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
@@ -145,11 +146,22 @@ async function mkDoc(
   return { id, stub };
 }
 
-const postOps = (id: string, body: unknown, auth: string | null = owner.pat) =>
-  api(app, R.docOps(id), auth, {
-    method: "POST",
-    body,
-  });
+const postOps = (
+  id: string,
+  body: unknown,
+  auth: string | null = owner.pat,
+  e: Env = env,
+) =>
+  api(
+    app,
+    R.docOps(id),
+    auth,
+    {
+      method: "POST",
+      body,
+    },
+    e,
+  );
 
 async function loadRoomPM(stub: DurableObjectStub<DocRoom>) {
   const state = await runInDurableObject(stub, async (room: DocRoom) => {
@@ -539,19 +551,46 @@ describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Una
       expect((await errOf(r)).code).toBe("forbidden");
     }
 
-    // Guest Commenter with suggest: true -> refused (404 at readOnlyCap middleware, 403 forbidden at service layer)
-    const rGuest = await postOps(
+    // Hosted (HOSTED=1): Guest Commenter with suggest: true -> refused (404 at
+    // readOnlyCap middleware, 403 forbidden at service layer).
+    const hostedEnv = { ...env, HOSTED: "1" } as Env;
+    const rGuestHosted = await postOps(
       id,
       { suggest: true, ops: [{ op: "insert", at: "end", markdown: "Nope" }] },
       guestCommenter.cookie,
+      hostedEnv,
     );
-    expect(rGuest.status).toBe(404);
+    expect(rGuestHosted.status).toBe(404);
+    const hostedGuest = await getUser(hostedEnv, guestCommenter.userId);
+    if (!hostedGuest) throw new Error("no hosted guest");
     await expect(
-      editDoc(env, guestCommenter.member, null, id, {
+      editDoc(hostedEnv, hostedGuest, null, id, {
         suggest: true,
         ops: [{ op: "insert", at: "end", markdown: "Nope" }],
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
+
+    // Self-hosted (#5619): Guest Commenter with suggest: true succeeds, while
+    // direct edit (suggest: false) stays 403 forbidden.
+    const rGuestSelfHosted = await postOps(
+      id,
+      {
+        suggest: true,
+        ops: [{ op: "insert", at: "end", markdown: "Guest sug" }],
+      },
+      guestCommenter.cookie,
+    );
+    expect(rGuestSelfHosted.status).toBe(200);
+    const rGuestDirect = await postOps(
+      id,
+      {
+        suggest: false,
+        ops: [{ op: "insert", at: "end", markdown: "Direct" }],
+      },
+      guestCommenter.cookie,
+    );
+    expect(rGuestDirect.status).toBe(403);
+    expect((await errOf(rGuestDirect)).code).toBe("forbidden");
 
     // Unauthenticated caller with suggest: true -> 401 unauthorized
     const rAnon = await postOps(

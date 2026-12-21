@@ -333,11 +333,17 @@ describe("Guest Viewer vs Commenter vs Editor on team & private artifacts (#4201
     expect(gcSummary.can?.readComments).toBe(true);
     expect(gcSummary.can?.comment).toBe(true);
 
+    const HOSTED_E: Env = { ...E, HOSTED: "1" };
     const geSummary = (await (
       await get(R.artifact(id), guestEditor.cookie)
     ).json()) as ArtifactSummary;
     expect(geSummary.can?.readComments).toBe(true);
-    expect(geSummary.can?.comment).toBe(false);
+    expect(geSummary.can?.comment).toBe(true);
+    const geSummaryHosted = (await (
+      await api(app, R.artifact(id), guestEditor.cookie, {}, HOSTED_E)
+    ).json()) as ArtifactSummary;
+    expect(geSummaryHosted.can?.readComments).toBe(true);
+    expect(geSummaryHosted.can?.comment).toBe(false);
 
     // 2. Guest Viewer DENIED on every comment/picture/ask-slot/agents endpoint
     expect((await get(R.comments(id), guestViewer.cookie)).status).toBe(404);
@@ -371,11 +377,29 @@ describe("Guest Viewer vs Commenter vs Editor on team & private artifacts (#4201
       (await get(R.artifactAgents(id), guestCommenter.cookie)).status,
     ).toBe(200);
 
-    // 4. Capped Guest Editor ALLOWED to read comments, denied write
+    // 4. Guest Editor: on hosted (HOSTED=1) capped to read comments / denied write;
+    // on self-hosted uncapped and allowed to comment.
+    expect(
+      (await api(app, R.comments(id), guestEditor.cookie, {}, HOSTED_E)).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.comments(id),
+          guestEditor.cookie,
+          {
+            method: "POST",
+            body: { anchor: { kind: "note" }, body: "cannot post on hosted" },
+          },
+          HOSTED_E,
+        )
+      ).status,
+    ).toBe(404);
     expect((await get(R.comments(id), guestEditor.cookie)).status).toBe(200);
-    expect((await postComment(id, guestEditor, "cannot post")).status).toBe(
-      404,
-    );
+    expect(
+      (await postComment(id, guestEditor, "can post on self-hosted")).status,
+    ).toBe(201);
 
     // 5. Realtime /events WebSocket: Guest Viewer NEVER receives comment count broadcasts
     const viewerSock = await openEvents(id, guestViewer);
@@ -387,7 +411,7 @@ describe("Guest Viewer vs Commenter vs Editor on team & private artifacts (#4201
       201,
     );
     const commenterFrame = await commenterSock.next();
-    expect(commenterFrame).toEqual({ type: "comments", open: 2 });
+    expect(commenterFrame).toEqual({ type: "comments", open: 3 });
 
     // Publish a new version: both sockets receive "version". If Guest Viewer had
     // received "comments", it would have arrived BEFORE "version".
@@ -1438,6 +1462,7 @@ describe("Security hardening regressions (#4201)", () => {
   it("10. confirmation preview reports comments.read gain/loss when moving a private page between Viewer and Editor grants for a capped Guest", async () => {
     const fEnv: Env = {
       ...E,
+      HOSTED: "1",
       FLAG_OVERRIDES: "folders.enabled=true",
     };
     const cappedGuest = await mk("cap-gst", "guest");

@@ -328,8 +328,9 @@ async function requireRight(
   if (sp.kind === "personal") {
     if (spaceId !== user.id) throw opened ? ownerOnly() : notFound();
     // The owner of My Artifacts. A plan lock treats a folder write like the
-    // owner's own page edit; guests and restricted members are capped.
-    if (cap !== null && cap !== "plan") throw ownerOnly();
+    // owner's own page edit; guests and restricted members cannot manage personal folders.
+    if (isGuestRole(user.role) || (cap !== null && cap !== "plan"))
+      throw ownerOnly();
     return;
   }
   if (!spacesOn(env)) throw notFound();

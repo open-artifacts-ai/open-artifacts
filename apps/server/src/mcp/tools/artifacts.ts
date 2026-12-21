@@ -14,6 +14,7 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { authorize, capOfCaller } from "../../auth/authz.js";
+import { authConfig } from "../../auth/config.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -1037,7 +1038,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const s = await putShare(env, user, input.id, input, t.exec);
         return ok(
           `${
-            s.guest
+            s.guest && authConfig(env).guestsReadOnly
               ? `Shared ${input.id} with ${s.email}. ${guestShareLine(s)} ${viewUrl(env, input.id)}.`
               : `Shared ${input.id} with ${s.email} as ${s.role}: ${viewUrl(env, input.id)}.`
           } ${s.emailed ? `Emailed ${s.email} a link.` : "No email sent."}${

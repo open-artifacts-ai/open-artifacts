@@ -47,7 +47,7 @@ import {
   interactiveSession,
   requireUser,
 } from "../auth/authz.js";
-import { isPubliclyServable } from "../auth/policy.js";
+import { isGuestRole, isPubliclyServable } from "../auth/policy.js";
 import { mw } from "../auth/route-policy.js";
 import { readSession, sessionCookieName } from "../auth/session.js";
 import {
@@ -545,9 +545,10 @@ export function mountArtifacts(app: AppType): void {
     return c.json(await undelete(c.env, user, idParam(c), execCtx(c)));
   });
 
-  // #3461: make a copy of a page, for any uncapped signed-in person who can see it.
+  // #3461: make a copy of a page, for any uncapped signed-in member who can see it.
   app.post(`${ARTIFACT}/copy`, async (c) => {
     const user = requireUser(c);
+    if (isGuestRole(user.role)) throw new ApiError("not_found", "Not found");
     const id = idParam(c);
     const buf = await readCapped(c, MAX_PATCH);
     let raw: unknown = {};

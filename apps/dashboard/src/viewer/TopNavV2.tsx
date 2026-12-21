@@ -315,7 +315,7 @@ export function TopNavV2({
   const files = useAttachments(artifact.id, !!onAttachments).data?.items.length;
   const waiting = comments && asks && asks.count > 0;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
-  const canRename = authed && !outsider && can.edit && !gone && !titleReadOnly;
+  const canRename = authed && can.edit && !gone && !titleReadOnly;
 
   const v1 = useVersionInfo(
     artifact.id,
@@ -556,7 +556,7 @@ export function TopNavV2({
       New version
     </button>
   );
-  const canOpenVersions = authed && !outsider;
+  const canOpenVersions = authed && (!outsider || can.edit);
   const versionChipClass = `vchip${older ? " older" : updatedCue ? " updated" : ""}`;
   const versionChipBody = older ? (
     <>

@@ -481,13 +481,20 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     ) {
       // The cap travels on the member itself (authz CAP, set once by getUser
       // from authConfig.guestsReadOnly and P3's restriction); a code session
-      // outside the verified domains is capped on top, whatever the env says.
+      // outside the verified domains is capped when guestsReadOnly is on or if
+      // the row is no longer a guest (so a weak guest code session can never
+      // keep member/admin/billing powers).
       // A restricted member stays "restricted"; anyone else becomes "guest",
       // whatever the billing plan says: the plan cap exempts admin reads
       // and billing, which a session this weak must not keep.
       // A row's code session (m) passed sessionStillValid: the owner, admin
       // or member, uncapped, as a domain member's code session is.
-      if (s.p === "code" && s.t === undefined && s.m !== 1)
+      if (
+        s.p === "code" &&
+        s.t === undefined &&
+        s.m !== 1 &&
+        (authConfig(c.env).guestsReadOnly || !isGuestRole(row.user.role))
+      )
         setUser(
           c,
           withCap(

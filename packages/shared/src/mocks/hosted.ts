@@ -228,7 +228,7 @@ export type HostedMockOptions = {
    * does (the highest word wins; a commenter reads as a viewer for the level).
    */
   folderShares?: Record<string, Share[]>;
-  /** Extra FEATURES flags beyond the defaults (spaces, content_revocation, usage_off, plus the sync flag). guests_read_only is ignored: it is reported from the sign-in config (on for every install). */
+  /** Extra FEATURES flags beyond the defaults (spaces, content_revocation, usage_off, plus the sync flag). guests_read_only is ignored: it is reported from the sign-in config (hosted installs only). */
   features?: FeatureFlag[];
 };
 
@@ -859,8 +859,8 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     (me.user.role !== "owner" || cap() !== null);
   const findSpace = (id: unknown) => spaces.find((s) => s.id === id);
   const memberOf = (id: string) => members.find((m) => m.id === id);
-  /** guests_read_only: authConfig.guestsReadOnly, true on every install (parity 2). */
-  const guestsReadOnly = () => true;
+  /** guests_read_only: authConfig.guestsReadOnly, true on hosted installs only (false self-hosted). */
+  const guestsReadOnly = () => !o.selfHosted;
   const restrictionOf = (userId: string) => {
     const gs = restricted
       .filter((g) => groupMembers.get(g.groupId)?.includes(userId))

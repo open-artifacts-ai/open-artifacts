@@ -43,7 +43,7 @@ import {
   suspendedMember,
   withAccessCache,
 } from "./authz.js";
-import { orgCan } from "./policy.js";
+import { isGuestRole, orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
   type Policy,
@@ -251,9 +251,12 @@ export async function enforce(
     const lock =
       who.cap === "plan" && write ? planOfMember(who.user)?.lock : null;
     if (lock && orgCan(who.user, p.org, { cap: null })) throw planError(lock);
-    // #359: any create by a capped caller (guests under direct sign-in, P3's
+    // #359: any create by a guest or capped caller (guests, P3's
     // restricted members) is 403 space_forbidden, never 404.
-    if (p.org === "artifact.create" && capOfCaller(who))
+    if (
+      p.org === "artifact.create" &&
+      (capOfCaller(who) || isGuestRole(who.user.role))
+    )
       throw new ApiError("space_forbidden", "Guests can't publish here");
     // #2632: the checklist is a member's own: a guest is told, not hidden from.
     if (p.org === "onboarding.own")

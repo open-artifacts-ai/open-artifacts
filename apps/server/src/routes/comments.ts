@@ -562,7 +562,7 @@ export function mountComments(app: AppType): void {
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
     if (viewer.guest && viewer.userId)
-      viewer.readOnly = !proof.commenterPath || capOfCaller(cw) !== "guest";
+      viewer.readOnly = !can(level, "comments.write", accessCtx(cw, proof));
     const v = { ...viewer, owner: level === "owner" };
     // A reply or decision can outlive the 500-thread page window. Verify
     // its actual thread, with the same access checks as a full read.

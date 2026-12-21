@@ -349,18 +349,20 @@ export const commenterPathOf = (
 ): boolean => ctx.commenterPath ?? ctx.shareRole === "commenter";
 
 /**
- * #4142: Whether a signed-in non-guest caller holds an explicit Commenter grant
+ * #4142: Whether a signed-in uncapped caller holds an explicit Commenter grant
  * (direct or folder `role: "commenter"`, never inherited public/team/space
  * viewer comment access) that may submit tracked doc suggestions when comments
  * are enabled on the doc and the suggesting flag is ON.
  * `canCommentWrite` must be the result of `can(level, "comments.write", ctx)`.
+ * Hosted guests stay capped (`ctx.cap === "guest"`), so they return false;
+ * self-hosted guests (`ctx.cap === null`) with Commenter access may suggest.
  */
 export function canSuggestAsCommenter(
-  user: Pick<Member, "role">,
-  ctx: Pick<CanCtx, "plan" | "shareRole" | "commenterPath">,
+  _user: Pick<Member, "role">,
+  ctx: Pick<CanCtx, "cap" | "plan" | "shareRole" | "commenterPath">,
   canCommentWrite: boolean,
 ): boolean {
-  if (isGuestRole(user.role)) return false;
+  if (ctx.cap != null) return false;
   if (!canCommentWrite) return false;
   if (ctx.plan === "viewOnly") return false;
   return commenterPathOf(ctx);
@@ -393,7 +395,7 @@ const maxRole = (
 
 /**
  * The caller's cap: restricted (manual flag or a restricted group) or a guest
- * (authConfig.guestsReadOnly, on for every install since parity 2). Null when
+ * (authConfig.guestsReadOnly, enabled on hosted installs only). Null when
  * uncapped.
  */
 export function capOf(
@@ -684,7 +686,11 @@ export function orgCan(
     case "space.rename":
     case "space.publicLinks":
     case "space.mappings.manage":
-      return !capped && (admin || opts.spaceRole === "manager");
+      return (
+        !capped &&
+        TEAM_ROLES.includes(m.role) &&
+        (admin || opts.spaceRole === "manager")
+      );
     case "space.publish":
       return (
         !capped &&
@@ -692,7 +698,7 @@ export function orgCan(
         (opts.spaceRole === "editor" || opts.spaceRole === "manager")
       );
     case "artifact.create":
-      return !capped;
+      return !capped && TEAM_ROLES.includes(m.role);
     case "settings.read":
     // One's own guest-share notice (parity 2): a restricted member still
     // owns the artifacts it lists.
