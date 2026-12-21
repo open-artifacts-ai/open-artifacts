@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.577.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.576.0...v0.577.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** deliver PDF exports to the signed-in requester only ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5479](https://github.com/open-artifacts-ai/open-artifacts/issues/5479)) ([e89c210](https://github.com/open-artifacts-ai/open-artifacts/commit/e89c210394a047ad8bb5ee9c1e4cffcd68aaa7e7))
+* **ai:** route guarded folder creation and renaming through MCP ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5461](https://github.com/open-artifacts-ai/open-artifacts/issues/5461)) ([172b88c](https://github.com/open-artifacts-ai/open-artifacts/commit/172b88c8427a0ca442ba3802f76270f87db17b9c))
+* **connectors:** static OAuth credentials and auth-broker relay for GitHub and Slack MCP presets ([#5482](https://github.com/open-artifacts-ai/open-artifacts/issues/5482)) ([68c350f](https://github.com/open-artifacts-ai/open-artifacts/commit/68c350f9cb60e835e9c038f66ef0fd5441aeae95))
+* **legal:** publish Standard GDPR DPA (/dpa/) and AI ZDR disclosures ([#5489](https://github.com/open-artifacts-ai/open-artifacts/issues/5489)) ([9e6c996](https://github.com/open-artifacts-ai/open-artifacts/commit/9e6c996a47394a5922c73da165d611ebb1bf6b7b))
+
+
+### Bug Fixes
+
+* **ai:** cap watch starts per owner and share scheduled slots ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5487](https://github.com/open-artifacts-ai/open-artifacts/issues/5487)) ([03b03ba](https://github.com/open-artifacts-ai/open-artifacts/commit/03b03ba740b697174271128f859e47f95935dd4d))
+* **ai:** keep oversized tool previews within the encoded limit ([#5367](https://github.com/open-artifacts-ai/open-artifacts/issues/5367)) ([#5491](https://github.com/open-artifacts-ai/open-artifacts/issues/5491)) ([d6e8381](https://github.com/open-artifacts-ai/open-artifacts/commit/d6e83815cb8da2d74c8a72ebc1b72c71aca3cad1))
+
 ## [0.576.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.575.0...v0.576.0) (2026-12-21)
 
 
