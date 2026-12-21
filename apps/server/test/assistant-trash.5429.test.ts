@@ -11,11 +11,13 @@ import { createServer } from "../src/mcp/server.js";
 import {
   makeFolder,
   mintHostedAiJobCaller,
+  restoreFolder,
   reviewedTrashTarget,
   trashFolder,
 } from "../src/page-reads/index.js";
-import { softDelete } from "../src/services/artifacts.js";
+import { softDelete, undelete } from "../src/services/artifacts.js";
 import { createSealedFolder } from "../src/services/folders.js";
+import { raced } from "./db-race.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -55,7 +57,7 @@ async function pair(hosted = false) {
   const fid = folder.id;
   const read = (operation: TrashOperation, id: string) =>
     reviewedTrashTarget(e, user.id, sessionEpoch, operation, id);
-  return { e, user, sessionEpoch, pid, fid, read };
+  return { e, user, sessionEpoch, pid, fid, read, post };
 }
 for (const hosted of [false, true]) {
   it(`pins one private page or empty root folder in each direction (hosted=${hosted})`, async () => {
@@ -233,3 +235,182 @@ it("refuses a page serving as a watch source or destination", async () => {
     .run();
   expect(await read("delete_artifact", pid)).toMatchObject({ id: pid });
 });
+async function decision(
+  f: Awaited<ReturnType<typeof pair>>,
+  operation: TrashOperation,
+) {
+  const { e, user, sessionEpoch, post, read, pid, fid } = f;
+  const pageId = await post("Task");
+  const target = await read(
+    operation,
+    operation.endsWith("folder") ? fid : pid,
+  );
+  expect(target).toBeDefined();
+  const payloadJson = JSON.stringify({
+    source: "trash",
+    epoch: sessionEpoch,
+    pageId,
+    target,
+  });
+  const id = newId(),
+    now = Date.now();
+  await e.DB.prepare(`insert into ask_effects(id,ask_ref,kind,actor_id,target_artifact_id,confirm_option_id,cancel_option_id,payload_json,status,result_json,expires_at,created_at,decided_at)
+ values(?,?,'assistant_trash',?,?,'approve_once','cancel',?,'committed',?,?,?,?)`)
+    .bind(
+      id,
+      `system:${id}`,
+      user.id,
+      pageId,
+      payloadJson,
+      JSON.stringify({
+        optionId: "approve_once",
+        result: { state: "applying" },
+      }),
+      now + 900000,
+      now - 2000,
+      now - 1000,
+    )
+    .run();
+  return { id, payloadJson, pageId };
+}
+for (const hosted of [false, true]) {
+  it(`keeps original trash and restore behavior for exact decisions hosted=${hosted}`, async () => {
+    const f = await pair(hosted);
+    const { e, user, pid, fid, read } = f;
+    const del = await decision(f, "delete_artifact");
+    await softDelete(e, user, pid, undefined, { decision: del });
+    await expect(
+      softDelete(e, user, pid, undefined, { decision: del }),
+    ).rejects.toBeDefined();
+    const restore = await decision(f, "undelete_artifact");
+    await expect(undelete(e, user, pid, undefined, del)).rejects.toMatchObject({
+      code: "preview_stale",
+    });
+    await undelete(e, user, pid, undefined, restore);
+    expect(await read("delete_artifact", pid)).toBeDefined();
+    await expect(
+      undelete(e, user, pid, undefined, restore),
+    ).rejects.toBeDefined();
+    const trash = await decision(f, "trash_folder");
+    await expect(trashFolder(e, user, fid, undefined, trash)).resolves.toEqual({
+      pages: 0,
+    });
+    const back = await decision(f, "restore_folder");
+    await restoreFolder(e, user, fid, undefined, back);
+    expect(await read("trash_folder", fid)).toBeDefined();
+    await expect(
+      restoreFolder(e, user, fid, undefined, back),
+    ).rejects.toBeDefined();
+  });
+}
+it("refuses a confirmed restore with approval lasting beyond the restore deadline", async () => {
+  const f = await pair();
+  await softDelete(f.e, f.user, f.pid);
+  const a = await decision(f, "undelete_artifact");
+  await f.e.DB.prepare("update ask_effects set expires_at=? where id=?")
+    .bind(Date.now() + 31 * 86400000, a.id)
+    .run();
+  await expect(
+    undelete(f.e, f.user, f.pid, undefined, a),
+  ).rejects.toMatchObject({ code: "preview_stale" });
+  expect(await f.read("undelete_artifact", f.pid)).toBeDefined();
+});
+it("rejects a new child in the trash transaction without stamping the child or writing an audit event", async () => {
+  const f = await pair();
+  const { e, user, fid } = f;
+  const review = await decision(f, "trash_folder");
+  let child = "";
+  const race = raced(
+    e,
+    /select 1 where exists\(select 1 from folders f where f.id=/,
+    "after",
+    async () => {
+      child = (await makeFolder(e, user, { name: "Keep", parentId: fid })).id;
+    },
+  );
+  await expect(
+    trashFolder(race, user, fid, undefined, review),
+  ).rejects.toMatchObject({ code: "preview_stale" });
+  expect(child).toBeTruthy();
+  expect(
+    await e.DB.prepare(
+      "select count(*) as n from folders where id in (?,?) and deleted_at is null",
+    )
+      .bind(fid, child)
+      .first("n"),
+  ).toBe(2);
+  expect(
+    await e.DB.prepare(
+      "select 1 from audit_events where target_id=? and action='folder.trash'",
+    )
+      .bind(fid)
+      .first(),
+  ).toBeNull();
+});
+for (const event of [
+  "share",
+  "version",
+  "session",
+  "source",
+  "expiry",
+  "cancel",
+  "status",
+] as const) {
+  it(`rejects a concurrent ${event} change inside the delete transaction`, async () => {
+    const f = await pair();
+    const { e, user, pid } = f;
+    const review = await decision(f, "delete_artifact");
+    const statements = {
+      share: e.DB.prepare(
+        "insert into shares(artifact_id,email,role,created_by,created_at) values(?,'reader@example.com','viewer',?,?)",
+      ).bind(pid, user.id, Date.now()),
+      version: e.DB.prepare(
+        "update artifacts set current_version=current_version+1 where id=?",
+      ).bind(pid),
+      session: e.DB.prepare(
+        "update users set session_epoch=session_epoch+1 where id=?",
+      ).bind(user.id),
+      source: e.DB.prepare("update artifacts set archived=1 where id=?").bind(
+        review.pageId,
+      ),
+      expiry: e.DB.prepare(
+        "update ask_effects set expires_at=1 where id=?",
+      ).bind(review.id),
+      cancel: e.DB.prepare(
+        "update ask_effects set result_json=? where id=?",
+      ).bind(
+        JSON.stringify({ optionId: "cancel", result: { state: "applying" } }),
+        review.id,
+      ),
+      status: e.DB.prepare(
+        "update ask_effects set status='pending' where id=?",
+      ).bind(review.id),
+    };
+    let fired = false;
+    const race = raced(
+      e,
+      /select 1 where exists\(select 1 from artifacts a where a.id=/,
+      "after",
+      async () => {
+        await statements[event].run();
+        fired = true;
+      },
+    );
+    await expect(
+      softDelete(race, user, pid, undefined, { decision: review }),
+    ).rejects.toMatchObject({ code: "preview_stale" });
+    expect(fired).toBe(true);
+    expect(
+      await e.DB.prepare("select deleted_at from artifacts where id=?")
+        .bind(pid)
+        .first(),
+    ).toEqual({ deleted_at: null });
+    expect(
+      await e.DB.prepare(
+        "select 1 from audit_events where target_id=? and action='artifact.delete'",
+      )
+        .bind(pid)
+        .first(),
+    ).toBeNull();
+  });
+}
