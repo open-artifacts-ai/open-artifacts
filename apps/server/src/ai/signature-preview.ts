@@ -47,12 +47,13 @@ export async function signatureAccess(env: Env, scope: Scope, name: Name) {
     !actor ||
     actor.sessionEpoch !== epoch ||
     !canConnect(actor.user) ||
-    capOfCaller(actor.caller) !== null ||
-    !signatureAvailable(
-      await runtimeFlags(env, actor.user, undefined, { allowStale: false }),
-    )
+    capOfCaller(actor.caller) !== null
   )
     return;
+  const flags = await runtimeFlags(env, actor.user, undefined, {
+    allowStale: false,
+  });
+  if (!signatureAvailable(flags)) return;
   const { caller } = actor;
   const publish = await authorizePage(env, caller, pageId, "publish");
   const { artifact } = publish;
@@ -75,6 +76,7 @@ export async function signatureAccess(env: Env, scope: Scope, name: Name) {
     return;
   return {
     caller,
+    flags,
     user: actor.user,
     publish,
     version: artifact.currentVersion,

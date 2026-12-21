@@ -286,6 +286,7 @@ async function loadRequestWithParties(
 }
 
 export type SigningReview = {
+  onDispatch: (uncertain: boolean) => void;
   guard: { sql: string; params: unknown[] };
   contentHash: string;
   requestId: string;
@@ -490,6 +491,7 @@ export async function createSignatureRequest(
 
   let batchResults: D1Result[];
   try {
+    review?.onDispatch(true);
     batchResults = await env.DB.batch(stmts);
   } catch (err) {
     if (
@@ -515,6 +517,7 @@ export async function createSignatureRequest(
       );
     }
   } else if (!insertRes?.meta.changes) {
+    if (insertRes?.meta.changes === 0) review?.onDispatch(false);
     throw new ApiError(
       "conflict",
       "Artifact version content changed while creating the signature request. Retry.",
@@ -1076,6 +1079,7 @@ export async function withdrawSignatureRequest(
   const now = Date.now();
   // A party can sign while the browser is confirming. Bind each signer's
   // identity and status as well as the request's pending state at commit.
+  review?.onDispatch(true);
   const [updated] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE signature_requests
@@ -1084,8 +1088,8 @@ export async function withdrawSignatureRequest(
        ${
          review
            ? `and artifact_id=? and owner_id=? and version=? and content_hash=? and title=? and message is ? and updated_at=?
-          and (select json_group_array(json_array(id,name,email,role,org,status)) from
-             (select * from signature_parties where request_id=?2 order by created_at,id))=json(?)
+          and (select json_group_array(json_array(id,name,email,role,org,status) order by created_at,id)
+             from signature_parties where request_id=?2)=json(?)
           and (${review.guard.sql})`
            : ""
        }`,
@@ -1131,6 +1135,10 @@ export async function withdrawSignatureRequest(
     ).bind(newId(), requestId, user.id, now),
   ]);
 
+  if (review && updated?.meta.changes === 0) {
+    review.onDispatch(false);
+    throw new ApiError("conflict", "Signature request is no longer pending");
+  }
   const final = await loadRequestWithParties(env, artifactId, requestId);
   if (
     (review && !updated?.meta.changes) ||

@@ -492,7 +492,7 @@ it.each(["title", "expiry", "party"])(
     });
     await a.answer();
     expect(raced).toBe(true);
-    expect((await a.card()).signatureReview?.state).not.toBe("completed");
+    expect((await a.card()).signatureReview?.state).toBe("changed");
     if (request) expect((await f.requests())[0]?.status).toBe("pending");
     else expect(await f.requests()).toHaveLength(0);
     expect((await f.unbound("list_comments"))?.structuredContent).toMatchObject(
@@ -577,4 +577,40 @@ it("suppresses preview errors on another owner's page or after losing eligibilit
     .bind(f.user.id)
     .run();
   expect(await f.review()).toBeUndefined();
+});
+it("keeps a lost response after the signing transaction unknown without retrying", async () => {
+  const f = await decision();
+  const a = await f.stage({ parties: [party] });
+  let committing = false,
+    lost = false;
+  f.e.DB = new Proxy(f.e.DB, {
+    get(db, k) {
+      if (k === "prepare")
+        return (sql: string) => {
+          if (sql.includes("INSERT INTO signature_requests")) committing = true;
+          return db.prepare(sql);
+        };
+      if (k === "batch")
+        return async (stmts: D1PreparedStatement[]) => {
+          const out = await db.batch(stmts);
+          if (committing && !lost) {
+            lost = true;
+            throw new Error("Lost response");
+          }
+          return out;
+        };
+      const v = Reflect.get(db, k, db);
+      return typeof v === "function" ? v.bind(db) : v;
+    },
+  });
+  await a.answer();
+  expect(lost).toBe(true);
+  expect((await a.card()).signatureReview?.state).toBe("unknown");
+  await a.answer();
+  expect((await a.card()).signatureReview?.state).toBe("unknown");
+  expect(await f.requests()).toHaveLength(1);
+  expect((await f.unbound("list_comments"))?.structuredContent).toMatchObject({
+    threads: [],
+  });
+  expect(f.send).not.toHaveBeenCalled();
 });

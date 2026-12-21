@@ -32,7 +32,16 @@ export async function createAgentSignatureRequest(
 ) {
   if (Boolean(agent?.hosted) !== Boolean(review))
     throw new ApiError("not_found", "Not found");
-  if ((await runtimeFlags(env, user))[ESIGNING_FLAG] !== true)
+  if (
+    (
+      await runtimeFlags(
+        env,
+        user,
+        undefined,
+        review ? { allowStale: false } : undefined,
+      )
+    )[ESIGNING_FLAG] !== true
+  )
     throw new ApiError("not_found", "E-signing is disabled.");
   const { artifact } = await authorize(env, caller, artifactId, "publish");
   await authorize(env, caller, artifactId, "comments.moderate");
