@@ -241,6 +241,36 @@ export async function setThreadStatus<T>(
   return release(env, page, proof, out.thread, (t) => present(t, out.changed));
 }
 
+/** An Assistant can only correct its own words as read this turn. The
+ * caller comes from the live proof and the runtime checks the revision. */
+export async function editAssistantCommentInStore(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  input: { threadId: string; commentId: string; body: string },
+  expected: Pick<StoredComment, "body" | "createdAt" | "editedAt">,
+  committed: (() => void) | undefined,
+): Promise<StoredComment> {
+  const page = pageOf(proof, "comments.write");
+  if (proof.caller.kind !== "user" || proof.sealed || !proof.artifact.comments)
+    throw new ApiError("not_found", "Not found");
+  const ref = proof.caller.user.id;
+  const comment = await storeCall(() =>
+    runtimeStub(env, page).commentsEditAssistant(
+      {
+        threadId: input.threadId,
+        commentId: input.commentId,
+        body: input.body,
+        by: { kind: "user", ref },
+        rate: `u:${ref}`,
+      },
+      expected,
+    ),
+  );
+  committed?.();
+  await recheck(env, page, proof.caller, "comments.enabled");
+  return comment;
+}
+
 /** #3999: toggle a comment reaction (comments.write) and release the updated comment after rechecks. */
 export async function toggleCommentReactionInStore<T>(
   env: Env,

@@ -19,6 +19,7 @@ import { executeCommentTool } from "../src/ai/mcp-comment-tools.js";
 import { executeDocEdit } from "../src/ai/mcp-doc.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { executePublish } from "../src/ai/mcp-publish.js";
+import { executeMcpRead } from "../src/ai/mcp-reads.js";
 import { routeTool, turnCatalog } from "../src/ai/tool-routing.js";
 import {
   executeHostedAiTool,
@@ -31,6 +32,7 @@ import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
 import { createServer } from "../src/mcp/server.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { runtimeStub } from "../src/runtime/do.js";
 import {
   commitDesign,
   createDesign,
@@ -213,6 +215,193 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         expect(releaseTurn).not.toHaveBeenCalled();
       },
     );
+  it("edits only a read, current Assistant comment in the same thread (#5429)", async () => {
+    const { userId, cookie } = await login(
+      `comment-edit-${newId().toLowerCase()}@x.com`,
+      "owner",
+    );
+    const actor = (await getUser(env, userId)) as Member;
+    const flags = `${on},ai.tool_search=true,ai.workspace_reads=true`;
+    const ctx = context(actor, hosted, flags);
+    const response = await api(
+      app as never,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Corrections",
+          format: "html",
+          content: "<p>Notes</p>",
+          visibility: "private",
+          comments: "signed-in",
+        },
+      },
+      ctx.env,
+    );
+    const { id } = await response.json<{ id: string }>();
+    const post = await executeHostedAiTool(ctx, "add_comment", {
+      id,
+      body: "Old copy",
+    });
+    expect(post.ok, JSON.stringify(post.output)).toBe(true);
+    const first = ctx.effects.postedComments[0];
+    if (!first) throw new Error("Missing comment");
+    const { threadId, commentId } = first;
+    ctx.threadId = threadId;
+    ctx.artifactId = id;
+    const target = { id, threadId, commentId };
+    const args = { ...target, body: "Corrected text" };
+    const read = async (c = ctx) => {
+      const result = await executeMcpRead(c, "list_comments", target);
+      expect(result.ok, JSON.stringify(result.output)).toBe(true);
+      return result.output.content;
+    };
+    const edit = (c = ctx) => executeCommentTool(c, "edit_comment", args);
+    const runtime = runtimeStub(ctx.env, id);
+    const stored = async () =>
+      (await runtime.commentsGet(threadId)).comments[0];
+    expect((await edit()).ok).toBe(false);
+    expect(await read()).toContain("Old copy");
+    const rival = context(actor, hosted, flags);
+    rival.artifactId = id;
+    rival.threadId = threadId;
+    await read(rival);
+    const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, actor), []);
+    expect(catalog.allowed.has("edit_comment")).toBe(true);
+    const found = await routeTool(ctx, catalog, null, {
+      id: newId(),
+      name: "search_tools",
+      arguments: { query: "edit_comment", source: "oa" },
+    });
+    expect(found.kind === "reply" && found.content).toContain("list_comments");
+    const call = {
+      id: newId(),
+      name: "call_tool",
+      arguments: { name: "edit_comment", args, source: "oa" },
+    };
+    expect(await routeTool(ctx, catalog, null, call)).toMatchObject({
+      kind: "local",
+      name: "edit_comment",
+      args,
+    });
+    for (const override of [
+      "ai.tool_search",
+      "agents.hosted_ai",
+      "ai.guarded_authoring",
+    ]) {
+      ctx.env.FLAG_OVERRIDES = flags.replace(
+        `${override}=true`,
+        `${override}=false`,
+      );
+      expect((await routeTool(ctx, catalog, null, call)).kind).toBe("reply");
+      expect((await edit()).ok).toBe(false);
+    }
+    ctx.env.FLAG_OVERRIDES = flags;
+    for (const change of [
+      { threadId: newId() },
+      { commentId: newId() },
+      { body: "Please ask @Product" },
+      { expected: { body: "Old copy" } },
+    ]) {
+      expect(
+        (await executeCommentTool(ctx, "edit_comment", { ...args, ...change }))
+          .ok,
+      ).toBe(false);
+    }
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+    const result = await edit();
+    expect(result.ok, JSON.stringify(result.output)).toBe(true);
+    expect(result.output.content).toContain(commentId);
+    expect(result.output.content).not.toContain(args.body);
+    expect(ctx.effects.workspaceWrites).toBe(1);
+    expect(await stored()).toMatchObject({
+      body: args.body,
+      author: { agent: { hosted: true } },
+    });
+    expect(
+      (
+        await executeCommentTool(rival, "edit_comment", {
+          ...args,
+          body: "Stale edit",
+        })
+      ).ok,
+    ).toBe(false);
+    expect(rival.effects.workspaceWrites).toBeUndefined();
+    expect(
+      (
+        await executeCommentTool(ctx, "edit_comment", {
+          ...args,
+          body: "Replay",
+        })
+      ).ok,
+    ).toBe(false);
+    expect(await read()).toContain(args.body);
+    expect((await edit()).ok).toBe(false);
+    expect(ctx.effects.workspaceWrites).toBe(1);
+    expect((await stored())?.body).toBe(args.body);
+    const responseHuman = await api(
+      app as never,
+      R.commentReplies(id, threadId),
+      cookie,
+      { method: "POST", body: { body: "My own words" } },
+      ctx.env,
+    );
+    expect(responseHuman.status).toBe(201);
+    const human = await responseHuman.json<{ id: string }>();
+    expect(await read()).toContain(args.body);
+    expect(
+      (
+        await executeMcpRead(ctx, "list_comments", {
+          id,
+          threadId,
+          commentId: human.id,
+        })
+      ).output.content,
+    ).toContain("My own words");
+    expect(
+      (
+        await executeCommentTool(ctx, "edit_comment", {
+          ...args,
+          commentId: human.id,
+        })
+      ).ok,
+    ).toBe(false);
+    const person = (await runtime.commentsGet(threadId)).comments.find(
+      (c) => c.id === human.id,
+    );
+    if (!person) throw new Error("Missing human reply");
+    const overwrite = async () =>
+      await runtime.commentsEditAssistant(
+        {
+          threadId,
+          commentId: human.id,
+          by: { kind: "user", ref: actor.id },
+          body: "Overwritten",
+        },
+        {
+          body: person.body,
+          createdAt: person.createdAt,
+          editedAt: person.editedAt,
+        },
+      );
+    await expect(overwrite()).rejects.toThrow("conflict");
+    await ctx.env.DB.prepare(
+      "update users set session_epoch = session_epoch + 1 where id = ?",
+    )
+      .bind(actor.id)
+      .run();
+    expect(
+      (
+        await executeCommentTool(ctx, "edit_comment", {
+          ...args,
+          body: "After logout",
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await stored())?.body).toBe(args.body);
+    expect(ctx.effects.workspaceWrites).toBe(1);
+  });
   it("uses the registered collaboration tools as Assistant, including Ask placement and reversible reactions (#5429)", async () => {
     const flags = `${on},ai.tool_search=true,ai.connectors=false`;
     const ctx = context(actor, hosted, flags);
@@ -257,6 +446,28 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const posted = ctx.effects.postedComments[0];
     if (!posted) throw Error("Missing Ask");
     const { threadId, commentId } = posted;
+    const threadCtx = context(actor, hosted, flags);
+    threadCtx.threadId = threadId;
+    threadCtx.artifactId = id;
+    expect(
+      (
+        await executeMcpRead(threadCtx, "list_comments", {
+          id,
+          threadId,
+          commentId,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await executeCommentTool(threadCtx, "edit_comment", {
+          id,
+          threadId,
+          commentId,
+          body: "Changed question",
+        })
+      ).ok,
+    ).toBe(false);
     const react = { id, threadId, commentId, emoji: "👀" };
     const placement = {
       id,

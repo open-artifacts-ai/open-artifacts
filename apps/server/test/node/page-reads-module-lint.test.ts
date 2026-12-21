@@ -338,6 +338,7 @@ const API = [
   "sealedRaw",
   "sealedRoot",
   "sealedSql",
+  "editAssistantCommentInStore",
   "setCommentReactionInStore",
   "setArtifactSlug",
   "setThreadStatus",

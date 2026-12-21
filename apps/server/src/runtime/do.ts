@@ -28,6 +28,7 @@ import {
   ERROR_CODES,
   type ErrorCode,
   HELD_LAPSE_MS,
+  HOSTED_AI_IDENTITY_ID,
   isImmediateAsk,
   LIMITS,
   type LivePresentationAction,
@@ -610,6 +611,23 @@ export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
 export const EVENTS_AGENT_HEADER = "X-OA-Agent-Runs";
 const agentTag = (actor: string) => `~ev:agent:${actor}`;
+type CommentRevision = Pick<StoredComment, "body" | "createdAt" | "editedAt">;
+type CommentEdit = {
+  threadId: string;
+  commentId: string;
+  by: { kind: "user" | "guest"; ref: string };
+  body: string;
+  /**
+   * #1797: the edit came from a browser session. A comment stays typed only
+   * when its last editor was typed too: a token edit of a typed comment
+   * makes it not typed.
+   */
+  typed?: boolean;
+  /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
+  rate?: string;
+  guestShare?: boolean;
+};
+
 /** An opaque, account-scoped request identifier plus a hash of the intended write. */
 export type MobileRequest = { key: string; digest: string };
 
@@ -5111,21 +5129,23 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** Edits a comment: its author only (forbidden otherwise). Sets editedAt. */
-  async commentsEdit(a: {
-    threadId: string;
-    commentId: string;
-    by: { kind: "user" | "guest"; ref: string };
-    body: string;
-    /**
-     * #1797: the edit came from a browser session. A comment stays typed only
-     * when its last editor was typed too: a token edit of a typed comment
-     * makes it not typed.
-     */
-    typed?: boolean;
-    /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
-    rate?: string;
-    guestShare?: boolean;
-  }): Promise<StoredComment> {
+  async commentsEdit(a: CommentEdit): Promise<StoredComment> {
+    return this.editCommentText(a);
+  }
+
+  // A separate RPC fails closed on older runtimes during a rolling release.
+  async commentsEditAssistant(
+    a: CommentEdit,
+    expected: CommentRevision,
+  ): Promise<StoredComment> {
+    if (!expected) fail("forbidden", "Read this comment before editing it.");
+    return this.editCommentText(a, expected);
+  }
+
+  private async editCommentText(
+    a: CommentEdit,
+    expected?: CommentRevision,
+  ): Promise<StoredComment> {
     this.checkBody(a.body);
     const out = await this.wordMutation(() => {
       if (a.rate) this.countComment(a.rate, false);
@@ -5155,6 +5175,25 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "forbidden",
           "Comments can be edited for 15 minutes after posting",
         );
+      if (expected) {
+        const c = getComment(this.sql, a.threadId, a.commentId);
+        if (
+          !c ||
+          who.kind !== "user" ||
+          !who.agent?.hosted ||
+          who.agent.identity?.identityId !== HOSTED_AI_IDENTITY_ID ||
+          who.origin === "copy" ||
+          c.ask ||
+          c.mentions?.length ||
+          c.people?.length ||
+          c.held?.length ||
+          c.createdAt !== expected.createdAt ||
+          c.editedAt !== expected.editedAt ||
+          c.body !== expected.body ||
+          c.body === a.body.trim()
+        )
+          fail("conflict", "Read the current comment before editing it.");
+      }
       // #2511: people may have read, or picked on, an ask: its comment is not
       // edited once anyone has picked, nor from the start when it names an
       // action or needs a passkey. Withdraw it and post a new card.
@@ -5511,6 +5550,7 @@ type RpcMethods =
   | "commentsFinishHeld"
   | "commentsStatus"
   | "commentsEdit"
+  | "commentsEditAssistant"
   | "commentsDelete"
   | "toggleReaction"
   | "setReaction"

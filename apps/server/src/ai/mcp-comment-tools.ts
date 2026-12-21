@@ -5,10 +5,12 @@ import {
   HOSTED_AI_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
+import { capOfCaller } from "../auth/authz.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
-import { createServer } from "../mcp/server.js";
+import { createServer, type McpContext } from "../mcp/server.js";
 import { authorizePage, refuseMemoryWrite } from "../page-reads/index.js";
-import { currentAuthor } from "./author-access.js";
+import { currentAuthor, unavailable } from "./author-access.js";
+import { claimCommentEdit } from "./comment-edit.js";
 import { callRegisteredTool } from "./mcp-handler.js";
 import {
   type HostedAiToolContext,
@@ -20,6 +22,7 @@ import {
 // decisions, deliveries or removals of Ask slots through this path.
 export function isCommentTool(name: string) {
   return (
+    name === "edit_comment" ||
     name === "react_to_comment" ||
     name === "resolve_comment" ||
     name === "place_ask"
@@ -79,7 +82,35 @@ export async function executeCommentTool(
       fresh.user.id,
       memoryTargets("tool", name, { input: args }),
     );
+    const assistantEdit: McpContext["assistantEdit"] =
+      name !== "edit_comment"
+        ? undefined
+        : async (input) => {
+            const now = await currentAuthor(ctx);
+            if (
+              !commentToolAvailable(now.flags, "edit_comment") ||
+              capOfCaller(fresh.caller) !== null ||
+              capOfCaller(now.fresh.caller) !== null ||
+              now.fresh.sessionEpoch !== fresh.sessionEpoch ||
+              input.id !== args.id ||
+              input.threadId !== args.threadId ||
+              input.commentId !== args.commentId ||
+              input.body !== args.body
+            )
+              throw unavailable();
+            const page = await authorizePage(
+              env,
+              now.fresh.caller,
+              input.id,
+              "comments.write",
+            );
+            if (page.sealed || !page.artifact.comments) throw unavailable();
+            const expected = claimCommentEdit(ctx, fresh.sessionEpoch, input);
+            if (!expected) throw unavailable();
+            return { proof: page, expected };
+          };
     const server = createServer({
+      assistantEdit,
       env,
       agent,
       exec,
@@ -97,25 +128,27 @@ export async function executeCommentTool(
     const data = (result.structuredContent ?? {}) as Record<string, unknown>;
     const thread = data.thread as { id?: string; status?: string } | undefined;
     const receipt =
-      name === "resolve_comment"
-        ? {
-            threadId: data.threadId ?? thread?.id,
-            status: data.status ?? thread?.status,
-          }
-        : name === "react_to_comment"
+      name === "edit_comment"
+        ? { threadId: data.threadId, commentId: args.commentId }
+        : name === "resolve_comment"
           ? {
-              threadId: data.threadId,
-              commentId: data.commentId,
-              emoji: data.emoji,
-              reacted: data.reacted,
+              threadId: data.threadId ?? thread?.id,
+              status: data.status ?? thread?.status,
             }
-          : {
-              id: data.id,
-              key: data.key,
-              homeArtifactId: data.homeArtifactId,
-              threadId: data.threadId,
-              commentId: data.commentId,
-            };
+          : name === "react_to_comment"
+            ? {
+                threadId: data.threadId,
+                commentId: data.commentId,
+                emoji: data.emoji,
+                reacted: data.reacted,
+              }
+            : {
+                id: data.id,
+                key: data.key,
+                homeArtifactId: data.homeArtifactId,
+                threadId: data.threadId,
+                commentId: data.commentId,
+              };
     return {
       ok: true,
       output: { content: wrapUntrustedContent(name, JSON.stringify(receipt)) },

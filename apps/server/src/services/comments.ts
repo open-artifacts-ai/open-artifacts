@@ -71,6 +71,7 @@ import {
   storeCall as call,
   decisionSubscriptionsEnabled,
   designBoardInVersion,
+  editAssistantCommentInStore,
   markThreadInboxItemsDone,
   matchesLiveQuote,
   type PageProof,
@@ -6020,6 +6021,11 @@ export async function editComment(
   body: unknown,
   /** #2511: edit_comment over MCP: an agent edits only its own comment. REST keeps its rules. */
   ownOnly = false,
+  assistantEdit?: {
+    proof: PageProof<"comments.write">;
+    expected: Pick<Comment, "body" | "createdAt" | "editedAt">;
+    committed?: () => void;
+  },
 ): Promise<Comment> {
   const text = checkBody(body);
   const a = actorOf(who);
@@ -6039,17 +6045,33 @@ export async function editComment(
     )
       throw new ApiError("forbidden", "Only the author can edit a comment");
   }
-  const c = await call(() =>
-    stub(env, artifactId).commentsEdit({
-      threadId,
-      commentId,
-      by: { kind: a.kind, ref: a.ref },
-      body: text,
-      guestShare: !!(viewer.userId && viewer.guest),
-      typed: a.kind === "user" && a.typed === true,
-      rate: rateKeyOf(who),
-    }),
-  );
+  const input = {
+    threadId,
+    commentId,
+    by: { kind: a.kind, ref: a.ref },
+    body: text,
+    guestShare: !!(viewer.userId && viewer.guest),
+    typed: a.kind === "user" && a.typed === true,
+    rate: rateKeyOf(who),
+  };
+  if (assistantEdit) {
+    const { proof } = assistantEdit;
+    if (
+      pageOf(proof, "comments.write") !== artifactId ||
+      proof.caller.kind !== "user" ||
+      proof.caller.user.id !== a.ref
+    )
+      throw new ApiError("not_found", "Not found");
+  }
+  const c = assistantEdit
+    ? await editAssistantCommentInStore(
+        env,
+        assistantEdit.proof,
+        input,
+        assistantEdit.expected,
+        assistantEdit.committed,
+      )
+    : await call(() => stub(env, artifactId).commentsEdit(input));
   await heldAfterEdit(env, artifactId, commentId);
   await refreshCommentItems(env, {
     artifactId,
@@ -6058,7 +6080,15 @@ export async function editComment(
     held: c.held,
   });
   invalidateAskSlotsCache(artifactId, env);
-  return commentView(env, c, viewer);
+  const out = await commentView(env, c, viewer);
+  if (assistantEdit)
+    await recheck(
+      env,
+      artifactId,
+      assistantEdit.proof.caller,
+      "comments.enabled",
+    );
+  return out;
 }
 
 /**

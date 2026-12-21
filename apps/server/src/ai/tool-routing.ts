@@ -116,7 +116,19 @@ function localCatalog(
       return [
         { ...t, summary: handlers.get(t.name)?.description ?? t.summary },
       ];
-    if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) return [t];
+    if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) {
+      if (t.name === "edit_comment")
+        return ctx.artifactId && ctx.threadId
+          ? [
+              {
+                ...t,
+                summary:
+                  "Correct your own plain comment in this thread. First read it with list_comments using threadId and commentId. No Asks or mentions. Read again before another edit.",
+              },
+            ]
+          : [];
+      return [t];
+    }
     if (t.name === "download_pdf" && localReadAvailable(env, flags, t))
       return [
         {

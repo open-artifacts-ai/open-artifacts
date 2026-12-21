@@ -636,6 +636,8 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("edit_comment", toolConfig("edit_comment"), (i) =>
     guard(async () => {
       const { viewer, who } = await open(i.id, "comments.write");
+      if (t.agent?.hosted && !t.assistantEdit)
+        throw new ApiError("forbidden", "Read this comment before editing it.");
       const comment = await threadOf(
         editComment(
           env,
@@ -646,6 +648,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           viewer,
           i.body,
           true,
+          t.agent?.hosted && t.assistantEdit
+            ? {
+                ...(await t.assistantEdit(i)),
+                committed: t.onCollaborationChange,
+              }
+            : undefined,
         ),
       );
       return ok(`Edited comment ${i.commentId} on ${i.id}.`, {
