@@ -484,3 +484,5 @@ export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
+
+export { reviewedAccess } from "./access-review.js";
