@@ -1810,10 +1810,11 @@ describe("Owner assignments (#5579)", () => {
     handlers: Parameters<typeof mountHosted>[3],
     role: "owner" | "admin" = "owner",
     on = true,
+    readOnly = false,
   ) {
     mountHosted(
       "/settings/plan",
-      { billing: { ...PAID_BILLING, tier: "team" } },
+      { billing: { ...PAID_BILLING, tier: "team", readOnly } },
       (m) => ({
         ...m,
         user: { ...m.user, role, id: "QdH6v9F5e2aX4nmP" },
@@ -1847,13 +1848,14 @@ describe("Owner assignments (#5579)", () => {
     return screen.getByRole("button", { name: "Assign credits" });
   }
   it.each([
-    ["admin", true],
-    ["owner", false],
+    ["admin", true, false],
+    ["owner", false, false],
+    ["owner", true, true],
   ] as const)(
-    "does not request a private roster for %s with rollout %s",
-    async (role, on) => {
+    "does not request a private roster for %s with rollout %s and readOnly %s",
+    async (role, on, readOnly) => {
       const read = vi.fn(() => HttpResponse.json(envelope));
-      open([http.get(path, read)], role, on);
+      open([http.get(path, read)], role, on, readOnly);
       expect(await screen.findByText("Prepaid credit balance")).toBeTruthy();
       expect(screen.queryByText("Prepaid assignments")).toBeNull();
       expect(read).not.toHaveBeenCalled();
@@ -1950,6 +1952,100 @@ describe("Owner assignments (#5579)", () => {
       "Status confirmed. Maya Chen received 100 credits.",
     );
   });
+  it.each([400, 422, 429])(
+    "clears a refused request without replaying on %i",
+    async (status) => {
+      const write = vi.fn(() =>
+        HttpResponse.json(
+          { error: { code: "bad_request", message: "rejected" } },
+          { status, headers: { "retry-after": "120" } },
+        ),
+      );
+      open([
+        http.get(path, () => HttpResponse.json(envelope)),
+        http.post(path, write),
+      ]);
+      fireEvent.click(await review());
+      await screen.findByText("Assignment declined");
+      expect(sessionStorage.getItem(storage)).toBeNull();
+      expect(screen.queryByText("Assign")).toBeNull();
+      const refresh = screen.getByText("Refresh balances") as HTMLButtonElement;
+      expect(refresh.disabled).toBe(status === 429);
+      if (status !== 429) {
+        fireEvent.click(refresh);
+        await waitFor(() =>
+          expect(
+            (screen.getByText("Assign") as HTMLButtonElement).disabled,
+          ).toBe(false),
+        );
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("preserves the original request after a failed status check and reconciles by GET alone", async () => {
+    sessionStorage.setItem(storage, person.id);
+    let attempts = 0;
+    const write = vi.fn(() => HttpResponse.error());
+    open([
+      http.get(path, ({ request }) => {
+        const id = new URL(request.url).searchParams.get("requestId");
+        if (!id) return HttpResponse.json(envelope);
+        expect(id).toBe(person.id);
+        if (++attempts === 1) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          receipt:
+            attempts === 2
+              ? null
+              : {
+                  memberId: person.id,
+                  credits: 100,
+                  revision: person.revision,
+                },
+        });
+      }),
+      http.post(path, write),
+    ]);
+    await screen.findByText("Couldn’t check assignment status");
+    expect(screen.queryByText("Still waiting for confirmation.")).toBeNull();
+    expect(sessionStorage.getItem(storage)).toBe(person.id);
+    expect(screen.queryByText("Assign")).toBeNull();
+    fireEvent.click(screen.getByText("Check status"));
+    await screen.findByText("Still waiting for confirmation.");
+    fireEvent.click(screen.getByText("Check status"));
+    await screen.findByText(
+      "Status confirmed. Maya Chen received 100 credits.",
+    );
+    expect(sessionStorage.getItem(storage)).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+  });
+  it("keeps typed input during a background workspace balance refresh", async () => {
+    let resume!: () => void;
+    let calls = 0;
+    open([
+      http.get(path, async () => {
+        if (++calls === 2)
+          await new Promise<void>((resolve) => {
+            resume = resolve;
+          });
+        return HttpResponse.json(envelope);
+      }),
+    ]);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Assign to Maya Chen" }),
+    );
+    fireEvent.change(screen.getByLabelText("Credits to assign"), {
+      target: { value: "42" },
+    });
+    lastClient.setQueryData(
+      ["billing", "ai-credits"],
+      makeAiCreditsView({ planTier: "team", prepaidBalanceMicroUsd: 9600000 }),
+    );
+    await waitFor(() => expect(calls).toBe(2));
+    expect(screen.getByDisplayValue("42")).toBeTruthy();
+    resume();
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(screen.getByDisplayValue("42")).toBeTruthy();
+  });
   it("shows a reviewed conflict without asserting success and requires refresh", async () => {
     open([
       http.get(path, () => HttpResponse.json(envelope)),
@@ -1970,6 +2066,38 @@ describe("Owner assignments (#5579)", () => {
         false,
       ),
     );
+  });
+  it("keeps the visible range and controls in sync with rows in both directions", async () => {
+    let calls = 0;
+    let resume!: () => void;
+    open([
+      http.get(path, async ({ request }) => {
+        const after = new URL(request.url).searchParams.get("after");
+        if (++calls > 1)
+          await new Promise<void>((resolve) => {
+            resume = resolve;
+          });
+        return HttpResponse.json(
+          after
+            ? { ...envelope, members: [{ ...person, name: "Last recipient" }] }
+            : { ...envelope, next: person.id },
+        );
+      }),
+    ]);
+    for (const [index, button, range, recipient] of [
+      [2, "Next", "Recipients 1–1", "Maya Chen"],
+      [3, "Previous", "Recipients 51–51", "Last recipient"],
+    ] as const) {
+      fireEvent.click(await screen.findByText(button));
+      await waitFor(() => expect(calls).toBe(index));
+      expect(screen.getByText(range)).toBeTruthy();
+      expect(screen.getByText(recipient)).toBeTruthy();
+      expect((screen.getByText(button) as HTMLButtonElement).disabled).toBe(
+        true,
+      );
+      resume();
+    }
+    await screen.findByText("Maya Chen");
   });
   it("keeps the previous page when a cursor fails and retries the same cursor", async () => {
     let calls = 0;

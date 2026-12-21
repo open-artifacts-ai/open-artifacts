@@ -223,7 +223,8 @@ export function AiCreditsCard() {
     memberCredits &&
     (tier === "team" || tier === "business") &&
     tier === data?.planTier;
-  const owner = scoped && me.user.role === "owner";
+  const owner =
+    scoped && !me.instance.billing?.readOnly && me.user.role === "owner";
   const isLegacyAutoReloadPack = data
     ? !isAiCreditPackUsd(data.autoReload.packUsd)
     : false;
