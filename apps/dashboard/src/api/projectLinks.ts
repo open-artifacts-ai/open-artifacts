@@ -15,9 +15,8 @@ import { useFlag } from "./useFlag";
 const key = [...fk.all, "project-links"] as const;
 
 export function useProjectLinks(allowed = true) {
-  const folders = useFlag("folders.enabled");
   const rollout = useFlag(FOLDER_PROJECT_LINKS_FLAG);
-  const enabled = allowed && folders && rollout;
+  const enabled = allowed && rollout;
   const query = useQuery({
     enabled,
     queryKey: key,

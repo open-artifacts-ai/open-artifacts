@@ -102,8 +102,8 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     }) as unknown as typeof fetch;
     const out = await runtimeFlags(
       E({
-        // A GA kill-switch (=false) and a bare key that turns a rollout flag on.
-        FLAG_OVERRIDES: "folders.enabled=false, agents.consolidated_view",
+        // A bare key turns a rollout flag on; retired GA keys are ignored.
+        FLAG_OVERRIDES: "design.enabled=false, agents.consolidated_view",
       }),
       user,
       undefined,
@@ -117,7 +117,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "slides.enabled": false,
       "slides.manual_edit": false,
       "slides.live_present": false,
-      "folders.enabled": false,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
       "agents.consolidated_view": true,
@@ -127,7 +126,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "inbox.search_v2": true,
       "inbox.slide_over_tray": false,
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
@@ -175,12 +173,12 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
 
 describe("finalizeFlags / offlineFlags", () => {
   it("keeps FLAG_OVERRIDES above the evaluation", () => {
-    const out = finalizeFlags(E({ FLAG_OVERRIDES: "folders.enabled=false" }), {
+    const out = finalizeFlags(E({ FLAG_OVERRIDES: "design.enabled=false" }), {
       ...DEFAULT_RUNTIME_FLAGS,
       "slides.enabled": false,
-      "folders.enabled": true,
+      "design.enabled": true,
     });
-    expect(out["folders.enabled"]).toBe(false);
+    expect(out["design.enabled"]).toBe(false);
   });
 
   it("offlineFlags is the compiled defaults without overrides", () => {
@@ -211,13 +209,13 @@ describe("parseSnapshot", () => {
   it("accepts an envelope and drops configs without a key", () => {
     const parsed = parseSnapshot({
       configs: [
-        { key: "folders.enabled" },
+        { key: "design.enabled" },
         { key: 3 },
         "not-an-object",
         { noKey: true },
       ],
     });
-    expect(parsed).toEqual({ configs: [{ key: "folders.enabled" }] });
+    expect(parsed).toEqual({ configs: [{ key: "design.enabled" }] });
   });
 
   it("rejects a non-envelope", () => {
@@ -233,7 +231,7 @@ describe("online evaluation", () => {
     const fetchImpl = ok({
       configs: [
         {
-          key: "folders.enabled",
+          key: "design.enabled",
           default: {
             rules: [
               {
@@ -260,7 +258,7 @@ describe("online evaluation", () => {
         cache: fakeCache(),
       },
     );
-    expect(out["folders.enabled"]).toBe(true);
+    expect(out["design.enabled"]).toBe(true);
   });
 
   it("uses meta.environment for environment rules when QUONFIG_ENV is unset", async () => {
@@ -268,7 +266,7 @@ describe("online evaluation", () => {
       meta: { environment: "staging" },
       configs: [
         {
-          key: "folders.enabled",
+          key: "design.enabled",
           environment: {
             id: "staging",
             rules: [{ criteria: [], value: { type: "bool", value: true } }],
@@ -285,7 +283,7 @@ describe("online evaluation", () => {
       undefined,
       { fetchImpl, cache: fakeCache() },
     );
-    expect(out["folders.enabled"]).toBe(true);
+    expect(out["design.enabled"]).toBe(true);
   });
 
   it("fails over from primary to secondary", async () => {
@@ -689,19 +687,21 @@ describe("GET /api/v1/me flags payload", () => {
       E({
         ENVIRONMENT: "dev",
         FLAG_OVERRIDES:
-          "agents.consolidated_view, folders.enabled=false, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false, docs.suggesting_and_ask_bar=false, library.header_v2=false",
+          "agents.consolidated_view, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false, docs.suggesting_and_ask_bar=false, library.header_v2=false, inbox.search_v2=false, folders.enabled=false",
       }),
     );
     expect(r.status).toBe(200);
     const raw = (await r.json()) as { flags: Record<string, unknown> };
-    // Wire-compat shim (#5464): removed GA flags stay pinned true on /me for
-    // older browser/Electron tabs and shipped iOS builds, even if overridden.
+    // Wire-compat shim (#5464): all 8 removed GA flags stay pinned true on /me
+    // for older browser/Electron tabs and shipped iOS builds, even if overridden.
     expect(raw.flags["artifacts.pdf_export"]).toBe(true);
     expect(raw.flags["library.dnd_context_menu"]).toBe(true);
     expect(raw.flags["comments.ask_cards_v2"]).toBe(true);
     expect(raw.flags["asks.phase2"]).toBe(true);
     expect(raw.flags["docs.suggesting_and_ask_bar"]).toBe(true);
     expect(raw.flags["library.header_v2"]).toBe(true);
+    expect(raw.flags["inbox.search_v2"]).toBe(true);
+    expect(raw.flags["folders.enabled"]).toBe(true);
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
@@ -710,7 +710,6 @@ describe("GET /api/v1/me flags payload", () => {
       "slides.enabled": false,
       "slides.manual_edit": false,
       "slides.live_present": false,
-      "folders.enabled": false,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
       "agents.consolidated_view": true,
@@ -720,7 +719,6 @@ describe("GET /api/v1/me flags payload", () => {
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "inbox.search_v2": true,
       "inbox.slide_over_tray": false,
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,

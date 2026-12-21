@@ -6,7 +6,7 @@ import { startRoom, stopRoom } from "./room";
 const pref = "oa.desktop.autoOpen";
 const artifactId = "Cd5fGhJkLm6nPqRs";
 const viewer = `/a/${artifactId}`;
-const flags = "flags=desktop.app,viewer.top_nav_v2,folders.enabled";
+const flags = "folders=1&flags=desktop.app,viewer.top_nav_v2";
 const enabled = `${viewer}?mock=foryou&${flags}&q=a%26b#focus`;
 const ios =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
@@ -263,7 +263,7 @@ test.describe("self-hosted Safari", () => {
         const room = doc ? await startRoom(info, page, []) : undefined;
         try {
           await page.goto(
-            `${viewer}?mock=${doc ? "doc" : "foryou"}&flags=desktop.app,viewer.top_nav_v2=false,folders.enabled`,
+            `${viewer}?mock=${doc ? "doc" : "foryou"}&folders=1&flags=desktop.app,viewer.top_nav_v2=false`,
           );
           if (doc) {
             await expect(page.locator(".ProseMirror")).toBeVisible();

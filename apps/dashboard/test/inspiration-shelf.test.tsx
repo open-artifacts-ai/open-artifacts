@@ -439,7 +439,7 @@ describe("InspirationShelf (#4424)", () => {
     it("keeps the organized state when the root has only folders", async () => {
       server.use(
         ...createHandlers({
-          flags: flagOn({ "folders.enabled": true }),
+          flags: flagOn({}),
           seedFolders: true,
         }),
       );

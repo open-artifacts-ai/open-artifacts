@@ -52,12 +52,6 @@ afterEach(async () => {
 
 const ON = {
   ...(env as object),
-  FLAG_OVERRIDES: "folders.enabled=true",
-  FEATURES: "spaces",
-} as Env;
-const OFF = {
-  ...(env as object),
-  FLAG_OVERRIDES: "folders.enabled=false",
   FEATURES: "spaces",
 } as Env;
 
@@ -257,51 +251,6 @@ beforeAll(async () => {
       createdAt: Date.now(),
     },
   ]);
-});
-
-describe("flag gating (folders.enabled)", () => {
-  it("fails closed with folders-disabled error when folders.enabled is off", async () => {
-    const page = await makePageApi(owner.cookie, { title: `off-${tag}` });
-    const folder = await makeFolderApi(owner.cookie, { name: `off-f-${tag}` });
-    const cOff = await connectClient(ownerPat, OFF);
-    const r1 = await tool(cOff, "move_artifact_folder", {
-      id: page.id,
-      folderId: folder.id,
-    });
-    expect(r1.isError).toBe(true);
-    expect(textOf(r1)).toBe("Folders are not enabled on this instance.");
-
-    const r2 = await tool(cOff, "move_folder", {
-      id: folder.id,
-      parentId: null,
-    });
-    expect(r2.isError).toBe(true);
-    expect(textOf(r2)).toBe("Folders are not enabled on this instance.");
-
-    // Create a valid card while ON, then attempt to confirm while OFF -> 404.
-    const cOn = await connectClient(ownerPat, ON);
-    const prev = await tool(cOn, "move_artifact_folder", {
-      id: page.id,
-      folderId: folder.id,
-    });
-    expect(prev.isError, textOf(prev)).toBeFalsy();
-    const res = prev.structuredContent as MovePreviewResult;
-    expect(res.card).toBeTruthy();
-    const card = await readAskCard(cOn, res.card);
-    const confirmOff = await answerCard(
-      card.answerPath,
-      card.confirmOptionId,
-      owner.cookie,
-      OFF,
-    );
-    expect(confirmOff.status).toBe(404);
-    const row = await env.DB.prepare(
-      "select folder_id from artifacts where id = ?",
-    )
-      .bind(page.id)
-      .first<{ folder_id: string | null }>();
-    expect(row?.folder_id).toBeNull();
-  });
 });
 
 describe("MCP move_artifact_folder into an unshared folder", () => {
@@ -2802,18 +2751,15 @@ describe("MCP move_artifacts_folder (#4771)", () => {
       expect(Math.max(...binds)).toBeLessThanOrEqual(80);
     },
   );
-  it("fails closed with either flag off and requires a bounded nonempty list and a comment-enabled host", async () => {
+  it("fails closed when folders.bulk_mcp_move is off and requires a bounded nonempty list and a comment-enabled host", async () => {
     const page = await makePageApi(owner.cookie, {
       title: "No comments",
       comments: false,
     });
-    for (const flags of [
-      "folders.enabled=false,folders.bulk_mcp_move=true",
-      "folders.enabled=true",
-    ]) {
+    {
       const disabled = await connectClient(ownerPat, {
         ...bulk,
-        FLAG_OVERRIDES: flags,
+        FLAG_OVERRIDES: "",
       } as Env);
       const result = await tool(disabled, name, {
         ids: [page.id],

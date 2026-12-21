@@ -15,9 +15,7 @@ for (const width of [1280, 390]) {
         colorScheme: theme,
       });
       const page = await ctx.newPage();
-      await page.goto(
-        "/?mock=bus&flags=memory.enabled=true,folders.enabled=true",
-      );
+      await page.goto("/?mock=bus&folders=1&flags=memory.enabled=true");
       if (width < 600) {
         await page
           .getByRole("button", { name: /Toggle navigation|Open menu/ })

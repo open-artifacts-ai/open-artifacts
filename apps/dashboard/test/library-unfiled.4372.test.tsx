@@ -1,9 +1,9 @@
-// #4372: with folders on, the unfiltered Library root (All, Mine) asks for
-// `unfiled=true`, so filed pages live only in their folders; with folders and
-// no unfiled pages it shows the calm "Everything is organized in your folders"
-// card below the Folders strip (DoR NMA6WY4FvwqGdMzC). Shared with me, Team, a
-// filter, Search and folders off stay cross-folder.
-import { type ArtifactSummary, DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
+// #4372: the unfiltered Library root (All, Mine) asks for `unfiled=true`, so
+// filed pages live only in their folders; with folders and no unfiled pages it
+// shows the calm "Everything is organized in your folders" card below the
+// Folders strip (DoR NMA6WY4FvwqGdMzC). Shared with me, Team, a filter, and
+// Search stay cross-folder.
+import { type ArtifactSummary, R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
@@ -28,10 +28,9 @@ const [filedA, filedB, root] = arts as [
   ArtifactSummary,
 ];
 
-const withFolders = (on: boolean) =>
+const withFolders = () =>
   server.use(
     ...createHandlers({
-      flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": on },
       seedFolders: true,
     }),
   );
@@ -49,7 +48,7 @@ describe("Library root with folders on (#4372)", () => {
   it.each(["/", "/mine"])(
     "asks for unfiled pages and hides filed ones on %s",
     async (path) => {
-      withFolders(true);
+      withFolders();
       const reqs = calls("GET");
       mount(path);
       expect(
@@ -70,7 +69,7 @@ describe("Library root with folders on (#4372)", () => {
   );
 
   it("shows the calm All filed card below Folders when every page is filed", async () => {
-    withFolders(true);
+    withFolders();
     server.use(
       http.get(`*${R.artifacts}`, ({ request }) => {
         const q = new URL(request.url).searchParams;
@@ -114,7 +113,6 @@ describe("Library root with folders on (#4372)", () => {
   it("keeps the first-run empty state when there are no folders", async () => {
     server.use(
       ...createHandlers({
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
         seedFolders: false,
       }),
     );
@@ -132,7 +130,7 @@ describe("Library root with folders on (#4372)", () => {
     "/?asks=for_me",
     "/?audience=team",
   ])("stays cross-folder on %s", async (path) => {
-    withFolders(true);
+    withFolders();
     const reqs = calls("GET");
     mount(path);
     for (const c of await settle(reqs))
@@ -140,27 +138,12 @@ describe("Library root with folders on (#4372)", () => {
   });
 
   it("shows filed pages again under a filter", async () => {
-    withFolders(true);
+    withFolders();
     mount("/?format=html");
     // Landing page (html) is filed in Q4 Launch, and matches the filter.
     expect(
       await screen.findByRole("link", { name: filedA.title }),
     ).toBeVisible();
-    expect(document.querySelector("[data-library-organized-empty]")).toBeNull();
-  });
-});
-
-describe("Library root with folders off (#4372)", () => {
-  it("never asks for unfiled pages", async () => {
-    withFolders(false);
-    const reqs = calls("GET");
-    mount("/");
-    expect(
-      await screen.findByRole("link", { name: filedA.title }),
-    ).toBeVisible();
-    // Before /me loads the flag reads its GA default; the list the page
-    // settles on is cross-folder.
-    expect((await settle(reqs)).at(-1)?.search.has("unfiled")).toBe(false);
     expect(document.querySelector("[data-library-organized-empty]")).toBeNull();
   });
 });

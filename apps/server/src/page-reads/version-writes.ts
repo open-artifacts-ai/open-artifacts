@@ -520,15 +520,6 @@ export async function publishNative(
     );
     await requireDesignEnabled(env, request, ctx);
   }
-  if (
-    input.folderId !== undefined ||
-    input.folderPath !== undefined ||
-    input.autoFile !== undefined
-  ) {
-    const { isFoldersEnabled } = await import("../services/folders.js");
-    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-      throw new ApiError("not_found", "Not found");
-  }
   if (input.folderId !== undefined && input.folderPath !== undefined)
     throw new ApiError(
       "bad_request",

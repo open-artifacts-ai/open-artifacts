@@ -21,7 +21,6 @@ import { z } from "zod";
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
- * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
@@ -37,7 +36,6 @@ import { z } from "zod";
  * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
- * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
  * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
  * artifacts with session-coalesced versioning (#4143).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
@@ -95,8 +93,6 @@ import { z } from "zod";
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
 export const ESIGNING_FLAG = "artifacts.esigning" as const;
-/** Runtime flag key for Inbox search & facets v2 (#4145). */
-export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
 /** Standalone confirmations in Needs you and the interactive system Ask API. */
 export const SYSTEM_ASKS_FLAG = "asks.system" as const;
 export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
@@ -159,7 +155,7 @@ export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
  * `/api/v1/folder-project-links` routes 404 (fail closed).
  */
 export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
-/** Browser-confirmed bulk MCP filing also requires folders.enabled. */
+/** Browser-confirmed bulk MCP filing. */
 export const BULK_MCP_MOVE_FLAG = "folders.bulk_mcp_move" as const;
 
 /** Web Profile appearance picker and persistent palette action (#4657). */
@@ -189,7 +185,6 @@ export const RUNTIME_FLAGS = [
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   SLIDES_LIVE_PRESENT_FLAG,
-  "folders.enabled",
   "comments.permalinks",
   "comments.reaction_cards",
   "agents.consolidated_view",
@@ -198,7 +193,6 @@ export const RUNTIME_FLAGS = [
   "artifacts.streams",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
-  INBOX_SEARCH_V2_FLAG,
   SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
@@ -249,10 +243,7 @@ export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
  * Generally available flags: compiled default `true`, the Quonfig key kept as
  * a kill-switch until its cleanup PR (Leo's pick, 2026-12-11).
  */
-export const GA_RUNTIME_FLAGS = [
-  "folders.enabled",
-  INBOX_SEARCH_V2_FLAG,
-] as const satisfies readonly RuntimeFlagKey[];
+export const GA_RUNTIME_FLAGS = [] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
 export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
@@ -271,7 +262,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   [SLIDES_LIVE_PRESENT_FLAG]: false,
-  "folders.enabled": true,
   "comments.permalinks": false,
   "comments.reaction_cards": false,
   "agents.consolidated_view": false,
@@ -280,7 +270,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "artifacts.streams": false,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
-  [INBOX_SEARCH_V2_FLAG]: true,
   [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
@@ -338,7 +327,6 @@ export const RuntimeFlagsSchema = z.object({
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
-  "folders.enabled": z.boolean(),
   "comments.permalinks": z.boolean().default(false),
   "comments.reaction_cards": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
@@ -347,7 +335,6 @@ export const RuntimeFlagsSchema = z.object({
   "artifacts.streams": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
-  [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
   [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
@@ -488,13 +475,6 @@ export const RUNTIME_FLAG_CATALOG: {
     requires: ["slides.enabled"],
   },
   [SLIDES_LIVE_PRESENT_FLAG]: { tier: "internal" },
-  "folders.enabled": {
-    tier: "beta",
-    title: "Folders",
-    description:
-      "Organize artifacts into nested folders that share access with everything inside.",
-    stage: "beta",
-  },
   "comments.permalinks": { tier: "internal" },
   "comments.reaction_cards": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
@@ -522,13 +502,6 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [SYSTEM_ASKS_FLAG]: { tier: "internal" },
   [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
-  [INBOX_SEARCH_V2_FLAG]: {
-    tier: "beta",
-    title: "Inbox search",
-    description:
-      "Search and filter your inbox with GitHub-style queries and saved filters.",
-    stage: "beta",
-  },
   [INLINE_EDIT_FLAG]: {
     tier: "beta",
     title: "Inline text editing",
@@ -701,8 +674,8 @@ export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
  * Wire-only compatibility shim for recently removed GA flags (#5464), spread
  * into `GET`/`PATCH /api/v1/me` responses. Pre-change browser/Electron tabs
  * require removed keys without defaults in older `RuntimeFlagsSchema`
- * (`artifacts.pdf_export`, `comments.ask_cards_v2`, `asks.phase2`) as booleans,
- * and shipped iOS builds read `flags["artifacts.pdf_export"]`.
+ * (`artifacts.pdf_export`, `comments.ask_cards_v2`, `asks.phase2`,
+ * `folders.enabled`) as booleans, and shipped iOS builds read legacy GA keys.
  * Strictly excluded from `RUNTIME_FLAGS`, `DEFAULT_RUNTIME_FLAGS`,
  * `RuntimeFlagsSchema`, `RUNTIME_FLAG_CATALOG`, and Quonfig evaluation; remove
  * once old clients have aged out.
@@ -714,4 +687,6 @@ export const LEGACY_GA_WIRE_FLAGS = {
   "asks.phase2": true,
   "docs.suggesting_and_ask_bar": true,
   "library.header_v2": true,
+  "inbox.search_v2": true,
+  "folders.enabled": true,
 } as const;

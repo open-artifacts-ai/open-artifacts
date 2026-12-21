@@ -186,7 +186,7 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
 });
 
 // Match the staging host and flag profiles in the core skill budget test.
-const formats = "docs.enabled,slides.enabled,folders.enabled";
+const formats = "docs.enabled,slides.enabled";
 const parentAskRule =
   "Ephemeral subagents never post Asks. The linked parent session posts them so answers route back.";
 it.each([
@@ -198,7 +198,7 @@ it.each([
   "routes subagent drafts and Asks through the linked parent (HOSTED=%s, FEATURES=%s, #5302)",
   async (HOSTED, FEATURES) => {
     for (const [profile, DOCS_PREVIEW, FLAG_OVERRIDES] of [
-      ["off", "", "folders.enabled=false,memory.enabled=false"],
+      ["off", "", "memory.enabled=false"],
       ["formats", "1", `${formats},memory.enabled=false`],
       ["all", "1", `${formats},memory.enabled`],
     ] as const) {

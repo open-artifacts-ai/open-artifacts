@@ -48,7 +48,7 @@ function serveFolders(
   items: Record<string, unknown>[],
   flags: Partial<typeof DEFAULT_RUNTIME_FLAGS> = {},
 ) {
-  setFlags({ "folders.enabled": true, ...flags });
+  setFlags(flags);
   server.use(
     http.get("*/api/v1/folders", () =>
       HttpResponse.json({ items, nextCursor: null }),
@@ -210,7 +210,7 @@ describe("#4384: Memory in Primary Nav", () => {
   });
 
   it("Memory nav has standard neutral active pill when on /memory (no purple background)", async () => {
-    setFlags({ "memory.enabled": true, "folders.enabled": true });
+    setFlags({ "memory.enabled": true });
     server.use(
       http.get("*/api/v1/folders", () =>
         HttpResponse.json({ items: [], nextCursor: null }),
@@ -232,7 +232,7 @@ describe("#4384: /memory route", () => {
   });
 
   it("memory.enabled=true + sealed folder exists: renders FolderView for Memory", async () => {
-    setFlags({ "memory.enabled": true, "folders.enabled": true });
+    setFlags({ "memory.enabled": true });
     const sealed = sealedFolder();
     server.use(
       http.get("*/api/v1/folders", () =>
@@ -277,7 +277,7 @@ describe("#4384: /memory route", () => {
 
   it("Desktop keeps the original starter, URL and Connections deep link", async () => {
     vi.stubGlobal("oaDesktop", { isDesktop: true });
-    setFlags({ "memory.enabled": true, "folders.enabled": true });
+    setFlags({ "memory.enabled": true });
     server.use(
       http.get("*/api/v1/folders", () =>
         HttpResponse.json({ items: [], nextCursor: null }),

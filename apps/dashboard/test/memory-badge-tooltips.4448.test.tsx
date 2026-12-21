@@ -87,9 +87,9 @@ const root: FolderDetail = {
 async function open() {
   server.use(
     ...createHandlers({
+      seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": true,
         "memory.enabled": true,
       },
     }),

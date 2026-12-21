@@ -1,4 +1,4 @@
-import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
   DesignApplySchema,
@@ -61,7 +61,6 @@ import {
 } from "../../services/folder-read.js";
 import {
   isBulkMoveEnabled,
-  isFoldersEnabled,
   isProjectLinksEnabled,
   makeFolder,
   renameFolder,
@@ -111,13 +110,6 @@ const isHtmlType = (ct: string) => HTML_TYPE.test(ct);
 
 const notFound = () => new ApiError("not_found", "Not found");
 
-/** #1499: what every folder tool answers while the install has folders off. */
-const foldersOffResult = (): CallToolResult => ({
-  isError: true,
-  content: [
-    { type: "text", text: "Folders are not enabled on this instance." },
-  ],
-});
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
 const plural = (n: number, one: string, many = `${one}s`) =>
   `${n} ${n === 1 ? one : many}`;
@@ -427,13 +419,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("publish_artifact", sp, docsCreationOpenFor(env, t.flags ?? {})),
     (input) =>
       guard(async () => {
-        if (
-          (input.folderId !== undefined ||
-            input.folderPath !== undefined ||
-            input.autoFile !== undefined) &&
-          !(await isFoldersEnabled(t.env, t.caller, t.exec))
-        )
-          return foldersOffResult();
         // An id with neither content nor files: settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);
@@ -641,11 +626,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env, t.flags)),
     (input) =>
       guard(async () => {
-        if (
-          input.folderId !== undefined &&
-          !(await isFoldersEnabled(t.env, t.caller, t.exec))
-        )
-          return foldersOffResult();
         const explicit = input.limit !== undefined;
         const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
         const opts = {
@@ -686,11 +666,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
-        if (
-          input.folderId !== undefined &&
-          !(await isFoldersEnabled(t.env, t.caller, t.exec))
-        )
-          return foldersOffResult();
         const explicit = input.limit !== undefined;
         const params = new URLSearchParams();
         for (const [key, value] of Object.entries(input)) {
@@ -740,8 +715,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     },
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         const f = toFolder(await makeFolder(env, user, input));
         t.onFolderChange?.();
         return ok(`Made folder "${f.name}" ${f.id}`, f);
@@ -750,8 +723,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("get_folder", toolConfig("get_folder", sp), (input) =>
     guard(async () => {
-      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-        return foldersOffResult();
       // One snapshot answers the folder and its children (read once).
       const read = await openFolderRead(env, caller, input.id, {
         excludeMemory: true,
@@ -790,8 +761,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     },
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         const expected = t.agent?.hosted
           ? assistantFolderInputs.rename_folder.parse(input).expectedName
           : undefined;
@@ -805,8 +774,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
     guard(async () => {
-      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-        return foldersOffResult();
       const r = await trashFolder(env, user, input.id, t.exec);
       return ok(
         `Trashed folder ${input.id} with ${plural(r.pages, "artifact")}`,
@@ -820,8 +787,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("restore_folder", sp),
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
         return ok(`Restored folder "${f.name}" ${f.id}`, f);
       }),
@@ -832,8 +797,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("move_artifact_folder", sp),
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         const r = await requestArtifactFolderMove(
           env,
           user,
@@ -869,8 +832,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     (input) =>
       guard(async () => {
         if (!(await isBulkMoveEnabled(env, caller, t.exec))) {
-          if (!(await isFoldersEnabled(env, caller, t.exec)))
-            return foldersOffResult();
           return {
             isError: true,
             content: [
@@ -897,8 +858,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("move_folder", toolConfig("move_folder", sp), (input) =>
     guard(async () => {
-      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-        return foldersOffResult();
       const r = await requestFolderMove(
         env,
         user,
@@ -936,8 +895,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("suggest_folder", sp),
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         // #4591: rank the linked project folder first, by the VERIFIED bus namespace.
         const ns =
           t.credential?.kind === "assistant_read"
