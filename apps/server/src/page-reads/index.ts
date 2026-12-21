@@ -484,3 +484,5 @@ export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
+
+export { reviewedTrashTarget } from "./trash-review.js";
