@@ -1148,7 +1148,7 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
               owner: bob.userId,
               removed: 0,
             },
-          ].sort((a, b) => a.key.localeCompare(b.key)),
+          ].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
         );
       },
     );
