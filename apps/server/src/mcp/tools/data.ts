@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { authorize, canCtx } from "../../auth/authz.js";
 import { can, dataWriteCreates, isGuestRole } from "../../auth/policy.js";
-import { requireFreeData } from "../../billing/caps.js";
+import { activeFreeCaps, requireFreeData } from "../../billing/caps.js";
 import { recordDataCreator } from "../../billing/creators.js";
 import { ApiError } from "../../http/errors.js";
 import {
@@ -191,25 +191,32 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_set"),
     (i) =>
       guard(async () => {
+        const create = t.agent?.hosted ? t.assistantCreateRecord : undefined;
+        if (t.agent?.hosted && !create)
+          throw new ApiError("not_found", "Not found");
         const { s, creator } = await storeOf(t, i.id, "data.write");
+        if (create && !creator) throw new ApiError("not_found", "Not found");
+        // Cap checks can charge the daily write counter. Refuse stale
+        // claims first and recheck access after any cap I/O.
+        const recheck = await create?.claim(i);
         await freeDataCap(t.env, s, i.collection, i.docId, true, creator);
-        const touch = await agentTouch(
-          t.env,
-          i.id,
-          t.viewerAgent,
-          true,
-          i.activity,
-        );
+        if (recheck && activeFreeCaps(t.env)) await recheck();
+        const touch = create
+          ? undefined
+          : await agentTouch(t.env, i.id, t.viewerAgent, true, i.activity);
         const doc = await runtimeCall(() =>
-          s.set(
-            i.collection,
-            i.docId,
-            i.data,
-            actor,
-            isGuestRole(t.user.role),
-            touch,
-          ),
+          create
+            ? s.createMissingRecord(i.collection, i.docId, i.data, actor)
+            : s.set(
+                i.collection,
+                i.docId,
+                i.data,
+                actor,
+                isGuestRole(t.user.role),
+                touch,
+              ),
         );
+        create?.committed(doc.updatedAt);
         await counted(creator);
         return ok(`Set "${i.docId}" in ${where(i.id, i.collection)}`, doc);
       }),
