@@ -6,7 +6,7 @@ import {
 } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useAiCredits } from "./ai";
-import { api } from "./client";
+import { ApiClientError, api } from "./client";
 import { useFlag } from "./useFlag";
 
 const display = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
@@ -29,7 +29,8 @@ export function usePersonalCredits(me: Me | null | undefined, active = true) {
   const enabled =
     active &&
     scoped &&
-    !me?.instance.billing?.readOnly &&
+    me?.instance.billing?.status !== "suspended" &&
+    me?.instance.billing?.reason !== "suspended" &&
     me?.canConnect === true &&
     me.user.role !== "guest";
   const balance = useQuery({
@@ -40,6 +41,8 @@ export function usePersonalCredits(me: Me | null | undefined, active = true) {
       tier,
       me?.user.role,
       me?.instance.billing?.status,
+      me?.instance.billing?.reason,
+      me?.instance.billing?.readOnly,
       enabled,
     ],
     enabled,
@@ -60,7 +63,12 @@ export function usePersonalCredits(me: Me | null | undefined, active = true) {
         : interval;
     },
   });
-  return { scoped, enabled, balance };
+  // An authoritative refusal overrides stale /me eligibility and any
+  // cached data. Keep the personal scope so the ledger stays disabled.
+  const refused =
+    balance.error instanceof ApiClientError &&
+    [401, 403, 404].includes(balance.error.status);
+  return { scoped, enabled: enabled && !refused, balance };
 }
 
 // A manager acting as a member must not see the billing ledger or a cached

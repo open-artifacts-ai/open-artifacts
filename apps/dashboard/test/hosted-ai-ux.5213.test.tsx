@@ -2202,12 +2202,14 @@ describe("Personal allowance in Assistant settings (#5579)", () => {
       flag = true,
       canConnect = true,
       readOnly = false,
+      reason,
       tier = "team",
     }: {
       role?: "member" | "owner" | "admin";
       flag?: boolean;
       canConnect?: boolean;
       readOnly?: boolean;
+      reason?: "suspended" | "payment_failed" | "lapsed";
       tier?: "team" | "business" | "solo";
     } = {},
   ) {
@@ -2216,7 +2218,7 @@ describe("Personal allowance in Assistant settings (#5579)", () => {
     );
     mountHosted(
       "/settings/agents",
-      { billing: { ...PAID_BILLING, tier, readOnly } },
+      { billing: { ...PAID_BILLING, tier, readOnly, reason } },
       (m) => ({
         ...m,
         user: { ...m.user, role },
@@ -2232,6 +2234,57 @@ describe("Personal allowance in Assistant settings (#5579)", () => {
     );
     return ledger;
   }
+  it.each([401, 403, 404])(
+    "suppresses the private panel and cached balance on %i",
+    async (status) => {
+      let denied = false;
+      const ledger = setup(
+        http.get(path, () =>
+          denied
+            ? new HttpResponse(null, { status })
+            : HttpResponse.json(summary),
+        ),
+        { role: "owner" },
+      );
+      await screen.findByText("175 available");
+      denied = true;
+      await lastClient.invalidateQueries({
+        queryKey: ["ai", "personal-credits"],
+      });
+      await waitFor(() =>
+        expect(screen.queryByText("175 available")).toBeNull(),
+      );
+      expect(screen.queryByText("Couldn’t load credits")).toBeNull();
+      expect(screen.queryByText(/shared credit pool/)).toBeNull();
+      expect(ledger).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["payment_failed", "lapsed"] as const)(
+    "shows prepaid without a monthly reset promise on %s",
+    async (reason) => {
+      const funds = reason === "lapsed" ? 1875 : 0;
+      const ledger = setup(
+        http.get(path, () =>
+          HttpResponse.json({
+            ...summary,
+            monthlyAllowanceMicroUsd: 0,
+            includedRemainingMicroUsd: 0,
+            assignedMicroUsd: funds,
+            availableMicroUsd: funds,
+          }),
+        ),
+        { role: "owner", readOnly: true, reason },
+      );
+      await screen.findByText("No monthly credits included right now.");
+      expect(
+        screen.getByText(
+          funds ? "0.375 available" : "No prepaid credits available",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Jan 1, 2027|monthly reset|0 \/ 0/)).toBeNull();
+      expect(ledger).not.toHaveBeenCalled();
+    },
+  );
   it.each(["member", "admin", "owner"] as const)(
     "reads only the %s's allowance without fetching the billing ledger",
     async (role) => {
@@ -2339,7 +2392,7 @@ describe("Personal allowance in Assistant settings (#5579)", () => {
     { flag: false },
     { tier: "solo" as const },
     { canConnect: false },
-    { readOnly: true },
+    { readOnly: true, reason: "suspended" as const },
   ])("skips the member endpoint when unavailable %o", async (opts) => {
     const read = vi.fn(() => HttpResponse.json(summary));
     setup(http.get(path, read), opts);
