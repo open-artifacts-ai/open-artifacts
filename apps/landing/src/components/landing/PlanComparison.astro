@@ -23,7 +23,7 @@ const shared = (values: (string | boolean)[]) =>
         <tr class="pp-family"><th colspan="5" scope="rowgroup">{group.name}</th></tr>
         {group.rows.map(([label, values]) => (
           <tr>
-            <th scope="row">{label}</th>
+            <th scope="row">{label === "Standard GDPR DPA" ? <a href="/dpa/">{label}</a> : label}</th>
             {values.map((value, i) => <td data-plan={i}><PlanValue value={value} /></td>)}
           </tr>
         ))}
@@ -41,7 +41,7 @@ const shared = (values: (string | boolean)[]) =>
       </thead>
       {features.filter(([, values]) => !shared(values)).map(([label, values], row) => (
         <tbody>
-          <tr><th id={`feature${row}`} scope="rowgroup" colspan="4">{label}</th></tr>
+          <tr><th id={`feature${row}`} scope="rowgroup" colspan="4">{label === "Standard GDPR DPA" ? <a href="/dpa/">{label}</a> : label}</th></tr>
           <tr>
             {values.map((value, i) => (
               <td headers={`feature${row} small-plan${i}`} data-plan={i}><PlanValue value={value} /></td>

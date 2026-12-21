@@ -1,4 +1,6 @@
 import {
+  AI_TOOL_SEARCH_FLAG,
+  AI_WORKSPACE_READS_FLAG,
   ArtifactPatchSchema,
   CopyArtifactInputSchema,
   DESIGN_CREATE_PATH,
@@ -8,6 +10,7 @@ import {
   DesignUndoSchema,
   DocSaveVersionBodySchema,
   EditDocBodySchema,
+  HOSTED_AI_FLAG,
   INLINE_EDIT_LIMITS,
   INLINE_EDIT_SOURCE_LIMITS,
   INLINE_TOO_LARGE_MESSAGE,
@@ -19,6 +22,7 @@ import {
   MemoryAlwaysOnToggleInputSchema,
   MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
+  PDF_EXPORT_FLAG,
   PdfExportInputSchema,
   PdfPageFormatSchema,
   PinnedListQuerySchema,
@@ -33,6 +37,9 @@ import {
   TrashQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
+import { getCookie } from "hono/cookie";
+import { assistant } from "../ai/assistant-stub.js";
+import { canConnect } from "../auth/agents.js";
 import {
   authorize,
   caller,
@@ -43,11 +50,13 @@ import {
 } from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import { mw } from "../auth/route-policy.js";
+import { readSession, sessionCookieName } from "../auth/session.js";
 import {
   contentViewer,
   publicPrefix,
   signContent,
 } from "../content/signing.js";
+import { runtimeFlags } from "../flags/index.js";
 import {
   cappedJson,
   JSON_BODY_MAX,
@@ -66,7 +75,9 @@ import {
   authorizePage,
   authorizeSlidesEdit,
   connectInlineEditRoom,
+  mintHostedAiJobCaller,
   readPresenterNotes,
+  recheck,
   touchViewerAgentLater,
 } from "../page-reads/index.js";
 import { ipKey } from "../runtime/routes.js";
@@ -231,6 +242,38 @@ const rfc5987 = (s: string) =>
     /['()*]/g,
     (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
+
+async function checkPdfRate(c: Context<AppEnv>, id: string) {
+  const rl = c.env.RL_ANON;
+  if (!rl) {
+    if (c.env.ENVIRONMENT !== "dev")
+      throw new ApiError("storage_unavailable", "Rate limiter unavailable");
+  } else {
+    const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
+    const [byIp, byArt] = await Promise.all([
+      rl.limit({ key: `pdf:ip:${ip}` satisfies RateKey<"pdfIp"> }),
+      rl.limit({ key: `pdf:art:${id}` satisfies RateKey<"pdfArtifact"> }),
+    ]);
+    if (!byIp.success || !byArt.success)
+      throw new ApiError(
+        "rate_limited",
+        "Too many PDF exports; try again in a minute",
+      );
+  }
+}
+
+function pdfAttachment(bytes: Uint8Array, filename: string) {
+  const ascii = filename.replace(/[^\x20-\x7e]|["\\%;]/g, "_");
+  return new Response(new Uint8Array(bytes), {
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": String(bytes.byteLength),
+      "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(filename)}`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
 
 export function mountArtifacts(app: AppType): void {
   // Gate before parsing a new Design payload, including invalid input while off.
@@ -642,26 +685,93 @@ export function mountArtifacts(app: AppType): void {
     );
   });
 
+  // The model receives a lookup key, never the capability URL. A forwarded
+  // link looks in the reader's own store and cannot open the original export.
+  app.get("/api/v1/ai/pdf/:id", async (c) => {
+    const who = requestCaller(c);
+    const missingPdf = () =>
+      new ApiError("not_found", "PDF download unavailable.");
+    if (
+      who.kind !== "user" ||
+      !interactiveSession(c) ||
+      !c.var.sessionExp ||
+      !c.env.ASSISTANT_AGENT
+    )
+      throw missingPdf();
+    const receipt = c.req.param("id");
+    if (!isId(receipt)) throw missingPdf();
+    const selected = await assistant(c.env, who.user.id).lookupPdf(
+      who.user.id,
+      receipt,
+    );
+    if (!selected || selected.epoch !== c.var.sessionEpoch) throw missingPdf();
+    const {
+      artifactId: id,
+      version,
+      format,
+      landscape,
+      expiresAt,
+      epoch,
+    } = selected;
+    const verify = async () => {
+      // Logout revokes a single session without changing the member epoch.
+      const session = await readSession(
+        c.env,
+        getCookie(c, sessionCookieName(c.env)),
+      );
+      if (!session || session.uid !== who.user.id || (session.e ?? 0) !== epoch)
+        throw missingPdf();
+      const current = await mintHostedAiJobCaller(c.env, who.user.id);
+      if (
+        !current ||
+        current.sessionEpoch !== epoch ||
+        !canConnect(current.user)
+      )
+        throw missingPdf();
+      const flags = await runtimeFlags(c.env, current.user, execCtx(c), {
+        allowStale: false,
+      });
+      if (
+        !flags[HOSTED_AI_FLAG] ||
+        !flags[AI_TOOL_SEARCH_FLAG] ||
+        !flags[AI_WORKSPACE_READS_FLAG] ||
+        !flags[PDF_EXPORT_FLAG]
+      )
+        throw missingPdf();
+      const page = await authorizePage(c.env, current.caller, id, "view");
+      if (
+        page.sealed ||
+        Date.parse(expiresAt) <= Date.now() ||
+        (c.var.sessionExp ?? 0) <= Date.now()
+      )
+        throw missingPdf();
+      return current.caller;
+    };
+    const caller = await verify();
+    await checkPdfRate(c, id);
+    const exportInfo = await mintPdfExport(
+      c.env,
+      caller,
+      { id, version, format, landscape },
+      epoch,
+    );
+    const token = new URL(exportInfo.url).searchParams.get("token");
+    if (!token) throw missingPdf();
+    const { bytes, filename } = await renderPdfExport(
+      c.env,
+      { id, version, format, landscape, token },
+      execCtx(c),
+    );
+    const latest = await verify();
+    await recheck(c.env, id, latest, "view");
+    return pdfAttachment(bytes, filename);
+  });
+
   // #3996: capability-scoped PDF download (no session cookies needed; token
   // binds id, version, format, landscape, exp, and optional viewer).
   app.get(`${ARTIFACT}/pdf/download`, async (c) => {
     const id = idParam(c);
-    const rl = c.env.RL_ANON;
-    if (!rl) {
-      if (c.env.ENVIRONMENT !== "dev")
-        throw new ApiError("storage_unavailable", "Rate limiter unavailable");
-    } else {
-      const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
-      const [byIp, byArt] = await Promise.all([
-        rl.limit({ key: `pdf:ip:${ip}` satisfies RateKey<"pdfIp"> }),
-        rl.limit({ key: `pdf:art:${id}` satisfies RateKey<"pdfArtifact"> }),
-      ]);
-      if (!byIp.success || !byArt.success)
-        throw new ApiError(
-          "rate_limited",
-          "Too many PDF exports; try again in a minute",
-        );
-    }
+    await checkPdfRate(c, id);
     const token = c.req.query("token") ?? "";
     const vRaw = c.req.query("v") ?? "";
     const formatRaw = c.req.query("format") ?? "Letter";
@@ -681,16 +791,7 @@ export function mountArtifacts(app: AppType): void {
       },
       execCtx(c),
     );
-    const ascii = filename.replace(/[^\x20-\x7e]|["\\%;]/g, "_");
-    return new Response(new Uint8Array(bytes), {
-      headers: {
-        "Content-Type": "application/pdf",
-        "Content-Length": String(bytes.byteLength),
-        "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(filename)}`,
-        "Cache-Control": "private, no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
+    return pdfAttachment(bytes, filename);
   });
 
   app.get(VERSIONS, async (c) => {

@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// /privacy and /terms, built. Google's OAuth verification checks these.
+// /privacy, /terms and /dpa, built. Google's OAuth verification checks these.
 const page = (p: string) =>
   readFileSync(
     fileURLToPath(new URL(`../dist/${p}/index.html`, import.meta.url)),
@@ -10,6 +10,11 @@ const page = (p: string) =>
   );
 const privacy = page("privacy");
 const terms = page("terms");
+const dpa = page("dpa");
+const security = readFileSync(
+  fileURLToPath(new URL("../dist/docs/security.md", import.meta.url)),
+  "utf8",
+);
 const home = readFileSync(
   fileURLToPath(new URL("../dist/index.html", import.meta.url)),
   "utf8",
@@ -42,13 +47,26 @@ describe("legal pages", () => {
     expect(terms).toContain("self-hosted");
   });
 
-  it("the footer links both pages", () => {
+  it("the footer links all legal pages", () => {
     expect(home).toContain('href="/privacy/"');
     expect(home).toContain('href="/terms/"');
+    expect(home).toContain('href="/dpa/"');
+    expect(privacy).toContain('href="/dpa/"');
+    expect(terms).toContain('href="/dpa/"');
+    const pricingPath = fileURLToPath(
+      new URL("../dist/pricing/index.html", import.meta.url),
+    );
+    if (existsSync(pricingPath)) {
+      const pricing = readFileSync(pricingPath, "utf8");
+      expect(pricing).toContain('<a href="/dpa/">Standard GDPR DPA</a>');
+      expect(pricing).toContain('href="/dpa/"');
+    } else {
+      expect(home).toContain('<a href="/dpa/">Standard GDPR DPA</a>');
+    }
   });
 
   it("is filled in: no TODOs, the entity, its contacts and the dates", () => {
-    for (const html of [privacy, terms]) {
+    for (const html of [privacy, terms, dpa]) {
       expect(html).not.toContain("TODO");
       expect(html).toContain("Leo Urbina Consulting LLC");
       expect(html).toContain("mailto:privacy@open-artifacts.com");
@@ -58,6 +76,69 @@ describe("legal pages", () => {
     }
     expect(terms).toContain("State of Delaware");
     expect(privacy).toMatch(/GDPR/);
+  });
+
+  it("publishes the Standard GDPR DPA with Annex III sub-processors", () => {
+    expect(dpa).toContain("Data Processing Addendum");
+    expect(dpa).toContain("Self-hosted instances are excluded.");
+    expect(dpa).toContain("Module Two (Controller to Processor)");
+    expect(dpa).toContain("2021/914");
+    expect(dpa).toContain("UK International Data Transfer Addendum");
+    expect(dpa).toContain("Swiss FADP");
+    expect(dpa).toContain("CCPA Service Provider terms.");
+    expect(dpa).toContain("no later than 72 hours");
+    expect(dpa).toContain("30 days");
+    expect(dpa).toContain("Annex I: Details of processing");
+    expect(dpa).toContain(
+      "Annex II: Technical and organizational security measures",
+    );
+    expect(dpa).toContain("Annex III: Authorized sub-processors");
+    for (const sub of [
+      "Cloudflare, Inc.",
+      "OpenAI, LLC / OpenAI Ireland Ltd",
+      "Anthropic, PBC",
+      "Stripe, Inc.",
+      "PostHog, Inc.",
+      "Google LLC",
+      "GPT-6 Luna",
+      "GPT-6.1 Terra",
+      "Claude Sonnet 5.5",
+      "DeepSeek v4.1 Flash 1214",
+    ])
+      expect(dpa).toContain(sub);
+    expect(dpa).not.toContain("&amp;amp;");
+  });
+
+  it("keeps privacy.md and security.md aligned on built-in AI ZDR, external MCP connectors, and telemetry", () => {
+    expect(privacy).not.toContain(
+      "The Service doesn't send your content to any AI model.",
+    );
+    expect(privacy).not.toContain(
+      "The Service doesn&#39;t send your content to any AI model.",
+    );
+    expect(privacy).toContain("Built-in AI and connected external tools");
+    expect(privacy).toContain("Zero Data Retention");
+    for (const provider of [
+      "Cloudflare",
+      "OpenAI",
+      "Anthropic",
+      "GPT-6 Luna",
+      "GPT-6.1 Terra",
+      "Claude Sonnet 5.5",
+      "DeepSeek v4.1 Flash 1214",
+      "AI Gateway",
+    ])
+      expect(privacy).toContain(provider);
+    expect(security).not.toContain("## No telemetry");
+    expect(security).toContain("## Telemetry");
+    expect(security).toContain("## Built-in AI and Zero Data Retention");
+    expect(security).toContain("## External MCP connectors");
+    expect(security).toContain("`ask_to_write`");
+    expect(security).toContain("`$0`-overage");
+    expect(security).toContain("Cloudflare Workers AI");
+    expect(security).toContain("GPT-6 Luna");
+    expect(security).toContain("GPT-6.1 Terra");
+    expect(security).toContain("Claude Sonnet 5.5");
   });
 
   it("the privacy policy names PostHog and the setup events", () => {
@@ -102,6 +183,7 @@ describe("legal pages", () => {
   });
 
   it("uses no em dashes", () => {
-    for (const html of [privacy, terms]) expect(html).not.toContain("—");
+    for (const html of [privacy, terms, dpa, security])
+      expect(html).not.toContain("—");
   });
 });

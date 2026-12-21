@@ -27,6 +27,8 @@ const READS: Record<string, string> = {
     "fail closed: hosted Google login requires the broker transport",
   "auth/config.ts: directProviderConfig":
     "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
+  "auth/config.ts: connectorOAuthConfig":
+    "fail closed: hosted non-DCR MCP connector OAuth requires the broker transport and never reads tenant-supplied secrets (#5474)",
   "auth/config.ts: appleConfig":
     "fail closed: hosted Apple login requires the broker transport (#3087)",
   "index.ts: fetch":

@@ -1,0 +1,9 @@
+{
+  "compatibility": "additive",
+  "tests": "bindings-manifest.test.ts verifies 1:1 coverage with wrangler.template.jsonc and optionality on Env; ratelimits.test.ts verifies ordering and limits across template, staging, and test configs; check-staging-config.test.ts verifies strict JSON and staging invariants; hosted-contract.test.ts verifies contract regeneration.",
+  "changes": [
+    "add bindings AI_GATEWAY_ID",
+    "add bindings RL_GITHUB_READ",
+    "add bindings RL_GITHUB_WEBHOOK"
+  ]
+}

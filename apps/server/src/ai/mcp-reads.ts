@@ -6,11 +6,15 @@ import {
   ESIGNING_FLAG,
   GetArtifactResultSchema,
   HOSTED_AI_FLAG,
+  PDF_EXPORT_FLAG,
+  PdfExportResultSchema,
   parseGithubRepoFullName,
+  R,
   type RuntimeFlags,
   STREAMS_FLAG,
 } from "@oa/shared";
 import type { Env } from "../env.js";
+import { appOrigin } from "../http/errors.js";
 import { createMemoryServer } from "../mcp/memory-server.js";
 import { createServer } from "../mcp/server.js";
 import { READ_TOOLS } from "../mcp/write-tools.js";
@@ -19,6 +23,7 @@ import { readVersionFile } from "../services/artifacts.js";
 import { canAccessGithubRepo, getGithubRepo } from "../services/github.js";
 import { githubReadsConfigured } from "../services/github-app.js";
 import { spacesOn } from "../services/spaces.js";
+import { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { rememberRecord } from "./data-authoring.js";
 import { assistantGithubRevision } from "./github-grant.js";
@@ -34,6 +39,7 @@ import {
 // Classify the result as well as the operation. New reads that mint download
 // credentials or require a distinct session need a safe result adapter first.
 const pageReads = new Set([
+  "download_pdf",
   "get_artifact",
   "get_comment_picture",
   "list_comments",
@@ -108,6 +114,8 @@ function available(
       return !!env.STREAM_HUB && flags[STREAMS_FLAG];
     case "design_inspect":
       return flags["design.enabled"];
+    case "download_pdf":
+      return !!env.ASSISTANT_AGENT && flags[PDF_EXPORT_FLAG];
     case "signing_status":
       return flags[ESIGNING_FLAG];
     default:
@@ -268,6 +276,31 @@ export async function executeMcpRead(
 
     // Keep the response structured and bounded. MCP text blocks can contain
     // signed download links, client instructions and base64 previews.
+    if (name === "download_pdf") {
+      const parsed = PdfExportResultSchema.safeParse(result.structuredContent);
+      if (!parsed.success || parsed.data.artifactId !== id) return denied;
+      const { url: _, ...selection } = parsed.data;
+      const receipt = await assistant(env, user.id).rememberPdf(user.id, {
+        ...selection,
+        epoch: fresh.sessionEpoch,
+      });
+      if (!receipt) return denied;
+      await verify();
+      return {
+        ok: true,
+        output: {
+          content: wrapUntrustedContent(
+            name,
+            JSON.stringify({
+              ...selection,
+              url: appOrigin(env) + R.aiPdf(receipt),
+              access:
+                "Only the requesting member can download while signed in.",
+            }),
+          ),
+        },
+      };
+    }
     const data: Record<string, unknown> = {
       ...(result.structuredContent as Record<string, unknown> | undefined),
     };

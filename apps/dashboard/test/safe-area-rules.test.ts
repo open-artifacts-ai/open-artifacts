@@ -10,14 +10,25 @@ describe("safe-area insets (viewport-fit=cover)", () => {
   it("the viewport meta asks for cover", () => {
     expect(read("../index.html")).toMatch(/viewport-fit=cover/);
   });
-  it("every screen: sides on body, top on the main region", () => {
+  it("every screen: sides on body, top on App Shell header or standalone main region", () => {
     const s = css("styles.css");
     expect(s).toMatch(/body\s*{[^}]*padding-left:\s*env\(safe-area-inset-left/);
     expect(s).toMatch(
       /body\s*{[^}]*padding-right:\s*env\(safe-area-inset-right/,
     );
     expect(s).toMatch(
-      /#oa-main:not\(\.oa-bare\)\s*{[^}]*padding-top:\s*env\(safe-area-inset-top/,
+      /#oa-main:not\(\.oa-bare\):not\(\[data-shell-main\]\)\s*{[^}]*padding-top:\s*env\(safe-area-inset-top/,
+    );
+    // #5480: inside AppLayout the opaque header owns safe-area-inset-top and
+    // grows by it so controls sit below the status bar / Dynamic Island.
+    expect(s).toMatch(
+      /\.oa-shell-header\s*{[^}]*height:\s*calc\(3rem \+ env\(safe-area-inset-top[^}]*padding-top:\s*env\(safe-area-inset-top/,
+    );
+    expect(s).toMatch(
+      /\.oa-shell-header\s*{[^}]*top:\s*var\(--oa-shell-vv-top,\s*0px\)/,
+    );
+    expect(css("inbox/searchable-inbox.css")).toMatch(
+      /scroll-margin-top:\s*calc\(3rem \+ env\(safe-area-inset-top,\s*0px\) \+ 8px\)/,
     );
   });
   it("the viewer: top inset and a cap under the status bar", () => {

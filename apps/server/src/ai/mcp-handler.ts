@@ -8,6 +8,7 @@ export async function callRegisteredTool(
   server: McpServer,
   name: string,
   args: Record<string, unknown>,
+  onErrorCode?: (code: string) => void,
 ) {
   type Requests = {
     _requestHandlers: Map<
@@ -25,5 +26,11 @@ export async function callRegisteredTool(
       { mcpReq: { requestState: () => undefined } },
     ),
   );
-  return result.isError ? null : result;
+  if (!result.isError) return result;
+  // Only surface a machine code to adapters. Error text and details may
+  // include untrusted input or internal information.
+  const first = result.content[0];
+  const code = first?.type === "text" && /^([a-z_]+): /.exec(first.text)?.[1];
+  if (code) onErrorCode?.(code);
+  return null;
 }
