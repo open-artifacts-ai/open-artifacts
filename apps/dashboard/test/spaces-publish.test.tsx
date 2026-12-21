@@ -152,7 +152,7 @@ it("inside a view-only space there is no Upload at all", async () => {
   expect(screen.queryByTestId("upload-files")).toBeNull();
 });
 
-// library.header_v2 (GA): one compact Upload button whose popover offers files
+// One compact Upload button whose popover offers files
 // or a folder.
 it("inside a space you can publish to, the header's Upload offers files and a folder", async () => {
   mountHosted(`/?space=${ENG}`);

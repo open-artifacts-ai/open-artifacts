@@ -127,12 +127,10 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": true,
       "inbox.search_v2": true,
       "inbox.slide_over_tray": false,
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
-      "library.header_v2": true,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
@@ -691,7 +689,7 @@ describe("GET /api/v1/me flags payload", () => {
       E({
         ENVIRONMENT: "dev",
         FLAG_OVERRIDES:
-          "agents.consolidated_view, folders.enabled=false, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false",
+          "agents.consolidated_view, folders.enabled=false, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false, docs.suggesting_and_ask_bar=false, library.header_v2=false",
       }),
     );
     expect(r.status).toBe(200);
@@ -702,6 +700,8 @@ describe("GET /api/v1/me flags payload", () => {
     expect(raw.flags["library.dnd_context_menu"]).toBe(true);
     expect(raw.flags["comments.ask_cards_v2"]).toBe(true);
     expect(raw.flags["asks.phase2"]).toBe(true);
+    expect(raw.flags["docs.suggesting_and_ask_bar"]).toBe(true);
+    expect(raw.flags["library.header_v2"]).toBe(true);
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
@@ -720,12 +720,10 @@ describe("GET /api/v1/me flags payload", () => {
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": true,
       "inbox.search_v2": true,
       "inbox.slide_over_tray": false,
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
-      "library.header_v2": true,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,

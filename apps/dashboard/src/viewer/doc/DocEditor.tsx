@@ -192,7 +192,7 @@ export interface DocEditorProps {
   viewer: { name: string | null; email?: string } | null;
   /** Signed-out or guest viewers never see agent details. */
   outsider: boolean;
-  /** Quonfig `docs.suggesting_and_ask_bar` flag (#4142). */
+  /** Whether suggesting mode, smart chips, and the floating bottom bar are enabled (requires comments.read, #4142, #4201). */
   suggestingEnabled?: boolean;
   /** Current document mode when `suggestingEnabled` is true (#4142). */
   docMode?: DocMode;

@@ -15,7 +15,6 @@ function enableParity(flags: Partial<typeof DEFAULT_RUNTIME_FLAGS> = {}) {
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
         "folders.enabled": true,
-        "library.header_v2": true,
         ...flags,
       },
     }),

@@ -15,7 +15,6 @@ const PNG = Buffer.from(
   "base64",
 );
 const FLAGS_DND = "flags=folders.enabled";
-const FLAGS_V2 = "flags=library.header_v2";
 
 type DropLog = { prevented: boolean }[];
 
@@ -87,7 +86,7 @@ test.describe("#4332 external file drops never navigate the tab", () => {
     page,
   }, info) => {
     await recordDrops(page);
-    await page.goto(`/?${FLAGS_V2}`);
+    await page.goto("/");
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
     await page.locator("[data-upload-trigger-v2]").click();
     await expect(page.locator("[data-upload-popover]")).toBeVisible();
