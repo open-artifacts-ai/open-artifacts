@@ -163,6 +163,7 @@ import {
   setParticipantRemoved,
   setTargetState,
   settleTarget,
+  settleThreadTargetsForAgent,
   spendAsker,
   takeThreadReply,
   threadExists,
@@ -3695,13 +3696,49 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** #3168: one thread plus the artifact's latest activity instant (for list_comments cursor). */
-  commentsGetWithLatest(threadId: string): {
+  commentsGetWithLatest(
+    threadId: string,
+    settleFor?: {
+      owner: string;
+      identityId: string;
+      keys: string[];
+      commentId?: string;
+    },
+  ): {
     thread: StoredThread;
     latest: LatestActivity;
   } {
     this.ensureSchema();
-    const thread = getThread(this.sql, threadId);
+    let thread = getThread(this.sql, threadId);
     if (!thread) fail("not_found", "Not found");
+    if (settleFor?.owner && settleFor.identityId) {
+      let commentIds: string[] | undefined;
+      if (settleFor.commentId !== undefined) {
+        const at = thread.comments.findIndex(
+          (c) => c.id === settleFor.commentId,
+        );
+        if (at !== -1) {
+          const keep = new Set([0, Math.max(0, at - 1), at]);
+          commentIds = thread.comments
+            .filter((_, n) => keep.has(n))
+            .map((c) => c.id);
+        } else {
+          commentIds = [];
+        }
+      }
+      const settled = this.ctx.storage.transactionSync(() =>
+        settleThreadTargetsForAgent(this.sql, threadId, {
+          owner: settleFor.owner,
+          identityId: settleFor.identityId,
+          keys: settleFor.keys,
+          commentIds,
+        }),
+      );
+      if (settled.length > 0) {
+        thread = getThread(this.sql, threadId) ?? thread;
+        this.broadcastComments();
+      }
+    }
     return { thread, latest: latestActivity(this.sql) };
   }
 
@@ -3802,6 +3839,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     extras?: NewExtras;
     /** #1900: the agents this comment brings into the thread. */
     participants?: StoredParticipant[];
+    /** #5455: roster/role keys representing this linked agent, to settle earlier queued/gone targets. */
+    settleKeys?: string[];
     /** #2577: the comment this agent reply answers, and the agent's roster key (the service's verified author participant). */
     request?: { commentId: string; key: string; sessionKey?: string };
   }): Promise<Replayable<StoredComment>> {
@@ -3857,6 +3896,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
           )
         : undefined;
       if (askedBy) extras = { ...extras, askedBy };
+      // #5455: settle earlier queued/gone targets for this exact linked agent
+      // BEFORE inserting the reply, so the reply never settles its own mentions.
+      if (a.actor.kind === "user" && a.actor.agent?.identity?.identityId) {
+        settleThreadTargetsForAgent(this.sql, a.threadId, {
+          owner: a.actor.ref,
+          identityId: a.actor.agent.identity.identityId,
+          keys: a.settleKeys ?? [],
+        });
+      }
       const c = insertComment(this.sql, now, a.threadId, a.actor, a.body);
       if (extras) insertExtras(this.sql, a.threadId, c.id, extras);
       if (a.participants) addParticipants(this.sql, a.threadId, a.participants);
