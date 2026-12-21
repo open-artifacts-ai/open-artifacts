@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.593.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.592.0...v0.593.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** distinguish withdrawing an Ask from removing one placement in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5533](https://github.com/open-artifacts-ai/open-artifacts/issues/5533)) ([cc21f50](https://github.com/open-artifacts-ai/open-artifacts/commit/cc21f50780c68d9867dbf0f57537f530654d2057))
+* **ai:** validate private watch review sources and single-watch stops ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5560](https://github.com/open-artifacts-ai/open-artifacts/issues/5560)) ([124c0ff](https://github.com/open-artifacts-ai/open-artifacts/commit/124c0ff90eed22c50b2bdd9bb57cbcf87bff6258))
+
 ## [0.592.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.591.0...v0.592.0) (2026-12-21)
 
 
