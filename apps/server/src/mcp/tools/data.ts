@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { authorize, canCtx } from "../../auth/authz.js";
 import { can, dataWriteCreates, isGuestRole } from "../../auth/policy.js";
-import { requireFreeData } from "../../billing/caps.js";
+import { activeFreeCaps, requireFreeData } from "../../billing/caps.js";
 import { recordDataCreator } from "../../billing/creators.js";
 import { ApiError } from "../../http/errors.js";
 import {
@@ -196,8 +196,11 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
           throw new ApiError("not_found", "Not found");
         const { s, creator } = await storeOf(t, i.id, "data.write");
         if (create && !creator) throw new ApiError("not_found", "Not found");
+        // Cap checks can charge the daily write counter. Refuse stale
+        // claims first and recheck access after any cap I/O.
+        const recheck = await create?.claim(i);
         await freeDataCap(t.env, s, i.collection, i.docId, true, creator);
-        await create?.claim(i);
+        if (recheck && activeFreeCaps(t.env)) await recheck();
         const touch = create
           ? undefined
           : await agentTouch(t.env, i.id, t.viewerAgent, true, i.activity);

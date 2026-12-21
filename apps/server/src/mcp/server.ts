@@ -90,7 +90,7 @@ export type McpContext = {
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** A one-use, turn-local record snapshot. Never populated from tool arguments. */
   assistantCreateRecord?: {
-    claim(input: ArtifactDataSetInput): Promise<void>;
+    claim(input: ArtifactDataSetInput): Promise<() => Promise<void>>;
     committed(updatedAt: string): void;
   };
   assistantRecord?: {

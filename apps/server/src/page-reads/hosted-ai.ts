@@ -54,6 +54,8 @@ export async function assistantPrivateRecordPage(
         eq(artifacts.ownerId, owner),
         eq(artifacts.spaceId, owner),
         eq(artifacts.visibility, "private"),
+        // A private attachment can inherit readers from its parent.
+        eq(artifacts.attachmentOnly, 0),
         eq(artifacts.currentVersion, proof.artifact.currentVersion),
         eq(artifacts.capabilities, proof.artifact.capabilities),
         isNull(artifacts.deletedAt),

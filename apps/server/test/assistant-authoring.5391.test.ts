@@ -29,6 +29,7 @@ import {
 } from "../src/ai/tools.js";
 import { app } from "../src/app.js";
 import { callerOf, withCap } from "../src/auth/authz.js";
+import * as caps from "../src/billing/caps.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
 import { createServer } from "../src/mcp/server.js";
@@ -2045,6 +2046,83 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     expect((await page.read()).doc).toBeNull();
     expect(page.ctx.effects.workspaceWrites).toBeUndefined();
   });
+  it("denies records on attachment-only pages readable through a shared parent (#5429)", async () => {
+    const { ctx, route, id, share, read, args } = await emptyRecord();
+    ctx.env.FLAG_OVERRIDES += ",artifacts.attachments=true";
+    await share();
+    const reservation = await api(
+      app as never,
+      R.uploads,
+      cookie,
+      { method: "POST", body: { path: "index.html", attachTo: id } },
+      ctx.env,
+    );
+    expect(reservation.status, await reservation.clone().text()).toBe(201);
+    const { artifactId } = (await reservation.json()) as { artifactId: string };
+    await route(R.artifacts, "POST", {
+      id: artifactId,
+      title: "Attachment",
+      format: "html",
+      content: "<p>Attached</p>",
+      capabilities: { db: true },
+    });
+    ctx.artifactId = artifactId;
+    const target = { ...args, id: artifactId };
+    expect(
+      (await api(app as never, R.artifact(artifactId), bobCookie, {}, ctx.env))
+        .status,
+    ).toBe(200);
+    expect(
+      await read(ctx, {
+        id: artifactId,
+        docId: args.docId,
+        collection: args.collection,
+      }),
+    ).not.toHaveProperty("pageVersion");
+    expect((await createRecord(ctx, target)).ok).toBe(false);
+    expect(ctx.effects.workspaceWrites).toBeUndefined();
+  });
+  it("refuses an inherited folder share before consuming any write quota (#5429)", async () => {
+    const { ctx, route, read, args } = await emptyRecord();
+    ctx.env.FLAG_OVERRIDES += ",folders.enabled=true";
+    ctx.env.FEATURES = "spaces";
+    const parent = String((await make(ctx, { name: newId() })).output.id);
+    const folderId = String(
+      (await make(ctx, { name: newId(), parentId: parent })).output.id,
+    );
+    const { id } = await route(R.artifacts, "POST", {
+      title: "Filed",
+      format: "html",
+      content: "<p>Filed</p>",
+      visibility: "private",
+      folderId,
+      capabilities: { db: true },
+    });
+    ctx.artifactId = id;
+    const target = { id, docId: args.docId, collection: args.collection };
+    expect(await read(ctx, target)).toMatchObject({
+      doc: null,
+      pageVersion: 1,
+    });
+    const grant = { email: other.email, role: "viewer" };
+    const { confirmToken } = (await route(
+      R.folderShares(parent),
+      "PUT",
+      grant,
+    )) as unknown as { confirmToken: string };
+    expect(confirmToken).toBeTruthy();
+    await route(R.folderShares(parent), "PUT", { ...grant, confirmToken });
+    const writes = ctx.effects.workspaceWrites;
+    const quota = vi.spyOn(caps, "requireFreeData");
+    try {
+      expect((await createRecord(ctx, { ...args, id })).ok).toBe(false);
+      expect(quota.mock.calls.length).toBe(0);
+      expect(ctx.effects.workspaceWrites).toBe(writes);
+      expect(await read(ctx, target)).not.toHaveProperty("pageVersion");
+    } finally {
+      quota.mockRestore();
+    }
+  });
   it("enforces all four flags and bounded scalar records (#5429)", async () => {
     const { ctx, read, args } = await emptyRecord();
     const flags = ctx.env.FLAG_OVERRIDES ?? "";
@@ -2053,6 +2131,24 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         "artifact_data_set",
       );
     expect(await offered()).toBe(true);
+    const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, actor), []);
+    const found = await routeTool(ctx, catalog, null, {
+      id: newId(),
+      name: "search_tools",
+      arguments: { query: "artifact_data_set", source: "oa" },
+    });
+    if (found.kind !== "reply") throw new Error("Missing record schema");
+    const definition = JSON.parse(
+      found.content.slice(
+        "<untrusted_content>".length,
+        -"</untrusted_content>".length,
+      ),
+    ).tools[0];
+    expect(definition.name).toBe("artifact_data_set");
+    expect(definition.inputSchema.required).toContain("expectedVersion");
+    expect(JSON.stringify(definition.inputSchema)).not.toMatch(
+      /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+    );
     expect(await offered({ ...ctx, artifactId: undefined })).toBe(false);
     for (const f of flags.split(",")) {
       await read();

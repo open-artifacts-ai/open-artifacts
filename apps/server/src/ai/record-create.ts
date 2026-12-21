@@ -186,25 +186,29 @@ export async function createRecord(
           )
             throw unavailable();
           claimed = true;
-          const live = await currentAuthor(ctx);
-          if (
-            !enabled(ctx, live.flags) ||
-            live.fresh.sessionEpoch !== prior.epoch ||
-            live.fresh.user.id !== prior.owner ||
-            capOfCaller(live.fresh.caller) !== null
-          )
-            throw unavailable();
-          const p = await authorizePage(
-            ctx.env,
-            live.fresh.caller,
-            id,
-            "data.write",
-          );
-          if (
-            p.artifact.currentVersion !== expectedVersion ||
-            !(await personal(ctx, p))
-          )
-            throw unavailable();
+          const verify = async () => {
+            const live = await currentAuthor(ctx);
+            if (
+              !enabled(ctx, live.flags) ||
+              live.fresh.sessionEpoch !== prior.epoch ||
+              live.fresh.user.id !== prior.owner ||
+              capOfCaller(live.fresh.caller) !== null
+            )
+              throw unavailable();
+            const p = await authorizePage(
+              ctx.env,
+              live.fresh.caller,
+              id,
+              "data.write",
+            );
+            if (
+              p.artifact.currentVersion !== expectedVersion ||
+              !(await personal(ctx, p))
+            )
+              throw unavailable();
+          };
+          await verify();
+          return verify;
         },
         committed(at) {
           createdAt = at;
