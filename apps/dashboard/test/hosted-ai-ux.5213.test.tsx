@@ -1428,10 +1428,16 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
       );
 
       await screen.findByText("Your built-in assistant");
-      expect(screen.getByText("Custom handles coming soon")).toBeTruthy();
-      expect(
-        (screen.getByLabelText("Handle") as HTMLInputElement).readOnly,
-      ).toBe(true);
+      const asstId = document.querySelector(".oa-ai-asst-id");
+      expect(asstId).toBeTruthy();
+      expect(asstId?.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
+      expect(asstId?.textContent?.trim()).toBe("Summon with @Assistant");
+      expect(screen.getAllByText("@Assistant")).toHaveLength(1);
+      expect(screen.queryByLabelText("Handle")).toBeNull();
+      expect(document.querySelector("#oa-assistant-handle")).toBeNull();
+      expect(document.querySelector("#oa-assistant-handle-note")).toBeNull();
+      expect(screen.queryByText("Default")).toBeNull();
+      expect(screen.queryByText("Custom handles coming soon")).toBeNull();
       expect(screen.getAllByText("1 credit / reply")).toHaveLength(2);
       expect(screen.getByText("4 credits / reply")).toBeTruthy();
       expect(screen.getByText("8 credits / reply")).toBeTruthy();
@@ -1455,6 +1461,12 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         [],
       );
       await screen.findByText("Self-hosted AI active");
+      const asstId = document.querySelector(".oa-ai-asst-id");
+      expect(asstId?.querySelector("[data-hosted-ai-mark]")).toBeTruthy();
+      expect(asstId?.textContent?.trim()).toBe("Summon with @Assistant");
+      expect(screen.queryByLabelText("Handle")).toBeNull();
+      expect(screen.queryByText("Default")).toBeNull();
+      expect(screen.queryByText("Custom handles coming soon")).toBeNull();
       expect(document.querySelector("[data-selfhosted-ai-info]")).toBeTruthy();
       assertNoVendorTerms(document.body);
     });

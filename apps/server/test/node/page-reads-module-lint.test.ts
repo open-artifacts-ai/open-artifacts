@@ -380,6 +380,7 @@ const API = [
   "memoryItemForAlwaysOnToggle",
   "mintHostedAiJobCaller",
   "sameConfigActor",
+  "watchCommitGuard",
   "watchTask",
   "watchTasks",
   "widenBounds",

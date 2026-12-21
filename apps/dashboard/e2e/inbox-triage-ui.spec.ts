@@ -751,10 +751,13 @@ for (const vp of [
       if (vp.width >= 1000) {
         await checkAxe(page);
       } else {
+        const barBox = await bulkBar.boundingBox();
+        expect(barBox?.height ?? 0).toBeLessThanOrEqual(46);
         const doneBox = await page
           .locator("[data-inbox-bulk-done]")
           .boundingBox();
-        expect(doneBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+        expect(Math.round(doneBox?.height ?? 0)).toBe(28);
+        await checkAxe(page);
       }
       await saveShot(page, `03-bulk-selection-bar-${vp.label}-${theme}`);
 
@@ -1047,5 +1050,257 @@ for (const input of ["touchstart", "pointerdown", "keydown"]) {
       );
     await resumeMomentum(page);
     await expect(retry).not.toBeInViewport();
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`#5581 mobile 390px single-row bulk bar, 28px faces with 44px hit targets, unclipped snooze menu, and compact adjacent controls (${theme})`, async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(FIXED_NOW);
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const seed = [...withdrawAsks(1), LIVE_2, LIVE_3, AWAY_1, AWAY_2];
+    await mockTriageEnv(page, undefined, seed);
+    await page.goto("/inbox?mock=off");
+
+    const firstAskCb = page.locator('[data-inbox-row-checkbox="ask:c_1"]');
+    await expect(firstAskCb).toBeVisible();
+    await firstAskCb.check();
+
+    const bulkBar = page.locator("[data-inbox-bulk-bar]");
+    await expect(bulkBar).toBeVisible();
+    await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+      "1 selected",
+    );
+
+    // Reported 5 actions: Mark read, Snooze (icon), Mute source (icon), Withdraw, Clear (icon).
+    const readBtn = bulkBar.getByRole("button", { name: "Mark read" });
+    const snoozeBtn = bulkBar.getByRole("button", { name: "Snooze" });
+    const muteBtn = bulkBar.getByRole("button", { name: "Mute source" });
+    const withdrawBtn = bulkBar.getByRole("button", {
+      name: "Withdraw selected asks",
+    });
+    const clearBtn = bulkBar.getByRole("button", { name: "Clear selection" });
+    for (const btn of [readBtn, snoozeBtn, muteBtn, withdrawBtn, clearBtn]) {
+      await expect(btn).toBeVisible();
+    }
+    await expect(snoozeBtn).toHaveAttribute("title", "Snooze");
+    await expect(muteBtn).toHaveAttribute("title", "Mute source");
+    await expect(clearBtn).toHaveAttribute("title", "Clear selection");
+
+    // All 5 actions fit on one single row at 390px with zero horizontal scrolling.
+    const layout = await page.evaluate(() => {
+      const bar = document.querySelector(
+        "[data-inbox-bulk-bar]",
+      ) as HTMLElement;
+      const s = document.querySelector(
+        "[data-inbox-bulk-strip]",
+      ) as HTMLElement;
+      const wrap = document.querySelector(".oa-ib-wrap") as HTMLElement;
+      const buttons = [...bar.querySelectorAll("button")].map((b) => {
+        const r = b.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const topHit = document.elementFromPoint(cx, r.top - 6);
+        const bottomHit = document.elementFromPoint(cx, r.bottom + 6);
+        const isIcon = b.classList.contains("oa-ib-bulk-icon");
+        const leftHit = isIcon ? document.elementFromPoint(r.left - 6, cy) : b;
+        const rightHit = isIcon
+          ? document.elementFromPoint(r.right + 6, cy)
+          : b;
+        return {
+          key:
+            b.getAttribute("aria-label") ?? b.textContent?.trim() ?? "unknown",
+          top: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          isIcon,
+          topHitsSelf: b === topHit || b.contains(topHit),
+          bottomHitsSelf: b === bottomHit || b.contains(bottomHit),
+          leftHitsSelf: b === leftHit || b.contains(leftHit),
+          rightHitsSelf: b === rightHit || b.contains(rightHit),
+        };
+      });
+      return {
+        barHeight: Math.round(bar.getBoundingClientRect().height),
+        stripScrollWidth: s.scrollWidth,
+        stripClientWidth: s.clientWidth,
+        wrapPaddingBottom: Math.round(
+          parseFloat(getComputedStyle(wrap).paddingBottom),
+        ),
+        buttons,
+      };
+    });
+
+    expect(layout.barHeight).toBe(45);
+    expect(layout.stripScrollWidth).toBeLessThanOrEqual(
+      layout.stripClientWidth + 1,
+    );
+    expect(layout.wrapPaddingBottom).toBe(layout.barHeight);
+    expect(new Set(layout.buttons.map((b) => b.top)).size).toBe(1);
+    for (const b of layout.buttons) {
+      expect(b.height, `${b.key} height`).toBe(28);
+      if (b.isIcon) expect(b.width, `${b.key} width`).toBe(28);
+      expect(b.topHitsSelf, `${b.key} top 44px hit area`).toBe(true);
+      expect(b.bottomHitsSelf, `${b.key} bottom 44px hit area`).toBe(true);
+      expect(b.leftHitsSelf, `${b.key} left 44px hit area`).toBe(true);
+      expect(b.rightHitsSelf, `${b.key} right 44px hit area`).toBe(true);
+    }
+    await checkNoOverflow(page, 390);
+    await checkAxe(page);
+
+    // Snooze menu renders outside the scrollable strip, above the bar, inside the viewport.
+    await snoozeBtn.click();
+    const snoozeMenu = page.locator("[data-inbox-snooze-menu]");
+    await expect(snoozeMenu).toBeVisible();
+    await expect(
+      snoozeMenu.locator('[data-inbox-snooze-option="1h"]'),
+    ).toBeFocused();
+    const menuGeom = await page.evaluate(() => {
+      const stripEl = document.querySelector("[data-inbox-bulk-strip]");
+      const barEl = document.querySelector("[data-inbox-bulk-bar]");
+      const menuEl = document.querySelector("[data-inbox-snooze-menu]");
+      const itemEl = menuEl?.querySelector("[role=menuitem]");
+      if (!stripEl || !barEl || !menuEl || !itemEl) {
+        throw new Error("Missing bulk snooze menu elements");
+      }
+      const m = menuEl.getBoundingClientRect();
+      const b = barEl.getBoundingClientRect();
+      return {
+        insideStrip: stripEl.contains(menuEl),
+        aboveBar: m.bottom <= b.top,
+        inViewport:
+          m.left >= 0 && m.right <= 390 && m.top >= 0 && m.bottom <= 844,
+        itemHeight: Math.round(itemEl.getBoundingClientRect().height),
+      };
+    });
+    expect(menuGeom.insideStrip).toBe(false);
+    expect(menuGeom.aboveBar).toBe(true);
+    expect(menuGeom.inViewport).toBe(true);
+    expect(menuGeom.itemHeight).toBeGreaterThanOrEqual(44);
+
+    // ArrowDown cycles options; Escape closes and returns focus to Snooze button.
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      snoozeMenu.locator('[data-inbox-snooze-option="4h"]'),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(snoozeMenu).toBeHidden();
+    await expect(snoozeBtn).toBeFocused();
+
+    // Withdraw confirmation stays readable at 390px with Cancel focused first and Escape restoring focus.
+    await withdrawBtn.click();
+    await expect(bulkBar).toHaveClass(/oa-ib-confirm/);
+    const cancelBtn = bulkBar.getByRole("button", { name: "Cancel" });
+    await expect(cancelBtn).toBeFocused();
+    const confirmGeom = await page.evaluate(() => {
+      const bar = document.querySelector("[data-inbox-bulk-bar]");
+      const confirmBtn = bar?.querySelector("[data-inbox-bulk-confirm]");
+      const cancelEl = bar
+        ? [...bar.querySelectorAll("button")].find(
+            (b) => b.textContent?.trim() === "Cancel",
+          )
+        : null;
+      if (!confirmBtn || !cancelEl) {
+        throw new Error("Missing withdraw confirmation buttons");
+      }
+      const confirmW = confirmBtn.getBoundingClientRect();
+      const cancel = cancelEl.getBoundingClientRect();
+      return {
+        sameRow: Math.abs(confirmW.top - cancel.top) <= 1,
+        withdrawHeight: Math.round(confirmW.height),
+        cancelHeight: Math.round(cancel.height),
+        inViewport: confirmW.right <= 390 && cancel.right <= 390,
+      };
+    });
+    expect(confirmGeom.sameRow).toBe(true);
+    expect(confirmGeom.withdrawHeight).toBe(28);
+    expect(confirmGeom.cancelHeight).toBe(28);
+    expect(confirmGeom.inViewport).toBe(true);
+    await checkNoOverflow(page, 390);
+    await page.keyboard.press("Escape");
+    await expect(withdrawBtn).toBeFocused();
+
+    // Mixed selection (adding a mention brings in Done -> 6 actions): count and Clear stay pinned while only the middle strip scrolls if needed.
+    await page.locator('[data-inbox-row-checkbox="m_live_3"]').check();
+    await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+      "2 selected",
+    );
+    await expect(bulkBar.locator("[data-inbox-bulk-done]")).toBeVisible();
+    const mixedGeom = await page.evaluate(() => {
+      const bar = document.querySelector("[data-inbox-bulk-bar]");
+      const cnt = document.querySelector("[data-inbox-bulk-count]");
+      const stripEl = document.querySelector("[data-inbox-bulk-strip]");
+      const clearEl = document.querySelector("[data-inbox-bulk-clear]");
+      if (!bar || !cnt || !stripEl || !clearEl) {
+        throw new Error("Missing mixed bulk bar elements");
+      }
+      const br = bar.getBoundingClientRect();
+      const cr = cnt.getBoundingClientRect();
+      const sr = stripEl.getBoundingClientRect();
+      const xr = clearEl.getBoundingClientRect();
+      return {
+        barHeight: Math.round(br.height),
+        countLeft: cr.left >= 0 && cr.right <= sr.left + 1,
+        clearRight: xr.left >= sr.right - 1 && xr.right <= 390,
+      };
+    });
+    expect(mixedGeom.barHeight).toBe(45);
+    expect(mixedGeom.countLeft).toBe(true);
+    expect(mixedGeom.clearRight).toBe(true);
+    await checkNoOverflow(page, 390);
+
+    // Clear selection and check adjacent controls compaction (no 40px inflation, no overlapping hit targets).
+    await clearBtn.click();
+    await expect(bulkBar).toHaveCount(0);
+
+    const awayToggle = page.locator("[data-inbox-away-toggle]");
+    const onlyLive = page.locator("[data-inbox-only-live]");
+    await expect(awayToggle).toBeVisible();
+    await expect(onlyLive).toBeVisible();
+    const awayHeights = await page.evaluate(() => {
+      const t = document.querySelector("[data-inbox-away-toggle]");
+      const o = document.querySelector("[data-inbox-only-live]");
+      if (!t || !o) throw new Error("Missing away drawer controls");
+      const tr = t.getBoundingClientRect();
+      const or = o.getBoundingClientRect();
+      return {
+        toggleHeight: Math.round(tr.height),
+        onlyLiveHeight: Math.round(or.height),
+        verticalGap: Math.round(or.top - tr.bottom),
+      };
+    });
+    expect(awayHeights.toggleHeight).toBeLessThanOrEqual(34);
+    expect(awayHeights.onlyLiveHeight).toBe(24);
+    if (awayHeights.verticalGap > 0) {
+      expect(awayHeights.verticalGap).toBeGreaterThanOrEqual(18);
+    }
+
+    // Saved filters "+ Save current filter" is 28px (not 40px) while text inputs remain untouched.
+    await page.locator("[data-inbox-saved-trigger]").click();
+    const newFilterBtn = page.locator("[data-inbox-open-save-form]");
+    await expect(newFilterBtn).toBeVisible();
+    expect(Math.round((await newFilterBtn.boundingBox())?.height ?? 0)).toBe(
+      28,
+    );
+    await newFilterBtn.click();
+    const nameField = page.locator("[data-inbox-save-name]");
+    await expect(nameField).toBeVisible();
+    expect(
+      Math.round((await nameField.boundingBox())?.height ?? 0),
+    ).toBeGreaterThanOrEqual(40);
+    await page.locator("[data-inbox-save-cancel]").click();
+    await page.locator("[data-inbox-saved-trigger]").click();
+
+    // Group toggle is compact (not 40px).
+    await page.locator('[data-inbox-group="page"]').click();
+    await page.locator("[data-inbox-away-toggle]").click();
+    const grpToggle = page.locator(".oa-ib-grp-toggle").first();
+    await expect(grpToggle).toBeVisible();
+    expect(
+      Math.round((await grpToggle.boundingBox())?.height ?? 0),
+    ).toBeLessThanOrEqual(32);
+    await checkNoOverflow(page, 390);
   });
 }
