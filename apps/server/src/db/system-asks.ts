@@ -29,6 +29,7 @@ export function insertSystemAsks(
     (rows[0]?.kind === "assistant_memory_forget" ||
       rows[0]?.kind === "assistant_version_restore" ||
       rows[0]?.kind === "assistant_design_undo" ||
+      rows[0]?.kind === "assistant_trash" ||
       rows[0]?.kind === "assistant_signature" ||
       rows[0]?.kind === "assistant_attachment" ||
       rows[0]?.kind === "assistant_ask_change" ||
@@ -41,11 +42,12 @@ export function insertSystemAsks(
     rows.length === 1 &&
     (rows[0]?.kind === "assistant_version_restore" ||
       rows[0]?.kind === "assistant_design_undo" ||
+      rows[0]?.kind === "assistant_trash" ||
       rows[0]?.kind === "assistant_signature" ||
       rows[0]?.kind === "assistant_attachment" ||
       rows[0]?.kind === "assistant_ask_change" ||
       rows[0]?.kind === "assistant_record_delete")
-      ? `and not exists (select 1 from ask_effects active where active.kind in ('assistant_version_restore','assistant_design_undo','assistant_record_delete','assistant_ask_change','assistant_attachment','assistant_signature')
+      ? `and not exists (select 1 from ask_effects active where active.kind in ('assistant_version_restore','assistant_design_undo','assistant_record_delete','assistant_ask_change','assistant_attachment','assistant_signature','assistant_trash')
       and active.actor_id=json_extract(?1,'$[0].actorId') and active.status='pending'
       and active.expires_at>cast(unixepoch('subsec')*1000 as integer)
       limit 1 offset ${MAX_PENDING_REVISIONS - 1})`
@@ -179,7 +181,7 @@ export function sweepSystemAsks(env: Env, now: number) {
      and ask_ref='system:'||id and coalesce(claim_until,0)<=?5 and expires_at<=?1
      and expires_at<=case kind when 'stream_key_mint' then ?1
        when 'bus_reach_link' then ?2 when 'bus_role_handover' then ?3
-       when 'assistant_memory_forget' then ?2 when 'assistant_version_restore' then ?2 when 'assistant_design_undo' then ?2 when 'assistant_record_delete' then ?2 when 'assistant_ask_change' then ?2 when 'assistant_attachment' then ?2 when 'assistant_signature' then ?2
+       when 'assistant_memory_forget' then ?2 when 'assistant_version_restore' then ?2 when 'assistant_design_undo' then ?2 when 'assistant_record_delete' then ?2 when 'assistant_ask_change' then ?2 when 'assistant_attachment' then ?2 when 'assistant_signature' then ?2 when 'assistant_trash' then ?2
        when 'instance_config_change' then ?3
        when 'held_agent_request' then ?4 end
      order by expires_at limit 1000)`)
@@ -211,12 +213,13 @@ export async function beginPrivateEffect(
   return async (
     state: "completed" | "changed" | "unknown" | "failed",
     version?: number,
+    purgeAt?: string,
   ) => {
     const done = await env.DB.prepare(`update ask_effects set result_json=?1
       where id=?2 and actor_id=?3 and ask_ref=?4 and kind=?5 and payload_json=?6
       and status='committed' and result_json=?7`)
       .bind(
-        JSON.stringify({ ...receipt, result: { state, version } }),
+        JSON.stringify({ ...receipt, result: { state, version, purgeAt } }),
         row.id,
         row.actorId,
         row.askRef,

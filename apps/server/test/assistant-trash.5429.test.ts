@@ -1,8 +1,17 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import {
+  HOSTED_AI_DEFAULT_MODEL,
+  LIMITS,
+  newId,
+  R,
+  SystemAskSchema,
+} from "@oa/shared";
 import { expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import type { HostedAiToolContext } from "../src/ai/tools.js";
+import { proposeTrash } from "../src/ai/trash.js";
 import type { TrashOperation } from "../src/ai/trash-target.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
@@ -17,6 +26,7 @@ import {
 } from "../src/page-reads/index.js";
 import { softDelete, undelete } from "../src/services/artifacts.js";
 import { createSealedFolder } from "../src/services/folders.js";
+import { standaloneSources } from "../src/services/system-ask-inbox.js";
 import { raced } from "./db-race.js";
 import { api, login } from "./helpers.js";
 
@@ -57,7 +67,17 @@ async function pair(hosted = false) {
   const fid = folder.id;
   const read = (operation: TrashOperation, id: string) =>
     reviewedTrashTarget(e, user.id, sessionEpoch, operation, id);
-  return { e, user, sessionEpoch, pid, fid, read, post };
+  return {
+    e,
+    user,
+    sessionEpoch,
+    pid,
+    fid,
+    read,
+    post,
+    session,
+    caller: actor.caller,
+  };
 }
 for (const hosted of [false, true]) {
   it(`pins one private page or empty root folder in each direction (hosted=${hosted})`, async () => {
@@ -402,3 +422,180 @@ for (const event of [
     ).toBeNull();
   });
 }
+async function task(hosted = false) {
+  const f = await pair(hosted);
+  const { e, user, caller, pid, fid, session } = f;
+  const pageId = await f.post("Private task");
+  const ctx: HostedAiToolContext = {
+    user,
+    env: e,
+    caller,
+    agent: hostedAiAgentAttr(),
+    artifactId: pageId,
+    images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+    effects: {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+    },
+  };
+  const propose = (op: TrashOperation) =>
+    proposeTrash(ctx, op, { id: op.endsWith("folder") ? fid : pid });
+  async function stage(op: TrashOperation) {
+    const result = await propose(op);
+    expect(result).toMatchObject({
+      ok: true,
+      output: { status: "confirmation_required" },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/Ideas|Project|approve_once/);
+    const id = await e.DB.prepare(
+      "select id from ask_effects where kind='assistant_trash' and actor_id=? and status='pending'",
+    )
+      .bind(user.id)
+      .first<string>("id");
+    if (!id) throw Error();
+    const get = (cookie = session.cookie) =>
+      api(app, R.systemAsk(id), cookie, {}, e);
+    const card = async () => SystemAskSchema.parse(await (await get()).json());
+    const answer = (optionId = "approve_once", cookie = session.cookie) =>
+      api(
+        app,
+        R.systemAskAnswer(id),
+        cookie,
+        { method: "POST", body: { optionId } },
+        e,
+      );
+    return { id, get, card, answer };
+  }
+  return { ...f, ctx, pageId, propose, stage };
+}
+const windowMs = LIMITS.softDeleteDays * 86400000;
+for (const hosted of [false, true])
+  for (const folder of [false, true]) {
+    it(`requires separate one-use moves and restores with confirmed deadlines (folder=${folder}, hosted=${hosted})`, async () => {
+      const f = await task(hosted);
+      const del = folder ? "trash_folder" : "delete_artifact";
+      const restore = folder ? "restore_folder" : "undelete_artifact";
+      const id = folder ? f.fid : f.pid;
+      const a = await f.stage(del);
+      expect((await f.propose(del)).ok).toBe(false);
+      expect(f.ctx.effects.workspaceWrites).toBe(1);
+      expect((await a.card()).trashReview).toMatchObject({
+        id,
+        version: folder ? null : 1,
+        state: "proposal",
+        operation: del,
+        purgeAt: null,
+        retentionDays: 30,
+      });
+      const other = await login(`${newId()}@x.com`, "member");
+      expect((await a.get(other.cookie)).status).toBe(404);
+      expect((await a.answer("approve_once", other.cookie)).status).toBe(404);
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const answers = await Promise.all([a.answer(), a.answer()]);
+      expect(answers.some((r) => r.ok)).toBe(true);
+      const target = await f.read(restore, id);
+      expect(target?.deletedAt).toBeTruthy();
+      const purgeAt = new Date(
+        (target?.deletedAt ?? 0) + windowMs,
+      ).toISOString();
+      expect((await a.card()).trashReview).toMatchObject({
+        state: "completed",
+        purgeAt,
+      });
+      const b = await f.stage(restore);
+      expect((await b.card()).trashReview).toMatchObject({
+        operation: restore,
+        state: "proposal",
+        purgeAt,
+      });
+      expect((await b.answer()).ok).toBe(true);
+      expect((await b.card()).trashReview).toMatchObject({
+        state: "completed",
+        purgeAt,
+      });
+      await a.answer();
+      expect(await f.read(del, id)).toBeDefined();
+    });
+  }
+it("bounds a restore decision by the actual purge deadline", async () => {
+  const f = await task();
+  await softDelete(f.e, f.user, f.pid);
+  const deadline = Date.now() + 120000;
+  await f.e.DB.prepare("update artifacts set deleted_at=? where id=?")
+    .bind(deadline - windowMs, f.pid)
+    .run();
+  const a = await f.stage("undelete_artifact");
+  const c = await a.card();
+  expect(c.ask.expiresAt).toBe(new Date(deadline).toISOString());
+  expect(c.trashReview?.purgeAt).toBe(c.ask.expiresAt);
+  expect((await a.answer("cancel")).ok).toBe(true);
+  await a.answer();
+  expect((await a.card()).trashReview?.state).toBe("cancelled");
+  expect(await f.read("undelete_artifact", f.pid)).toBeDefined();
+});
+it("refuses a stale target and hides a receipt on loss of the task page", async () => {
+  const f = await task();
+  expect(
+    (await proposeTrash(f.ctx, "delete_artifact", { id: f.pageId })).ok,
+  ).toBe(false);
+  expect(
+    (await proposeTrash(f.ctx, "delete_artifact", { id: f.pid, confirm: true }))
+      .ok,
+  ).toBe(false);
+  const a = await f.stage("trash_folder");
+  await makeFolder(f.e, f.user, { name: "Keep", parentId: f.fid });
+  await a.answer();
+  expect((await a.card()).trashReview?.state).toBe("changed");
+  await softDelete(f.e, f.user, f.pageId);
+  expect((await a.get()).status).toBe(404);
+});
+it("never redispatches a move after losing its committed response", async () => {
+  const f = await task();
+  const a = await f.stage("delete_artifact");
+  let committing = false,
+    dispatches = 0;
+  f.e.DB = new Proxy(f.e.DB, {
+    get(db, k) {
+      if (k === "prepare")
+        return (sql: string) => {
+          if (sql.includes("__trash_cas")) committing = true;
+          return db.prepare(sql);
+        };
+      if (k === "batch")
+        return async (stmts: D1PreparedStatement[]) => {
+          const out = await db.batch(stmts);
+          if (committing) {
+            committing = false;
+            dispatches++;
+            throw new Error("Lost response");
+          }
+          return out;
+        };
+      const v = Reflect.get(db, k, db);
+      return typeof v === "function" ? v.bind(db) : v;
+    },
+  });
+  await a.answer();
+  await a.answer();
+  expect(dispatches).toBe(1);
+  expect((await a.card()).trashReview).toMatchObject({
+    state: "unknown",
+    purgeAt: null,
+  });
+  expect(await f.read("undelete_artifact", f.pid)).toBeDefined();
+});
+it("never exposes or dispatches the proposal with a revoked gate", async () => {
+  const f = await task();
+  const a = await f.stage("trash_folder");
+  const flags = f.e.FLAG_OVERRIDES ?? "";
+  for (const flag of flags.split(",")) {
+    f.e.FLAG_OVERRIDES = flags.replace(flag, flag.replace("true", "false"));
+    expect((await a.get()).status, flag).toBe(404);
+    expect((await a.answer()).status, flag).toBe(404);
+  }
+  f.e.FLAG_OVERRIDES = flags;
+  expect((await a.card()).trashReview?.state).toBe("proposal");
+  expect(await f.read("trash_folder", f.fid)).toBeDefined();
+});

@@ -47,6 +47,7 @@ import {
   streamBinding,
   streamPayload,
   systemId,
+  trashPayload,
   undoPayload,
 } from "./system-ask-bindings.js";
 
@@ -293,6 +294,7 @@ function privatePageEffect<
     | z.infer<typeof restorePayload>
     | z.infer<typeof undoPayload>
     | z.infer<typeof signaturePayload>
+    | z.infer<typeof trashPayload>
     | z.infer<typeof attachmentPayload>
     | z.infer<typeof askChangePayload>
     | z.infer<typeof recordPayload>,
@@ -309,6 +311,10 @@ function privatePageEffect<
       const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
       if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
         conflict();
+      if (row.kind === "assistant_trash") {
+        const { executeApprovedTrash } = await import("../ai/trash.js");
+        return executeApprovedTrash(env, c.user, row);
+      }
       if (row.kind === "assistant_signature") {
         const { executeApprovedSignature } = await import("../ai/signature.js");
         return executeApprovedSignature(env, c.user, row);
@@ -417,6 +423,7 @@ export const systemEffects = {
   assistant_design_undo: privatePageEffect(undoPayload),
   assistant_record_delete: privatePageEffect(recordPayload),
   assistant_signature: privatePageEffect(signaturePayload),
+  assistant_trash: privatePageEffect(trashPayload),
   assistant_attachment: privatePageEffect(attachmentPayload),
   assistant_ask_change: privatePageEffect(askChangePayload),
   assistant_memory_forget: systemEffect(

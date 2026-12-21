@@ -729,6 +729,7 @@ export async function trashFolder(
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();
   }
+  decision?.onTrash?.(T);
   invalidateAskSlotsCacheAll(env);
   // The outbox captures exactly one row per live page. D1 counts trigger
   // writes too, so the page update also counts queued vector deletions.

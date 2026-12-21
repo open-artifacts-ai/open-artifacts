@@ -209,9 +209,27 @@ export const SystemAskSchema = z.object({
     "assistant_record_delete",
     "assistant_ask_change",
     "assistant_signature",
+    "assistant_trash",
     "assistant_attachment",
   ]),
   createdAt: Iso,
+  trashReview: z
+    .strictObject({
+      operation: z.enum([
+        "delete_artifact",
+        "undelete_artifact",
+        "trash_folder",
+        "restore_folder",
+      ]),
+      id: IdSchema,
+      title: z.string(),
+      version: z.int().positive().nullable(),
+      workspace: z.string(),
+      purgeAt: Iso.nullable(),
+      retentionDays: z.int().positive(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
   signatureReview: z
     .strictObject({
       page: attachmentPage,

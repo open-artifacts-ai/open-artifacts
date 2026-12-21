@@ -129,7 +129,12 @@ export async function reviewedTrashTarget(
     return snapshot;
 }
 
-export type TrashDecision = { id: string; payloadJson: string };
+export type TrashDecision = {
+  id: string;
+  payloadJson: string;
+  onDispatch?(): void;
+  onTrash?(at: number): void;
+};
 
 // Every writer keeps its normal authorization, audit and revocation path.
 // Prepend the same fail-closed assertion used for folder moves. A mismatch
@@ -200,6 +205,7 @@ export async function trashBatch(
       decision.payloadJson,
     );
   try {
+    decision.onDispatch?.();
     const [, ...results] = await run([assertion]);
     return results;
   } catch (error) {

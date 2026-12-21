@@ -2214,6 +2214,7 @@ export async function softDelete(
       .first();
     if (live) throw notFound();
   }
+  if (res[0]?.meta.changes) opts.decision?.onTrash?.(now);
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id, env);
   // Includes forget_memory. The delete trigger already durably queued the

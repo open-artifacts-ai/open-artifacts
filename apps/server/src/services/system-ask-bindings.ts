@@ -8,6 +8,7 @@ import {
   type InstanceConfigDiff,
   InstanceConfigDiffSchema,
   InstanceConfigPatchSchema,
+  LIMITS,
   type Member,
   MemoryReviewStateSchema,
   newId,
@@ -20,6 +21,7 @@ import {
 import { z } from "zod";
 import { attachmentTarget } from "../ai/attachment-target.js";
 import { signatureTarget } from "../ai/signature-target.js";
+import { trashTarget } from "../ai/trash-target.js";
 import type { LinkProposalView } from "../bus/link-proposals.js";
 import type { ReachProposalView } from "../bus/reach-proposals.js";
 import {
@@ -112,6 +114,16 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const trashPayload = base
+  .extend({
+    source: z.literal("trash"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: trashTarget,
+  })
+  .refine((p) => p.pageId !== p.target.id);
 export const signaturePayload = base
   .extend({
     source: z.literal("signature"),
@@ -182,6 +194,7 @@ const payloadSchema = z.discriminatedUnion("source", [
   undoPayload,
   recordPayload,
   signaturePayload,
+  trashPayload,
   attachmentPayload,
   askChangePayload,
   configChangePayload,
@@ -216,6 +229,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  trash: {
+    kind: "assistant_trash",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   signature: {
     kind: "assistant_signature",
@@ -297,6 +317,7 @@ function binding(
       payload.source === "restore" ||
       payload.source === "undo" ||
       payload.source === "record" ||
+      payload.source === "trash" ||
       payload.source === "signature" ||
       payload.source === "attachment" ||
       payload.source === "ask_change"
@@ -441,6 +462,31 @@ export function memoryForgetBinding(
   });
 }
 
+export function purgeTime(deletedAt: number) {
+  const at = deletedAt + LIMITS.softDeleteDays * 86400000;
+  if (!Number.isFinite(new Date(at).getTime()))
+    throw new ApiError("conflict", "Invalid restore deadline.");
+  return at;
+}
+export function trashBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof trashPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  const { target } = input;
+  const deadline =
+    target.deletedAt === null ? Infinity : purgeTime(target.deletedAt);
+  if (deadline <= now) throw new ApiError("conflict", "Restore window closed.");
+  return binding(actorId, now, Math.min(now + 15 * 60000, deadline), {
+    ...input,
+    source: "trash",
+    id: newId(),
+    question:
+      target.deletedAt === null
+        ? `Move this ${target.kind} to Trash?`
+        : `Restore this ${target.kind}?`,
+  });
+}
 export function signatureBinding(
   actorId: string,
   input: Omit<
@@ -548,6 +594,7 @@ export function payloadOf(row: SystemRow): Payload {
       (p.source === "restore" ||
       p.source === "undo" ||
       p.source === "record" ||
+      p.source === "trash" ||
       p.source === "signature" ||
       p.source === "attachment" ||
       p.source === "ask_change"
@@ -640,6 +687,33 @@ function undoReview(
   };
 }
 
+function trashReview(
+  p: z.infer<typeof trashPayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["trashReview"]> {
+  const { target: t } = p;
+  const state = reviewState(row);
+  const receipt =
+    state === "completed"
+      ? z.iso
+          .datetime()
+          .safeParse(JSON.parse(row.resultJson ?? "null")?.result?.purgeAt)
+      : null;
+  const purgeAt =
+    t.deletedAt === null
+      ? (receipt?.data ?? null)
+      : new Date(purgeTime(t.deletedAt)).toISOString();
+  return {
+    operation: t.operation,
+    id: t.id,
+    title: t.title,
+    version: t.kind === "page" ? t.version : null,
+    workspace: p.workspace,
+    retentionDays: LIMITS.softDeleteDays,
+    purgeAt,
+    state: state === "completed" && !purgeAt ? "unknown" : state,
+  };
+}
 export function systemCard(row: SystemRow, actor: Member): SystemAsk {
   if (row.actorId !== actor.id) throw new ApiError("not_found", "Not found");
   const p = payloadOf(row);
@@ -651,25 +725,29 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    p.source === "signature"
-      ? p.target.operation.name === "request_signatures"
-        ? "command"
-        : "delete"
-      : p.source === "attachment"
-        ? p.target.after
+    p.source === "trash"
+      ? p.target.deletedAt === null
+        ? "delete"
+        : "command"
+      : p.source === "signature"
+        ? p.target.operation.name === "request_signatures"
           ? "command"
           : "delete"
-        : p.source === "forget" ||
-            p.source === "record" ||
-            p.source === "ask_change"
-          ? "delete"
-          : p.source === "config" ||
-              p.source === "restore" ||
-              p.source === "undo"
+        : p.source === "attachment"
+          ? p.target.after
             ? "command"
-            : "action" in p && (p.action === "clear" || p.action === "unlink")
-              ? "delete"
-              : "share";
+            : "delete"
+          : p.source === "forget" ||
+              p.source === "record" ||
+              p.source === "ask_change"
+            ? "delete"
+            : p.source === "config" ||
+                p.source === "restore" ||
+                p.source === "undo"
+              ? "command"
+              : "action" in p && (p.action === "clear" || p.action === "unlink")
+                ? "delete"
+                : "share";
   const answered = row.status === "committed" || row.status === "cancelled";
   const pick =
     answered && row.decidedAt !== null
@@ -687,6 +765,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "trash" ? { trashReview: trashReview(p, row) } : {}),
     ...(p.source === "signature"
       ? {
           signatureReview: {
@@ -767,6 +846,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
         p.source === "restore" ||
         p.source === "undo" ||
         p.source === "record" ||
+        p.source === "trash" ||
         p.source === "signature" ||
         p.source === "attachment" ||
         p.source === "ask_change") &&
@@ -783,6 +863,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
           p.source === "restore" ||
           p.source === "undo" ||
           p.source === "record" ||
+          p.source === "trash" ||
           p.source === "signature" ||
           p.source === "attachment" ||
           p.source === "ask_change") &&
