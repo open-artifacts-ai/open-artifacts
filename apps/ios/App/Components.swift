@@ -1157,54 +1157,6 @@ struct OAFlowLayout: Layout {
   }
 }
 
-// MARK: - Browser-wrapped text
-
-/// Wrapped body text that breaks lines the way the browser does (greedy, no
-/// orphan avoidance) in fixed CSS line boxes. Use it where a paragraph must
-/// wrap exactly like the DoR; `Text.oaText` is enough for one-line text.
-struct OAText: UIViewRepresentable {
-  let text: String
-  var size: CGFloat = 13.5
-  var css = 400
-  var lineHeight = OA.lineHeight
-  var color: Color = OA.text
-  var alignment: NSTextAlignment = .natural
-
-  func makeUIView(context: Context) -> UILabel {
-    let label = UILabel()
-    label.numberOfLines = 0
-    label.backgroundColor = .clear
-    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    label.setContentHuggingPriority(.required, for: .vertical)
-    return label
-  }
-
-  func updateUIView(_ label: UILabel, context: Context) {
-    let font = UIFont.oa(size, css: css)
-    let line = size * lineHeight
-    let style = NSMutableParagraphStyle()
-    style.minimumLineHeight = line
-    style.maximumLineHeight = line
-    style.lineBreakMode = .byWordWrapping
-    style.lineBreakStrategy = []
-    style.alignment = alignment
-    label.attributedText = NSAttributedString(string: text, attributes: [
-      .font: font,
-      .foregroundColor: UIColor(color),
-      .paragraphStyle: style,
-      // A fixed line height sets glyphs on the line's bottom; lift them to the centre.
-      .baselineOffset: (line - font.lineHeight) / 2,
-    ])
-  }
-
-  func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
-    let width = proposal.width ?? .greatestFiniteMagnitude
-    let fit = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-    let lines = max(1, (fit.height / (size * lineHeight)).rounded())
-    return CGSize(width: min(fit.width, width), height: lines * size * lineHeight)
-  }
-}
-
 // MARK: - Empty / error state
 
 /// A centered empty / error state: 52pt tile, 18/700 title, 13.5 message

@@ -15,16 +15,30 @@ public struct DictationState: Sendable, Equatable {
     case failed(String)
   }
 
+  public enum DeniedReason: Sendable, Equatable {
+    case microphone
+    case speech
+    case restricted
+  }
+
   public static let barCount = 7
 
   public private(set) var phase: Phase = .idle
   /// What was in the composer before this dictation began.
   public private(set) var base = ""
+  /// Earlier speech segments committed when the recognizer resets after a pause.
+  private var committedTranscript = ""
+  /// The recognizer's current streaming segment for this run.
+  private var activeSegment = ""
   /// The recognizer's best transcription for the current run.
   public private(set) var transcript = ""
   /// The editable text (base + transcript), what Post sends.
   public var text = ""
   public private(set) var elapsed: TimeInterval = 0
+  /// Optional non-error status note shown in review (interruption, route change, silence, limit).
+  public private(set) var notice: String? = nil
+  /// Which permission blocked dictation when `phase == .denied`.
+  public private(set) var deniedReason: DeniedReason? = nil
   /// The last levels, 0...1, oldest first, for the waveform.
   public private(set) var levels: [Double] = Array(repeating: 0, count: barCount)
 
@@ -47,9 +61,13 @@ public struct DictationState: Sendable, Equatable {
 
   public mutating func begin(base: String) {
     self.base = base
+    committedTranscript = ""
+    activeSegment = ""
     transcript = ""
     text = base
     elapsed = 0
+    notice = nil
+    deniedReason = nil
     levels = Array(repeating: 0, count: Self.barCount)
     phase = .requestingPermission
   }
@@ -59,15 +77,27 @@ public struct DictationState: Sendable, Equatable {
     begin(base: text)
   }
 
-  public mutating func permission(granted: Bool) {
+  public mutating func permission(granted: Bool, reason: DeniedReason? = nil) {
     guard phase == .requestingPermission else { return }
-    phase = granted ? .listening : .denied
+    if granted {
+      deniedReason = nil
+      phase = .listening
+    } else {
+      deniedReason = reason
+      phase = .denied
+    }
   }
 
   public mutating func partial(_ words: String) {
     guard phase == .listening else { return }
-    transcript = words
-    text = Self.compose(base: base, transcript: words)
+    let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    if !activeSegment.isEmpty, Self.isSegmentReset(previous: activeSegment, incoming: trimmed) {
+      committedTranscript = Self.compose(base: committedTranscript, transcript: activeSegment)
+    }
+    activeSegment = trimmed
+    transcript = Self.compose(base: committedTranscript, transcript: activeSegment)
+    text = Self.compose(base: base, transcript: transcript)
   }
 
   public mutating func level(_ value: Double) {
@@ -81,31 +111,38 @@ public struct DictationState: Sendable, Equatable {
     elapsed = seconds
   }
 
-  /// Stop & edit (also when the recognizer finishes on its own).
-  public mutating func stop() {
+  /// Stop & edit (also when the recognizer finishes or audio is interrupted).
+  public mutating func stop(notice: String? = nil) {
     guard phase == .listening || phase == .requestingPermission else { return }
+    self.notice = notice
     phase = .review
     levels = Array(repeating: 0, count: Self.barCount)
   }
 
   /// The recognizer finished or errored on its own. An error with nothing
   /// heard is a failure (with Type instead); otherwise keep the words to edit.
-  public mutating func recognizerEnded(error: Bool) {
+  public mutating func recognizerEnded(error: Bool, message: String? = nil, notice: String? = nil) {
     guard phase == .listening else { return }
     if error && transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      phase = .failed("No speech was transcribed. Check your connection and try again, or type instead.")
+      self.notice = nil
+      phase = .failed(message ?? "No speech was transcribed. Check your connection and try again, or type instead.")
       levels = Array(repeating: 0, count: Self.barCount)
     } else {
-      stop()
+      stop(notice: notice)
     }
   }
 
   public mutating func fail(_ message: String) {
+    notice = nil
+    levels = Array(repeating: 0, count: Self.barCount)
     phase = .failed(message)
   }
 
   /// "Type instead": keep whatever text there is, editable, with no mic.
   public mutating func typeInstead() {
+    notice = nil
+    deniedReason = nil
+    levels = Array(repeating: 0, count: Self.barCount)
     phase = .review
   }
 
@@ -140,19 +177,53 @@ public struct DictationState: Sendable, Equatable {
 
   private mutating func prepend(_ tag: String) {
     if phase == .listening {
-      base = base.isEmpty ? tag : "\(tag) \(base)"
+      base = base.isEmpty ? "\(tag) " : "\(tag) \(base)"
       text = Self.compose(base: base, transcript: transcript)
     } else {
       text = text.isEmpty ? "\(tag) " : "\(tag) \(text)"
     }
   }
 
+  /// Combine the pre-dictation base with the live transcript while preserving
+  /// leading, internal, and trailing whitespace in `base` so committed
+  /// `CommentDraft.Token` UTF-16 ranges stay intact across updates.
   public static func compose(base: String, transcript: String) -> String {
-    let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
     let t = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-    if b.isEmpty { return t }
-    if t.isEmpty { return b }
-    return "\(b) \(t)"
+    if base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return t.isEmpty ? base : t
+    }
+    if t.isEmpty { return base }
+    if base.last?.isWhitespace == true {
+      return base + t
+    }
+    return "\(base) \(t)"
+  }
+
+  /// Detect when `SFSpeechRecognizer` resets its hypothesis to a brand-new
+  /// clause after a mid-utterance pause, while allowing normal prefix
+  /// extensions, capitalization/punctuation edits, and word-level revisions.
+  public static func isSegmentReset(previous: String, incoming: String) -> Bool {
+    let prev = normalizedWords(previous)
+    let next = normalizedWords(incoming)
+    guard prev.count >= 2, !next.isEmpty else { return false }
+    if prev[0] == next[0] { return false }
+    if prev[0].count >= 3, next[0].count >= 3,
+       prev[0].hasPrefix(next[0]) || next[0].hasPrefix(prev[0]) {
+      return false
+    }
+    if prev.count <= 3, next.count == 1, next[0].contains(where: \.isNumber) {
+      return false
+    }
+    let overlap = Set(prev).intersection(next).count
+    if overlap * 2 >= prev.count { return false }
+    return true
+  }
+
+  private static func normalizedWords(_ text: String) -> [String] {
+    text.split(whereSeparator: \.isWhitespace).compactMap { word in
+      let cleaned = word.lowercased().trimmingCharacters(in: .punctuationCharacters)
+      return cleaned.isEmpty ? nil : cleaned
+    }
   }
 
   /// Map an RMS power in decibels (about -60...0) to 0...1.
