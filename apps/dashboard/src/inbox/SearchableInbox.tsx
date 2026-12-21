@@ -2659,7 +2659,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   };
 
   const allPillCount = viewCountFor("needs_you");
-  const recover = useWatchRecovery().filter(
+  const recovery = useWatchRecovery();
+  const recover = recovery.items.filter(
     (m) =>
       state.scope === "needs_you" &&
       !state.q.trim() &&
@@ -4271,6 +4272,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   <div className="oa-ib-row-body" style={{ gridColumn: 3 }}>
                     <WatchRecovery
                       marker={m}
+                      onHidden={() => recovery.hide(m)}
                       terminal={(c) => <PrivateReview systemAsk={c} />}
                     />
                   </div>

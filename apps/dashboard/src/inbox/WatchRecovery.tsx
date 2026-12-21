@@ -46,10 +46,15 @@ export function useWatchRecovery() {
   const search = useFlag("ai.tool_search");
   const system = useFlag("asks.system");
   const enabled = host && author && reads && watches && search && system;
-  return useMemo(
+  const found = useMemo(
     () => (owner && enabled ? markers(owner) : []),
     [owner, enabled],
   );
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  return {
+    items: found.filter((m) => !hidden.has(key(m))),
+    hide: (m: Marker) => setHidden((old) => new Set(old).add(key(m))),
+  };
 }
 type Phase =
   | "reload"
@@ -61,8 +66,10 @@ type Phase =
 export function WatchRecovery({
   marker,
   terminal,
+  onHidden,
 }: {
   marker: Marker;
+  onHidden: () => void;
   terminal: (card: SystemAsk) => React.ReactNode;
 }) {
   const { id, owner, stop } = marker;
@@ -76,6 +83,7 @@ export function WatchRecovery({
   function clear(p: Phase) {
     trackWatch(marker, false);
     setPhase(p);
+    if (p === "hidden") onHidden();
   }
   async function check() {
     if (request.current || end) return;

@@ -440,7 +440,8 @@ function ForYouPanel({
     }
   }, []);
   const readAll = useReadAll();
-  const recover = useWatchRecovery().filter(
+  const recovery = useWatchRecovery();
+  const recover = recovery.items.filter(
     (m) =>
       ![...data.needsYou, ...data.later, ...data.updates].some(
         (x) => x.systemAsk?.id === m.id,
@@ -593,6 +594,7 @@ function ForYouPanel({
                 <div className="col-start-2 min-w-0">
                   <WatchRecovery
                     marker={m}
+                    onHidden={() => recovery.hide(m)}
                     terminal={(c) => <PrivateReview systemAsk={c} />}
                   />
                 </div>
@@ -604,10 +606,10 @@ function ForYouPanel({
           <p className="m-0 px-[18px] py-4 text-center text-[15.5px] font-semibold">
             Nothing is waiting on you.
           </p>
-        ) : (
+        ) : needsYou.length > 0 ? (
           // The server's order: waiting, then approval, then plain; longest wait first.
           <ul className="m-0 list-none p-0">{needsYou.map((x) => row(x))}</ul>
-        )}
+        ) : null}
       </section>
       <section aria-labelledby="oa-fy-updates">
         <h3 className={GROUP}>

@@ -609,7 +609,8 @@ function matches(review: Review, next: SystemAsk, manual?: WatchChoice) {
 }
 export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const user = useMePassiveQuery().data?.user?.id;
-  const recover = useWatchRecovery().find((m) => m.id === card.id);
+  const drop = useDropItem();
+  const recover = useWatchRecovery().items.find((m) => m.id === card.id);
   const host = useFlag("agents.hosted_ai");
   const search = useFlag("ai.tool_search");
   const author = useFlag("ai.guarded_authoring");
@@ -685,6 +686,7 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
       <WatchRecovery
         key={card.id}
         marker={recover}
+        onHidden={() => drop(`system:${card.id}`)}
         terminal={(c) => <PrivateReview systemAsk={c} />}
       />
     );
