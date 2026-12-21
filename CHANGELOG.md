@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.603.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.602.0...v0.603.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** store per-member credit limits and preserve existing balances ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5582](https://github.com/open-artifacts-ai/open-artifacts/issues/5582)) ([cfd637d](https://github.com/open-artifacts-ai/open-artifacts/commit/cfd637de21d3aa653d7a594c77ea5d58b2dd91d2))
+
 ## [0.602.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.601.0...v0.602.0) (2026-12-21)
 
 
