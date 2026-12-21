@@ -411,8 +411,22 @@ describe("anonymous access", () => {
     const r = await put(id, viewer, "c", 1);
     expect(r.status).toBe(403);
     expect((await errOf(r)).code).toBe("data_editors_only");
-    // A guest is view-only on every install (parity 2): no data write at all.
-    expect((await put(id, guest, "c", 1)).status).toBe(404);
+    // Self-hosted guest without Editor share gets 403 data_editors_only;
+    // HOSTED=1 guest stays capped (404).
+    const gView = await put(id, guest, "c", 1);
+    expect(gView.status).toBe(403);
+    expect((await errOf(gView)).code).toBe("data_editors_only");
+    expect(
+      (
+        await api(
+          app,
+          R.dataDoc(id, "c", "c"),
+          guest.cookie,
+          { method: "PUT", body: 1 },
+          { ...env, HOSTED: "1" },
+        )
+      ).status,
+    ).toBe(404);
     const share = await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
       body: { email: viewer.email, role: "viewer" },
@@ -637,12 +651,30 @@ describe("shares", () => {
     });
     expect(s.status).toBe(200);
     expect((await put(id, viewer, "a", 1)).status).toBe(200);
-    // A guest with the same share stays view-only (parity 2).
+    // On HOSTED=1 a guest with a Viewer share stays view-only (404); on
+    // self-hosted (uncapped), a Viewer share writes on dataWriters "viewers"
+    // until revoked, then gets 404.
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
       body: { email: guest.email, role: "viewer" },
     });
-    expect((await put(id, guest, "a", 1)).status).toBe(404);
+    expect(
+      (
+        await api(
+          app,
+          R.dataDoc(id, "c", "a"),
+          guest.cookie,
+          { method: "PUT", body: 1 },
+          { ...env, HOSTED: "1" },
+        )
+      ).status,
+    ).toBe(404);
+    expect((await put(id, guest, "a", 1)).status).toBe(200);
+    const delGuest = await api(app, R.share(id, guest.email), owner.cookie, {
+      method: "DELETE",
+    });
+    expect(delGuest.status).toBe(204);
+    expect((await put(id, guest, "a", 2)).status).toBe(404);
     const del = await api(app, R.share(id, viewer.email), owner.cookie, {
       method: "DELETE",
     });

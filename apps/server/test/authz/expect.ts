@@ -472,7 +472,7 @@ export function orgExpected(
   return world?.hostedOnly && !world.hosted ? "deny" : v;
 }
 
-/** Routes gated by `{ user: true }` whose service enforces personal-space ownership (never guests). */
+/** Routes gated by `{ user: true }` whose handler/service enforces member-only boundaries (never guests). */
 const TEAM_ONLY_USER_WRITES = new Set([
   "POST /api/v1/folders",
   "PATCH /api/v1/folders/:id",
@@ -488,6 +488,13 @@ const TEAM_ONLY_USER_WRITES = new Set([
   "POST /api/v1/folder-project-links/backfill",
   "DELETE /api/v1/folder-project-links",
   "POST /api/v1/folders/merge/undo",
+  "POST /api/v1/me/agent-listens",
+  "PATCH /api/v1/tokens/:id",
+  "PATCH /api/v1/oauth-clients/:grantId",
+  "POST /api/v1/me/inbox/filters",
+  "PATCH /api/v1/me/inbox/filters/:id",
+  "DELETE /api/v1/me/inbox/filters/:id",
+  "POST /api/v1/me/inbox/bulk",
 ]);
 
 /** orgExpected's route guard and every rule after it, on any world. */

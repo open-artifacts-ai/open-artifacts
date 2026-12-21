@@ -489,6 +489,7 @@ export function mountArtifacts(app: AppType): void {
   // #1499: same-space page move into/out of a folder (no spaces/plan gate in My Artifacts).
   app.post(`${ARTIFACT}/folder`, async (c) => {
     const user = requireUser(c);
+    if (isGuestRole(user.role)) throw notFound();
     const id = idParam(c);
     const body = await cappedJson(
       c,

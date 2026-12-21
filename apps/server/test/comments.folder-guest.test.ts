@@ -91,7 +91,7 @@ describe("a guest's comment list through a page row and a folder row", () => {
     expect(await mineEditable(id)).toBe(true);
   });
 
-  it("a folder Editor row alone leaves a guest read-only", async () => {
+  it("a folder Editor row alone: self-hosted guest posts and edits own comment; HOSTED=1 stays read-only", async () => {
     const { id, folder } = await pageInFolder();
     await insertShareRow({
       resourceId: folder,
@@ -99,12 +99,25 @@ describe("a guest's comment list through a page row and a folder row", () => {
       role: "editor",
       createdBy: owner.userId,
     });
+    const hosted = { ...env, HOSTED: "1" };
+    // Hosted (HOSTED=1): capped read-only even with a folder Editor row.
+    const rHosted = await api(
+      app,
+      R.comments(id),
+      guest.cookie,
+      { method: "POST", body: { anchor: { kind: "note" }, body: "no" } },
+      hosted,
+    );
+    expect(rHosted.status).toBe(404);
+    expect((await api(app, R.comments(id), guest.cookie, {}, hosted)).status).toBe(
+      200,
+    );
+    // Self-hosted (#5619): folder Editor row allows commenting and editing own comment.
     const r = await call(id, {
       method: "POST",
-      body: { anchor: { kind: "note" }, body: "no" },
+      body: { anchor: { kind: "note" }, body: "yes" },
     });
-    expect(r.status).toBe(404);
-    // Read-only: it reads the list, and the own-comment edit rights stay off.
-    expect((await call(id)).status).toBe(200);
+    expect(r.status).toBe(201);
+    expect(await mineEditable(id)).toBe(true);
   });
 });

@@ -374,14 +374,28 @@ describe("inline edit live sync room (#4143 slice 3)", () => {
       );
       expect(commenterRes.status).toBe(403);
 
-      // Guest (even with editor share) -> 403/404 rejected
-      const guestRes = await sendReq(
+      // Hosted (HOSTED=1): guest (even with editor share) -> 403/404 rejected
+      const hostedGuestRes = await sendReq(
+        { ...env, HOSTED: "1" },
+        R.inlineEditWs(htmlId),
+        guest.cookie,
+        { upgrade: true },
+      );
+      expect([403, 404]).toContain(hostedGuestRes.status);
+
+      // Self-hosted (#5619): guest with explicit editor share connects (101)
+      const selfHostedGuestRes = await sendReq(
         env,
         R.inlineEditWs(htmlId),
         guest.cookie,
         { upgrade: true },
       );
-      expect([403, 404]).toContain(guestRes.status);
+      expect(selfHostedGuestRes.status).toBe(101);
+      expect(selfHostedGuestRes.webSocket).toBeDefined();
+      const guestSock = wrapSocket(selfHostedGuestRes.webSocket as WebSocket);
+      await guestSock.waitFor("hello");
+      guestSock.close(1000, "done");
+      await guestSock.closed;
 
       // Read-only PAT -> 403 insufficient_scope
       const roRes = await sendReq(

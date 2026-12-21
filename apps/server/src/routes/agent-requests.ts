@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { interactiveSession, requireUser } from "../auth/authz.js";
+import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
@@ -140,6 +141,7 @@ export function mountAgentRequests(app: AppType): void {
   });
   app.post(R.agentListens, async (c) => {
     const user = member(c);
+    if (isGuestRole(user.role)) throw new ApiError("not_found", "Not found");
     const body = await jsonBody(c, ListenAddBodySchema);
     return c.json(await addListens(c.env, user.id, body));
   });

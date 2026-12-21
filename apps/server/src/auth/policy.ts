@@ -459,14 +459,14 @@ function uncapped(i: DecisionInput): AccessLevel | null {
   // A commenter reads and opens like a viewer; comments.write tells them apart.
   const shareRole = stored === "commenter" ? "viewer" : stored;
   if (deleted) {
-    // Trash is for those who can undelete: never capped callers.
-    if (i.allowDeleted !== true || capped) return null;
+    // Trash is for those who can undelete: never capped callers or guests.
+    if (i.allowDeleted !== true || capped || !member) return null;
     if (ownPersonal) return "owner";
     if (spaceRole === "manager") return "manager";
     return null;
   }
-  if (ownPersonal) return "owner";
-  if (spaceRole === "manager") return "manager";
+  if (ownPersonal) return member ? "owner" : "viewer";
+  if (spaceRole === "manager") return member ? "manager" : "editor";
   const best = maxRole(spaceRole, shareRole);
   if (best === "editor") return "editor";
   if (best === "viewer") return "viewer";

@@ -465,12 +465,12 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
     );
     expect(copyRes.status).toBe(404);
 
-    // Cannot create personal folder -> 403
+    // Cannot create personal folder -> 404 (refused at route gate before body parse)
     const makeFld = await req(SELF_HOSTED, R.folders, guestEditor.cookie, {
       method: "POST",
       body: { name: "Guest Folder" },
     });
-    expect(makeFld.status).toBe(403);
+    expect(makeFld.status).toBe(404);
 
     // Self-hosted guest Editor cannot unlink an artifact's linked agent -> 403
     const unlinkRes = await req(
@@ -570,7 +570,7 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
       createPage: false,
     });
 
-    // Rename, trash, restore, move, merge, share, artifact-folder all refused (403/404)
+    // Rename, trash, restore, move, merge, share, artifact-folder all refused (404)
     expect(
       (
         await req(SELF_HOSTED, R.folder(f1), guestEditor.cookie, {
@@ -578,21 +578,21 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
           body: { name: "Renamed" },
         })
       ).status,
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (
         await req(SELF_HOSTED, R.trashFolder(f1), guestEditor.cookie, {
           method: "POST",
         })
       ).status,
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (
         await req(SELF_HOSTED, R.restoreFolder(trashedF), guestEditor.cookie, {
           method: "POST",
         })
       ).status,
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (
         await req(SELF_HOSTED, R.moveFolder(f1), guestEditor.cookie, {
@@ -600,7 +600,7 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
           body: { parentId: f2 },
         })
       ).status,
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (
         await req(SELF_HOSTED, R.mergeFolder(f1), guestEditor.cookie, {
@@ -608,7 +608,7 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
           body: { targetFolderId: f2 },
         })
       ).status,
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (
         await req(SELF_HOSTED, R.folderShares(f1), guestEditor.cookie, {
@@ -616,7 +616,7 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
           body: { email: owner.email, role: "viewer" },
         })
       ).status,
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (
         await req(
@@ -626,7 +626,7 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
           { method: "POST", body: { folderId: f1 } },
         )
       ).status,
-    ).toBe(403);
+    ).toBe(404);
 
     // Project links refused (403/404) and list returns empty
     expect([403, 404]).toContain(

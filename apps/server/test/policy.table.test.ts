@@ -223,7 +223,7 @@ describe("decide: decision table rows", () => {
       ),
     ).toBe("viewer");
   });
-  it("guest mapped manager is capped at viewer", () => {
+  it("guest mapped manager is capped at viewer when capped, editor when uncapped (never manager)", () => {
     expect(
       decide(
         with_({
@@ -233,6 +233,45 @@ describe("decide: decision table rows", () => {
         }),
       ),
     ).toBe("viewer");
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          spaceRole: "manager",
+        }),
+      ),
+    ).toBe("editor");
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          spaceRole: "manager",
+          artifact: { ...base.artifact, deleted: true },
+          allowDeleted: true,
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          artifact: personal(ME),
+        }),
+      ),
+    ).toBe("viewer");
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          artifact: personal(ME, { deleted: true }),
+          allowDeleted: true,
+        }),
+      ),
+    ).toBeNull();
   });
   it("restricted owner of a personal artifact is capped at viewer", () => {
     expect(decide(with_({ cap: "restricted", artifact: personal(ME) }))).toBe(
