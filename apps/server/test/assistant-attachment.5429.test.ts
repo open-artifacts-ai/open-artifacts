@@ -1,10 +1,12 @@
 import { env } from "cloudflare:workers";
 import { HOSTED_AI_DEFAULT_MODEL, newId, R, SystemAskSchema } from "@oa/shared";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { proposeAttachment } from "../src/ai/attachment.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
@@ -16,7 +18,11 @@ import {
   mintHostedAiJobCaller,
   reviewedAttachment,
 } from "../src/page-reads/index.js";
-import { standaloneSources } from "../src/services/system-ask-inbox.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
+import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -332,6 +338,7 @@ it.each([false, true])(
       false,
     );
     const c = await f.stage(null);
+    expect((await c.card()).ask.question).toBe("Clear this link’s label?");
     expect((await c.card()).attachmentReview).toMatchObject({
       before: { label: "No label" },
       after: { label: null },
@@ -430,4 +437,114 @@ it("treats a malformed or mismatched payload as a clean refusal", async () => {
     .bind(f.pid)
     .run();
   expect(await f.read()).toBeUndefined();
+});
+
+describe("attachment routing (#5429)", () => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)(
+    "stages through search and shows the review only in the owner's interactive Inbox (hosted=%s, detach=%s)",
+    async (hosted, detach) => {
+      const f = await fixture(hosted);
+      const name = detach ? "detach_artifact" : "attach_artifact";
+      if (detach)
+        expect(
+          await (await f.authorize({ label: "secret label" })).apply(),
+        ).toBe(true);
+      const catalog = turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []);
+      expect(catalog.allowed.has(name)).toBe(true);
+      expect(catalog.inline.has(name)).toBe(false);
+      const output: string[] = [];
+      const calls = [
+        { name: "search_tools", arguments: { query: name, source: "oa" } },
+        {
+          name: "call_tool",
+          arguments: {
+            name,
+            source: "oa",
+            args: {
+              parentId: f.pid,
+              artifactId: f.cid,
+              ...(detach ? {} : { label: "secret label" }),
+            },
+          },
+        },
+      ];
+      const AI = {
+        async run(
+          _model: string,
+          input: { messages: Array<{ role: string; content: string }> },
+        ) {
+          const results = input.messages.filter((m) => m.role === "tool");
+          if (results.length)
+            output.push(results[results.length - 1]?.content ?? "");
+          const call = calls.shift();
+          if (!call)
+            return { response: "Review the request in your private Inbox." };
+          return {
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: newId(),
+                      type: "function",
+                      function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.arguments),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      } as unknown as Ai;
+      const turn = await runHostedAiTurn({
+        user: f.user,
+        caller: f.ctx.caller,
+        env: { ...f.e, AI, ASSISTANT_AGENT: undefined },
+        entryPoint: "doc_ask",
+        artifactId: f.pid,
+        prompt: "Please request review of this change.",
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(output[0]).toContain(name);
+      expect(output[1]).toContain("confirmation_required");
+      expect(output[1]).not.toMatch(/secret label|Notes|Project/);
+      const inbox = (who = f.user) =>
+        systemInboxItems(f.e, who, [], [], Date.now(), "details");
+      const rows = await inbox();
+      expect(rows).toHaveLength(1);
+      const item = rows[0];
+      expect(item?.systemAsk?.attachmentReview?.parent.id).toBe(f.pid);
+      expect(item?.artifact).toBeNull();
+      expect(item?.systemAsk?.attachmentReview?.child.id).toBe(f.cid);
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const other = await login(`other-${newId()}@x.com`, "member");
+      const stranger = await getUser(f.e, other.userId);
+      if (!stranger) throw new Error("Missing member");
+      expect(await inbox(stranger)).toEqual([]);
+      expect(!!(await f.read())?.before).toBe(detach);
+      const flags = f.e.FLAG_OVERRIDES ?? "";
+      for (const key of flags.split(",")) {
+        f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
+        expect(
+          turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(
+            name,
+          ),
+        ).toBe(false);
+        expect(await inbox()).toEqual([]);
+      }
+    },
+  );
 });

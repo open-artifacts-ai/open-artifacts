@@ -426,7 +426,9 @@ export function attachmentBinding(
     question: !input.target.before
       ? "Link this existing page?"
       : input.target.after
-        ? "Change this link’s label?"
+        ? input.target.after.label === null
+          ? "Clear this link’s label?"
+          : "Change this link’s label?"
         : "Remove this link?",
   });
 }

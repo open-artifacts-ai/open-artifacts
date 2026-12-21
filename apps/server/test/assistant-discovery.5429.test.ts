@@ -25,6 +25,7 @@ const enabled = [
   "asks.system",
   "artifacts.streams",
   "artifacts.esigning",
+  "artifacts.attachments",
   "docs.enabled",
   "design.enabled",
   "folders.bulk_mcp_move",
@@ -71,8 +72,6 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // them. Track unfinished #5429 adapters here, never in the disk exclusions.
 // Remove each entry when its guarded route lands. New gaps fail this test.
 const pending = new Set([
-  "attach_artifact",
-  "detach_artifact",
   "request_signatures",
   "withdraw_signature_request",
   "trash_folder",

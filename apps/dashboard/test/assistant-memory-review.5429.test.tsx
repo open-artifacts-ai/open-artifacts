@@ -53,6 +53,7 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "memory.enabled": true,
       "ai.workspace_reads": true,
       "design.enabled": true,
+      "artifacts.attachments": true,
       [off]: false,
     },
   });
@@ -771,3 +772,119 @@ it.each([
       .textContent,
   ).toBe("");
 });
+
+function linkFixture(
+  mode: "link" | "change" | "clear" | "remove" = "change",
+): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "attachment_La7kP2s8mQ4zV6tN",
+    kind: "assistant_attachment",
+    ask: {
+      ...base.ask,
+      options: [
+        {
+          id: "approve_once",
+          label: "Approve once",
+          action: mode === "remove" ? "delete" : "command",
+        },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+    attachmentReview: {
+      workspace: "acme.open-artifacts.app",
+      state: "proposal",
+      parent: { id: "L4qZ7eN8uS6jH3cP", title: "Launch", version: 12 },
+      child: { id: "U7jd4LzQ8fK5x3aB", title: "<script>Notes", version: 7 },
+      before:
+        mode === "link" ? null : { label: mode === "clear" ? "Notes" : null },
+      after:
+        mode === "remove"
+          ? null
+          : { label: mode === "clear" ? null : "No label" },
+    },
+  };
+}
+it.each(["link", "change", "remove", "clear"] as const)(
+  "shows exactly the reviewed pages and label states for %s",
+  async (mode) => {
+    const card = linkFixture(mode);
+    const r = card.attachmentReview;
+    if (!r) throw Error();
+    const receipt: SystemAsk = {
+      ...card,
+      ask: {
+        ...card.ask,
+        closed: true,
+        answer: {
+          by: owner,
+          typed: true,
+          at: new Date().toISOString(),
+          optionId: "approve_once",
+          yes: true,
+        },
+      },
+      attachmentReview: { ...r, state: "completed" },
+    };
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+    const view = mount(card);
+    for (const text of [
+      r.parent.id,
+      r.child.id,
+      r.child.title,
+      "Request La7kP2s8mQ4zV6tN",
+      mode === "link" ? "No link" : "No label",
+      mode === "remove"
+        ? "No link"
+        : mode === "clear"
+          ? "Clear this link’s label?"
+          : "“No label”",
+    ])
+      expect(view.container.textContent).toContain(text);
+    expect(view.container.querySelector("script,a")).toBeNull();
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    await screen.findByText("Action completed");
+    if (mode === "clear")
+      expect(view.container.textContent).toContain(
+        "Label cleared. The link and both pages were kept.",
+      );
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);
+it.each(["before", "after", "parent", "child", "title", "workspace"])(
+  "refuses a link receipt with a changed %s",
+  async (key) => {
+    const card = linkFixture();
+    const next = structuredClone(card);
+    const r = next.attachmentReview;
+    if (!r) throw Error();
+    if (key === "parent") r.parent.version++;
+    if (key === "child") r.child.id = "L4qZ7eN8uS6jH3cP";
+    if (key === "title") r.child.title = "Changed";
+    if (key === "before") r.before = null;
+    if (key === "after") r.after = { label: "Changed" };
+    if (key === "workspace") r.workspace = "example.test";
+    vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+      systemAsk: next,
+      result: {},
+    });
+    const view = mount(card);
+    fireEvent.click(screen.getByText("Approve once"));
+    await waitFor(() => expect(view.container.textContent).toBe(""));
+  },
+);
+it.each([
+  "artifacts.attachments",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "asks.system",
+])("hides link review without %s", (flag) =>
+  expect(mount(linkFixture(), "owner", flag).container.textContent).toBe(""),
+);
