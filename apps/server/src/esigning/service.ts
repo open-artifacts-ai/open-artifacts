@@ -135,11 +135,12 @@ export interface ManifestFileEntry {
  * - Single-file versions: contentHash is the exact SHA-256 of the raw R2 bytes (matches `sha256sum`).
  * - Multi-file versions: contentHash is SHA-256(canonicalJson({ format: "oa-manifest-v1", files })).
  */
-async function computeVersionContentHash(
+export async function computeVersionContentHash(
   env: Env,
   caller: Caller,
   artifactId: string,
   requestedVersion?: number,
+  budget?: { files: number; bytes: number },
 ): Promise<{
   version: number;
   manifestJson: string;
@@ -151,6 +152,7 @@ async function computeVersionContentHash(
     caller,
     artifactId,
     requestedVersion,
+    budget,
   );
   const manifestFiles: ManifestFileEntry[] = snapshot.files;
 
