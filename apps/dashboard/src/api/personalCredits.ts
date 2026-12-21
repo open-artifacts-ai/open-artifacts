@@ -5,6 +5,7 @@ import {
   R,
 } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
+import { useAiCredits } from "./ai";
 import { api } from "./client";
 import { useFlag } from "./useFlag";
 
@@ -15,7 +16,7 @@ export function creditAmount(microUsd: number) {
 
 // Keep the private allowance separate from the billing ledger, even for
 // owners. A failed or disabled read must never fall back to another balance.
-export function usePersonalCredits(me: Me | null | undefined) {
+export function usePersonalCredits(me: Me | null | undefined, active = true) {
   const on = useFlag("ai.member_credits");
   const hostedAi = useFlag("agents.hosted_ai");
   const tier = me?.instance.billing?.tier;
@@ -26,6 +27,7 @@ export function usePersonalCredits(me: Me | null | undefined) {
     (tier === "team" || tier === "business")
   );
   const enabled =
+    active &&
     scoped &&
     !me?.instance.billing?.readOnly &&
     me?.canConnect === true &&
@@ -60,3 +62,27 @@ export function usePersonalCredits(me: Me | null | undefined) {
   });
   return { scoped, enabled, balance };
 }
+
+// A manager acting as a member must not see the billing ledger or a cached
+// workspace balance in place of their own allowance. A disabled query can
+// still return cached data, so filter the result as well as the request.
+export function useTurnCredits(
+  me: Me | null | undefined,
+  canManageBilling: boolean,
+  active = true,
+) {
+  const personal = usePersonalCredits(me, active);
+  const legacy = active && canManageBilling && !personal.scoped;
+  const workspace = useAiCredits(legacy);
+  const data = legacy ? workspace.data : undefined;
+  const balance =
+    personal.enabled && !personal.balance.isError
+      ? personal.balance.data
+      : undefined;
+  // Ordinary Ask and Draft turns can reserve a fraction of a credit. The
+  // model weight is the estimate, not the minimum admission requirement.
+  const blocked =
+    personal.scoped && (!balance || balance.availableMicroUsd === 0);
+  return { data, personal, blocked };
+}
+export type TurnCredits = ReturnType<typeof useTurnCredits>;

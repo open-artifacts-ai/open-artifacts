@@ -1,0 +1,47 @@
+/* #5579. Only the private Team and Business picker. */
+.oa-ai-mp-menu[data-personal] {
+  width: 292px;
+  min-width: 0;
+  right: auto;
+  overflow-y: auto;
+  gap: 0;
+  .oa-ai-mp-opt {
+    min-height: 32px;
+    gap: 6px;
+  }
+  .oa-ai-mp-opt-l {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .oa-ai-mp-cost {
+    font: inherit;
+    font-weight: 600;
+  }
+}
+.oa-ai-mp-personal {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.48;
+  font-weight: 400;
+  color: var(--oa-text);
+  border-top: 1px solid var(--oa-divider);
+  padding: 10px 8px 6px;
+  margin-top: 3px;
+  white-space: normal;
+  text-align: left;
+  span {
+    color: var(--oa-text-muted);
+  }
+}
+@media (max-width: 540px), (pointer: coarse) {
+  .oa-ai-mp-menu[data-personal] .oa-ai-mp-opt {
+    min-height: 44px;
+  }
+}
+
+/* The open menu already explains the hold. Keep one visible explanation. */
+:is(.oa-ask-composer, [data-blank-doc-ai-prompt]):has(.oa-ai-mp-personal)
+.oa-held-notice {
+  display: none;
+}

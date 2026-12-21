@@ -7,11 +7,11 @@ import {
   modelWeightOf,
   parseCreditsExhaustedError,
   resolveHostedAiModelName,
-  useAiCredits,
   useHostedAiAsk,
   useHostedAiDraft,
 } from "../api/ai";
 import { errorCopy } from "../api/errorCopy";
+import { useTurnCredits } from "../api/personalCredits";
 import { useMe } from "../auth/useMe";
 import { AppLink } from "../library/AppLink";
 import {
@@ -21,6 +21,7 @@ import {
   HostedAiModelPicker,
   HostedAiStreamLine,
 } from "./HostedAiBits";
+import { TurnCreditNotice } from "./TurnCreditNotice";
 import "./hostedAi.css";
 
 const EMPTY_STARTERS = [
@@ -57,7 +58,7 @@ export function HostedAiEmptyLibraryCard({
     hosted && (me?.user.role === "owner" || me?.user.role === "admin");
   const planTier = me?.instance.billing?.tier ?? "free";
 
-  const creditsQ = useAiCredits(canManageBilling);
+  const creditsQ = useTurnCredits(me, canManageBilling);
   const draft = useHostedAiDraft();
 
   const [prompt, setPrompt] = useState("");
@@ -77,12 +78,13 @@ export function HostedAiEmptyLibraryCard({
     !creditsQ.data.unmetered &&
     creditsQ.data.totalRemainingCredits <= 0;
 
-  const showExhausted = exhausted !== null || knownExhausted;
+  const showExhausted =
+    !creditsQ.personal.scoped && (exhausted !== null || knownExhausted);
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || draft.isPending) return;
+    if (!trimmed || creditsQ.blocked || draft.isPending) return;
     setErrorText(null);
     setExhausted(null);
     try {
@@ -95,6 +97,7 @@ export function HostedAiEmptyLibraryCard({
       onDraftCreated(result.artifact.id);
     } catch (err) {
       if (isCreditsExhaustedError(err)) {
+        if (creditsQ.personal.scoped) return;
         const d = parseCreditsExhaustedError(err);
         setExhausted({
           planTier: d?.planTier ?? planTier,
@@ -147,13 +150,19 @@ export function HostedAiEmptyLibraryCard({
             <Button
               type="submit"
               size="sm"
-              disabled={!prompt.trim() || draft.isPending}
+              disabled={!prompt.trim() || creditsQ.blocked || draft.isPending}
               className="h-[30px] px-3"
             >
               Ask {atHandle}
             </Button>
           </form>
 
+          {!draft.isPending && (
+            <TurnCreditNotice
+              credits={creditsQ}
+              refused={isCreditsExhaustedError(draft.error)}
+            />
+          )}
           <div className="oa-ai-starters">
             {EMPTY_STARTERS.map((s) => (
               <button
@@ -247,7 +256,7 @@ export function BlankDocAssistantPrompt({
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const creditsQ = useAiCredits(canManageBilling);
+  const creditsQ = useTurnCredits(me, canManageBilling, visible);
   const ask = useHostedAiAsk(artifactId);
 
   const [prompt, setPrompt] = useState("");
@@ -263,12 +272,13 @@ export function BlankDocAssistantPrompt({
     creditsQ.data !== undefined &&
     !creditsQ.data.unmetered &&
     creditsQ.data.totalRemainingCredits <= 0;
-  const showExhausted = exhausted || knownExhausted;
+  const showExhausted =
+    !creditsQ.personal.scoped && (exhausted || knownExhausted);
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || ask.isPending) return;
+    if (!trimmed || creditsQ.blocked || ask.isPending) return;
     setErrorText(null);
     setExhausted(false);
     try {
@@ -283,7 +293,7 @@ export function BlankDocAssistantPrompt({
         isCreditsExhaustedError(err) ||
         (!hosted && isSelfHostedAiLimitError(err))
       ) {
-        setExhausted(true);
+        if (!creditsQ.personal.scoped) setExhausted(true);
       } else {
         setErrorText(errorCopy(err, "Couldn't draft into this doc."));
       }
@@ -316,6 +326,7 @@ export function BlankDocAssistantPrompt({
               onChange={() => {}}
               isPaidPlan={isPaidPlan}
               canManageBilling={canManageBilling}
+              turnCredits={creditsQ}
               creditsRemaining={creditsQ.data?.totalRemainingCredits}
               weights={creditsQ.data?.modelCreditWeights}
               ariaLabel="Choose model for this draft"
@@ -327,13 +338,19 @@ export function BlankDocAssistantPrompt({
             type="submit"
             size="sm"
             className="h-7 px-2.5"
-            disabled={!prompt.trim() || ask.isPending}
+            disabled={!prompt.trim() || creditsQ.blocked || ask.isPending}
           >
             Draft
           </Button>
         </form>
       )}
 
+      {!ask.isPending && (
+        <TurnCreditNotice
+          credits={creditsQ}
+          refused={isCreditsExhaustedError(ask.error)}
+        />
+      )}
       {ask.isPending && (
         <div className="mt-2">
           <HostedAiStreamLine

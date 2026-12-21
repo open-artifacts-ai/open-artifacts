@@ -68,17 +68,18 @@ import {
   HostedAiModelPicker,
   HostedAiStreamLine,
 } from "../../ai/HostedAiBits";
+import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import {
   isCreditsExhaustedError,
   isHostedAiAgent,
   isSelfHostedAiLimitError,
   modelWeightOf,
   parseCreditsExhaustedError,
-  useAiCredits,
   useHostedAiAsk,
 } from "../../api/ai";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
+import { useTurnCredits } from "../../api/personalCredits";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
@@ -615,7 +616,6 @@ export function AskAgentComposer({
   const planTier = me?.instance.billing?.tier ?? "free";
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
-  const assistantCreditsQ = useAiCredits(canManageAiBilling);
   const hostedAsk = useHostedAiAsk(artifactId);
   const askAbortRef = useRef<AbortController | null>(null);
   const aiStatuses = useContext(HostedAiStatusesContext);
@@ -643,6 +643,12 @@ export function AskAgentComposer({
 
   const createThread = useCreateThread(artifactId, guest);
   const isHostedTarget = hostedAiOn && isHostedAiAgent(targetAgent);
+  const assistantCreditsQ = useTurnCredits(
+    me,
+    canManageAiBilling,
+    isHostedTarget,
+  );
+  const creditBlocked = isHostedTarget && assistantCreditsQ.blocked;
   const isAskPending = createThread.isPending || hostedAsk.isPending;
   const effectiveModel = "deepseek" as const;
   const effectiveWeight = modelWeightOf(
@@ -660,6 +666,7 @@ export function AskAgentComposer({
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (
+      creditBlocked ||
       !trimmedPrompt ||
       isAskPending ||
       !synced ||
@@ -720,6 +727,7 @@ export function AskAgentComposer({
         }
         if (askAbortRef.current === ctrl) askAbortRef.current = null;
         if (isCreditsExhaustedError(err)) {
+          if (assistantCreditsQ.personal.scoped) return;
           const d = parseCreditsExhaustedError(err);
           setHostedExhausted({
             planTier: d?.planTier ?? planTier,
@@ -1007,6 +1015,7 @@ export function AskAgentComposer({
               onChange={() => {}}
               isPaidPlan={isPaidPlan}
               canManageBilling={canManageAiBilling}
+              turnCredits={assistantCreditsQ}
               creditsRemaining={assistantCreditsQ.data?.totalRemainingCredits}
               weights={assistantCreditsQ.data?.modelCreditWeights}
               ariaLabel="Choose model for this reply"
@@ -1154,6 +1163,7 @@ export function AskAgentComposer({
           className="oa-ask-send"
           data-ask-send=""
           disabled={
+            creditBlocked ||
             !trimmedPrompt ||
             isAskPending ||
             !synced ||
@@ -1217,21 +1227,30 @@ export function AskAgentComposer({
           </button>
         </div>
       )}
-      {isHostedTarget && hostedExhausted && (
-        <HostedAiCreditsExhaustedCard
-          hosted={isHostedInstance}
-          compact
-          planTier={hostedExhausted.planTier}
-          canTopUp={hostedExhausted.canTopUp}
-          canUpgrade={hostedExhausted.canUpgrade}
-          onRetry={() => {
-            setHostedExhausted(null);
-            void handleSubmit();
-          }}
+      {isHostedTarget && !hostedAsk.isPending && (
+        <TurnCreditNotice
+          credits={assistantCreditsQ}
+          refused={isCreditsExhaustedError(hostedAsk.error)}
         />
       )}
       {isHostedTarget &&
+        !assistantCreditsQ.personal.scoped &&
+        hostedExhausted && (
+          <HostedAiCreditsExhaustedCard
+            hosted={isHostedInstance}
+            compact
+            planTier={hostedExhausted.planTier}
+            canTopUp={hostedExhausted.canTopUp}
+            canUpgrade={hostedExhausted.canUpgrade}
+            onRetry={() => {
+              setHostedExhausted(null);
+              void handleSubmit();
+            }}
+          />
+        )}
+      {isHostedTarget &&
         !hostedAsk.isPending &&
+        !creditBlocked &&
         !hostedExhausted &&
         !visibleSubmitError &&
         !submitNotice && (
