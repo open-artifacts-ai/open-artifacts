@@ -9,6 +9,7 @@ import { type CommentList, R } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-stub.js";
 import { BUS_ROUTE_TTL } from "../../src/ai/bus.js";
+import { activeRoleSource } from "../../src/ai/bus-role-access.js";
 import { setHostedAiTaskObserver } from "../../src/ai/dispatch.js";
 import { runHostedAiTurn } from "../../src/ai/loop.js";
 import { registerHostedAiMeter } from "../../src/ai/meter-types.js";
@@ -17,6 +18,7 @@ import { app } from "../../src/app.js";
 import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
 import { mintHostedAiJobCaller } from "../../src/page-reads/index.js";
+import { listBusRoles, pendingRoleCards } from "../../src/services/bus.js";
 import { api, deferred } from "../helpers.js";
 import {
   daemon,
@@ -1517,3 +1519,47 @@ it("rejects cross-project requests and proposals that would vacate another role"
   expect((await s.hub.listRoleProposals()).proposals).toEqual([]);
   s.d.close();
 });
+
+it.each(["a:{", "a:[]", 'a:["old","page","ns"]'])(
+  "treats malformed role sources as revoked %s",
+  async (key) => {
+    const s = await scene();
+    expect(
+      await activeRoleSource({ ...e, AI: ai(vi.fn()) }, s.userId, key),
+    ).toBe(false);
+    s.d.close();
+  },
+);
+it.each(["proposal", "cards", "roles"])(
+  "retires a shared source at the next %s before allowing a replacement",
+  async (read) => {
+    const s = await scene();
+    const origin = await thread(s);
+    const { env } = await proposeRole(s, origin);
+    const original = (await s.hub.listRoleProposals()).proposals[0];
+    expect(original).toBeDefined();
+    await e.DB.prepare("update artifacts set visibility='public' where id=?")
+      .bind(origin.artifactId)
+      .run();
+    if (read === "cards")
+      expect(await pendingRoleCards(env, s.userId)).toEqual([]);
+    if (read === "roles")
+      expect((await listBusRoles(env, s.userId)).proposals).toMatchObject([
+        { id: original?.id, status: "expired" },
+      ]);
+    if (read !== "proposal")
+      expect((await s.hub.listRoleProposals()).proposals).toMatchObject([
+        { id: original?.id, status: "expired" },
+      ]);
+    const next = await proposeRole(s, await thread(s));
+    expect(next.turn.effects.workspaceWrites).toBe(1);
+    const { proposals } = await s.hub.listRoleProposals();
+    expect(proposals.find((p) => p.id === original?.id)?.status).toBe(
+      "expired",
+    );
+    const pending = proposals.filter((p) => p.status === "pending");
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.id).not.toBe(original?.id);
+    s.d.close();
+  },
+);

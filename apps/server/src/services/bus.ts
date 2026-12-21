@@ -2093,6 +2093,7 @@ export async function listBusRoles(
   // #3132: a Roles read retries move audits a failed write left behind.
   await auditRoleMoves(env, userId, hub, null);
   try {
+    await sweepRevokedProposers(env, userId, hub);
     const r = await within(
       Promise.all([hub.listRoles(), hub.listRoleProposals()]),
       BUS_HUB_TIMEOUT_MS,
@@ -2906,6 +2907,7 @@ export async function proposeBusRole(
       field: "agent",
     });
   const hub = await proposalHub(env, userId);
+  await sweepRevokedProposers(env, userId, hub);
   const key = assistant
     ? roleSource(assistant.epoch, assistant.page, input.namespace)
     : undefined;
@@ -3243,6 +3245,7 @@ export async function pendingRoleCards(
   const hub = busHub(env, userId);
   if (!hub) return [];
   try {
+    await sweepRevokedProposers(env, userId, hub);
     const r = await within(hub.listRoleProposals(), BUS_HUB_TIMEOUT_MS);
     if (r === null) return [];
     await auditExpired(env, userId, r.expired);

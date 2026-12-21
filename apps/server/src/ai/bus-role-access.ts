@@ -40,7 +40,15 @@ export function roleSource(epoch: number, page: string, namespace: string) {
 export async function activeRoleSource(env: Env, userId: string, key: string) {
   if (!key.startsWith("a:") || !env.ASSISTANT_AGENT || !env.AI?.run)
     return false;
-  const [epoch, page, namespace] = binding.parse(JSON.parse(key.slice(2)));
+  let value: unknown;
+  try {
+    value = JSON.parse(key.slice(2));
+  } catch {
+    return false;
+  }
+  const parsed = binding.safeParse(value);
+  if (!parsed.success) return false;
+  const [epoch, page, namespace] = parsed.data;
   const auth = await mintHostedAiJobCaller(env, userId);
   if (
     auth?.caller.kind !== "user" ||
