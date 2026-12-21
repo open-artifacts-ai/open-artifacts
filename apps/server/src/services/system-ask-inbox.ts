@@ -4,6 +4,7 @@ import {
   type Member,
   STREAMS_FLAG,
 } from "@oa/shared";
+import { accessAvailable, canReviewAccess } from "../ai/access.js";
 import { canReviewAskChange } from "../ai/ask-change.js";
 import { attachmentAvailable, canReviewAttachment } from "../ai/attachment.js";
 import { forgetAvailable } from "../ai/memory-forget.js";
@@ -112,6 +113,7 @@ export async function systemInboxItems(
               askChanges,
               attachments,
               signatures,
+              access,
               trash,
             ] = await Promise.all([
               forgetAvailable(flags)
@@ -176,6 +178,15 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
+              accessAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_access",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
               trashAvailable(flags, false)
                 ? pendingSystemRowsByKind(
                     env,
@@ -194,12 +205,15 @@ export async function systemInboxItems(
                 ...askChanges,
                 ...attachments,
                 ...signatures,
+                ...access,
                 ...trash,
               ]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
+                    if (p.source === "access")
+                      return (await canReviewAccess(env, user, p)) ? [row] : [];
                     if (p.source === "trash")
                       return (await canReviewTrash(env, user, p)) ? [row] : [];
                     if (p.source === "signature")

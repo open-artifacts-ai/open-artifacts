@@ -28,6 +28,8 @@ import {
 } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
+import { proposeAccess } from "./access.js";
+import { isAccessName } from "./access-target.js";
 import { postConnectorApproval } from "./approval.js";
 import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
@@ -930,6 +932,10 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && isAccessName(action.name)) {
+          content = serializeToolResult(
+            await proposeAccess(ctx, action.name, action.arguments),
           );
         } else if (route?.kind === "local" && isTrashOperation(action.name)) {
           content = serializeToolResult(

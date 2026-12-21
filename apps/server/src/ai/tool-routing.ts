@@ -7,6 +7,8 @@ import {
 } from "@oa/shared";
 import { docsAvailable } from "../services/docs-available.js";
 import { spacesOn } from "../services/spaces.js";
+import { accessAvailable } from "./access.js";
+import { accessInputs, isAccessName } from "./access-target.js";
 import { removeSlotInput, withdrawInput } from "./ask-change.js";
 import type { assistant } from "./assistant-stub.js";
 import { attachInput, attachmentAvailable } from "./attachment.js";
@@ -82,6 +84,26 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "mcp" && isAccessName(t.name)) {
+      if (!ctx.agent.hosted || !ctx.artifactId || !accessAvailable(flags))
+        return [];
+      const name = t.name;
+      const action =
+        name === "set_visibility"
+          ? "change visibility on an unshared page"
+          : name === "share_artifact"
+            ? "give or change one existing teammate’s direct role on a private page (default Editor)"
+            : "remove one existing teammate’s direct role on a private page";
+      const description = `Request owner review in a private Inbox to ${action}. Use a separate unfiled page. Never repeat emails, promise a card or claim access changed.`;
+      return [
+        {
+          ...t,
+          summary: description,
+          description,
+          schema: () => schemaFor(accessInputs[name]),
+        },
+      ];
+    }
     if (t.registry === "mcp" && isTrashOperation(t.name)) {
       const folder = t.name.endsWith("folder");
       if (
