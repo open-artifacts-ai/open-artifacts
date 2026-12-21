@@ -3064,7 +3064,7 @@ describe("MCP move_artifacts_folder (#4771)", () => {
 });
 describe("Assistant folder previews (#5429)", () => {
   const flags =
-    "folders.enabled=true,folders.bulk_mcp_move=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true";
+    "folders.bulk_mcp_move=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true";
   async function context(
     id: string,
     overrides = flags,
@@ -3196,7 +3196,6 @@ describe("Assistant folder previews (#5429)", () => {
     const dest = await makeFolderApi(owner.cookie, { name: "Dest " + newId() });
     const input = { id: host.id, folderId: dest.id };
     for (const key of [
-      "folders.enabled",
       "agents.hosted_ai",
       "ai.guarded_authoring",
       "ai.tool_search",
