@@ -319,9 +319,9 @@ describe("the configured limit in the Memory meter and proposal cards", () => {
   it("the Memory folder meter shows a lowered limit over usage, never hiding rules", async () => {
     server.use(
       ...createHandlers({
+        seedFolders: true,
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "folders.enabled": true,
           "memory.enabled": true,
         },
       }),

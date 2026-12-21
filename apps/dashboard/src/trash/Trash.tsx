@@ -227,7 +227,6 @@ export function Trash() {
   const { spaceId } = useSearch({ strict: false }) as { spaceId?: string };
   const hosted = useHosted();
   const { personalSpaceId } = hosted;
-  const foldersEnabled = useFlag("folders.enabled");
   // The spaces whose trash the caller sees: Personal and those they manage.
   // By space role only: an org admin has no trash power of their own (#792).
   const managed = sharedRoots(hosted)
@@ -247,20 +246,18 @@ export function Trash() {
       return n;
     });
   const items = uniqueItems(q.data?.pages);
-  const folders: TrashFolder[] = foldersEnabled
-    ? (() => {
-        const seen = new Set<string>();
-        const out: TrashFolder[] = [];
-        for (const p of q.data?.pages ?? []) {
-          for (const f of p.folders ?? []) {
-            if (seen.has(f.id)) continue;
-            seen.add(f.id);
-            out.push(f);
-          }
-        }
-        return out;
-      })()
-    : [];
+  const folders: TrashFolder[] = (() => {
+    const seen = new Set<string>();
+    const out: TrashFolder[] = [];
+    for (const p of q.data?.pages ?? []) {
+      for (const f of p.folders ?? []) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        out.push(f);
+      }
+    }
+    return out;
+  })();
   const sentinel = useSentinel(q);
   const now = Date.now();
   const options = [

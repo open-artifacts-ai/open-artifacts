@@ -791,17 +791,12 @@ describe("Assistant workspace reads", () => {
     }
   });
   it("respects feature-specific gates and never grants writes", async () => {
-    const ctx = context(
-      owner,
-      `${on},folders.enabled=false,design.enabled=false`,
-    );
+    const ctx = context(owner, `${on},design.enabled=false`);
     const names = workspaceReadTools(
       ctx.env,
       await runtimeFlags(ctx.env, ctx.user),
     ).map((t) => t.function.name);
     for (const name of [
-      "get_folder",
-      "suggest_folder",
       "design_inspect",
       "artifact_data_set",
       "artifact_data_delete",

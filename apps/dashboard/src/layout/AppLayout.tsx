@@ -1,9 +1,4 @@
-import {
-  AUTH,
-  LIBRARY_HEADER_V2_FLAG,
-  type Me,
-  SIGN_IN_PAGE,
-} from "@oa/shared";
+import { AUTH, type Me, SIGN_IN_PAGE } from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -307,12 +302,10 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const { space: currentSpace } = useCurrentSpace();
   const { spaces, personalSpaceId, cap } = useHosted();
   const uploadSpace = useUploadSpace(currentSpace?.id);
-  const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const desktopDownloadClick = useDesktopDownloadClick();
-  const foldersEnabled = useFlag("folders.enabled");
   const { activeFolderId, activeFolder } = useActiveFolderPath(path);
   const baseCanCreate = canMeCreate(me);
-  const inActiveFolder = foldersEnabled && Boolean(activeFolderId);
+  const inActiveFolder = Boolean(activeFolderId);
   const activeSpaceWritable =
     currentSpace === null ||
     (currentSpace.kind === "personal"
@@ -331,12 +324,11 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       ? !isSealedFolder && Boolean(targetFolder?.can?.createPage)
       : activeSpaceWritable);
   const canCreateFolder =
-    foldersEnabled &&
     baseCanCreate &&
     (inActiveFolder
       ? !isSealedFolder && Boolean(targetFolder?.can?.createFolder)
       : activeSpaceWritable);
-  const canCreate = headerV2 && (canCreateArtifacts || canCreateFolder);
+  const canCreate = canCreateArtifacts || canCreateFolder;
   const isPersonalFolder =
     Boolean(targetFolder?.spaceId) &&
     (targetFolder?.spaceId === personalSpaceId ||
@@ -538,7 +530,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
               folderName={targetFolder?.name}
             />
           )}
-          {foldersEnabled && newFolderOpen && (
+          {newFolderOpen && (
             <FolderNameDialog
               mode="create"
               parentId={targetFolder?.id}
@@ -887,7 +879,6 @@ function Sidebar({
     ["/", "/mine", "/shared", "/team"].includes(path);
   const update = instanceUpdate(me);
   const sync = syncDot(me);
-  const foldersEnabled = useFlag("folders.enabled");
   const { bridge: desktop, sync: localSync } = useDesktopWorkspace();
   const { isMobile, setOpenMobile } = useSidebar();
   const memoryEnabled = useFlag("memory.enabled");
@@ -956,9 +947,7 @@ function Sidebar({
                       countLabel="pending cross-instance shares"
                       countTone="warning"
                       rootDropSpaceId={
-                        foldersEnabled && me
-                          ? (me.personalSpaceId ?? me.user.id)
-                          : undefined
+                        me ? (me.personalSpaceId ?? me.user.id) : undefined
                       }
                       action={
                         canCreate ? (
@@ -1041,17 +1030,15 @@ function Sidebar({
             </SidebarGroupContent>
           </SidebarGroup>
         </nav>
-        {me && !guest && (foldersEnabled || (desktop && localSync)) && (
+        {me && !guest && (
           <nav aria-label="My Artifacts" className="min-w-0">
             <SidebarGroup>
               <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
               <SidebarGroupContent>
-                {foldersEnabled && (
-                  <FolderTree
-                    activeFolderId={activeFolderId}
-                    ancestorIds={ancestorIds}
-                  />
-                )}
+                <FolderTree
+                  activeFolderId={activeFolderId}
+                  ancestorIds={ancestorIds}
+                />
                 <DesktopSidebar />
               </SidebarGroupContent>
             </SidebarGroup>

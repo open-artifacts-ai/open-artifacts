@@ -110,9 +110,6 @@ function available(
   switch (name) {
     case "list_spaces":
       return spacesOn(env);
-    case "get_folder":
-    case "suggest_folder":
-      return flags["folders.enabled"];
     case "stream_health":
       return !!env.STREAM_HUB && flags[STREAMS_FLAG];
     case "design_inspect":

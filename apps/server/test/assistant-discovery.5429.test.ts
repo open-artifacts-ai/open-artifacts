@@ -28,7 +28,7 @@ const enabled = [
   "artifacts.attachments",
   "docs.enabled",
   "design.enabled",
-  "folders.enabled",
+  "folders.bulk_mcp_move",
   "memory.enabled",
 ]
   .map((flag) => `${flag}=true`)
@@ -72,15 +72,7 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // Inventory coverage alone misses tools filtered out before the model sees
 // them. Track unfinished #5429 adapters here, never in the disk exclusions.
 // Remove each entry when its guarded route lands. New gaps fail this test.
-const pending = new Set([
-  "move_artifact_folder",
-  "move_artifacts_folder",
-  "move_folder",
-  "bus_role_propose",
-  "fetch",
-
-  "propose_reach",
-]);
+const pending = new Set(["fetch", "propose_reach"]);
 const registry = oaInventory({ docs: true, spaces: true });
 const github = [
   "github_get_pr",

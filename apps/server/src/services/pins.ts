@@ -22,7 +22,6 @@ import {
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
 import { list } from "./artifacts.js";
-import { isFoldersEnabled } from "./folders.js";
 
 // #3929 Library pins: one person's own pins on pages they can list. Rows of
 // user_artifact_pins hold ids and times only; every page read goes through
@@ -159,12 +158,6 @@ export async function listPinned(
     throw new ApiError("unauthorized", "Login required");
   const root = q.folderId === PINNED_ROOT;
   const folderId = root ? undefined : q.folderId;
-  // #1499: a folder's pins need Folders on, like the folder list (404 off).
-  if (
-    folderId !== undefined &&
-    !(await isFoldersEnabled(env, caller, opts.ctx))
-  )
-    throw notFound();
   const base = ListQuerySchema.parse({
     limit: q.limit,
     ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
@@ -177,11 +170,7 @@ export async function listPinned(
   await withPins(env, caller, page.items, opts.ctx);
   // Only global pins show locations. A page-only grant must never disclose
   // its containing folder, so use the same guarded batch read as Inbox.
-  if (
-    q.folderId === undefined &&
-    page.items.length > 0 &&
-    (await isFoldersEnabled(env, caller, opts.ctx))
-  ) {
+  if (q.folderId === undefined && page.items.length > 0) {
     const folders = await readVisibleFoldersForPages(
       env,
       caller,

@@ -199,7 +199,7 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
-              trashAvailable(flags, false)
+              trashAvailable(flags)
                 ? pendingSystemRowsByKind(
                     env,
                     user.id,

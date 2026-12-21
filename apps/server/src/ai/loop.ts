@@ -40,6 +40,7 @@ import {
   isBusRead,
   requestWatchReview,
 } from "./bus-reads.js";
+import { requestBusRole } from "./bus-role.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
@@ -70,6 +71,7 @@ import {
   type HostedAiMeter,
 } from "./meter-types.js";
 import { isModel } from "./models.js";
+import { isMove, previewMove } from "./move-preview.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
 import { proposeDesignUndo, proposeRestore } from "./restore.js";
@@ -1006,6 +1008,17 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await requestWatchReview(ctx, action.name, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          action.name === "bus_role_propose"
+        ) {
+          content = serializeToolResult(
+            await requestBusRole(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && isMove(action.name)) {
+          content = serializeToolResult(
+            await previewMove(ctx, action.name, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "set_status") {
           content = serializeToolResult(

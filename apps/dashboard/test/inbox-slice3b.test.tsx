@@ -1,7 +1,6 @@
 import {
   INBOX_BULK_MAX_ITEMS,
   INBOX_SAVED_FILTERS_MAX,
-  INBOX_SEARCH_V2_FLAG,
   type Inbox,
   type InboxBulkBody,
   type InboxSavedFilter,
@@ -281,7 +280,6 @@ function makeSearchResponse(
 
 function setupMock(opts?: {
   palette?: boolean;
-  searchV2?: boolean;
   initialFilters?: InboxSavedFilter[];
   items?: InboxSearchItem[];
   failFiltersGet?: boolean;
@@ -305,7 +303,6 @@ function setupMock(opts?: {
   delayFilterPatch?: (id: string) => Promise<void> | undefined;
   delayFilterDelete?: (id: string) => Promise<void> | undefined;
 }) {
-  const searchV2 = opts?.searchV2 ?? true;
   let filters = structuredClone(opts?.initialFilters ?? SEED_FILTERS);
   let items = structuredClone(opts?.items ?? [LIVE_1, LIVE_2, AWAY_1, AWAY_2]);
   let failFiltersGet = opts?.failFiltersGet ?? false;
@@ -322,8 +319,6 @@ function setupMock(opts?: {
   server.use(
     http.get(`*${R.me}`, () => {
       const me = structuredClone(fixtures.me);
-      me.flags[INBOX_SEARCH_V2_FLAG] = searchV2;
-      me.flags["folders.enabled"] = true;
       me.flags["app.command_palette"] = opts?.palette ?? false;
       me.inbox = {
         needsYou: items.filter((i) => i.level === "needs_you" && !i.snoozed)
@@ -513,18 +508,6 @@ function setupMock(opts?: {
 }
 
 describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#4145)", () => {
-  it("stays strictly behind inbox.search_v2: flag-off makes zero saved-filter or bulk calls", async () => {
-    const { filterRequests, bulkRequests } = setupMock({ searchV2: false });
-    mount("/inbox");
-
-    await screen.findByText("Sam asks: Legacy ask question?");
-    expect(document.querySelector("[data-inbox-search-v2]")).toBeNull();
-    expect(document.querySelector("[data-inbox-saved-rail]")).toBeNull();
-    expect(document.querySelector("[data-inbox-select-all]")).toBeNull();
-    expect(filterRequests).toHaveLength(0);
-    expect(bulkRequests).toHaveLength(0);
-  });
-
   it("lists saved filters in Saved filters popover, pins/unpins to presets bar, applies query, and creates/renames/deletes with CSRF header", async () => {
     window.localStorage.clear();
     const { filterRequests } = setupMock();
@@ -2061,8 +2044,6 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
-        me.flags[INBOX_SEARCH_V2_FLAG] = true;
-        me.flags["folders.enabled"] = true;
         me.inbox = { needsYou: allItems.length, unreadUpdates: 0 };
         return HttpResponse.json(me);
       }),
