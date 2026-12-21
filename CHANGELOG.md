@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.596.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.595.0...v0.596.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require distinct owner decisions for signing and withdrawal ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5546](https://github.com/open-artifacts-ai/open-artifacts/issues/5546)) ([5c4e10c](https://github.com/open-artifacts-ai/open-artifacts/commit/5c4e10c25128c0641893a1e28f55ce62f5704193))
+
 ## [0.595.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.594.0...v0.595.0) (2026-12-21)
 
 
