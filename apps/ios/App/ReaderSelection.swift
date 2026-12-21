@@ -196,11 +196,68 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     })()
     """
 
+  private static let currentSelectionScript = #"""
+    (() => {
+      const s = getSelection();
+      if (!s || s.isCollapsed || s.rangeCount !== 1) return null;
+      const r = s.getRangeAt(0);
+      const root = window === window.top && location.protocol !== "about:"
+        ? document.querySelector(".oa-vlayer:not([inert]) [data-oa-ios-version]") : document.body;
+      if (!root || !root.contains(r.commonAncestorContainer)) return null;
+      const exact = r.toString();
+      if (!exact.trim() || exact.length > 1000) return null;
+      const before = document.createRange(), after = document.createRange();
+      before.selectNodeContents(root);
+      before.setEnd(r.startContainer, r.startOffset);
+      after.selectNodeContents(root);
+      after.setStart(r.endContainer, r.endOffset);
+      return {
+        exact,
+        prefix: before.toString().slice(-64).replace(/^[\uDC00-\uDFFF]/, ""),
+        suffix: after.toString().slice(0, 64).replace(/[\uD800-\uDBFF]$/, ""),
+      };
+    })()
+    """#
+
   private func visibleSource(_ view: WKWebView, version: Int) async -> String? {
     if let demoVersion { return demoVersion == version ? "" : nil }
     guard let layer = try? await view.evaluateJavaScript(Self.layerScript, in: nil, contentWorld: Self.world)
             as? [String: Any], layer["version"] as? Int == version else { return nil }
     return layer["source"] as? String
+  }
+
+  /// Fallback read in the isolated content world when UIKit invokes the edit menu
+  /// before the asynchronous `selectionchange` IPC message has arrived.
+  func readCurrentSelection() async -> (quote: ReaderQuote, source: String)? {
+    guard let view else { return nil }
+    if let demoVersion {
+      guard let fields = try? await view.evaluateJavaScript(
+        Self.currentSelectionScript, in: nil, contentWorld: Self.world
+      ) as? [String: String],
+            let quote = Self.decode(fields, version: demoVersion) else { return nil }
+      return (quote, "")
+    }
+    guard let layer = try? await view.evaluateJavaScript(Self.layerScript, in: nil, contentWorld: Self.world)
+            as? [String: Any],
+          let version = layer["version"] as? Int, version > 0,
+          let activeSource = layer["source"] as? String else { return nil }
+    let contentFrame = activeSource.isEmpty ? nil : frames.first(where: { $0.source == activeSource })?.frame
+    guard activeSource.isEmpty || contentFrame != nil else { return nil }
+    guard let fields = try? await view.evaluateJavaScript(
+      Self.currentSelectionScript, in: contentFrame, contentWorld: Self.world
+    ) as? [String: String],
+          let quote = Self.decode(fields, version: version) else { return nil }
+    return (quote, activeSource)
+  }
+
+  func chooseCurrentSelection(voice: Bool) async {
+    guard canComment else { return }
+    if let quote {
+      await choose(quote, from: source, voice: voice)
+      return
+    }
+    guard let captured = await readCurrentSelection() else { return }
+    await choose(captured.quote, from: captured.source, voice: voice)
   }
 
   func choose(_ quote: ReaderQuote, from source: String, voice: Bool) async {
@@ -314,8 +371,8 @@ final class ReaderWebView: WKWebView {
 
   override func buildMenu(with builder: any UIMenuBuilder) {
     super.buildMenu(with: builder)
-    guard let bridge = selectionBridge, bridge.canComment, let quote = bridge.quote else { return }
-    let source = bridge.source
+    guard builder.system == .context, let bridge = selectionBridge, bridge.canComment else { return }
+    if bridge.reselecting, bridge.quote == nil { return }
     let titles: [String]
     if bridge.reselecting {
       titles = ["Use selection"]
@@ -326,7 +383,7 @@ final class ReaderWebView: WKWebView {
     }
     let actions = titles.map { title in
       UIAction(title: title) { [weak bridge] _ in
-        Task { await bridge?.choose(quote, from: source, voice: title == "Voice") }
+        Task { await bridge?.chooseCurrentSelection(voice: title == "Voice") }
       }
     }
     builder.insertSibling(UIMenu(options: .displayInline, children: actions), afterMenu: .standardEdit)

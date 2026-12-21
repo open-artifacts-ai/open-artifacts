@@ -132,4 +132,40 @@ final class ReaderSelectionTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(top, 0)
     XCTAssertLessThan(top, 400, "Highlighted quote should sit in the unobstructed top band above the sheet (#1865)")
   }
+
+  func testChooseCurrentSelectionReadsIsolatedDOMWhenIPCPending() async throws {
+    let web = ReaderWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: WKWebViewConfiguration())
+    let selection = ReaderSelection()
+    selection.demoVersion = 4
+    selection.view = web
+
+    let html = """
+      <!doctype html><body><p>Alpha <span id="q">Net retention reached 124%.</span> Omega</p></body>
+      """
+    try await ReaderExample.loadHTML(html, in: web)
+
+    // With no DOM selection, chooseCurrentSelection is a clean no-op.
+    var picked: (ReaderQuote, Bool)?
+    selection.onSelect = { quote, voice in picked = (quote, voice) }
+    await selection.chooseCurrentSelection(voice: false)
+    XCTAssertNil(picked)
+
+    // With a DOM selection present even if selection.quote hasn't arrived over IPC yet,
+    // chooseCurrentSelection reads exact/prefix/suffix/version from ReaderSelection.world.
+    _ = try await web.evaluateJavaScript("""
+      const r = document.createRange();
+      r.selectNodeContents(document.getElementById('q'));
+      const s = getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      true;
+      """, in: nil, contentWorld: ReaderSelection.world)
+    XCTAssertNil(selection.quote)
+    await selection.chooseCurrentSelection(voice: true)
+    XCTAssertEqual(picked?.0.exact, "Net retention reached 124%.")
+    XCTAssertEqual(picked?.0.prefix, "Alpha ")
+    XCTAssertEqual(picked?.0.suffix, " Omega")
+    XCTAssertEqual(picked?.0.version, 4)
+    XCTAssertEqual(picked?.1, true)
+  }
 }
