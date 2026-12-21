@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.578.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.577.0...v0.578.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind a one-use private Ask to a single Memory revision ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5456](https://github.com/open-artifacts-ai/open-artifacts/issues/5456)) ([46639f1](https://github.com/open-artifacts-ai/open-artifacts/commit/46639f1e8219625a31a8faf948b6e9892f02cbe1))
+* **ai:** create private Designs through tool search ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5494](https://github.com/open-artifacts-ai/open-artifacts/issues/5494)) ([ee5db48](https://github.com/open-artifacts-ai/open-artifacts/commit/ee5db48a73b1ec2a61b1d572662481536a1a8c61))
+
 ## [0.577.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.576.0...v0.577.0) (2026-12-21)
 
 
