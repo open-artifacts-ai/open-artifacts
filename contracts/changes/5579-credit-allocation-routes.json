@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Interactive hosted owners only under agents.hosted_ai and ai.member_credits. Billing tests exercise membership, stale balances, single-use request IDs, receipt recovery, concurrent allocation and existing account preservation. Authz matrix checks hosted and self-hosted routes.",
+  "changes": [
+    "add routes GET /api/v1/billing/ai-credits/allocations",
+    "add routes POST /api/v1/billing/ai-credits/allocations"
+  ]
+}

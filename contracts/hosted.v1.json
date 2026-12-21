@@ -1182,6 +1182,15 @@
         "agents.hosted_ai"
       ]
     },
+    "GET /api/v1/billing/ai-credits/allocations": {
+      "action": "billing.allocate",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.member_credits"
+      ]
+    },
     "GET /api/v1/bus/agent-profile": {
       "action": "mcp.connect",
       "auth": "org",
@@ -2022,6 +2031,15 @@
       "action": "restore",
       "auth": "artifact",
       "signedIn": true
+    },
+    "POST /api/v1/billing/ai-credits/allocations": {
+      "action": "billing.allocate",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.member_credits"
+      ]
     },
     "POST /api/v1/billing/ai-credits/checkout": {
       "action": "billing.manage",

@@ -290,16 +290,21 @@ export type AskApproval = {
   askerIsAgent: boolean;
 };
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-/** The decision's own row id: one per (artifact, comment, decision), however often it is retried. */
-const decisionRowId = async (a: AskApproval): Promise<string> => {
-  const h = await sha256Hex(
-    `ask.approve\n${a.artifactId}\n${a.commentId}\n${a.decidedAt}`,
-  );
+/** Stable key for one fact, namespaced by its action. */
+async function auditFactId(input: string): Promise<string> {
+  const h = await sha256Hex(input);
   let id = "";
   for (let i = 0; i < 16; i++)
     id += B58[Number.parseInt(h.slice(i * 2, i * 2 + 2), 16) % 58];
   return id;
-};
+}
+
+export const allocationAuditId = (ownerId: string, requestId: string) =>
+  auditFactId(`credit.assign\n${ownerId}\n${requestId}`);
+
+/** The decision's own row id: one per (artifact, comment, decision), however often it is retried. */
+const decisionRowId = (a: AskApproval) =>
+  auditFactId(`ask.approve\n${a.artifactId}\n${a.commentId}\n${a.decidedAt}`);
 export const askApproveAudit = async (
   env: Env,
   userId: string,
