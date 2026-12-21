@@ -163,6 +163,14 @@ function summarizeOversizedVersion(v: VersionInfo) {
   };
 }
 
+async function moveAuthority(t: ToolEnv, name: string, page?: string) {
+  if (!t.agent?.hosted && !t.agentNow()?.hosted) return;
+  const review = t.assistantMove;
+  if (!review || !page) throw notFound();
+  await review.claim(name, page);
+  return { epoch: t.sessionEpoch, committed: review.committed };
+}
+
 export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   const { env, user, caller } = t;
   // Without the spaces feature no description names spaces, and
@@ -406,10 +414,21 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         // The native handler can undo a whole receipt. A hosted preview
         // alone never authorizes that operation.
         const agent = t.agentNow();
-        if (t.agent?.hosted || agent?.hosted) throw notFound();
+        if ((t.agent?.hosted || agent?.hosted) && !t.assistantUndoId)
+          throw notFound();
         return ok(
           "Undid Design change",
-          await commitDesign(env, t.caller, id, input, agent, t.exec),
+          await commitDesign(
+            env,
+            t.caller,
+            id,
+            input,
+            agent,
+            t.exec,
+            t.assistantUndoId
+              ? { exactBase: true, assistantUndoId: t.assistantUndoId }
+              : undefined,
+          ),
         );
       }),
   );
@@ -804,6 +823,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           t.agentNow(),
           caller,
           t.exec,
+          await moveAuthority(t, "move_artifact_folder", input.askArtifactId),
         );
         if (r.alreadyInFolder) {
           return ok(
@@ -848,6 +868,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input,
           t.agentNow(),
           caller,
+          await moveAuthority(t, "move_artifacts_folder", input.askArtifactId),
         );
         return ok(
           `Nothing moved. Review the private preview for ${plural(result.count, "page")} and confirm in your browser at ${result.card.url}`,
@@ -865,6 +886,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         t.agentNow(),
         caller,
         t.exec,
+        await moveAuthority(t, "move_folder", input.askArtifactId),
       );
       if (r.alreadyInFolder) {
         return ok(

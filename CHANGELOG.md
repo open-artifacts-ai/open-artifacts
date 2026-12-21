@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.587.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.587.0...v0.587.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** guard private page attachments against changed links and access ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5536](https://github.com/open-artifacts-ai/open-artifacts/issues/5536)) ([32151c5](https://github.com/open-artifacts-ai/open-artifacts/commit/32151c5caa212bc56c3014225e42ba0365a48b11))
+
+## [0.587.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.586.0...v0.587.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a private owner preview for page and folder moves ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5534](https://github.com/open-artifacts-ai/open-artifacts/issues/5534)) ([2664277](https://github.com/open-artifacts-ai/open-artifacts/commit/266427732cc342fcb9fe8479745fc5c47c72ee6b))
+
+## [0.586.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.585.0...v0.586.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind native Design label undo to one exact owner approval ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5523](https://github.com/open-artifacts-ai/open-artifacts/issues/5523)) ([45ec7ef](https://github.com/open-artifacts-ai/open-artifacts/commit/45ec7efd9ae826df8e2ab3b2f8eff23355134d45))
+
+## [0.585.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.1...v0.585.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route private version reviews to the owner’s Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5515](https://github.com/open-artifacts-ai/open-artifacts/issues/5515)) ([f26691b](https://github.com/open-artifacts-ai/open-artifacts/commit/f26691b93e15e388e51c59f4a21c9a73ac1e932c))
+
+
+### Bug Fixes
+
+* **ai:** guard withdrawal against a changed or answered Ask ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5524](https://github.com/open-artifacts-ai/open-artifacts/issues/5524)) ([e418f34](https://github.com/open-artifacts-ai/open-artifacts/commit/e418f34ddb067747ab405c7d03a7cb28c89a2d42))
+* **flags:** remove overdue GA flags docs.suggesting_and_ask_bar and library.header_v2 ([#5525](https://github.com/open-artifacts-ai/open-artifacts/issues/5525)) ([89624b5](https://github.com/open-artifacts-ai/open-artifacts/commit/89624b5d2c8551b78282a6015c7b7c39f39e457c))
+
 ## [0.584.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.0...v0.584.1) (2026-12-21)
 
 

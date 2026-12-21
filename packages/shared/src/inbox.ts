@@ -9,6 +9,7 @@ import {
   CommentAskSchema,
   CommentAuthorSchema,
 } from "./comments.js";
+import { DesignElementKindSchema, DesignLabelSchema } from "./design.js";
 import { TokenLabelSchema } from "./schemas.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
@@ -145,6 +146,14 @@ export const MemoryReviewStateSchema = z.enum([
   "unknown",
   "failed",
 ]);
+export const UndoLabelSchema = z.strictObject({
+  boardId: z.uuid(),
+  boardName: DesignLabelSchema,
+  layerId: z.uuid(),
+  kind: DesignElementKindSchema,
+  before: DesignLabelSchema,
+  after: DesignLabelSchema,
+});
 export const SystemAskSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   artifactId: z.null(),
@@ -156,8 +165,21 @@ export const SystemAskSchema = z.object({
     "instance_config_change",
     "assistant_memory_forget",
     "assistant_version_restore",
+    "assistant_design_undo",
   ]),
   createdAt: Iso,
+  undoReview: z
+    .strictObject({
+      pageId: z.string(),
+      title: z.string(),
+      workspace: z.string(),
+      currentVersion: z.int().positive(),
+      changeVersion: z.int().min(2),
+      fields: z.array(UndoLabelSchema).min(1).max(8),
+      state: MemoryReviewStateSchema,
+      resultVersion: z.int().positive().optional(),
+    })
+    .optional(),
   restoreReview: z
     .strictObject({
       pageId: z.string(),

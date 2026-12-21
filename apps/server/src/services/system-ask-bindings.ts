@@ -13,6 +13,7 @@ import {
   type RoleCard,
   SYSTEM_ASKS_FLAG,
   type SystemAsk,
+  UndoLabelSchema,
 } from "@oa/shared";
 import { z } from "zod";
 import type { LinkProposalView } from "../bus/link-proposals.js";
@@ -107,6 +108,17 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const undoPayload = restorePayload
+  .omit({ sourceVersion: true, sourceAt: true })
+  .extend({
+    source: z.literal("undo"),
+    requestId: z.uuid(),
+    changeVersion: z.int().min(2),
+    fields: z
+      .array(UndoLabelSchema.extend({ revision: z.uuid() }))
+      .min(1)
+      .max(8),
+  });
 const payloadSchema = z.discriminatedUnion("source", [
   streamPayload,
   rolePayload,
@@ -114,6 +126,7 @@ const payloadSchema = z.discriminatedUnion("source", [
   heldPayload,
   memoryForgetPayload,
   restorePayload,
+  undoPayload,
   configChangePayload,
 ]);
 type Payload = z.infer<typeof payloadSchema>;
@@ -146,6 +159,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  undo: {
+    kind: "assistant_design_undo",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   restore: {
     kind: "assistant_version_restore",
@@ -189,7 +209,7 @@ function binding(
     actorId,
     askArtifactId: null,
     targetArtifactId:
-      payload.source === "restore"
+      payload.source === "restore" || payload.source === "undo"
         ? payload.pageId
         : payload.source === "held"
           ? payload.artifactId
@@ -331,6 +351,20 @@ export function memoryForgetBinding(
   });
 }
 
+export function undoBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof undoPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  const count = input.fields.length;
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "undo",
+    id: newId(),
+    question: `Undo ${count === 1 ? "the label change" : count + " label changes"} from v${input.changeVersion}?`,
+  });
+}
+
 export function restoreBinding(
   actorId: string,
   input: Omit<z.infer<typeof restorePayload>, "id" | "source" | "question">,
@@ -354,7 +388,7 @@ export function payloadOf(row: SystemRow): Payload {
     row.askRef !== systemRef(row.id) ||
     row.askArtifactId !== null ||
     row.targetArtifactId !==
-      (p.source === "restore"
+      (p.source === "restore" || p.source === "undo"
         ? p.pageId
         : p.source === "held"
           ? p.artifactId
@@ -415,14 +449,33 @@ function restoreReview(
     sourceVersion,
     sourceAt,
   };
+  return { ...fields, ...versionOutcome(row, currentVersion) };
+}
+
+function versionOutcome(row: SystemRow, currentVersion: number) {
   const state = reviewState(row);
-  if (state !== "completed") return { ...fields, state };
-  // A lost receipt must never be shown as an inferred version number.
+  if (state !== "completed") return { state };
   const resultVersion = JSON.parse(row.resultJson ?? "null")?.result?.version;
   return Number.isSafeInteger(resultVersion) &&
     resultVersion === currentVersion + 1
-    ? { ...fields, state, resultVersion }
-    : { ...fields, state: "unknown" };
+    ? { state, resultVersion }
+    : { state: "unknown" as const };
+}
+
+function undoReview(
+  p: z.infer<typeof undoPayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["undoReview"]> {
+  const { pageId, title, workspace, currentVersion, changeVersion } = p;
+  return {
+    pageId,
+    title,
+    workspace,
+    currentVersion,
+    changeVersion,
+    fields: p.fields.map(({ revision: _, ...field }) => field),
+    ...versionOutcome(row, currentVersion),
+  };
 }
 
 export function systemCard(row: SystemRow, actor: Member): SystemAsk {
@@ -438,7 +491,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
   const action: AskAction =
     p.source === "forget"
       ? "delete"
-      : p.source === "config" || p.source === "restore"
+      : p.source === "config" || p.source === "restore" || p.source === "undo"
         ? "command"
         : "action" in p && (p.action === "clear" || p.action === "unlink")
           ? "delete"
@@ -460,6 +513,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "undo" ? { undoReview: undoReview(p, row) } : {}),
     ...(p.source === "forget"
       ? {
           memoryReview: {
@@ -479,7 +533,10 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       to: [decider],
       expiresAt: new Date(row.expiresAt).toISOString(),
       ...(p.source === "config" ||
-      ((p.source === "forget" || p.source === "restore") && p.passkey)
+      ((p.source === "forget" ||
+        p.source === "restore" ||
+        p.source === "undo") &&
+        p.passkey)
         ? { confirm: "passkey" as const }
         : {}),
       options: [
@@ -488,7 +545,9 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       ],
       closed:
         row.status !== "pending" ||
-        ((p.source === "forget" || p.source === "restore") &&
+        ((p.source === "forget" ||
+          p.source === "restore" ||
+          p.source === "undo") &&
           row.expiresAt <= Date.now()),
       ...(pick
         ? {
