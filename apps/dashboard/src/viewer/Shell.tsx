@@ -5,7 +5,6 @@ import {
   type CommentThread,
   commentHref,
   DESIGN_HTML_ARTBOARDS_FLAG,
-  DOCS_SUGGESTING_FLAG,
   HOSTED_AI_FLAG,
   INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
@@ -1037,9 +1036,8 @@ function Viewer({
   );
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
-  const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
   const canReadCmt = canReadComments(artifact);
-  const showDocSuggestions = suggestingOn && canReadCmt;
+  const showDocSuggestions = canReadCmt;
   const inlineEditOn = useFlag(INLINE_EDIT_FLAG);
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =

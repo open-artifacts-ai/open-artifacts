@@ -99,7 +99,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   const rename = (ctx: HostedAiToolContext, data: Record<string, unknown>) =>
     executeHostedAiTool(ctx, "rename_folder", data);
   const docFlags =
-    "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false,docs.enabled=true,docs.suggesting_and_ask_bar=true";
+    "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=false,docs.enabled=true";
   async function makeDoc(ctx: HostedAiToolContext) {
     const response = await api(
       app as never,

@@ -65,8 +65,6 @@ export type FormatFeatures = {
   docs?: boolean;
   /** New Docs creation rollout; false keeps existing-doc editing available. */
   docCreation?: boolean;
-  /** Tracked suggestions (`edit_doc` with `suggest: true`) via `docs.suggesting_and_ask_bar`. */
-  docSuggest?: boolean;
   /** Native Slides (`format: "slides"`) via `slides.enabled`. */
   slides?: boolean;
   /** Folders (`folderId`, `suggest_folder`) via `folders.enabled`. */
@@ -80,17 +78,11 @@ export type FormatFeatures = {
 };
 
 /** Formats section bullet for Collaborative Docs; empty when docs are disabled. */
-export function docFormatLine(
-  docs: boolean,
-  docSuggest = false,
-  creation = true,
-): string {
+export function docFormatLine(docs: boolean, creation = true): string {
   if (!docs) return "";
   if (!creation)
     return "- Existing Docs remain editable with edit_doc. New Docs creation is off.\n";
-  return docSuggest
-    ? "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline or review with suggestions. Prefer edit_doc for changes, and pass suggest: true when proposing edits to a human-authored doc rather than silently overwriting.\n"
-    : "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline. Prefer edit_doc for changes rather than rewriting the whole doc.\n";
+  return "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline or review with suggestions. Prefer edit_doc for changes, and pass suggest: true when proposing edits to a human-authored doc rather than silently overwriting.\n";
 }
 
 /** Formats section bullet for Native Slides; empty when slides.enabled is off. */
@@ -116,9 +108,7 @@ export function coreFormatHabits(f: FormatFeatures): string {
   ];
   if (f.docs && f.docCreation !== false) {
     formats.push(
-      f.docSuggest
-        ? "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)"
-        : "`doc` for specs/memos/notes (prefer `edit_doc`)",
+      "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)",
     );
   }
   if (f.slides) {
@@ -143,9 +133,7 @@ export function instructionFormatHabits(f: FormatFeatures): string {
   ];
   if (f.docs && f.docCreation !== false) {
     formats.push(
-      f.docSuggest
-        ? '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)'
-        : '"doc" for co-edited specs/memos/notes (prefer edit_doc)',
+      '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)',
     );
   }
   if (f.slides) {
@@ -165,7 +153,7 @@ export function instructionFormatHabits(f: FormatFeatures): string {
 }
 
 const featureKey = (f: FormatFeatures): string =>
-  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
 
 /** PlanWords plus what the sections branch on (never a skill token). */
 export type PlanText = PlanWords & {
@@ -375,7 +363,6 @@ ${renderSections(
     spaces,
     docFormat: docFormatLine(
       Boolean(features.docs),
-      Boolean(features.docSuggest),
       features.docCreation !== false,
     ),
     slidesFormat: slidesFormatLine(Boolean(features.slides)),

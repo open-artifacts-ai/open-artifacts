@@ -197,21 +197,24 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("creates and renames a folder via single-field dialogs and opens the New menu", async () => {
-      // The legacy FolderView New dropdown; v2's CreateArtifactMenu is covered elsewhere.
-      enableFolders({ flags: { "library.header_v2": false } });
+      enableFolders();
       mount("/f/FldQ4Launch00001");
 
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
 
-      // New menu (Gap 1): New folder, New page, Upload a file
-      openDropdown(screen.getByRole("button", { name: /^New$/i }));
+      // Shared + New menu (CreateArtifactMenu): New folder, Upload files
+      const newBtn = document.querySelector(
+        '[data-create-artifact-trigger="header"]',
+      ) as HTMLElement;
+      expect(newBtn).not.toBeNull();
+      fireEvent.click(newBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
       expect(
-        await screen.findByRole("menuitem", { name: /New page/i }),
+        within(menu).getByRole("menuitem", { name: /Upload files/i }),
       ).toBeInTheDocument();
-      expect(
-        screen.getByRole("menuitem", { name: /Upload a file/i }),
-      ).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("menuitem", { name: /New folder/i }));
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /New folder/i }),
+      );
 
       const createDialog = await screen.findByRole("dialog", {
         name: "New folder",
@@ -1644,7 +1647,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       localStorage.removeItem(LIBRARY_VIEW_KEY);
     });
 
-    it("honors ?view=list query param over default grid and works when library.header_v2 is ON", async () => {
+    it("honors ?view=list query param over default grid", async () => {
       localStorage.removeItem(LIBRARY_VIEW_KEY);
       server.use(
         ...createHandlers({
@@ -1652,7 +1655,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
           flags: {
             ...DEFAULT_RUNTIME_FLAGS,
             "folders.enabled": true,
-            "library.header_v2": true,
           },
         }),
       );
@@ -2003,22 +2005,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       fireEvent.keyDown(rowCheckbox, { key: "Enter" });
       expect(within(bar).getByText("0 selected")).toBeInTheDocument();
       expect(firstRow).not.toHaveAttribute("data-selected");
-    });
-
-    it("#4193: root Library selection bar remains untouched (no Folder View bar class, ml-auto Cancel, or outlined Delete)", async () => {
-      // The legacy root bar; v2's outlined Delete is #4252 P3 in library-header-v2.test.tsx.
-      enableFolders({ flags: { "library.header_v2": false } });
-      mount("/");
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
-      const bar = screen.getByRole("group", { name: "Selection actions" });
-      expect(bar.className).not.toContain("libv2-folder-sel-bar");
-      expect(
-        within(bar).getByRole("button", { name: "Delete" }).className,
-      ).not.toContain("libv2-btn-danger-outline");
-      expect(
-        within(bar).getByRole("button", { name: "Cancel" }).className,
-      ).not.toContain("ml-auto");
     });
 
     it("#4193: hides inline Select button when folder has no manageable pages", async () => {
@@ -2399,41 +2385,3 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
   });
 });
-
-it.each([false, true])(
-  "legacy folder New page respects docs.enabled=%s even when server Docs capability is on",
-  async (enabled) => {
-    server.use(
-      ...createHandlers({
-        docs: "on",
-        flags: {
-          ...DEFAULT_RUNTIME_FLAGS,
-          "folders.enabled": true,
-          "library.header_v2": false,
-          "docs.enabled": enabled,
-        },
-      }),
-    );
-    const postCalls = calls("POST");
-    const pick = vi.spyOn(HTMLInputElement.prototype, "click");
-    try {
-      mount("/f/FldQ4Launch00001");
-      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
-      openDropdown(screen.getByRole("button", { name: /^New$/i }));
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: /New page/i }),
-      );
-      if (enabled) {
-        await waitFor(() =>
-          expect(postCalls.some((c) => c.path === R.artifacts)).toBe(true),
-        );
-        expect(pick).not.toHaveBeenCalled();
-      } else {
-        expect(pick).toHaveBeenCalledOnce();
-        expect(postCalls.some((c) => c.path === R.artifacts)).toBe(false);
-      }
-    } finally {
-      pick.mockRestore();
-    }
-  },
-);

@@ -142,7 +142,7 @@ it("inside a space: its name and your role; tabs and format filter stay; no chip
   expect(screen.getByRole("tab", { name: "Shared with me" })).toBeVisible();
   const c = await card("Meeting notes");
   expect(within(c).queryByText("Engineering")).toBeNull();
-  // Task 7: a manager can publish here, so Upload shows (library.header_v2's
+  // Task 7: a manager can publish here, so Upload shows (compact trigger).
   // compact Upload files or folder button).
   expect(
     await screen.findByRole("button", { name: "Upload files or folder" }),

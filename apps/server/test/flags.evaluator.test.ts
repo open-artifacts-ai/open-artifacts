@@ -75,12 +75,10 @@ describe("evaluateSnapshot (#3947)", () => {
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": true,
       "inbox.search_v2": true,
       "inbox.slide_over_tray": false,
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
-      "library.header_v2": true,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
@@ -299,12 +297,7 @@ describe("evaluateSnapshot (#3947)", () => {
 });
 
 describe("GA flags keep their Quonfig kill-switch", () => {
-  const GA = [
-    "folders.enabled",
-    "library.header_v2",
-    "inbox.search_v2",
-    "docs.suggesting_and_ask_bar",
-  ] as const;
+  const GA = ["folders.enabled", "inbox.search_v2"] as const;
 
   it("an explicit false rule turns each GA flag off; absent keys stay on", () => {
     for (const key of GA) {
