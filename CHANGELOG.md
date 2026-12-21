@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.576.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.575.0...v0.576.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route private memory saves through scoped MCP handler ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5454](https://github.com/open-artifacts-ai/open-artifacts/issues/5454)) ([00a256d](https://github.com/open-artifacts-ai/open-artifacts/commit/00a256d491f8a9f3e33b18e4abf4b50c1dc552fc))
+* **ai:** use the registered MCP handler for guarded live record updates ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5485](https://github.com/open-artifacts-ai/open-artifacts/issues/5485)) ([f9e070d](https://github.com/open-artifacts-ai/open-artifacts/commit/f9e070d3cb827b23fa93e0bbf5454cea3999c715))
+* **self-host,docs:** document AI_GATEWAY_ID, Assistant, Connectors, Slides Live Present, Desktop Auto-Updates & update wrangler template ([#5469](https://github.com/open-artifacts-ai/open-artifacts/issues/5469)) ([f0daab4](https://github.com/open-artifacts-ai/open-artifacts/commit/f0daab42b8df2bf6c023f42a4d3a4584555537b2))
+
+
+### Bug Fixes
+
+* **ai:** suppress standalone watch acknowledgements and skip markers ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5472](https://github.com/open-artifacts-ai/open-artifacts/issues/5472)) ([a57cb2c](https://github.com/open-artifacts-ai/open-artifacts/commit/a57cb2cff2d1a6d8b4e4b1802e56d776ad14512b))
+* **asks:** remove redundant amber 'Approval hasn’t been sent.' banner ([#5478](https://github.com/open-artifacts-ai/open-artifacts/issues/5478)) ([16d4cf2](https://github.com/open-artifacts-ai/open-artifacts/commit/16d4cf289f80765a7eeccc464b920d0d3ae9f758))
+* **comments:** show all non-resolved asks in Asks filter pill ([#5477](https://github.com/open-artifacts-ai/open-artifacts/issues/5477)) ([#5481](https://github.com/open-artifacts-ai/open-artifacts/issues/5481)) ([d0b87aa](https://github.com/open-artifacts-ai/open-artifacts/commit/d0b87aaa8eaf48945a852c66ef642d52ee49a554))
+
 ## [0.575.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.574.0...v0.575.0) (2026-12-21)
 
 
