@@ -121,6 +121,7 @@ import { GuestSharesBanner } from "./GuestSharesBanner";
 import { PlanBanner } from "./PlanBanner";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
+import { useShellHeaderRecovery } from "./shellHeader";
 import { useNavigationShortcuts } from "./shortcuts";
 import { Toaster, toast } from "./toast";
 import { UpdateBanner } from "./UpdateBanner";
@@ -300,7 +301,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const desktopScope = useContext(DesktopScope);
   const bannerMeasure =
     desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
-  const { setOpenMobile } = useSidebar();
+  const { openMobile, setOpenMobile } = useSidebar();
   // The sidebar and mobile trigger share one set of transfer summary requests.
   const hasDeparted = useDeparted(me).people.length > 0;
   const { space: currentSpace } = useCurrentSpace();
@@ -355,6 +356,20 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const nextBatch = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mobileCreateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const recoverShellHeader = useShellHeaderRecovery(headerRef);
+  const prevMobileCreateOpen = useRef(mobileCreateOpen);
+  const prevOpenMobile = useRef(openMobile);
+  useEffect(() => {
+    if (
+      (prevMobileCreateOpen.current && !mobileCreateOpen) ||
+      (prevOpenMobile.current && !openMobile)
+    ) {
+      recoverShellHeader();
+    }
+    prevMobileCreateOpen.current = mobileCreateOpen;
+    prevOpenMobile.current = openMobile;
+  }, [mobileCreateOpen, openMobile, recoverShellHeader]);
 
   const triggerUploadFiles = useCallback(() => {
     fileInputRef.current?.click();
@@ -444,8 +459,11 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       8px in from the chrome (0 on the sidebar side unless collapsed),
       viewport-tall, and its content (not the panel) scrolls under the
       header. Below 768px it is full-bleed and the page scrolls. */}
-      <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
-        <header className="sticky top-0 z-[5] flex h-12 flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]">
+      <div className="oa-shell relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
+        <header
+          ref={headerRef}
+          className="oa-shell-header sticky top-0 z-[5] flex flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]"
+        >
           <MenuTrigger me={me} hasDeparted={hasDeparted} />
           <TopBar me={me} />
         </header>
@@ -454,6 +472,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
         this scroller instead of stretching the document past it (#2191). */}
         <main
           id="oa-main"
+          data-shell-main=""
           onClickCapture={desktopDownloadClick}
           tabIndex={-1}
           className="min-w-0 flex-1 outline-none md:relative md:min-h-0 md:overflow-auto md:rounded-b-[calc(var(--oa-radius-lg)-1px)] md:[scrollbar-gutter:stable]"
