@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.579.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.578.0...v0.579.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind registered Design edits to single-use previews and sessions ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5492](https://github.com/open-artifacts-ai/open-artifacts/issues/5492)) ([7fb8833](https://github.com/open-artifacts-ai/open-artifacts/commit/7fb8833046ed1a9b128806a80a853e99ea7ee84a))
+
+
+### Bug Fixes
+
+* **ai:** recheck configuration access through shared MCP handlers ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429), [#5431](https://github.com/open-artifacts-ai/open-artifacts/issues/5431)) ([#5497](https://github.com/open-artifacts-ai/open-artifacts/issues/5497)) ([8e88c6b](https://github.com/open-artifacts-ai/open-artifacts/commit/8e88c6bab0587d98a574c56eb28bed1520457288))
+
 ## [0.578.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.577.0...v0.578.0) (2026-12-21)
 
 
