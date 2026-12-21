@@ -11,7 +11,6 @@ import { ApiError } from "../http/errors.js";
 import { execCtx, requestCaller } from "../http/middleware.js";
 import { authorizePage } from "../page-reads/index.js";
 import { mountAssistantGithub } from "./ai-github.js";
-import { mountWatches } from "./ai-watches.js";
 import type { AppType } from "./index.js";
 
 const ARTIFACT_AI_ASK = "/api/v1/artifacts/:id/ai/ask";
@@ -21,7 +20,6 @@ const ARTIFACT_AI_ASK = "/api/v1/artifacts/:id/ai/ask";
  * Quonfig `agents.hosted_ai` in ROUTE_POLICY (404 when off).
  */
 export function mountAi(app: AppType): void {
-  mountWatches(app);
   mountAssistantGithub(app);
   // "Draft with AI": creates a v1 artifact/doc from a user prompt.
   app.post(R.aiDraft, async (c) => {

@@ -1,0 +1,10 @@
+{
+  "compatibility": "compatible",
+  "tests": "Removed @Assistant background watches (ai.assistant_watches, internal-only flag default false in production) and its three browser-only routes per #5620. Shared (flags), server (flags, authz surface matrix, memory-guard, assistant-discovery, ask-resume, continuation notices, json-shapes snapshot), and dashboard (settings, Inbox, For You, PrivateReview, ContinuationNotice, mobile button height guardrail) suites verify removal with ai.ask_resume intact.",
+  "changes": [
+    "remove routes GET /api/v1/ai/watches",
+    "remove routes POST /api/v1/ai/watches",
+    "remove routes POST /api/v1/ai/watches/:id/stop",
+    "remove runtimeFlags ai.assistant_watches"
+  ]
+}

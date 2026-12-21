@@ -92,8 +92,6 @@ import {
   getSettings,
   RELEASE_CREDITS,
   RELEASE_RESTRICTED_CREDITS,
-  REVOKE_RESTRICTED_WATCHES,
-  REVOKE_WATCHES,
   statusOf,
 } from "./members.js";
 import {
@@ -1787,7 +1785,6 @@ export async function putRestrictedGroup(
     stmt(env.DB, RESTRICTED_SYNC_FOR_GROUP).bind(groupId),
     stmt(env.DB, RESTRICTABLE_MEMBERS).bind(groupId, revokeFanoutCap(env) + 1),
     stmt(env.DB, RESTRICTED_LIST).bind(groupId),
-    stmt(env.DB, REVOKE_RESTRICTED_WATCHES),
     stmt(env.DB, RELEASE_RESTRICTED_CREDITS),
   ]);
   await revokeUsersLive(env, idsOf(out[3]), "restricted", ctx);
@@ -1872,7 +1869,6 @@ export async function setMemberRestricted(
       { when: { sql: "changes() > 0", args: [] } },
     ),
     stmt(env.DB, MEMBER_WITH_RESTRICTION).bind(userId),
-    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([userId])),
     stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([userId])),
   ]);
   if (on) await revokeUserLive(env, userId, "restricted", ctx);

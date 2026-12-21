@@ -1,4 +1,4 @@
-import type { SystemAsk, WatchChoice } from "@oa/shared";
+import type { SystemAsk } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
@@ -13,14 +13,6 @@ import {
 import { useFlag, useMePassiveQuery } from "../api/useFlag";
 import { inboxKey, useDropItem } from "../foryou/api";
 import { relativeTime } from "../library/time";
-import { trackWatch, useWatchRecovery, WatchRecovery } from "./WatchRecovery";
-import {
-  sameWatch,
-  type WatchDraft,
-  WatchSummary,
-  watchMessage,
-  watchSelection,
-} from "./WatchSummary";
 import "../connectors/connectorReview.css";
 import "./memoryReview.css";
 
@@ -408,7 +400,6 @@ function LinkSummary({ review, open }: { review: Attachment; open: boolean }) {
   );
 }
 type Review =
-  | NonNullable<SystemAsk["watchReview"]>
   | Access
   | Trash
   | Signature
@@ -418,10 +409,9 @@ type Review =
   | Undo
   | Removal
   | NonNullable<SystemAsk["askReview"]>;
-function matches(review: Review, next: SystemAsk, manual?: WatchChoice) {
+function matches(review: Review, next: SystemAsk) {
   if (
     [
-      next.watchReview,
       next.accessReview,
       next.trashReview,
       next.signatureReview,
@@ -434,11 +424,6 @@ function matches(review: Review, next: SystemAsk, manual?: WatchChoice) {
     ].filter(Boolean).length !== 1
   )
     return;
-  if ("destination" in review) {
-    const r = next.watchReview;
-    if (r && sameWatch(review, r, manual)) return r;
-    return;
-  }
   if ("change" in review) {
     const r = next.accessReview;
     if (
@@ -609,8 +594,6 @@ function matches(review: Review, next: SystemAsk, manual?: WatchChoice) {
 }
 export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const user = useMePassiveQuery().data?.user?.id;
-  const drop = useDropItem();
-  const recover = useWatchRecovery().items.find((m) => m.id === card.id);
   const host = useFlag("agents.hosted_ai");
   const search = useFlag("ai.tool_search");
   const author = useFlag("ai.guarded_authoring");
@@ -621,29 +604,26 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const design = useFlag("design.enabled");
   const signing = useFlag("artifacts.esigning");
   const attachments = useFlag("artifacts.attachments");
-  const watches = useFlag("ai.assistant_watches");
   const review =
-    card.kind === "assistant_watch" && reads && watches
-      ? card.watchReview
-      : card.kind === "assistant_access" && reads
-        ? card.accessReview
-        : card.kind === "assistant_trash" && reads
-          ? card.trashReview
-          : card.kind === "assistant_signature" && reads && signing
-            ? card.signatureReview
-            : card.kind === "assistant_attachment" && reads && attachments
-              ? card.attachmentReview
-              : card.kind === "assistant_ask_change" && reads
-                ? card.askReview
-                : card.kind === "assistant_record_delete" && reads
-                  ? card.recordReview
-                  : card.kind === "assistant_design_undo" && reads && design
-                    ? card.undoReview
-                    : card.kind === "assistant_version_restore" && reads
-                      ? card.restoreReview
-                      : card.kind === "assistant_memory_forget" && memory
-                        ? card.memoryReview
-                        : undefined;
+    card.kind === "assistant_access" && reads
+      ? card.accessReview
+      : card.kind === "assistant_trash" && reads
+        ? card.trashReview
+        : card.kind === "assistant_signature" && reads && signing
+          ? card.signatureReview
+          : card.kind === "assistant_attachment" && reads && attachments
+            ? card.attachmentReview
+            : card.kind === "assistant_ask_change" && reads
+              ? card.askReview
+              : card.kind === "assistant_record_delete" && reads
+                ? card.recordReview
+                : card.kind === "assistant_design_undo" && reads && design
+                  ? card.undoReview
+                  : card.kind === "assistant_version_restore" && reads
+                    ? card.restoreReview
+                    : card.kind === "assistant_memory_forget" && memory
+                      ? card.memoryReview
+                      : undefined;
   if (
     !host ||
     !search ||
@@ -668,8 +648,7 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
         o.action ===
           ("change" in review
             ? "share"
-            : "destination" in review ||
-                ("purgeAt" in review && restoring(review)) ||
+            : ("purgeAt" in review && restoring(review)) ||
                 ("parties" in review && review.requestId === null) ||
                 ("parent" in review && review.after) ||
                 ("pageId" in review &&
@@ -681,49 +660,17 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
     !ask.options.some((o) => o.id === "cancel" && !o.action)
   )
     return null;
-  if (recover && card.watchReview && card.watchReview.state === "proposal")
-    return (
-      <WatchRecovery
-        key={card.id}
-        marker={recover}
-        onHidden={() => drop(`system:${card.id}`)}
-        terminal={(c) => <PrivateReview systemAsk={c} />}
-      />
-    );
   return <Decision key={card.id} card={card} review={review} />;
 }
 
 function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   const qc = useQueryClient();
   const drop = useDropItem();
-  const remember = (pending: boolean) => {
-    if (
-      card.watchReview &&
-      card.ask.decider.kind === "user" &&
-      card.ask.decider.id
-    )
-      trackWatch(
-        {
-          id: card.id,
-          owner: card.ask.decider.id,
-          stop: card.watchReview.name === "unfollow",
-        },
-        pending,
-      );
-  };
   const deny = () => {
-    remember(false);
     setPhase("denied");
     // Discard the cached item across the Inbox list, search and bell.
     drop(`system:${card.id}`);
   };
-  const watch = "destination" in review;
-  const [draft, setDraft] = useState<WatchDraft>({
-    event: "",
-    hours: "",
-    cap: "",
-  });
-  const choiceValues = watch ? watchSelection(review, draft) : undefined;
   const [phase, setPhase] = useState<State>(review.state);
   const [receipt, setReceipt] = useState<SystemAsk>();
   const [checking, setChecking] = useState(false);
@@ -765,7 +712,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   // A positive pick alone only confirms authorization.
   const state =
     phaseState === "completed" &&
-    (attachment || revision || signing || trash || access || watch) &&
+    (attachment || revision || signing || trash || access) &&
     ((trash && !confirmed.trashReview?.purgeAt) ||
       (revision &&
         !removal &&
@@ -809,10 +756,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   }, [busy]);
   if (state === "denied") return null;
   const message =
-    (watch
-      ? watchMessage(confirmed.watchReview ?? review, state)
-      : undefined) ??
-    (state === "proposal"
+    state === "proposal"
       ? null
       : access && state === "completed"
         ? ["Completed", "Action completed", accessText(review.change).receipt]
@@ -900,7 +844,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
                                     ? "The page or record changed. The original request cannot run."
                                     : "The page changed. The original request cannot run.",
                               ]
-                            : results[state]);
+                            : results[state];
   const style =
     state === "completed"
       ? "success"
@@ -914,15 +858,15 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   const decided = receipt?.ask.answer?.at ?? ask.answer?.at;
   const trace =
     open || state === "verify"
-      ? `${watch ? "Decide by" : "Expires"} ${stamp} · ${Math.max(0, Math.ceil((expires - now) / 60000))} min left`
+      ? `Expires ${stamp} · ${Math.max(0, Math.ceil((expires - now) / 60000))} min left`
       : state === "expired"
         ? `Expired ${stamp}`
         : timestamp.format(Date.parse(decided ?? card.createdAt)) +
-          (revision || attachment || signing || trash || access || watch
+          (revision || attachment || signing || trash || access
             ? ""
             : ` · Request ${card.id.slice(-4)}`);
   const accept = (next: SystemAsk) => {
-    const r = matches(review, next, choiceValues);
+    const r = matches(review, next);
     if (
       next.id !== card.id ||
       next.kind !== card.kind ||
@@ -938,19 +882,12 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
     if (
       r.state === "proposal" ||
       r.state === "applying" ||
-      (r.state === "completed" &&
-        (!next.ask.answer?.yes ||
-          (watch && next.ask.answer.optionId !== "approve_once")))
+      (r.state === "completed" && !next.ask.answer?.yes)
     ) {
       setPhase("unknown");
       return;
     }
-    if (r.state !== "unknown") remember(false);
     setPhase(r.state);
-    if (watch)
-      void qc.invalidateQueries({
-        queryKey: ["ai", "watches", ask.decider.id],
-      });
     void qc.invalidateQueries({ queryKey: qk.me, exact: true });
     // Keep the receipt on screen. Refresh the Inbox when it next opens.
     for (const queryKey of [
@@ -962,17 +899,6 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   };
   async function act(choice: "check" | "approve_once" | "cancel") {
     if (controller.current || busy) return;
-    const limits =
-      choice === "approve_once" && watch && review.name === "follow"
-        ? choiceValues
-        : undefined;
-    if (
-      choice === "approve_once" &&
-      watch &&
-      review.name === "follow" &&
-      !limits
-    )
-      return;
     if (choice !== "check" && (!open || Date.now() >= expires)) {
       setNow(Date.now());
       return;
@@ -998,8 +924,6 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
           card.id,
           choice,
           ac.signal,
-          undefined,
-          limits,
         );
         if (ac.signal.aborted) return;
         if (!result.ok) {
@@ -1029,11 +953,9 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
         return;
       }
       setPhase(choice === "cancel" ? "cancelling" : "applying");
-      remember(true);
       const response = await submitSystemAskAnswer(card.id, {
         optionId: choice,
         assertion,
-        ...(limits ? { watch: limits } : {}),
       });
       if (!ac.signal.aborted) accept(response.systemAsk);
     } catch (error) {
@@ -1066,15 +988,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
         </span>
         <small>Assistant · {relativeTime(card.createdAt, now)}</small>
       </header>
-      {watch ? (
-        <WatchSummary
-          review={confirmed.watchReview ?? review}
-          open={open}
-          state={state}
-          draft={draft}
-          change={setDraft}
-        />
-      ) : access ? (
+      {access ? (
         <AccessSummary review={review} open={open} />
       ) : trash ? (
         <TrashSummary
@@ -1277,12 +1191,12 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
       )}
       <div className="expiry">
         {trace}
-        {(revision || attachment || signing || trash || access || watch) && (
+        {(revision || attachment || signing || trash || access) && (
           <>
             <br />
             Request{" "}
             {card.id.replace(
-              /^(?:restore|undo|record|ask_change|attachment|signature|trash|access|watch)_/,
+              /^(?:restore|undo|record|ask_change|attachment|signature|trash|access)_/,
               "",
             )}
           </>
@@ -1307,17 +1221,11 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
           {state !== "blocked" && (
             <button
               type="button"
-              disabled={
-                busy || (watch && review.name === "follow" && !choiceValues)
-              }
+              disabled={busy}
               className="verify"
               onClick={() => void act("approve_once")}
             >
-              {watch
-                ? review.name === "follow"
-                  ? "Start watch"
-                  : "Stop watch"
-                : "Approve once"}
+              Approve once
             </button>
           )}
         </footer>

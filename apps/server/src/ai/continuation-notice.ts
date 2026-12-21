@@ -3,7 +3,6 @@ import { writeInboxItems } from "../services/inbox-items.js";
 import { sha256Hex } from "../util/crypto.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import type { ContinuationLimit } from "./member-credits.js";
-import type { Watch } from "./watch-store.js";
 
 // Only generic text enters previews. The private classification is kept in
 // the server's deduplication key, never the actor, excerpt or page thread.
@@ -14,7 +13,7 @@ export async function noteMissedTurn(
     artifactId: string;
     threadId: string;
     model: string;
-    source: "answer" | Watch["event"];
+    source: "answer";
     delivery: string[];
     reason: ContinuationLimit["reason"];
     now: number;

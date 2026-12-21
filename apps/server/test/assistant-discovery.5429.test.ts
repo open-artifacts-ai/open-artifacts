@@ -19,7 +19,6 @@ const enabled = [
   "ai.tool_search",
   "ai.workspace_reads",
   "ai.guarded_authoring",
-  "ai.assistant_watches",
   "ai.connectors",
   "mcp.instance_config",
   "asks.system",
@@ -56,7 +55,6 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
     agent: hostedAiAgentAttr(),
     artifactId: newId(),
     threadId: newId(),
-    watchTrigger: newId(),
     githubGrant: hosted ? undefined : "fixture",
     bus: { attempts: 0, sent: 0, replace: true },
     images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
@@ -72,7 +70,7 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // #5429: Assistant receives the full peer reply inline (#5577). Only a
 // local role holder can request wider project reach. The hosted proposal
 // is design only. Fail on any new or stale exception to catalog parity.
-const localBus = ["fetch", "propose_reach"];
+const localBus = ["fetch", "follow", "following", "propose_reach", "unfollow"];
 const registry = oaInventory({ docs: true, spaces: true });
 const github = [
   "github_get_pr",
@@ -102,12 +100,12 @@ it.each([true, false])(
       "search_tools",
       "call_tool",
     ]);
-    // GitHub reads require the self-hosted app grant. Watches require hosted billing.
+    // GitHub reads require the self-hosted app grant.
     const missing = registry
       .filter((t) => !catalog.allowed.has(t.name))
       .map((t) => t.name);
     // Exact equality also catches a local name that left the registry.
-    const unavailable = hosted ? github : ["follow", "following", "unfollow"];
+    const unavailable = hosted ? github : [];
     expect(missing.sort()).toEqual([...localBus, ...unavailable].sort());
     const route = (name: string, args: Record<string, unknown>) =>
       routeTool(ctx, catalog, null, { id: newId(), name, arguments: args });

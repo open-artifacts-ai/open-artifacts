@@ -390,21 +390,6 @@ const allowKey = (
 const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
   // Genuine text/date/number/search inputs & selects (anti-zoom >= 16px)
   {
-    file: "apps/dashboard/src/ai/assistantWatches.css",
-    selector: ".oa-watch label select",
-    property: "min-height",
-    category: "input",
-    reason:
-      "Genuine select form control inside Assistant watch container query",
-  },
-  {
-    file: "apps/dashboard/src/ai/assistantWatches.css",
-    selector: ".oa-watch label input",
-    property: "min-height",
-    category: "input",
-    reason: "Genuine input form control inside Assistant watch container query",
-  },
-  {
     file: "apps/dashboard/src/ai/hostedAi.css",
     selector: ".oa-ai-draft-form input",
     property: "min-height",
