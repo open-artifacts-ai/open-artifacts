@@ -92,7 +92,11 @@ import {
   type AgentRunInput,
   AgentRuns,
 } from "./agent-runs.js";
-import { type AnswerTask, answerContext } from "./assistant-answer.js";
+import {
+  type AnswerTask,
+  answerContext,
+  withdrawableAssistantAsk,
+} from "./assistant-answer.js";
 import {
   ANSWER_LOCK_TTL_MS,
   acquireAnswerLock,
@@ -611,6 +615,15 @@ export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
 export const EVENTS_AGENT_HEADER = "X-OA-Agent-Runs";
 const agentTag = (actor: string) => `~ev:agent:${actor}`;
+type CommentWithdrawal = {
+  threadId: string;
+  commentId: string;
+  by: StoredActor;
+  rate: string;
+  replacedBy?: { artifactId: string; threadId: string; commentId: string };
+  /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
+  memoryProposalRollback?: boolean;
+};
 type CommentRevision = Pick<StoredComment, "body" | "createdAt" | "editedAt">;
 type CommentEdit = {
   threadId: string;
@@ -4687,19 +4700,47 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * once it has a decision; idempotent; `replacedBy` names the card on another
    * artifact that replaces it. Returns the comment as then stored and whether it changed.
    */
-  async commentsWithdraw(a: {
-    threadId: string;
-    commentId: string;
-    by: StoredActor;
-    rate: string;
-    replacedBy?: { artifactId: string; threadId: string; commentId: string };
-    /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
-    memoryProposalRollback?: boolean;
-  }): Promise<{ comment: StoredComment; changed: boolean }> {
+  async commentsWithdraw(a: CommentWithdrawal) {
+    return this.withdrawCommentAsk(a);
+  }
+
+  // Older runtimes must reject the new RPC instead of ignoring its precondition.
+  async commentsWithdrawAssistant(
+    a: Pick<CommentWithdrawal, "threadId" | "commentId" | "by" | "rate">,
+    expected: { question: string; createdAt: string },
+  ) {
+    const { threadId, commentId, by, rate } = a;
+    return this.withdrawCommentAsk(
+      { threadId, commentId, by, rate },
+      { expected },
+    );
+  }
+
+  private async withdrawCommentAsk(
+    a: CommentWithdrawal,
+    review?: { expected: { question: string; createdAt: string } },
+  ): Promise<{ comment: StoredComment; changed: boolean }> {
     const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
       if (isAnswerLocked(this.sql, a.commentId, this.now()))
         fail("conflict", "This card is currently being confirmed.");
+      if (review) {
+        const { expected } = review;
+        if (
+          !expected ||
+          a.by.kind !== "user" ||
+          !a.by.agent?.hosted ||
+          a.by.agent.identity?.identityId !== HOSTED_AI_IDENTITY_ID
+        )
+          fail("forbidden", "Invalid withdrawal.");
+        const c = getComment(this.sql, a.threadId, a.commentId);
+        if (
+          !withdrawableAssistantAsk(c, a.by.ref) ||
+          c?.createdAt !== expected.createdAt ||
+          c?.ask?.question !== expected.question
+        )
+          fail("conflict", "The Ask changed.");
+      }
       let changed: boolean;
       try {
         changed = withdrawAsk(
@@ -5605,6 +5646,7 @@ type RpcMethods =
   | "commentsPass"
   | "commentsTakeBack"
   | "commentsWithdraw"
+  | "commentsWithdrawAssistant"
   | "commentsTargetStates"
   | "commentsTargetSettle"
   | "commentsAnswerNotice"
