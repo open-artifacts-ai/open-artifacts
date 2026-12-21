@@ -17,7 +17,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { Folder as FolderIcon, FolderPlus, FolderUsers } from "lucide-react";
+import { FolderPlus, FolderUsers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HostedAiEmptyLibraryCard } from "../ai/HostedAiOnboarding";
 import { ApiClientError } from "../api/client";
@@ -440,7 +440,6 @@ export function Library({ scope }: { scope: Scope }) {
   // stays readable in the empty text.
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
-  const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const libraryFilePickerRef = useRef<HTMLInputElement>(null);
@@ -742,82 +741,64 @@ export function Library({ scope }: { scope: Scope }) {
           <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
             Folders
           </h2>
-          {dndMenuEnabled ? (
-            <ul
-              aria-label="Folders"
-              className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)] p-0 max-[860px]:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]"
-            >
-              {topFolders.map((f) => {
-                const effectiveSpaceId =
-                  f.spaceId ??
-                  space?.id ??
-                  hosted.personalSpaceId ??
-                  meId ??
-                  null;
-                const folderCan = folderCanForSpace(
-                  { kind: f.kind, spaceId: effectiveSpaceId ?? undefined },
-                  hosted,
-                  meId,
-                  guest,
-                );
-                const chipSpaceLabel =
-                  space && !personal
-                    ? sharedSpaceName(space.name)
-                    : "My Artifacts";
-                return (
-                  <FolderChip
-                    key={f.id}
-                    folder={f}
-                    spaceId={effectiveSpaceId}
-                    can={folderCan}
-                    readOnlyDrop={!folderCan.move && f.kind === "normal"}
-                    actions={{
-                      onNewSubfolder: () =>
-                        dnd.openRailFolderDialog({
-                          kind: "new",
-                          parentId: f.id,
-                          spaceId: effectiveSpaceId ?? undefined,
-                        }),
-                      onRename: () =>
-                        dnd.openRailFolderDialog({ kind: "rename", folder: f }),
-                      onMove: () =>
-                        dnd.openRailFolderDialog({
-                          kind: "move",
-                          folder: f,
-                          spaceLabel: chipSpaceLabel,
-                        }),
-                      onMerge: () =>
-                        dnd.openRailFolderDialog({
-                          kind: "merge",
-                          folder: f,
-                          spaceLabel: chipSpaceLabel,
-                        }),
-                      onShare: () =>
-                        dnd.openRailFolderDialog({ kind: "share", folder: f }),
-                      onTrash: () =>
-                        dnd.openRailFolderDialog({ kind: "trash", folder: f }),
-                    }}
-                  />
-                );
-              })}
-            </ul>
-          ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)]">
-              {topFolders.map((f) => (
-                <AppLink
+          <ul
+            aria-label="Folders"
+            className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)] p-0 max-[860px]:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]"
+          >
+            {topFolders.map((f) => {
+              const effectiveSpaceId =
+                f.spaceId ??
+                space?.id ??
+                hosted.personalSpaceId ??
+                meId ??
+                null;
+              const folderCan = folderCanForSpace(
+                { kind: f.kind, spaceId: effectiveSpaceId ?? undefined },
+                hosted,
+                meId,
+                guest,
+              );
+              const chipSpaceLabel =
+                space && !personal
+                  ? sharedSpaceName(space.name)
+                  : "My Artifacts";
+              return (
+                <FolderChip
                   key={f.id}
-                  href={`/f/${encodeURIComponent(f.id)}`}
-                  className="flex min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-card-foreground no-underline shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)]"
-                >
-                  <FolderIcon
-                    className="size-4 flex-none text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{f.name}</span>
-                </AppLink>
-              ))}
-            </div>
-          )}
+                  folder={f}
+                  spaceId={effectiveSpaceId}
+                  can={folderCan}
+                  readOnlyDrop={!folderCan.move && f.kind === "normal"}
+                  actions={{
+                    onNewSubfolder: () =>
+                      dnd.openRailFolderDialog({
+                        kind: "new",
+                        parentId: f.id,
+                        spaceId: effectiveSpaceId ?? undefined,
+                      }),
+                    onRename: () =>
+                      dnd.openRailFolderDialog({ kind: "rename", folder: f }),
+                    onMove: () =>
+                      dnd.openRailFolderDialog({
+                        kind: "move",
+                        folder: f,
+                        spaceLabel: chipSpaceLabel,
+                      }),
+                    onMerge: () =>
+                      dnd.openRailFolderDialog({
+                        kind: "merge",
+                        folder: f,
+                        spaceLabel: chipSpaceLabel,
+                      }),
+                    onShare: () =>
+                      dnd.openRailFolderDialog({ kind: "share", folder: f }),
+                    onTrash: () =>
+                      dnd.openRailFolderDialog({ kind: "trash", folder: f }),
+                  }}
+                />
+              );
+            })}
+          </ul>
           {topFoldersQ.hasNextPage && (
             <Button
               type="button"

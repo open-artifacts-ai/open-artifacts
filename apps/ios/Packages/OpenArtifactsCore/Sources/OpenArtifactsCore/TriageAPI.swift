@@ -25,7 +25,7 @@ public struct StudioFeatures: Equatable, Sendable {
     folders = flags?["folders.enabled"] == true
     pins = readerActions && flags?["library.pins"] == true
     relink = readerActions && flags?["artifacts.relink_agent"] == true
-    pdfExport = readerActions && flags?["artifacts.pdf_export"] == true
+    pdfExport = readerActions
     folderLinks = nativeTriage && flags?["folders.enabled"] == true && flags?["folders.project_links"] == true
     // Both list endpoints 404 for these two filters while their format
     // is disabled. Offer the same choices as the dashboard.

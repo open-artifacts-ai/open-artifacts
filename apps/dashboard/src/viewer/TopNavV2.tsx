@@ -351,8 +351,7 @@ export function TopNavV2({
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
     artifact.title,
   );
-  const pdfExportEnabled =
-    useFlag("artifacts.pdf_export") && artifact.format !== "design";
+  const pdfExportEnabled = artifact.format !== "design";
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const downloadPdf = async () => {
     if (downloadingPdf) return;

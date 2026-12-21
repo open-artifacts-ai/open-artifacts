@@ -707,9 +707,7 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       };
     });
 
-    await page.goto(
-      `/?hosted=solo&flags=library.header_v2,library.dnd_context_menu`,
-    );
+    await page.goto(`/?hosted=solo&flags=library.header_v2`);
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
     const toolbar = page.locator("[data-library-toolbar-v2]");
     await toolbar.getByRole("button", { name: "Select" }).click();

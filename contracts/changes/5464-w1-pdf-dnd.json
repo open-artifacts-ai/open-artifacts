@@ -1,0 +1,8 @@
+{
+  "compatibility": "compatible",
+  "tests": "Both flags are GA on in prod since 2026-12-10/11; removing them keeps 100% of ON behavior. Shared (flags, schemas), server (flags, flags.evaluator, pdf-export, content-host.sandbox, json-shapes.snapshot, mcp.tools), dashboard (print-pdf, library-dnd-context-menu, library-dnd-native-ghost, library, folders-ui, share-outside-off, library-header-v2, upload-dropzone-4332, folder-library-parity-4507, context-menu-shortcuts), and iOS reader tests cover the GA behavior.",
+  "changes": [
+    "remove runtimeFlags artifacts.pdf_export",
+    "remove runtimeFlags library.dnd_context_menu"
+  ]
+}

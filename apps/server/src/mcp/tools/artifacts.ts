@@ -75,10 +75,7 @@ import {
   htmlToText,
   unifiedDiff,
 } from "../../services/page-text.js";
-import {
-  isPdfExportEnabled,
-  mintPdfExport,
-} from "../../services/pdf-export.js";
+import { mintPdfExport } from "../../services/pdf-export.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -118,13 +115,6 @@ const foldersOffResult = (): CallToolResult => ({
   isError: true,
   content: [
     { type: "text", text: "Folders are not enabled on this instance." },
-  ],
-});
-/** #3996: what download_pdf answers while the install has artifacts.pdf_export off. */
-const pdfExportOffResult = (): CallToolResult => ({
-  isError: true,
-  content: [
-    { type: "text", text: "PDF export is not enabled on this instance." },
   ],
 });
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
@@ -1076,8 +1066,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("download_pdf", toolConfig("download_pdf", sp), (input) =>
     guard(async () => {
-      if (!(await isPdfExportEnabled(env, caller, t.exec)))
-        return pdfExportOffResult();
       const r = await mintPdfExport(env, caller, input, t.sessionEpoch);
       return ok(
         `PDF export link for ${r.artifactId} v${r.version} (${r.format}${r.landscape ? ", landscape" : ""}), valid until ${r.expiresAt}: ${r.url}`,

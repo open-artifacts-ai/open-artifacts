@@ -20,7 +20,6 @@ export type ViewerPaletteInput = {
 
 export function useViewerPaletteActions(input: ViewerPaletteInput) {
   const on = useFlag("app.command_palette");
-  const pdfFlag = useFlag("artifacts.pdf_export");
   // Always call the latest handlers without re-registering every render.
   const latest = useRef(input);
   latest.current = input;
@@ -29,7 +28,7 @@ export function useViewerPaletteActions(input: ViewerPaletteInput) {
   const hasVersions = input.onVersions !== undefined;
   const hasComments = input.onToggleComments !== undefined;
   const commentCount = input.commentCount;
-  const canPdf = pdfFlag && input.canExport && format !== "design";
+  const canPdf = input.canExport && format !== "design";
 
   useEffect(() => {
     if (!on) return;

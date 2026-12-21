@@ -706,9 +706,8 @@ export function TitleBar({
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
     artifact.title,
   );
-  // #3996: server-side PDF export, gated behind Quonfig flag `artifacts.pdf_export`.
-  const pdfExportEnabled =
-    useFlag("artifacts.pdf_export") && artifact.format !== "design";
+  // #3996: server-side PDF export (not supported on design artifacts).
+  const pdfExportEnabled = artifact.format !== "design";
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const downloadPdf = async () => {
     if (downloadingPdf) return;

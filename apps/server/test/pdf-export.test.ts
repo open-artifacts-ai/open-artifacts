@@ -66,13 +66,6 @@ let otherCookie: string;
 
 const envFlagOn = (extra: Partial<Env> = {}): Env => ({
   ...(env as Env),
-  FLAG_OVERRIDES: "artifacts.pdf_export=true",
-  ...extra,
-});
-
-const envFlagOff = (extra: Partial<Env> = {}): Env => ({
-  ...(env as Env),
-  FLAG_OVERRIDES: "artifacts.pdf_export=false",
   ...extra,
 });
 
@@ -358,7 +351,7 @@ beforeAll(async () => {
 });
 
 describe("auto-injected clean print CSS (#3996)", () => {
-  it("injects clean print CSS into served HTML artifacts when artifacts.pdf_export is on", async () => {
+  it("injects clean print CSS into served HTML artifacts", async () => {
     const pub = await publish(
       env as Env,
       owner,
@@ -388,31 +381,7 @@ describe("auto-injected clean print CSS (#3996)", () => {
     );
   });
 
-  it("does not inject print CSS when artifacts.pdf_export is off", async () => {
-    const pub = await publish(
-      envFlagOff(),
-      owner,
-      {
-        title: "Flag Off Report",
-        format: "html",
-        content:
-          "<!doctype html><html><head><title>Off</title></head><body><h1>Hi</h1></body></html>",
-      },
-      null,
-    );
-    const prefix = await signContentPrefix(envFlagOff(), pub.id, 1);
-    const r = await contentApp.fetch(
-      new Request(`http://content.localhost${prefix}__view`, {
-        headers: { "Sec-Fetch-Dest": "iframe" },
-      }),
-      envFlagOff(),
-    );
-    expect(r.status).toBe(200);
-    const html = await r.text();
-    expect(html).not.toContain("data-oa-print");
-  });
-
-  it("does not inject print CSS into raw file downloads (?dl=1) even when flag is on", async () => {
+  it("does not inject print CSS into raw file downloads (?dl=1)", async () => {
     const pub = await publish(
       env as Env,
       owner,
@@ -531,11 +500,11 @@ describe("PDF export capability token signing & verification (#3996)", () => {
   });
 });
 
-describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
+describe("PDF export REST + MCP + authz (#3996)", () => {
   it.each(["sample", "blank"] as const)(
     "keeps native %s Design outside the ordinary PDF entry renderer",
     async (template) => {
-      const flags = "artifacts.pdf_export=true,design.enabled=true";
+      const flags = "design.enabled=true";
       const created = await api(
         app,
         DESIGN_CREATE_PATH,
@@ -596,36 +565,6 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
       expect(fake.calls).toHaveLength(0);
     },
   );
-
-  it("fails closed when artifacts.pdf_export is false (404 on REST, clean error on MCP)", async () => {
-    const pub = await publish(
-      env as Env,
-      owner,
-      {
-        title: "Private Doc",
-        format: "html",
-        content: "<h1>Secret</h1>",
-        visibility: "private",
-      },
-      null,
-    );
-    const offEnv = envFlagOff();
-
-    const r = await api(
-      app,
-      R.artifactPdf(pub.id),
-      ownerCookie,
-      { method: "POST", body: {} },
-      offEnv,
-    );
-    expect(r.status).toBe(404);
-
-    const mcpRes = await callMcpTool(offEnv, owner, "download_pdf", {
-      id: pub.id,
-    });
-    expect(mcpRes.isError).toBe(true);
-    expect(mcpRes.content[0]?.text).toContain("not enabled");
-  });
 
   it("denies non-members and anonymous callers on private artifacts", async () => {
     const pub = await publish(
@@ -790,16 +729,6 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
       onEnv,
     );
     expect(rTampered.status).toBe(404);
-
-    // Turning off flag invalidates download URL (404)
-    const rFlagOff = await api(
-      app,
-      dlUrl.pathname + dlUrl.search,
-      null,
-      {},
-      envFlagOff({ BROWSER: fake.binding }),
-    );
-    expect(rFlagOff.status).toBe(404);
 
     // Soft-deleting the artifact invalidates the capability link immediately
     await softDelete(env as Env, owner, pub.id);

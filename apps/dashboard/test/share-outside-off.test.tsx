@@ -182,7 +182,6 @@ describe("folder Share dialog", () => {
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
         "folders.enabled": true,
-        "library.dnd_context_menu": true,
       },
     });
     server.use(...handlers);

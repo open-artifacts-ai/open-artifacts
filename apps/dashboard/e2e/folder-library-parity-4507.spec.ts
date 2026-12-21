@@ -4,8 +4,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 // #4507: FolderView matches Library at 390px (DoR 5qXBmHGMEiRrwBzY): Grid | List
 // and Sort stay inline, the same card and icon sizes, and no horizontal scroll.
-const FLAGS =
-  "flags=folders.enabled,library.header_v2,library.dnd_context_menu";
+const FLAGS = "flags=folders.enabled,library.header_v2";
 const LIBRARY = `/?${FLAGS}`;
 const FOLDER = `/f/FldQ4Launch00001?${FLAGS}`;
 const SHOTS_DIR = process.env.OA_4507_SHOTS_DIR;

@@ -694,7 +694,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),
   [`GET ${ARTS}/content-url`]: art("content.mint"),
-  // #3996: server-side PDF export (gated by `artifacts.pdf_export` runtime flag).
+  // #3996: server-side PDF export.
   [`POST ${ARTS}/pdf`]: art("view"),
   [`GET ${ARTS}/pdf/download`]: { signed: "PDF export capability token" },
   [`GET ${ARTS}/versions`]: art("versions"),

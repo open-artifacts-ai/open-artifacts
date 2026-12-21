@@ -1492,7 +1492,7 @@ describe("MCP tool annotations (#4216)", () => {
         GITHUB_APP_ID: "123",
         GITHUB_APP_PRIVATE_KEY: "fixture",
         FLAG_OVERRIDES:
-          "memory.enabled=1,artifacts.esigning=1,artifacts.pdf_export=1,streams.enabled=1,slides.enabled=1,mcp.instance_config=1",
+          "memory.enabled=1,artifacts.esigning=1,streams.enabled=1,slides.enabled=1,mcp.instance_config=1",
       }),
     });
     const { tools } = await c.listTools();

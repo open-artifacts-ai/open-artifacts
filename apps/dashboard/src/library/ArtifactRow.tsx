@@ -106,7 +106,7 @@ export function ArtifactRow({
   selected?: boolean;
   /** Called when the row/title is clicked while selecting. */
   onToggleSelect?: (range: boolean) => void;
-  /** #4194: drag-and-drop & context menu interaction props (only active when library.dnd_context_menu is ON). */
+  /** #4194: drag-and-drop & context menu interaction props. */
   draggable?: boolean;
   dragging?: boolean;
   contextMenuOpen?: boolean;

@@ -21,7 +21,6 @@ installHarness();
 const legacyFlags = {
   ...fixtures.me.flags,
   "library.header_v2": false,
-  "library.dnd_context_menu": false,
 };
 beforeEach(() => {
   server.use(
@@ -118,7 +117,7 @@ describe("Library", () => {
     const menu = await screen.findByRole("button", {
       name: "Actions for Landing page",
     });
-    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.click(menu);
     await screen.findByRole("menuitem", { name: "Share…" });
     expect(screen.getByRole("menuitem", { name: "Archive" })).toBeVisible();
     // folders.enabled is on by default (GA), so owned rows offer a move.
@@ -135,9 +134,8 @@ describe("Library", () => {
 
   it("moves a row to Workspace Archived and unarchives it", async () => {
     const router = mount("/");
-    fireEvent.keyDown(
+    fireEvent.click(
       await screen.findByRole("button", { name: "Actions for Landing page" }),
-      { key: "ArrowDown" },
     );
     fireEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
     await waitFor(() =>
@@ -157,7 +155,7 @@ describe("Library", () => {
     const menu = await screen.findByRole("button", {
       name: "Actions for Landing page",
     });
-    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.click(menu);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     expect(await screen.findByRole("alertdialog")).toHaveTextContent(
       "Landing page",
