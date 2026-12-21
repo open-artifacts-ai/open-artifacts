@@ -1,3 +1,4 @@
+import { MICRO_USD_PER_AI_CREDIT } from "@oa/shared";
 import { creditAmount, type usePersonalCredits } from "../api/personalCredits";
 import "./creditAssignments.css";
 
@@ -41,6 +42,7 @@ export function PersonalCredits({
     reservedMicroUsd: reserved,
   } = data;
   const limited = data.workspaceLimited && available === 0;
+  const held = !available && reserved > 0 && !limited;
   const exhausted = !available && !reserved && !limited;
   const resets =
     new Date(data.resetsAt).toLocaleDateString("en-US", {
@@ -51,13 +53,17 @@ export function PersonalCredits({
     }) + " UTC";
   const hint = limited
     ? "Your remaining credits are temporarily unavailable."
-    : reserved
-      ? creditAmount(reserved) + " credits reserved for work in progress."
-      : included
-        ? "Monthly credits are used first."
-        : extra
-          ? "New requests use your prepaid credits."
-          : "Your monthly allowance resets on " + resets + ".";
+    : data.workspaceLimited
+      ? "The workspace spending limit reduces what you can use right now."
+      : reserved
+        ? creditAmount(reserved) +
+          (reserved <= MICRO_USD_PER_AI_CREDIT ? " credit" : " credits") +
+          " reserved for work in progress."
+        : included
+          ? "Monthly credits are used first."
+          : extra
+            ? "New requests use your prepaid credits."
+            : "Your monthly allowance resets on " + resets + ".";
   return (
     <div className="oa-assign personal">
       <div className="stack">
@@ -107,7 +113,11 @@ export function PersonalCredits({
         </div>
       ) : (
         <p className="sub">
-          The workspace owner can assign you more prepaid credits.
+          {held
+            ? "Check again when the work finishes."
+            : data.workspaceLimited
+              ? "Ask the workspace owner to review the spending limit."
+              : "The workspace owner can assign you more prepaid credits."}
         </p>
       )}
     </div>
