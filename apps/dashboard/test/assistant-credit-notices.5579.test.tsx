@@ -429,3 +429,58 @@ describe.each(["draft", "blank", "ask"])(
     );
   },
 );
+
+describe.each(["draft", "blank", "ask"])(
+  "live refusal after a stale eligibility check in %s",
+  (surface) => {
+    it.each([403, 404])(
+      "keeps a private response visible after %i and then 402",
+      async (status) => {
+        const read = http.get(
+          personal,
+          () => new HttpResponse(null, { status }),
+        );
+        const write = vi.fn(() =>
+          HttpResponse.json(
+            {
+              error: {
+                code: "hosted_ai_credits_exhausted",
+                message: "internal billing data",
+              },
+            },
+            { status: 402 },
+          ),
+        );
+        let submit: HTMLButtonElement;
+        if (surface === "ask") {
+          lastClient.setQueryData(qk.me, me);
+          server.use(
+            read,
+            http.get("*/api/v1/artifacts/art_doc1/agents", () =>
+              HttpResponse.json([HOSTED_AGENT]),
+            ),
+            http.post("*/api/v1/artifacts/art_doc1/ai/ask", write),
+          );
+          renderAsk();
+          fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
+            target: { value: "A request" },
+          });
+          submit = screen.getByRole("button", {
+            name: /Send/i,
+          }) as HTMLButtonElement;
+        } else {
+          submit = setup(surface === "blank", read, write).submit;
+        }
+        await waitFor(() => expect(submit.disabled).toBe(false));
+        fireEvent.click(submit);
+        await screen.findByText("Assistant couldn’t complete this request.");
+        expect(
+          screen.queryByText(
+            /internal billing data|1 credit \/ response|Buy .* credits|Shared AI credit pool/,
+          ),
+        ).toBeNull();
+        expect(write).toHaveBeenCalledTimes(1);
+      },
+    );
+  },
+);

@@ -98,7 +98,7 @@ export function useTurnCredits(
   const blocked =
     signedOut ||
     (personal.enabled && (!balance || balance.availableMicroUsd === 0));
-  return { data, personal, blocked };
+  return { data, personal, blocked, active };
 }
 export type TurnCredits = ReturnType<typeof useTurnCredits>;
 
@@ -116,7 +116,8 @@ export function useTurnRefusal(
 ) {
   const refused = isCreditsExhaustedError(error);
   const current =
-    credits.personal.enabled &&
+    credits.active &&
+    credits.personal.scoped &&
     !credits.blocked &&
     variables?.prompt === prompt.trim();
   useEffect(() => {
