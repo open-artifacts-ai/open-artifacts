@@ -136,6 +136,7 @@ const API = [
   "applyReviewedAttachment",
   "reviewedAccess",
   "reviewedAttachment",
+  "reviewedTrashTarget",
   "authorizeInlineEdit",
   "authorizePage",
   "authorizeSlidesEdit",

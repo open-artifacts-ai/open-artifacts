@@ -486,3 +486,4 @@ export {
 } from "./attachment-change.js";
 
 export { reviewedAccess } from "./access-review.js";
+export { reviewedTrashTarget } from "./trash-review.js";

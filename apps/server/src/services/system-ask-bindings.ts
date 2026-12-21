@@ -10,6 +10,7 @@ import {
   type Member,
   MemoryReviewStateSchema,
   newId,
+  RecordRemovalSchema,
   type RoleCard,
   SYSTEM_ASKS_FLAG,
   type SystemAsk,
@@ -108,6 +109,12 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const recordPayload = restorePayload
+  .omit({ sourceVersion: true, sourceAt: true })
+  .extend({
+    source: z.literal("record"),
+    record: RecordRemovalSchema,
+  });
 export const undoPayload = restorePayload
   .omit({ sourceVersion: true, sourceAt: true })
   .extend({
@@ -127,6 +134,7 @@ const payloadSchema = z.discriminatedUnion("source", [
   memoryForgetPayload,
   restorePayload,
   undoPayload,
+  recordPayload,
   configChangePayload,
 ]);
 type Payload = z.infer<typeof payloadSchema>;
@@ -159,6 +167,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  record: {
+    kind: "assistant_record_delete",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   undo: {
     kind: "assistant_design_undo",
@@ -209,7 +224,9 @@ function binding(
     actorId,
     askArtifactId: null,
     targetArtifactId:
-      payload.source === "restore" || payload.source === "undo"
+      payload.source === "restore" ||
+      payload.source === "undo" ||
+      payload.source === "record"
         ? payload.pageId
         : payload.source === "held"
           ? payload.artifactId
@@ -351,6 +368,18 @@ export function memoryForgetBinding(
   });
 }
 
+export function recordBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof recordPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "record",
+    id: newId(),
+    question: "Delete this record?",
+  });
+}
 export function undoBinding(
   actorId: string,
   input: Omit<z.infer<typeof undoPayload>, "id" | "source" | "question">,
@@ -388,7 +417,7 @@ export function payloadOf(row: SystemRow): Payload {
     row.askRef !== systemRef(row.id) ||
     row.askArtifactId !== null ||
     row.targetArtifactId !==
-      (p.source === "restore" || p.source === "undo"
+      (p.source === "restore" || p.source === "undo" || p.source === "record"
         ? p.pageId
         : p.source === "held"
           ? p.artifactId
@@ -489,7 +518,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    p.source === "forget"
+    p.source === "forget" || p.source === "record"
       ? "delete"
       : p.source === "config" || p.source === "restore" || p.source === "undo"
         ? "command"
@@ -513,6 +542,18 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "record"
+      ? {
+          recordReview: {
+            ...p.record,
+            pageId: p.pageId,
+            title: p.title,
+            workspace: p.workspace,
+            currentVersion: p.currentVersion,
+            state: reviewState(row),
+          },
+        }
+      : {}),
     ...(p.source === "undo" ? { undoReview: undoReview(p, row) } : {}),
     ...(p.source === "forget"
       ? {
@@ -535,7 +576,8 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       ...(p.source === "config" ||
       ((p.source === "forget" ||
         p.source === "restore" ||
-        p.source === "undo") &&
+        p.source === "undo" ||
+        p.source === "record") &&
         p.passkey)
         ? { confirm: "passkey" as const }
         : {}),
@@ -547,7 +589,8 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
         row.status !== "pending" ||
         ((p.source === "forget" ||
           p.source === "restore" ||
-          p.source === "undo") &&
+          p.source === "undo" ||
+          p.source === "record") &&
           row.expiresAt <= Date.now()),
       ...(pick
         ? {

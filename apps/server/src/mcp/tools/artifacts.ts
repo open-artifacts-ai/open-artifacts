@@ -824,6 +824,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
     guard(async () => {
+      if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
       if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
         return foldersOffResult();
       const r = await trashFolder(env, user, input.id, t.exec);
@@ -839,6 +840,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("restore_folder", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
         const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
@@ -1130,6 +1132,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("delete_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         await softDelete(env, user, input.id);
         return ok(
           `Deleted ${input.id}. Restore it from Trash in the dashboard, or with undelete_artifact, within 30 days: ${appOrigin(env)}/`,
@@ -1143,6 +1146,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("undelete_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
         const a = await undelete(env, user, input.id);
         return ok(`Restored "${a.title}" (${a.id}): ${viewUrl(env, a.id)}`, a);
       }),

@@ -31,6 +31,7 @@ import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { assistant } from "./assistant-stub.js";
 import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
+import { requestBusRole } from "./bus-role.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
@@ -948,6 +949,13 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(
             await executeCommentTool(ctx, action.name, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          action.name === "bus_role_propose"
+        ) {
+          content = serializeToolResult(
+            await requestBusRole(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && isMove(action.name)) {
           content = serializeToolResult(

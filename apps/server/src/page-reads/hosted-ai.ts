@@ -1,4 +1,4 @@
-import { HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
+import { type DataDoc, HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
 import {
@@ -42,6 +42,7 @@ import { notSealedPageSql } from "./sealed.js";
 export async function assistantPrivateRecordPage(
   env: Env,
   proof: PageProof<"view" | "data.write" | "publish">,
+  expected?: DataDoc & { collection: string },
 ) {
   const id = pageOf(proof, proof.action);
   if (proof.sealed || proof.caller.kind !== "user") return false;
@@ -64,7 +65,17 @@ export async function assistantPrivateRecordPage(
       ),
     )
     .limit(1);
-  return row?.grants === 0;
+  if (row?.grants !== 0) return false;
+  if (!expected) return true;
+  return (
+    proof.action === "data.write" &&
+    runtimeStub(env, id).matchesReviewedRecord(
+      expected.collection,
+      expected.id,
+      "u:" + owner,
+      expected,
+    )
+  );
 }
 
 /** Whole-page restores and native label undos use distinct proof actions. */
