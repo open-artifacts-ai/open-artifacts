@@ -69,12 +69,12 @@ function holdResponse() {
   return { pending, release };
 }
 
-function setup({ pins = true, hosted = false, headerV2 = true } = {}) {
+function setup({ pins = true, hosted = false } = {}) {
   server.use(
     ...createHandlers({
       hosted,
       seedFolders: true,
-      flags: { "library.pins": pins, "library.header_v2": headerV2 },
+      flags: { "library.pins": pins },
     }),
   );
   server.use(
@@ -97,49 +97,45 @@ function expectNoQuickFilters() {
 }
 
 describe.each([false, true])("personal pins (#3929) · hosted=%s", (hosted) => {
-  describe.each([false, true])("header v2=%s (#5110)", (headerV2) => {
-    it.each([
-      { path: "/?view=grid", pins: true },
-      { path: "/?view=grid", pins: false },
-      { path: `/f/${folder.id}?view=list`, pins: true },
-      { path: `/f/${folder.id}?view=list`, pins: false },
-    ])(
-      "keeps $path free of quick filters with pins=$pins",
-      async ({ path, pins }) => {
-        setup({ pins, hosted, headerV2 });
-        const reqs = calls();
-        const root = path.startsWith("/?");
-        // Old bookmarks must no longer hide ordinary artifacts or show other folders' pins.
-        mount(`${path}&pinned=true`);
-        await screen.findByRole("link", { name: a.title });
-        expectNoQuickFilters();
-        expect(!!document.querySelector("[data-library-toolbar-v2]")).toBe(
-          headerV2,
-        );
-        if (pins) {
-          await screen.findByText(root ? "2 / 10" : "1 / 10");
-          expect(order()).toEqual(root ? [c.id, b.id, a.id] : [filed.id, a.id]);
-          expect(pressed(root ? b : filed, true)).toBeEnabled();
-          expect(pressed(a, false)).toBeEnabled();
-          expect(
-            reqs
-              .filter((r) => r.search.has("pinned"))
-              .map((r) => r.search.get("folderId")),
-          ).toEqual([root ? PINNED_ROOT : folder.id]);
-        } else {
-          expect(order()).toEqual(root ? [a.id, b.id, c.id] : [a.id, filed.id]);
-          expect(
-            screen.queryByRole("button", { name: /^(Pin to top|Unpin)/ }),
-          ).toBeNull();
-          expect(
-            reqs.filter(
-              (r) => r.search.has("pinned") || r.path.endsWith("/pin"),
-            ),
-          ).toEqual([]);
-        }
-      },
-    );
-  });
+  it.each([
+    { path: "/?view=grid", pins: true },
+    { path: "/?view=grid", pins: false },
+    { path: `/f/${folder.id}?view=list`, pins: true },
+    { path: `/f/${folder.id}?view=list`, pins: false },
+  ])(
+    "keeps $path free of quick filters with pins=$pins",
+    async ({ path, pins }) => {
+      setup({ pins, hosted });
+      const reqs = calls();
+      const root = path.startsWith("/?");
+      // Old bookmarks must no longer hide ordinary artifacts or show other folders' pins.
+      mount(`${path}&pinned=true`);
+      await screen.findByRole("link", { name: a.title });
+      expectNoQuickFilters();
+      expect(
+        document.querySelector("[data-library-toolbar-v2]"),
+      ).not.toBeNull();
+      if (pins) {
+        await screen.findByText(root ? "2 / 10" : "1 / 10");
+        expect(order()).toEqual(root ? [c.id, b.id, a.id] : [filed.id, a.id]);
+        expect(pressed(root ? b : filed, true)).toBeEnabled();
+        expect(pressed(a, false)).toBeEnabled();
+        expect(
+          reqs
+            .filter((r) => r.search.has("pinned"))
+            .map((r) => r.search.get("folderId")),
+        ).toEqual([root ? PINNED_ROOT : folder.id]);
+      } else {
+        expect(order()).toEqual(root ? [a.id, b.id, c.id] : [a.id, filed.id]);
+        expect(
+          screen.queryByRole("button", { name: /^(Pin to top|Unpin)/ }),
+        ).toBeNull();
+        expect(
+          reqs.filter((r) => r.search.has("pinned") || r.path.endsWith("/pin")),
+        ).toEqual([]);
+      }
+    },
+  );
 
   it("keeps root pins first when switching from Grid to List", async () => {
     setup({ hosted });

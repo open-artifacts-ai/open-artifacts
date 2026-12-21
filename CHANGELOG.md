@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.585.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.1...v0.585.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route private version reviews to the owner’s Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5515](https://github.com/open-artifacts-ai/open-artifacts/issues/5515)) ([f26691b](https://github.com/open-artifacts-ai/open-artifacts/commit/f26691b93e15e388e51c59f4a21c9a73ac1e932c))
+
+
+### Bug Fixes
+
+* **ai:** guard withdrawal against a changed or answered Ask ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5524](https://github.com/open-artifacts-ai/open-artifacts/issues/5524)) ([e418f34](https://github.com/open-artifacts-ai/open-artifacts/commit/e418f34ddb067747ab405c7d03a7cb28c89a2d42))
+* **flags:** remove overdue GA flags docs.suggesting_and_ask_bar and library.header_v2 ([#5525](https://github.com/open-artifacts-ai/open-artifacts/issues/5525)) ([89624b5](https://github.com/open-artifacts-ai/open-artifacts/commit/89624b5d2c8551b78282a6015c7b7c39f39e457c))
+
 ## [0.584.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.0...v0.584.1) (2026-12-21)
 
 

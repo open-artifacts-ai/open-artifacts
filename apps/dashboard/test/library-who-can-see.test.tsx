@@ -9,15 +9,36 @@ import { arts, calls, installHarness, mount, page, server } from "./harness";
 
 installHarness();
 
-// The "Who can see" radiogroup is the legacy Library header (kill-switch:
-// library.header_v2 off); v2's Visibility filter is in library-header-v2.test.tsx.
-const legacyMe = {
-  ...fixtures.me,
-  flags: { ...fixtures.me.flags, "library.header_v2": false },
-};
 beforeEach(() => {
-  server.use(http.get(`*${R.me}`, () => HttpResponse.json(legacyMe)));
+  // Multi-member workspace so Team visibility option is visible in Filter popover.
+  server.use(
+    http.get(`*${R.meTeammates}`, () =>
+      HttpResponse.json({
+        members: [{ id: "u-bob", name: "Bob Builder", initials: "BB" }],
+      }),
+    ),
+  );
 });
+
+async function openFilterPopover() {
+  const trigger = await waitFor(() => {
+    const el = document.querySelector<HTMLElement>(
+      "[data-library-filter-trigger]",
+    );
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  if (!document.querySelector("[data-library-filter-popover]")) {
+    fireEvent.click(trigger);
+  }
+  return waitFor(() => {
+    const el = document.querySelector<HTMLElement>(
+      "[data-library-filter-popover]",
+    );
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+}
 
 const ENG = {
   id: "SpEngNpQrSt2uVwX",
@@ -40,34 +61,27 @@ const findRow = async (title: string) => {
 };
 
 describe("Library: Who can see (#3292 S4)", () => {
-  it("renders the filter chips row on Library, updates URL/query, and clears cleanly", async () => {
+  it("filters by visibility from the Filter popover, updates URL/query, and clears cleanly", async () => {
     const reqs = calls("GET");
     const router = mount("/?view=list");
 
-    const group = await screen.findByRole("radiogroup", {
-      name: "Who can see",
-    });
-    const chips = within(group).getAllByRole("radio");
-    expect(chips.map((c) => c.textContent)).toEqual([
-      "All",
-      "Only me",
-      "Shared with people",
-      "Anyone in Acme Artifacts",
-      "Public",
-    ]);
-    expect(within(group).getByRole("radio", { name: "All" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    const openVis = async () =>
+      within(await openFilterPopover()).getByRole("group", {
+        name: "Visibility",
+      });
 
-    // Must not collide with Waiting on's "All" button (#3468 / library-asks.test.tsx)
-    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    const vis = await openVis();
+    expect(
+      within(vis)
+        .getAllByRole("button")
+        .map((c) => c.textContent),
+    ).toEqual(["Only me", "Shared", "Team", "Public"]);
+    for (const btn of within(vis).getAllByRole("button")) {
+      expect(btn).toHaveAttribute("aria-pressed", "false");
+    }
 
     // Filter to Only me -> Parser script only
-    fireEvent.click(within(group).getByRole("radio", { name: "Only me" }));
+    fireEvent.click(within(vis).getByRole("button", { name: "Only me" }));
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         audience: "only_me",
@@ -85,9 +99,9 @@ describe("Library: Who can see (#3292 S4)", () => {
     expect(screen.queryByRole("link", { name: "Landing page" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Q4 report" })).toBeNull();
 
-    // Filter to Shared with people -> Landing page & Shared draft
+    // Filter to Shared -> Landing page & Shared draft
     fireEvent.click(
-      within(group).getByRole("radio", { name: "Shared with people" }),
+      within(await openVis()).getByRole("button", { name: "Shared" }),
     );
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
@@ -98,9 +112,9 @@ describe("Library: Who can see (#3292 S4)", () => {
     await screen.findByRole("link", { name: "Shared draft" });
     expect(screen.queryByRole("link", { name: "Parser script" })).toBeNull();
 
-    // Filter to Anyone in Acme Artifacts -> Meeting notes
+    // Filter to Team -> Meeting notes
     fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone in Acme Artifacts" }),
+      within(await openVis()).getByRole("button", { name: "Team" }),
     );
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({ audience: "team" }),
@@ -109,7 +123,9 @@ describe("Library: Who can see (#3292 S4)", () => {
     expect(screen.queryByRole("link", { name: "Q4 report" })).toBeNull();
 
     // Filter to Public -> Q4 report & Team poll
-    fireEvent.click(within(group).getByRole("radio", { name: "Public" }));
+    fireEvent.click(
+      within(await openVis()).getByRole("button", { name: "Public" }),
+    );
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         audience: "public",
@@ -118,26 +134,28 @@ describe("Library: Who can see (#3292 S4)", () => {
     await screen.findByRole("link", { name: "Q4 report" });
     expect(screen.queryByRole("link", { name: "Meeting notes" })).toBeNull();
 
-    // Clear filters removes audience and restores All
-    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    // Clear all removes audience and restores unfiltered state
+    const popClear = await openFilterPopover();
+    fireEvent.click(
+      within(popClear).getByRole("button", { name: "Clear all" }),
+    );
     await waitFor(() =>
       expect(
         (router.state.location.search as Record<string, unknown>).audience,
       ).toBeUndefined(),
     );
-    expect(within(group).getByRole("radio", { name: "All" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    for (const btn of within(await openVis()).getAllByRole("button")) {
+      expect(btn).toHaveAttribute("aria-pressed", "false");
+    }
     await screen.findByRole("link", { name: "Parser script" });
   });
 
-  it("falls back to 'Anyone in your team' when org name is empty", async () => {
+  it("falls back to 'Anyone in your team with the link' when org name is empty", async () => {
     const base = arts[0] as ArtifactSummary;
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...legacyMe,
+          ...fixtures.me,
           instance: { ...fixtures.me.instance, name: "" },
         }),
       ),
@@ -156,40 +174,31 @@ describe("Library: Who can see (#3292 S4)", () => {
       ),
     );
     mount("/?view=list");
-    const group = await screen.findByRole("radiogroup", {
-      name: "Who can see",
-    });
-    expect(
-      within(group).getByRole("radio", { name: "Anyone in your team" }),
-    ).toBeInTheDocument();
     const row = await findRow("Team doc");
     expect(
       within(row).getByText("Anyone in your team with the link"),
     ).toBeInTheDocument();
   });
 
-  it("hides the filter chips row for guests", async () => {
+  it("hides the Visibility section for guests", async () => {
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...legacyMe,
+          ...fixtures.me,
           user: { ...fixtures.me.user, role: "guest" },
         }),
       ),
     );
     mount("/?view=list");
     await screen.findByRole("heading", { level: 1, name: "Shared with you" });
-    expect(
-      screen.queryByRole("radiogroup", { name: "Who can see" }),
-    ).toBeNull();
+    const pop = await openFilterPopover();
+    expect(within(pop).queryByRole("group", { name: "Visibility" })).toBeNull();
   });
 
-  it("hides the filter chips row on Archived", async () => {
+  it("hides the filter bar on Archived", async () => {
     mount("/archived");
     await screen.findByRole("heading", { level: 1, name: "Archived" });
-    expect(
-      screen.queryByRole("radiogroup", { name: "Who can see" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Filter\b/ })).toBeNull();
   });
 
   it.each(["list", "grid"] as const)(
@@ -341,15 +350,13 @@ describe("Library: Who can see (#3292 S4)", () => {
   it("combines audience filter with format and ignores invalid audience URL param", async () => {
     const reqs = calls("GET");
     const router = mount("/?audience=bogus&format=markdown&view=list");
-    const group = await screen.findByRole("radiogroup", {
-      name: "Who can see",
-    });
-    expect(within(group).getByRole("radio", { name: "All" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    const pop = await openFilterPopover();
+    const vis = within(pop).getByRole("group", { name: "Visibility" });
+    for (const btn of within(vis).getAllByRole("button")) {
+      expect(btn).toHaveAttribute("aria-pressed", "false");
+    }
     expect(reqs.some((u) => u.search.get("audience") === "bogus")).toBe(false);
-    fireEvent.click(within(group).getByRole("radio", { name: "Public" }));
+    fireEvent.click(within(vis).getByRole("button", { name: "Public" }));
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         format: "markdown",

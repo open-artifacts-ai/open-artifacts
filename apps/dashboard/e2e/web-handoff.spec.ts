@@ -263,7 +263,7 @@ test.describe("self-hosted Safari", () => {
         const room = doc ? await startRoom(info, page, []) : undefined;
         try {
           await page.goto(
-            `${viewer}?mock=${doc ? "doc" : "foryou"}&flags=desktop.app,viewer.top_nav_v2=false,folders.enabled,docs.suggesting_and_ask_bar`,
+            `${viewer}?mock=${doc ? "doc" : "foryou"}&flags=desktop.app,viewer.top_nav_v2=false,folders.enabled`,
           );
           if (doc) {
             await expect(page.locator(".ProseMirror")).toBeVisible();

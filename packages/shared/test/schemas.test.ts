@@ -416,7 +416,6 @@ describe("fix round 3", () => {
         "artifacts.slug_urls": false,
         "artifacts.esigning": false,
         "inbox.search_v2": false,
-        "library.header_v2": false,
         "memory.enabled": false,
       },
     };

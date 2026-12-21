@@ -92,7 +92,11 @@ import {
   type AgentRunInput,
   AgentRuns,
 } from "./agent-runs.js";
-import { type AnswerTask, answerContext } from "./assistant-answer.js";
+import {
+  type AnswerTask,
+  answerContext,
+  withdrawableAssistantAsk,
+} from "./assistant-answer.js";
 import {
   ANSWER_LOCK_TTL_MS,
   acquireAnswerLock,
@@ -611,6 +615,21 @@ export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
 export const EVENTS_AGENT_HEADER = "X-OA-Agent-Runs";
 const agentTag = (actor: string) => `~ev:agent:${actor}`;
+type WithdrawalReview = {
+  question: string;
+  createdAt: string;
+  reviewedAt: number;
+  expiresAt: number;
+};
+type CommentWithdrawal = {
+  threadId: string;
+  commentId: string;
+  by: StoredActor;
+  rate: string;
+  replacedBy?: { artifactId: string; threadId: string; commentId: string };
+  /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
+  memoryProposalRollback?: boolean;
+};
 type CommentRevision = Pick<StoredComment, "body" | "createdAt" | "editedAt">;
 type CommentEdit = {
   threadId: string;
@@ -4674,19 +4693,62 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * once it has a decision; idempotent; `replacedBy` names the card on another
    * artifact that replaces it. Returns the comment as then stored and whether it changed.
    */
-  async commentsWithdraw(a: {
-    threadId: string;
-    commentId: string;
-    by: StoredActor;
-    rate: string;
-    replacedBy?: { artifactId: string; threadId: string; commentId: string };
-    /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
-    memoryProposalRollback?: boolean;
-  }): Promise<{ comment: StoredComment; changed: boolean }> {
+  async commentsWithdraw(a: CommentWithdrawal) {
+    return this.withdrawCommentAsk(a);
+  }
+
+  // Older runtimes must reject the new RPC instead of ignoring its precondition.
+  commentsWithdrawAssistant(
+    a: Pick<CommentWithdrawal, "threadId" | "commentId" | "by" | "rate">,
+    expected: WithdrawalReview,
+  ) {
+    if (
+      !expected ||
+      a?.by?.kind !== "user" ||
+      a.by.origin === "copy" ||
+      !a.by.agent?.hosted ||
+      a.by.agent.identity?.identityId !== HOSTED_AI_IDENTITY_ID
+    )
+      fail("forbidden", "Invalid withdrawal.");
+    const { threadId, commentId, by, rate } = a;
+    const input = { threadId, commentId, by, rate };
+    // Reject stale reviews before arming word-index recovery. Preparing a
+    // write yields, so check the same snapshot again inside the transaction.
+    this.ensureSchema();
+    this.checkWithdrawal(input, expected);
+    return this.withdrawCommentAsk(input, expected);
+  }
+
+  private checkWithdrawal(a: CommentWithdrawal, expected?: WithdrawalReview) {
+    const now = this.now();
+    if (isAnswerLocked(this.sql, a.commentId, now))
+      fail("conflict", "This card is currently being confirmed.");
+    if (!expected) return;
+    const { reviewedAt, expiresAt } = expected;
+    const c = getComment(this.sql, a.threadId, a.commentId);
+    if (
+      !Number.isSafeInteger(reviewedAt) ||
+      !Number.isSafeInteger(expiresAt) ||
+      !c ||
+      !(
+        Date.parse(c.createdAt) < reviewedAt &&
+        reviewedAt <= now &&
+        now < expiresAt
+      ) ||
+      !withdrawableAssistantAsk(c, a.by.ref) ||
+      c.createdAt !== expected.createdAt ||
+      c.ask?.question !== expected.question
+    )
+      fail("conflict", "The Ask changed.");
+  }
+
+  private async withdrawCommentAsk(
+    a: CommentWithdrawal,
+    expected?: WithdrawalReview,
+  ): Promise<{ comment: StoredComment; changed: boolean }> {
     const out = await this.wordMutation(() => {
+      this.checkWithdrawal(a, expected);
       this.countComment(a.rate, false);
-      if (isAnswerLocked(this.sql, a.commentId, this.now()))
-        fail("conflict", "This card is currently being confirmed.");
       let changed: boolean;
       try {
         changed = withdrawAsk(
@@ -5591,6 +5653,7 @@ type RpcMethods =
   | "commentsPass"
   | "commentsTakeBack"
   | "commentsWithdraw"
+  | "commentsWithdrawAssistant"
   | "commentsTargetStates"
   | "commentsTargetSettle"
   | "commentsAnswerNotice"
