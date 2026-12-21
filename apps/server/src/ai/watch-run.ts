@@ -30,6 +30,11 @@ const model = HOSTED_AI_DEFAULT_MODEL;
 const maxTokens = 512;
 const maxInput = 12000;
 
+// One owner's watches together can start at most one full watch's worth
+// of work per UTC hour, even if they stop and replace subscriptions.
+const watchStartsPerHour = Math.floor(3600000 / WATCH_COOLDOWN_MS);
+const watchCounterPrefix = "prefs:ai:watch-runs:";
+
 async function enabledFor(env: Env, owner: string) {
   const who = await mintHostedAiJobCaller(env, owner);
   return !!who && (await watchEnabled(env, who.caller));
@@ -127,6 +132,11 @@ export async function runWatch(
     if (!(await active())) return;
     if (
       (await takeAll(env, [
+        [
+          watchCounterPrefix + row.owner,
+          watchStartsPerHour,
+          minute.slice(0, 13),
+        ],
         [`prefs:ai:${row.owner}`, HOSTED_AI_TURNS_PER_MIN, minute],
       ])) !== -1
     ) {
@@ -304,6 +314,9 @@ async function pruneReceipts(env: Env, now: number) {
 export async function drainWatches(env: Env) {
   if (!billingOn(env)) return;
   const now = Date.now();
+  // Prefer one watch per owner before filling spare slots. Skip capped
+  // owners before the candidate limit, but always allow stale task cleanup.
+  // takeAll rechecks the limit atomically when runners compete.
   const { results } = await stmt(
     env.DB,
     `select w.id,w.owner from assistant_watches w
@@ -311,9 +324,19 @@ export async function drainWatches(env: Env) {
  where w.state='watching' and (w.started<=?1 or (w.running is null
    and e.claimed is null and not exists(select 1 from assistant_watch_events recent
    where recent.watch=w.id and recent.claimed>?1)))
- group by w.id order by min(e.occurred),w.id limit 8`,
+ and (w.started<=?1 or w.expires<=?2 or not exists(
+   select 1 from counters where key=?3 || w.owner and day=?4 and n>=?5))
+ group by w.id
+ order by row_number() over (partition by w.owner order by min(e.occurred),w.id),
+   min(e.occurred),w.id limit 8`,
   )
-    .bind(now - WATCH_COOLDOWN_MS)
+    .bind(
+      now - WATCH_COOLDOWN_MS,
+      now,
+      watchCounterPrefix,
+      new Date(now).toISOString().slice(0, 13),
+      watchStartsPerHour,
+    )
     .all<{ id: string; owner: string }>();
   // Skip owners outside the rollout before allocating the two run slots.
   const selected: string[] = [];
