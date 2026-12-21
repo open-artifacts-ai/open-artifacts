@@ -89,19 +89,29 @@ type Memory = NonNullable<SystemAsk["memoryReview"]>;
 type Restore = NonNullable<SystemAsk["restoreReview"]>;
 type Undo = NonNullable<SystemAsk["undoReview"]>;
 type Removal = NonNullable<SystemAsk["recordReview"]>;
-type Review = Memory | Restore | Undo | Removal;
+type Review =
+  | Memory
+  | Restore
+  | Undo
+  | Removal
+  | NonNullable<SystemAsk["askReview"]>;
 function matches(review: Review, next: SystemAsk) {
   if (
     [
       next.memoryReview,
       next.restoreReview,
       next.undoReview,
+      next.askReview,
       next.recordReview,
     ].filter(Boolean).length !== 1
   )
     return;
   if ("pageId" in review) {
-    const r = next.restoreReview ?? next.undoReview ?? next.recordReview;
+    const r =
+      next.restoreReview ??
+      next.undoReview ??
+      next.recordReview ??
+      next.askReview;
     if (
       !r ||
       r.pageId !== review.pageId ||
@@ -110,6 +120,17 @@ function matches(review: Review, next: SystemAsk) {
       r.workspace !== review.workspace
     )
       return;
+    if ("operation" in review)
+      return "operation" in r &&
+        r.threadId === review.threadId &&
+        r.commentId === review.commentId &&
+        r.question === review.question &&
+        (review.operation.name === "withdraw_ask"
+          ? r.operation.name === "withdraw_ask"
+          : r.operation.name === "remove_ask_slot" &&
+            r.operation.key === review.operation.key)
+        ? r
+        : undefined;
     if ("docId" in review)
       return "docId" in r &&
         r.collection === review.collection &&
@@ -168,15 +189,17 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const { ask } = card;
   const design = useFlag("design.enabled");
   const review =
-    card.kind === "assistant_record_delete" && reads
-      ? card.recordReview
-      : card.kind === "assistant_design_undo" && reads && design
-        ? card.undoReview
-        : card.kind === "assistant_version_restore" && reads
-          ? card.restoreReview
-          : card.kind === "assistant_memory_forget" && memory
-            ? card.memoryReview
-            : undefined;
+    card.kind === "assistant_ask_change" && reads
+      ? card.askReview
+      : card.kind === "assistant_record_delete" && reads
+        ? card.recordReview
+        : card.kind === "assistant_design_undo" && reads && design
+          ? card.undoReview
+          : card.kind === "assistant_version_restore" && reads
+            ? card.restoreReview
+            : card.kind === "assistant_memory_forget" && memory
+              ? card.memoryReview
+              : undefined;
   if (
     !host ||
     !search ||
@@ -199,7 +222,11 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
       (o) =>
         o.id === "approve_once" &&
         o.action ===
-          ("pageId" in review && !("docId" in review) ? "command" : "delete"),
+          ("pageId" in review &&
+          !("docId" in review) &&
+          !("operation" in review)
+            ? "command"
+            : "delete"),
     ) ||
     !ask.options.some((o) => o.id === "cancel" && !o.action)
   )
@@ -237,6 +264,8 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
               now >= expires
             ? "expired"
             : phase;
+  const askChange = "operation" in review;
+  const slot = askChange && review.operation.name === "remove_ask_slot";
   const removal = "docId" in review;
   const revision = "pageId" in review;
   const undo = "fields" in review;
@@ -247,7 +276,7 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
   const state =
     phaseState === "completed" &&
     revision &&
-    ((!removal && resultVersion !== review.currentVersion + 1) ||
+    ((!removal && !askChange && resultVersion !== review.currentVersion + 1) ||
       confirmed.ask.answer?.optionId !== "approve_once" ||
       !confirmed.ask.answer.yes)
       ? "unknown"
@@ -292,19 +321,27 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
         ? [
             "Completed",
             "Action completed",
-            removal
-              ? "Deleted one record. Other records were unchanged."
-              : undo
-                ? `Reversed ${review.fields.length} label change${review.fields.length === 1 ? "" : "s"} from v${review.changeVersion} in v${resultVersion}. Other edits were preserved.`
-                : `Published v${review.sourceVersion} as v${resultVersion}. Version ${review.currentVersion} remains in history.`,
+            askChange
+              ? slot
+                ? "Placement removed. The original Ask, its answers and other placements are unchanged."
+                : "Ask withdrawn. It remains in the thread and can no longer be answered."
+              : removal
+                ? "Deleted one record. Other records were unchanged."
+                : undo
+                  ? `Reversed ${review.fields.length} label change${review.fields.length === 1 ? "" : "s"} from v${review.changeVersion} in v${resultVersion}. Other edits were preserved.`
+                  : `Published v${review.sourceVersion} as v${resultVersion}. Version ${review.currentVersion} remains in history.`,
           ]
         : revision && state === "changed"
           ? [
               "Changed",
               "Review out of date",
-              removal
-                ? "The page or record changed. The original request cannot run."
-                : "The page changed. The original request cannot run.",
+              askChange
+                ? slot
+                  ? "The page, placement or Ask changed. The original request cannot run."
+                  : "The page or Ask changed. The original request cannot run."
+                : removal
+                  ? "The page or record changed. The original request cannot run."
+                  : "The page changed. The original request cannot run.",
             ]
           : results[state];
   const style =
@@ -445,7 +482,66 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
         </span>
         <small>Assistant · {relativeTime(card.createdAt, now)}</small>
       </header>
-      {removal ? (
+      {askChange ? (
+        <>
+          <h2>
+            {slot
+              ? open
+                ? "Remove this placement?"
+                : "Remove placement"
+              : open
+                ? "Withdraw this Ask?"
+                : "Withdraw Ask"}
+          </h2>
+          <p className="label">{review.workspace} · Owner only</p>
+          <div className="summary">
+            <div>
+              <span>
+                {slot ? "Placement page" : "Current page"} · v
+                {review.currentVersion}
+              </span>
+              <b>{review.title}</b>
+              <br />
+              ID · {review.pageId}
+            </div>
+            {review.operation.name === "remove_ask_slot" && (
+              <>
+                <div className="record">
+                  <span>Slot key</span>
+                  <code>{review.operation.key}</code>
+                </div>
+                <div className="record">
+                  <span>Original Ask</span>
+                  <b>On this page</b>
+                </div>
+              </>
+            )}
+            <div className="record">
+              <span>Thread ID</span>
+              <code>{review.threadId}</code>
+            </div>
+            <div className="record">
+              <span>Comment ID</span>
+              <code>{review.commentId}</code>
+            </div>
+            <div className="record">
+              <span>
+                {slot
+                  ? "Original question"
+                  : "Assistant · Unanswered at review"}
+              </span>
+              <b>{review.question}</b>
+            </div>
+          </div>
+          {open && (
+            <p>
+              {slot
+                ? "Remove the Ask from this slot only. The original Ask stays in its thread. Its answers and other placements stay intact."
+                : "The Ask will stay in the thread marked Withdrawn. It will leave the Inbox and Asks list and stop accepting answers. Nobody will be notified."}
+            </p>
+          )}
+        </>
+      ) : removal ? (
         <>
           <h2>{open ? "Delete this record?" : "Delete record"}</h2>
           <p className="label">{review.workspace} · Owner only</p>
@@ -580,7 +676,8 @@ function Decision({ card, review }: { card: SystemAsk; review: Review }) {
         {revision && (
           <>
             <br />
-            Request {card.id.replace(/^(?:restore|undo|record)_/, "")}
+            Request{" "}
+            {card.id.replace(/^(?:restore|undo|record|ask_change)_/, "")}
           </>
         )}
       </div>

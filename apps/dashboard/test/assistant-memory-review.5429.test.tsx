@@ -657,3 +657,117 @@ it("never displays a mixed Memory or record request", () => {
   const mixed = { ...fixture(), recordReview: removalFixture().recordReview };
   expect(mount(mixed).container.textContent).toBe("");
 });
+
+function askFixture(slot: boolean): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "ask_change_Wa9fT3p7Qe2Ls5hN",
+    kind: "assistant_ask_change",
+    ask: {
+      ...base.ask,
+      question: slot ? "Remove this placement?" : "Withdraw this Ask?",
+    },
+    askReview: {
+      pageId: "L4qZ7eN8uS6jH3cP",
+      title: "Launch checklist",
+      workspace: "acme.open-artifacts.app:8443",
+      currentVersion: 12,
+      threadId: "9Kd3mXc7KpR4tWbZ",
+      commentId: "Bd4mXc7KpR4tWbZ9",
+      question: "<script>Should we open early access on Thursday?",
+      operation: slot
+        ? { name: "remove_ask_slot", key: "launch-decision" }
+        : { name: "withdraw_ask" },
+      state: "proposal",
+    },
+  };
+}
+
+it.each([true, false])(
+  "shows the full Ask separately and recovers only the original operation (slot=%s)",
+  async (slot) => {
+    const card = askFixture(slot);
+    if (!card.askReview) throw Error();
+    const receipt: SystemAsk = {
+      ...card,
+      ask: {
+        ...card.ask,
+        closed: true,
+        answer: {
+          by: owner,
+          typed: true,
+          at: new Date().toISOString(),
+          optionId: "approve_once",
+          yes: true,
+        },
+      },
+      askReview: { ...card.askReview, state: "completed" },
+    };
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+    const view = mount(card);
+    for (const text of [
+      card.ask.question,
+      card.askReview.threadId,
+      card.askReview.commentId,
+      card.askReview.question,
+      "Request Wa9fT3p7Qe2Ls5hN",
+      slot ? "launch-decision" : "Assistant · Unanswered at review",
+      slot ? "On this page" : "Nobody will be notified.",
+    ])
+      expect(view.container.textContent).toContain(text);
+    expect(view.container.querySelector("script,a")).toBeNull();
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    expect(
+      await screen.findByText(
+        slot
+          ? "Placement removed. The original Ask, its answers and other placements are unchanged."
+          : "Ask withdrawn. It remains in the thread and can no longer be answered.",
+      ),
+    ).toBeTruthy();
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["action", "key", "question", "threadId", "commentId"])(
+  "refuses a receipt with changed %s",
+  async (field) => {
+    const card = askFixture(true);
+    const next = structuredClone(card);
+    const r = next.askReview;
+    if (!r) throw Error();
+    if (field === "action") r.operation = { name: "withdraw_ask" };
+    else if (field === "key")
+      r.operation = { name: "remove_ask_slot", key: "changed" };
+    else if (
+      field === "threadId" ||
+      field === "commentId" ||
+      field === "question"
+    )
+      r[field] += "x";
+    vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+      systemAsk: next,
+      result: {},
+    });
+    const view = mount(card);
+    fireEvent.click(screen.getByText("Approve once"));
+    await waitFor(() => expect(view.container.textContent).toBe(""));
+  },
+);
+it.each([
+  "other",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "asks.system",
+])("hides private Ask reviews for %s", (off) => {
+  expect(
+    mount(askFixture(true), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe("");
+});

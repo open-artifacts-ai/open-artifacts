@@ -210,6 +210,7 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                     ) : x.systemAsk?.kind === "assistant_memory_forget" ||
                       x.systemAsk?.kind === "assistant_version_restore" ||
                       x.systemAsk?.kind === "assistant_design_undo" ||
+                      x.systemAsk?.kind === "assistant_ask_change" ||
                       x.systemAsk?.kind === "assistant_record_delete" ? (
                       <div className="min-w-0">
                         <PrivateReview systemAsk={x.systemAsk} />

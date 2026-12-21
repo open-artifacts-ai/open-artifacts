@@ -29,6 +29,7 @@ import {
 import { busOn } from "../services/bus.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
+import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
 import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
@@ -925,6 +926,13 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "withdraw_ask" || action.name === "remove_ask_slot")
+        ) {
+          content = serializeToolResult(
+            await proposeAskChange(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&

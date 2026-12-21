@@ -4,6 +4,7 @@ import {
   type Member,
   STREAMS_FLAG,
 } from "@oa/shared";
+import { canReviewAskChange } from "../ai/ask-change.js";
 import { forgetAvailable } from "../ai/memory-forget.js";
 import { canReviewRecord } from "../ai/record-delete.js";
 import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
@@ -99,49 +100,63 @@ export async function systemInboxItems(
     canConnect(user)
       ? runtimeFlags(env, user, undefined, { allowStale: false })
           .then(async (flags) => {
-            const [memory, restores, undos, removals] = await Promise.all([
-              forgetAvailable(flags)
-                ? pendingSystemRowsByKind(
-                    env,
-                    user.id,
-                    "assistant_memory_forget",
-                    now,
-                  ).catch(() => [])
-                : [],
-              restoreAvailable(flags)
-                ? pendingSystemRowsByKind(
-                    env,
-                    user.id,
-                    "assistant_version_restore",
-                    now,
-                    MAX_PENDING_REVISIONS,
-                  ).catch(() => [])
-                : [],
-              restoreAvailable(flags, "undo")
-                ? pendingSystemRowsByKind(
-                    env,
-                    user.id,
-                    "assistant_design_undo",
-                    now,
-                    MAX_PENDING_REVISIONS,
-                  ).catch(() => [])
-                : [],
-              restoreAvailable(flags)
-                ? pendingSystemRowsByKind(
-                    env,
-                    user.id,
-                    "assistant_record_delete",
-                    now,
-                    MAX_PENDING_REVISIONS,
-                  ).catch(() => [])
-                : [],
-            ]);
+            const [memory, restores, undos, removals, askChanges] =
+              await Promise.all([
+                forgetAvailable(flags)
+                  ? pendingSystemRowsByKind(
+                      env,
+                      user.id,
+                      "assistant_memory_forget",
+                      now,
+                    ).catch(() => [])
+                  : [],
+                restoreAvailable(flags)
+                  ? pendingSystemRowsByKind(
+                      env,
+                      user.id,
+                      "assistant_version_restore",
+                      now,
+                      MAX_PENDING_REVISIONS,
+                    ).catch(() => [])
+                  : [],
+                restoreAvailable(flags, "undo")
+                  ? pendingSystemRowsByKind(
+                      env,
+                      user.id,
+                      "assistant_design_undo",
+                      now,
+                      MAX_PENDING_REVISIONS,
+                    ).catch(() => [])
+                  : [],
+                restoreAvailable(flags)
+                  ? pendingSystemRowsByKind(
+                      env,
+                      user.id,
+                      "assistant_record_delete",
+                      now,
+                      MAX_PENDING_REVISIONS,
+                    ).catch(() => [])
+                  : [],
+                restoreAvailable(flags)
+                  ? pendingSystemRowsByKind(
+                      env,
+                      user.id,
+                      "assistant_ask_change",
+                      now,
+                      MAX_PENDING_REVISIONS,
+                    ).catch(() => [])
+                  : [],
+              ]);
             const visible = await Promise.all(
-              [...restores, ...undos, ...removals]
+              [...restores, ...undos, ...removals, ...askChanges]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
+                    if (p.source === "ask_change")
+                      return (await canReviewAskChange(env, user, p))
+                        ? [row]
+                        : [];
                     if (p.source === "record")
                       return (await canReviewRecord(env, user, p)) ? [row] : [];
                     return (p.source === "restore" || p.source === "undo") &&
