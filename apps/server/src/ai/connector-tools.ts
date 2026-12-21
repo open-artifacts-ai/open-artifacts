@@ -1,4 +1,7 @@
+import { isStaticOAuthConnectorPreset } from "@oa/auth-core";
 import type { ConnectorCatalogItem, ConnectorSummary } from "@oa/shared";
+import { connectorOAuthConfig } from "../auth/config.js";
+import type { Env } from "../env.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
 export const catalog: ConnectorCatalogItem[] = [
@@ -54,6 +57,17 @@ export const catalog: ConnectorCatalogItem[] = [
   defaultWritePolicy: "ask_to_write",
   featuredOnEmpty: i < 4,
 }));
+
+export function catalogFor(env: Env): ConnectorCatalogItem[] {
+  return catalog.map((item) => {
+    if (!isStaticOAuthConnectorPreset(item.presetId))
+      return { ...item, available: true };
+    const cfg = connectorOAuthConfig(env, item.presetId);
+    return cfg.kind === "unavailable"
+      ? { ...item, available: false, unavailableReason: cfg.reason }
+      : { ...item, available: true };
+  });
+}
 
 export const LIST = "list_connector_tools";
 export const CALL = "call_connector_tool";

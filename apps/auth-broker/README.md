@@ -30,6 +30,21 @@ Failures are generic (`unauthorized`, `exchange_failed`, `rate_limited`,
 `unavailable`, `server_error`). Logs contain route and outcome only: never a
 code, verifier, token, email, nonce, state or key.
 
+## Connector OAuth relay routes (GitHub and Slack MCP, #5474)
+
+GitHub (`https://api.githubcopilot.com/mcp/`) and Slack (`https://mcp.slack.com/mcp`) do not support OAuth 2.1 Dynamic Client Registration (DCR). The auth broker relays OAuth flows for both presets using fixed callback URIs and the same stateless HMAC state + Ed25519 assertion pattern as `/google/*`. Each preset uses its own HMAC state domain (`oa-connector-github-v1`, `oa-connector-slack-v1`) and path-bound Ed25519 transcript, so states and signatures cannot be replayed across presets or with `/google/*`.
+
+For `<preset>` in `github`, `slack`:
+
+- `GET /connectors/<preset>/authorize?install&state&nonce&code_challenge`
+  Checks `BROKER_ORIGIN` and that the preset's client id and secret are bound (returns `503 not_configured` otherwise), charges per-IP and per-install rate limits, looks up `install` in `BROKER_REGISTRY`, and redirects to the preset's OAuth authorize URL with `redirect_uri=${BROKER_ORIGIN}/connectors/<preset>/callback` and the client's S256 PKCE challenge.
+- `GET /connectors/<preset>/callback?code&state`
+  Verifies the domain-separated broker state and redirects only to `<entry.origin>/api/v1/ai/connectors/oauth/callback` with `state`, plus `code` and `bstate` (or sanitized `error`, never forwarding a code on expired state).
+- `POST /connectors/<preset>/redeem` (headers `X-OA-Kid`, `X-OA-Sig`)
+  Verifies install registration, Ed25519 assertion over `POST /connectors/<preset>/redeem`, 60 s skew, broker state, and `H(nonce || challenge)`. Exchanges the authorization code with the preset's token endpoint and returns sanitized `{ access_token, token_type, expires_in?, refresh_token?, scope? }` (`400 exchange_failed` on upstream error or Slack `ok: false`).
+- `POST /connectors/<preset>/refresh` (headers `X-OA-Kid`, `X-OA-Sig`)
+  Verifies install registration, Ed25519 assertion over `POST /connectors/<preset>/refresh`, and 60 s skew. Refreshes tokens with the preset's token endpoint so the client secret never leaves the broker.
+
 ## Bindings and vars
 
 | Name | Type | Notes |
@@ -41,6 +56,17 @@ code, verifier, token, email, nonce, state or key.
 | `BROKER_ORIGIN` | var | Fixed public origin, e.g. `https://auth.<hosted>` |
 | `GOOGLE_CLIENT_SECRET` | secret | Never leaves the broker |
 | `BROKER_STATE_KEY` | secret | HMAC key for the broker state (32+ chars) |
+| `GITHUB_MCP_CLIENT_ID` | var (optional) | Prod/staging GitHub OAuth App client ID for MCP connector relay (#5474) |
+| `GITHUB_MCP_CLIENT_SECRET` | secret (optional) | Never leaves the broker |
+| `SLACK_MCP_CLIENT_ID` | var (optional) | Prod/staging Slack App client ID for MCP connector relay (#5474) |
+| `SLACK_MCP_CLIENT_SECRET` | secret (optional) | Never leaves the broker |
+
+Official hosted OAuth app registration values:
+
+- Prod GitHub OAuth App: Homepage `https://open-artifacts.com`, Callback URL `https://auth.open-artifacts.app/connectors/github/callback`
+- Staging GitHub OAuth App: Homepage `https://open-artifacts.com`, Callback URL `https://auth.open-artifacts-staging.app/connectors/github/callback`
+- Prod Slack App: Redirect URL `https://auth.open-artifacts.app/connectors/slack/callback`
+- Staging Slack App: Redirect URL `https://auth.open-artifacts-staging.app/connectors/slack/callback`
 
 Config is per env (`wrangler.jsonc` has `env.staging` and `env.prod`, no
 top-level name or `main`): deploy with `--env staging|prod` only, never with a
