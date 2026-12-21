@@ -950,6 +950,7 @@ export function canReviewSignatureWithdrawal(
 ) {
   return (
     caller.kind === "user" &&
+    capOfCaller(caller) === null &&
     caller.user.id === request.ownerId &&
     request.status === "pending"
   );

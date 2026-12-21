@@ -159,7 +159,14 @@ const MAX_NON_STREAM_SIGNING_HASH_BYTES = 1_048_576; // 1 MiB
 
 async function hashR2Object(
   obj: R2ObjectBody,
+  remaining = Number.POSITIVE_INFINITY,
 ): Promise<{ sha256: string; bytes: number }> {
+  const tooLarge = () =>
+    new ApiError("bad_request", "This version is too large to review.");
+  if (obj.size > remaining) {
+    await obj.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
   if (obj.body) {
     const sink = sha256Sink();
     const writer = sink.writable.getWriter();
@@ -171,6 +178,10 @@ async function hashR2Object(
         if (done) break;
         if (value) {
           bytes += value.byteLength;
+          if (bytes > remaining) {
+            await reader.cancel().catch(() => {});
+            throw tooLarge();
+          }
           await writer.write(value);
         }
       }
@@ -199,6 +210,7 @@ async function hashR2Object(
     );
   }
   const buf = new Uint8Array(await obj.arrayBuffer());
+  if (buf.byteLength > remaining) throw tooLarge();
   return { sha256: await sha256Hex(buf), bytes: buf.byteLength };
 }
 
@@ -241,7 +253,21 @@ export async function readVersionSnapshotForSigning(
     throw new ApiError("not_found", "Artifact version not found");
   }
 
-  const entries = JSON.parse(row.manifest) as ManifestEntry[];
+  let entries: ManifestEntry[];
+  try {
+    entries = JSON.parse(row.manifest);
+    if (
+      !Array.isArray(entries) ||
+      entries.some(
+        (e) => typeof e?.path !== "string" || typeof e.key !== "string",
+      )
+    )
+      throw Error();
+  } catch {
+    throw new ApiError("bad_request", "Invalid signing manifest.");
+  }
+  if (budget && entries.length > budget.files)
+    throw new ApiError("bad_request", "This version is too large to review.");
   const sorted = [...entries].sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
@@ -251,19 +277,20 @@ export async function readVersionSnapshotForSigning(
 
   if (
     budget &&
-    (sorted.length > budget.files ||
-      sorted.some((f) => !Number.isSafeInteger(f.size) || f.size < 0) ||
+    (sorted.some((f) => !Number.isSafeInteger(f.size) || f.size < 0) ||
       sorted.reduce((total, f) => total + f.size, 0) > budget.bytes)
   ) {
     throw new ApiError("bad_request", "This version is too large to review.");
   }
+  let remaining = budget?.bytes ?? Number.POSITIVE_INFINITY;
   const files: SigningManifestFile[] = [];
   for (const entry of sorted) {
     const obj = await env.FILES.get(entry.key);
     if (!obj) {
       throw new ApiError("not_found", "Artifact version file missing");
     }
-    const { sha256, bytes } = await hashR2Object(obj);
+    const { sha256, bytes } = await hashR2Object(obj, remaining);
+    remaining -= bytes;
     files.push({ path: entry.path, sha256, bytes });
   }
 
