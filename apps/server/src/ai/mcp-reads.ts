@@ -25,7 +25,7 @@ import { spacesOn } from "../services/spaces.js";
 import { assistant } from "./assistant-stub.js";
 import { currentAuthor } from "./author-access.js";
 import { rememberComments } from "./comment-edit.js";
-import { rememberRecord } from "./data-authoring.js";
+import { consumeRecord, rememberRecord } from "./data-authoring.js";
 import { assistantGithubRevision } from "./github-grant.js";
 import type { ImageResult } from "./images.js";
 import { callRegisteredTool } from "./mcp-handler.js";
@@ -189,7 +189,10 @@ export async function executeMcpRead(
   args: Record<string, unknown>,
 ): Promise<HostedAiToolOutcome> {
   try {
-    if (name === "artifact_data_get") forgetEmptyRecord(ctx);
+    if (name === "artifact_data_get") {
+      forgetEmptyRecord(ctx);
+      consumeRecord(ctx);
+    }
     const { env, agent, exec } = ctx;
     const { fresh, flags } = await currentAuthor(ctx);
     const grant = ctx.githubGrant;
@@ -335,6 +338,7 @@ export async function executeMcpRead(
           page.artifact.currentVersion,
           data.doc as DataDoc | null,
           current.flags,
+          current.fresh.sessionEpoch,
         ),
       );
       if (
@@ -390,7 +394,10 @@ export async function executeMcpRead(
       rememberComments(ctx, id, current.fresh.sessionEpoch, data.threads);
     return { ok: true, output };
   } catch {
-    if (name === "artifact_data_get") forgetEmptyRecord(ctx);
+    if (name === "artifact_data_get") {
+      forgetEmptyRecord(ctx);
+      consumeRecord(ctx);
+    }
     return denied;
   }
 }
