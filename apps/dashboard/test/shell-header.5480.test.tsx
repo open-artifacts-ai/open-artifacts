@@ -10,6 +10,7 @@ import { makeQueryClient } from "../src/api/queryClient";
 import { RedirectProvider } from "../src/auth/redirect";
 import {
   reconcileShellHeader,
+  syncShellHeaderVvTop,
   useShellHeaderRecovery,
 } from "../src/layout/shellHeader";
 import { createAppRouter } from "../src/router";
@@ -142,11 +143,14 @@ describe("reconcileShellHeader (#5480)", () => {
     expect(reconcileShellHeader(header)).toBe(false);
     expect(header.style.getPropertyValue("--oa-shell-vv-top")).toBe("");
 
-    // Open keyboard: do not fight iOS panning.
+    // Open keyboard: do not fight iOS panning or clear negative scrollTop.
     makeVv({ offsetTop: 80, scale: 1, height: 500 });
+    scrollTop = -32;
     headerTop = 0;
     expect(reconcileShellHeader(header)).toBe(false);
     expect(header.style.getPropertyValue("--oa-shell-vv-top")).toBe("");
+    expect(scrollTo).not.toHaveBeenCalled();
+    scrollTop = 0;
 
     // Desktop static header: removes stale var and does nothing else.
     header.style.position = "static";
@@ -252,6 +256,72 @@ describe("reconcileShellHeader (#5480)", () => {
         "--oa-shell-vv-top",
       ),
     ).toBe("");
+  });
+
+  it("visualViewport scroll only syncs --oa-shell-vv-top without calling scrollTo or getBoundingClientRect", () => {
+    const vv = makeVv({ offsetTop: 0, scale: 1, height: 844 });
+    let capturedHeader: HTMLElement | null = null;
+    const getRect = vi.fn(
+      () =>
+        ({
+          top: -48,
+          bottom: 59,
+          left: 0,
+          right: 390,
+          width: 390,
+          height: 107,
+          x: 0,
+          y: -48,
+          toJSON: () => ({}),
+        }) as DOMRect,
+    );
+    function Harness() {
+      const ref = useRef<HTMLElement>(null);
+      useShellHeaderRecovery(ref);
+      return (
+        <header
+          ref={(el) => {
+            ref.current = el;
+            if (el) {
+              capturedHeader = el;
+              el.style.position = "sticky";
+              el.getBoundingClientRect = getRect;
+            }
+          }}
+        />
+      );
+    }
+
+    const { unmount } = render(<Harness />);
+    scrollTo.mockClear();
+    getRect.mockClear();
+
+    // Rubber-band overscroll (scrollTop < 0) with visualViewport scroll event.
+    scrollTop = -48;
+    vv.offsetTop = 24;
+    act(() => {
+      vv.dispatchEvent(new Event("scroll"));
+    });
+    expect(
+      (capturedHeader as unknown as HTMLElement).style.getPropertyValue(
+        "--oa-shell-vv-top",
+      ),
+    ).toBe("24px");
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(getRect).not.toHaveBeenCalled();
+    expect(scrollTop).toBe(-48);
+
+    // Direct sync helper also leaves scroll untouched.
+    vv.offsetTop = 0;
+    expect(syncShellHeaderVvTop(capturedHeader)).toBe(true);
+    expect(
+      (capturedHeader as unknown as HTMLElement).style.getPropertyValue(
+        "--oa-shell-vv-top",
+      ),
+    ).toBe("");
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(getRect).not.toHaveBeenCalled();
+    unmount();
   });
 });
 

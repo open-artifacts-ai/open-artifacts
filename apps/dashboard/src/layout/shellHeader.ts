@@ -3,6 +3,44 @@ import { keyboardInset } from "../viewer/comments/viewport";
 
 const VV_TOP_VAR = "--oa-shell-vv-top";
 
+function updateVvTopVar(header: HTMLElement, vvTop: number): boolean {
+  const currentVar = header.style.getPropertyValue(VV_TOP_VAR);
+  if (vvTop > 0) {
+    const next = `${vvTop}px`;
+    if (currentVar !== next) {
+      header.style.setProperty(VV_TOP_VAR, next);
+      return true;
+    }
+    return false;
+  }
+  if (currentVar) {
+    header.style.removeProperty(VV_TOP_VAR);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Syncs only `--oa-shell-vv-top` from `visualViewport.offsetTop` without
+ * reading layout (`getBoundingClientRect`) or calling `window.scrollTo`, so
+ * continuous `visualViewport` scroll events never fight iOS rubber-banding or
+ * momentum scrolling.
+ */
+export function syncShellHeaderVvTop(header: HTMLElement | null): boolean {
+  if (!header) return false;
+  if (getComputedStyle(header).position !== "sticky") {
+    if (header.style.getPropertyValue(VV_TOP_VAR)) {
+      header.style.removeProperty(VV_TOP_VAR);
+      return true;
+    }
+    return false;
+  }
+  const vv = window.visualViewport;
+  if ((vv?.scale ?? 1) > 1.01) return false;
+  if (keyboardInset() > 0) return false;
+  return updateVvTopVar(header, Math.max(0, vv?.offsetTop ?? 0));
+}
+
 /**
  * #5480: keeps the mobile App Shell header reachable at the top of the visual
  * viewport when iOS standalone PWAs resume or dismiss a keyboard/sheet with a
@@ -20,6 +58,7 @@ export function reconcileShellHeader(header: HTMLElement | null): boolean {
   }
   const vv = window.visualViewport;
   if ((vv?.scale ?? 1) > 1.01) return false;
+  if (keyboardInset() > 0) return false;
 
   let changed = false;
   const scrollEl = document.scrollingElement;
@@ -30,20 +69,8 @@ export function reconcileShellHeader(header: HTMLElement | null): boolean {
     changed = true;
   }
 
-  if (keyboardInset() > 0) return changed;
-
   const vvTop = Math.max(0, vv?.offsetTop ?? 0);
-  const currentVar = header.style.getPropertyValue(VV_TOP_VAR);
-  if (vvTop > 0) {
-    const next = `${vvTop}px`;
-    if (currentVar !== next) {
-      header.style.setProperty(VV_TOP_VAR, next);
-      changed = true;
-    }
-  } else if (currentVar) {
-    header.style.removeProperty(VV_TOP_VAR);
-    changed = true;
-  }
+  if (updateVvTopVar(header, vvTop)) changed = true;
 
   // If WebKit stranded the sticky header above the visible top edge despite
   // matching top/offsetTop, re-sync the current scroll position (never yanking
@@ -99,7 +126,7 @@ export function useShellHeaderRecovery(
       }
     };
     const onVvScroll = () => {
-      reconcileShellHeader(headerRef.current);
+      syncShellHeaderVvTop(headerRef.current);
     };
     window.addEventListener("pageshow", settle);
     document.addEventListener("visibilitychange", onVisibility);
