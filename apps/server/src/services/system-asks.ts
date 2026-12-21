@@ -87,6 +87,9 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "attachment") {
+    const { canReviewAttachment } = await import("../ai/attachment.js");
+    if (!(await canReviewAttachment(c.env, user, p))) missing();
   } else if (p.source === "ask_change") {
     const { canReviewAskChange } = await import("../ai/ask-change.js");
     if (!(await canReviewAskChange(c.env, user, p))) missing();
@@ -136,6 +139,7 @@ export async function getSystemAsk(c: RequestContext, id: string) {
     card.memoryReview?.state === "expired" ||
     card.restoreReview?.state === "expired" ||
     card.undoReview?.state === "expired" ||
+    card.attachmentReview?.state === "expired" ||
     card.askReview?.state === "expired" ||
     card.recordReview?.state === "expired"
   )
@@ -207,6 +211,7 @@ export async function answerSystemAsk(
     p.source !== "restore" &&
     p.source !== "undo" &&
     p.source !== "record" &&
+    p.source !== "attachment" &&
     p.source !== "ask_change"
   ) {
     const key =
@@ -277,6 +282,7 @@ export async function answerSystemAsk(
       (p.source === "forget" ||
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "attachment" ||
         p.source === "record" ||
         p.source === "ask_change") &&
       !bound.cancelling
@@ -286,6 +292,7 @@ export async function answerSystemAsk(
         const check =
           p.source === "restore" ||
           p.source === "undo" ||
+          p.source === "attachment" ||
           p.source === "record" ||
           p.source === "ask_change"
             ? (await import("../ai/restore.js")).verifyRestore
@@ -315,6 +322,7 @@ export async function answerSystemAsk(
       if (
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "attachment" ||
         p.source === "record" ||
         p.source === "ask_change"
       )

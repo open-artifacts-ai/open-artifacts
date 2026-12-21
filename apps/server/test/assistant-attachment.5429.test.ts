@@ -1,8 +1,11 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { HOSTED_AI_DEFAULT_MODEL, newId, R, SystemAskSchema } from "@oa/shared";
 import { expect, it } from "vitest";
+import { proposeAttachment } from "../src/ai/attachment.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
@@ -13,6 +16,7 @@ import {
   mintHostedAiJobCaller,
   reviewedAttachment,
 } from "../src/page-reads/index.js";
+import { standaloneSources } from "../src/services/system-ask-inbox.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -20,11 +24,11 @@ async function pair(hosted = false) {
   const e = {
     ...env,
     FLAG_OVERRIDES:
-      "artifacts.attachments=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
+      "ai.workspace_reads=true,artifacts.attachments=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
     HOSTED: hosted ? "1" : undefined,
     TIER: hosted ? "team" : undefined,
   } as Env;
-  const session = await login(newId() + "@example.test", "member");
+  const session = await login(newId() + "@x.com", "member");
   const actor = await mintHostedAiJobCaller(e, session.userId);
   if (!actor) throw Error();
   const { user, caller, sessionEpoch } = actor;
@@ -95,6 +99,7 @@ async function pair(hosted = false) {
     caller,
     read,
     authorize,
+    session,
     sessionEpoch,
   };
 }
@@ -232,4 +237,197 @@ it("refuses hosted tools without a bound approval", async () => {
     );
     expect(codes).toEqual(["not_found"]);
   }
+});
+
+async function fixture(hosted = false) {
+  const f = await pair(hosted);
+  const { e, user, caller, pid, cid, session } = f;
+  const ctx: HostedAiToolContext = {
+    user,
+    env: e,
+    caller,
+    agent: hostedAiAgentAttr(),
+    artifactId: pid,
+    images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+    effects: {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+    },
+  };
+  const propose = (
+    op: "attach_artifact" | "detach_artifact",
+    extra: object = {},
+  ) => proposeAttachment(ctx, op, { parentId: pid, artifactId: cid, ...extra });
+  const stage = async (label?: string | null, detach = false) => {
+    const result = await propose(
+      detach ? "detach_artifact" : "attach_artifact",
+      label === undefined ? {} : { label },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      output: { status: "confirmation_required" },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/Notes|Project|original label/);
+    const id = await e.DB.prepare(
+      "select id from ask_effects where kind='assistant_attachment' and actor_id=? and status='pending'",
+    )
+      .bind(user.id)
+      .first<string>("id");
+    if (!id) throw Error();
+    const get = (cookie = session.cookie) =>
+      api(app, R.systemAsk(id), cookie, {}, e);
+    const card = async () => SystemAskSchema.parse(await (await get()).json());
+    const answer = (optionId = "approve_once", cookie = session.cookie) =>
+      api(
+        app,
+        R.systemAskAnswer(id),
+        cookie,
+        { method: "POST", body: { optionId } },
+        e,
+      );
+    return { answer, get, card };
+  };
+  return { ...f, ctx, propose, stage };
+}
+it.each([false, true])(
+  "applies one exact attachment per owner decision (hosted=%s)",
+  async (hosted) => {
+    const f = await fixture(hosted);
+    const a = await f.stage();
+    expect(f.ctx.effects.workspaceWrites).toBe(1);
+    expect((await f.read())?.before).toBeNull();
+    expect(await a.card()).toMatchObject({
+      kind: "assistant_attachment",
+      attachmentReview: {
+        parent: { title: "Project", id: f.pid, version: 1 },
+        child: { title: "Notes", id: f.cid, version: 1 },
+        state: "proposal",
+        before: null,
+        after: { label: null },
+      },
+    });
+    expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+    const other = await login(newId() + "@x.com", "member");
+    expect((await a.get(other.cookie)).status).toBe(404);
+    expect((await a.answer("approve_once", other.cookie)).status).toBe(404);
+    expect((await f.propose("attach_artifact", { label: "again" })).ok).toBe(
+      false,
+    );
+    const outcomes = await Promise.all([a.answer(), a.answer()]);
+    expect(outcomes.some((r) => r.ok)).toBe(true);
+    expect((await a.card()).attachmentReview?.state).toBe("completed");
+    const before = (await f.read())?.before;
+    expect(before?.label).toBeNull();
+    const b = await f.stage("No label");
+    expect((await b.card()).attachmentReview).toMatchObject({
+      before: { label: null },
+      after: { label: "No label" },
+    });
+    expect((await b.answer()).ok).toBe(true);
+    expect((await f.read())?.before).toEqual({ ...before, label: "No label" });
+    expect((await f.propose("attach_artifact")).ok).toBe(false);
+    expect((await f.propose("attach_artifact", { label: "No label" })).ok).toBe(
+      false,
+    );
+    const c = await f.stage(null);
+    expect((await c.card()).attachmentReview).toMatchObject({
+      before: { label: "No label" },
+      after: { label: null },
+    });
+    expect((await c.answer()).ok).toBe(true);
+    expect((await f.read())?.before).toEqual(before);
+    const d = await f.stage(undefined, true);
+    expect((await d.card()).attachmentReview).toMatchObject({
+      before: { label: null },
+      after: null,
+    });
+    expect((await d.answer()).ok).toBe(true);
+    expect((await a.answer()).ok).toBe(true);
+    expect((await f.read())?.before).toBeNull();
+  },
+);
+it("denies missing flags, invalid targets, action injection and ambiguous labels", async () => {
+  const f = await fixture();
+  const flags = f.e.FLAG_OVERRIDES ?? "";
+  for (const flag of flags.split(",")) {
+    f.e.FLAG_OVERRIDES = flags.replace(flag, flag.replace("true", "false"));
+    expect((await f.propose("attach_artifact")).ok).toBe(false);
+  }
+  f.e.FLAG_OVERRIDES = flags;
+  for (const args of [
+    { parentId: f.cid },
+    { artifactId: f.pid },
+    { approval: true },
+    { label: "a".repeat(201) },
+    { label: "https://example.test" },
+    { label: "bad\u202e" },
+  ]) {
+    expect((await f.propose("attach_artifact", args)).ok).toBe(false);
+  }
+  expect((await f.propose("detach_artifact")).ok).toBe(false);
+  expect(f.ctx.effects.workspaceWrites).toBeUndefined();
+  const a = await f.stage("original label");
+  f.e.FLAG_OVERRIDES = flags.replace("attachments=true", "attachments=false");
+  expect((await a.get()).status).toBe(404);
+  expect((await a.answer()).status).toBe(404);
+  expect(await f.read()).toBeUndefined();
+  f.e.FLAG_OVERRIDES = flags;
+  expect((await f.read())?.before).toBeNull();
+});
+it("preserves a concurrent link, supports cancellation and hides a revoked page", async () => {
+  const f = await fixture();
+  const a = await f.stage("original label");
+  expect(await (await f.authorize({ label: "Different" })).apply()).toBe(true);
+  expect((await a.answer()).ok).toBe(true);
+  expect((await a.card()).attachmentReview?.state).toBe("changed");
+  const b = await f.stage(undefined, true);
+  expect((await b.answer("cancel")).ok).toBe(true);
+  expect((await b.answer()).ok).toBe(false);
+  expect((await f.read())?.before?.label).toBe("Different");
+  const c = await f.stage(undefined, true);
+  await f.e.DB.prepare("update artifacts set visibility='public' where id=?")
+    .bind(f.cid)
+    .run();
+  expect((await c.get()).status).toBe(404);
+  expect((await c.answer()).status).toBe(404);
+});
+it("checks each live flag and domain at preview and commit", async () => {
+  const f = await pair();
+  const a = await f.authorize({ label: "Link" });
+  const flags = f.e.FLAG_OVERRIDES ?? "";
+  for (const flag of flags.split(",")) {
+    f.e.FLAG_OVERRIDES = flags.replace(flag, flag.replace("true", "false"));
+    expect(await f.read()).toBeUndefined();
+    expect(await a.apply()).toBe(false);
+  }
+  f.e.FLAG_OVERRIDES = flags;
+  // Auth configuration is cached per environment.
+  const outside = { ...f.e, AUTH_DOMAINS: "unrelated.example" };
+  expect(await reviewedAttachment(outside, f.parent, f.child)).toBeUndefined();
+  expect(
+    await applyReviewedAttachment(outside, f.parent, f.child, a.id, a.json),
+  ).toBe(false);
+});
+it("treats a malformed or mismatched payload as a clean refusal", async () => {
+  const f = await pair();
+  const a = await f.authorize({ label: "Link" });
+  for (const raw of [
+    "{",
+    "null",
+    "{}",
+    JSON.stringify({ ...JSON.parse(a.json), pageId: f.cid }),
+  ]) {
+    expect(
+      await applyReviewedAttachment(f.e, f.parent, f.child, a.id, raw),
+    ).toBe(false);
+  }
+  expect(await a.apply()).toBe(true);
+  await f.e.DB.prepare(
+    "update artifact_attachments set label='' where parent_artifact_id=?",
+  )
+    .bind(f.pid)
+    .run();
+  expect(await f.read()).toBeUndefined();
 });

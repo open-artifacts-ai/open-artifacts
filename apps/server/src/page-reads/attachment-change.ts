@@ -1,43 +1,39 @@
-import { ATTACHMENT_LABEL_MAX, IdSchema, newId } from "@oa/shared";
+import { newId } from "@oa/shared";
 import { z } from "zod";
+import { attachmentTarget } from "../ai/attachment-target.js";
+import { capOfCaller } from "../auth/authz.js";
 import { billingCreateEntitlementSql } from "../billing/memory.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
+import { isOutsideUser } from "../services/mention-guards.js";
 import { MAX_ATTACHMENTS_PER_PAGE } from "./attachments.js";
 import { assistantPrivateRecordPage } from "./hosted-ai.js";
 import { liveMemoryMemberGuard } from "./memory.js";
 import { type PageProof, pageOf } from "./proof.js";
 
-// An absent link and an existing link without a label are different states.
-const label = z
-  .string()
-  .min(1)
-  .max(ATTACHMENT_LABEL_MAX)
-  .refine((s) => s.trim() === s)
-  .nullable();
-const link = z.strictObject({
-  id: IdSchema,
-  position: z.int().nonnegative(),
-  createdAt: z.iso.datetime(),
-  label,
-});
-const page = z.strictObject({
-  id: IdSchema,
-  title: z.string().min(1).max(500),
-  version: z.int().positive(),
-});
-export const attachmentTarget = z
-  .strictObject({
-    parent: page,
-    child: page,
-    before: link.nullable(),
-    after: z.strictObject({ label }).nullable(),
-  })
-  .refine(
-    (t) =>
-      t.parent.id !== t.child.id &&
-      (t.before ? t.after?.label !== t.before.label : !!t.after),
+async function eligible(env: Env, parent: Parent, child: Child) {
+  if (
+    parent.caller.kind !== "user" ||
+    child.caller.kind !== "user" ||
+    parent.caller.user.id !== child.caller.user.id ||
+    capOfCaller(parent.caller) !== null ||
+    capOfCaller(child.caller) !== null ||
+    isOutsideUser(env, parent.caller.user)
+  )
+    return false;
+  const flags = await runtimeFlags(env, parent.caller.user, undefined, {
+    allowStale: false,
+  });
+  return (
+    flags["artifacts.attachments"] &&
+    flags["agents.hosted_ai"] &&
+    flags["ai.tool_search"] &&
+    flags["ai.guarded_authoring"] &&
+    flags["ai.workspace_reads"] &&
+    flags["asks.system"]
   );
-
+}
+const link = attachmentTarget.shape.before.unwrap();
 type Parent = PageProof<"publish">;
 type Child = PageProof<"view">;
 
@@ -59,12 +55,12 @@ export async function reviewedAttachment(
   if (
     pid === cid ||
     parent.caller.kind !== "user" ||
-    child.caller.kind !== "user" ||
-    parent.caller.user.id !== child.caller.user.id
+    !(await eligible(env, parent, child))
   )
     return;
   for (const proof of [parent, child]) {
     if (
+      proof.artifact.currentVersion < 1 ||
       proof.artifact.folderId !== null ||
       proof.artifact.archived !== 0 ||
       !(await assistantPrivateRecordPage(env, proof))
@@ -77,15 +73,20 @@ export async function reviewedAttachment(
       .bind(pid, cid)
       .first<z.infer<typeof link> & { actor: string | null }>();
   if (row && row.actor !== parent.caller.user.id) return;
-  const before = row
-    ? link.parse({
+  const parsed = row
+    ? link.safeParse({
         id: row.id,
         position: row.position,
         createdAt: row.createdAt,
         label: row.label,
       })
     : null;
-  return { parent: identity(parent), child: identity(child), before };
+  if (parsed && !parsed.success) return;
+  return {
+    parent: identity(parent),
+    child: identity(child),
+    before: parsed?.data ?? null,
+  };
 }
 
 // beginPrivateEffect consumes the owner's decision before dispatch. Bind the
@@ -102,26 +103,29 @@ export async function applyReviewedAttachment(
   const cid = pageOf(child, "view");
   if (
     parent.caller.kind !== "user" ||
-    child.caller.kind !== "user" ||
+    !(await eligible(env, parent, child)) ||
     parent.sealed ||
     child.sealed
   )
     return false;
   const owner = parent.caller.user.id;
-  const { target, epoch } = z
+  let raw: unknown;
+  try {
+    raw = JSON.parse(payloadJson);
+  } catch {
+    return false;
+  }
+  const parsed = z
     .object({
       source: z.literal("attachment"),
       pageId: z.literal(pid),
       target: attachmentTarget,
       epoch: z.int().nonnegative(),
     })
-    .parse(JSON.parse(payloadJson));
-  if (
-    child.caller.user.id !== owner ||
-    target.parent.id !== pid ||
-    target.child.id !== cid
-  )
-    return false;
+    .safeParse(raw);
+  if (!parsed.success) return false;
+  const { target, epoch } = parsed.data;
+  if (target.parent.id !== pid || target.child.id !== cid) return false;
   const plan = billingCreateEntitlementSql(env, true);
   const member = liveMemoryMemberGuard(env, owner, {
     sql: `exists(select 1 from users mu where mu.id=? and mu.session_epoch=?${plan.sql})`,
@@ -134,7 +138,7 @@ export async function applyReviewedAttachment(
     and exists(select 1 from ask_effects ae where ae.id=? and ae.ask_ref='system:'||ae.id and ae.kind='assistant_attachment'
     and ae.actor_id=? and ae.ask_artifact_id is null and ae.target_artifact_id=? and ae.payload_json=?
     and ae.status='committed' and ae.expires_at>${now} and ae.decided_at+120000>${now}
-    and ae.confirm_option_id='approve_once' and json_extract(ae.result_json,'$.optionId')='approve_once'
+    and ae.require_unedited=1 and ae.cancel_option_id='cancel' and ae.confirm_option_id='approve_once' and json_extract(ae.result_json,'$.optionId')='approve_once'
     and json_extract(ae.result_json,'$.result.state')='applying')`;
   const args = [
     ...[target.parent, target.child].flatMap((a) => [

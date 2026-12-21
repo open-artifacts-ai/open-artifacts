@@ -490,5 +490,4 @@ export {
 export {
   reviewedAttachment,
   applyReviewedAttachment,
-  attachmentTarget,
 } from "./attachment-change.js";

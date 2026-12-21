@@ -18,6 +18,7 @@ import {
   UndoLabelSchema,
 } from "@oa/shared";
 import { z } from "zod";
+import { attachmentTarget } from "../ai/attachment-target.js";
 import type { LinkProposalView } from "../bus/link-proposals.js";
 import type { ReachProposalView } from "../bus/reach-proposals.js";
 import {
@@ -110,6 +111,16 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const attachmentPayload = base
+  .extend({
+    source: z.literal("attachment"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: attachmentTarget,
+  })
+  .refine((p) => p.pageId === p.target.parent.id);
 export const askChangePayload = restorePayload
   .omit({ sourceVersion: true, sourceAt: true })
   .extend({
@@ -152,6 +163,7 @@ const payloadSchema = z.discriminatedUnion("source", [
   restorePayload,
   undoPayload,
   recordPayload,
+  attachmentPayload,
   askChangePayload,
   configChangePayload,
 ]);
@@ -185,6 +197,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  attachment: {
+    kind: "assistant_attachment",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   ask_change: {
     kind: "assistant_ask_change",
@@ -252,6 +271,7 @@ function binding(
       payload.source === "restore" ||
       payload.source === "undo" ||
       payload.source === "record" ||
+      payload.source === "attachment" ||
       payload.source === "ask_change"
         ? payload.pageId
         : payload.source === "held"
@@ -394,6 +414,22 @@ export function memoryForgetBinding(
   });
 }
 
+export function attachmentBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof attachmentPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "attachment",
+    id: newId(),
+    question: !input.target.before
+      ? "Link this existing page?"
+      : input.target.after
+        ? "Change this link’s label?"
+        : "Remove this link?",
+  });
+}
 export function askChangeBinding(
   actorId: string,
   input: Omit<z.infer<typeof askChangePayload>, "id" | "source" | "question">,
@@ -461,6 +497,7 @@ export function payloadOf(row: SystemRow): Payload {
       (p.source === "restore" ||
       p.source === "undo" ||
       p.source === "record" ||
+      p.source === "attachment" ||
       p.source === "ask_change"
         ? p.pageId
         : p.source === "held"
@@ -562,13 +599,19 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    p.source === "forget" || p.source === "record" || p.source === "ask_change"
-      ? "delete"
-      : p.source === "config" || p.source === "restore" || p.source === "undo"
+    p.source === "attachment"
+      ? p.target.after
         ? "command"
-        : "action" in p && (p.action === "clear" || p.action === "unlink")
-          ? "delete"
-          : "share";
+        : "delete"
+      : p.source === "forget" ||
+          p.source === "record" ||
+          p.source === "ask_change"
+        ? "delete"
+        : p.source === "config" || p.source === "restore" || p.source === "undo"
+          ? "command"
+          : "action" in p && (p.action === "clear" || p.action === "unlink")
+            ? "delete"
+            : "share";
   const answered = row.status === "committed" || row.status === "cancelled";
   const pick =
     answered && row.decidedAt !== null
@@ -586,6 +629,18 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "attachment"
+      ? {
+          attachmentReview: {
+            parent: p.target.parent,
+            child: p.target.child,
+            before: p.target.before ? { label: p.target.before.label } : null,
+            after: p.target.after,
+            workspace: p.workspace,
+            state: reviewState(row),
+          },
+        }
+      : {}),
     ...(p.source === "ask_change"
       ? {
           askReview: {
@@ -634,6 +689,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
         p.source === "restore" ||
         p.source === "undo" ||
         p.source === "record" ||
+        p.source === "attachment" ||
         p.source === "ask_change") &&
         p.passkey)
         ? { confirm: "passkey" as const }
@@ -648,6 +704,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
           p.source === "restore" ||
           p.source === "undo" ||
           p.source === "record" ||
+          p.source === "attachment" ||
           p.source === "ask_change") &&
           row.expiresAt <= Date.now()),
       ...(pick

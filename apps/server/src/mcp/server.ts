@@ -116,6 +116,14 @@ export type McpContext = {
   assistantRestoreId?: string;
   assistantUndoId?: string;
   /** Callbacks exist only while dispatching a consumed owner decision. */
+  assistantAttachment?: {
+    apply(
+      name: "attach_artifact" | "detach_artifact",
+      parentId: string,
+      artifactId: string,
+      label?: string,
+    ): Promise<void>;
+  };
   assistantAskChange?: {
     withdrawal(
       id: string,
