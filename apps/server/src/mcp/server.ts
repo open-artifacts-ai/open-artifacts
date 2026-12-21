@@ -111,6 +111,10 @@ export type McpContext = {
   tokenScope?: TokenScope;
   /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
   oauthScopes?: readonly string[];
+  assistantMove?: {
+    claim(name: string, page?: string): Promise<void>;
+    committed(): void;
+  };
   /** Server-only, single invocation binding for hosted configuration calls. */
   assistantConfig?: {
     claim(name: string): Promise<{ afterRead: boolean }>;
