@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.598.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.597.0...v0.598.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a separate owner decision for Trash and Restore ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5551](https://github.com/open-artifacts-ai/open-artifacts/issues/5551)) ([ff9c8ab](https://github.com/open-artifacts-ai/open-artifacts/commit/ff9c8ab20038b943ceca4899d88bb9114f3f6e1f))
+* **ios:** adopt iOS 26 Liquid Glass and native SwiftUI navigation ([#5493](https://github.com/open-artifacts-ai/open-artifacts/issues/5493) Slice 1) ([#5563](https://github.com/open-artifacts-ai/open-artifacts/issues/5563)) ([8a15687](https://github.com/open-artifacts-ai/open-artifacts/commit/8a15687614a902b15546a9c9cdb88b2e893e0a56))
+
 ## [0.597.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.596.0...v0.597.0) (2026-12-21)
 
 
