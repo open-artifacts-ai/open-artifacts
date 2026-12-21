@@ -83,7 +83,7 @@ function category(name: string) {
 // Only immutable OA schemas are cached. Never retain a caller, feature
 // snapshot, remote catalog or result between requests.
 const schemas = new WeakMap<z.ZodType, Record<string, unknown>>();
-function schemaFor(input: z.ZodType) {
+export function schemaFor(input: z.ZodType) {
   const cached = schemas.get(input);
   if (cached) return cached;
   const { $schema: _, ...schema } = z.toJSONSchema(input, {

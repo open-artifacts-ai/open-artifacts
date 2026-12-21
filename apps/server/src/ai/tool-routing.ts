@@ -12,6 +12,7 @@ import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
 import { busToolDefinition, isBusRead } from "./bus-reads.js";
 import { roleAvailable } from "./bus-role.js";
+import { undoInput } from "./design-undo.js";
 import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { designCreationTool } from "./mcp-design-create.js";
@@ -27,6 +28,7 @@ import {
   isInline,
   oaInventory,
   reservedNames,
+  schemaFor,
 } from "./tool-catalog.js";
 import {
   CALL_TOOL,
@@ -76,6 +78,20 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "mcp" && t.name === "design_undo") {
+      const description =
+        "Request an owner-only Inbox review to undo one to eight ordinary labels changed together on this private Design page. Supply the change version and a new UUID requestId. Do not copy labels into replies. Only the owner can approve.";
+      return ctx.artifactId && restoreAvailable(flags, "undo")
+        ? [
+            {
+              ...t,
+              description,
+              summary: description,
+              schema: () => schemaFor(undoInput),
+            },
+          ]
+        : [];
+    }
     if (t.registry === "mcp" && isMove(t.name))
       return movePreviewTool(ctx, flags, t);
     if (t.registry === "mcp" && t.name === "restore_version") {

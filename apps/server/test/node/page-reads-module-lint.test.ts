@@ -133,6 +133,8 @@ const API = [
   "attachmentFilterSql",
   "attachmentOnlyOf",
   "attachmentsOf",
+  "applyReviewedAttachment",
+  "reviewedAttachment",
   "authorizeInlineEdit",
   "authorizePage",
   "authorizeSlidesEdit",

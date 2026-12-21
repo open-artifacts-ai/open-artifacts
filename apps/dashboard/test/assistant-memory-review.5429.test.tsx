@@ -52,6 +52,7 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "asks.system": true,
       "memory.enabled": true,
       "ai.workspace_reads": true,
+      "design.enabled": true,
       [off]: false,
     },
   });
@@ -417,3 +418,130 @@ it("never offers approval for a mismatched action or mixed private payload", () 
   const mixed = { ...restoreFixture(), memoryReview: fixture().memoryReview };
   expect(mount(mixed).container.textContent).toBe("");
 });
+
+function undoFixture(count = 2): SystemAsk {
+  const { restoreReview: _restore, ...base } = restoreFixture();
+  return {
+    ...base,
+    id: "undo_V8aS6mU2pQ9jE4yX",
+    kind: "assistant_design_undo",
+    undoReview: {
+      pageId: "D8cZ4mQ2tN7vY6sR",
+      title: "Checkout flow · Mobile confirmation",
+      workspace: "acme.open-artifacts.app:8443",
+      currentVersion: 12,
+      changeVersion: 9,
+      state: "proposal",
+      fields: Array.from({ length: count }, (_, i) => ({
+        boardId: "a5f8d7e1-432b-47af-825e-c40290a02bc1",
+        boardName: "Confirmation",
+        layerId: "c7285c9d-980d-4872-b15c-16f0e839ba0" + i,
+        kind: "button",
+        after: "Place order  " + i,
+        before: "<script>Pay now " + i,
+      })),
+    },
+    ask: {
+      ...base.ask,
+      question:
+        count === 1
+          ? "Undo the label change from v9?"
+          : "Undo " + count + " label changes from v9?",
+    },
+  };
+}
+function undone(card: SystemAsk, version?: number): SystemAsk {
+  if (!card.undoReview) throw Error();
+  return {
+    ...card,
+    ask: restored(restoreFixture(), version).ask,
+    undoReview: {
+      ...card.undoReview,
+      state: "completed",
+      resultVersion: version,
+    },
+  };
+}
+it.each([
+  "other",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "design.enabled",
+  "asks.system",
+])("hides all label details with %s missing", (off) => {
+  expect(
+    mount(undoFixture(), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe("");
+});
+it.each([1, 8])(
+  "shows the full ordered change of %i labels before a single decision",
+  async (count) => {
+    const card = undoFixture(count);
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockResolvedValue({ systemAsk: undone(card, 13), result: {} });
+    const view = mount(card);
+    expect(view.container.querySelector("script")).toBeNull();
+    const changes = view.container.querySelectorAll(".change");
+    expect(changes).toHaveLength(count);
+    for (const [i, field] of (card.undoReview?.fields ?? []).entries()) {
+      const text = changes[i]?.textContent;
+      expect(text).toContain("Label " + (i + 1) + " of " + count);
+      expect(text).toContain(field.boardId);
+      expect(text).toContain(field.layerId);
+      expect(text).toContain("Now" + field.after + "After undo" + field.before);
+    }
+    expect(view.container.textContent).toContain("Request V8aS6mU2pQ9jE4yX");
+    const button = screen.getByText("Approve once");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(
+      await screen.findByText(
+        "Reversed " +
+          count +
+          " label change" +
+          (count === 1 ? "" : "s") +
+          " from v9 in v13. Other edits were preserved.",
+      ),
+    ).toBeTruthy();
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);
+it("never displays partial or mixed proposals", () => {
+  for (const card of [
+    undoFixture(0),
+    undoFixture(9),
+    { ...undoFixture(), restoreReview: restoreFixture().restoreReview },
+  ])
+    expect(mount(card).container.textContent).toBe("");
+});
+it("rejects a receipt for a different label or order", async () => {
+  const card = undoFixture();
+  const next = undone(structuredClone(card), 13);
+  next.undoReview?.fields.reverse();
+  vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+    systemAsk: next,
+    result: {},
+  });
+  const view = mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  await waitFor(() => expect(view.container.textContent).toBe(""));
+});
+it.each([undefined, 14])(
+  "requires a confirmed next version, received %s",
+  async (version) => {
+    const card = undoFixture();
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockResolvedValue({ systemAsk: undone(card, version), result: {} });
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(undone(card, 13));
+    mount(card);
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    expect(await screen.findByText("Completed")).toBeTruthy();
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);

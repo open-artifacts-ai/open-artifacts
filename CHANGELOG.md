@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.587.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.587.0...v0.587.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** guard private page attachments against changed links and access ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5536](https://github.com/open-artifacts-ai/open-artifacts/issues/5536)) ([32151c5](https://github.com/open-artifacts-ai/open-artifacts/commit/32151c5caa212bc56c3014225e42ba0365a48b11))
+
+## [0.587.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.586.0...v0.587.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a private owner preview for page and folder moves ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5534](https://github.com/open-artifacts-ai/open-artifacts/issues/5534)) ([2664277](https://github.com/open-artifacts-ai/open-artifacts/commit/266427732cc342fcb9fe8479745fc5c47c72ee6b))
+
 ## [0.586.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.585.0...v0.586.0) (2026-12-21)
 
 

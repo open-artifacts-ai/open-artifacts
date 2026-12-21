@@ -64,7 +64,7 @@ import {
 import { isModel } from "./models.js";
 import { isMove, previewMove } from "./move-preview.js";
 import { createRecord } from "./record-create.js";
-import { proposeRestore } from "./restore.js";
+import { proposeDesignUndo, proposeRestore } from "./restore.js";
 import {
   localTools,
   routeTool,
@@ -905,10 +905,12 @@ export async function runHostedAiTurn(
           content = "A new user request is required before making changes.";
         } else if (
           route?.kind === "local" &&
-          action.name === "restore_version"
+          (action.name === "restore_version" || action.name === "design_undo")
         ) {
           content = serializeToolResult(
-            await proposeRestore(ctx, action.arguments),
+            action.name === "restore_version"
+              ? await proposeRestore(ctx, action.arguments)
+              : await proposeDesignUndo(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "forget_memory") {
           content = serializeToolResult(
