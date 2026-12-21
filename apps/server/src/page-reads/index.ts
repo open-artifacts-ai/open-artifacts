@@ -463,6 +463,7 @@ export { applyLivePresentationAction } from "./live-presentation.js";
 export {
   broadcastAiStatus,
   assistantFollowsThread,
+  assistantPrivateRecordPage,
   assistantRestoreTarget,
   enqueueHostedAiCommentReply,
   pauseHostedAi,

@@ -1567,6 +1567,20 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return { items, nextCursor };
   }
 
+  // Separate RPC so an older runtime cannot interpret a new create-only
+  // request as an unconditional set. No await between the check and write.
+  createMissingRecord(
+    collection: string,
+    id: string,
+    data: unknown,
+    actor: string,
+  ): DataDoc {
+    const c = dataName(collection, "collection");
+    const i = dataName(id, "id");
+    if (this.readDoc(c, i)) fail("conflict", "This record already exists.");
+    return this.writeDoc(c, i, data, actorOf(actor)).doc;
+  }
+
   set(
     collection: string,
     id: string,
@@ -5499,6 +5513,7 @@ type RpcMethods =
   | "storageGet"
   | "storageEntry"
   | "storageSet"
+  | "createMissingRecord"
   | "setRaw"
   | "updateRaw"
   | "storageSetRaw"

@@ -29,6 +29,7 @@ import { rememberRecord } from "./data-authoring.js";
 import { assistantGithubRevision } from "./github-grant.js";
 import type { ImageResult } from "./images.js";
 import { callRegisteredTool } from "./mcp-handler.js";
+import { forgetEmptyRecord, rememberEmptyRecord } from "./record-create.js";
 import type { CatalogTool } from "./tool-catalog.js";
 import {
   frameUntrustedContent,
@@ -191,6 +192,7 @@ export async function executeMcpRead(
   args: Record<string, unknown>,
 ): Promise<HostedAiToolOutcome> {
   try {
+    if (name === "artifact_data_get") forgetEmptyRecord(ctx);
     const { env, agent, exec } = ctx;
     const { fresh, flags } = await currentAuthor(ctx);
     const grant = ctx.githubGrant;
@@ -338,6 +340,20 @@ export async function executeMcpRead(
           current.flags,
         ),
       );
+      if (
+        data.doc === null &&
+        typeof args.docId === "string" &&
+        (await rememberEmptyRecord(
+          ctx,
+          page,
+          args.collection,
+          args.docId,
+          current,
+        ))
+      ) {
+        await verify();
+        data.pageVersion = page.artifact.currentVersion;
+      }
     } else if (name === "get_comment_picture" || name === "design_inspect") {
       const preview = result.content.find((c) => c.type === "image");
       if (preview) {
@@ -377,6 +393,7 @@ export async function executeMcpRead(
       rememberComments(ctx, id, current.fresh.sessionEpoch, data.threads);
     return { ok: true, output };
   } catch {
+    if (name === "artifact_data_get") forgetEmptyRecord(ctx);
     return denied;
   }
 }
