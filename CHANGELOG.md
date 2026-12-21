@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.594.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.593.0...v0.594.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require one owner decision per private page link change ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5540](https://github.com/open-artifacts-ai/open-artifacts/issues/5540)) ([ce4a897](https://github.com/open-artifacts-ai/open-artifacts/commit/ce4a8979266f6e5740462e203287e8931c557265))
+
 ## [0.593.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.592.0...v0.593.0) (2026-12-21)
 
 
