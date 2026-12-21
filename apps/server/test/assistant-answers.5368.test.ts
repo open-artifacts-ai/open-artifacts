@@ -13,6 +13,7 @@ import {
   R,
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { createHostedAiMeter } from "../src/ai/credits.js";
 import { hostedAiParticipantKey } from "../src/ai/identity.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { app } from "../src/app.js";
@@ -479,6 +480,46 @@ describe("Assistant Ask resumption", () => {
     expect(
       charges.results.reduce((n, r) => n - r.amount_micro_usd, 0),
     ).toBeLessThanOrEqual(5000);
+  });
+  it("retains the saved answer, privately records the failed continuation and never replays it", async () => {
+    const f = await fixture(on, true);
+    const local = {
+      ...env,
+      HOSTED: "1",
+      TIER: "team",
+      FLAG_OVERRIDES: `${on},ai.member_credits=true`,
+    } as Env;
+    await env.DB.prepare("update users set last_seen_at=? where id=?")
+      .bind(Date.now(), f.user.userId)
+      .run();
+    const meter = createHostedAiMeter(local);
+    const hold = await meter.reserveTurn({
+      userId: f.user.userId,
+      tierOverride: "team",
+      seatCountOverride: 2,
+      estimatedMicroUsd: 2000000,
+    });
+    // The original Ask has already charged part of the member allowance.
+    expect(hold.reservedMicroUsd).toBeGreaterThan(1900000);
+    await f.pick();
+    const before = await f.thread();
+    await f.drain({ TIER: "team", FLAG_OVERRIDES: local.FLAG_OVERRIDES });
+    await meter.releaseTurn(hold.reservationId);
+    await f.drain({ TIER: "team", FLAG_OVERRIDES: local.FLAG_OVERRIDES });
+    expect(f.inputs).toEqual([]);
+    expect((await f.thread()).comments).toEqual(before.comments);
+    const notices = await env.DB.prepare(
+      "SELECT user_id,excerpt,key FROM inbox_items WHERE artifact_id=? AND key LIKE 'assistant-limit:%'",
+    )
+      .bind(f.id)
+      .all();
+    expect(notices.results).toEqual([
+      {
+        user_id: f.user.userId,
+        excerpt: "Assistant couldn’t complete this request.",
+        key: expect.stringMatching(/^assistant-limit:answer:reserved:/),
+      },
+    ]);
   });
   it("cannot spend on a hosted continuation with no remaining credit", async () => {
     const f = await fixture(on, true);
