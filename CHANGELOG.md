@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.611.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.610.0...v0.611.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** preserve prompts and show private member credits in Ask and Draft ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5599](https://github.com/open-artifacts-ai/open-artifacts/issues/5599)) ([e28cb43](https://github.com/open-artifacts-ai/open-artifacts/commit/e28cb4316fd23a8fd1599ebe616cf062805116bc))
+
 ## [0.610.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.609.0...v0.610.0) (2026-12-21)
 
 
