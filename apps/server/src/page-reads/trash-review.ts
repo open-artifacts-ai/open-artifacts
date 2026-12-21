@@ -104,7 +104,6 @@ export async function reviewedTrashTarget(
       deletedAt: a.deletedAt,
     };
   } else {
-    if (!flags["folders.enabled"]) return;
     const access = await folderLevel(env, actor.caller, id, {
       allowDeleted: operation === "restore_folder",
     });
@@ -129,7 +128,12 @@ export async function reviewedTrashTarget(
     return snapshot;
 }
 
-export type TrashDecision = { id: string; payloadJson: string };
+export type TrashDecision = {
+  id: string;
+  payloadJson: string;
+  onDispatch?(uncertain: boolean): void;
+  onTrash?(at: number): void;
+};
 
 // Every writer keeps its normal authorization, audit and revocation path.
 // Prepend the same fail-closed assertion used for folder moves. A mismatch
@@ -203,10 +207,14 @@ export async function trashBatch(
         : target.deletedAt + LIMITS.softDeleteDays * 86400000,
     );
   try {
+    decision.onDispatch?.(true);
     const [, ...results] = await run([assertion]);
     return results;
   } catch (error) {
-    if (isPreviewStaleError(error)) throw previewStale();
+    if (isPreviewStaleError(error)) {
+      decision.onDispatch?.(false);
+      throw previewStale();
+    }
     throw error;
   }
 }

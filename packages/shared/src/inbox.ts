@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { AllowBodySchema } from "./agent-asks.js";
+import { AskSlotKeySchema } from "./ask-slots.js";
 import {
   type RoleTransferCounts,
   RoleTransferCountsSchema,
 } from "./bus-notices.js";
 import {
   AnswerBodySchema,
+  ASK_QUESTION_MAX,
   CommentAskSchema,
   CommentAuthorSchema,
 } from "./comments.js";
@@ -13,6 +15,8 @@ import { DesignElementKindSchema, DesignLabelSchema } from "./design.js";
 import {
   DataNameSchema,
   DataPatchBodySchema,
+  IdSchema,
+  SignaturePartyInputSchema,
   TokenLabelSchema,
 } from "./schemas.js";
 
@@ -150,6 +154,18 @@ export const MemoryReviewStateSchema = z.enum([
   "unknown",
   "failed",
 ]);
+export const AskChangeSchema = z.strictObject({
+  threadId: IdSchema,
+  commentId: IdSchema,
+  question: z.string().min(1).max(ASK_QUESTION_MAX),
+  operation: z.discriminatedUnion("name", [
+    z.strictObject({ name: z.literal("withdraw_ask") }),
+    z.strictObject({
+      name: z.literal("remove_ask_slot"),
+      key: AskSlotKeySchema,
+    }),
+  ]),
+});
 export const RecordRemovalSchema = z.strictObject({
   collection: DataNameSchema,
   docId: DataNameSchema,
@@ -170,6 +186,14 @@ export const UndoLabelSchema = z.strictObject({
   before: DesignLabelSchema,
   after: DesignLabelSchema,
 });
+const attachmentPage = z.strictObject({
+  id: IdSchema,
+  title: z.string(),
+  version: z.int().positive(),
+});
+const attachmentLink = z
+  .strictObject({ label: z.string().nullable() })
+  .nullable();
 export const SystemAskSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   artifactId: z.null(),
@@ -183,8 +207,64 @@ export const SystemAskSchema = z.object({
     "assistant_version_restore",
     "assistant_design_undo",
     "assistant_record_delete",
+    "assistant_ask_change",
+    "assistant_signature",
+    "assistant_trash",
+    "assistant_attachment",
   ]),
   createdAt: Iso,
+  trashReview: z
+    .strictObject({
+      operation: z.enum([
+        "delete_artifact",
+        "undelete_artifact",
+        "trash_folder",
+        "restore_folder",
+      ]),
+      id: IdSchema,
+      title: z.string(),
+      version: z.int().positive().nullable(),
+      workspace: z.string(),
+      purgeAt: Iso.nullable(),
+      retentionDays: z.int().positive(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
+  signatureReview: z
+    .strictObject({
+      page: attachmentPage,
+      requestId: IdSchema.nullable(),
+      title: z.string().nullable(),
+      message: z.string().nullable(),
+      parties: z
+        .array(
+          SignaturePartyInputSchema.strict().extend({
+            org: z.string().nullable(),
+          }),
+        )
+        .min(1)
+        .max(25),
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
+  attachmentReview: z
+    .strictObject({
+      parent: attachmentPage,
+      child: attachmentPage,
+      before: attachmentLink,
+      after: attachmentLink,
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
+  askReview: AskChangeSchema.extend({
+    pageId: IdSchema,
+    title: z.string(),
+    workspace: z.string(),
+    currentVersion: z.int().positive(),
+    state: MemoryReviewStateSchema,
+  }).optional(),
   recordReview: RecordRemovalSchema.extend({
     pageId: z.string(),
     title: z.string(),

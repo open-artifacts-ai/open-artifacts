@@ -1,6 +1,6 @@
 // #4189: Playwright regression tests proving direct navigation to /f/:folderId
-// never flashes "Page not found" while /api/v1/me is still in-flight, and still
-// fails closed to "Page not found" once /api/v1/me resolves with folders.enabled: false.
+// never flashes "Page not found" while /api/v1/me is still in-flight, and flag-gated
+// routes (/memory) still fail closed to "Page not found" once /api/v1/me resolves false.
 import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { expect, type Page, test } from "@playwright/test";
@@ -34,9 +34,10 @@ async function installNotFoundObserver(page: Page) {
   });
 }
 
-async function mockApiWithDeferredMe(page: Page, foldersEnabled: boolean) {
+async function mockApiWithDeferredMe(page: Page, memoryEnabled: boolean) {
   const handlers = createHandlers({
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": foldersEnabled },
+    seedFolders: true,
+    flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": memoryEnabled },
   });
   let markMeRequested!: () => void;
   const meRequested = new Promise<void>((resolve) => {
@@ -82,7 +83,7 @@ async function mockApiWithDeferredMe(page: Page, foldersEnabled: boolean) {
   };
 }
 
-test("/f/:folderId never flashes Page not found while /api/v1/me is pending (folders.enabled: true)", async ({
+test("/f/:folderId never flashes Page not found while /api/v1/me is pending", async ({
   page,
 }) => {
   await installNotFoundObserver(page);
@@ -95,7 +96,7 @@ test("/f/:folderId never flashes Page not found while /api/v1/me is pending (fol
   await meRequested;
 
   // App shell is mounted while /api/v1/me is still in-flight: must NOT flash 404
-  // and must NOT fire folder API calls before flags resolve.
+  // and must NOT fire folder API calls before auth resolves.
   await expect(page.locator("#oa-main")).toBeVisible();
   await expect(
     page.getByRole("heading", { level: 1, name: "Page not found" }),
@@ -121,14 +122,14 @@ test("/f/:folderId never flashes Page not found while /api/v1/me is pending (fol
   ).toBe(false);
 });
 
-test("/f/:folderId fails closed to Page not found once /api/v1/me resolves with folders.enabled: false", async ({
+test("/memory fails closed to Page not found once /api/v1/me resolves with memory.enabled: false", async ({
   page,
 }) => {
   await installNotFoundObserver(page);
   const { meRequested, releaseMe, folderRequests } =
     await mockApiWithDeferredMe(page, false);
 
-  await page.goto(`/f/${FOLDER_ID}?mock=off`, {
+  await page.goto("/memory?mock=off", {
     waitUntil: "domcontentloaded",
   });
   await meRequested;
@@ -145,5 +146,10 @@ test("/f/:folderId fails closed to Page not found once /api/v1/me resolves with 
   await expect(
     page.getByRole("heading", { level: 1, name: "Page not found" }),
   ).toBeVisible();
-  expect(folderRequests).toEqual([]);
+  await expect(
+    page.getByRole("heading", {
+      level: 1,
+      name: "Teach your agents how you like to work",
+    }),
+  ).toHaveCount(0);
 });

@@ -274,7 +274,7 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
     await assertNoHorizontalOverflow(page, "Viewer comments & ask custom");
 
     // Real Searchable Inbox query input + Save filter popover inputs.
-    await page.goto("/inbox?flags=inbox.search_v2");
+    await page.goto("/inbox");
     const inboxSearch = page.locator("[data-inbox-search-input]");
     await assertMobileField(inboxSearch, "Inbox search input");
     await assertNoHorizontalOverflow(page, "Inbox search");
@@ -353,7 +353,7 @@ test.describe("desktop fine-pointer profile (1280x800)", () => {
     expect((await measureLocator(mine.locator("textarea"))).fontSize).toBe(14);
 
     // Inbox search + Save filter inputs.
-    await page.goto("/inbox?flags=inbox.search_v2");
+    await page.goto("/inbox");
     const inboxSearch = page.locator("[data-inbox-search-input]");
     expect((await measureLocator(inboxSearch)).fontSize).toBe(12.5);
     await inboxSearch.fill("type:ask");

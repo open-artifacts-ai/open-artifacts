@@ -60,3 +60,13 @@
   overflow: visible;
   max-height: none;
 }
+
+.oa-memory-review .linkValue :is(b, em) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+.oa-memory-review .linkValue em {
+  font-style: normal;
+  color: var(--oa-text-muted);
+}

@@ -939,19 +939,6 @@ describe("Trash folders pagination and ancestor filtering", () => {
     expect(rounds).toBeGreaterThanOrEqual(3);
     expect(new Set(seen).size).toBe(5);
     expect(seen.sort()).toEqual(ids.sort());
-
-    // Flag off: folders and nextFolderCursor are both omitted.
-    const OFF = {
-      ...(env as object),
-      PLAN: "paid",
-      FEATURES: "spaces",
-      FLAG_OVERRIDES: "folders.enabled=false",
-    } as Env;
-    const offRes = await json<Record<string, unknown>>(
-      await call(p, `${R.trash}?limit=2`, {}, OFF),
-    );
-    expect(offRes.folders).toBeUndefined();
-    expect(offRes.nextFolderCursor).toBeUndefined();
   });
 
   it("hides a trashed child folder from Trash once its parent is also trashed", async () => {

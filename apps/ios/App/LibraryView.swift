@@ -36,18 +36,21 @@ struct LibraryView: View {
   }
 
   private var legacyLibrary: some View {
-    VStack(spacing: 0) {
-      SearchField(
-        text: $model.query,
-        prompt: "Search artifacts and folders",
-        onFocus: { searchFocused = $0 },
-        onSubmit: { Task { await model.search() } }
-      )
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        SearchField(
+          text: $model.query,
+          prompt: "Search artifacts and folders",
+          onFocus: { searchFocused = $0 },
+          onSubmit: { Task { await model.search() } }
+        )
+        content
+      }
       .padding(.horizontal, 16)
       .padding(.top, 4)
-      .padding(.bottom, 10)
-      content
+      .padding(.bottom, 18)
     }
+    .refreshable { await model.load() }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle("Library")
     .navigationBarTitleDisplayMode(.large)
@@ -70,40 +73,30 @@ struct LibraryView: View {
   @ViewBuilder private var content: some View {
     switch model.state {
     case .idle, .loading:
-      ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      ProgressView().frame(maxWidth: .infinity).padding(.top, 64)
     case .failed(let message) where model.recent.isEmpty && model.folders.isEmpty:
-      ScrollView {
-        StateMessage(
-          systemImage: "wifi.exclamationmark", title: "Couldn't load your library", message: message,
-          tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
-        )
-      }
+      StateMessage(
+        systemImage: "wifi.exclamationmark", title: "Couldn't load your library", message: message,
+        tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
+      )
     default:
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          if !model.visibleFolders.isEmpty {
-            SectionLabel(text: "Folders")
-            FolderStrip(folders: model.visibleFolders)
-          }
-          HStack {
-            SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
-            Spacer()
-            SortMenu(order: model.sort, select: model.sort(by:))
-          }
-          if model.recent.isEmpty {
-            Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
-              .font(.oa(13.5))
-              .foregroundStyle(OA.text2)
-              .padding(.top, 8)
-          } else {
-            ArtifactGrid(items: model.recent, backTitle: "Library", cursor: model.nextCursor, more: model.loadMore)
-          }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 18)
+      if !model.visibleFolders.isEmpty {
+        SectionLabel(text: "Folders")
+        FolderStrip(folders: model.visibleFolders)
       }
-      .refreshable { await model.load() }
+      HStack {
+        SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
+        Spacer()
+        SortMenu(order: model.sort, select: model.sort(by:))
+      }
+      if model.recent.isEmpty {
+        Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
+          .font(.oa(13.5))
+          .foregroundStyle(OA.text2)
+          .padding(.top, 8)
+      } else {
+        ArtifactGrid(items: model.recent, backTitle: "Library", cursor: model.nextCursor, more: model.loadMore)
+      }
     }
   }
 }
@@ -120,37 +113,32 @@ struct FolderView: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      SearchField(text: $model.query, prompt: "Search this folder", onFocus: { searchFocused = $0 })
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        .disabled(model.state != .loaded)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          switch model.state {
-          case .idle, .loading:
-            message {
-              FolderLoadingRing()
-              Text("Loading folder")
-            }
-          case .failed:
-            message {
-              OAIcon(.folder, size: 15).foregroundStyle(OA.muted)
-              Text("Couldn't open this folder").bold().foregroundStyle(OA.text)
-              Text("Check your connection and try again.")
-              Button("Try again") { Task { await model.load() } }.buttonStyle(OAButtonStyle(size: .small))
-            }
-          case .loaded:
-            children
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        SearchField(text: $model.query, prompt: "Search this folder", onFocus: { searchFocused = $0 })
+          .disabled(model.state != .loaded)
+        switch model.state {
+        case .idle, .loading:
+          message {
+            FolderLoadingRing()
+            Text("Loading folder")
           }
+        case .failed:
+          message {
+            OAIcon(.folder, size: 15).foregroundStyle(OA.muted)
+            Text("Couldn't open this folder").bold().foregroundStyle(OA.text)
+            Text("Check your connection and try again.")
+            Button("Try again") { Task { await model.load() } }.buttonStyle(OAButtonStyle(size: .small))
+          }
+        case .loaded:
+          children
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
       }
-      .refreshable { await model.load() }
+      .padding(.horizontal, 16)
+      .padding(.top, 8)
+      .padding(.bottom, 18)
     }
+    .refreshable { await model.load() }
     .background(OA.bg.ignoresSafeArea())
     .navigationTitle(model.folder.name)
     .navigationBarTitleDisplayMode(.inline)

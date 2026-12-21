@@ -28,12 +28,11 @@ describe("G navigation", () => {
     const access = {
       guest: false,
       canUseBus: true,
-      decisionsEnabled: true,
       memoryEnabled: true,
     };
     const items = navItems(access);
     const go = vi.fn();
-    stop = listenForNavigation(go, true, true);
+    stop = listenForNavigation(go, true);
     for (const [key, href] of Object.entries(routes)) {
       expect(items.find((i) => i.href === href)?.shortcut).toEqual([
         "G",
@@ -48,7 +47,7 @@ describe("G navigation", () => {
 
   it("accepts Shift held throughout or pressed between the keys", () => {
     const go = vi.fn();
-    stop = listenForNavigation(go, false, false);
+    stop = listenForNavigation(go, false);
     fireEvent.keyDown(window, { key: "G", shiftKey: true });
     fireEvent.keyDown(window, { key: "I", shiftKey: true });
     fireEvent.keyDown(window, { key: "g" });
@@ -59,14 +58,13 @@ describe("G navigation", () => {
 
   it("routes focused frame chords through the same overlay and access checks", () => {
     const go = vi.fn();
-    stop = listenForNavigation(go, false, false);
+    stop = listenForNavigation(go, false);
     const frame = document.createElement("iframe");
     document.body.append(frame);
     try {
       frameChord(frame, "I");
       frame.focus();
       frameChord(frame, "A");
-      frameChord(frame, "D");
       frame.setAttribute("role", "dialog");
       frameChord(frame, "L");
       expect(go).not.toHaveBeenCalled();
@@ -81,7 +79,7 @@ describe("G navigation", () => {
   it("expires at 800 ms and cancels on intervening keys, modifiers, IME or loss of focus", () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     const go = vi.fn();
-    stop = listenForNavigation(go, true, true);
+    stop = listenForNavigation(go, true);
     const g = () => fireEvent.keyDown(window, { key: "g" });
     const l = () => fireEvent.keyDown(window, { key: "l" });
     g();
@@ -116,8 +114,8 @@ describe("G navigation", () => {
 
   it("ignores unavailable destinations, editable targets and open overlays on either key", () => {
     const go = vi.fn();
-    stop = listenForNavigation(go, false, false);
-    for (const key of ["a", "d"]) {
+    stop = listenForNavigation(go, false);
+    for (const key of ["a"]) {
       fireEvent.keyDown(window, { key: "g" });
       fireEvent.keyDown(window, { key });
     }

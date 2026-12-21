@@ -387,75 +387,106 @@ struct TabShell: View {
   }
 
   var body: some View {
-    @Bindable var env = env
-    TabView(selection: $env.tab) {
-      ZStack {
-        if let inbox { InboxView(model: inbox) } else { ProgressView() }
+    tabContent
+      .tint(OA.accent)
+      .overlay(alignment: .bottom) {
+        if let text = env.confirmation { ActionToast(text: text).allowsHitTesting(false) }
       }
-      .tabItem { Label(OATab.inbox.title, systemImage: OATab.inbox.systemImage) }
-      .badge(env.inboxBadge)
-      .tag(OATab.inbox)
-
-      ZStack {
-        if let library { LibraryView(model: library, initialPath: libraryPath) } else { ProgressView() }
+      .onChange(of: env.triage?.inbox?.badge ?? inbox?.badgeCount ?? 0, initial: true) { _, count in
+        env.inboxBadge = count
       }
-      .tabItem { Label(OATab.library.title, systemImage: OATab.library.systemImage) }
-      .tag(OATab.library)
-
-      AgentsView()
-        .tabItem { Label(OATab.agents.title, systemImage: OATab.agents.systemImage) }
-        .tag(OATab.agents)
-
-      ZStack {
-        if let settings { SettingsView(model: settings) } else { Color.clear }
+      .task(id: env.workspace?.features.readerActions) {
+        guard let workspace = env.workspace, workspace.features.readerActions else { return }
+        for await _ in ConnectionUpdates.available() {
+          guard !Task.isCancelled else { return }
+          await workspace.reconnect()
+        }
       }
-      .tabItem { Label(OATab.settings.title, systemImage: OATab.settings.systemImage) }
-      .tag(OATab.settings)
-    }
-    .oaTabBarMinimize(shouldMinimizeTabBar)
-    .tint(OA.accent)
-    .overlay(alignment: .bottom) {
-      if let text = env.confirmation { ActionToast(text: text).allowsHitTesting(false) }
-    }
-    .onChange(of: env.triage?.inbox?.badge ?? inbox?.badgeCount ?? 0, initial: true) { _, count in
-      env.inboxBadge = count
-    }
-    .task(id: env.workspace?.features.readerActions) {
-      guard let workspace = env.workspace, workspace.features.readerActions else { return }
-      for await _ in ConnectionUpdates.available() {
+      .onChange(of: phase) { _, value in
+        if value == .active { Task { await env.workspace?.reconnect() } }
+      }
+      .task {
+        guard inbox == nil else { return }
+        if let client = env.source as? APIClient, let session = try? await ReaderWorkspace.connect(client) {
+          env.workspace = session
+          env.triage = NativeTriage(client: client, origin: env.workspaceOrigin, me: session.me)
+          if session.offline && session.features.libraryActions && libraryPath.isEmpty { env.tab = .library }
+        }
         guard !Task.isCancelled else { return }
-        await workspace.reconnect()
+        let inbox = InboxModel(source: env.source)
+        self.inbox = inbox
+        library = LibraryModel(source: env.source)
+        settings = SettingsModel(source: env.settingsSource)
+        guard env.triage?.inbox == nil else { return }
+        // The Inbox badge shows on every tab, so load it even when another tab opens first.
+        if env.tab != .inbox, inbox.state == .idle { await inbox.load() }
+        #if DEBUG
+        // Demo screenshots: put the real Inbox into the DoR's drawn state.
+        if LaunchOptions.demoMode, env.tab == .inbox {
+          if inbox.state != .loaded { await inbox.load() }
+          // inbox-needs and inbox-swipe draw the first ask with its first option picked.
+          if initialScreen != "inbox-empty" { inbox.pick(itemId: "ask:c-dor-ask", optionId: "ready") }
+          // inbox-swipe draws the mention row with its swipe actions open.
+          if initialScreen == "inbox-swipe" { inbox.revealedItemId = "i-memo-mention" }
+        }
+        #endif
+      }
+  }
+
+  @ViewBuilder private var tabContent: some View {
+    @Bindable var env = env
+    if #available(iOS 18, *) {
+      TabView(selection: $env.tab) {
+        Tab(OATab.inbox.title, systemImage: OATab.inbox.systemImage, value: OATab.inbox) {
+          inboxTab
+        }
+        .badge(env.inboxBadge)
+
+        Tab(OATab.library.title, systemImage: OATab.library.systemImage, value: OATab.library) {
+          libraryTab
+        }
+
+        Tab(OATab.agents.title, systemImage: OATab.agents.systemImage, value: OATab.agents) {
+          AgentsView()
+        }
+
+        Tab(OATab.settings.title, systemImage: OATab.settings.systemImage, value: OATab.settings) {
+          settingsTab
+        }
+      }
+      .oaTabBarMinimize(shouldMinimizeTabBar)
+    } else {
+      TabView(selection: $env.tab) {
+        ZStack { inboxTab }
+          .tabItem { Label(OATab.inbox.title, systemImage: OATab.inbox.systemImage) }
+          .badge(env.inboxBadge)
+          .tag(OATab.inbox)
+
+        ZStack { libraryTab }
+          .tabItem { Label(OATab.library.title, systemImage: OATab.library.systemImage) }
+          .tag(OATab.library)
+
+        AgentsView()
+          .tabItem { Label(OATab.agents.title, systemImage: OATab.agents.systemImage) }
+          .tag(OATab.agents)
+
+        ZStack { settingsTab }
+          .tabItem { Label(OATab.settings.title, systemImage: OATab.settings.systemImage) }
+          .tag(OATab.settings)
       }
     }
-    .onChange(of: phase) { _, value in
-      if value == .active { Task { await env.workspace?.reconnect() } }
-    }
-    .task {
-      guard inbox == nil else { return }
-      if let client = env.source as? APIClient, let session = try? await ReaderWorkspace.connect(client) {
-        env.workspace = session
-        env.triage = NativeTriage(client: client, origin: env.workspaceOrigin, me: session.me)
-        if session.offline && session.features.libraryActions && libraryPath.isEmpty { env.tab = .library }
-      }
-      guard !Task.isCancelled else { return }
-      let inbox = InboxModel(source: env.source)
-      self.inbox = inbox
-      library = LibraryModel(source: env.source)
-      settings = SettingsModel(source: env.settingsSource)
-      guard env.triage?.inbox == nil else { return }
-      // The Inbox badge shows on every tab, so load it even when another tab opens first.
-      if env.tab != .inbox, inbox.state == .idle { await inbox.load() }
-      #if DEBUG
-      // Demo screenshots: put the real Inbox into the DoR's drawn state.
-      if LaunchOptions.demoMode, env.tab == .inbox {
-        if inbox.state != .loaded { await inbox.load() }
-        // inbox-needs and inbox-swipe draw the first ask with its first option picked.
-        if initialScreen != "inbox-empty" { inbox.pick(itemId: "ask:c-dor-ask", optionId: "ready") }
-        // inbox-swipe draws the mention row with its swipe actions open.
-        if initialScreen == "inbox-swipe" { inbox.revealedItemId = "i-memo-mention" }
-      }
-      #endif
-    }
+  }
+
+  @ViewBuilder private var inboxTab: some View {
+    if let inbox { InboxView(model: inbox) } else { ProgressView() }
+  }
+
+  @ViewBuilder private var libraryTab: some View {
+    if let library { LibraryView(model: library, initialPath: libraryPath) } else { ProgressView() }
+  }
+
+  @ViewBuilder private var settingsTab: some View {
+    if let settings { SettingsView(model: settings) } else { Color.clear }
   }
 }
 #endif

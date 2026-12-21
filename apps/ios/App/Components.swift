@@ -607,7 +607,7 @@ struct WorkspaceToolbarButton: View {
       }
       .font(.subheadline.weight(.semibold))
       .foregroundStyle(OA.text)
-      .frame(maxWidth: 220, alignment: .leading)
+      .frame(maxWidth: 148, alignment: .leading)
       .modifier(LegacyWorkspaceChipModifier())
     }
     .accessibilityLabel("Workspace \(label). Switch workspace")

@@ -480,13 +480,25 @@ export {
 
 export { watchTasks, watchTask } from "./watch-tasks.js";
 
+// Hosted access depends on grants.js and sealed.js.
+export {
+  reviewedAskTarget,
+  reviewedPlacementGuard,
+  withdrawReviewedAsk,
+} from "./ask-change.js";
 export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
 
 export {
+  reviewedAccess,
+  accessBatch,
+  type AccessDecision,
+} from "./access-review.js";
+export {
   reviewedTrashTarget,
   trashBatch,
   type TrashDecision,
 } from "./trash-review.js";
+export { signatureCommitGuard } from "./signature-review.js";

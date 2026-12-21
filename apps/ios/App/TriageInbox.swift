@@ -20,31 +20,29 @@ struct TriageInbox: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      VStack(spacing: 0) {
-        controls
-        if let message = model.error {
-          ActionErrorBanner(message: message) { model.error = nil }.padding(.horizontal, 16)
-        }
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 11) {
-            if editing { suggestions }
-            results
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 11) {
+          controls
+          if let message = model.error {
+            ActionErrorBanner(message: message) { model.error = nil }
           }
-          .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
+          if editing { suggestions }
+          results
         }
-        .scrollDismissesKeyboard(.interactively)
-        .refreshable { await reload() }
-        .overlay(alignment: .bottom) {
-          if let notice = model.notice {
-            Button(notice) { model.notice = nil }
-              .font(.oa(13, .semibold)).padding(12)
-              .foregroundStyle(OA.success).background(OA.successSoft, in: Capsule())
-              .padding(.bottom, 8).accessibilityHint("Dismiss")
-              .task(id: notice) {
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                model.notice = nil
-              }
-          }
+        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
+      }
+      .scrollDismissesKeyboard(.interactively)
+      .refreshable { await reload() }
+      .overlay(alignment: .bottom) {
+        if let notice = model.notice {
+          Button(notice) { model.notice = nil }
+            .font(.oa(13, .semibold)).padding(12)
+            .foregroundStyle(OA.success).background(OA.successSoft, in: Capsule())
+            .padding(.bottom, 8).accessibilityHint("Dismiss")
+            .task(id: notice) {
+              do { try await Task.sleep(for: .seconds(3)) } catch { return }
+              model.notice = nil
+            }
         }
       }
       .background(OA.bg.ignoresSafeArea())
@@ -129,9 +127,6 @@ struct TriageInbox: View {
       )
       FilterStrip(choices: model.filters.chips, selected: model.filters.chip) { model.filters.select($0) }
     }
-    .padding(.horizontal, 16)
-    .padding(.top, 4)
-    .padding(.bottom, 10)
   }
 
   private var suggestions: some View {

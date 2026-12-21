@@ -1,4 +1,6 @@
 import {
+  type AccessDecision,
+  accessBatch,
   allocateVersion,
   artifactColumns,
   listSortSpec,
@@ -1264,11 +1266,6 @@ export async function list(
   )
     q = { ...q, includeAttachments: false };
   if (q.folderId !== undefined) {
-    // #1499: off (the runtime flag) it is the same 404 as a folder that does
-    // not exist. The HTTP route and MCP tool gate earlier; this is the last line.
-    const { isFoldersEnabled } = await import("./folders.js");
-    if (!(await isFoldersEnabled(env, caller)))
-      throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
     const access =
@@ -1749,7 +1746,13 @@ export async function patch(
   id: string,
   p: ArtifactPatch,
   ctx?: Ctx,
+  decision?: AccessDecision,
 ): Promise<ArtifactPatchResult> {
+  if (
+    decision &&
+    (!p.visibility || Object.keys(p).some((key) => key !== "visibility"))
+  )
+    throw new ApiError("not_found", "Not found");
   const who = asUser(user);
   // Sharing is free on every plan: a plan-capped member may change who can
   // open their artifact (visibility alone), nothing else in the PATCH.
@@ -1878,8 +1881,17 @@ export async function patch(
     let res: D1Result | undefined;
     try {
       res =
-        batch.length > 1
-          ? (await env.DB.batch(batch))[updateAt]
+        decision || batch.length > 1
+          ? (
+              await accessBatch(
+                env,
+                user.id,
+                "set_visibility",
+                { ...p, id },
+                decision,
+                batch,
+              )
+            )[updateAt]
           : await upd.run();
     } catch (e) {
       if (isScopeCap(e)) throw scopeFullRefusal("this change");
@@ -2185,7 +2197,10 @@ export async function softDelete(
       ]),
   );
   if (!res[0]?.meta.changes) {
-    if (opts.decision) throw notFound();
+    if (opts.decision) {
+      if (res[0]?.meta.changes === 0) opts.decision.onDispatch?.(false);
+      throw notFound();
+    }
     if (wg) {
       const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
         .bind(...wg.params)
@@ -2215,6 +2230,7 @@ export async function softDelete(
       .first();
     if (live) throw notFound();
   }
+  if (res[0]?.meta.changes) opts.decision?.onTrash?.(now);
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id, env);
   // Includes forget_memory. The delete trigger already durably queued the
@@ -2314,12 +2330,15 @@ export async function undelete(
         );
         break;
       } catch (e) {
+        if (isScopeCap(e) || isSlugUniqueConflict(e))
+          decision?.onDispatch?.(false);
         if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
         if (isSlugUniqueConflict(e) && attempt < maxAttempts - 1) continue;
         throw e;
       }
     }
     if (!r?.meta.changes) {
+      if (r?.meta.changes === 0) decision?.onDispatch?.(false);
       if (await inTrashedFolder(env, id)) throw parentInTrash();
       throw notFound();
     }

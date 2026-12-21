@@ -614,7 +614,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("withdraw_ask", toolConfig("withdraw_ask"), (i) =>
     guard(async () => {
-      if (t.agent?.hosted || t.agentNow()?.hosted)
+      const hosted = t.agent?.hosted || t.agentNow()?.hosted;
+      const decision = hosted ? t.assistantAskChange : undefined;
+      if (hosted && (!decision || i.replacedBy))
         throw new ApiError("not_found", "Not found");
       const { viewer, who } = await open(i.id, "comments.write");
       const comment = await threadOf(
@@ -626,6 +628,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           who,
           viewer,
           i.replacedBy,
+          undefined,
+          undefined,
+          decision,
         ),
       );
       // #3163: ids and status by default; verbose: true keeps the full comment.
@@ -744,6 +749,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("place_ask", toolConfig("place_ask"), (i) =>
     guard(async () => {
       const slot = await placeAskSlot(env, caller, i, {
+        createOnly: !!(t.agent?.hosted || t.agentNow()?.hosted),
         userId: t.user.id,
         agent: t.agentNow()?.name ?? null,
       });
@@ -757,9 +763,13 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("remove_ask_slot", toolConfig("remove_ask_slot"), (i) =>
     guard(async () => {
-      if (t.agent?.hosted || t.agentNow()?.hosted)
-        throw new ApiError("not_found", "Not found");
-      const out = await removeAskSlot(env, caller, i.id, i.key);
+      const hosted = t.agent?.hosted || t.agentNow()?.hosted;
+      const decision = hosted ? t.assistantAskChange : undefined;
+      if (hosted && !decision) throw new ApiError("not_found", "Not found");
+      const out = await removeAskSlot(env, caller, i.id, i.key, decision);
+      if (decision && !out.removed)
+        throw new ApiError("conflict", "The placement changed.");
+      if (out.removed) decision?.committed();
       return ok(
         out.removed
           ? `Removed ask slot "${out.key}" from ${out.id}.`

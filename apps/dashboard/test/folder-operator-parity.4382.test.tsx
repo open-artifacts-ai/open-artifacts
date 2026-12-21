@@ -12,9 +12,9 @@ const FOLDER_ID = "FldQ4Launch00001";
 function enableParity(flags: Partial<typeof DEFAULT_RUNTIME_FLAGS> = {}) {
   server.use(
     ...createHandlers({
+      seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": true,
         ...flags,
       },
     }),
@@ -37,7 +37,9 @@ describe("FolderView Library operator parity (#4382)", () => {
     expect(
       screen.getByRole("button", { name: /new folder/i }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /filter/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^filter/i }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /sort/i })).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "View layout" }),
@@ -110,7 +112,9 @@ describe("FolderView Library operator parity (#4382)", () => {
     expect(
       screen.queryByRole("button", { name: /new folder/i }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /filter/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^filter/i }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /sort/i })).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "View layout" }),

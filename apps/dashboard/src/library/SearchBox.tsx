@@ -54,19 +54,15 @@ export function SearchBox() {
     : {};
   const locationParams = new URLSearchParams(searchStr);
   const urlQ = onSearch ? (locationParams.get("q") ?? "") : "";
-  const foldersEnabled = useFlag("folders.enabled");
   // #4513: the Cmd+K hint; off, nothing below changes.
   const paletteOn = usePaletteEnabled();
-  const pathFolderId = foldersEnabled
-    ? decodeSegment(folderIdFromPath(pathname))
+  const pathFolderId = decodeSegment(folderIdFromPath(pathname));
+  const searchFolderId = onSearch
+    ? locationParams.get("folderId") || undefined
     : undefined;
-  const searchFolderId =
-    foldersEnabled && onSearch
-      ? locationParams.get("folderId") || undefined
-      : undefined;
   const activeFolderId = pathFolderId ?? searchFolderId;
   const folderQ = useFolder(activeFolderId, {
-    enabled: foldersEnabled && Boolean(activeFolderId),
+    enabled: Boolean(activeFolderId),
   });
 
   // Inside a folder (#4223) or space (Design, 2026-10-22), search is scoped to
@@ -74,15 +70,14 @@ export function SearchBox() {
   // Backspace on an empty field, searches everywhere. Results pages keep the
   // chip. Folder scope supersedes space scope since a folder lives in a space.
   const { space } = useCurrentSpace();
-  const folderScope: SearchScope | null =
-    foldersEnabled && activeFolderId
-      ? {
-          kind: "folder",
-          id: activeFolderId,
-          name: folderQ.data?.name ?? "Folder",
-          key: `folder:${activeFolderId}`,
-        }
-      : null;
+  const folderScope: SearchScope | null = activeFolderId
+    ? {
+        kind: "folder",
+        id: activeFolderId,
+        name: folderQ.data?.name ?? "Folder",
+        key: `folder:${activeFolderId}`,
+      }
+    : null;
   const spaceScope: SearchScope | null = space
     ? {
         kind: "space",

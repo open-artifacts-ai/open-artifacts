@@ -4,9 +4,13 @@ import {
   type Member,
   STREAMS_FLAG,
 } from "@oa/shared";
+import { canReviewAskChange } from "../ai/ask-change.js";
+import { attachmentAvailable, canReviewAttachment } from "../ai/attachment.js";
 import { forgetAvailable } from "../ai/memory-forget.js";
 import { canReviewRecord } from "../ai/record-delete.js";
 import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
+import { canReviewSignature } from "../ai/signature.js";
+import { signatureAvailable } from "../ai/signature-preview.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
 import {
@@ -99,7 +103,15 @@ export async function systemInboxItems(
     canConnect(user)
       ? runtimeFlags(env, user, undefined, { allowStale: false })
           .then(async (flags) => {
-            const [memory, restores, undos, removals] = await Promise.all([
+            const [
+              memory,
+              restores,
+              undos,
+              removals,
+              askChanges,
+              attachments,
+              signatures,
+            ] = await Promise.all([
               forgetAvailable(flags)
                 ? pendingSystemRowsByKind(
                     env,
@@ -135,13 +147,59 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
+              restoreAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_ask_change",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              attachmentAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_attachment",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
+              signatureAvailable(flags)
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_signature",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
             ]);
             const visible = await Promise.all(
-              [...restores, ...undos, ...removals]
+              [
+                ...restores,
+                ...undos,
+                ...removals,
+                ...askChanges,
+                ...attachments,
+                ...signatures,
+              ]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
+                    if (p.source === "signature")
+                      return (await canReviewSignature(env, user, p))
+                        ? [row]
+                        : [];
+                    if (p.source === "attachment")
+                      return (await canReviewAttachment(env, user, p))
+                        ? [row]
+                        : [];
+                    if (p.source === "ask_change")
+                      return (await canReviewAskChange(env, user, p))
+                        ? [row]
+                        : [];
                     if (p.source === "record")
                       return (await canReviewRecord(env, user, p)) ? [row] : [];
                     return (p.source === "restore" || p.source === "undo") &&

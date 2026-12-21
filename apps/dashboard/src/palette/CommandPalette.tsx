@@ -247,11 +247,8 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
 
   const guest = me.user.role === "guest";
   const persistTheme = useFlag("settings.theme_picker");
-  const foldersEnabled = useFlag("folders.enabled");
   const slidesEnabled = useFlag("slides.enabled");
   const memoryEnabled = useFlag("memory.enabled");
-  const searchEnabled = useFlag("inbox.search_v2");
-  const decisionsEnabled = searchEnabled;
   const designEnabled = useOptionalFlag("design.enabled");
   const access: PaletteAccess = {
     guest,
@@ -260,11 +257,10 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     canCreateFolder: create.canCreateFolder,
     docs: create.docs,
     // Guests never see internal folders.
-    foldersEnabled: foldersEnabled && !guest,
+    foldersEnabled: !guest,
     slidesEnabled,
     designEnabled,
     memoryEnabled,
-    decisionsEnabled,
   };
 
   useEffect(() => {
@@ -294,7 +290,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         signal,
       ),
   });
-  const searchDecisions = decisionsEnabled && !guest && debounced !== "";
+  const searchDecisions = !guest && debounced !== "";
   const decisionsQ = useInboxSearch(
     {
       q: isDecisionSearch(debounced) ? debounced : `is:decided ${debounced}`,

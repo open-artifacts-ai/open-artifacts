@@ -87,6 +87,18 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "trash") {
+    const { canReviewTrash } = await import("../ai/trash.js");
+    if (!(await canReviewTrash(c.env, user, p))) missing();
+  } else if (p.source === "signature") {
+    const { canReviewSignature } = await import("../ai/signature.js");
+    if (!(await canReviewSignature(c.env, user, p))) missing();
+  } else if (p.source === "attachment") {
+    const { canReviewAttachment } = await import("../ai/attachment.js");
+    if (!(await canReviewAttachment(c.env, user, p))) missing();
+  } else if (p.source === "ask_change") {
+    const { canReviewAskChange } = await import("../ai/ask-change.js");
+    if (!(await canReviewAskChange(c.env, user, p))) missing();
   } else if (p.source === "record") {
     const { canReviewRecord } = await import("../ai/record-delete.js");
     if (!(await canReviewRecord(c.env, user, p))) missing();
@@ -133,6 +145,10 @@ export async function getSystemAsk(c: RequestContext, id: string) {
     card.memoryReview?.state === "expired" ||
     card.restoreReview?.state === "expired" ||
     card.undoReview?.state === "expired" ||
+    card.trashReview?.state === "expired" ||
+    card.signatureReview?.state === "expired" ||
+    card.attachmentReview?.state === "expired" ||
+    card.askReview?.state === "expired" ||
     card.recordReview?.state === "expired"
   )
     return card;
@@ -202,7 +218,11 @@ export async function answerSystemAsk(
     p.source !== "forget" &&
     p.source !== "restore" &&
     p.source !== "undo" &&
-    p.source !== "record"
+    p.source !== "record" &&
+    p.source !== "trash" &&
+    p.source !== "signature" &&
+    p.source !== "attachment" &&
+    p.source !== "ask_change"
   ) {
     const key =
       p.source === "stream"
@@ -272,13 +292,23 @@ export async function answerSystemAsk(
       (p.source === "forget" ||
         p.source === "restore" ||
         p.source === "undo" ||
-        p.source === "record") &&
+        p.source === "trash" ||
+        p.source === "signature" ||
+        p.source === "attachment" ||
+        p.source === "record" ||
+        p.source === "ask_change") &&
       !bound.cancelling
     ) {
       if (legacy || source?.decided) conflict();
       if (!p.passkey) {
         const check =
-          p.source === "restore" || p.source === "undo" || p.source === "record"
+          p.source === "restore" ||
+          p.source === "undo" ||
+          p.source === "trash" ||
+          p.source === "signature" ||
+          p.source === "attachment" ||
+          p.source === "record" ||
+          p.source === "ask_change"
             ? (await import("../ai/restore.js")).verifyRestore
             : (await import("../ai/memory-forget.js")).needsVerification;
         if (await check(c.env, user)) conflict();
@@ -301,12 +331,24 @@ export async function answerSystemAsk(
         typeof result.version === "number"
           ? result.version
           : undefined;
-      await finish(state, version);
+      await finish(
+        state,
+        version,
+        p.source === "trash" &&
+          state === "completed" &&
+          typeof result.purgeAt === "string"
+          ? result.purgeAt
+          : undefined,
+      );
       const updated = await current(c, user, id);
       if (
         p.source === "restore" ||
         p.source === "undo" ||
-        p.source === "record"
+        p.source === "trash" ||
+        p.source === "signature" ||
+        p.source === "attachment" ||
+        p.source === "record" ||
+        p.source === "ask_change"
       )
         await authorize(c, user, updated, false);
       return cached(updated);

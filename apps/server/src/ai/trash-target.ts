@@ -1,4 +1,4 @@
-import { IdSchema } from "@oa/shared";
+import { IdSchema, LIMITS } from "@oa/shared";
 import { z } from "zod";
 
 export const trashOperation = z.enum([
@@ -12,7 +12,15 @@ const common = {
   id: IdSchema,
   title: z.string().min(1).max(500),
   updatedAt: z.int().nonnegative(),
-  deletedAt: z.int().positive().nullable(),
+  deletedAt: z
+    .int()
+    .positive()
+    .refine((at) =>
+      Number.isFinite(
+        new Date(at + LIMITS.softDeleteDays * 86400000).getTime(),
+      ),
+    )
+    .nullable(),
 };
 export const trashTarget = z
   .discriminatedUnion("kind", [

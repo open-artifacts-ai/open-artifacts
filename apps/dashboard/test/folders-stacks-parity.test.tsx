@@ -1,5 +1,5 @@
-import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
-import { createHandlers, fixtures } from "@oa/shared/mocks";
+import { R } from "@oa/shared";
+import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -19,42 +19,14 @@ const openDropdown = (btn: HTMLElement) =>
 function enableFolders() {
   const handlers = createHandlers({
     hosted: false,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+    seedFolders: true,
   });
   server.use(...handlers);
 }
 
 describe("Folders Slice 2A — Stacks Parity UI (#1499)", () => {
   describe("Viewer title folder pill", () => {
-    it("hides the folder pill when folders.enabled is false (kill-switch)", async () => {
-      const a = arts[0];
-      if (!a) throw new Error("expected fixture artifact");
-      server.use(
-        http.get(`*${R.me}`, () =>
-          HttpResponse.json({
-            ...fixtures.me,
-            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
-          }),
-        ),
-        http.get(`*${R.artifact(a.id)}`, () =>
-          HttpResponse.json({
-            ...a,
-            folder: {
-              id: "FldQ4Launch00001",
-              name: "Q4 Launch",
-              parentId: null,
-            },
-          }),
-        ),
-      );
-      mount(`/a/${a.id}`);
-      await screen.findByRole("heading", { level: 1, name: a.title });
-      expect(
-        document.querySelector("[data-viewer-folder-pill]"),
-      ).not.toBeInTheDocument();
-    });
-
-    it("shows clickable folder pill with Open + Move popover for owner when folders.enabled is true", async () => {
+    it("shows clickable folder pill with Open + Move popover for owner", async () => {
       enableFolders();
       const a = arts[0];
       if (!a) throw new Error("expected fixture artifact");

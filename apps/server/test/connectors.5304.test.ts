@@ -1818,7 +1818,7 @@ it("combines local and connected discovery with a stable prefix and enforces the
   const c = await create("Planner 5429", "allow_writes");
   const e = {
     ...on,
-    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,ai.workspace_reads=true,ai.guarded_authoring=true,asks.system=true,folders.enabled=true,folders.bulk_mcp_move=true`,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,ai.workspace_reads=true,ai.guarded_authoring=true,asks.system=true,folders.bulk_mcp_move=true`,
     AI: { run: vi.fn() },
   } as unknown as Env;
   const user = await getUser(e, alice.userId);
