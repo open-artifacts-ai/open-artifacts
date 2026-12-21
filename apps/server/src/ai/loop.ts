@@ -50,6 +50,7 @@ import { executeDocEdit } from "./mcp-doc.js";
 import { executeMemorySave } from "./mcp-memory.js";
 import { executePublish } from "./mcp-publish.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
+import { proposeForget } from "./memory-forget.js";
 import {
   getHostedAiMeter,
   type HostedAiEntryPoint,
@@ -894,6 +895,10 @@ export async function runHostedAiTurn(
           )
         ) {
           content = "A new user request is required before making changes.";
+        } else if (route?.kind === "local" && action.name === "forget_memory") {
+          content = serializeToolResult(
+            await proposeForget(ctx, action.arguments),
+          );
         } else if (route?.kind === "local" && action.name === "save_memory") {
           content = serializeToolResult(
             await executeMemorySave(ctx, action.arguments),
