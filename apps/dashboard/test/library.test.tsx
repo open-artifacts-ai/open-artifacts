@@ -1,8 +1,8 @@
 import type { ArtifactSummary, OAuthClient, Token } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   arts,
   calls,
@@ -16,24 +16,30 @@ import {
 
 installHarness();
 
-// This file covers the legacy Library header (kill-switch: library.header_v2
-// off); the v2 header is covered in library-header-v2.test.tsx.
-const legacyFlags = {
-  ...fixtures.me.flags,
-  "library.header_v2": false,
-};
-beforeEach(() => {
-  server.use(
-    http.get("*/api/v1/me", () =>
-      HttpResponse.json({ ...fixtures.me, flags: legacyFlags }),
-    ),
-  );
-});
-
 const link = (name: string) => screen.findByRole("link", { name });
 
+async function openFilterPopover() {
+  const trigger = await waitFor(() => {
+    const el = document.querySelector<HTMLElement>(
+      "[data-library-filter-trigger]",
+    );
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  if (!document.querySelector("[data-library-filter-popover]")) {
+    fireEvent.click(trigger);
+  }
+  return waitFor(() => {
+    const el = document.querySelector<HTMLElement>(
+      "[data-library-filter-popover]",
+    );
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+}
+
 describe("Library", () => {
-  it("a load error shows the legacy Couldn't load the library alert", async () => {
+  it("a load error shows the Couldn't load Library alert", async () => {
     server.use(
       http.get("*/api/v1/artifacts", () =>
         HttpResponse.json(
@@ -44,7 +50,7 @@ describe("Library", () => {
     );
     mount("/");
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Couldn't load the library.",
+      "Couldn't load Library",
     );
   });
 
@@ -72,7 +78,7 @@ describe("Library", () => {
       if (!first) throw new Error("Expected an owned artifact");
       fireEvent.click(first);
       expect(screen.getByText("1 selected")).toBeVisible();
-      expect(first.closest("article")).not.toHaveAttribute("data-selected");
+      expect(first.closest("article")).toHaveAttribute("data-selected", "true");
       expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
       expect(router.state.location.pathname).toBe("/");
       const last = allowed.at(-1);
@@ -87,7 +93,7 @@ describe("Library", () => {
   );
 
   it.each(["list", "grid"])(
-    "root Library %s selection does not set data-selected or hijack title links",
+    "root Library %s selection sets data-selected and toggles selection on title click",
     async (view) => {
       const router = mount(`/?view=${view}`);
       fireEvent.click(await screen.findByRole("button", { name: "Select" }));
@@ -100,15 +106,15 @@ describe("Library", () => {
       expect(article).not.toBeNull();
       fireEvent.click(first);
       expect(screen.getByText("1 selected")).toBeVisible();
-      expect(article).not.toHaveAttribute("data-selected");
+      expect(article).toHaveAttribute("data-selected", "true");
 
-      // Title link still navigates to the artifact instead of toggling selection.
+      // Title link toggles selection in-place while in selection mode without navigating away.
       const titleLink = article?.querySelector("a");
       if (!titleLink) throw new Error("Expected artifact title link");
       fireEvent.click(titleLink);
-      await waitFor(() =>
-        expect(router.state.location.pathname).toMatch(/^\/a\//),
-      );
+      expect(screen.getByText("0 selected")).toBeVisible();
+      expect(article).not.toHaveAttribute("data-selected");
+      expect(router.state.location.pathname).toBe("/");
     },
   );
 
@@ -120,7 +126,7 @@ describe("Library", () => {
     fireEvent.click(menu);
     await screen.findByRole("menuitem", { name: "Share…" });
     expect(screen.getByRole("menuitem", { name: "Archive" })).toBeVisible();
-    // folders.enabled is on by default (GA), so owned rows offer a move.
+    // Owned rows offer a move into folders.
     expect(
       screen.getByRole("menuitem", { name: "Move to folder…" }),
     ).toBeVisible();
@@ -236,7 +242,8 @@ describe("Library", () => {
   it("format filter updates the URL and the request", async () => {
     const router = mount("/");
     await link("Landing page");
-    fireEvent.click(await screen.findByRole("radio", { name: "Markdown" }));
+    const pop = await openFilterPopover();
+    fireEvent.click(within(pop).getByRole("button", { name: "Markdown" }));
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         format: "markdown",
@@ -267,8 +274,9 @@ describe("Library", () => {
     const card = (await link("Flag-off deck")).closest("article");
     expect(card).not.toBeNull();
     expect(card).not.toHaveTextContent("Slides");
-    expect(screen.queryByRole("radio", { name: "Slides" })).toBeNull();
-    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const pop = await openFilterPopover();
+    expect(within(pop).queryByRole("button", { name: "Slides" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
     const row = (await link("Flag-off deck")).closest("article");
     expect(row).not.toBeNull();
     expect(row).not.toHaveTextContent("Slides");
@@ -279,7 +287,7 @@ describe("Library", () => {
       http.get("*/api/v1/me", () =>
         HttpResponse.json({
           ...fixtures.me,
-          flags: { ...legacyFlags, "slides.enabled": true },
+          flags: { ...fixtures.me.flags, "slides.enabled": true },
         }),
       ),
     );
@@ -298,7 +306,8 @@ describe("Library", () => {
       }),
     );
     const router = mount("/");
-    fireEvent.click(await screen.findByRole("radio", { name: "Slides" }));
+    const pop = await openFilterPopover();
+    fireEvent.click(within(pop).getByRole("button", { name: "Slides" }));
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({ format: "slides" }),
     );
@@ -342,18 +351,17 @@ describe("Library", () => {
   it("remembers the view in localStorage and URL", async () => {
     const router = mount("/");
     await link("Landing page");
-    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({ view: "list" }),
     );
     expect(localStorage.getItem("oa.library.view")).toBe("list");
   });
 
-  it("Clear filters clears format and agent in a single navigation", async () => {
+  it("Clear all clears format and agent in a single navigation", async () => {
     const router = mount("/?format=markdown&agent=Claude%20Code");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Clear filters" }),
-    );
+    const pop = await openFilterPopover();
+    fireEvent.click(within(pop).getByRole("button", { name: "Clear all" }));
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(router.history.length === undefined ? 0 : 1).toBe(1);
   });
@@ -377,18 +385,19 @@ describe("Library", () => {
     );
     mount("/");
     await link(a1.title as string);
-    fireEvent.click(screen.getByRole("combobox", { name: "Agent" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Alpha" }));
+    const pop = await openFilterPopover();
+    const list = within(pop).getByRole("group", { name: "Agents" });
+    fireEvent.click(within(list).getByRole("button", { name: /Alpha/ }));
     await waitFor(() =>
       expect(
         screen.queryByRole("link", { name: a2.title as string }),
       ).toBeNull(),
     );
-    fireEvent.click(screen.getByRole("combobox", { name: "Agent" }));
-    const opts = (await screen.findAllByRole("option")).map(
-      (o) => o.textContent,
-    );
-    expect(opts).toContain("Beta");
+    const pop2 = await openFilterPopover();
+    const opts = within(within(pop2).getByRole("group", { name: "Agents" }))
+      .getAllByRole("button")
+      .map((o) => o.textContent ?? "");
+    expect(opts.some((t) => t.includes("Beta"))).toBe(true);
   });
 
   it("a masked agent (another member's token) gets no chip; a client's chip still filters", async () => {
@@ -413,13 +422,14 @@ describe("Library", () => {
     );
     mount("/");
     await link(masked.title as string);
-    fireEvent.click(screen.getByRole("combobox", { name: "Agent" }));
-    const opts = (await screen.findAllByRole("option")).map(
-      (o) => o.textContent,
-    );
-    expect(opts).toContain("Claude Code");
-    expect(opts).not.toContain("Olive Owner's agent");
-    fireEvent.click(await screen.findByRole("option", { name: "Claude Code" }));
+    const pop = await openFilterPopover();
+    const list = within(pop).getByRole("group", { name: "Agents" });
+    const opts = within(list)
+      .getAllByRole("button")
+      .map((o) => o.textContent ?? "");
+    expect(opts.some((t) => t.includes("Claude Code"))).toBe(true);
+    expect(opts.some((t) => t.includes("Olive Owner's agent"))).toBe(false);
+    fireEvent.click(within(list).getByRole("button", { name: /Claude Code/ }));
     // The mock filters by ?agent=, so the masked artifact drops out.
     await waitFor(() =>
       expect(
@@ -432,10 +442,13 @@ describe("Library", () => {
   describe("agentVia (#589): one connection, not every agent with its name", () => {
     const GRANT = fixtures.oauthClients[0] as OAuthClient;
     const TOKEN = fixtures.tokens[0] as Token;
-    const agentBox = () => screen.findByRole("combobox", { name: "Agent" });
+    const chipsBar = async () => {
+      const pop = await openFilterPopover();
+      return within(pop).getByRole("group", { name: "Active filters" });
+    };
     const sent = (k: string) => seen.map((u) => u.searchParams.get(k));
 
-    it("sends agentVia, and the Agent filter shows the connection's own label", async () => {
+    it("sends agentVia, and the active chip shows the connection's own label", async () => {
       server.use(
         http.get("*/api/v1/oauth-clients", () =>
           HttpResponse.json([
@@ -446,26 +459,30 @@ describe("Library", () => {
       );
       mount(`/?agentVia=g:${GRANT.grantId}`);
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent("Desk"),
+        expect(await chipsBar()).toHaveTextContent("Agent: Desk"),
       );
       expect(sent("agentVia")).toContain(`g:${GRANT.grantId}`);
       expect(sent("agent").filter(Boolean)).toEqual([]);
       expect(
-        await screen.findByRole("button", { name: "Clear filters" }),
+        within(await openFilterPopover()).getByRole("button", {
+          name: "Clear all",
+        }),
       ).toBeVisible();
     });
 
     it("an unlabeled grant shows its client name", async () => {
       mount(`/?agentVia=g:${GRANT.grantId}`);
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent(GRANT.clientName),
+        expect(await chipsBar()).toHaveTextContent(
+          `Agent: ${GRANT.clientName}`,
+        ),
       );
     });
 
     it("a token shows its label", async () => {
       mount(`/?agentVia=t:${TOKEN.id}`);
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent(TOKEN.label),
+        expect(await chipsBar()).toHaveTextContent(`Agent: ${TOKEN.label}`),
       );
       expect(sent("agentVia")).toContain(`t:${TOKEN.id}`);
     });
@@ -484,32 +501,30 @@ describe("Library", () => {
         }),
       );
       mount(`/?agentVia=g:${GRANT.grantId}`);
-      const box = await agentBox();
+      await openFilterPopover();
       await waitFor(() => expect(asked).toBe(true));
-      expect(box).not.toHaveTextContent("This connection");
-      expect(box).not.toHaveTextContent("All agents");
+      expect(screen.queryByText(/This connection/)).toBeNull();
       release();
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent("Desk"),
+        expect(await chipsBar()).toHaveTextContent("Agent: Desk"),
       );
     });
 
     it("a connection not in the caller's list reads This connection once loaded", async () => {
       mount("/?agentVia=g:NotMine123456789");
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent("This connection"),
+        expect(await chipsBar()).toHaveTextContent("Agent: This connection"),
       );
     });
 
-    it("Clear filters clears agentVia with the rest", async () => {
+    it("Clear all clears agentVia with the rest", async () => {
       const router = mount(`/?format=markdown&agentVia=g:${GRANT.grantId}`);
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Clear filters" }),
-      );
+      const pop = await openFilterPopover();
+      fireEvent.click(within(pop).getByRole("button", { name: "Clear all" }));
       await waitFor(() => expect(router.state.location.search).toEqual({}));
     });
 
-    it("agents actually named like the select's sentinels stay themselves", async () => {
+    it("agents named like __via / __all stay themselves", async () => {
       server.use(
         http.get("*/api/v1/artifacts", () =>
           page(
@@ -526,41 +541,48 @@ describe("Library", () => {
       );
       const router = mount(`/?agentVia=g:${GRANT.grantId}`);
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent(GRANT.clientName),
+        expect(await chipsBar()).toHaveTextContent(
+          `Agent: ${GRANT.clientName}`,
+        ),
       );
-      fireEvent.click(await agentBox());
-      fireEvent.click(await screen.findByRole("option", { name: "__via" }));
+      let pop = await openFilterPopover();
+      fireEvent.click(
+        within(within(pop).getByRole("group", { name: "Agents" })).getByRole(
+          "button",
+          { name: /__via/ },
+        ),
+      );
       await waitFor(() =>
         expect(router.state.location.search).toEqual({ agent: "__via" }),
       );
-      expect(await agentBox()).toHaveTextContent("__via");
-      fireEvent.click(await agentBox());
-      fireEvent.click(await screen.findByRole("option", { name: "__all" }));
+      expect(await chipsBar()).toHaveTextContent("Agent: __via");
+      pop = await openFilterPopover();
+      fireEvent.click(
+        within(within(pop).getByRole("group", { name: "Agents" })).getByRole(
+          "button",
+          { name: /__all/ },
+        ),
+      );
       await waitFor(() =>
         expect(router.state.location.search).toEqual({ agent: "__all" }),
       );
     });
 
-    it("an agent param under the connection never narrows; Clear filters removes both", async () => {
+    it("an agent param under the connection never narrows; Clear all removes both", async () => {
       const router = mount(`/?agent=Alpha&agentVia=g:${GRANT.grantId}`);
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent(GRANT.clientName),
+        expect(await chipsBar()).toHaveTextContent(
+          `Agent: ${GRANT.clientName}`,
+        ),
       );
       expect(sent("agentVia")).toContain(`g:${GRANT.grantId}`);
       expect(sent("agent").filter(Boolean)).toEqual([]);
-      fireEvent.click(await agentBox());
-      expect(
-        await screen.findByRole("option", { name: "All agents" }),
-      ).toBeVisible();
-      expect(screen.queryByRole("option", { name: "Alpha" })).toBeNull();
-      fireEvent.keyDown(await screen.findByRole("listbox"), { key: "Escape" });
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Clear filters" }),
-      );
+      const pop = await openFilterPopover();
+      fireEvent.click(within(pop).getByRole("button", { name: "Clear all" }));
       await waitFor(() => expect(router.state.location.search).toEqual({}));
     });
 
-    it("another agent replaces agentVia, and All agents then clears it", async () => {
+    it("another agent replaces agentVia, and removing the chip clears it", async () => {
       server.use(
         http.get("*/api/v1/artifacts", () =>
           page(
@@ -571,41 +593,39 @@ describe("Library", () => {
       );
       const router = mount(`/?agentVia=g:${GRANT.grantId}`);
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent(GRANT.clientName),
+        expect(await chipsBar()).toHaveTextContent(
+          `Agent: ${GRANT.clientName}`,
+        ),
       );
-      fireEvent.click(await agentBox());
-      fireEvent.click(await screen.findByRole("option", { name: "Alpha" }));
+      const pop = await openFilterPopover();
+      fireEvent.click(
+        within(within(pop).getByRole("group", { name: "Agents" })).getByRole(
+          "button",
+          { name: /Alpha/ },
+        ),
+      );
       await waitFor(() =>
         expect(router.state.location.search).toEqual({ agent: "Alpha" }),
       );
-      fireEvent.click(await agentBox());
       fireEvent.click(
-        await screen.findByRole("option", { name: "All agents" }),
+        within(await openFilterPopover()).getByRole("button", {
+          name: "Remove Agent: Alpha",
+        }),
       );
       await waitFor(() => expect(router.state.location.search).toEqual({}));
     });
 
-    it("All agents drops a hidden agent with agentVia, so it can't come back", async () => {
+    it("removing the agent chip drops a hidden agent with agentVia, so it can't come back", async () => {
       const router = mount(`/?agent=Alpha&agentVia=g:${GRANT.grantId}`);
       await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent(GRANT.clientName),
+        expect(await chipsBar()).toHaveTextContent(
+          `Agent: ${GRANT.clientName}`,
+        ),
       );
-      fireEvent.click(await agentBox());
       fireEvent.click(
-        await screen.findByRole("option", { name: "All agents" }),
-      );
-      await waitFor(() => expect(router.state.location.search).toEqual({}));
-      expect(await agentBox()).toHaveTextContent("All agents");
-    });
-
-    it("All agents clears agentVia", async () => {
-      const router = mount(`/?agentVia=g:${GRANT.grantId}`);
-      await waitFor(async () =>
-        expect(await agentBox()).toHaveTextContent(GRANT.clientName),
-      );
-      fireEvent.click(await agentBox());
-      fireEvent.click(
-        await screen.findByRole("option", { name: "All agents" }),
+        within(await openFilterPopover()).getByRole("button", {
+          name: `Remove Agent: ${GRANT.clientName}`,
+        }),
       );
       await waitFor(() => expect(router.state.location.search).toEqual({}));
     });
@@ -613,7 +633,10 @@ describe("Library", () => {
     it("a malformed agentVia is ignored (never sent)", async () => {
       mount("/?agentVia=nope");
       await screen.findByRole("link", { name: arts[0]?.title as string });
-      expect(await agentBox()).toHaveTextContent("All agents");
+      const pop = await openFilterPopover();
+      expect(
+        within(pop).queryByRole("group", { name: "Active filters" }),
+      ).toBeNull();
       expect(sent("agentVia").filter(Boolean)).toEqual([]);
     });
   });
@@ -665,8 +688,13 @@ describe("Library", () => {
     mount("/?view=grid");
     await link(linkedArt.title);
     expect(screen.getByText("Kerberos")).toBeVisible();
-    fireEvent.click(screen.getByRole("combobox", { name: "Agent" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Kerberos" }));
+    const pop = await openFilterPopover();
+    fireEvent.click(
+      within(within(pop).getByRole("group", { name: "Agents" })).getByRole(
+        "button",
+        { name: /Kerberos/ },
+      ),
+    );
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: otherArt.title })).toBeNull(),
     );

@@ -65,12 +65,8 @@ export type FormatFeatures = {
   docs?: boolean;
   /** New Docs creation rollout; false keeps existing-doc editing available. */
   docCreation?: boolean;
-  /** Tracked suggestions (`edit_doc` with `suggest: true`) via `docs.suggesting_and_ask_bar`. */
-  docSuggest?: boolean;
   /** Native Slides (`format: "slides"`) via `slides.enabled`. */
   slides?: boolean;
-  /** Folders (`folderId`, `suggest_folder`) via `folders.enabled`. */
-  folders?: boolean;
   /** First-party React runtime and import skill v2 via `artifacts.react_runtime`. */
   reactRuntime?: boolean;
   /** Private Memory is a separate MCP connection. */
@@ -80,30 +76,17 @@ export type FormatFeatures = {
 };
 
 /** Formats section bullet for Collaborative Docs; empty when docs are disabled. */
-export function docFormatLine(
-  docs: boolean,
-  docSuggest = false,
-  creation = true,
-): string {
+export function docFormatLine(docs: boolean, creation = true): string {
   if (!docs) return "";
   if (!creation)
     return "- Existing Docs remain editable with edit_doc. New Docs creation is off.\n";
-  return docSuggest
-    ? "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline or review with suggestions. Prefer edit_doc for changes, and pass suggest: true when proposing edits to a human-authored doc rather than silently overwriting.\n"
-    : "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline. Prefer edit_doc for changes rather than rewriting the whole doc.\n";
+  return "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline or review with suggestions. Prefer edit_doc for changes, and pass suggest: true when proposing edits to a human-authored doc rather than silently overwriting.\n";
 }
 
 /** Formats section bullet for Native Slides; empty when slides.enabled is off. */
 export function slidesFormatLine(slides: boolean): string {
   if (!slides) return "";
   return "- slides: native presentation decks for talks, pitch decks and walkthroughs (progressive builds and private editor-only presenter notes) instead of hand-rolling raw HTML decks. Pass explicit format: slides with the exported .html entry, root slides.json and its relative assets. slides.json is {schemaVersion:1,assets:string[],slides:[{id,title,text,alt:string[]}]}; slide array order determines deck order. At most 250 slides, 64 KiB for slides.json and 48,000 characters of slide title, text and alt combined. All bundle files are downloadable by viewers. Omit private data from them. Optional top-level presenterNotes maps slide IDs to speaker-note text; it is stored separately per version, readable by editors only, and never included in the bundle or search. Limit: 64 KiB total and 8,000 characters per note. Slides support whole-deck note comments.\n";
-}
-
-/** Publishing section bullet for Folders; empty when folders.enabled is off. */
-export function foldersPublishingLine(folders: boolean): string {
-  return folders
-    ? "\n- Organize related artifacts into folders: call suggest_folder (or create_folder) and pass folderId (or autoFile: true) to publish_artifact."
-    : "";
 }
 
 /**
@@ -116,9 +99,7 @@ export function coreFormatHabits(f: FormatFeatures): string {
   ];
   if (f.docs && f.docCreation !== false) {
     formats.push(
-      f.docSuggest
-        ? "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)"
-        : "`doc` for specs/memos/notes (prefer `edit_doc`)",
+      "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)",
     );
   }
   if (f.slides) {
@@ -126,10 +107,7 @@ export function coreFormatHabits(f: FormatFeatures): string {
       "`slides` for decks/talks (`presenterNotes`) instead of raw HTML decks",
     );
   }
-  const folders = f.folders
-    ? "\n- Folders: `folderId` or `suggest_folder`."
-    : "";
-  return `\n- Formats: ${formats.join("; ")}.${folders}`;
+  return `\n- Formats: ${formats.join("; ")}.\n- Folders: \`folderId\` or \`suggest_folder\`.`;
 }
 
 /**
@@ -143,9 +121,7 @@ export function instructionFormatHabits(f: FormatFeatures): string {
   ];
   if (f.docs && f.docCreation !== false) {
     formats.push(
-      f.docSuggest
-        ? '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)'
-        : '"doc" for co-edited specs/memos/notes (prefer edit_doc)',
+      '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)',
     );
   }
   if (f.slides) {
@@ -153,19 +129,16 @@ export function instructionFormatHabits(f: FormatFeatures): string {
       '"slides" for decks/talks (private presenterNotes) instead of raw HTML decks',
     );
   }
-  const extra: string[] = [];
-  if (f.folders) {
-    extra.push("File via folderId or suggest_folder.");
-  }
-  extra.push(
+  const extra: string[] = [
+    "File via folderId or suggest_folder.",
     NON_BLOCKING_ASK_RULE,
     "For decisions (add_comment with ask or place_ask), recommend one except on shares, deletes or access/visibility changes.",
-  );
+  ];
   return `Formats: ${formats.join("; ")}. ${extra.join(" ")}`;
 }
 
 const featureKey = (f: FormatFeatures): string =>
-  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}${f.slides ? 1 : 0}`;
 
 /** PlanWords plus what the sections branch on (never a skill token). */
 export type PlanText = PlanWords & {
@@ -179,8 +152,6 @@ export type PlanText = PlanWords & {
   docFormat?: string;
   /** Rendered line or {{token}} placeholder for flag-gated Native Slides. */
   slidesFormat?: string;
-  /** Rendered line or {{token}} placeholder for flag-gated Folders. */
-  foldersLine?: string;
 };
 
 /** Bytes as "N MB" when a whole MB, else as formatKb ("N KB", or exact bytes). */
@@ -248,7 +219,8 @@ ${p.slidesFormat ?? ""}- The entry's content must fit its format: code, markdown
       p.spaces === false
         ? ""
         : "\n- New artifacts go in your personal space. To publish into a shared space, call list_spaces and pass its id as spaceId (new artifacts only)."
-    }${p.foldersLine ?? ""}
+    }
+- Organize related artifacts into folders: call suggest_folder (or create_folder) and pass folderId (or autoFile: true) to publish_artifact.
 - ${NON_BLOCKING_ASK_RULE}
 - For any decision or approval, mount an interactive ask card (add_comment with ask, or place_ask on a status or list page) with clear options (recommend one for normal choices; never recommend on shares, deletes or access/visibility changes).`,
   },
@@ -375,11 +347,9 @@ ${renderSections(
     spaces,
     docFormat: docFormatLine(
       Boolean(features.docs),
-      Boolean(features.docSuggest),
       features.docCreation !== false,
     ),
     slidesFormat: slidesFormatLine(Boolean(features.slides)),
-    foldersLine: foldersPublishingLine(Boolean(features.folders)),
   },
   (t) => t,
 )}

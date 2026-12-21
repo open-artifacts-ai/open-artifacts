@@ -1,5 +1,72 @@
 # Changelog
 
+## [0.590.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.589.0...v0.590.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show each typed field before one-use record deletion in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5531](https://github.com/open-artifacts-ai/open-artifacts/issues/5531)) ([0c6dfef](https://github.com/open-artifacts-ai/open-artifacts/commit/0c6dfef2f4c7c72ef533592f04044c402f7aa525))
+
+
+### Bug Fixes
+
+* **ai:** bind reviewed Trash actions inside the existing write transaction ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5550](https://github.com/open-artifacts-ai/open-artifacts/issues/5550)) ([2744991](https://github.com/open-artifacts-ai/open-artifacts/commit/2744991cbeb66449a473a4823a51a1d20f686987))
+
+## [0.589.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.588.0...v0.589.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind a private record removal to an exact owner decision ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5530](https://github.com/open-artifacts-ai/open-artifacts/issues/5530)) ([1a389b0](https://github.com/open-artifacts-ai/open-artifacts/commit/1a389b0441ba9cbdacf7329482f60ded31423c88))
+* **ai:** route bus role proposals to the owner without exposing a confirmation link ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5529](https://github.com/open-artifacts-ai/open-artifacts/issues/5529)) ([903c85e](https://github.com/open-artifacts-ai/open-artifacts/commit/903c85ef3f046efe1e243cf43cb0955c4ab082d1))
+* **ai:** snapshot private signing requests for owner review ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5545](https://github.com/open-artifacts-ai/open-artifacts/issues/5545)) ([f90e470](https://github.com/open-artifacts-ai/open-artifacts/commit/f90e470ca93755ef7c337e4da00325566af9cf6d))
+
+
+### Bug Fixes
+
+* **ai:** guard Trash previews for private pages and empty personal folders ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5548](https://github.com/open-artifacts-ai/open-artifacts/issues/5548)) ([693d3de](https://github.com/open-artifacts-ai/open-artifacts/commit/693d3de6e3a15f87197f5d1f6f13b4a887681d3a))
+
+## [0.588.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.587.1...v0.588.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review every Design label before one-use undo in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5528](https://github.com/open-artifacts-ai/open-artifacts/issues/5528)) ([37e7110](https://github.com/open-artifacts-ai/open-artifacts/commit/37e711047f73bb061979c23733085790cf5468e9))
+
+## [0.587.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.587.0...v0.587.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** guard private page attachments against changed links and access ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5536](https://github.com/open-artifacts-ai/open-artifacts/issues/5536)) ([32151c5](https://github.com/open-artifacts-ai/open-artifacts/commit/32151c5caa212bc56c3014225e42ba0365a48b11))
+
+## [0.587.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.586.0...v0.587.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** require a private owner preview for page and folder moves ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5534](https://github.com/open-artifacts-ai/open-artifacts/issues/5534)) ([2664277](https://github.com/open-artifacts-ai/open-artifacts/commit/266427732cc342fcb9fe8479745fc5c47c72ee6b))
+
+## [0.586.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.585.0...v0.586.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind native Design label undo to one exact owner approval ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5523](https://github.com/open-artifacts-ai/open-artifacts/issues/5523)) ([45ec7ef](https://github.com/open-artifacts-ai/open-artifacts/commit/45ec7efd9ae826df8e2ab3b2f8eff23355134d45))
+
+## [0.585.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.1...v0.585.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route private version reviews to the owner’s Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5515](https://github.com/open-artifacts-ai/open-artifacts/issues/5515)) ([f26691b](https://github.com/open-artifacts-ai/open-artifacts/commit/f26691b93e15e388e51c59f4a21c9a73ac1e932c))
+
+
+### Bug Fixes
+
+* **ai:** guard withdrawal against a changed or answered Ask ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5524](https://github.com/open-artifacts-ai/open-artifacts/issues/5524)) ([e418f34](https://github.com/open-artifacts-ai/open-artifacts/commit/e418f34ddb067747ab405c7d03a7cb28c89a2d42))
+* **flags:** remove overdue GA flags docs.suggesting_and_ask_bar and library.header_v2 ([#5525](https://github.com/open-artifacts-ai/open-artifacts/issues/5525)) ([89624b5](https://github.com/open-artifacts-ai/open-artifacts/commit/89624b5d2c8551b78282a6015c7b7c39f39e457c))
+
 ## [0.584.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.0...v0.584.1) (2026-12-21)
 
 

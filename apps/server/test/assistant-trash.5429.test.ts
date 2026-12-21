@@ -37,7 +37,7 @@ async function pair(hosted = false) {
   const e = {
     ...env,
     FLAG_OVERRIDES:
-      "ai.workspace_reads=true,folders.enabled=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
+      "ai.workspace_reads=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
     HOSTED: hosted ? "1" : undefined,
     TIER: hosted ? "team" : undefined,
   } as Env;

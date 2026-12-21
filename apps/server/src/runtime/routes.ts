@@ -5,7 +5,6 @@ import {
   DataNameSchema,
   DataQuerySchema,
   DOC_STATE_HEADERS,
-  DOCS_SUGGESTING_FLAG,
   dataDocTooLargeMessage,
   dataLimits,
   dataResetLimit,
@@ -848,12 +847,7 @@ export function mountRuntime(app: AppType): void {
           who.user,
           ctx,
           can(r.level, "comments.write", ctx),
-        ) &&
-        (
-          await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
-            allowStale: false,
-          })
-        )[DOCS_SUGGESTING_FLAG]
+        )
       ) {
         role = "suggest";
       }

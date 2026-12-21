@@ -1,5 +1,4 @@
 import {
-  INBOX_SEARCH_V2_FLAG,
   InboxBulkBodySchema,
   InboxFacetsQuerySchema,
   InboxSavedFilterCreateBodySchema,
@@ -32,13 +31,10 @@ InboxSavedFilterPatchBodySchema.safeParse({});
 InboxBulkBodySchema.safeParse({});
 
 export function mountInboxSearch(app: AppType): void {
-  // #4145 Slice 1: ACL-scoped GitHub-style inbox search (gated behind inbox.search_v2).
+  // #4145 Slice 1: ACL-scoped GitHub-style inbox search.
   app.get(R.inboxSearch, async (c) => {
     const user = requireUser(c);
     const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags[INBOX_SEARCH_V2_FLAG]) {
-      throw new ApiError("not_found", "Not found");
-    }
     const who = requestCaller(c);
     if (who.kind !== "user") {
       throw new ApiError("unauthorized", "Login required");
@@ -52,18 +48,14 @@ export function mountInboxSearch(app: AppType): void {
         systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
         excludeMemory: !interactiveSession(c),
         permalinks: flags["comments.permalinks"],
-        foldersEnabled: flags["folders.enabled"],
       }),
     );
   });
 
-  // #4145 Slice 1: ACL-scoped inbox facet autocomplete (gated behind inbox.search_v2).
+  // #4145 Slice 1: ACL-scoped inbox facet autocomplete.
   app.get(R.inboxFacets, async (c) => {
     const user = requireUser(c);
     const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags[INBOX_SEARCH_V2_FLAG]) {
-      throw new ApiError("not_found", "Not found");
-    }
     const who = requestCaller(c);
     if (who.kind !== "user") {
       throw new ApiError("unauthorized", "Login required");
@@ -76,27 +68,18 @@ export function mountInboxSearch(app: AppType): void {
       await inboxFacets(c.env, who, parsed.data, {
         systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
         excludeMemory: !interactiveSession(c),
-        foldersEnabled: flags["folders.enabled"],
       }),
     );
   });
 
-  // #4145 Slice 2: Saved inbox filters CRUD (gated behind inbox.search_v2).
+  // #4145 Slice 2: Saved inbox filters CRUD.
   app.get(R.inboxFilters, async (c) => {
     const user = requireUser(c);
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags[INBOX_SEARCH_V2_FLAG]) {
-      throw new ApiError("not_found", "Not found");
-    }
     return c.json(await listSavedFilters(c.env, user.id));
   });
 
   app.post(R.inboxFilters, async (c) => {
     const user = requireUser(c);
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags[INBOX_SEARCH_V2_FLAG]) {
-      throw new ApiError("not_found", "Not found");
-    }
     if (!interactiveSession(c)) {
       throw new ApiError("not_found", "Not found");
     }
@@ -106,10 +89,6 @@ export function mountInboxSearch(app: AppType): void {
 
   app.patch("/api/v1/me/inbox/filters/:id", async (c) => {
     const user = requireUser(c);
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags[INBOX_SEARCH_V2_FLAG]) {
-      throw new ApiError("not_found", "Not found");
-    }
     if (!interactiveSession(c)) {
       throw new ApiError("not_found", "Not found");
     }
@@ -121,10 +100,6 @@ export function mountInboxSearch(app: AppType): void {
 
   app.delete("/api/v1/me/inbox/filters/:id", async (c) => {
     const user = requireUser(c);
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags[INBOX_SEARCH_V2_FLAG]) {
-      throw new ApiError("not_found", "Not found");
-    }
     if (!interactiveSession(c)) {
       throw new ApiError("not_found", "Not found");
     }
@@ -132,13 +107,10 @@ export function mountInboxSearch(app: AppType): void {
     return c.body(null, 204);
   });
 
-  // #4145 Slice 2: Bulk inbox triage (gated behind inbox.search_v2, interactive session only).
+  // #4145 Slice 2: Bulk inbox triage (interactive session only).
   app.post(R.inboxBulk, async (c) => {
     const user = requireUser(c);
     const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags[INBOX_SEARCH_V2_FLAG]) {
-      throw new ApiError("not_found", "Not found");
-    }
     if (!interactiveSession(c)) {
       throw new ApiError("not_found", "Not found");
     }

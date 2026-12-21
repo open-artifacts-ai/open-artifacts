@@ -24,7 +24,6 @@ describe("runtime flag registry (#3947)", () => {
       "slides.enabled",
       "slides.manual_edit",
       "slides.live_present",
-      "folders.enabled",
       "comments.permalinks",
       "comments.reaction_cards",
       "agents.consolidated_view",
@@ -33,14 +32,11 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.streams",
       "artifacts.slug_urls",
       "artifacts.esigning",
-      "docs.suggesting_and_ask_bar",
-      "inbox.search_v2",
       "asks.system",
       "inbox.slide_over_tray",
       "artifacts.inline_edit",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
-      "library.header_v2",
       "memory.enabled",
       "memory.semantic_recall",
       "analytics.mcp_tracking",
@@ -82,14 +78,7 @@ describe("runtime flag registry (#3947)", () => {
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
     );
-    expect([...GA_RUNTIME_FLAGS].sort()).toEqual(
-      [
-        "docs.suggesting_and_ask_bar",
-        "folders.enabled",
-        "inbox.search_v2",
-        "library.header_v2",
-      ].sort(),
-    );
+    expect([...GA_RUNTIME_FLAGS].sort()).toEqual([]);
     const ga = new Set<string>(GA_RUNTIME_FLAGS);
     for (const key of RUNTIME_FLAGS)
       expect(DEFAULT_RUNTIME_FLAGS[key], key).toBe(ga.has(key));
@@ -135,7 +124,8 @@ describe("runtime flag registry (#3947)", () => {
 
   it("isRuntimeFlagKey accepts only runtime flag keys", () => {
     expect(isRuntimeFlagKey("design.enabled")).toBe(true);
-    expect(isRuntimeFlagKey("folders.enabled")).toBe(true);
+    expect(isRuntimeFlagKey("folders.enabled")).toBe(false);
+    expect(isRuntimeFlagKey("inbox.search_v2")).toBe(false);
     expect(isRuntimeFlagKey("usage_off")).toBe(false);
     expect(isRuntimeFlagKey("")).toBe(false);
   });
@@ -165,7 +155,7 @@ describe("runtime flag registry (#3947)", () => {
     expect(
       RuntimeFlagsSchema.safeParse({
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": "true",
+        "agents.consolidated_view": "true",
       }).success,
     ).toBe(false);
     expect(
@@ -176,10 +166,9 @@ describe("runtime flag registry (#3947)", () => {
     ).toBe(false);
   });
 
-  it("RuntimeFlagsSchema defaults slides.enabled, inbox.search_v2, and artifacts.inline_edit to false when omitted (deploy skew)", () => {
+  it("RuntimeFlagsSchema defaults slides.enabled and artifacts.inline_edit to false when omitted (deploy skew)", () => {
     const {
       "slides.enabled": _omittedSlides,
-      "inbox.search_v2": _omittedInbox,
       "asks.system": _omittedSystemAsks,
       "artifacts.inline_edit": _omittedInlineEdit,
       "artifacts.viewer_presence": _omittedViewerPresence,
@@ -188,30 +177,11 @@ describe("runtime flag registry (#3947)", () => {
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
       ...DEFAULT_RUNTIME_FLAGS,
       "slides.enabled": false,
-      "inbox.search_v2": false,
       "asks.system": false,
       "artifacts.inline_edit": false,
     });
   });
 
-  it("RuntimeFlagsSchema defaults docs.suggesting_and_ask_bar to false when omitted (deploy skew)", () => {
-    const { "docs.suggesting_and_ask_bar": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
-    // An older server without the key lacks the feature: off, even for a GA flag.
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
-      ...DEFAULT_RUNTIME_FLAGS,
-      "docs.suggesting_and_ask_bar": false,
-    });
-  });
-  it("RuntimeFlagsSchema defaults library.header_v2 to false when omitted (deploy skew)", () => {
-    const { "library.header_v2": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
-    // An older server without the key lacks the feature: off, even for a GA flag.
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
-      ...DEFAULT_RUNTIME_FLAGS,
-      "library.header_v2": false,
-    });
-  });
   it("RuntimeFlagsSchema defaults memory.enabled to false when omitted (deploy skew)", () => {
     const { "memory.enabled": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
@@ -272,38 +242,38 @@ describe("parseFlagOverrides", () => {
   });
 
   it("turns a bare key on and honours explicit values", () => {
-    expect(parseFlagOverrides("folders.enabled")).toEqual({
-      "folders.enabled": true,
+    expect(parseFlagOverrides("design.enabled")).toEqual({
+      "design.enabled": true,
     });
     expect(
-      parseFlagOverrides("folders.enabled=true, analytics.mcp_tracking=false"),
+      parseFlagOverrides("design.enabled=true, analytics.mcp_tracking=false"),
     ).toEqual({
-      "folders.enabled": true,
+      "design.enabled": true,
       "analytics.mcp_tracking": false,
     });
     expect(
-      parseFlagOverrides("folders.enabled=0, agents.consolidated_view=on"),
+      parseFlagOverrides("design.enabled=0, agents.consolidated_view=on"),
     ).toEqual({
-      "folders.enabled": false,
+      "design.enabled": false,
       "agents.consolidated_view": true,
     });
-    expect(parseFlagOverrides("folders.enabled=TRUE, x=off, y=no")).toEqual({
-      "folders.enabled": true,
+    expect(parseFlagOverrides("design.enabled=TRUE, x=off, y=no")).toEqual({
+      "design.enabled": true,
     });
   });
 
   it("drops unknown keys but keeps the known ones, and trims", () => {
     expect(
-      parseFlagOverrides(" folders.enabled = true , junk , library.header_v2 "),
+      parseFlagOverrides(" design.enabled = true , junk , memory.enabled "),
     ).toEqual({
-      "folders.enabled": true,
-      "library.header_v2": true,
+      "design.enabled": true,
+      "memory.enabled": true,
     });
   });
 
   it("reads a bare key with an empty value as on", () => {
-    expect(parseFlagOverrides("folders.enabled=")).toEqual({
-      "folders.enabled": true,
+    expect(parseFlagOverrides("design.enabled=")).toEqual({
+      "design.enabled": true,
     });
   });
 });
@@ -328,7 +298,6 @@ describe("Early Access catalog (#4308)", () => {
       "bus.send_only",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
-      "library.header_v2",
     ] as const)
       expect(RUNTIME_FLAG_CATALOG[key].tier, key).toBe("internal");
   });
@@ -346,13 +315,8 @@ describe("Early Access catalog (#4308)", () => {
     ]);
   });
 
-  it("graduates the GA beta flags out of Early Access", () => {
-    for (const key of [
-      "folders.enabled",
-      "docs.suggesting_and_ask_bar",
-      "inbox.search_v2",
-    ] as const) {
-      expect(GA_RUNTIME_FLAGS, key).toContain(key);
+  it("graduates any GA beta flags out of Early Access", () => {
+    for (const key of GA_RUNTIME_FLAGS) {
       expect(runtimeFlagTier(key), key).toBe("ga");
       expect(betaCatalogEntry(key), key).toBeNull();
     }

@@ -1,5 +1,5 @@
-// #3929, #5110. Run both real configurations with library.pins on/off,
-// repeating with library.header_v2=false. Never mock the list or writes.
+// #3929, #5110. Run both real configurations with library.pins on/off.
+// Never mock the list or writes.
 import { R } from "@oa/shared";
 import type { Page } from "@playwright/test";
 import { freshSignInUrl } from "./bus-confirm";
@@ -8,7 +8,6 @@ import { mcpWithToken } from "./mcp-client";
 
 const overrides = process.env.OA_E2E_FLAG_OVERRIDES?.split(",") ?? [];
 const enabled = overrides.includes("library.pins=true");
-const headerV2 = !overrides.includes("library.header_v2=false");
 const row = (page: Page, id: string) =>
   page.locator(`article[data-artifact-id="${id}"]`);
 
@@ -18,7 +17,6 @@ async function checkToolbar(page: Page) {
     page.getByRole("button", { name: /^(Pinned|Needs my answer)\b/ }),
   ).toHaveCount(0);
   const toolbar = page.locator("[data-library-toolbar-v2]");
-  if (!headerV2) return expect(toolbar).toHaveCount(0);
   const buttons = toolbar.getByRole("button");
   await expect(buttons).toHaveText(["Select", /^Filter/, /Updated/, "", ""]);
   await expect(buttons.nth(3)).toHaveAccessibleName("Grid view");
@@ -107,7 +105,6 @@ for (const width of [1280, 1024, 390]) {
         const me = await (await page.request.get(R.me)).json();
         expect(Boolean(me.instance.hosted)).toBe(hosted);
         expect(me.flags["library.pins"]).toBe(enabled);
-        expect(me.flags["library.header_v2"]).toBe(headerV2);
         const folder = await page.request.post(R.folders, {
           headers: { "X-OA-Request": "1" },
           data: { name: "Design Reviews" },
@@ -193,7 +190,7 @@ for (const width of [1280, 1024, 390]) {
             exact: true,
           });
           await pin.click();
-          if (headerV2 && width === 390) {
+          if (width === 390) {
             await expect(button("Undo")).toBeVisible();
             await page.locator("[data-library-filter-trigger]").click();
             const sheet = page.locator("[data-library-filter-popover]");
@@ -212,22 +209,11 @@ for (const width of [1280, 1024, 390]) {
             await pin.click();
           }
           await anchored(root.id);
-          if (headerV2) await button("List view").click();
-          else
-            await page
-              .getByRole("radio", { name: "List", exact: true })
-              .click();
+          await button("List view").click();
           await expect(page.locator(".lib-row")).toHaveCount(2);
           await anchored(root.id);
         } else await noPins();
-        if (headerV2)
-          await checkAsks(
-            page,
-            R.artifacts,
-            rootAsk.id,
-            root.id,
-            width === 390,
-          );
+        await checkAsks(page, R.artifacts, rootAsk.id, root.id, width === 390);
         await page.goto(`/f/${folderId}?view=list`);
         await expect(row(page, filed.id)).toBeVisible();
         await checkToolbar(page);
@@ -251,14 +237,13 @@ for (const width of [1280, 1024, 390]) {
           await noPins();
           await page.keyboard.press("Escape");
         }
-        if (headerV2)
-          await checkAsks(
-            page,
-            R.folderChildren(folderId),
-            folderAsk.id,
-            filed.id,
-            width === 390,
-          );
+        await checkAsks(
+          page,
+          R.folderChildren(folderId),
+          folderAsk.id,
+          filed.id,
+          width === 390,
+        );
         await page.goto("/search?q=Design");
         await checkAsks(page, R.search, folderAsk.id, filed.id, width === 390);
         await expect(page).toHaveURL(/[?&]q=Design\b/);

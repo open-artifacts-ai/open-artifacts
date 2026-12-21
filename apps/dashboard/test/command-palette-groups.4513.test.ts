@@ -20,7 +20,6 @@ const ACCESS: PaletteAccess = {
   slidesEnabled: true,
   designEnabled: true,
   memoryEnabled: true,
-  decisionsEnabled: true,
 };
 const item = (id: string, kind: PaletteItem["kind"] = "nav"): PaletteItem => ({
   id,
@@ -101,7 +100,7 @@ describe("access and flag gates", () => {
     ]);
   });
 
-  it("members see Agents only with the bus, Memory and Decisions only with their flags", () => {
+  it("members see Agents only with the bus and Memory only with its flag; Decisions is GA", () => {
     expect(titles(ACCESS)).toEqual(
       expect.arrayContaining([
         "Go to Agents",
@@ -114,11 +113,10 @@ describe("access and flag gates", () => {
       ...ACCESS,
       canUseBus: false,
       memoryEnabled: false,
-      decisionsEnabled: false,
     });
     expect(off).not.toContain("Go to Agents");
     expect(off).not.toContain("Go to Memory");
-    expect(off).not.toContain("Go to Decisions");
+    expect(off).toContain("Go to Decisions");
   });
 
   it("Slides and Design hits obey their flags", () => {

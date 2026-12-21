@@ -1,5 +1,6 @@
 import { ESIGNING_FLAG, isId, type Member } from "@oa/shared";
 import { z } from "zod";
+import { verifyMoveHost } from "../ai/move-access.js";
 import { callerOf } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import {
@@ -35,7 +36,7 @@ import {
   replay,
 } from "./ask-effect-registry.js";
 import { executeFolderMove } from "./folder-move-confirm.js";
-import { isBulkMoveEnabled, isFoldersEnabled } from "./folders.js";
+import { isBulkMoveEnabled } from "./folders.js";
 import {
   executeMemoryDecision,
   readDiscardResult,
@@ -52,6 +53,7 @@ const card = z.object({
 const cardRef = (payload: z.infer<typeof card>) =>
   askRef(payload.askArtifactId, payload.threadId, payload.commentId);
 const moveSchema = card.extend({
+  assistantEpoch: z.number().int().optional(),
   action: z.enum(["artifact.move_folder", "folder.move"]),
   itemId: z.string(),
   destinationId: z.string().nullable(),
@@ -71,6 +73,18 @@ const memorySchema = card.extend({
 });
 
 const move: Handler<z.infer<typeof moveSchema>> = async (env, c, e, pick) => {
+  if (
+    e.payload.assistantEpoch !== undefined &&
+    pick !== e.cancelOptionId &&
+    e.status === "pending"
+  )
+    await verifyMoveHost(
+      env,
+      c.user.id,
+      c.artifactId,
+      e.payload.assistantEpoch,
+      false,
+    );
   return {
     move: await executeFolderMove(
       env,
@@ -128,6 +142,7 @@ const memory: Handler<z.infer<typeof memorySchema>> = async (
 const pageEffects = {
   bulk_folder_move: register({
     schema: card.extend({
+      assistantEpoch: z.number().int().optional(),
       action: z.literal("artifact.bulk_move_folder"),
       snapshot: bulkMoveSchema,
       confirmToken: z.string(),
@@ -142,16 +157,26 @@ const pageEffects = {
           "Bulk folder moves are not enabled on this instance.",
         );
     },
-    execute: async (env, c, e) => ({
-      move: await commitBulkFolderMove(
-        env,
-        c.user,
-        e.payload.snapshot,
-        e.payload.confirmToken,
-        e.id,
-        c.ctx,
-      ),
-    }),
+    execute: async (env, c, e) => {
+      if (e.payload.assistantEpoch !== undefined && e.status === "pending")
+        await verifyMoveHost(
+          env,
+          c.user.id,
+          c.artifactId,
+          e.payload.assistantEpoch,
+          true,
+        );
+      return {
+        move: await commitBulkFolderMove(
+          env,
+          c.user,
+          e.payload.snapshot,
+          e.payload.confirmToken,
+          e.id,
+          c.ctx,
+        ),
+      };
+    },
     cancel: async (env, _c, e) => {
       if (
         e.status !== "cancelled" &&
@@ -169,10 +194,6 @@ const pageEffects = {
   folder_move: register({
     schema: moveSchema,
     cardRef,
-    check: async (env, c) => {
-      if (!(await isFoldersEnabled(env, callerOf(c.user), c.ctx)))
-        throw new ApiError("not_found", "Not found");
-    },
     execute: move,
     cancel: move,
   }),
@@ -275,8 +296,6 @@ export async function prepareAskEffect(
         pick.startsWith(MOVE_CONFIRM) &&
         isId(pick.slice(MOVE_CONFIRM.length))
       ) {
-        if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-          throw new ApiError("not_found", "Not found");
         conflict();
       }
       if (pick.startsWith(SEND_PREFIX) && isId(pick.slice(SEND_PREFIX.length)))

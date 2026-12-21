@@ -41,12 +41,7 @@ import { addThread } from "./legacy-signoff.js";
 
 const app = createApp();
 const E = env as unknown as Env;
-const E_ON = {
-  ...E,
-  FLAG_OVERRIDES: "inbox.search_v2=true,folders.enabled=true",
-} as Env;
-// Kill-switch: inbox.search_v2 is GA (default on), so off must be explicit.
-const E_OFF = { ...E, FLAG_OVERRIDES: "inbox.search_v2=false" } as Env;
+const E_ON = { ...E } as Env;
 const tag = newId().slice(0, 6).toLowerCase();
 
 type U = { cookie: string; userId: string; member: Member; email: string };
@@ -465,22 +460,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     ]);
   });
 
-  it("fails closed with 404 on /search and /facets when inbox.search_v2 is OFF, leaving /me/inbox unchanged", async () => {
-    expect(
-      (await searchApi(alice.cookie, { q: "is:unread" }, E_OFF)).status,
-    ).toBe(404);
-    expect((await searchApi(null, {}, E_OFF)).status).toBe(404);
-    expect(
-      (await facetsApi(alice.cookie, { kind: "page" }, E_OFF)).status,
-    ).toBe(404);
-    expect((await facetsApi(null, { kind: "page" }, E_OFF)).status).toBe(404);
-    // Existing /me/inbox stays untouched
-    expect((await api(app, R.meInbox, alice.cookie, {}, E_OFF)).status).toBe(
-      200,
-    );
-  });
-
-  it("requires authentication when inbox.search_v2 is ON and rejects invalid params cleanly", async () => {
+  it("requires authentication and rejects invalid params cleanly", async () => {
     expect((await searchApi(null, {}, E_ON)).status).toBe(401);
     expect((await facetsApi(null, { kind: "page" }, E_ON)).status).toBe(401);
     expect((await facetsApi(alice.cookie, {}, E_ON)).status).toBe(400);
@@ -1966,62 +1946,6 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       );
       expect(probeRes.items).toEqual([]);
     }
-  });
-
-  it("skips folder enrichment and hides all folder names/IDs when folders.enabled is false (#4145 finding 2)", async () => {
-    const E_NO_FOLDERS = {
-      ...E,
-      FLAG_OVERRIDES: "inbox.search_v2=true,folders.enabled=false",
-    } as Env;
-
-    const res = await searchApi(
-      alice.cookie,
-      { scope: "all", group: "page" },
-      E_NO_FOLDERS,
-    );
-    expect(res.status).toBe(200);
-    const body = InboxSearchResponseSchema.parse(await res.json());
-    expect(body.items.length).toBeGreaterThan(0);
-    expect(body.items.every((i) => i.folder === null)).toBe(true);
-    expect((body.groups ?? []).every((g) => g.folder === null)).toBe(true);
-    const serialized = JSON.stringify(body);
-    expect(serialized).not.toContain("Product Specs");
-    expect(serialized).not.toContain(productFolderId);
-    expect(serialized).not.toContain("Secret Merger Folder");
-    expect(serialized).not.toContain(secretFolderId);
-
-    // Named folder filter returns empty; folder:none still matches.
-    const namedFolder = InboxSearchResponseSchema.parse(
-      await (
-        await searchApi(
-          alice.cookie,
-          { q: 'folder:"Product Specs"', scope: "all" },
-          E_NO_FOLDERS,
-        )
-      ).json(),
-    );
-    expect(namedFolder.items).toEqual([]);
-
-    const noneFolder = InboxSearchResponseSchema.parse(
-      await (
-        await searchApi(
-          alice.cookie,
-          { q: "folder:none", scope: "needs_you" },
-          E_NO_FOLDERS,
-        )
-      ).json(),
-    );
-    expect(noneFolder.items.length).toBeGreaterThan(0);
-
-    // /facets?kind=folder returns empty [] when folders.enabled is false.
-    const facetsRes = await facetsApi(
-      alice.cookie,
-      { kind: "folder" },
-      E_NO_FOLDERS,
-    );
-    expect(facetsRes.status).toBe(200);
-    const facetsBody = InboxFacetsResponseSchema.parse(await facetsRes.json());
-    expect(facetsBody.facets).toEqual([]);
   });
 
   it("loads inboxOf / inbox_later at most once on scope=all and batches folder enrichment without N+1 queries (#4145 findings 3 & 4)", async () => {

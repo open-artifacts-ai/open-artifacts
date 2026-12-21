@@ -47,14 +47,13 @@ const denied: HostedAiToolOutcome = {
   output: { error: "unavailable" },
 };
 const changed = { state: "changed" } as const;
-export function trashAvailable(flags: RuntimeFlags, folder: boolean) {
+export function trashAvailable(flags: RuntimeFlags) {
   return (
     flags["agents.hosted_ai"] &&
     flags["ai.tool_search"] &&
     flags["ai.guarded_authoring"] &&
     flags["ai.workspace_reads"] &&
-    flags["asks.system"] &&
-    (!folder || flags["folders.enabled"])
+    flags["asks.system"]
   );
 }
 
@@ -83,7 +82,7 @@ async function access(
   const flags = await runtimeFlags(env, actor.user, undefined, {
     allowStale: false,
   });
-  if (!trashAvailable(flags, p.target.kind === "folder")) throw unavailable();
+  if (!trashAvailable(flags)) throw unavailable();
   const task = await authorizePage(env, actor.caller, p.pageId, "view");
   if (
     task.artifact.archived !== 0 ||

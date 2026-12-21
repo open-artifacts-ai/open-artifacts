@@ -1,5 +1,4 @@
-// #4142 Slice 3: Grouped In-Doc @-Mentions & Smart Chips behind
-// Quonfig `docs.suggesting_and_ask_bar`. Zero sleeps. Supports
+// #4142 Slice 3: Grouped In-Doc @-Mentions & Smart Chips. Zero sleeps. Supports
 // OA_4142_S3_SHOTS_DIR for reviewer visual capture across desktop 1280x800 and
 // mobile 390x844 in light and dark modes.
 
@@ -10,7 +9,6 @@ import { expect, type Page, test } from "@playwright/test";
 import { startRoom, stopRoom } from "./room";
 
 const LANDING = "Cd5fGhJkLm6nPqRs";
-const FLAG = "flags=docs.suggesting_and_ask_bar";
 const SHOTS_DIR = process.env.OA_4142_S3_SHOTS_DIR;
 
 async function snap(page: Page, name: string) {
@@ -49,32 +47,6 @@ async function focusEndOfFirstParagraph(page: Page) {
   });
 }
 
-test.describe("flag OFF parity (fail closed)", () => {
-  let room: ChildProcess | undefined;
-  test.beforeEach(async ({ page }, info) => {
-    room = await startRoom(info, page, []);
-  });
-  test.afterEach(async () => {
-    await stopRoom(room);
-  });
-
-  test("typing @ does not open the grouped mention popover when flag is OFF", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(
-      `/a/${LANDING}?mock=doc&flags=docs.suggesting_and_ask_bar=false`,
-    );
-    await expect(page.locator(".ProseMirror")).toContainText("Thursday");
-
-    await focusEndOfFirstParagraph(page);
-    await page.keyboard.type(" @");
-    await expect(page.locator(".ProseMirror p").first()).toContainText("@");
-    await expect(page.locator("[data-doc-mention-menu]")).toHaveCount(0);
-    await snap(page, "s3-desktop-light-flag-off");
-  });
-});
-
 for (const scheme of ["light", "dark"] as const) {
   test.describe(`Desktop 1280x800 (${scheme})`, () => {
     test.use({
@@ -101,7 +73,7 @@ for (const scheme of ["light", "dark"] as const) {
         await route.continue();
       });
 
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}`);
+      await page.goto(`/a/${LANDING}?mock=doc`);
       const editor = page.locator(".ProseMirror");
       await expect(editor).toBeVisible();
       await expect(editor).toContainText("Thursday");
@@ -236,7 +208,7 @@ test.describe("Suggesting mode (Commenter) smart chips", () => {
   }, info) => {
     room = await startRoom(info, page, ["--hello", "suggest"]);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${LANDING}?mock=doc-commenter&${FLAG}`);
+    await page.goto(`/a/${LANDING}?mock=doc-commenter`);
     const editor = page.locator(".ProseMirror");
     await expect(editor).toContainText("Thursday");
 
@@ -275,7 +247,7 @@ for (const scheme of ["light", "dark"] as const) {
     test("390px bottom-sheet grouped @-mention menu, 40px+ touch targets, and chip popover with zero overflow", async ({
       page,
     }) => {
-      await page.goto(`/a/${LANDING}?mock=doc&${FLAG}`);
+      await page.goto(`/a/${LANDING}?mock=doc`);
       const editor = page.locator(".ProseMirror");
       await expect(editor).toContainText("Thursday");
 
