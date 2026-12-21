@@ -92,10 +92,16 @@ export async function proposeAskChange(
     const epoch = fresh.sessionEpoch;
     const input =
       name === "withdraw_ask"
-        ? WithdrawAskInputSchema.omit({ replacedBy: true }).strict().parse(raw)
+        ? WithdrawAskInputSchema.omit({ replacedBy: true, verbose: true })
+            .strict()
+            .parse(raw)
         : RemoveAskSlotInputSchema.strict().parse(raw);
     const { id } = input;
-    if (id !== ctx.artifactId || capOfCaller(ctx.caller) !== null)
+    if (
+      !ctx.agent.hosted ||
+      id !== ctx.artifactId ||
+      capOfCaller(ctx.caller) !== null
+    )
       return denied;
     const operation: Operation =
       "key" in input
