@@ -138,6 +138,32 @@ final class NativeReaderTests: XCTestCase {
     shot(app, "resolved-deeplink")
   }
 
+  func testInlineUndoPinnedWhenScrolledDown() {
+    let app = launch("scrolled-undo")
+    wait(app.buttons["Add comment"])
+    let scrollView = app.scrollViews["reader-sheet-scroll"]
+    wait(scrollView)
+    let option = app.buttons["Use $4.2M"]
+    for _ in 0..<12 where !option.isHittable {
+      scrollView.swipeUp()
+    }
+    XCTAssertTrue(option.isHittable, "Lower Ask option should be scrolled into view")
+    XCTAssertFalse(app.buttons["All (13)"].isHittable, "Filter row should be scrolled out of view")
+    XCTAssertFalse(app.buttons["Add comment"].isHittable, "Top actions should be scrolled out of view")
+
+    option.tap()
+    XCTAssertTrue(app.buttons["Undo send"].exists)
+    XCTAssertTrue(app.buttons["Undo send"].isHittable, "Pinned Undo send must be hittable without scrolling")
+    XCTAssertTrue(app.buttons["Send now"].isHittable, "Pinned Send now must be hittable without scrolling")
+    XCTAssertFalse(app.buttons["Add comment"].isHittable, "Sheet must still be scrolled below the filter row")
+    shot(app, "inline-undo-scrolled")
+
+    app.buttons["Undo send"].tap()
+    XCTAssertTrue(app.buttons["Undo send"].waitForNonExistence(timeout: 5))
+    XCTAssertTrue(option.exists)
+    XCTAssertTrue(option.isEnabled, "Undoing must leave the Ask open with zero submissions")
+  }
+
   func testVoice() {
     let app = launch()
     selectPassage(in: app)

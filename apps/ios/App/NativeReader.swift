@@ -354,6 +354,16 @@ struct NativeReader: View {
         session.filter = .asks
         session.applyDeepLink(commentId: "source", thread: resolved)
       }
+    case "m1-scrolled-undo":
+      for index in 1...10 {
+        _ = await model.post(
+          CommentDraft("Scroll spacer note \(index): verifying the pinned inline Ask undo bar stays visible when scrolled far below the filter row."),
+          quote: nil,
+          replyTo: nil
+        )
+      }
+      session.filter = .all
+      session.sheet = .comments
     case "m1-voice", "m1-voicefail", "m1-review": session.begin(quote, voice: true)
     case "m1-compose", "m1-mention", "m1-mentionfail", "m1-long", "m1-nomatch":
       session.begin(quote)
@@ -565,31 +575,42 @@ struct ReaderSurface<Canvas: View>: View {
   }
 
   private func sheetContainer(_ sheet: ReaderConversation.Sheet) -> some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        panel(sheet)
+    VStack(spacing: 0) {
+      if sheet == .comments, let grace = session.inlineGrace {
+        inlineGraceBanner(grace)
           .padding(.horizontal, 16)
-          .padding(.top, 16)
-          .padding(.bottom, 24)
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 14)
+          .padding(.bottom, 10)
+          .background(OA.surface)
+          .overlay(alignment: .bottom) { OAHairline() }
       }
-      .scrollBounceBehavior(.basedOnSize)
-      .onChange(of: session.scrollToReply, initial: true) { _, target in
-        if let target {
-          proxy.scrollTo(target, anchor: .bottom)
-          session.scrollToReply = nil
+      ScrollViewReader { proxy in
+        ScrollView {
+          panel(sheet)
+            .padding(.horizontal, 16)
+            .padding(.top, sheet == .comments && session.inlineGrace != nil ? 10 : 16)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-      }
-      .onChange(of: session.highlightedThreadID, initial: true) { _, target in
-        if session.sheet == .comments, let target {
-          proxy.scrollTo(target, anchor: .center)
-          session.highlightedThreadID = nil
+        .accessibilityIdentifier("reader-sheet-scroll")
+        .scrollBounceBehavior(.basedOnSize)
+        .onChange(of: session.scrollToReply, initial: true) { _, target in
+          if let target {
+            proxy.scrollTo(target, anchor: .bottom)
+            session.scrollToReply = nil
+          }
         }
-      }
-      .onChange(of: session.sheet) { _, nextSheet in
-        if nextSheet == .comments, let target = session.highlightedThreadID {
-          proxy.scrollTo(target, anchor: .center)
-          session.highlightedThreadID = nil
+        .onChange(of: session.highlightedThreadID, initial: true) { _, target in
+          if session.sheet == .comments, let target {
+            proxy.scrollTo(target, anchor: .center)
+            session.highlightedThreadID = nil
+          }
+        }
+        .onChange(of: session.sheet) { _, nextSheet in
+          if nextSheet == .comments, let target = session.highlightedThreadID {
+            proxy.scrollTo(target, anchor: .center)
+            session.highlightedThreadID = nil
+          }
         }
       }
     }
@@ -748,10 +769,6 @@ struct ReaderSurface<Canvas: View>: View {
       selection: Binding(get: { session.filter }, set: { session.filter = $0 }),
       threads: model.threads
     )
-
-    if let grace = session.inlineGrace {
-      inlineGraceBanner(grace)
-    }
 
     if session.filter == .all && model.canWriteComments {
       HStack(spacing: 9) {
