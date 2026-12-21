@@ -30,6 +30,7 @@ import {
   streamRequests,
 } from "./stream-key-approval.js";
 import {
+  accessPayload,
   askChangePayload,
   attachmentPayload,
   busBinding,
@@ -294,6 +295,7 @@ function privatePageEffect<
     | z.infer<typeof restorePayload>
     | z.infer<typeof undoPayload>
     | z.infer<typeof signaturePayload>
+    | z.infer<typeof accessPayload>
     | z.infer<typeof trashPayload>
     | z.infer<typeof attachmentPayload>
     | z.infer<typeof askChangePayload>
@@ -311,6 +313,10 @@ function privatePageEffect<
       const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
       if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
         conflict();
+      if (row.kind === "assistant_access") {
+        const { executeApprovedAccess } = await import("../ai/access.js");
+        return executeApprovedAccess(env, c.user, row);
+      }
       if (row.kind === "assistant_trash") {
         const { executeApprovedTrash } = await import("../ai/trash.js");
         return executeApprovedTrash(env, c.user, row);
@@ -423,6 +429,7 @@ export const systemEffects = {
   assistant_design_undo: privatePageEffect(undoPayload),
   assistant_record_delete: privatePageEffect(recordPayload),
   assistant_signature: privatePageEffect(signaturePayload),
+  assistant_access: privatePageEffect(accessPayload),
   assistant_trash: privatePageEffect(trashPayload),
   assistant_attachment: privatePageEffect(attachmentPayload),
   assistant_ask_change: privatePageEffect(askChangePayload),

@@ -1029,7 +1029,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("share_artifact", sp),
     (input) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAccess) throw notFound();
+          await t.assistantAccess.apply("share_artifact", input);
+          return ok("Access change applied.", { applied: true });
+        }
         const s = await putShare(env, user, input.id, input, t.exec);
         return ok(
           `${
@@ -1059,7 +1063,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("unshare_artifact", sp),
     (input) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAccess) throw notFound();
+          await t.assistantAccess.apply("unshare_artifact", input);
+          return ok("Access change applied.", { applied: true });
+        }
         await deleteShare(env, user, input.id, input.email);
         return ok(
           `Removed ${input.email}'s share of ${input.id}: ${viewUrl(env, input.id)}`,
@@ -1073,7 +1081,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("set_visibility", sp),
     (input) =>
       guard(async () => {
-        if (t.agent?.hosted || t.agentNow()?.hosted) throw notFound();
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAccess) throw notFound();
+          await t.assistantAccess.apply("set_visibility", input);
+          return ok("Access change applied.", { applied: true });
+        }
         const { id: _, ...p } = input;
         const a = await patch(env, user, input.id, p);
         const line = `${a.id} is now ${a.visibility}: ${viewUrl(env, a.id)}`;

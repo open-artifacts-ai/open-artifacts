@@ -225,8 +225,8 @@ export async function accessLevel(
   return loadAccess(env, c, artifactId, opts);
 }
 
-/** Owner-only scope for private reviews. Recheck grants and revision at write time. */
-export function privateUnfiledPage(user: Member, access: Access) {
+/** Also covers audience changes whose original or final state can be public. */
+export function ownedUnfiledPage(user: Member, access: Access) {
   const a = access.artifact;
   return (
     !access.sealed &&
@@ -234,8 +234,14 @@ export function privateUnfiledPage(user: Member, access: Access) {
     a.attachmentOnly === 0 &&
     a.ownerId === user.id &&
     a.spaceId === user.id &&
-    a.visibility === "private" &&
     a.folderId === null
+  );
+}
+
+/** Owner-only scope for private reviews. Recheck grants and revision at write time. */
+export function privateUnfiledPage(user: Member, access: Access) {
+  return (
+    ownedUnfiledPage(user, access) && access.artifact.visibility === "private"
   );
 }
 

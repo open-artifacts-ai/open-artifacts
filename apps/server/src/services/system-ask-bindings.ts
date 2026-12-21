@@ -19,6 +19,7 @@ import {
   UndoLabelSchema,
 } from "@oa/shared";
 import { z } from "zod";
+import { accessTarget } from "../ai/access-target.js";
 import { attachmentTarget } from "../ai/attachment-target.js";
 import { signatureTarget } from "../ai/signature-target.js";
 import { trashTarget } from "../ai/trash-target.js";
@@ -114,6 +115,16 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const accessPayload = base
+  .extend({
+    source: z.literal("access"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: accessTarget,
+  })
+  .refine((p) => p.pageId !== p.target.page.id);
 export const trashPayload = base
   .extend({
     source: z.literal("trash"),
@@ -194,6 +205,7 @@ const payloadSchema = z.discriminatedUnion("source", [
   undoPayload,
   recordPayload,
   signaturePayload,
+  accessPayload,
   trashPayload,
   attachmentPayload,
   askChangePayload,
@@ -229,6 +241,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  access: {
+    kind: "assistant_access",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   trash: {
     kind: "assistant_trash",
@@ -317,6 +336,7 @@ function binding(
       payload.source === "restore" ||
       payload.source === "undo" ||
       payload.source === "record" ||
+      payload.source === "access" ||
       payload.source === "trash" ||
       payload.source === "signature" ||
       payload.source === "attachment" ||
@@ -468,6 +488,31 @@ export function purgeTime(deletedAt: number) {
     throw new ApiError("conflict", "Invalid restore deadline.");
   return at;
 }
+export function accessBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof accessPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  const { target: t } = input;
+  const question =
+    t.operation === "set_visibility"
+      ? t.after === "public"
+        ? "Make this page public?"
+        : t.after === "team"
+          ? "Set visibility to team?"
+          : "Restrict this page?"
+      : t.after === null
+        ? "Remove direct access?"
+        : t.before
+          ? "Change this member’s role?"
+          : "Give this member access?";
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "access",
+    id: newId(),
+    question,
+  });
+}
 export function trashBinding(
   actorId: string,
   input: Omit<z.infer<typeof trashPayload>, "id" | "source" | "question">,
@@ -597,6 +642,7 @@ export function payloadOf(row: SystemRow): Payload {
       (p.source === "restore" ||
       p.source === "undo" ||
       p.source === "record" ||
+      p.source === "access" ||
       p.source === "trash" ||
       p.source === "signature" ||
       p.source === "attachment" ||
@@ -695,6 +741,27 @@ function undoReview(
   };
 }
 
+function accessReview(
+  p: z.infer<typeof accessPayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["accessReview"]> {
+  const { target: t } = p;
+  const { id, title, version } = t.page;
+  return {
+    page: { id, title, version },
+    workspace: p.workspace,
+    state: reviewState(row),
+    change:
+      t.operation === "set_visibility"
+        ? { kind: "visibility", before: t.before, after: t.after }
+        : {
+            kind: "member",
+            email: t.recipient.email,
+            before: t.before?.grantRole ?? null,
+            after: t.after,
+          },
+  };
+}
 function trashReview(
   p: z.infer<typeof trashPayload>,
   row: SystemRow,
@@ -771,6 +838,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "access" ? { accessReview: accessReview(p, row) } : {}),
     ...(p.source === "trash" ? { trashReview: trashReview(p, row) } : {}),
     ...(p.source === "signature"
       ? {
@@ -852,6 +920,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
         p.source === "restore" ||
         p.source === "undo" ||
         p.source === "record" ||
+        p.source === "access" ||
         p.source === "trash" ||
         p.source === "signature" ||
         p.source === "attachment" ||
@@ -869,6 +938,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
           p.source === "restore" ||
           p.source === "undo" ||
           p.source === "record" ||
+          p.source === "access" ||
           p.source === "trash" ||
           p.source === "signature" ||
           p.source === "attachment" ||

@@ -87,6 +87,9 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "access") {
+    const { canReviewAccess } = await import("../ai/access.js");
+    if (!(await canReviewAccess(c.env, user, p))) missing();
   } else if (p.source === "trash") {
     const { canReviewTrash } = await import("../ai/trash.js");
     if (!(await canReviewTrash(c.env, user, p))) missing();
@@ -145,6 +148,7 @@ export async function getSystemAsk(c: RequestContext, id: string) {
     card.memoryReview?.state === "expired" ||
     card.restoreReview?.state === "expired" ||
     card.undoReview?.state === "expired" ||
+    card.accessReview?.state === "expired" ||
     card.trashReview?.state === "expired" ||
     card.signatureReview?.state === "expired" ||
     card.attachmentReview?.state === "expired" ||
@@ -219,6 +223,7 @@ export async function answerSystemAsk(
     p.source !== "restore" &&
     p.source !== "undo" &&
     p.source !== "record" &&
+    p.source !== "access" &&
     p.source !== "trash" &&
     p.source !== "signature" &&
     p.source !== "attachment" &&
@@ -292,6 +297,7 @@ export async function answerSystemAsk(
       (p.source === "forget" ||
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "access" ||
         p.source === "trash" ||
         p.source === "signature" ||
         p.source === "attachment" ||
@@ -302,15 +308,17 @@ export async function answerSystemAsk(
       if (legacy || source?.decided) conflict();
       if (!p.passkey) {
         const check =
-          p.source === "restore" ||
-          p.source === "undo" ||
-          p.source === "trash" ||
-          p.source === "signature" ||
-          p.source === "attachment" ||
-          p.source === "record" ||
-          p.source === "ask_change"
-            ? (await import("../ai/restore.js")).verifyRestore
-            : (await import("../ai/memory-forget.js")).needsVerification;
+          p.source === "access"
+            ? (await import("../ai/access.js")).verifyAccess
+            : p.source === "restore" ||
+                p.source === "undo" ||
+                p.source === "trash" ||
+                p.source === "signature" ||
+                p.source === "attachment" ||
+                p.source === "record" ||
+                p.source === "ask_change"
+              ? (await import("../ai/restore.js")).verifyRestore
+              : (await import("../ai/memory-forget.js")).needsVerification;
         if (await check(c.env, user)) conflict();
       }
       await checkEffectExpiry(c.env, row, Date.now());
@@ -344,6 +352,7 @@ export async function answerSystemAsk(
       if (
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "access" ||
         p.source === "trash" ||
         p.source === "signature" ||
         p.source === "attachment" ||

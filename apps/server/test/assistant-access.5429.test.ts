@@ -1,8 +1,12 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { HOSTED_AI_DEFAULT_MODEL, newId, R, SystemAskSchema } from "@oa/shared";
 import { expect, it } from "vitest";
+import { proposeAccess } from "../src/ai/access.js";
+import type { AccessName } from "../src/ai/access-target.js";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
@@ -71,6 +75,7 @@ async function pair(hosted = false) {
   return {
     e,
     post,
+    session,
     caller,
     user,
     sessionEpoch,
@@ -518,4 +523,234 @@ it.each([
       .bind(f.pid)
       .first(),
   ).toBeNull();
+});
+async function task(hosted = false) {
+  const f = await pair(hosted);
+  const { e, user, caller, session } = f;
+  const pageId = await f.post("Private task");
+  const ctx: HostedAiToolContext = {
+    user,
+    env: e,
+    caller,
+    agent: hostedAiAgentAttr(),
+    artifactId: pageId,
+    images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+    effects: {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+    },
+  };
+  const propose = (op: AccessName, input: unknown) =>
+    proposeAccess(ctx, op, input);
+  async function stage(op: AccessName, input: unknown) {
+    const result = await propose(op, input);
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/Project|approve_once|@x.com/);
+    const id = await e.DB.prepare(
+      "select id from ask_effects where kind='assistant_access' and actor_id=? and status='pending'",
+    )
+      .bind(user.id)
+      .first<string>("id");
+    if (!id) throw Error();
+    const get = (cookie = session.cookie) =>
+      api(app, R.systemAsk(id), cookie, {}, e);
+    const card = async () => SystemAskSchema.parse(await (await get()).json());
+    const answer = (optionId = "approve_once", cookie = session.cookie) =>
+      api(
+        app,
+        R.systemAskAnswer(id),
+        cookie,
+        { method: "POST", body: { optionId } },
+        e,
+      );
+    return { id, get, card, answer };
+  }
+  return { ...f, ctx, pageId, propose, stage };
+}
+
+it.each([false, true])(
+  "executes only the owner's exact single-use member decisions (hosted=%s)",
+  async (hosted) => {
+    const f = await task(hosted);
+    const a = await f.stage("share_artifact", f.share);
+    expect(f.ctx.effects.workspaceWrites).toBe(1);
+    expect((await a.get(f.member.cookie)).status).toBe(404);
+    expect((await a.answer("approve_once", f.member.cookie)).status).toBe(404);
+    const card = await a.card();
+    expect(card.accessReview).toMatchObject({
+      page: { id: f.pid, title: "Project", version: 1 },
+      change: { kind: "member", before: null, after: "viewer", email: f.email },
+      state: "proposal",
+    });
+    expect(JSON.stringify(card)).not.toContain(f.member.userId);
+    expect(await f.read("share_artifact", f.share)).toMatchObject({
+      before: null,
+    });
+    const responses = await Promise.all([a.answer(), a.answer()]);
+    expect(responses.some((r) => r.ok)).toBe(true);
+    expect((await a.card()).accessReview?.state).toBe("completed");
+    const remove = { id: f.pid, email: f.email };
+    const b = await f.stage("share_artifact", { ...remove, role: "commenter" });
+    expect((await b.card()).accessReview?.change).toMatchObject({
+      before: "viewer",
+      after: "commenter",
+    });
+    expect((await b.answer()).ok).toBe(true);
+    const c = await f.stage("unshare_artifact", remove);
+    expect((await c.card()).accessReview?.change).toMatchObject({
+      before: "commenter",
+      after: null,
+    });
+    expect((await c.answer()).ok).toBe(true);
+    expect((await c.card()).accessReview?.state).toBe("completed");
+    await a.answer();
+    expect(await f.read("share_artifact", f.share)).toMatchObject({
+      before: null,
+    });
+  },
+);
+
+it.each([false, true])(
+  "keeps the receipt private on widening and restricting the audience (hosted=%s)",
+  async (hosted) => {
+    const f = await task(hosted);
+    const a = await f.stage("set_visibility", f.visible);
+    expect((await a.card()).accessReview?.change).toEqual({
+      kind: "visibility",
+      before: "private",
+      after: "public",
+    });
+    expect((await a.answer()).ok).toBe(true);
+    expect((await a.card()).accessReview?.state).toBe("completed");
+    expect((await a.get(f.member.cookie)).status).toBe(404);
+    const b = await f.stage("set_visibility", {
+      ...f.visible,
+      visibility: "private",
+    });
+    expect((await b.card()).accessReview?.change).toMatchObject({
+      before: "public",
+      after: "private",
+    });
+    expect((await b.answer()).ok).toBe(true);
+    expect((await b.card()).accessReview?.state).toBe("completed");
+    expect((await f.read("set_visibility", f.visible))?.before).toBe("private");
+  },
+);
+it("withholds recipient lookup results, deduplicates across task pages and never mutates on Cancel", async () => {
+  const f = await task();
+  const result = await f.propose("share_artifact", {
+    ...f.share,
+    email: "missing@x.com",
+  });
+  expect(f.ctx.effects.workspaceWrites).toBeUndefined();
+  expect(await f.propose("share_artifact", f.share)).toEqual(result);
+  expect(f.ctx.effects.workspaceWrites).toBe(1);
+  f.ctx.artifactId = await f.post("Second task");
+  const a = await f.stage("share_artifact", f.share);
+  expect(f.ctx.effects.workspaceWrites).toBe(1);
+  expect((await a.answer("cancel")).ok).toBe(true);
+  await a.answer();
+  expect((await a.card()).accessReview?.state).toBe("cancelled");
+  expect(await f.read("share_artifact", f.share)).toMatchObject({
+    before: null,
+  });
+  expect(
+    (await f.propose("set_visibility", { ...f.visible, dataWriters: "anyone" }))
+      .ok,
+  ).toBe(false);
+  expect(
+    (await f.propose("share_artifact", { ...f.share, confirm: true })).ok,
+  ).toBe(false);
+  expect(
+    (await f.propose("set_visibility", { ...f.visible, id: f.ctx.artifactId }))
+      .ok,
+  ).toBe(false);
+});
+it("rejects a changed target before dispatch and a shared task before review", async () => {
+  const f = await task();
+  const a = await f.stage("set_visibility", f.visible);
+  await patch(f.e, f.user, f.pid, { title: "Changed" });
+  await a.answer();
+  expect((await a.card()).accessReview?.state).toBe("changed");
+  const b = await f.stage("set_visibility", f.visible);
+  await patch(f.e, f.user, f.pageId, { visibility: "team" });
+  expect((await b.get()).status).toBe(404);
+  expect((await b.answer()).status).toBe(404);
+  expect((await f.read("set_visibility", f.visible))?.before).toBe("private");
+});
+it("requires a fresh decision after passkey enrollment", async () => {
+  const f = await task();
+  const prior = await f.stage("share_artifact", f.share);
+  await f.e.DB.prepare(
+    "insert into passkeys (id,user_id,credential_id,public_key,alg,label,created_at) values(?,?,?,'pk',-7,'key',?)",
+  )
+    .bind(newId(), f.user.id, newId(), Date.now() - 48 * 3600000)
+    .run();
+  expect((await prior.answer()).ok).toBe(false);
+  expect((await prior.answer("cancel")).ok).toBe(true);
+  const a = await f.stage("share_artifact", f.share);
+  expect((await a.card()).ask.confirm).toBe("passkey");
+  expect((await a.answer()).status).toBe(403);
+  expect(await f.read("share_artifact", f.share)).toMatchObject({
+    before: null,
+  });
+});
+
+it("keeps a durable completion receipt when the transaction reply is lost", async () => {
+  const f = await task();
+  const a = await f.stage("share_artifact", f.share);
+  let committing = false,
+    dispatches = 0;
+  f.e.DB = new Proxy(f.e.DB, {
+    get(db, k) {
+      if (k === "prepare")
+        return (sql: string) => {
+          if (sql.includes("__access_cas")) committing = true;
+          return db.prepare(sql);
+        };
+      if (k === "batch")
+        return async (stmts: D1PreparedStatement[]) => {
+          const out = await db.batch(stmts);
+          if (committing) {
+            committing = false;
+            dispatches++;
+            throw new Error("Lost response");
+          }
+          return out;
+        };
+      const v = Reflect.get(db, k, db);
+      return typeof v === "function" ? v.bind(db) : v;
+    },
+  });
+  await a.answer();
+  await a.answer();
+  expect(dispatches).toBe(1);
+
+  expect((await a.card()).accessReview?.state).toBe("completed");
+  expect(await f.read("share_artifact", f.share)).toBeUndefined();
+});
+it("requires every flag to read or approve an access card", async () => {
+  const f = await task();
+  const a = await f.stage("set_visibility", f.visible);
+  const flags = f.e.FLAG_OVERRIDES ?? "";
+  for (const flag of flags.split(",")) {
+    f.e.FLAG_OVERRIDES = flags.replace(flag, flag.replace("true", "false"));
+    expect((await a.get()).status, flag).toBe(404);
+    expect((await a.answer()).status, flag).toBe(404);
+  }
+  f.e.FLAG_OVERRIDES = flags;
+  expect((await a.card()).accessReview?.state).toBe("proposal");
+  expect((await f.read("set_visibility", f.visible))?.before).toBe("private");
+});
+it("refuses expired access proposals without changing visibility", async () => {
+  const f = await task();
+  const a = await f.stage("set_visibility", f.visible);
+  await f.e.DB.prepare("update ask_effects set expires_at=? where id=?")
+    .bind(Date.now() - 1000, a.id)
+    .run();
+  expect((await a.card()).accessReview?.state).toBe("expired");
+  expect((await a.answer()).ok).toBe(false);
+  expect((await f.read("set_visibility", f.visible))?.before).toBe("private");
 });
