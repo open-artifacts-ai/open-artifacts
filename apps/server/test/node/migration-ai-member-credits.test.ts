@@ -66,6 +66,18 @@ it.each([true, false])(
         expect(() => pin.run(2000000, 5001)).toThrow(/CHECK/);
         expect(() => pin.run(-1, 0)).toThrow(/CHECK/);
         expect(pin.run(2000000, 0).changes).toBe(1);
+        db.exec(
+          "INSERT INTO users(id,email,name,role,created_at) VALUES ('member','member@example.com','Member','member',1)",
+        );
+        const assign = db.prepare(
+          "INSERT INTO ai_credit_allocations(scope_id,user_id,remaining_micro_usd,revision,updated_at) VALUES (?,?,?,'v1',1)",
+        );
+        expect(() => assign.run("w", "unknown", 1)).toThrow(/FOREIGN KEY/);
+        expect(() => assign.run("missing", "member", 1)).toThrow(/FOREIGN KEY/);
+        expect(() => assign.run("w", "member", -1)).toThrow(/CHECK/);
+        expect(assign.run("w", "member", 5000).changes).toBe(1);
+        expect(() => assign.run("w", "member", 5000)).toThrow(/UNIQUE/);
+        expect(balances()).toEqual(before);
       }
     } finally {
       db.close();
