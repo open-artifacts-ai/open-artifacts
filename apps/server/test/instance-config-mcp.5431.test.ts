@@ -6,18 +6,20 @@ import {
   TIER3_EXCLUDED_OPERATIONS,
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import {
   executeInstanceConfigTool,
   instanceConfigToolDefinitions,
 } from "../src/ai/instance-config-tools.js";
 import { createApp } from "../src/app.js";
-import { withCap } from "../src/auth/authz.js";
+import { callerOf, withCap } from "../src/auth/authz.js";
 import { stmt } from "../src/db/stmt.js";
 import { pendingSystemRowsByKind, systemRows } from "../src/db/system-asks.js";
 import { offlineFlags } from "../src/flags/index.js";
 import { ApiError } from "../src/http/errors.js";
 import { createServer } from "../src/mcp/server.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   assertNoSecretFields,
   getConnectorHandoff,
@@ -401,8 +403,8 @@ describe("OA Instance Config MCP (#5431)", () => {
       {
         env: envOn,
         user: owner,
-        caller: { kind: "user", user: owner, via: "session", cap: null },
-        agent: { label: "Assistant", product: "Assistant", version: null },
+        caller: mintRequestCaller(callerOf(owner)),
+        agent: hostedAiAgentAttr(),
         images: { add: () => undefined, flush: () => undefined },
         effects: {
           postedComments: [],
@@ -419,7 +421,7 @@ describe("OA Instance Config MCP (#5431)", () => {
         reason: "assistant inherits ceiling",
         requestId: `req_ai_${newId()}`,
       },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(assistantStage.ok).toBe(true);
     expect(assistantStage.output.status).toBe("confirmation_required");
@@ -840,14 +842,14 @@ describe("OA Instance Config MCP (#5431)", () => {
       {
         env: envOff,
         user: ownerA,
-        caller: { kind: "user", user: ownerA, via: "session", cap: null },
-        agent: { label: "Assistant", product: "Assistant", version: null },
+        caller: mintRequestCaller(callerOf(ownerA)),
+        agent: hostedAiAgentAttr(),
         images: { add: () => undefined, flush: () => undefined },
         effects: offEffects,
       } as unknown as Parameters<typeof executeInstanceConfigTool>[0],
       "manage_connectors",
       { action: "stage_custom", bearerToken: "sk-leak-probe" },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(offRes.ok).toBe(false);
     expect(offRes.output.error).toBe("not_found");
@@ -864,8 +866,8 @@ describe("OA Instance Config MCP (#5431)", () => {
     const toolCtx = {
       env: envOn,
       user: ownerA,
-      caller: { kind: "user", user: ownerA, via: "session", cap: null },
-      agent: { label: "Assistant", product: "Assistant", version: null },
+      caller: mintRequestCaller(callerOf(ownerA)),
+      agent: hostedAiAgentAttr(),
       images: { add: () => undefined, flush: () => undefined },
       effects: onEffects,
     } as unknown as Parameters<typeof executeInstanceConfigTool>[0];
@@ -874,7 +876,7 @@ describe("OA Instance Config MCP (#5431)", () => {
       toolCtx,
       "inspect_instance_config",
       { section: "profile" },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(readRes.ok).toBe(true);
     expect(onEffects.workspaceWrites).toBe(0);
@@ -883,7 +885,7 @@ describe("OA Instance Config MCP (#5431)", () => {
       toolCtx,
       "manage_connectors",
       { action: "list" },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(listRes.ok).toBe(true);
     expect(onEffects.workspaceWrites).toBe(0);
@@ -898,7 +900,7 @@ describe("OA Instance Config MCP (#5431)", () => {
         reason: "should fail",
         requestId: `req_fail_${newId()}`,
       },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(failRes.ok).toBe(false);
     expect(onEffects.workspaceWrites).toBe(0);
@@ -913,7 +915,7 @@ describe("OA Instance Config MCP (#5431)", () => {
         reason: "should count write",
         requestId: `req_wr_${newId()}`,
       },
-      { afterRead: false },
+      { afterRead: false, search: false },
     );
     expect(stageRes.ok).toBe(true);
     expect(onEffects.workspaceWrites).toBe(1);

@@ -1,21 +1,25 @@
 import {
   AI_GUARDED_AUTHORING_FLAG,
   AI_WORKSPACE_READS_FLAG,
+  ANALYTICS_MCP_TRACKING_FLAG,
   DESIGN_FIELDS,
   DesignAppearanceSchema,
   DesignApplyChangesSchema,
+  DesignApplyToolSchema,
   DesignFieldSchema,
   DesignLabelSchema,
   HOSTED_AI_FLAG,
-  IdSchema,
   type RuntimeFlags,
 } from "@oa/shared";
 import { z } from "zod";
+import { capOfCaller } from "../auth/authz.js";
 import { ApiError } from "../http/errors.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
+import { createServer } from "../mcp/server.js";
 import { authorizePage, refuseMemoryWrite } from "../page-reads/index.js";
-import { commitDesign, inspectDesign } from "../services/design.js";
+import { inspectDesign } from "../services/design.js";
 import { currentAuthor, unavailable } from "./author-access.js";
+import { callRegisteredTool } from "./mcp-handler.js";
 import type { HostedAiToolContext } from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
@@ -37,14 +41,14 @@ const change = z.strictObject({
 });
 const preview = z.strictObject({
   mode: z.literal("preview"),
-  id: IdSchema,
-  baseVersion: z.int().min(1),
+  id: DesignApplyToolSchema.shape.id,
+  baseVersion: z.int().min(1).max(999_999_999),
   changes: z.array(change).min(1).max(8),
 });
 const apply = z.strictObject({
   mode: z.literal("apply"),
-  id: IdSchema,
-  previewId: z.uuid(),
+  id: DesignApplyToolSchema.shape.id,
+  previewId: DesignApplyToolSchema.shape.requestId,
 });
 const args = z.discriminatedUnion("mode", [preview, apply]);
 const { $schema: _, ...parameters } = z.toJSONSchema(
@@ -82,6 +86,7 @@ const previews = new WeakMap<
   {
     id: string;
     owner: string;
+    epoch: number;
     command: z.infer<typeof DesignApplyChangesSchema>;
   }
 >();
@@ -99,7 +104,13 @@ export async function designWrite(
   previews.delete(ctx);
   const { env } = ctx;
   const { fresh, flags } = await currentAuthor(ctx);
-  if (!enabled(flags)) throw unavailable();
+  if (
+    !enabled(flags) ||
+    !ctx.agent.hosted ||
+    capOfCaller(ctx.caller) !== null ||
+    capOfCaller(fresh.caller) !== null
+  )
+    throw unavailable();
   const input = args.parse(raw);
   const { id } = input;
   const { caller, user } = fresh;
@@ -115,22 +126,52 @@ export async function designWrite(
       !pending ||
       pending.id !== id ||
       pending.owner !== user.id ||
+      pending.epoch !== fresh.sessionEpoch ||
       pending.command.requestId !== input.previewId ||
       pending.command.baseVersion !== proof.artifact.currentVersion
     )
       throw changed();
-    const result = await commitDesign(
+    let claimed = false;
+    let receipt: { id: string; version: number; url: string } | undefined;
+    const server = createServer({
       env,
-      caller,
+      user,
+      sessionEpoch: fresh.sessionEpoch,
+      agent: ctx.agent,
+      exec: ctx.exec,
+      flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+      assistantDesign: {
+        async claim(target, command) {
+          if (
+            claimed ||
+            target !== id ||
+            JSON.stringify(command) !== JSON.stringify(pending.command)
+          )
+            throw changed();
+          claimed = true;
+          const current = await currentAuthor(ctx);
+          if (
+            !enabled(current.flags) ||
+            current.fresh.user.id !== pending.owner ||
+            current.fresh.sessionEpoch !== pending.epoch ||
+            capOfCaller(current.fresh.caller) !== null
+          )
+            throw unavailable();
+          return current.fresh.caller;
+        },
+        committed({ version, url }) {
+          // Account for the saved version even if response formatting fails.
+          receipt = { id, version, url };
+          ctx.effects.published.push(receipt);
+        },
+      },
+    });
+    await callRegisteredTool(server, "design_apply", {
       id,
-      pending.command,
-      ctx.agent,
-      ctx.exec,
-      { exactBase: true },
-    );
-    const { version, url } = result;
-    ctx.effects.published.push({ id, version, url });
-    return { id, version, url, applied: true };
+      ...pending.command,
+    });
+    if (!receipt) throw changed();
+    return { ...receipt, applied: true };
   }
   const snapshot = await inspectDesign(env, caller, id);
   if (snapshot.version !== input.baseVersion) throw changed();
@@ -194,7 +235,7 @@ export async function designWrite(
     baseVersion: snapshot.version,
     changes: diff.map(({ before: _, ...rest }) => rest),
   });
-  previews.set(ctx, { id, owner: user.id, command });
+  previews.set(ctx, { id, owner: user.id, epoch: fresh.sessionEpoch, command });
   return {
     id,
     baseVersion: snapshot.version,

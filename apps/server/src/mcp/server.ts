@@ -8,6 +8,7 @@ import {
   type Comment,
   type DataDoc,
   type DataLimitEnv,
+  type DesignFieldApply,
   dataLimits,
   type EditCommentInput,
   MCP_PATH,
@@ -102,6 +103,11 @@ export type McpContext = {
   tokenScope?: TokenScope;
   /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
   oauthScopes?: readonly string[];
+  /** Server-only, single invocation binding for hosted configuration calls. */
+  assistantConfig?: {
+    claim(name: string): Promise<{ afterRead: boolean }>;
+    committed(): void;
+  };
   /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
   credential?: MemoryCredential;
   /** Server-bound revision of the member's Assistant grant. Never from MCP arguments. */
@@ -110,6 +116,11 @@ export type McpContext = {
   linkKind?: string;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
+  /** Server-owned one-use Design preview. Never populated by MCP arguments. */
+  assistantDesign?: {
+    claim(id: string, command: DesignFieldApply): Promise<RequestCaller>;
+    committed(receipt: { id: string; version: number; url: string }): void;
+  };
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
   desktopProof?: DesktopProofKey;

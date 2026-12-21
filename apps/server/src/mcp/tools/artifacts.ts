@@ -395,19 +395,26 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     "design_apply",
     toolConfig("design_apply", sp),
     ({ id, ...input }) =>
-      guard(async () =>
-        ok(
-          DESIGN_APPLY_RESULT,
-          await commitDesign(
-            env,
-            t.caller,
-            id,
-            DesignApplySchema.parse(input),
-            t.agentNow(),
-            t.exec,
-          ),
-        ),
-      ),
+      guard(async () => {
+        const command = DesignApplySchema.parse(input);
+        const preview = t.agent?.hosted ? t.assistantDesign : undefined;
+        let caller = t.caller;
+        if (t.agent?.hosted) {
+          if (!preview || !("changes" in command)) throw notFound();
+          caller = await preview.claim(id, command);
+        }
+        const result = await commitDesign(
+          env,
+          caller,
+          id,
+          command,
+          t.agentNow(),
+          t.exec,
+          preview ? { exactBase: true } : undefined,
+        );
+        preview?.committed(result);
+        return ok(DESIGN_APPLY_RESULT, result);
+      }),
   );
   server.registerTool(
     "design_undo",

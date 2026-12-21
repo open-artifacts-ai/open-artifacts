@@ -1,21 +1,24 @@
 import {
-  InspectInstanceConfigInputSchema,
-  ManageConnectorsInputSchema,
+  AI_CONNECTORS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
+  ANALYTICS_MCP_TRACKING_FLAG,
+  HOSTED_AI_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
-  ProposeInstanceChangeInputSchema,
   type RuntimeFlags,
 } from "@oa/shared";
 import { z } from "zod";
-import { ApiError } from "../http/errors.js";
+import { createServer } from "../mcp/server.js";
 import { TOOL_DEFS } from "../mcp/tool-defs.js";
+import { sameConfigActor } from "../page-reads/index.js";
+import { assertNoSecretFields } from "../services/instance-config.js";
+import { currentAuthor, unavailable } from "./author-access.js";
+import { callRegisteredTool } from "./mcp-handler.js";
+import { inlineParameters } from "./tool-catalog.js";
 import {
-  assertNoSecretFields,
-  inspectInstanceConfig,
-  isInstanceConfigEnabled,
-  manageConnectors,
-  proposeInstanceChange,
-} from "../services/instance-config.js";
-import type { HostedAiToolContext, HostedAiToolOutcome } from "./tools.js";
+  framedToolResult,
+  type HostedAiToolContext,
+  type HostedAiToolOutcome,
+} from "./tools.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 
 export const INSTANCE_CONFIG_TOOL_NAMES = [
@@ -35,27 +38,6 @@ export function isInstanceConfigTool(
   return NAME_SET.has(name);
 }
 
-/** Recursively strip JSON Schema draft metadata and forbidden provider keywords. */
-function cleanSchema(node: unknown): Record<string, unknown> {
-  if (!node || typeof node !== "object" || Array.isArray(node)) {
-    return {};
-  }
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-    if (k === "$schema") continue;
-    if (Array.isArray(v)) {
-      out[k] = v.map((item) =>
-        item && typeof item === "object" ? cleanSchema(item) : item,
-      );
-    } else if (v && typeof v === "object") {
-      out[k] = cleanSchema(v);
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
 /**
  * Single-registry tool definitions for built-in @Assistant (#5431, #5429).
  * Derived directly from canonical `TOOL_DEFS` in `mcp/tool-defs.ts` and
@@ -64,7 +46,7 @@ function cleanSchema(node: unknown): Record<string, unknown> {
 export function instanceConfigToolDefinitions(
   flags: RuntimeFlags | null | undefined,
 ): AiToolDefinition[] {
-  if (!flags?.[MCP_INSTANCE_CONFIG_FLAG]) return [];
+  if (!flags?.[MCP_INSTANCE_CONFIG_FLAG] || !flags[HOSTED_AI_FLAG]) return [];
   return INSTANCE_CONFIG_TOOL_NAMES.map((name) => {
     const def = TOOL_DEFS.find((d) => d.name === name);
     if (!def) throw new Error(`Missing canonical TOOL_DEFS entry for ${name}`);
@@ -77,7 +59,7 @@ export function instanceConfigToolDefinitions(
       function: {
         name: def.name,
         description: def.description,
-        parameters: cleanSchema(raw),
+        parameters: inlineParameters(raw),
       },
     };
   });
@@ -88,81 +70,93 @@ export async function executeInstanceConfigTool(
   ctx: HostedAiToolContext,
   toolName: string,
   rawArgs: Record<string, unknown>,
-  opts: { afterRead: boolean },
+  opts: { afterRead: boolean; search: boolean },
 ): Promise<HostedAiToolOutcome> {
+  const denied: HostedAiToolOutcome = {
+    ok: false,
+    output: {
+      error: "not_found",
+      message:
+        "Configuration unavailable. Check your access and the tool arguments.",
+    },
+  };
+  let committed = false;
+  const withheld = (): HostedAiToolOutcome =>
+    committed
+      ? {
+          ok: false,
+          output: {
+            error: "receipt_unavailable",
+            message:
+              "The request was processed. Check its status before taking any further action. Do not retry.",
+          },
+        }
+      : denied;
+  if (!isInstanceConfigTool(toolName) || !ctx.agent.hosted) return denied;
   try {
-    // Flag check FIRST so disabled instances leak zero validation or secret-field details.
-    if (!(await isInstanceConfigEnabled(ctx.env, ctx.exec, ctx.user))) {
-      throw new ApiError(
-        "not_found",
-        "Instance configuration tools are not enabled on this instance.",
-      );
-    }
+    const { env, agent, exec } = ctx;
+    const { fresh, flags } = await currentAuthor(ctx);
+    if (
+      !flags[HOSTED_AI_FLAG] ||
+      !flags[MCP_INSTANCE_CONFIG_FLAG] ||
+      flags[AI_TOOL_SEARCH_FLAG] !== opts.search ||
+      !sameConfigActor(ctx.caller, fresh.user)
+    )
+      return denied;
+    // Check raw keys before the SDK has an opportunity to strip unknown fields.
     assertNoSecretFields(rawArgs);
-    const callOpts = {
-      exec: ctx.exec,
-      afterRead: opts.afterRead,
-      isBuiltinAssistant: true,
+    const connectors =
+      toolName === "manage_connectors" ||
+      (toolName === "inspect_instance_config" &&
+        rawArgs.section === "connectors");
+    const verify = async () => {
+      const live = await currentAuthor(ctx);
+      if (
+        !live.flags[HOSTED_AI_FLAG] ||
+        !live.flags[MCP_INSTANCE_CONFIG_FLAG] ||
+        live.flags[AI_TOOL_SEARCH_FLAG] !== flags[AI_TOOL_SEARCH_FLAG] ||
+        (connectors &&
+          live.flags[AI_CONNECTORS_FLAG] !== flags[AI_CONNECTORS_FLAG]) ||
+        live.fresh.sessionEpoch !== fresh.sessionEpoch ||
+        !sameConfigActor(ctx.caller, live.fresh.user)
+      )
+        throw unavailable();
     };
-    switch (toolName) {
-      case "inspect_instance_config": {
-        const parsed = InspectInstanceConfigInputSchema.safeParse(rawArgs);
-        if (!parsed.success) {
-          throw new ApiError("bad_request", "Invalid inspection arguments.");
-        }
-        return {
-          ok: true,
-          output: await inspectInstanceConfig(
-            ctx.env,
-            ctx.user,
-            parsed.data,
-            callOpts,
-          ),
-        };
-      }
-      case "manage_connectors": {
-        const parsed = ManageConnectorsInputSchema.safeParse(rawArgs);
-        if (!parsed.success) {
-          throw new ApiError("bad_request", "Invalid connector arguments.");
-        }
-        const output = await manageConnectors(
-          ctx.env,
-          ctx.user,
-          parsed.data,
-          callOpts,
-        );
-        if (parsed.data.action !== "list") {
+    let claimed = false;
+    const server = createServer({
+      env,
+      agent,
+      exec,
+      user: fresh.user,
+      sessionEpoch: fresh.sessionEpoch,
+      flags: { ...flags, [ANALYTICS_MCP_TRACKING_FLAG]: false },
+      assistantConfig: {
+        async claim(name) {
+          if (claimed || name !== toolName) throw unavailable();
+          claimed = true;
+          await verify();
+          return { afterRead: opts.afterRead };
+        },
+        committed() {
+          if (committed) return;
+          committed = true;
           ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
-        }
-        return { ok: true, output };
-      }
-      case "propose_instance_change": {
-        const parsed = ProposeInstanceChangeInputSchema.safeParse(rawArgs);
-        if (!parsed.success) {
-          throw new ApiError(
-            "bad_request",
-            "Invalid configuration change arguments.",
-          );
-        }
-        const output = await proposeInstanceChange(
-          ctx.env,
-          ctx.user,
-          parsed.data,
-          callOpts,
-        );
-        ctx.effects.workspaceWrites = (ctx.effects.workspaceWrites ?? 0) + 1;
-        return { ok: true, output };
-      }
-      default:
-        throw new ApiError("not_found", "Unknown configuration tool.");
-    }
-  } catch (e) {
-    if (e instanceof ApiError) {
-      return { ok: false, output: { error: e.code, message: e.message } };
-    }
-    return {
-      ok: false,
-      output: { error: "internal", message: "Configuration tool failed." },
-    };
+        },
+      },
+    });
+    const result = await callRegisteredTool(server, toolName, rawArgs);
+    if (!claimed || !result?.structuredContent) return withheld();
+    await verify();
+    const data = { ...result.structuredContent } as Record<string, unknown>;
+    delete data.notices;
+    return framedToolResult(
+      toolName,
+      data,
+      data.status === "confirmation_required" && data.confirm === "passkey"
+        ? { status: data.status, confirm: data.confirm }
+        : {},
+    );
+  } catch {
+    return withheld();
   }
 }

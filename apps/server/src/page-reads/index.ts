@@ -467,6 +467,7 @@ export {
   pauseHostedAi,
   type HostedAiStatusFrame,
   mintHostedAiJobCaller,
+  sameConfigActor,
   readLiveDocText,
 } from "./hosted-ai.js";
 export {

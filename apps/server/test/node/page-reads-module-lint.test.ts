@@ -367,6 +367,7 @@ const API = [
   "memoryForgetTarget",
   "memoryItemForAlwaysOnToggle",
   "mintHostedAiJobCaller",
+  "sameConfigActor",
   "watchTask",
   "watchTasks",
   "widenBounds",
