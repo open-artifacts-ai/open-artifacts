@@ -60,7 +60,7 @@ import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
-import { BUS_TEXT_LIMIT, BusSend, MAX_BUS_SENDS } from "./bus.js";
+import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
 import { mentionReceipt, resolveRequestedMention } from "./comment-mentions.js";
 import { updateRecord } from "./data-authoring.js";
 import { designWrite } from "./design-tools.js";
@@ -142,7 +142,7 @@ export type HostedAiToolContext = {
   mention?: Awaited<ReturnType<typeof resolveRequestedMention>>;
   images: TurnImages;
   effects: HostedAiToolSideEffects;
-  bus?: { attempts: number; sent: number };
+  bus?: { attempts: number; sent: number; replace?: boolean };
 };
 
 export type HostedAiToolOutcome = {
@@ -221,6 +221,7 @@ const { $schema: _docSchema, ...docParameters } = z.toJSONSchema(docToolInput, {
 export function hostedAiToolDefinitions(
   bus = true,
   mentionKey?: string,
+  replace = false,
 ): AiToolDefinition[] {
   const peers: AiToolDefinition[] = [
     {
@@ -242,16 +243,7 @@ export function hostedAiToolDefinitions(
         name: "send_message",
         description:
           "Coordinate work with a listed peer on the user's behalf. Use to_namespace for duplicate names. Never send acknowledgments, secrets or approvals.",
-        parameters: {
-          type: "object",
-          properties: {
-            to: { type: "string" },
-            to_namespace: { type: "string" },
-            text: { type: "string", maxLength: BUS_TEXT_LIMIT },
-          },
-          required: ["to", "text"],
-          additionalProperties: false,
-        },
+        parameters: sendParameters(replace),
       },
     },
   ];
@@ -848,6 +840,11 @@ export async function executeHostedAiTool(
         if (name === "send_message" && ++bus.attempts > MAX_BUS_SENDS)
           return { ok: false, output: { error: "send_limit" } };
         const input = name === "send_message" ? BusSend.parse(rawArgs) : null;
+        if (
+          input?.replace_key !== undefined &&
+          (!bus.replace || !artifactId || !threadId)
+        )
+          return unavailable;
         try {
           const agent = assistant(ctx.env, ctx.user.id);
           if (!input) {
