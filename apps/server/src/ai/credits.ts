@@ -62,6 +62,7 @@ import {
   MEMBER_RESERVATION,
   MEMBER_SETTLEMENT,
   memberCreditsEnabled,
+  RECONCILE_PREPAID,
 } from "./member-credits.js";
 import { models } from "./models.js";
 
@@ -892,11 +893,20 @@ const POOLED_RESERVATION = `
   SELECT ?1, ?2, ?3, ?4, ?5, MIN(?6, available), 'active', ?7, ?8
   FROM balance WHERE available > 0`;
 
+// A pooled job can finish after a plan change or a flag rollback. Its
+// estimate may have expired or be too small. Never charge through live
+// member holds. Monthly holds protect their period, prepaid spans periods.
 const POOLED_SETTLEMENT = `
-  WITH balance AS (
-    SELECT MIN(?7, MAX(0, COALESCE(al.granted_micro_usd - al.used_micro_usd, 0))) AS monthly,
-      COALESCE(ac.prepaid_balance_micro_usd, 0) AS prepaid
-    FROM ai_credit_reservations r
+  WITH held AS (
+    SELECT COALESCE(SUM(CASE WHEN h.period_key=r.period_key THEN
+      h.reserved_micro_usd-h.held_prepaid_micro_usd ELSE 0 END),0) AS included,
+      COALESCE(SUM(h.held_prepaid_micro_usd),0) AS prepaid
+    FROM ai_credit_reservations r JOIN ai_credit_reservations h ON h.scope_id=r.scope_id
+    WHERE r.id=?11 AND h.state='active' AND h.expires_at>?10 AND h.member_limit_micro_usd IS NOT NULL
+  ), balance AS (
+    SELECT MIN(?7, MAX(0, COALESCE(al.granted_micro_usd - al.used_micro_usd, 0) - held.included)) AS monthly,
+      MAX(0,COALESCE(ac.prepaid_balance_micro_usd, 0) - held.prepaid) AS prepaid
+    FROM ai_credit_reservations r CROSS JOIN held
     LEFT JOIN ai_credit_allowances al ON al.scope_id = r.scope_id AND al.period_key = r.period_key
     LEFT JOIN ai_credit_accounts ac ON ac.scope_id = r.scope_id
     WHERE r.id = ?11
@@ -1208,7 +1218,7 @@ export function createHostedAiMeter(
       //    insert the immutable ledger row only for active or expired holds.
       // 2. Apply exact included delta to ai_credit_allowances.
       // 3. Apply exact prepaid delta to ai_credit_accounts (never below 0).
-      // 4. Decrement the member share, if any, using the same ledger row.
+      // 4. Debit the member or reconcile a pooled shortfall using the new row.
       // 5. Mark reservation 'settled'.
       const batch = await env.DB.batch([
         env.DB.prepare(
@@ -1266,16 +1276,18 @@ export function createHostedAiMeter(
                WHERE id = ?1 AND prepaid_delta_micro_usd < 0
              )`,
         ).bind(ledgerId, now, reservation.scope_id),
-        ...(memberMetered
-          ? [
-              env.DB.prepare(MEMBER_DEBIT).bind(
-                ledgerId,
-                now,
-                reservation.scope_id,
-                reservation.user_id,
-              ),
-            ]
-          : []),
+        memberMetered
+          ? env.DB.prepare(MEMBER_DEBIT).bind(
+              ledgerId,
+              now,
+              reservation.scope_id,
+              reservation.user_id,
+            )
+          : env.DB.prepare(RECONCILE_PREPAID).bind(
+              reservation.scope_id,
+              ledgerId,
+              now,
+            ),
         env.DB.prepare(
           `UPDATE ai_credit_reservations
            SET state = 'settled', settled_at = ?1
@@ -1566,7 +1578,10 @@ export interface CreditPrepaidTopUpInput {
    */
   enforceAutoReloadCap?: boolean;
   metadata?: Record<string, unknown>;
+  /** Effective purchase timestamp for the immutable ledger and billing month. */
   now?: number;
+  /** Live ingestion time for deciding which reservations are still active. */
+  reconcileNow?: number;
 }
 
 export interface CreditPrepaidTopUpResult {
@@ -1591,6 +1606,7 @@ export async function creditPrepaidTopUp(
 ): Promise<CreditPrepaidTopUpResult> {
   const scopeId = input.scopeId ?? DEFAULT_CREDIT_SCOPE;
   const now = input.now ?? Date.now();
+  const reconcileNow = input.reconcileNow ?? now;
   const periodKey = utcPeriodKey(now);
   const kind = input.kind ?? "prepaid_topup";
   const chargeMicroUsd = input.packUsd * MICRO_USD_PER_USD;
@@ -1693,6 +1709,7 @@ export async function creditPrepaidTopUp(
         now,
       ),
       insertLedgerStmt,
+      env.DB.prepare(RECONCILE_PREPAID).bind(scopeId, ledgerId, reconcileNow),
       env.DB.prepare(
         `UPDATE ai_credit_accounts
          SET prepaid_balance_micro_usd = prepaid_balance_micro_usd + ?1,
@@ -1826,6 +1843,7 @@ export async function creditPrepaidTopUp(
       metaJson,
       now,
     ),
+    env.DB.prepare(RECONCILE_PREPAID).bind(scopeId, ledgerId, reconcileNow),
     env.DB.prepare(
       `UPDATE ai_credit_accounts
        SET prepaid_balance_micro_usd = prepaid_balance_micro_usd + ?1,

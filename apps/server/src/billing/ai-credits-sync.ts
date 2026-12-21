@@ -212,6 +212,7 @@ export async function ingestConfirmedAiTopups(
         ...(grant.eventId ? { eventId: grant.eventId } : {}),
       },
       now: grant.createdAt ?? now,
+      reconcileNow: now,
     });
     if (res.credited) {
       appliedCount++;
