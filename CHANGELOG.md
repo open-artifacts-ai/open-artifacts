@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.575.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.574.0...v0.575.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** replace pending peer updates within one Assistant thread ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5468](https://github.com/open-artifacts-ai/open-artifacts/issues/5468)) ([d29b24d](https://github.com/open-artifacts-ai/open-artifacts/commit/d29b24df5a41cbc9c17283d963c488c7ddbf4527))
+
 ## [0.574.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.573.0...v0.574.0) (2026-12-21)
 
 
