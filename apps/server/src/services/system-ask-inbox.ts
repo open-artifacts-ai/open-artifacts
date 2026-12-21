@@ -98,7 +98,7 @@ export async function systemInboxItems(
     canConnect(user)
       ? runtimeFlags(env, user, undefined, { allowStale: false })
           .then(async (flags) => {
-            const [memory, restores] = await Promise.all([
+            const [memory, restores, undos] = await Promise.all([
               forgetAvailable(flags)
                 ? pendingSystemRowsByKind(
                     env,
@@ -116,19 +116,30 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
+              restoreAvailable(flags, "undo")
+                ? pendingSystemRowsByKind(
+                    env,
+                    user.id,
+                    "assistant_design_undo",
+                    now,
+                    MAX_PENDING_REVISIONS,
+                  ).catch(() => [])
+                : [],
             ]);
             const visible = await Promise.all(
-              restores.map(async (row) => {
-                try {
-                  const p = payloadOf(row);
-                  return p.source === "restore" &&
-                    (await canReviewRestore(env, user, p))
-                    ? [row]
-                    : [];
-                } catch {
-                  return [];
-                }
-              }),
+              [...restores, ...undos]
+                .slice(0, MAX_PENDING_REVISIONS)
+                .map(async (row) => {
+                  try {
+                    const p = payloadOf(row);
+                    return (p.source === "restore" || p.source === "undo") &&
+                      (await canReviewRestore(env, user, p))
+                      ? [row]
+                      : [];
+                  } catch {
+                    return [];
+                  }
+                }),
             );
             return [...memory, ...visible.flat()];
           })
