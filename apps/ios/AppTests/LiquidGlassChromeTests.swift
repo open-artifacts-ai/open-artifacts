@@ -41,8 +41,9 @@ final class LiquidGlassChromeTests: XCTestCase {
 
     let accessible = sample
       .environment(\.dynamicTypeSize, .accessibility3)
-      .environment(\.colorSchemeContrast, .increased)
-    let accessibleSize = UIHostingController(rootView: accessible).sizeThatFits(in: CGSize(width: 390, height: 400))
+    let accessibleHost = UIHostingController(rootView: accessible)
+    accessibleHost.traitOverrides.accessibilityContrast = .high
+    let accessibleSize = accessibleHost.sizeThatFits(in: CGSize(width: 390, height: 400))
     XCTAssertGreaterThanOrEqual(accessibleSize.height, standardSize.height)
   }
 
