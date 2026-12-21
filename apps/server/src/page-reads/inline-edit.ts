@@ -282,6 +282,7 @@ export interface SignatureRequestCreateParams {
   message: string | null;
   consentTextVersion: string;
   now: number;
+  review?: { sql: string; params: unknown[] };
 }
 
 /**
@@ -418,7 +419,7 @@ export function buildSignatureRequestCreateStmts(
             WHERE artifact_id = ?2
               AND version = ?4
               AND manifest = ?10
-          )`,
+          ) ${params.review ? "AND (" + params.review.sql + ")" : ""}`,
         )
         .bind(
           requestId,
@@ -431,6 +432,7 @@ export function buildSignatureRequestCreateStmts(
           consentTextVersion,
           now,
           manifestJson,
+          ...(params.review?.params ?? []),
         ),
       freezeVersionStmt,
     ],

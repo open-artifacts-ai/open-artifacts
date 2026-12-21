@@ -1,9 +1,19 @@
 import { env } from "cloudflare:workers";
-import { newId } from "@oa/shared";
+import {
+  type CommentList,
+  HOSTED_AI_DEFAULT_MODEL,
+  newId,
+  R,
+  SystemAskSchema,
+} from "@oa/shared";
 import { expect, it, vi } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import { proposeSignature } from "../src/ai/signature.js";
 import { signaturePreview } from "../src/ai/signature-preview.js";
+import type { HostedAiToolContext } from "../src/ai/tools.js";
+import { createApp } from "../src/app.js";
 import { canReviewSignatureWithdrawal } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import {
@@ -16,8 +26,11 @@ import { runtimeFlags } from "../src/flags/index.js";
 import { createServer } from "../src/mcp/server.js";
 import { mintHostedAiJobCaller } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
+import { registerBegin, registerFinish } from "../src/services/passkeys.js";
 import { putShare } from "../src/services/shares.js";
-import { login } from "./helpers.js";
+import { standaloneSources } from "../src/services/system-ask-inbox.js";
+import { api, login } from "./helpers.js";
+import { FakeAuthenticator } from "./passkey-helper.js";
 
 const flags =
   "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,ai.workspace_reads=true,asks.system=true,artifacts.esigning=true";
@@ -25,13 +38,16 @@ const markup =
   '<p data-oa-sign data-sign-name="Alex &amp; Pat" data-sign-email="Alex@example.com"></p><p data-oa-sign data-sign-name="Bob" data-sign-email="bob@example.com" data-sign-role="witness" data-sign-org="Group"></p>';
 const party = { name: "Alex", email: "Alex@example.com", role: "signer" };
 async function fixture(hosted = false, comments = true) {
-  const send = vi.fn();
+  const send = vi.fn(async (_message: { to: string }) => ({
+    messageId: "stub",
+  }));
   const e = {
     ...env,
     FLAG_OVERRIDES: flags,
     HOSTED: hosted ? "1" : undefined,
     TIER: hosted ? "team" : undefined,
     PLAN: "paid",
+    EMAIL_FROM: "sender@example.com",
     EMAIL: { send },
   } as Env;
   const session = await login(`sign-${newId()}@example.com`, "member");
@@ -67,7 +83,18 @@ async function fixture(hosted = false, comments = true) {
       name,
       { id, ...args },
     );
-  return { e, user, caller, send, id, scope, review, withdraw, unbound };
+  return {
+    e,
+    session,
+    user,
+    caller,
+    send,
+    id,
+    scope,
+    review,
+    withdraw,
+    unbound,
+  };
 }
 it.each([true, false])(
   "previews all recipients in order without creating a signing request (hosted=%s)",
@@ -199,4 +226,285 @@ it("requires every flag, comments and bounded file reads", async () => {
     await expect(
       computeVersionContentHash(f.e, f.caller, f.id, 1, budget),
     ).rejects.toThrow("too large");
+});
+const app = createApp();
+async function decision(hosted = false) {
+  const f = await fixture(hosted);
+  const { e, session, user, caller, id } = f;
+  const ctx: HostedAiToolContext = {
+    user,
+    env: e,
+    caller,
+    agent: hostedAiAgentAttr(),
+    artifactId: id,
+    images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+    effects: {
+      postedComments: [],
+      published: [],
+      editedDocs: [],
+      savedMemories: 0,
+    },
+  };
+  const propose = (extra: object = {}) =>
+    proposeSignature(
+      ctx,
+      "requestId" in extra
+        ? "withdraw_signature_request"
+        : "request_signatures",
+      { id, ...extra },
+    );
+  async function stage(extra: object = {}) {
+    const result = await propose(extra);
+    expect(result).toMatchObject({
+      ok: true,
+      output: { status: "confirmation_required" },
+    });
+    expect(JSON.stringify(result)).not.toMatch(
+      /Private page|example.com|Contract/,
+    );
+    const reviewId = await e.DB.prepare(
+      "select id from ask_effects where kind='assistant_signature' and actor_id=? and status='pending'",
+    )
+      .bind(user.id)
+      .first<string>("id");
+    if (!reviewId) throw Error();
+    const get = (cookie = session.cookie) =>
+      api(app, R.systemAsk(reviewId), cookie, {}, e);
+    const card = async () => SystemAskSchema.parse(await (await get()).json());
+    const answer = (optionId = "approve_once", cookie = session.cookie) =>
+      api(
+        app,
+        R.systemAskAnswer(reviewId),
+        cookie,
+        { method: "POST", body: { optionId } },
+        e,
+      );
+    return { get, card, answer, reviewId };
+  }
+  const requests = async () =>
+    (await listSignatureRequests(e, caller, id, 1)).requests;
+  return { ...f, ctx, propose, stage, requests };
+}
+it.each([false, true])(
+  "separates creation, sending and withdrawal with owner-only decisions (hosted=%s)",
+  async (hosted) => {
+    const f = await decision(hosted);
+    const a = await f.stage();
+    expect(f.ctx.effects.workspaceWrites).toBe(1);
+    expect((await f.propose()).ok).toBe(false);
+    expect(await f.requests()).toEqual([]);
+    expect((await f.unbound("list_comments"))?.structuredContent).toMatchObject(
+      { threads: [] },
+    );
+    expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+    const card = await a.card();
+    expect(card.signatureReview).toMatchObject({
+      state: "proposal",
+      requestId: null,
+      title: null,
+      message: null,
+      parties: [{ email: "alex@example.com" }, { email: "bob@example.com" }],
+    });
+    const other = await login(`${newId()}@example.com`, "member");
+    expect((await a.get(other.cookie)).status).toBe(404);
+    expect((await a.answer("approve_once", other.cookie)).status).toBe(404);
+    const answers = await Promise.all([a.answer(), a.answer()]);
+    expect(answers.some((r) => r.ok)).toBe(true);
+    expect((await a.card()).signatureReview?.state).toBe("completed");
+    const requests = await f.requests();
+    expect(requests).toHaveLength(1);
+    const r = requests[0];
+    if (!r) throw Error();
+    expect(r.status).toBe("pending");
+    expect(a.reviewId).not.toContain(r.id);
+    expect(r.parties.map((p) => p.email)).toEqual([
+      "alex@example.com",
+      "bob@example.com",
+    ]);
+    const posted = (await f.unbound("list_comments"))?.structuredContent;
+    expect(posted).toMatchObject({
+      threads: [
+        {
+          comments: [
+            {
+              body: expect.stringContaining(
+                "alex@example.com\nbob@example.com",
+              ),
+              ask: {
+                question: expect.stringContaining(r.contentHash),
+                options: [
+                  { label: "Send invitations" },
+                  { label: "Keep unsent" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(f.send).not.toHaveBeenCalled();
+    const cancel = await f.stage({ requestId: r.id });
+    expect((await cancel.answer("cancel")).ok).toBe(true);
+    expect((await f.requests())[0]?.status).toBe("pending");
+    const b = await f.stage({ requestId: r.id });
+    expect((await b.card()).signatureReview?.requestId).toBe(r.id);
+    expect((await b.answer()).ok).toBe(true);
+    expect((await b.card()).signatureReview?.state).toBe("completed");
+    expect((await f.requests())[0]?.status).toBe("withdrawn");
+    expect((await a.answer()).ok).toBe(true);
+    expect((await b.answer()).ok).toBe(true);
+    expect(await f.requests()).toHaveLength(1);
+    expect(f.send).not.toHaveBeenCalled();
+  },
+);
+it("refuses stale content, epoch, foreign pages and unsafe proposals", async () => {
+  const f = await decision();
+  expect((await f.propose({ id: newId() })).ok).toBe(false);
+  expect((await f.propose({ message: "token: secret" })).ok).toBe(false);
+  const a = await f.stage({
+    title: "Contract",
+    message: "Line one\nLine two",
+    parties: [party],
+  });
+  expect((await a.card()).signatureReview).toMatchObject({
+    title: "Contract",
+    message: "Line one\nLine two",
+    parties: [{ email: "alex@example.com" }],
+  });
+  await f.e.DB.prepare("update artifacts set title='Changed' where id=?")
+    .bind(f.id)
+    .run();
+  expect((await a.answer()).ok).toBe(true);
+  expect((await a.card()).signatureReview?.state).toBe("changed");
+  const b = await f.stage();
+  await f.e.DB.prepare(
+    "update users set session_epoch=session_epoch+1 where id=?",
+  )
+    .bind(f.user.id)
+    .run();
+  expect((await b.get()).ok).toBe(false);
+  expect((await b.answer()).ok).toBe(false);
+  expect(await f.requests()).toHaveLength(0);
+});
+it("requires a passkey when policy applies and refuses a stale confirmation policy", async () => {
+  const f = await decision();
+  const prior = await f.stage();
+  const auth = await FakeAuthenticator.create();
+  const origin = `http://${f.e.APP_HOST}`;
+  const rpId = f.e.APP_HOST.split(":")[0] as string;
+  const begin = await registerBegin(f.e, f.user, undefined);
+  const key = await registerFinish(
+    f.e,
+    f.user,
+    await auth.attest({
+      challenge: begin.options.challenge as string,
+      origin,
+      rpId,
+    }),
+    "Test Key",
+    undefined,
+  );
+  await f.e.DB.prepare("update passkeys set created_at=? where id=?")
+    .bind(Date.now() - 48 * 3600000, key.id)
+    .run();
+  expect((await prior.answer()).ok).toBe(false);
+  expect(await f.requests()).toHaveLength(0);
+  expect((await prior.answer("cancel")).ok).toBe(true);
+  const cancel = await f.stage();
+  expect((await cancel.answer("cancel")).ok).toBe(true);
+  const a = await f.stage();
+  expect((await a.card()).ask.confirm).toBe("passkey");
+  expect((await a.answer()).status).toBe(403);
+  expect(await f.requests()).toHaveLength(0);
+});
+it.each(["title", "expiry", "party"])(
+  "rejects a changed %s in the signature commit transaction",
+  async (kind) => {
+    const f = await decision();
+    const request =
+      kind === "party"
+        ? await createSignatureRequest(f.e, f.user, f.id, { parties: [party] })
+        : null;
+    const a = await f.stage(request ? { requestId: request.id } : {});
+    let committing = false,
+      raced = false;
+    f.e.DB = new Proxy(f.e.DB, {
+      get(db, k) {
+        if (k === "prepare")
+          return (sql: string) => {
+            if (
+              sql.includes(
+                request
+                  ? "SET status = 'withdrawn'"
+                  : "INSERT INTO signature_requests",
+              )
+            )
+              committing = true;
+            return db.prepare(sql);
+          };
+        if (k === "batch")
+          return async (stmts: D1PreparedStatement[]) => {
+            if (committing && !raced) {
+              raced = true;
+              if (request)
+                await db
+                  .prepare(
+                    "update signature_parties set status='signed' where request_id=?",
+                  )
+                  .bind(request.id)
+                  .run();
+              else if (kind === "expiry")
+                await db
+                  .prepare("update ask_effects set expires_at=1 where id=?")
+                  .bind(a.reviewId)
+                  .run();
+              else
+                await db
+                  .prepare("update artifacts set title='Renamed' where id=?")
+                  .bind(f.id)
+                  .run();
+            }
+            return db.batch(stmts);
+          };
+        const v = Reflect.get(db, k, db);
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    });
+    await a.answer();
+    expect(raced).toBe(true);
+    expect((await a.card()).signatureReview?.state).not.toBe("completed");
+    if (request) expect((await f.requests())[0]?.status).toBe("pending");
+    else expect(await f.requests()).toHaveLength(0);
+    expect((await f.unbound("list_comments"))?.structuredContent).toMatchObject(
+      { threads: [] },
+    );
+    expect(f.send).not.toHaveBeenCalled();
+  },
+);
+it("sends no invitation until a separate pick on the original page Ask", async () => {
+  const f = await decision();
+  await f.e.DB.prepare("UPDATE users SET created_at=? WHERE id=?")
+    .bind(Date.now() - 2 * 86400000, f.user.id)
+    .run();
+  const a = await f.stage({ parties: [party] });
+  expect((await a.answer()).ok).toBe(true);
+  expect((await a.card()).signatureReview?.state).toBe("completed");
+  const result = await f.unbound("list_comments");
+  if (!result?.structuredContent) throw Error();
+  const t = (result.structuredContent as CommentList).threads[0];
+  const c = t?.comments[0];
+  const send = c?.ask?.options.find((o) => o.label === "Send invitations");
+  if (!t || !c || !send) throw Error();
+  const pick = (optionId: string) =>
+    api(
+      app,
+      R.commentAnswer(f.id, t.id, c.id),
+      f.session.cookie,
+      { method: "POST", body: { optionId } },
+      f.e,
+    );
+  expect((await pick("keep_unsent")).ok).toBe(true);
+  expect(f.send).not.toHaveBeenCalled();
+  for (let i = 0; i < 2; i++) expect((await pick(send.id)).ok).toBe(true);
+  expect(f.send.mock.calls.map(([m]) => m.to)).toEqual(["alex@example.com"]);
 });

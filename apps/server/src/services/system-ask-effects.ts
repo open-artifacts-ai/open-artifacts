@@ -43,6 +43,7 @@ import {
   roleBinding,
   rolePayload,
   sameCard,
+  signaturePayload,
   streamBinding,
   streamPayload,
   systemId,
@@ -291,6 +292,7 @@ function privatePageEffect<
   P extends
     | z.infer<typeof restorePayload>
     | z.infer<typeof undoPayload>
+    | z.infer<typeof signaturePayload>
     | z.infer<typeof attachmentPayload>
     | z.infer<typeof askChangePayload>
     | z.infer<typeof recordPayload>,
@@ -307,6 +309,10 @@ function privatePageEffect<
       const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
       if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
         conflict();
+      if (row.kind === "assistant_signature") {
+        const { executeApprovedSignature } = await import("../ai/signature.js");
+        return executeApprovedSignature(env, c.user, row);
+      }
       if (row.kind === "assistant_attachment") {
         const { executeApprovedAttachment } = await import(
           "../ai/attachment.js"
@@ -410,6 +416,7 @@ export const systemEffects = {
   assistant_version_restore: privatePageEffect(restorePayload),
   assistant_design_undo: privatePageEffect(undoPayload),
   assistant_record_delete: privatePageEffect(recordPayload),
+  assistant_signature: privatePageEffect(signaturePayload),
   assistant_attachment: privatePageEffect(attachmentPayload),
   assistant_ask_change: privatePageEffect(askChangePayload),
   assistant_memory_forget: systemEffect(

@@ -491,3 +491,5 @@ export {
   reviewedAttachment,
   applyReviewedAttachment,
 } from "./attachment-change.js";
+
+export { signatureCommitGuard } from "./signature-review.js";

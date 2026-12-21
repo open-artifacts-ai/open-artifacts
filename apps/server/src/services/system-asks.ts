@@ -87,6 +87,9 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "signature") {
+    const { canReviewSignature } = await import("../ai/signature.js");
+    if (!(await canReviewSignature(c.env, user, p))) missing();
   } else if (p.source === "attachment") {
     const { canReviewAttachment } = await import("../ai/attachment.js");
     if (!(await canReviewAttachment(c.env, user, p))) missing();
@@ -139,6 +142,7 @@ export async function getSystemAsk(c: RequestContext, id: string) {
     card.memoryReview?.state === "expired" ||
     card.restoreReview?.state === "expired" ||
     card.undoReview?.state === "expired" ||
+    card.signatureReview?.state === "expired" ||
     card.attachmentReview?.state === "expired" ||
     card.askReview?.state === "expired" ||
     card.recordReview?.state === "expired"
@@ -211,6 +215,7 @@ export async function answerSystemAsk(
     p.source !== "restore" &&
     p.source !== "undo" &&
     p.source !== "record" &&
+    p.source !== "signature" &&
     p.source !== "attachment" &&
     p.source !== "ask_change"
   ) {
@@ -282,6 +287,7 @@ export async function answerSystemAsk(
       (p.source === "forget" ||
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "signature" ||
         p.source === "attachment" ||
         p.source === "record" ||
         p.source === "ask_change") &&
@@ -292,6 +298,7 @@ export async function answerSystemAsk(
         const check =
           p.source === "restore" ||
           p.source === "undo" ||
+          p.source === "signature" ||
           p.source === "attachment" ||
           p.source === "record" ||
           p.source === "ask_change"
@@ -322,6 +329,7 @@ export async function answerSystemAsk(
       if (
         p.source === "restore" ||
         p.source === "undo" ||
+        p.source === "signature" ||
         p.source === "attachment" ||
         p.source === "record" ||
         p.source === "ask_change"

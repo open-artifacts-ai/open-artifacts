@@ -310,6 +310,7 @@ const API = [
   "readPresenterNotes",
   "readProjectsForPages",
   "readVersionSnapshotForSigning",
+  "signatureCommitGuard",
   "readVisibleFoldersForPages",
   "readableAskHomes",
   "readableTitles",

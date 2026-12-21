@@ -35,7 +35,7 @@ export function signatureAvailable(flags: RuntimeFlags) {
 type Scope = { owner: string; epoch: number; pageId: string };
 type Name = SignatureTarget["operation"]["name"];
 
-async function access(env: Env, scope: Scope, name: Name) {
+export async function signatureAccess(env: Env, scope: Scope, name: Name) {
   const { owner, epoch, pageId } = scope;
   const actor = await mintHostedAiJobCaller(env, owner);
   if (
@@ -49,7 +49,8 @@ async function access(env: Env, scope: Scope, name: Name) {
   )
     return;
   const { caller } = actor;
-  const { artifact } = await authorizePage(env, caller, pageId, "publish");
+  const publish = await authorizePage(env, caller, pageId, "publish");
+  const { artifact } = publish;
   if (
     artifact.folderId !== null ||
     artifact.archived !== 0 ||
@@ -67,7 +68,13 @@ async function access(env: Env, scope: Scope, name: Name) {
     !(await assistantPrivateRecordPage(env, proof))
   )
     return;
-  return { caller, version: artifact.currentVersion, title: artifact.title };
+  return {
+    caller,
+    user: actor.user,
+    publish,
+    version: artifact.currentVersion,
+    title: artifact.title,
+  };
 }
 
 // This is an owner-only snapshot. Never include it in a tool result, a page
@@ -84,7 +91,7 @@ export async function signaturePreview(
       : WithdrawSignatureRequestToolInputSchema.strict().parse(raw);
   const { id } = input;
   if (id !== scope.pageId) return;
-  const actor = await access(env, scope, name);
+  const actor = await signatureAccess(env, scope, name);
   if (!actor) return;
   const { caller, version, title } = actor;
   if (
@@ -160,7 +167,7 @@ export async function signaturePreview(
     )
       return;
   }
-  const current = await access(env, scope, name);
+  const current = await signatureAccess(env, scope, name);
   if (current?.version !== version || current.title !== title) return;
   return result;
 }

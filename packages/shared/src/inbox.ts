@@ -16,6 +16,7 @@ import {
   DataNameSchema,
   DataPatchBodySchema,
   IdSchema,
+  SignaturePartyInputSchema,
   TokenLabelSchema,
 } from "./schemas.js";
 
@@ -207,9 +208,28 @@ export const SystemAskSchema = z.object({
     "assistant_design_undo",
     "assistant_record_delete",
     "assistant_ask_change",
+    "assistant_signature",
     "assistant_attachment",
   ]),
   createdAt: Iso,
+  signatureReview: z
+    .strictObject({
+      page: attachmentPage,
+      requestId: IdSchema.nullable(),
+      title: z.string().nullable(),
+      message: z.string().nullable(),
+      parties: z
+        .array(
+          SignaturePartyInputSchema.strict().extend({
+            org: z.string().nullable(),
+          }),
+        )
+        .min(1)
+        .max(25),
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
   attachmentReview: z
     .strictObject({
       parent: attachmentPage,
