@@ -319,7 +319,7 @@ struct OASwipeRow<Front: View>: View {
             isOpen = end < -width / 2
           }
       )
-      .animation(.snappy(duration: 0.22), value: isOpen)
+      .oaAnimation(.snappy(duration: 0.22), value: isOpen)
       .accessibilityActions {
         ForEach(actions) { action in
           Button(action.label, action: action.action)
@@ -622,7 +622,8 @@ private struct LegacyWorkspaceChipModifier: ViewModifier {
     } else {
       content
         .padding(.horizontal, 10)
-        .frame(height: 28)
+        .padding(.vertical, 5)
+        .frame(minHeight: 28)
         .background(OA.fill, in: Capsule())
     }
   }
@@ -1049,7 +1050,7 @@ private struct OASheetPresenter<Sheet: View>: ViewModifier {
       // The v4 triage panel's 30 pt bottom padding already includes the
       // home indicator. Keep respecting the keyboard when editing a filter.
       .ignoresSafeArea(.container, edges: triage ? .bottom : [])
-      .animation(.snappy(duration: 0.25), value: isPresented)
+      .oaAnimation(.snappy(duration: 0.25), value: isPresented)
     }
   }
 }

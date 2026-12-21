@@ -298,7 +298,7 @@ struct OpenArtifactsApp: App {
   @MainActor
   static func demoEnvironment(router: AppRouter) -> StudioEnvironment {
     let screen = LaunchOptions.demoScreen
-    let library = screen == "library" || screen == "settings" || screen.hasPrefix("folder")
+    let library = screen == "library" || screen == "library-scroll" || screen == "settings" || screen.hasPrefix("folder")
     let host = library ? "acme.open-artifacts.app" : DemoDataSource.workspaceLabel
     let env = StudioEnvironment(
       source: DemoDataSource(scenario: .init(demoScreen: screen)),
@@ -392,9 +392,6 @@ struct TabShell: View {
     }
     .oaTabBarMinimize(shouldMinimizeTabBar)
     .tint(OA.accent)
-    .onChange(of: env.tab) { _, _ in
-      env.isSearching = false
-    }
     .overlay(alignment: .bottom) {
       if let text = env.confirmation { ActionToast(text: text).allowsHitTesting(false) }
     }

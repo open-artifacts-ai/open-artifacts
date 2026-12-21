@@ -54,6 +54,7 @@ struct AgentsView: View {
           WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
         }
       }
+      .onAppear { env.setSearching(false, for: .agents) }
       .navigationDestination(for: StudioRoute.self) { $0.destination(env: env) }
     }
   }

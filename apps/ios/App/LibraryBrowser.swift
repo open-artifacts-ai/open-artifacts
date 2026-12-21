@@ -21,8 +21,12 @@ struct LibraryBrowser: View {
   @State private var hiddenUpload: ArtifactSummary?
   @State private var displayed: Selection?
   @State private var requested: Selection?
+  @State private var searchFocused = false
 
   private var title: String { model.folder?.name ?? "Library" }
+  private var searchActive: Bool {
+    searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
   private var actions: Bool { env.workspace?.features.libraryActions == true }
   private var selection: Selection {
     Selection(query: model.query, filters: model.filters,
@@ -50,7 +54,7 @@ struct LibraryBrowser: View {
         text: $model.query,
         prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
         live: true,
-        onFocus: { env.isSearching = $0 }
+        onFocus: { searchFocused = $0 }
       )
       .padding(.horizontal, 16)
       .padding(.top, 4)
@@ -166,8 +170,12 @@ struct LibraryBrowser: View {
     .onChange(of: env.workspace?.saved.map(\.id)) { _, _ in
       if model.offline { model.useSavedPages(env.workspace?.recent ?? []) }
     }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: env.tab)
+    }
+    .onAppear { env.setSearching(searchActive, for: env.tab) }
     .onDisappear {
-      env.isSearching = false
+      searchFocused = false
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
     }
     .oaSheet(isPresented: $showingFilters, triage: true) {

@@ -56,6 +56,43 @@ final class TabNavigationTests: XCTestCase {
     XCTAssertTrue(libraryTab.waitForExistence(timeout: 10), "Returning from Reader must restore the tab bar")
   }
 
+  func testScrollUnderTabBarMinimizesAndRestores() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = [
+      "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+      "-OADemoMode", "YES", "-OADemoScreen", "library-scroll",
+    ]
+    app.launch()
+
+    let memo = app.buttons["artifact-a-q4-memo"]
+    XCTAssertTrue(memo.waitForExistence(timeout: 20))
+
+    let libraryTab = app.tabBars.buttons["Library"]
+    let inboxTab = app.tabBars.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inbox")).firstMatch
+    let settingsTab = app.tabBars.buttons["Settings"]
+    XCTAssertTrue(libraryTab.waitForExistence(timeout: 5))
+    XCTAssertTrue(settingsTab.exists)
+
+    let scroll = app.scrollViews.firstMatch
+    XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+    scroll.swipeUp(velocity: .fast)
+    scroll.swipeUp(velocity: .fast)
+
+    let bottomCard = app.buttons["artifact-a-changelog"]
+    XCTAssertTrue(bottomCard.waitForExistence(timeout: 10))
+    capture(app, "Nav-scroll-down")
+
+    scroll.swipeDown(velocity: .fast)
+    XCTAssertTrue(libraryTab.waitForExistence(timeout: 10))
+    XCTAssertTrue(settingsTab.waitForExistence(timeout: 10))
+    capture(app, "Nav-scroll-up")
+
+    inboxTab.tap()
+    XCTAssertTrue(app.buttons["Send answer"].waitForExistence(timeout: 10))
+    capture(app, "Nav-tab-press")
+  }
+
   private func capture(_ app: XCUIApplication, _ name: String) {
     let shot = XCTAttachment(screenshot: app.screenshot())
     shot.name = name

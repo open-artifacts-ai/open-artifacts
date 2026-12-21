@@ -14,6 +14,10 @@ struct TriageInbox: View {
   @State private var sheet: Sheet?
   @State private var checking: InboxItem?
 
+  private var searchActive: Bool {
+    editing || !model.filters.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
   var body: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
@@ -62,7 +66,11 @@ struct TriageInbox: View {
           .accessibilityLabel("Filters")
         }
       }
-      .onDisappear { env.isSearching = false }
+      .onChange(of: searchActive, initial: true) { _, active in
+        env.setSearching(active, for: .inbox)
+      }
+      .onAppear { env.setSearching(searchActive, for: .inbox) }
+      .onDisappear { editing = false }
       .announceChanges(model.error ?? model.state.triageFailure)
       .announceChanges(model.notice)
       .announceChanges(checking == nil ? nil : "Checking the current ask")
@@ -117,10 +125,7 @@ struct TriageInbox: View {
         text: Binding(get: { model.filters.text }, set: { model.filters.search($0) }),
         prompt: "Search Inbox",
         live: true,
-        onFocus: { focused in
-          editing = focused
-          env.isSearching = focused
-        }
+        onFocus: { editing = $0 }
       )
       FilterStrip(choices: model.filters.chips, selected: model.filters.chip) { model.filters.select($0) }
     }
