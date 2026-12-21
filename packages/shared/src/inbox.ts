@@ -16,8 +16,10 @@ import {
   DataNameSchema,
   DataPatchBodySchema,
   IdSchema,
+  ShareRoleSchema,
   SignaturePartyInputSchema,
   TokenLabelSchema,
+  VisibilitySchema,
 } from "./schemas.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
@@ -209,10 +211,31 @@ export const SystemAskSchema = z.object({
     "assistant_record_delete",
     "assistant_ask_change",
     "assistant_signature",
+    "assistant_access",
     "assistant_trash",
     "assistant_attachment",
   ]),
   createdAt: Iso,
+  accessReview: z
+    .strictObject({
+      page: attachmentPage,
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+      change: z.discriminatedUnion("kind", [
+        z.strictObject({
+          kind: z.literal("visibility"),
+          before: VisibilitySchema,
+          after: VisibilitySchema,
+        }),
+        z.strictObject({
+          kind: z.literal("member"),
+          email: z.string(),
+          before: ShareRoleSchema.nullable(),
+          after: ShareRoleSchema.nullable(),
+        }),
+      ]),
+    })
+    .optional(),
   trashReview: z
     .strictObject({
       operation: z.enum([
