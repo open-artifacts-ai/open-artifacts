@@ -1,4 +1,5 @@
 import {
+  type Capabilities,
   CapabilitiesSchema,
   HOSTED_AI_IDENTITY_ID,
   type Member,
@@ -77,7 +78,7 @@ export function assistantRestoreTarget(proof: PageProof<"restore">) {
   const a = proof.artifact;
   // A prior page could run code with the current page’s capabilities.
   // Never apply this plain version approval to a privileged page.
-  let caps;
+  let caps: Capabilities | undefined;
   try {
     caps = CapabilitiesSchema.strict().safeParse(
       JSON.parse(a.capabilities),
