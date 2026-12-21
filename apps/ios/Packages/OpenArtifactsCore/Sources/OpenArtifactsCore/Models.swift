@@ -460,18 +460,25 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState, confirm, shape, irreversible, connectorApproval, memoryProposal
+    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState, confirm, shape, irreversible, hasConnectorApproval, hasMemoryProposal
+  }
+
+  private enum WireOnlyKeys: String, CodingKey {
+    case connectorApproval, memoryProposal
   }
 
   private struct AnyDecodablePresence: Decodable {}
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    let wire = try decoder.container(keyedBy: WireOnlyKeys.self)
     confirm = try c.decodeIfPresent(String.self, forKey: .confirm)
     shape = try c.decodeIfPresent(String.self, forKey: .shape)
     irreversible = try c.decodeIfPresent(Bool.self, forKey: .irreversible)
-    hasConnectorApproval = (try? c.decodeIfPresent(AnyDecodablePresence.self, forKey: .connectorApproval)) != nil
-    hasMemoryProposal = (try? c.decodeIfPresent(AnyDecodablePresence.self, forKey: .memoryProposal)) != nil
+    hasConnectorApproval = (try c.decodeIfPresent(Bool.self, forKey: .hasConnectorApproval) ?? false)
+      || (try? wire.decodeIfPresent(AnyDecodablePresence.self, forKey: .connectorApproval)) != nil
+    hasMemoryProposal = (try c.decodeIfPresent(Bool.self, forKey: .hasMemoryProposal) ?? false)
+      || (try? wire.decodeIfPresent(AnyDecodablePresence.self, forKey: .memoryProposal)) != nil
     question = try c.decode(String.self, forKey: .question)
     options = try c.decodeIfPresent([AskOption].self, forKey: .options) ?? []
     recommended = try? c.decodeIfPresent(AskRecommendation.self, forKey: .recommended)
