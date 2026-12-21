@@ -72,7 +72,7 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // Inventory coverage alone misses tools filtered out before the model sees
 // them. Track unfinished #5429 adapters here, never in the disk exclusions.
 // Remove each entry when its guarded route lands. New gaps fail this test.
-const pending = new Set(["fetch", "propose_reach"]);
+const pending = ["fetch", "propose_reach"];
 const registry = oaInventory({ docs: true, spaces: true });
 const github = [
   "github_get_pr",
@@ -106,12 +106,9 @@ it.each([true, false])(
     const missing = registry
       .filter((t) => !catalog.allowed.has(t.name))
       .map((t) => t.name);
-    expect([...pending].filter((name) => catalog.allowed.has(name))).toEqual(
-      [],
-    );
-    expect(missing.filter((name) => !pending.has(name)).sort()).toEqual(
-      hosted ? [...github].sort() : ["follow", "following", "unfollow"],
-    );
+    // Exact equality also catches a pending name that left the registry.
+    const unavailable = hosted ? github : ["follow", "following", "unfollow"];
+    expect(missing.sort()).toEqual([...pending, ...unavailable].sort());
     const route = (name: string, args: Record<string, unknown>) =>
       routeTool(ctx, catalog, null, { id: newId(), name, arguments: args });
     for (const name of [...missing, ...HOSTED_EXCLUDED_DISK_TOOLS]) {
