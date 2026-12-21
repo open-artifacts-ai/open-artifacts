@@ -2174,6 +2174,321 @@ describe("per-member Team and Business limits (#5579)", () => {
     expect(held.reservedMicroUsd).toBe(1);
   });
 
+  describe("prepaid shortfalls during shared spending", () => {
+    const pooled = () =>
+      createHostedAiMeter(hostedEnv()).reserveTurn({
+        userId: owner.userId,
+        estimatedMicroUsd: 1,
+        tierOverride: "team",
+        seatCountOverride: 2,
+        now: DEC_2026,
+      });
+    const setBalance = async (value: number) => {
+      await env.DB.prepare(
+        "UPDATE ai_credit_accounts SET prepaid_balance_micro_usd=? WHERE scope_id='workspace'",
+      )
+        .bind(value)
+        .run();
+    };
+    const split = async (first: number, second: number) => {
+      await fund(second);
+      await env.DB.prepare(
+        "INSERT INTO ai_credit_allocations(scope_id,user_id,remaining_micro_usd,revision,updated_at) VALUES ('workspace',?,?,?,?)",
+      )
+        .bind(owner.userId, first, newId(), DEC_2026)
+        .run();
+    };
+    const balances = async () => {
+      const row = await env.DB.prepare(`SELECT
+          (SELECT remaining_micro_usd FROM ai_credit_allocations WHERE scope_id='workspace' AND user_id=?1) AS owner,
+          (SELECT remaining_micro_usd FROM ai_credit_allocations WHERE scope_id='workspace' AND user_id=?2) AS member,
+          prepaid_balance_micro_usd AS pool
+        FROM ai_credit_accounts WHERE scope_id='workspace'`)
+        .bind(owner.userId, member.userId)
+        .first<{ owner: number; member: number; pool: number }>();
+      if (!row) throw new Error("Missing credit account");
+      return row;
+    };
+
+    it.each(["prepaid_topup", "auto_reload"] as const)(
+      "uses sync time for an expired hold and the original purchase date for %s",
+      async (kind) => {
+        await split(3_750_000, 3_750_000);
+        const pending = await hold(member.userId, 3_000_000);
+        const now = (pending.expiresAt as number) + 1;
+        await setBalance(1_000_000);
+        const createdAt = DEC_2026 - 60000;
+        await ingestConfirmedAiTopups(
+          enabled(),
+          [{ grantId: "delayed", kind, packUsd: 10, createdAt }],
+          { now },
+        );
+        expect(await balances()).toEqual({
+          owner: 500_000,
+          member: 500_000,
+          pool: 8_500_000,
+        });
+        expect(
+          await env.DB.prepare(
+            "SELECT MIN(updated_at) FROM ai_credit_allocations",
+          ).first("MIN(updated_at)"),
+        ).toBe(now);
+        expect(
+          await env.DB.prepare(
+            "SELECT created_at FROM ai_credit_ledger WHERE idempotency_key='billing:grant:delayed'",
+          ).first("created_at"),
+        ).toBe(createdAt);
+      },
+    );
+
+    it("never revives a released seat's expired hold during delayed grant ingestion", async () => {
+      await split(3_750_000, 3_750_000);
+      const pending = await hold(member.userId, 3_000_000);
+      const now = (pending.expiresAt as number) + 1;
+      // The unspent share, including the expired hold, was reassigned.
+      await env.DB.prepare(
+        "UPDATE ai_credit_allocations SET remaining_micro_usd=0,revision='released' WHERE user_id=?",
+      )
+        .bind(member.userId)
+        .run();
+      await env.DB.prepare(
+        "UPDATE ai_credit_allocations SET remaining_micro_usd=7500000 WHERE user_id=?",
+      )
+        .bind(owner.userId)
+        .run();
+      await ingestConfirmedAiTopups(
+        enabled(),
+        [{ grantId: "backdated", packUsd: 10, createdAt: DEC_2026 }],
+        { now },
+      );
+      expect(await balances()).toEqual({
+        owner: 7_500_000,
+        member: 0,
+        pool: 15_000_000,
+      });
+    });
+
+    it("does not expire a live hold when a grant has a later purchase date", async () => {
+      await split(3_250_000, 4_250_000);
+      const pending = await hold(member.userId, 3_000_000);
+      await setBalance(3_500_000);
+      await ingestConfirmedAiTopups(
+        enabled(),
+        [
+          {
+            grantId: "ahead",
+            packUsd: 10,
+            createdAt: (pending.expiresAt as number) + 1,
+          },
+        ],
+        { now: DEC_2026 },
+      );
+      expect(await balances()).toEqual({
+        owner: 1_250_000,
+        member: 2_250_000,
+        pool: 11_000_000,
+      });
+    });
+
+    it.each([null, 250_000])(
+      "protects only backed holds when the member's remaining allocation is %s",
+      async (left) => {
+        await split(3_750_000, 3_750_000);
+        await hold(member.userId, 3_000_000);
+        // Erasure removes the allocation. A smaller active allocation can
+        // back at most its remaining amount. Neither case is a released seat.
+        if (left === null)
+          await env.DB.prepare(
+            "DELETE FROM ai_credit_allocations WHERE user_id=?",
+          )
+            .bind(member.userId)
+            .run();
+        else
+          await env.DB.prepare(
+            "UPDATE ai_credit_allocations SET remaining_micro_usd=? WHERE user_id=?",
+          )
+            .bind(left, member.userId)
+            .run();
+        await setBalance(3_750_000 + (left ?? 0));
+        await creditPrepaidTopUp(enabled(), {
+          packUsd: 10,
+          idempotencyKey: "paid:orphan",
+          now: DEC_2026,
+        });
+        expect(await balances()).toEqual({
+          owner: 3_750_000,
+          member: left,
+          pool: 11_250_000 + (left ?? 0),
+        });
+      },
+    );
+
+    it("uses unassigned funds first and does not invalidate fully backed allocations", async () => {
+      await split(2_000_000, 3_000_000);
+      const snapshot = async () =>
+        (
+          await env.DB.prepare(
+            "SELECT * FROM ai_credit_allocations WHERE scope_id='workspace' ORDER BY user_id",
+          ).all()
+        ).results;
+      const before = await snapshot();
+      const turn = await pooled();
+      await debit(turn.reservationId);
+      expect(await balances()).toEqual({
+        owner: 2_000_000,
+        member: 3_000_000,
+        pool: 5_500_000,
+      });
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("reduces unequal shares atomically on pooled overrun and keeps the reduced amounts after reactivation", async () => {
+      await split(4_500_000, 3_000_000);
+      const turn = await pooled();
+      const result = await Promise.all([
+        debit(turn.reservationId),
+        debit(turn.reservationId),
+      ]);
+      expect(result.filter((r) => r.duplicate)).toHaveLength(1);
+      expect(await balances()).toEqual({
+        owner: 3_300_000,
+        member: 2_200_000,
+        pool: 5_500_000,
+      });
+      expect((await hold(member.userId)).reservedMicroUsd).toBe(2_200_000);
+      expect((await hold(owner.userId)).reservedMicroUsd).toBe(3_300_000);
+    });
+
+    it("protects the included and prepaid parts of an active reservation and scales only its free share", async () => {
+      await split(3_250_000, 4_250_000);
+      const pending = await hold(member.userId, 3_000_000);
+      const turn = await pooled();
+      expect(await debit(turn.reservationId)).toMatchObject({
+        includedDeductedMicroUsd: 2_000_000,
+        prepaidDeductedMicroUsd: 4_000_000,
+      });
+      expect(await balances()).toEqual({
+        owner: 1_250_000,
+        member: 2_250_000,
+        pool: 3_500_000,
+      });
+      expect(await debit(pending.reservationId, 10_000_000)).toMatchObject({
+        includedDeductedMicroUsd: 2_000_000,
+        prepaidDeductedMicroUsd: 1_000_000,
+      });
+      expect(await balances()).toEqual({
+        owner: 1_250_000,
+        member: 1_250_000,
+        pool: 2_500_000,
+      });
+    });
+
+    it("keeps a departed member's reservation backed without reviving the released share", async () => {
+      await split(4_500_000, 3_000_000);
+      const pending = await hold(member.userId, 3_000_000);
+      await env.DB.prepare(
+        "UPDATE ai_credit_allocations SET remaining_micro_usd=0,revision='released' WHERE user_id=?",
+      )
+        .bind(member.userId)
+        .run();
+      const turn = await pooled();
+      expect(await debit(turn.reservationId, 50_000_000)).toMatchObject({
+        prepaidDeductedMicroUsd: 6_500_000,
+        shortfallMicroUsd: 6_500_000,
+      });
+      expect(await balances()).toEqual({
+        owner: 0,
+        member: 0,
+        pool: 1_000_000,
+      });
+      expect(
+        (await debit(pending.reservationId, 10_000_000)).chargedMicroUsd,
+      ).toBe(3_000_000);
+      expect(await balances()).toEqual({ owner: 0, member: 0, pool: 0 });
+    });
+
+    it.each(["prepaid_topup", "auto_reload"] as const)(
+      "reduces 300 assigned credits to 240 before crediting %s, leaving every new credit unassigned",
+      async (kind) => {
+        const unit = MICRO_USD_PER_AI_CREDIT;
+        await split(150 * unit, 150 * unit);
+        await setBalance(240 * unit);
+        const deposit = () =>
+          creditPrepaidTopUp(hostedEnv(), {
+            kind,
+            packUsd: 10,
+            enforceAutoReloadCap: false,
+            idempotencyKey: "paid:shortfall",
+            now: DEC_2026,
+          });
+        const result = await Promise.all([deposit(), deposit()]);
+        expect(result.filter((r) => r.credited)).toHaveLength(1);
+        expect(await balances()).toEqual({
+          owner: 120 * unit,
+          member: 120 * unit,
+          pool: 240 * unit + 7_500_000,
+        });
+      },
+    );
+
+    it("does not protect cancelled or expired holds, or redistribute on a failed grant", async () => {
+      await split(3_750_000, 3_750_000);
+      const a = await hold(member.userId, 3_000_000);
+      await meter().releaseTurn(a.reservationId, DEC_2026);
+      const b = await hold(owner.userId, 4_000_000);
+      const later = (b.expiresAt as number) + 1;
+      await setBalance(1_000_000);
+      await expect(
+        creditPrepaidTopUp(enabled(), {
+          kind: "auto_reload",
+          packUsd: 10,
+          idempotencyKey: "disabled:shortfall",
+          now: later,
+        }),
+      ).rejects.toMatchObject({ details: { reason: "auto_reload_disabled" } });
+      expect(await balances()).toEqual({
+        owner: 3_750_000,
+        member: 3_750_000,
+        pool: 1_000_000,
+      });
+      await creditPrepaidTopUp(enabled(), {
+        packUsd: 10,
+        idempotencyKey: "paid:expired",
+        now: later,
+      });
+      expect(await balances()).toEqual({
+        owner: 500_000,
+        member: 500_000,
+        pool: 8_500_000,
+      });
+    });
+
+    it.each([
+      [5, 3, 7],
+      [4_100_000_003, 5_200_000_009, 8_123_456_789],
+    ])(
+      "conserves every micro-USD with weights %i and %i and balance %i",
+      async (a, b, pool) => {
+        await split(a, b);
+        await setBalance(pool);
+        await creditPrepaidTopUp(enabled(), {
+          packUsd: 10,
+          idempotencyKey: "paid:rounding",
+          now: DEC_2026,
+        });
+        const ownerFirst = owner.userId < member.userId;
+        const first = Number(
+          (BigInt(ownerFirst ? a : b) * BigInt(pool)) / BigInt(a + b),
+        );
+        expect(await balances()).toEqual({
+          owner: ownerFirst ? first : pool - first,
+          member: ownerFirst ? pool - first : first,
+          pool: pool + 7_500_000,
+        });
+      },
+    );
+  });
+
   it("isolates seats and unassigned funds, even for an owner or a late replay after flag rollback", async () => {
     await fund(150000);
     const a = await hold(owner.userId);

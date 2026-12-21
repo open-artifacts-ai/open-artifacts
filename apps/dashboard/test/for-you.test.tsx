@@ -304,46 +304,6 @@ describe("For you", () => {
     );
   });
 
-  it("removes the recovery row and its list after a watch loses access", async () => {
-    const id = "watch_Sw2dL8t7Bc3Yv4Nr";
-    const key = `oa:watch-check:${fixtures.me.user.id}:start:${id}`;
-    sessionStorage.setItem(key, id);
-    try {
-      server.use(
-        ...createHandlers({
-          events,
-          forYou: "empty",
-          bus: true,
-          flags: {
-            "agents.hosted_ai": true,
-            "ai.guarded_authoring": true,
-            "ai.workspace_reads": true,
-            "ai.assistant_watches": true,
-            "ai.tool_search": true,
-            "asks.system": true,
-          },
-        }),
-        http.get("*" + R.systemAsk(id), () =>
-          HttpResponse.json(
-            { error: { code: "not_found", message: "Not found" } },
-            { status: 404 },
-          ),
-        ),
-      );
-      mount("/");
-      const panel = await openPanel();
-      const region = within(panel).getByRole("region", { name: "Needs you" });
-      expect(within(region).getAllByRole("list")).toHaveLength(1);
-      expect(within(region).getAllByRole("listitem")).toHaveLength(1);
-      fireEvent.click(within(region).getByText("Check status"));
-      await within(panel).findByText("You're all caught up.");
-      expect(within(panel).queryByRole("listitem")).toBeNull();
-      expect(sessionStorage.getItem(key)).toBeNull();
-    } finally {
-      sessionStorage.removeItem(key);
-    }
-  });
-
   it("first time with nothing at all: You're all caught up.", async () => {
     forYou("empty");
     mount("/");

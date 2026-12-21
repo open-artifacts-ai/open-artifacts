@@ -13,8 +13,6 @@ import { canReviewRestore, restoreAvailable } from "../ai/restore.js";
 import { canReviewSignature } from "../ai/signature.js";
 import { signatureAvailable } from "../ai/signature-preview.js";
 import { canReviewTrash, trashAvailable } from "../ai/trash.js";
-import { canReviewWatch, refreshStopCredits } from "../ai/watch-decision.js";
-import { watchReviewEnabled } from "../ai/watch-review.js";
 import { canConnect } from "../auth/agents.js";
 import { orgCan } from "../auth/policy.js";
 import {
@@ -116,7 +114,6 @@ export async function systemInboxItems(
               attachments,
               signatures,
               accessRows,
-              watches,
               trash,
             ] = await Promise.all([
               forgetAvailable(flags)
@@ -190,15 +187,6 @@ export async function systemInboxItems(
                     MAX_PENDING_REVISIONS,
                   ).catch(() => [])
                 : [],
-              watchReviewEnabled(flags)
-                ? pendingSystemRowsByKind(
-                    env,
-                    user.id,
-                    "assistant_watch",
-                    now,
-                    MAX_PENDING_REVISIONS,
-                  ).catch(() => [])
-                : [],
               trashAvailable(flags)
                 ? pendingSystemRowsByKind(
                     env,
@@ -218,15 +206,12 @@ export async function systemInboxItems(
                 ...attachments,
                 ...signatures,
                 ...accessRows,
-                ...watches,
                 ...trash,
               ]
                 .slice(0, MAX_PENDING_REVISIONS)
                 .map(async (row) => {
                   try {
                     const p = payloadOf(row);
-                    if (p.source === "watch")
-                      return (await canReviewWatch(env, user, p)) ? [row] : [];
                     if (p.source === "access")
                       return (await canReviewAccess(env, user, p)) ? [row] : [];
                     if (p.source === "trash")
@@ -299,13 +284,6 @@ export async function systemInboxItems(
         systemAsk,
       };
     },
-  );
-  await Promise.all(
-    items.map((item) =>
-      item.systemAsk?.watchReview
-        ? refreshStopCredits(env, user, item.systemAsk.watchReview)
-        : undefined,
-    ),
   );
   return items;
 }

@@ -3333,15 +3333,6 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "PATCH /api/v1/ai/github-reads": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
-  "POST /api/v1/ai/watches": {
-    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
-  },
-  "POST /api/v1/ai/watches/:id/stop": {
-    real: {
-      req: () => ({ path: "/api/v1/ai/watches/probe/stop", body: {} }),
-      allow: (r) => r.status === 404 && r.message === "Watch unavailable.",
-    },
-  },
   "POST /api/v1/ai/connectors": connectorProbe(
     { name: "Probe", serverUrl: "http://example.org", authType: "none" },
     "invalid_connector_url",
@@ -4321,15 +4312,6 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/pdf/:id", org("mcp.connect")],
-  ["GET /api/v1/ai/watches", org("mcp.connect"), [200], undefined, HOSTED_ONLY],
-  ["POST /api/v1/ai/watches", org("mcp.connect"), [], undefined, HOSTED_ONLY],
-  [
-    "POST /api/v1/ai/watches/:id/stop",
-    org("mcp.connect"),
-    [],
-    undefined,
-    HOSTED_ONLY,
-  ],
   ["GET /api/v1/ai/connectors", org("mcp.connect"), [200]],
   ["POST /api/v1/ai/connectors", org("mcp.connect")],
   ["POST /api/v1/ai/connectors/test", org("mcp.connect")],

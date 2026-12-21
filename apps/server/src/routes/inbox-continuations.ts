@@ -58,9 +58,7 @@ export async function addContinuationDetails(
       c.header("Cache-Control", "private, no-store");
       item.assistantLimit = detail;
       item.text = item.excerpt =
-        detail.source === "answer"
-          ? "Your answer was saved. Assistant couldn’t continue."
-          : "Assistant couldn’t run for this event. Your watch settings stayed the same.";
+        "Your answer was saved. Assistant couldn’t continue.";
     }
   } catch (e) {
     // When the detail cannot be verified, keep the plain update.

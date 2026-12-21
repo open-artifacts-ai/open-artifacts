@@ -54,13 +54,12 @@ export async function readContinuationUpdates(
     );
   const out = new Map<string, NonNullable<InboxItem["assistantLimit"]>>();
   for (const row of rows) {
-    const match =
-      /^assistant-limit:(answer|comment|version|pr_opened|pr_merged):([a-z_]+):[a-f0-9]{64}$/.exec(
-        row.key,
-      );
+    const match = /^assistant-limit:answer:([a-z_]+):[a-f0-9]{64}$/.exec(
+      row.key,
+    );
     if (!match) continue;
-    const source = match[1] === "answer" ? "answer" : "watch";
-    const reason = match[2];
+    const source = "answer" as const;
+    const reason = match[1];
     switch (reason) {
       case "empty":
       case "partial":

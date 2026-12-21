@@ -2,11 +2,6 @@ import { applyD1Migrations, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { D1Migration } from "@cloudflare/vitest-plugin";
 import { expect, it } from "vitest";
-import {
-  claimWatchEvent,
-  enqueueWatchEvent,
-  insertWatch,
-} from "../../src/ai/watch-store.js";
 import type { Env } from "../../src/env.js";
 import { migrate } from "../../src/multitenant/database.js";
 import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
@@ -81,26 +76,5 @@ it.each([false, true])(
         .prepare("select count(*) as n from assistant_watches")
         .first("n"),
     ).toBe(0);
-    const { id } = await insertWatch(
-      db,
-      "owner",
-      {
-        operation: "save",
-        destination: "page",
-        request: "question",
-        thread: "review",
-        source: "page",
-        event: "comment",
-        hours: 1,
-        credits: 1,
-      },
-      1,
-    );
-    expect(await enqueueWatchEvent(db, id, "comment", 2, 3)).toBe(true);
-    expect(await claimWatchEvent(db, id, 100, 4)).toMatchObject({
-      running: "comment",
-      reserved: 100,
-    });
-    expect(await claimWatchEvent(db, id, 100, 4)).toBeNull();
   },
 );

@@ -702,15 +702,6 @@ export const RELEASE_RESTRICTED_CREDITS = `update ai_credit_allocations
   where revision != 'released' and exists (select 1 from users u where u.id=ai_credit_allocations.user_id
     and (u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
 
-export const REVOKE_WATCHES = `update assistant_watches set state='access'
-  where state='watching' and owner in (select value from json_each(?1))
-    and exists (select 1 from users u where u.id = assistant_watches.owner
-      and (u.status != 'active' or u.role = 'guest' or u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
-
-export const REVOKE_RESTRICTED_WATCHES = `update assistant_watches set state='access'
- where state='watching' and exists (select 1 from users u where u.id=assistant_watches.owner
-   and (u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
-
 // #1291: the same rule for bus machines, in the same batch (their tokens stop
 // at the next connect; the open sockets close through revokeUserLive).
 const REVOKE_MACHINES = `update bus_machines set revoked_at = ?2
@@ -799,7 +790,6 @@ export async function setUserStatus(
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),
     stmt(env.DB, STATUS_OF).bind(userId),
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
-    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([userId])),
     stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([userId])),
     ...(recycled ? blockRecycledOwnerEmail(env, userId, recycled) : []),
   ]);
@@ -935,7 +925,6 @@ export async function patchMember(
     // a demoted admin in a restricted group is capped now, a promoted
     // member no longer is (P3 T9).
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
-    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
     stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   const out = results[pin.length + 2]?.results[0] as
@@ -1140,7 +1129,6 @@ export async function restoreMember(
     }),
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
     stmt(env.DB, RESTORED).bind(id),
-    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
     stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   const r = out[3]?.results[0] as
@@ -1195,7 +1183,6 @@ export async function reviveFromSync(
       when: { sql: "changes() > 0", args: [] },
     }),
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
-    stmt(env.DB, REVOKE_WATCHES).bind(JSON.stringify([id])),
     stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   if (!out[0]?.meta.changes) return false;
@@ -1286,8 +1273,6 @@ const ERASE_WIPES = [
   `delete from follows where user_id = ?1`,
   `delete from github_follows where user_id = ?1`,
   ERASE_ASK_FOLLOWS_SQL,
-  `delete from assistant_watch_events where watch in (select id from assistant_watches where owner = ?1)`,
-  `delete from assistant_watches where owner = ?1`,
   `delete from assistant_github_grants where owner = ?1`,
   `delete from ai_credit_allocations where user_id = ?1`,
   `delete from connector_handoffs where user_id = ?1`,

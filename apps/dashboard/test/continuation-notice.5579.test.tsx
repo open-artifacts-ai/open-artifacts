@@ -224,13 +224,12 @@ it.each([
     "You had no monthly allowance or available prepaid credits at the time.",
   ],
 ] as const)(
-  "keeps the %s watch notice after a plan change",
+  "keeps the %s answer continuation notice after a plan change",
   async (reason, message) => {
-    const { item, me } = setup("watch");
+    const { item, me } = setup("on");
     me.auth = { readOnly: true, cap: "plan", method: "test", expiresAt: null };
-    item.assistantLimit = { recipientId: me.user.id, source: "watch", reason };
-    item.text =
-      "Assistant couldn’t run for this event. Your watch settings stayed the same.";
+    item.assistantLimit = { recipientId: me.user.id, source: "answer", reason };
+    item.text = "Your answer was saved. Assistant couldn’t continue.";
     mount("/inbox?scope=updates");
     await screen.findByText(message);
     expect(screen.getByText(item.text)).toBeTruthy();
@@ -270,7 +269,7 @@ it("keeps the plain outcome in search when a reason is missing", async () => {
 it("never guesses an unknown historical reason", () => {
   const detail = {
     recipientId: newId(),
-    source: "watch" as const,
+    source: "answer" as const,
     reason: "constructor" as never,
   };
   expect(

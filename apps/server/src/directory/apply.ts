@@ -17,7 +17,6 @@ import {
   blockRecycledOwnerEmail,
   placeholder,
   RELEASE_CREDITS,
-  REVOKE_WATCHES,
   reviveFromSync,
   SYSTEM_ACTOR,
   setUserStatus,
@@ -215,7 +214,6 @@ async function applyChunk(
     stmt(env.DB, SYNC_RAISE).bind(groupId, touched),
     stmt(env.DB, SYNC_ADD).bind(groupId, touched, now),
     ...(org ? [stmt(env.DB, ORG_RANK).bind(remJson)] : []),
-    stmt(env.DB, REVOKE_WATCHES).bind(touched),
     stmt(env.DB, RELEASE_CREDITS).bind(touched),
     ...skip.map((id) =>
       audit(env, "directory.sync", { type: "user", id }, actor, {

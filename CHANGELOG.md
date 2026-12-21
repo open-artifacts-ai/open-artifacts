@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.614.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.614.0...v0.614.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** reduce prepaid shares proportionally while protecting active holds ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5618](https://github.com/open-artifacts-ai/open-artifacts/issues/5618)) ([9e776d8](https://github.com/open-artifacts-ai/open-artifacts/commit/9e776d82fea9d8d1f5cbd249c110e2c5a01e1f1f))
+
 ## [0.614.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.613.0...v0.614.0) (2026-12-21)
 
 
