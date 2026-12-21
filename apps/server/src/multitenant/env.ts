@@ -129,6 +129,10 @@ export function withTenantEnv(
     OAUTH_STORE: "d1",
     OAUTH_KV: undefined,
     ANALYTICS_TOKEN: undefined,
+    GITHUB_MCP_CLIENT_ID: undefined,
+    GITHUB_MCP_CLIENT_SECRET: undefined,
+    SLACK_MCP_CLIENT_ID: undefined,
+    SLACK_MCP_CLIENT_SECRET: undefined,
     ASSETS: base.ASSETS,
     AI: base.AI,
     ...((vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID)

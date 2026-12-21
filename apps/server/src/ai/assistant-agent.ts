@@ -58,11 +58,18 @@ export type ConnectorAction =
   | { op: "test"; input: ConnectorTestInput }
   | { op: "create"; input: ConnectorCreateInput }
   | { op: "start"; input: ConnectorOAuthStart }
-  | { op: "callback"; state: string; code?: string; iss?: string }
+  | {
+      op: "callback";
+      state: string;
+      code?: string;
+      iss?: string;
+      error?: string;
+    }
   | { op: "prepare_broker_callback"; state: string }
   | {
       op: "finish_broker_callback";
       connectorId: string;
+      flowId: string;
       tokens?: OAuthTokens;
       returnTo?: string;
       error?: string;
@@ -79,6 +86,8 @@ type Stored = Remote &
     overrides: Record<string, boolean>;
     revision: string;
     oauthState?: string;
+    oauthReturnTo?: string;
+    oauthPendingRedeem?: string;
   };
 type Thread = { artifactId: string; threadId: string };
 type BusOrigin = Thread & { chainId: string; peer: string; at: number };
@@ -602,6 +611,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             this.#save(c);
             const flow = await this.#remote.start(c, returnTo);
             c.oauthState = flow.state;
+            c.oauthReturnTo = uiReturnTo(returnTo, appOrigin(this.env));
+            c.oauthPendingRedeem = undefined;
             c.status = "pending_oauth";
             c.statusMessage = null;
             this.#save(c);
@@ -771,6 +782,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         try {
           const flow = await this.#remote.start(c, returnTo);
           c.oauthState = flow.state;
+          c.oauthReturnTo = uiReturnTo(returnTo, appOrigin(this.env));
+          c.oauthPendingRedeem = undefined;
           return {
             connector: this.#save(c),
             authorizeUrl: flow.authorizeUrl,
@@ -813,29 +826,46 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   }
   async #callback(a: Extract<ConnectorAction, { op: "callback" }>) {
     const fail = "/settings/connectors?oauth_error=";
+    const safeError =
+      a.error && /^[a-z_]{1,64}$/.test(a.error) ? a.error : undefined;
     try {
-      const { id, nonce, returnTo } = await this.#remote.verify(a.state);
+      const { id, nonce, returnTo, brokerPreset } = await this.#remote.verify(
+        a.state,
+      );
       return await this.#exclusive(id, async () => {
-        const c = this.#load(id);
-        if (c.status !== "pending_oauth" || c.oauthState !== a.state)
+        const c = this.#kv.get<Stored>(key(id));
+        if (!c || c.status !== "pending_oauth" || c.oauthState !== a.state)
           return `${fail}invalid_state`;
+        const storedReturnTo = c.oauthReturnTo ?? returnTo;
         c.oauthState = undefined;
+        c.oauthReturnTo = undefined;
+        c.oauthPendingRedeem = undefined;
+        if (brokerPreset) {
+          await this.#remote.clearBrokerFlow(c, nonce).catch(() => {});
+          c.status = "needs_reconnect";
+          c.statusMessage = "Reconnect this account.";
+          this.#save(c);
+          return `${fail}${safeError ?? (a.code ? "authorization_failed" : "access_denied")}`;
+        }
         try {
           await this.#remote.finish(c, nonce, a.code, a.iss);
         } catch {
           c.status = "needs_reconnect";
           c.statusMessage = "Reconnect this account.";
           this.#save(c);
-          return fail + (a.code ? "authorization_failed" : "access_denied");
+          return (
+            fail +
+            (safeError ?? (a.code ? "authorization_failed" : "access_denied"))
+          );
         }
         c.status = "connected";
         if (!(await this.#refresh(c)).ok) return `${fail}discovery_failed`;
-        const dest = uiReturnTo(returnTo, appOrigin(this.env));
+        const dest = uiReturnTo(storedReturnTo, appOrigin(this.env));
         if (dest) return dest;
         return `/settings/connectors?connected=${encodeURIComponent(c.slug)}`;
       });
     } catch {
-      return fail + (a.code ? "invalid_state" : "access_denied");
+      return fail + (safeError ?? (a.code ? "invalid_state" : "access_denied"));
     }
   }
   async #prepareBrokerCallback(state: string): Promise<
@@ -845,6 +875,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         presetId: StaticOAuthConnectorPreset;
         verifier: string;
         nonce: string;
+        flowId: string;
         returnTo?: string;
       }
   > {
@@ -854,14 +885,19 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         await this.#remote.verify(state);
       if (!brokerPreset) return { redirect: `${fail}invalid_state` };
       return await this.#exclusive(id, async () => {
-        const c = this.#load(id);
+        const c = this.#kv.get<Stored>(key(id));
         if (
+          !c ||
           c.status !== "pending_oauth" ||
           c.oauthState !== state ||
           c.presetId !== brokerPreset
         )
           return { redirect: `${fail}invalid_state` };
+        const storedReturnTo = c.oauthReturnTo ?? returnTo;
+        const flowId = newId();
         c.oauthState = undefined;
+        c.oauthReturnTo = undefined;
+        c.oauthPendingRedeem = flowId;
         try {
           const verifier = await this.#remote.takeBrokerVerifier(c, nonce);
           this.#save(c);
@@ -870,9 +906,11 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
             presetId: brokerPreset,
             verifier,
             nonce,
-            returnTo,
+            flowId,
+            returnTo: storedReturnTo,
           };
         } catch {
+          c.oauthPendingRedeem = undefined;
           c.status = "needs_reconnect";
           c.statusMessage = "Reconnect this account.";
           this.#save(c);
@@ -888,7 +926,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   ) {
     const fail = "/settings/connectors?oauth_error=";
     return await this.#exclusive(a.connectorId, async () => {
-      const c = this.#load(a.connectorId);
+      const c = this.#kv.get<Stored>(key(a.connectorId));
+      if (!c || c.oauthPendingRedeem !== a.flowId)
+        return `${fail}invalid_state`;
+      c.oauthPendingRedeem = undefined;
       if (a.error || !a.tokens) {
         c.status = "needs_reconnect";
         c.statusMessage = "Reconnect this account.";

@@ -268,7 +268,7 @@ export class RemoteClient {
     c: Remote,
     presetId: StaticOAuthConnectorPreset,
     cfg: Extract<ConnectorOAuthConfig, { kind: "broker" }>,
-    returnTo?: string,
+    _returnTo?: string,
   ) {
     const p = this.oauth(c, cfg);
     const verifier = randomPkceVerifier();
@@ -284,7 +284,6 @@ export class RemoteClient {
     const state = await new SignJWT({
       nonce,
       id: c.id,
-      returnTo,
       brokerPreset: presetId,
     })
       .setProtectedHeader({ alg: "HS256" })
@@ -319,6 +318,17 @@ export class RemoteClient {
           ? payload.brokerPreset
           : undefined,
     };
+  }
+  async clearBrokerFlow(c: Remote, nonce: string) {
+    const cfg = this.oauthConfig(c);
+    if (cfg?.kind !== "broker") return;
+    const p = this.oauth(c, cfg);
+    if ((await p.checkState(nonce)).valid) {
+      await p.consumeState(nonce);
+    }
+    await p.runWithCodeVerifierState(nonce, async () => {
+      await p.deleteCodeVerifier();
+    });
   }
   async takeBrokerVerifier(c: Remote, nonce: string) {
     const cfg = this.oauthConfig(c);
@@ -390,29 +400,34 @@ export class RemoteClient {
     connectorUrl(c.serverUrl);
     const { bearerToken, customHeaders = {} } = await this.credentials(c);
     let failure: ApiError | undefined;
-    const send = this.fetcher(
-      c,
-      {
-        ...customHeaders,
-        ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
-      },
-      (e) => {
-        failure = e;
-      },
-    );
     // Use the manager's in-memory path. Persist only encrypted credentials and
     // our catalog. Restoring serialized transports would bypass guarded fetch.
     try {
       const cfg = c.authType === "oauth" ? this.oauthConfig(c) : null;
       if (cfg?.kind === "unavailable")
         throw new ApiError("unauthorized", "Reconnect this account.");
+      const isBroker = cfg?.kind === "broker";
+      const brokerToken = isBroker
+        ? (await this.oauth(c, cfg).tokens())?.access_token
+        : undefined;
+      if (isBroker && !brokerToken)
+        throw new ApiError("unauthorized", "Reconnect this account.");
       const authProvider =
-        c.authType === "oauth" ? this.oauth(c, cfg) : undefined;
-      if (cfg?.kind === "broker" && authProvider) {
-        const tokens = await authProvider.tokens();
-        if (!tokens?.access_token)
-          throw new ApiError("unauthorized", "Reconnect this account.");
-      }
+        c.authType === "oauth" && !isBroker ? this.oauth(c, cfg) : undefined;
+      const send = this.fetcher(
+        c,
+        {
+          ...customHeaders,
+          ...(bearerToken
+            ? { Authorization: `Bearer ${bearerToken}` }
+            : brokerToken
+              ? { Authorization: `Bearer ${brokerToken}` }
+              : {}),
+        },
+        (e) => {
+          failure = e;
+        },
+      );
       const connection = await this.manager.connect(c.serverUrl, {
         reconnect: {
           id: c.id,

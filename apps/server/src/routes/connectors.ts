@@ -120,7 +120,8 @@ export function mountConnectors(app: AppType) {
         "connectorId" in prepared &&
         "presetId" in prepared &&
         "verifier" in prepared &&
-        "nonce" in prepared
+        "nonce" in prepared &&
+        "flowId" in prepared
       ) {
         const cfg = connectorOAuthConfig(c.env, prepared.presetId);
         let tokens: OAuthTokens | undefined;
@@ -150,6 +151,7 @@ export function mountConnectors(app: AppType) {
         const finished = await run(c, {
           op: "finish_broker_callback",
           connectorId: prepared.connectorId,
+          flowId: prepared.flowId,
           tokens,
           returnTo: prepared.returnTo,
           error: tokens ? undefined : "authorization_failed",
@@ -166,6 +168,7 @@ export function mountConnectors(app: AppType) {
       state: state ?? "",
       code: error ? undefined : code,
       iss,
+      error,
     });
     return c.redirect(
       (result && "redirect" in result ? result.redirect : null) ??

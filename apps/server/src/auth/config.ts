@@ -447,34 +447,46 @@ export function connectorOAuthConfig(
   preset: StaticOAuthConnectorPreset,
 ): ConnectorOAuthConfig {
   const spec = CONNECTOR_OAUTH_SPECS[preset];
+  const hostedUnavailable = (): ConnectorOAuthConfig => ({
+    kind: "unavailable",
+    reason: `${spec.name} connector authorization is not available for this hosted workspace right now.`,
+  });
   if (nonEmpty(env.AUTH_BROKER_URL)) {
     let url: URL;
     try {
       url = new URL(env.AUTH_BROKER_URL);
     } catch {
-      return {
-        kind: "unavailable",
-        reason: `${spec.name} connector authorization is misconfigured (AUTH_BROKER_URL is not a valid URL).`,
-      };
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization is misconfigured (AUTH_BROKER_URL is not a valid URL).`,
+          };
     }
     if (url.protocol !== "https:")
-      return {
-        kind: "unavailable",
-        reason: `${spec.name} connector authorization requires an HTTPS AUTH_BROKER_URL.`,
-      };
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization requires an HTTPS AUTH_BROKER_URL.`,
+          };
     if (!nonEmpty(env.INSTALL_ID))
-      return {
-        kind: "unavailable",
-        reason: `${spec.name} connector authorization requires INSTALL_ID for the broker relay.`,
-      };
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization requires INSTALL_ID for the broker relay.`,
+          };
     if (
       !nonEmpty(env.BROKER_SIGNING_KEY) ||
       !isEd25519Pkcs8(env.BROKER_SIGNING_KEY)
     )
-      return {
-        kind: "unavailable",
-        reason: `${spec.name} connector authorization requires a valid Ed25519 BROKER_SIGNING_KEY.`,
-      };
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization requires a valid Ed25519 BROKER_SIGNING_KEY.`,
+          };
     return {
       kind: "broker",
       url: url.origin,
@@ -482,12 +494,7 @@ export function connectorOAuthConfig(
       signingKey: env.BROKER_SIGNING_KEY,
     };
   }
-  if (env.HOSTED === "1") {
-    return {
-      kind: "unavailable",
-      reason: `${spec.name} requires a configured auth broker on hosted workspaces and is not available yet.`,
-    };
-  }
+  if (env.HOSTED === "1") return hostedUnavailable();
   const clientId = env[spec.clientIdVar];
   const clientSecret = env[spec.clientSecretVar];
   if (nonEmpty(clientId) && nonEmpty(clientSecret)) {

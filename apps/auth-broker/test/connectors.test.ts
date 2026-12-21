@@ -14,6 +14,7 @@ import {
   signRequest,
 } from "@oa/auth-core";
 import { readState, signState } from "@oa/broker-core";
+import { GATE_ROUTES, passGate } from "@oa/broker-core/gate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import broker, { type Env } from "../src/index.js";
 import { clearRegistryCache } from "../src/registry.js";
@@ -205,15 +206,30 @@ describe.each(["github", "slack"] as const)(
         [spec.clientIdVar]: undefined,
         [spec.clientSecretVar]: undefined,
       });
+      // Registered install gets redirected back to callback with error=not_configured.
+      const unconfRes = await call(
+        `${paths.authorize}?install=inst-a&state=s1&nonce=n1&code_challenge=${CHALLENGE}`,
+        undefined,
+        unconfigured,
+      );
+      expect(unconfRes.status).toBe(302);
+      const unconfLoc = new URL(unconfRes.headers.get("location") ?? "");
+      expect(`${unconfLoc.origin}${unconfLoc.pathname}`).toBe(
+        `https://a.hosted.test${CONNECTOR_CALLBACK_PATH}`,
+      );
+      expect(unconfLoc.searchParams.get("error")).toBe("not_configured");
+      expect(unconfLoc.searchParams.get("state")).toBe("s1");
+
+      // Platform principal ids are rejected.
+      await putInstall("i00000signup", "https://signup.hosted.test", KEY_A);
       expect(
         (
           await call(
-            `${paths.authorize}?install=inst-a&state=s1&nonce=n1&code_challenge=${CHALLENGE}`,
-            undefined,
-            unconfigured,
+            `${paths.authorize}?install=i00000signup&state=s1&nonce=n1&code_challenge=${CHALLENGE}`,
           )
         ).status,
-      ).toBe(503);
+      ).toBe(404);
+
       expect(
         (
           await call(
@@ -405,6 +421,63 @@ describe.each(["github", "slack"] as const)(
       expect(slackErrRes.status).toBe(400);
       expect(await slackErrRes.json()).toEqual({ error: "exchange_failed" });
 
+      // Forged verifier even when caller passes matching body.h -> 401 bad_flow.
+      const kidA = await keyId(await publicFromPkcs8(KEY_A));
+      const forgedVerifierBody = JSON.stringify({
+        install: "inst-a",
+        code: "code-1",
+        verifier: "wrong-verifier-even-with-valid-h-value-1234",
+        ts: Date.now(),
+        bstate,
+        h: await flowHash(NONCE, await challengeOf(VERIFIER)),
+      });
+      const forgedVerifierSig = await signRequest(
+        KEY_A,
+        paths.redeem,
+        kidA,
+        forgedVerifierBody,
+      );
+      const forgedVerifierRes = await call(paths.redeem, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-oa-kid": kidA,
+          "x-oa-sig": forgedVerifierSig,
+        },
+        body: forgedVerifierBody,
+      });
+      expect(forgedVerifierRes.status).toBe(401);
+      expect(await forgedVerifierRes.json()).toEqual({ error: "bad_flow" });
+
+      // Platform principal id rejected on redeem.
+      await putInstall("i00000signup", "https://signup.hosted.test", KEY_A);
+      const platRedeem = await brokerConnectorRedeemRequest(
+        { url: BROKER, installId: "i00000signup", signingKey: KEY_A },
+        preset,
+        { code: "code-1", verifier: VERIFIER, nonce: NONCE, bstate },
+      );
+      expect((await broker.fetch(platRedeem as never, baseEnv())).status).toBe(
+        401,
+      );
+
+      // Unconfigured machine redeem still returns 503.
+      const unconfRedeem = await brokerConnectorRedeemRequest(
+        { url: BROKER, installId: "inst-a", signingKey: KEY_A },
+        preset,
+        { code: "code-1", verifier: VERIFIER, nonce: NONCE, bstate },
+      );
+      expect(
+        (
+          await broker.fetch(
+            unconfRedeem as never,
+            baseEnv({
+              [spec.clientIdVar]: undefined,
+              [spec.clientSecretVar]: undefined,
+            }),
+          )
+        ).status,
+      ).toBe(503);
+
       // Stale timestamp -> 401 stale.
       const stale = await brokerConnectorRedeemRequest(
         { url: BROKER, installId: "inst-a", signingKey: KEY_A },
@@ -461,6 +534,42 @@ describe.each(["github", "slack"] as const)(
           })
         ).status,
       ).toBe(401);
+
+      // Platform principal id rejected on refresh.
+      await putInstall("i00000signup", "https://signup.hosted.test", KEY_A);
+      const platRefresh = await brokerConnectorRefreshRequest(
+        { url: BROKER, installId: "i00000signup", signingKey: KEY_A },
+        preset,
+        { refreshToken: "rt-old" },
+      );
+      expect((await broker.fetch(platRefresh as never, baseEnv())).status).toBe(
+        401,
+      );
+
+      // GATE_ROUTES allows both redeem and refresh through BrokerGate.
+      expect(GATE_ROUTES.auth).toContain(paths.redeem);
+      expect(GATE_ROUTES.auth).toContain(paths.refresh);
+      const gateId = "i00000000001";
+      await putInstall(gateId, "https://g.hosted.test", KEY_A);
+      const gatedRefresh = await brokerConnectorRefreshRequest(
+        { url: BROKER, installId: gateId, signingKey: KEY_A },
+        preset,
+        { refreshToken: "rt-old" },
+      );
+      const gateRes = await passGate(
+        gatedRefresh,
+        { installId: gateId, kind: "auth" },
+        {
+          AUTH_BROKER: {
+            fetch: (r: Request) => broker.fetch(r as never, baseEnv()),
+          } as unknown as Fetcher,
+          DIRECTORY_BROKER: {} as Fetcher,
+          AUTH_BROKER_ORIGIN: BROKER,
+          DIRECTORY_BROKER_ORIGIN: "https://directory.hosted.test",
+        },
+      );
+      expect(gateRes.status).toBe(200);
+      expect(gateRes.headers.get("x-oa-gate")).toBeNull();
     });
   },
 );

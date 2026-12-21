@@ -91,39 +91,34 @@ describe("connectorOAuthConfig", () => {
     });
   });
 
-  it("fails closed when broker config is incomplete or insecure", () => {
-    expect(
-      connectorOAuthConfig(
-        envOf({
-          HOSTED: "1",
-          AUTH_BROKER_URL: "http://auth.open-artifacts.app",
-          INSTALL_ID: "inst-123",
-          BROKER_SIGNING_KEY: VALID_BROKER_KEY,
-        }),
-        "github",
-      ).kind,
-    ).toBe("unavailable");
-    expect(
-      connectorOAuthConfig(
-        envOf({
-          HOSTED: "1",
-          AUTH_BROKER_URL: "https://auth.open-artifacts.app",
-          BROKER_SIGNING_KEY: VALID_BROKER_KEY,
-        }),
-        "github",
-      ).kind,
-    ).toBe("unavailable");
-    expect(
-      connectorOAuthConfig(
-        envOf({
-          HOSTED: "1",
-          AUTH_BROKER_URL: "https://auth.open-artifacts.app",
-          INSTALL_ID: "inst-123",
-          BROKER_SIGNING_KEY: "not-a-key",
-        }),
-        "github",
-      ).kind,
-    ).toBe("unavailable");
+  it("fails closed when broker config is incomplete or insecure without leaking internal var names on hosted", () => {
+    for (const bad of [
+      {
+        HOSTED: "1",
+        AUTH_BROKER_URL: "http://auth.open-artifacts.app",
+        INSTALL_ID: "inst-123",
+        BROKER_SIGNING_KEY: VALID_BROKER_KEY,
+      },
+      {
+        HOSTED: "1",
+        AUTH_BROKER_URL: "https://auth.open-artifacts.app",
+        BROKER_SIGNING_KEY: VALID_BROKER_KEY,
+      },
+      {
+        HOSTED: "1",
+        AUTH_BROKER_URL: "https://auth.open-artifacts.app",
+        INSTALL_ID: "inst-123",
+        BROKER_SIGNING_KEY: "not-a-key",
+      },
+    ]) {
+      const res = connectorOAuthConfig(envOf(bad), "github");
+      expect(res.kind).toBe("unavailable");
+      if (res.kind === "unavailable") {
+        expect(res.reason).not.toContain("AUTH_BROKER_URL");
+        expect(res.reason).not.toContain("INSTALL_ID");
+        expect(res.reason).not.toContain("BROKER_SIGNING_KEY");
+      }
+    }
   });
 
   it("marks only unconfigured non-DCR presets unavailable in catalogFor", () => {

@@ -39,6 +39,7 @@ import {
   rateKeyOf,
   readState as readSigned,
   refused,
+  s256,
   same,
   signState as signSigned,
   staleAssertion,
@@ -445,7 +446,8 @@ async function connectorAuthorize(
     !nonce ||
     !CHALLENGE_RE.test(challenge) ||
     state.length > 512 ||
-    nonce.length > 512
+    nonce.length > 512 ||
+    isPlatformPrincipalId(install)
   )
     return notFound();
   const origin = fixedOrigin(env);
@@ -454,17 +456,26 @@ async function connectorAuthorize(
       log(`connector_${preset}_authorize`, "misconfigured"),
       json({ error: "server_error" }, 500)
     );
-  const creds = connectorCreds(env, preset);
-  if (!creds)
-    return (
-      log(`connector_${preset}_authorize`, "not_configured"),
-      json({ error: "not_configured" }, 503)
-    );
   const limited = await ipLimited(env, req);
   if (limited) return limited;
   const entry = await lookupInstall(env.BROKER_REGISTRY, install, now);
   if (!entry)
     return log(`connector_${preset}_authorize`, "unknown_install"), notFound();
+  const creds = connectorCreds(env, preset);
+  if (!creds) {
+    const to = new URL(CONNECTOR_CALLBACK_PATH, entry.origin);
+    to.searchParams.set("error", "not_configured");
+    to.searchParams.set("state", state);
+    log(`connector_${preset}_authorize`, "not_configured");
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: to.toString(),
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  }
   const busy = await installLimited(
     env,
     install,
@@ -486,6 +497,7 @@ async function connectorAuthorize(
         i: install,
         s: state,
         h: await flowHash(nonce, challenge),
+        c: challenge,
         exp: now + STATE_TTL_MS,
       },
       domain,
@@ -573,7 +585,8 @@ async function connectorRedeem(
     typeof body.verifier !== "string" ||
     typeof body.ts !== "number" ||
     typeof body.bstate !== "string" ||
-    typeof body.h !== "string"
+    typeof body.h !== "string" ||
+    isPlatformPrincipalId(body.install)
   )
     return refused();
   const origin = fixedOrigin(env);
@@ -603,7 +616,9 @@ async function connectorRedeem(
   if (
     !st ||
     st.i !== body.install ||
-    !same(enc.encode(st.h), enc.encode(body.h))
+    !st.c ||
+    !same(enc.encode(st.h), enc.encode(body.h)) ||
+    !same(enc.encode(st.c), enc.encode(await s256(body.verifier)))
   )
     return log(`connector_${preset}_redeem`, "bad_flow"), badFlow();
   const busy = await installLimited(
@@ -673,7 +688,8 @@ async function connectorRefresh(
     typeof body?.install !== "string" ||
     typeof body.refresh_token !== "string" ||
     !body.refresh_token ||
-    typeof body.ts !== "number"
+    typeof body.ts !== "number" ||
+    isPlatformPrincipalId(body.install)
   )
     return refused();
   const origin = fixedOrigin(env);

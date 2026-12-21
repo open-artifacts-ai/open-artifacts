@@ -9,6 +9,7 @@ import {
   publicFromPkcs8,
   type StaticOAuthConnectorPreset,
 } from "@oa/auth-core";
+import { passGate } from "@oa/broker-core/gate";
 import { R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import broker, { type Env as BrokerEnv } from "../../auth-broker/src/index.js";
@@ -16,13 +17,13 @@ import { clearRegistryCache } from "../../auth-broker/src/registry.js";
 import { assistant } from "../src/ai/assistant-stub.js";
 import { type Remote, RemoteClient } from "../src/ai/remote.js";
 import { app } from "../src/app.js";
-import { brokerFetch } from "../src/auth/broker-transport.js";
+import { brokerFetch, withBrokerProps } from "../src/auth/broker-transport.js";
 import type { Env } from "../src/env.js";
 import { ApiError, appOrigin } from "../src/http/errors.js";
 import { api, login } from "./helpers.js";
 
 const BROKER_ORIGIN = "https://auth.open-artifacts.app";
-const INSTALL_ID = "inst-5474";
+const INSTALL_ID = "i5474abcdefg";
 const SIGNING_KEY = Buffer.concat([
   Buffer.from("302e020100300506032b657004220420", "hex"),
   Buffer.alloc(32, 7),
@@ -54,21 +55,36 @@ const request = (
 
 const dummyManager = () => {
   const seenAuth: (string | null)[] = [];
+  const seenAuthProvider: boolean[] = [];
   const manager = {
     mcpConnections: {} as Record<string, { tools: []; client: unknown }>,
     async connect(
-      _url: string,
+      url: string,
       opts: {
         reconnect: { id: string };
         transport: {
+          fetch?: typeof fetch;
           authProvider?: {
             tokens(): Promise<{ access_token?: string } | undefined>;
           };
         };
       },
     ) {
-      const tok = await opts.transport.authProvider?.tokens();
-      seenAuth.push(tok?.access_token ?? null);
+      seenAuthProvider.push(opts.transport.authProvider !== undefined);
+      if (opts.transport.authProvider) {
+        const tok = await opts.transport.authProvider.tokens();
+        seenAuth.push(tok?.access_token ?? null);
+      } else if (opts.transport.fetch) {
+        const res = await opts.transport.fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+        });
+        seenAuth.push(res.headers.get("x-seen-auth"));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } else {
+        seenAuth.push(null);
+      }
       manager.mcpConnections[opts.reconnect.id] = {
         tools: [],
         client: { getServerVersion: () => ({ name: "Mock" }) },
@@ -79,6 +95,7 @@ const dummyManager = () => {
   };
   return {
     seenAuth,
+    seenAuthProvider,
     manager: manager as unknown as ConstructorParameters<
       typeof RemoteClient
     >[2],
@@ -288,12 +305,31 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
       RL_BROKER_INSTALL: rlAllow,
     } as BrokerEnv;
 
+    let activeToken = "broker-access-1";
     let refreshCalls = 0;
     let redeemCalls = 0;
+    let wellKnownCalls = 0;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const reqObj = new Request(input, init);
       const u = new URL(reqObj.url);
+      if (u.pathname.includes(".well-known")) {
+        wellKnownCalls++;
+        return new Response("unexpected well-known", { status: 404 });
+      }
+      if (u.origin === new URL(spec.serverUrl).origin) {
+        const auth = reqObj.headers.get("authorization");
+        if (auth !== `Bearer ${activeToken}`) {
+          return new Response(null, {
+            status: 401,
+            headers: { "x-seen-auth": auth ?? "" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "x-seen-auth": auth ?? "" },
+        });
+      }
       if (u.href === spec.tokenUrl) {
         const body = new URLSearchParams(await reqObj.text());
         expect(body.get("client_id")).toBe("broker-gh-id");
@@ -321,18 +357,31 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
       return origFetch(reqObj);
     });
 
+    const gateFetcher = {
+      fetch: (r: Request) =>
+        passGate(
+          r,
+          { installId: INSTALL_ID, kind: "auth" },
+          {
+            AUTH_BROKER: {
+              fetch: (br: Request) => broker.fetch(br as never, brokerEnv),
+            } as unknown as Fetcher,
+            DIRECTORY_BROKER: {} as Fetcher,
+            AUTH_BROKER_ORIGIN: BROKER_ORIGIN,
+            DIRECTORY_BROKER_ORIGIN: "https://directory.open-artifacts.app",
+          },
+        ),
+    } as unknown as Fetcher;
+
     const hostedEnv: Env = {
       ...baseEnv,
       HOSTED: "1",
       AUTH_BROKER_URL: BROKER_ORIGIN,
       INSTALL_ID,
       BROKER_SIGNING_KEY: SIGNING_KEY,
-      BROKER: {
-        fetch: (r: Request) => broker.fetch(r as never, brokerEnv),
-      } as unknown as Fetcher,
     };
 
-    const { manager, seenAuth } = dummyManager();
+    const { manager, seenAuth, seenAuthProvider } = dummyManager();
     await runInDurableObject(
       assistant(baseEnv, alice.userId),
       async (_, st) => {
@@ -344,7 +393,9 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
           authType: "oauth",
         };
 
-        const flow = await remote.start(conn);
+        // Even a huge returnTo must keep broker state JWT compact (<= 512 chars).
+        const flow = await remote.start(conn, `/docs/${"a".repeat(1200)}`);
+        expect(flow.state.length).toBeLessThanOrEqual(512);
         expect(
           flow.authorizeUrl.startsWith(`${BROKER_ORIGIN}${paths.authorize}?`),
         ).toBe(true);
@@ -384,7 +435,7 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
         expect(verified.brokerPreset).toBe("github");
         const verifier = await remote.takeBrokerVerifier(conn, verified.nonce);
 
-        // Worker route calls brokerFetch(hostedEnv, "auth", signedReq).
+        // Worker route sends through withBrokerProps + BrokerGate (passGate).
         const redeemReq = await brokerConnectorRedeemRequest(
           {
             url: BROKER_ORIGIN,
@@ -399,7 +450,10 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
             bstate: appCbUrl.searchParams.get("bstate") ?? "",
           },
         );
-        const redeemRes = await brokerFetch(hostedEnv, "auth", redeemReq);
+        const redeemRes = await withBrokerProps(
+          { props: { AUTH_BROKER: gateFetcher } },
+          () => brokerFetch(hostedEnv, "auth", redeemReq),
+        );
         expect(redeemRes.status).toBe(200);
         const tokens = await redeemRes.json<{
           access_token: string;
@@ -415,11 +469,19 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
           remote.takeBrokerVerifier(conn, verified.nonce),
         ).rejects.toThrow(/Invalid state/);
 
-        // Initial request uses redeemed access token.
+        // Initial request attaches Bearer token directly with NO authProvider.
         await remote.request(conn);
-        expect(seenAuth[0]).toBe("broker-access-1");
+        expect(seenAuthProvider[0]).toBe(false);
+        expect(seenAuth[0]).toBe("Bearer broker-access-1");
 
-        // Refresh via broker preserves refresh_token when upstream omits it.
+        // Expired token -> 401 surfaces ApiError("unauthorized") with zero .well-known/DCR.
+        activeToken = "broker-access-2";
+        const unauthErr = await remote.request(conn).catch((e: unknown) => e);
+        expect(unauthErr).toBeInstanceOf(ApiError);
+        expect((unauthErr as ApiError).code).toBe("unauthorized");
+        expect(wellKnownCalls).toBe(0);
+
+        // Refresh via withBrokerProps + BrokerGate preserves refresh_token when omitted.
         const rt = await remote.readBrokerRefreshToken(conn);
         expect(rt).toBe("broker-refresh-1");
         const refreshReq = await brokerConnectorRefreshRequest(
@@ -431,7 +493,10 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
           "github",
           { refreshToken: rt ?? "" },
         );
-        const refreshRes = await brokerFetch(hostedEnv, "auth", refreshReq);
+        const refreshRes = await withBrokerProps(
+          { props: { AUTH_BROKER: gateFetcher } },
+          () => brokerFetch(hostedEnv, "auth", refreshReq),
+        );
         expect(refreshRes.status).toBe(200);
         const refreshed = await refreshRes.json<{
           access_token: string;
@@ -442,17 +507,24 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
         expect(refreshCalls).toBe(1);
 
         await remote.request(conn);
-        expect(seenAuth[1]).toBe("broker-access-2");
+        expect(seenAuth[2]).toBe("Bearer broker-access-2");
         expect(await remote.readBrokerRefreshToken(conn)).toBe(
           "broker-refresh-1",
         );
+
+        // Broker ?error= cleanup consumes nonce and verifier cleanly without throwing.
+        const flow2 = await remote.start(conn);
+        const verified2 = await remote.verify(flow2.state);
+        await remote.clearBrokerFlow(conn, verified2.nonce);
+        await expect(
+          remote.takeBrokerVerifier(conn, verified2.nonce),
+        ).rejects.toThrow(/Invalid state/);
 
         // Broker client_secret must NEVER touch DO storage.
         const dump = JSON.stringify([...st.storage.kv.list()]);
         expect(dump).not.toContain("broker-gh-secret");
 
         // Missing broker binding/props on HOSTED=1 fails closed via brokerFetch.
-        const noBrokerEnv: Env = { ...hostedEnv, BROKER: undefined };
         const retryReq = await brokerConnectorRefreshRequest(
           {
             url: BROKER_ORIGIN,
@@ -462,14 +534,14 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
           "github",
           { refreshToken: "broker-refresh-1" },
         );
-        const err = await brokerFetch(noBrokerEnv, "auth", retryReq).catch(
+        const err = await brokerFetch(hostedEnv, "auth", retryReq).catch(
           (e: unknown) => e,
         );
         expect(err).toBeInstanceOf(Error);
 
         await remote.clear(conn);
 
-        // Unavailable hosted config throws actionable ApiError.
+        // Unavailable hosted config throws actionable ApiError without leaking internal env names.
         const unconfRemote = new RemoteClient(
           { ...baseEnv, HOSTED: "1" },
           st,
@@ -480,6 +552,7 @@ describe("static OAuth & brokered MCP connectors (#5474)", () => {
           .catch((e: unknown) => e);
         expect(startErr).toBeInstanceOf(ApiError);
         expect((startErr as ApiError).code).toBe("connector_oauth_unavailable");
+        expect((startErr as ApiError).message).not.toContain("AUTH_BROKER_URL");
       },
     );
   });
