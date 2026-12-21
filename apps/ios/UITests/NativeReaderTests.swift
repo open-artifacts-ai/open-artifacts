@@ -66,11 +66,38 @@ final class NativeReaderTests: XCTestCase {
 
   func testConversation() {
     let app = launch()
-    app.buttons["1 ask open"].tap()
+    app.buttons["1 ask"].tap()
     wait(app.buttons["Send answer"])
     app.buttons["Use $4.2M"].tap()
     shot(app, "ask")
     app.buttons["Done"].tap()
+    wait(app.buttons["Asks (2)"])
+    wait(app.buttons["Use $4.2M"])
+    let decided = app.buttons["thread-t-memo-decided"]
+    wait(decided)
+    XCTAssertTrue(decided.label.contains("Use cohort chart v2 on Slide 4?"))
+    shot(app, "asks")
+    // Verify cross-filter Undo persistence in All (avoid waitForExistence's 1s poll inside the 5s window).
+    app.buttons["Use $4.2M"].tap()
+    app.buttons["All (3)"].tap()
+    XCTAssertTrue(app.buttons["Undo send"].exists)
+    XCTAssertTrue(app.buttons["Send now"].exists)
+    shot(app, "inline-undo-all")
+    app.buttons["Undo send"].tap()
+    XCTAssertTrue(app.buttons["Undo send"].waitForNonExistence(timeout: 5))
+    // Verify cross-filter Undo persistence in Resolved.
+    app.buttons["Asks (2)"].tap()
+    XCTAssertTrue(app.buttons["Use $4.2M"].exists)
+    XCTAssertTrue(app.buttons["Use $4.2M"].isEnabled)
+    app.buttons["Use $4.2M"].tap()
+    app.buttons["Resolved (0)"].tap()
+    XCTAssertTrue(app.buttons["Undo send"].exists)
+    XCTAssertTrue(app.buttons["Send now"].exists)
+    shot(app, "inline-undo-resolved")
+    app.buttons["Undo send"].tap()
+    XCTAssertTrue(app.buttons["Undo send"].waitForNonExistence(timeout: 5))
+    app.buttons["All (3)"].tap()
+    wait(app.buttons["Add comment"])
     let thread = app.buttons["thread-renewal"]
     wait(thread)
     shot(app, "comments")
@@ -89,9 +116,52 @@ final class NativeReaderTests: XCTestCase {
     app.buttons["Resolve"].tap()
     wait(app.buttons["Reopen"])
     shot(app, "resolved")
+    app.buttons["Done"].tap()
+    wait(app.buttons["Resolved (1)"])
+    app.buttons["Resolved (1)"].tap()
+    wait(app.buttons["thread-renewal"])
+    shot(app, "resolved-list")
+    app.buttons["thread-renewal"].tap()
+    wait(app.buttons["Reopen"])
     app.buttons["Reopen"].tap()
     wait(app.buttons["Resolve"])
     shot(app, "reopened")
+  }
+
+  func testResolvedDeepLinkRevealsTargetInResolved() {
+    let app = launch("resolved-deeplink")
+    wait(app.buttons["Reopen"])
+    shot(app, "resolved-deeplink-thread")
+    app.buttons["Done"].tap()
+    wait(app.buttons["Resolved (1)"])
+    wait(app.buttons["thread-renewal"])
+    shot(app, "resolved-deeplink")
+  }
+
+  func testInlineUndoPinnedWhenScrolledDown() {
+    let app = launch("scrolled-undo")
+    wait(app.buttons["Add comment"])
+    let scrollView = app.scrollViews["reader-sheet-scroll"]
+    wait(scrollView)
+    let option = app.buttons["Use $4.2M"]
+    for _ in 0..<12 where !option.isHittable {
+      scrollView.swipeUp()
+    }
+    XCTAssertTrue(option.isHittable, "Lower Ask option should be scrolled into view")
+    XCTAssertFalse(app.buttons["All (13)"].isHittable, "Filter row should be scrolled out of view")
+    XCTAssertFalse(app.buttons["Add comment"].isHittable, "Top actions should be scrolled out of view")
+
+    option.tap()
+    XCTAssertTrue(app.buttons["Undo send"].exists)
+    XCTAssertTrue(app.buttons["Undo send"].isHittable, "Pinned Undo send must be hittable without scrolling")
+    XCTAssertTrue(app.buttons["Send now"].isHittable, "Pinned Send now must be hittable without scrolling")
+    XCTAssertFalse(app.buttons["Add comment"].isHittable, "Sheet must still be scrolled below the filter row")
+    shot(app, "inline-undo-scrolled")
+
+    app.buttons["Undo send"].tap()
+    XCTAssertTrue(app.buttons["Undo send"].waitForNonExistence(timeout: 5))
+    XCTAssertTrue(option.exists)
+    XCTAssertTrue(option.isEnabled, "Undoing must leave the Ask open with zero submissions")
   }
 
   func testVoice() {
