@@ -40,7 +40,10 @@ import { FakeAuthenticator } from "./passkey-helper.js";
 
 const flags =
   "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,ai.workspace_reads=true,asks.system=true,design.enabled=true";
-async function fixture(hosted = false) {
+async function fixture(
+  hosted = false,
+  reuse?: Awaited<ReturnType<typeof login>>,
+) {
   const e = {
     ...env,
     FLAG_OVERRIDES: flags,
@@ -48,7 +51,7 @@ async function fixture(hosted = false) {
     TIER: hosted ? "team" : undefined,
     PLAN: "paid",
   } as Env;
-  const session = await login(`undo-${newId()}@x.com`, "member");
+  const session = reuse ?? (await login(`undo-${newId()}@x.com`, "member"));
   const actor = await mintHostedAiJobCaller(e, session.userId);
   if (!actor) throw Error("Missing actor");
   const { user, caller } = actor;
@@ -438,6 +441,60 @@ describe("private Design undo preview (#5429)", () => {
   });
 });
 describe("one-use Design undo decision (#5429)", () => {
+  it("limits simultaneous pending revisions for an owner across distinct pages", async () => {
+    const f = await fixture();
+    await f.apply(["Pay later"]);
+    const first = await f.stage();
+    const others = await Promise.all(
+      [1, 2, 3].map(async () => {
+        const page = await fixture(false, f.session);
+        await page.apply(["Review"]);
+        return page;
+      }),
+    );
+    const outcomes = await Promise.all(
+      others.map((page) => proposeDesignUndo(page.ctx, page.input)),
+    );
+    expect(outcomes.filter((r) => r.ok)).toHaveLength(2);
+    const denied = others.find((_, i) => !outcomes[i]?.ok);
+    if (!denied) throw Error("Expected a limit");
+    expect((await first.answer("cancel")).ok).toBe(true);
+    expect((await proposeDesignUndo(denied.ctx, denied.input)).ok).toBe(true);
+  });
+  it("records changed when only metadata changes immediately before version allocation", async () => {
+    const f = await fixture();
+    await f.apply(["Do this"]);
+    const a = await f.stage();
+    let allocating = false,
+      raced = false;
+    f.e.DB = new Proxy(f.e.DB, {
+      get(db, k) {
+        if (k === "prepare")
+          return (sql: string) => {
+            if (sql.includes("current_version = current_version + 1"))
+              allocating = true;
+            return db.prepare(sql);
+          };
+        if (k === "batch")
+          return async (stmts: D1PreparedStatement[]) => {
+            if (allocating && !raced) {
+              raced = true;
+              await db
+                .prepare("update artifacts set title='Renamed' where id=?")
+                .bind(f.id)
+                .run();
+            }
+            return db.batch(stmts);
+          };
+        const v = Reflect.get(db, k, db);
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    });
+    expect((await a.answer()).ok).toBe(true);
+    expect(raced).toBe(true);
+    expect((await a.card()).undoReview?.state).toBe("changed");
+    expect((await f.read()).version).toBe(2);
+  });
   it.each([false, true])(
     "stages through search and shows the review only in the owner's interactive Inbox (hosted=%s)",
     async (hosted) => {
