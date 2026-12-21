@@ -289,6 +289,19 @@ final class ReaderThreadFilterTests: XCTestCase {
       {"question":"Run command?","role":"decide","options":[{"id":"a","label":"Run","action":"exec"}]}
       """)
     XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(oneUseAction))
+
+    let editedCommentJSON = """
+      {
+        "id": "c-edited",
+        "body": "",
+        "author": {"kind": "agent", "name": "Product"},
+        "createdAt": "2026-12-21T09:00:00Z",
+        "editedAt": "2026-12-21T09:05:00Z",
+        "ask": {"question":"Ship now?","role":"decide","options":[{"id":"a","label":"Yes"}]}
+      }
+      """
+    let editedComment = try decoder.decode(Comment.self, from: Data(editedCommentJSON.utf8))
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(editedComment))
   }
 
   func testInlineGracePeriodUndoAndSendNowCommitOnce() async throws {
@@ -302,9 +315,10 @@ final class ReaderThreadFilterTests: XCTestCase {
     XCTAssertEqual(ask.id, "headline")
 
     // Staging starts the 5-second grace countdown; Undo cancels locally without sending.
-    session.stageInlineChoice(askId: ask.id, optionId: "use")
+    session.stageInlineChoice(askId: ask.id, optionId: "use", optionLabel: "Use $4.2M")
     XCTAssertEqual(session.inlineGrace?.askId, ask.id)
     XCTAssertEqual(session.inlineGrace?.optionId, "use")
+    XCTAssertEqual(session.inlineGrace?.optionLabel, "Use $4.2M")
     XCTAssertEqual(session.inlineGrace?.remainingSeconds, 5)
     XCTAssertEqual(session.inlineGrace?.sending, false)
 
@@ -313,11 +327,93 @@ final class ReaderThreadFilterTests: XCTestCase {
     XCTAssertEqual(ReaderThreadFilter.viewerPendingAsks(in: model.threads).count, 1)
 
     // Send now commits once and clears gold jump while keeping the open Ask thread in Asks.
-    session.stageInlineChoice(askId: ask.id, optionId: "use")
+    session.stageInlineChoice(askId: ask.id, optionId: "use", optionLabel: "Use $4.2M")
     await session.commitInlineChoice(askId: ask.id)
     XCTAssertNil(session.inlineGrace)
     XCTAssertTrue(ReaderThreadFilter.viewerPendingAsks(in: model.threads).isEmpty)
     XCTAssertNil(ReaderThreadFilter.goldJumpLabel(in: model.threads))
     XCTAssertEqual(ReaderThreadFilter.count(in: model.threads, for: .asks), 2)
+  }
+
+  func testInlineGraceNaturalExpiryDoesNotSelfCancelTask() async throws {
+    let stub = CancellationCheckingDataSource()
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: stub)
+    await model.load()
+    let session = ReaderConversation(model)
+
+    let ask = try XCTUnwrap(ReaderThreadFilter.viewerPendingAsks(in: model.threads).first)
+    let committed = expectation(description: "natural grace expiry commits without self-cancelling")
+    session.onInlineCommit = { committed.fulfill() }
+
+    session.stageInlineChoice(askId: ask.id, optionId: "use", optionLabel: "Use $4.2M", graceSeconds: 1)
+    await fulfillment(of: [committed], timeout: 5)
+
+    let count = await stub.committedCount
+    XCTAssertEqual(count, 1)
+    XCTAssertNil(session.inlineGrace)
+    XCTAssertNil(session.uncertainInlineAskId)
+    XCTAssertTrue(ReaderThreadFilter.viewerPendingAsks(in: model.threads).isEmpty)
+  }
+
+  func testInlineUncertainWriteFailureLocksAskUntilRefreshed() async throws {
+    let stub = CancellationCheckingDataSource(failAnswer: true)
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: stub)
+    await model.load()
+    let session = ReaderConversation(model)
+
+    let ask = try XCTUnwrap(ReaderThreadFilter.viewerPendingAsks(in: model.threads).first)
+    session.stageInlineChoice(askId: ask.id, optionId: "use", optionLabel: "Use $4.2M")
+    await session.commitInlineChoice(askId: ask.id)
+
+    XCTAssertNil(session.inlineGrace)
+    XCTAssertEqual(session.uncertainInlineAskId, ask.id)
+    XCTAssertNotNil(model.actionError)
+
+    // Re-staging the same Ask is blocked while write outcome is uncertain.
+    session.stageInlineChoice(askId: ask.id, optionId: "hold", optionLabel: "Hold for review")
+    XCTAssertNil(session.inlineGrace)
+
+    // Refreshing status reloads comments and unlocks once loaded.
+    await session.refreshUncertainInlineChoice()
+    XCTAssertNil(session.uncertainInlineAskId)
+    XCTAssertNil(model.actionError)
+  }
+}
+
+private actor CancellationCheckingDataSource: StudioDataSource {
+  private let demo = DemoDataSource(scenario: .nativeReader("m1-reader"))
+  private let failAnswer: Bool
+  private(set) var committedCount = 0
+
+  init(failAnswer: Bool = false) {
+    self.failAnswer = failAnswer
+  }
+
+  func inbox() async throws -> InboxResponse { try await demo.inbox() }
+  func snoozeInboxItem(id: String) async throws { try await demo.snoozeInboxItem(id: id) }
+  func markInboxDone(ids: [String]) async throws { try await demo.markInboxDone(ids: ids) }
+  func recentArtifacts(query: String?, format: String?, cursor: String?, sort: ArtifactSort) async throws -> ArtifactListPage {
+    try await demo.recentArtifacts(query: query, format: format, cursor: cursor, sort: sort)
+  }
+  func topFolders() async throws -> FolderListPage { try await demo.topFolders() }
+  func folderChildren(id: String, cursor: String?, sort: ArtifactSort) async throws -> FolderChildren {
+    try await demo.folderChildren(id: id, cursor: cursor, sort: sort)
+  }
+  func artifact(id: String) async throws -> ArtifactSummary { try await demo.artifact(id: id) }
+  func readerSource(artifactId: String) async throws -> ReaderSource { try await demo.readerSource(artifactId: artifactId) }
+  func comments(artifactId: String) async throws -> CommentList { try await demo.comments(artifactId: artifactId) }
+  func answerAsk(artifactId: String, threadId: String, commentId: String, optionId: String) async throws {
+    try Task.checkCancellation()
+    if failAnswer {
+      throw APIError.networkError("Connection lost")
+    }
+    try await demo.answerAsk(artifactId: artifactId, threadId: threadId, commentId: commentId, optionId: optionId)
+    committedCount += 1
+  }
+  func reply(artifactId: String, threadId: String, body: String) async throws {
+    try await demo.reply(artifactId: artifactId, threadId: threadId, body: body)
+  }
+  func addNote(artifactId: String, body: String) async throws {
+    try await demo.addNote(artifactId: artifactId, body: body)
   }
 }

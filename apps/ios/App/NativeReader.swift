@@ -25,6 +25,7 @@ final class ReaderConversation {
   struct InlineGrace: Equatable, Sendable {
     let askId: String
     let optionId: String
+    let optionLabel: String
     var remainingSeconds: Int
     var sending: Bool
   }
@@ -41,7 +42,8 @@ final class ReaderConversation {
   var highlightedThreadID: String?
   var choice: String?
   var inlineGrace: InlineGrace?
-  var failedInlineChoice: (askId: String, optionId: String)?
+  /// Locks an inline Ask after an uncertain non-queued write failure until status is refreshed.
+  var uncertainInlineAskId: String?
   var notice: String?
   var directory: [MentionTarget] = []
   var directoryError = false
@@ -54,6 +56,7 @@ final class ReaderConversation {
   var focus = 0
   private(set) var savedDrafts: [DraftKey: CommentDraft] = [:]
   @ObservationIgnored private var inlineGraceTask: Task<Void, Never>?
+  @ObservationIgnored var onInlineCommit: (() -> Void)?
 
   init(_ reader: ReaderModel) { self.reader = reader }
 
@@ -149,7 +152,6 @@ final class ReaderConversation {
     if inlineGrace?.sending != true {
       undoInlineChoice()
     }
-    failedInlineChoice = nil
     if sheet == .compose || sheet == .voice {
       saveDraftIfNeeded()
     }
@@ -160,28 +162,35 @@ final class ReaderConversation {
     sheet = nil
   }
 
-  func stageInlineChoice(askId: String, optionId: String, graceSeconds: Int = 5) {
-    guard inlineGrace?.sending != true else { return }
+  func stageInlineChoice(askId: String, optionId: String, optionLabel: String, graceSeconds: Int = 5) {
+    guard inlineGrace?.sending != true, uncertainInlineAskId != askId else { return }
     inlineGraceTask?.cancel()
     inlineGraceTask = nil
-    failedInlineChoice = nil
     reader.clearError()
     let clamped = max(1, graceSeconds)
-    inlineGrace = InlineGrace(askId: askId, optionId: optionId, remainingSeconds: clamped, sending: false)
+    inlineGrace = InlineGrace(
+      askId: askId,
+      optionId: optionId,
+      optionLabel: optionLabel,
+      remainingSeconds: clamped,
+      sending: false
+    )
     inlineGraceTask = Task { [weak self] in
       var remaining = clamped
       while remaining > 0 {
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
-        guard !Task.isCancelled, let self,
-              let current = self.inlineGrace,
+        guard !Task.isCancelled else { return }
+        guard let strongSelf = self,
+              let current = strongSelf.inlineGrace,
               current.askId == askId,
               current.optionId == optionId,
               !current.sending else { return }
         remaining -= 1
         if remaining > 0 {
-          self.inlineGrace?.remainingSeconds = remaining
+          strongSelf.inlineGrace?.remainingSeconds = remaining
         } else {
-          await self.commitInlineChoice(askId: askId)
+          strongSelf.inlineGraceTask = nil
+          await strongSelf.commitInlineChoice(askId: askId, cancelTimer: false)
           return
         }
       }
@@ -195,24 +204,32 @@ final class ReaderConversation {
     inlineGrace = nil
   }
 
-  func commitInlineChoice(askId: String) async {
+  func commitInlineChoice(askId: String, cancelTimer: Bool = true) async {
     guard let grace = inlineGrace, grace.askId == askId, !grace.sending else { return }
-    inlineGraceTask?.cancel()
-    inlineGraceTask = nil
-    inlineGrace?.sending = true
-    guard let card = reader.askCard(for: askId) else {
-      inlineGrace = nil
-      return
+    if cancelTimer {
+      inlineGraceTask?.cancel()
+      inlineGraceTask = nil
     }
+    inlineGrace?.sending = true
+    defer {
+      inlineGrace = nil
+      onInlineCommit?()
+    }
+    guard let card = reader.askCard(for: askId) else { return }
     let ok = await reader.answer(card, optionId: grace.optionId)
-    failedInlineChoice = ok ? nil : (askId: askId, optionId: grace.optionId)
-    inlineGrace = nil
+    if ok {
+      uncertainInlineAskId = nil
+    } else if pending(askId) == nil {
+      uncertainInlineAskId = askId
+    }
   }
 
-  func retryFailedInlineChoice() async {
-    guard let failed = failedInlineChoice, let card = reader.askCard(for: failed.askId) else { return }
-    let ok = await reader.answer(card, optionId: failed.optionId)
-    if ok { failedInlineChoice = nil }
+  func refreshUncertainInlineChoice() async {
+    reader.clearError()
+    await reader.loadComments()
+    if reader.commentsState == .loaded {
+      uncertainInlineAskId = nil
+    }
   }
 
   func send() async {
@@ -459,8 +476,10 @@ struct ReaderSurface<Canvas: View>: View {
     .toolbar(.hidden, for: .tabBar)
     .onChange(of: session.sheet, initial: true) { oldSheet, nextSheet in
       if oldSheet != nextSheet {
+        if oldSheet == .comments && nextSheet != .comments && session.inlineGrace?.sending != true {
+          session.undoInlineChoice()
+        }
         session.notice = nil
-        session.failedInlineChoice = nil
         model.clearError()
       }
       guard let nextSheet else { return }
@@ -670,8 +689,8 @@ struct ReaderSurface<Canvas: View>: View {
             .disabled(model.sending)
         }
       case .comments:
-        if session.failedInlineChoice != nil {
-          Button("Retry") { Task { await session.retryFailedInlineChoice() } }
+        if let uncertainId = session.uncertainInlineAskId, session.pending(uncertainId) == nil {
+          Button("Refresh status") { Task { await session.refreshUncertainInlineChoice() } }
             .buttonStyle(OAButtonStyle(minimumHitSize: 44))
             .disabled(model.sending)
         }
@@ -723,12 +742,16 @@ struct ReaderSurface<Canvas: View>: View {
   @ViewBuilder private var comments: some View {
     let openCount = ReaderThreadFilter.count(in: model.threads, for: .all)
     header(openCount == 0 ? "Comments" : Presentation.commentsLabel(openCount)) {
-      session.sheet = nil
+      session.dismissSheetPreservingDraft()
     }
     ReaderThreadFilterControl(
       selection: Binding(get: { session.filter }, set: { session.filter = $0 }),
       threads: model.threads
     )
+
+    if let grace = session.inlineGrace {
+      inlineGraceBanner(grace)
+    }
 
     if session.filter == .all && model.canWriteComments {
       HStack(spacing: 9) {
@@ -836,13 +859,50 @@ struct ReaderSurface<Canvas: View>: View {
     }
   }
 
+  private func inlineGraceBanner(_ grace: ReaderConversation.InlineGrace) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if grace.sending {
+        HStack(spacing: 8) {
+          ProgressView()
+          Text("Waiting for confirmation…")
+            .font(.oa(14, .semibold))
+            .foregroundStyle(OA.text)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        Text("Sending “\(grace.optionLabel)” in \(grace.remainingSeconds)s")
+          .font(.oa(14, .semibold))
+          .monospacedDigit()
+          .foregroundStyle(OA.text)
+          .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 10) {
+          Button("Undo send") {
+            session.undoInlineChoice()
+          }
+          .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+          Button("Send now") {
+            Task { await session.commitInlineChoice(askId: grace.askId) }
+          }
+          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+        }
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 12))
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(OA.accentFg.opacity(0.35), lineWidth: OA.hairline))
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("inline-grace-banner")
+  }
+
   private func askThreadRow(thread: CommentThread, card: ReaderAskSummary) -> some View {
     let ask = card.ask
     let isOpen = ReaderThreadFilter.isOpen(thread)
     let viewerCanAnswer = isOpen && ask.isOpen && (ask.role == "decide" || ask.role == "weigh")
-    let inlineEligible = isOpen && ReaderThreadFilter.allowsInlineAnswer(card.comment)
+    let inlineEligible = model.canWriteComments && isOpen && ReaderThreadFilter.allowsInlineAnswer(card.comment)
     let pending = session.pending(card.id)
     let grace = session.inlineGrace?.askId == card.id ? session.inlineGrace : nil
+    let isUncertain = session.uncertainInlineAskId == card.id && pending == nil
     let replies = thread.comments.count - 1
 
     return VStack(alignment: .leading, spacing: 10) {
@@ -915,12 +975,12 @@ struct ReaderSurface<Canvas: View>: View {
         }
         .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
       } else if inlineEligible {
-        let locked = grace != nil || model.sending
+        let locked = grace != nil || model.sending || isUncertain
         VStack(spacing: 7) {
           ForEach(ask.options) { option in
             let staged = grace?.optionId == option.id
             Button {
-              session.stageInlineChoice(askId: card.id, optionId: option.id)
+              session.stageInlineChoice(askId: card.id, optionId: option.id, optionLabel: option.label)
             } label: {
               HStack(spacing: 8) {
                 Text(option.label)
@@ -944,39 +1004,12 @@ struct ReaderSurface<Canvas: View>: View {
             .disabled(locked)
             .accessibilityAddTraits(staged ? .isSelected : [])
           }
-          if let grace {
-            if grace.sending {
-              HStack(spacing: 8) {
-                ProgressView()
-                Text("Waiting for confirmation…")
-                  .font(.oa(14))
-                  .foregroundStyle(OA.text2)
-              }
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.top, 2)
-            } else {
-              HStack(spacing: 12) {
-                Text("Sending in \(grace.remainingSeconds)s")
-                  .font(.oa(13))
-                  .monospacedDigit()
-                  .foregroundStyle(OA.text2)
-                Spacer(minLength: 4)
-                Button("Send now") {
-                  Task { await session.commitInlineChoice(askId: card.id) }
-                }
-                .font(.oa(14, .semibold))
-                .foregroundStyle(OA.accentFg)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                Button("Undo send") {
-                  session.undoInlineChoice()
-                }
-                .font(.oa(14, .semibold))
-                .foregroundStyle(OA.text2)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-              }
+          if isUncertain {
+            Button("Refresh status") {
+              Task { await session.refreshUncertainInlineChoice() }
             }
+            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+            .disabled(model.sending)
           }
         }
       } else if viewerCanAnswer {

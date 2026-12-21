@@ -92,12 +92,14 @@ enum ReaderThreadFilter: String, CaseIterable, Hashable, Sendable, Identifiable 
   }
 
   /// Eligible inline choices can be answered directly in `All` / `Asks` with the
-  /// 5-second grace period. Sensitive actions (passkey/confirmation, irreversible,
-  /// sign-offs, one-use option actions, or weigh-only asks) route to full review.
+  /// 5-second grace period. Mirrors `Comment.canQueue` 1:1 (edited comments, sensitive
+  /// passkey/confirmation, irreversible, sign-offs, one-use option actions, or weigh-only
+  /// asks route to full review).
   static func allowsInlineAnswer(_ comment: Comment) -> Bool {
     guard let ask = comment.ask,
           ask.role == "decide",
           ask.isOpen,
+          comment.editedAt == nil,
           !ask.options.isEmpty,
           ask.irreversible != true,
           ask.confirm == nil,
