@@ -33,14 +33,12 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.streams",
       "artifacts.slug_urls",
       "artifacts.esigning",
-      "docs.suggesting_and_ask_bar",
       "inbox.search_v2",
       "asks.system",
       "inbox.slide_over_tray",
       "artifacts.inline_edit",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
-      "library.header_v2",
       "memory.enabled",
       "memory.semantic_recall",
       "analytics.mcp_tracking",
@@ -83,12 +81,7 @@ describe("runtime flag registry (#3947)", () => {
       [...RUNTIME_FLAGS].sort(),
     );
     expect([...GA_RUNTIME_FLAGS].sort()).toEqual(
-      [
-        "docs.suggesting_and_ask_bar",
-        "folders.enabled",
-        "inbox.search_v2",
-        "library.header_v2",
-      ].sort(),
+      ["folders.enabled", "inbox.search_v2"].sort(),
     );
     const ga = new Set<string>(GA_RUNTIME_FLAGS);
     for (const key of RUNTIME_FLAGS)
@@ -194,24 +187,6 @@ describe("runtime flag registry (#3947)", () => {
     });
   });
 
-  it("RuntimeFlagsSchema defaults docs.suggesting_and_ask_bar to false when omitted (deploy skew)", () => {
-    const { "docs.suggesting_and_ask_bar": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
-    // An older server without the key lacks the feature: off, even for a GA flag.
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
-      ...DEFAULT_RUNTIME_FLAGS,
-      "docs.suggesting_and_ask_bar": false,
-    });
-  });
-  it("RuntimeFlagsSchema defaults library.header_v2 to false when omitted (deploy skew)", () => {
-    const { "library.header_v2": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
-    // An older server without the key lacks the feature: off, even for a GA flag.
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
-      ...DEFAULT_RUNTIME_FLAGS,
-      "library.header_v2": false,
-    });
-  });
   it("RuntimeFlagsSchema defaults memory.enabled to false when omitted (deploy skew)", () => {
     const { "memory.enabled": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
@@ -294,10 +269,10 @@ describe("parseFlagOverrides", () => {
 
   it("drops unknown keys but keeps the known ones, and trims", () => {
     expect(
-      parseFlagOverrides(" folders.enabled = true , junk , library.header_v2 "),
+      parseFlagOverrides(" folders.enabled = true , junk , inbox.search_v2 "),
     ).toEqual({
       "folders.enabled": true,
-      "library.header_v2": true,
+      "inbox.search_v2": true,
     });
   });
 
@@ -328,7 +303,6 @@ describe("Early Access catalog (#4308)", () => {
       "bus.send_only",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
-      "library.header_v2",
     ] as const)
       expect(RUNTIME_FLAG_CATALOG[key].tier, key).toBe("internal");
   });
@@ -347,11 +321,7 @@ describe("Early Access catalog (#4308)", () => {
   });
 
   it("graduates the GA beta flags out of Early Access", () => {
-    for (const key of [
-      "folders.enabled",
-      "docs.suggesting_and_ask_bar",
-      "inbox.search_v2",
-    ] as const) {
+    for (const key of ["folders.enabled", "inbox.search_v2"] as const) {
       expect(GA_RUNTIME_FLAGS, key).toContain(key);
       expect(runtimeFlagTier(key), key).toBe("ga");
       expect(betaCatalogEntry(key), key).toBeNull();

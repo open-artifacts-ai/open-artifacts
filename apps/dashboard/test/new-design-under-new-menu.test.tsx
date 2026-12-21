@@ -145,7 +145,7 @@ function expectBetaPill(item: HTMLElement) {
 describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
   describe("Library header v2", () => {
     it("design.enabled=false: no standalone New Design button and no New design item", async () => {
-      setupMe({ "library.header_v2": true, "design.enabled": false });
+      setupMe({ "design.enabled": false });
       mount("/");
       const plus = await libraryHeaderNew();
 
@@ -159,7 +159,7 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
     });
 
     it("design.enabled=true: no standalone button; + New holds New design with a Beta pill that creates a design", async () => {
-      setupMe({ "library.header_v2": true, "design.enabled": true });
+      setupMe({ "design.enabled": true });
       const posts = captureDesignPosts("DsgLibrary000001");
       const router = mount("/");
       const plus = await libraryHeaderNew();
@@ -203,7 +203,7 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
 
     it("390px: the + New bottom sheet holds New design with a Beta pill and no extra top-bar button", async () => {
       mockPhoneViewport(390);
-      setupMe({ "library.header_v2": true, "design.enabled": true });
+      setupMe({ "design.enabled": true });
       mount("/");
       const plus = await libraryHeaderNew();
 
@@ -216,97 +216,6 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
       expectBetaPill(
         within(sheet).getByRole("menuitem", { name: /^New design\b/ }),
       );
-    });
-  });
-
-  describe("FolderView legacy + New (library.header_v2 off)", () => {
-    it("design.enabled=false: the + New dropdown keeps its items and has no New design", async () => {
-      setupMe({
-        "folders.enabled": true,
-        "library.header_v2": false,
-        "design.enabled": false,
-      });
-      mount(`/f/${FOLDER_ID}`);
-      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
-
-      openDropdown(screen.getByRole("button", { name: /^New$/i }));
-      await screen.findByRole("menuitem", { name: /New page/i });
-      expect(
-        screen.getAllByRole("menuitem").map((el) => el.textContent),
-      ).toEqual(["New folder", "New page", "Upload a file"]);
-      expect(
-        screen.queryByRole("menuitem", { name: /new design/i }),
-      ).toBeNull();
-    });
-
-    it("design.enabled=true: New design with Beta pill sits after New page and creates a design filed into the folder", async () => {
-      setupMe({
-        "folders.enabled": true,
-        "library.header_v2": false,
-        "design.enabled": true,
-      });
-      const posts = captureDesignPosts("DsgFolder0000001");
-      const moves = captureFolderMoves("DsgFolder0000001");
-      const router = mount(`/f/${FOLDER_ID}`);
-      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
-      expect(screen.queryByRole("button", { name: /new design/i })).toBeNull();
-
-      openDropdown(screen.getByRole("button", { name: /^New$/i }));
-      const item = await screen.findByRole("menuitem", {
-        name: /^New design\b/,
-      });
-      expect(
-        screen.getAllByRole("menuitem").map((el) => el.textContent),
-      ).toEqual(["New folder", "New page", "New design Beta", "Upload a file"]);
-      expectBetaPill(item);
-      expect(item.querySelector("svg.lucide-palette.size-4")).not.toBeNull();
-
-      fireEvent.click(item);
-      await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/a/DsgFolder0000001"),
-      );
-      expect(posts).toHaveLength(1);
-      expect(posts[0]).toMatchObject({
-        title: "Untitled design",
-        template: "blank",
-      });
-      expect(moves).toEqual([
-        { folderId: FOLDER_ID },
-        { folderId: FOLDER_ID, confirmToken: "tok-new-design-1" },
-      ]);
-      expect(
-        calls("POST").filter((p) => p.path === "/api/v1/artifacts"),
-      ).toHaveLength(0);
-    });
-
-    it("390px: the legacy + New sheet holds New design with a Beta pill", async () => {
-      mockPhoneViewport(390);
-      setupMe({
-        "folders.enabled": true,
-        "library.header_v2": false,
-        "design.enabled": true,
-      });
-      const posts = captureDesignPosts("DsgFolderMob0001");
-      captureFolderMoves("DsgFolderMob0001");
-      const router = mount(`/f/${FOLDER_ID}`);
-      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
-
-      fireEvent.click(
-        within(
-          document.querySelector("[data-folder-actions]") as HTMLElement,
-        ).getByRole("button", { name: /^New$/i }),
-      );
-      const sheet = await screen.findByRole("dialog", { name: "New" });
-      const item = within(sheet).getByRole("button", {
-        name: /^New design\b/,
-      });
-      expectBetaPill(item);
-
-      fireEvent.click(item);
-      await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/a/DsgFolderMob0001"),
-      );
-      expect(posts).toHaveLength(1);
     });
   });
 });

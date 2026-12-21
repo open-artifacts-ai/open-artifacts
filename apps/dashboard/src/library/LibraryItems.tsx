@@ -50,7 +50,7 @@ import "./libraryHeaderV2.css";
 import { useCanCreate } from "./NewDoc";
 import { PinButton, PinHeading, pinMenuAction } from "./Pins";
 import { relativeTime } from "./time";
-import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
+import { GRID, LIST } from "./ui";
 import { useArchive } from "./useArchive";
 import type { LibraryPins } from "./useLibraryPins";
 
@@ -169,7 +169,6 @@ export function LibraryItems({
   currentFolderId,
   currentFolderName,
   folderSealed = false,
-  mobileSingleColumn = false,
   selecting,
   onSelectingChange,
   selectionVariant = "folder",
@@ -184,8 +183,6 @@ export function LibraryItems({
   currentFolderId?: string | null;
   currentFolderName?: string | null;
   folderSealed?: boolean;
-  /** Legacy (library.header_v2 off) FolderView only: one full-width column on phones. */
-  mobileSingleColumn?: boolean;
   /** When provided, selection mode is controlled externally (e.g. LibraryToolbarV2 or FolderView header Select/Done) with zero standalone Select row at rest. */
   selecting?: boolean;
   onSelectingChange?: (next: boolean) => void;
@@ -413,13 +410,7 @@ export function LibraryItems({
   ) => (
     <div
       className={
-        (compact
-          ? "pin-cap-grid"
-          : view === "grid"
-            ? mobileSingleColumn
-              ? GRID_MOBILE_SINGLE
-              : GRID
-            : LIST) +
+        (compact ? "pin-cap-grid" : view === "grid" ? GRID : LIST) +
         (selected
           ? controlled
             ? " libv2-folder-sel-pad"

@@ -1,5 +1,5 @@
-// #4163: Library Header & Filters Simplification (Quonfig `library.header_v2`).
-// Covers flag OFF vs flag ON, Solo vs Multi-member Team tab, 1-row toolbar,
+// #4163: Library Header & Filters Simplification.
+// Covers Solo vs Multi-member Team tab, 1-row toolbar,
 // single Filter popover + bottom sheet, unified searchable Agent picker (#3984),
 // active removable filter chips + URL persistence, compact ↑ Upload dropzone
 // (files & folders), and Empty/Error states at 1280px & 390px in light & dark.
@@ -9,8 +9,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
-const FLAG = "flags=library.header_v2";
-const FLAG_WITH_FOLDERS = "flags=library.header_v2,folders.enabled";
+const FLAG_WITH_FOLDERS = "flags=folders.enabled";
 const SHOTS_DIR =
   process.env.OA_4252_SHOTS_DIR || process.env.OA_4163_SHOTS_DIR;
 const MOCK_HTML = existsSync("/tmp/dor-4252-v7.html")
@@ -56,37 +55,7 @@ test.describe("Design of Record mock reference shots (#4163)", () => {
   }
 });
 
-test.describe("library.header_v2 OFF (legacy preserved)", () => {
-  for (const scheme of ["light", "dark"] as const) {
-    test(`desktop 1280px ${scheme}: preserves legacy Library header and filters unchanged`, async ({
-      page,
-    }) => {
-      await page.emulateMedia({ colorScheme: scheme });
-      await page.setViewportSize({ width: 1280, height: 900 });
-      await page.goto("/?hosted=1&flags=library.header_v2=false");
-      await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-
-      await expect(
-        page.getByRole("radiogroup", { name: "Who can see" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("group", { name: "Waiting on" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Upload files" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Upload folder" }),
-      ).toBeVisible();
-      await expect(page.locator("[data-library-toolbar-v2]")).toHaveCount(0);
-
-      await assertNoHorizontalOverflow(page);
-      await snap(page, `flag-off-desktop-1280-${scheme}`);
-    });
-  }
-});
-
-test.describe("library.header_v2 ON: Desktop 1280px", () => {
+test.describe("Library header v2: Desktop 1280px", () => {
   for (const scheme of ["light", "dark"] as const) {
     test(`solo vs team, Filter popover, unified Agent picker, active chips, Upload dropzone, Empty & Error (${scheme})`, async ({
       page,
@@ -416,7 +385,7 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await expect(uploadPop).toBeHidden();
 
       // 5. Empty filter match state.
-      await page.goto(`/?hosted=solo&${FLAG}&format=image`);
+      await page.goto("/?hosted=solo&format=image");
       await expect(page.locator("[data-library-empty-v2]")).toBeVisible();
       await expect(page.locator("[data-library-empty-v2]")).toContainText(
         "No artifacts match these filters",
@@ -457,7 +426,7 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
           return origFetch(input, init);
         };
       });
-      await page.goto(`/?hosted=solo&${FLAG}&format=html`);
+      await page.goto("/?hosted=solo&format=html");
       await expect(page.locator("[data-library-error-v2]")).toBeVisible();
       await expect(page).toHaveURL(/format=html/);
       await snap(page, `error-state-desktop-1280-${scheme}`);
@@ -707,7 +676,7 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       };
     });
 
-    await page.goto(`/?hosted=solo&flags=library.header_v2`);
+    await page.goto("/?hosted=solo");
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
     const toolbar = page.locator("[data-library-toolbar-v2]");
     await toolbar.getByRole("button", { name: "Select" }).click();
@@ -737,7 +706,7 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
   });
 });
 
-test.describe("library.header_v2 ON: Phone 390px", () => {
+test.describe("Library header v2: Phone 390px", () => {
   for (const scheme of ["light", "dark"] as const) {
     test(`mobile 390px ${scheme}: 1-row toolbar with inline Select beside Filter, scrollable tabs, active selection bar, bottom sheet Filter, zero overflow`, async ({
       page,

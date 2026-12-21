@@ -1,11 +1,4 @@
-import {
-  type AudienceFilter,
-  type Folder,
-  type Format,
-  LIBRARY_HEADER_V2_FLAG,
-  PublishResultSchema,
-  R,
-} from "@oa/shared";
+import type { AudienceFilter, Folder, Format } from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -16,20 +9,16 @@ import {
   Skeleton,
   useSidebar,
 } from "@oa/ui/shadcn";
-import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   ChevronRight,
-  FilePlus2,
   Folder as FolderIcon,
   FolderPlus,
   MoreHorizontal,
-  Palette,
-  Plus,
   Upload,
 } from "lucide-react";
 import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
-import { ApiClientError, api } from "../api/client";
+import { ApiClientError } from "../api/client";
 import {
   useFolder,
   useFolderChildren,
@@ -44,7 +33,6 @@ import { artifactPermissions, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
 import { LoadError } from "../layout/LoadError";
-import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
@@ -53,11 +41,7 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "../library/agentCatalog";
-import {
-  CreateArtifactMenu,
-  DesignBetaPill,
-  useCreateDesign,
-} from "../library/CreateArtifactMenu";
+import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
 import { LibraryToolbarV2 } from "../library/LibraryHeaderV2";
 import { LibraryItems } from "../library/LibraryItems";
@@ -67,12 +51,10 @@ import {
   needsCount,
   readAsksParam,
 } from "../library/NeedsMyAnswer";
-import { useDocsCreationAllowed } from "../library/NewDoc";
 import { MorePins, PinReadError } from "../library/Pins";
-import { Empty, GRID, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
+import { Empty, GRID, H1, LIST, PAGE } from "../library/ui";
 import { uniqueItems } from "../library/useInfinite";
 import { useLibraryPins } from "../library/useLibraryPins";
-import { ViewToggle } from "../library/ViewToggle";
 import {
   type LibraryView,
   resolveLibraryView,
@@ -80,7 +62,6 @@ import {
 } from "../library/viewPreference";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { DropZone } from "../upload/DropZone";
-import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
 import { FolderChip } from "./FolderChip";
 import { type DropTargetInfo, useFolderDnd } from "./FolderDndContext";
 import { FolderMergeDialog } from "./FolderMergeDialog";
@@ -195,10 +176,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hosted = useHosted();
   const { spaces, personalSpaceId, soloPaused } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
-  const docsEnabled = useDocsCreationAllowed();
-  const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const memoryEnabled = useFlag("memory.enabled");
-  const designEnabled = useFlag("design.enabled");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as FolderSearch;
   const view: LibraryView = resolveLibraryView(s.view);
@@ -222,7 +200,6 @@ export function FolderView({ folderId }: { folderId: string }) {
     set({ view: next });
   };
 
-  const qc = useQueryClient();
   const { isMobile } = useSidebar();
   const filePickerRef = useRef<HTMLInputElement>(null);
 
@@ -234,7 +211,6 @@ export function FolderView({ folderId }: { folderId: string }) {
 
   // #4382: full filter/sort/asks for the folder children query.
   const canFilterAsks =
-    headerV2 &&
     me.status === "authed" &&
     me.me.user.role !== "guest" &&
     folder?.kind !== "sealed";
@@ -263,8 +239,6 @@ export function FolderView({ folderId }: { folderId: string }) {
   const restoreFolder = useRestoreFolder();
 
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
-  const [mobileNewOpen, setMobileNewOpen] = useState(false);
-  const [creatingDoc, setCreatingDoc] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [prevFolderId, setPrevFolderId] = useState(folderId);
   if (folderId !== prevFolderId) {
@@ -329,16 +303,6 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hasFolderMenu =
     canRename || canMove || canShare || canTrash || Boolean(projects);
   const hasNewMenu = canCreateFolder || canCreatePage;
-  const canCreateDesign = designEnabled && canCreatePage;
-  const {
-    createDesign,
-    busy: creatingDesign,
-    folderConfirm: designFolderConfirm,
-  } = useCreateDesign({
-    spaceId: folder?.spaceId && !isPersonal ? folder.spaceId : undefined,
-    folderId: folder?.id,
-    folderName: folder?.name,
-  });
 
   // #4382: agent catalog for the Filter popover, same as Library root.
   const needsTeammatesCheck =
@@ -348,7 +312,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     authedMe,
     teammatesQ.data?.members.length,
   );
-  const busEnabled = headerV2 && !guest && canUseBus(authedMe);
+  const busEnabled = !guest && canUseBus(authedMe);
   const busAgentsQ = useBusAgents(busEnabled);
   const busRolesQ = useBusRoles(busEnabled);
   const busAgentsError =
@@ -359,19 +323,16 @@ export function FolderView({ folderId }: { folderId: string }) {
   };
   const agentCatalog = useMemo(
     () =>
-      headerV2
-        ? buildUnifiedAgentCatalog({
-            busAgents: busAgentsQ.isError ? undefined : busAgentsQ.data?.agents,
-            busRoles: busRolesQ.isError ? undefined : busRolesQ.data?.roles,
-            busAgentsError: busAgentsQ.isError,
-            busRolesError: busRolesQ.isError,
-            publishers: [],
-            artifactCounts: new Map(),
-            selectedAgent: agent,
-          })
-        : [],
+      buildUnifiedAgentCatalog({
+        busAgents: busAgentsQ.isError ? undefined : busAgentsQ.data?.agents,
+        busRoles: busRolesQ.isError ? undefined : busRolesQ.data?.roles,
+        busAgentsError: busAgentsQ.isError,
+        busRolesError: busRolesQ.isError,
+        publishers: [],
+        artifactCounts: new Map(),
+        selectedAgent: agent,
+      }),
     [
-      headerV2,
       busAgentsQ.isError,
       busAgentsQ.data?.agents,
       busRolesQ.isError,
@@ -388,49 +349,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     });
   const setAsks = (next: AsksParam | undefined) => set({ asks: next });
 
-  const createNewPage = async () => {
-    if (!folder || creatingDoc) return;
-    setMobileNewOpen(false);
-    if (!docsEnabled || docs !== "on") {
-      filePickerRef.current?.click();
-      return;
-    }
-    setCreatingDoc(true);
-    try {
-      const made = await api.send(
-        "POST",
-        R.artifacts,
-        {
-          format: "doc",
-          title: "Untitled",
-          content: "",
-          folderId: folder.id,
-          ...(folder.spaceId && !isPersonal ? { spaceId: folder.spaceId } : {}),
-        },
-        PublishResultSchema,
-      );
-      void qc.invalidateQueries({ queryKey: ["artifacts"] });
-      void qc.invalidateQueries({ queryKey: ["folders"] });
-      markFresh(made.id);
-      await navigate({ to: `/a/${made.id}` as string });
-      toast({
-        title: "Type a title, then press Enter to start writing.",
-        tone: "neutral",
-        id: NEW_DOC_TOAST,
-      });
-    } catch (e) {
-      toast({
-        title: "Couldn't create the page.",
-        description: e instanceof Error ? e.message : undefined,
-        tone: "danger",
-      });
-    } finally {
-      setCreatingDoc(false);
-    }
-  };
-
   const triggerUpload = () => {
-    setMobileNewOpen(false);
     filePickerRef.current?.click();
   };
 
@@ -490,11 +409,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       <section className={PAGE} aria-busy="true" aria-label="Loading folder">
         <Skeleton className="h-5 w-48" />
         <Skeleton className="h-9 w-64" />
-        <div
-          className={
-            view === "grid" ? (headerV2 ? GRID : GRID_MOBILE_SINGLE) : LIST
-          }
-        >
+        <div className={view === "grid" ? GRID : LIST}>
           {Array.from({ length: view === "grid" ? 6 : 3 }, (_, i) => (
             <Skeleton
               // biome-ignore lint/suspicious/noArrayIndexKey: static placeholders
@@ -716,8 +631,8 @@ export function FolderView({ folderId }: { folderId: string }) {
             </DropdownMenu>
           )}
         </div>
-        {/* headerV2: the Library's shared creation cluster (New folder, Upload, + New; #4507). Legacy: Select + ViewToggle + New. */}
-        {headerV2 && hasNewMenu && (
+        {/* Shared creation cluster (New folder, Upload, + New; #4507). */}
+        {hasNewMenu && (
           <LibraryCreationCluster
             data-folder-actions=""
             canCreateFolder={canCreateFolder}
@@ -754,81 +669,6 @@ export function FolderView({ folderId }: { folderId: string }) {
             }
           />
         )}
-        {!headerV2 && (
-          <div
-            className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
-            data-folder-actions=""
-          >
-            {!headerV2 && hasManageableChildren && (
-              <button
-                type="button"
-                className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
-                aria-pressed={effectiveSelecting}
-                onClick={() => setSelecting((prev) => !prev)}
-              >
-                {effectiveSelecting ? "Done" : "Select"}
-              </button>
-            )}
-            {!headerV2 && (
-              <ViewToggle view={view} onView={setView} label="Folder layout" />
-            )}
-            {hasNewMenu && isMobile ? (
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
-                onClick={() => setMobileNewOpen(true)}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                New
-              </button>
-            ) : hasNewMenu ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
-                    disabled={creatingDoc}
-                  >
-                    <Plus className="size-3.5" aria-hidden="true" />
-                    New
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {canCreateFolder && (
-                    <DropdownMenuItem
-                      onSelect={() => setDialog({ kind: "new" })}
-                    >
-                      <FolderPlus className="mr-2 size-4" aria-hidden="true" />
-                      New folder
-                    </DropdownMenuItem>
-                  )}
-                  {canCreatePage && (
-                    <>
-                      <DropdownMenuItem onSelect={() => void createNewPage()}>
-                        <FilePlus2 className="mr-2 size-4" aria-hidden="true" />
-                        New page
-                      </DropdownMenuItem>
-                      {canCreateDesign && (
-                        <DropdownMenuItem
-                          disabled={creatingDesign}
-                          onSelect={() => void createDesign()}
-                        >
-                          <Palette className="mr-2 size-4" aria-hidden="true" />
-                          New design
-                          <DesignBetaPill />
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuItem onSelect={triggerUpload}>
-                        <Upload className="mr-2 size-4" aria-hidden="true" />
-                        Upload a file
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-          </div>
-        )}
       </div>
 
       {projects && !projects.data && (
@@ -849,60 +689,45 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
       {/* ROW 2: Full Library operator strip (#4382 DoR Row 2) */}
-      {headerV2 && (
-        <LibraryToolbarV2
-          authedMember={me.status === "authed" && !guest}
-          inSpace={Boolean(spaceObj)}
-          multiMember={multiMember}
-          format={format}
-          audience={audience}
-          agent={agent}
-          via={undefined}
-          asks={asks}
-          needsCount={
-            childrenQ.isSuccess
-              ? needsCount(rows, Boolean(childrenQ.hasNextPage))
-              : undefined
-          }
-          sort={sort}
-          view={view}
-          agentCatalog={agentCatalog}
-          busAgentsError={busAgentsError}
-          onRetryBusAgents={retryBusAgents}
-          onFormat={(f) => set({ format: f })}
-          onAudience={(a) => set({ audience: a })}
-          onAgent={(a) => set({ agent: a })}
-          onAsks={setAsks}
-          onClearAll={clearAllFilters}
-          onSort={(next) =>
-            set({ sort: next === "updated" ? undefined : next })
-          }
-          onView={setView}
-          canSelect={!isSealed && hasManageableChildren}
-          selecting={effectiveSelecting}
-          onSelectingChange={setSelecting}
-          filterPopoverLabel="Filter folder"
-          leftElement={
-            <span
-              className="flex-1 text-[12px] text-muted-foreground"
-              data-folder-count=""
-            >
-              {childrenQ.isSuccess ? countLabel : " "}
-            </span>
-          }
-        />
-      )}
-
-      {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
-      {canCreatePage && !headerV2 && (
-        <DropZone
-          allowed={canCreatePage}
-          spaceId={folder.spaceId}
-          folderId={folder.id}
-          folderName={folder.name}
-          filePickerRef={filePickerRef}
-        />
-      )}
+      <LibraryToolbarV2
+        authedMember={me.status === "authed" && !guest}
+        inSpace={Boolean(spaceObj)}
+        multiMember={multiMember}
+        format={format}
+        audience={audience}
+        agent={agent}
+        via={undefined}
+        asks={asks}
+        needsCount={
+          childrenQ.isSuccess
+            ? needsCount(rows, Boolean(childrenQ.hasNextPage))
+            : undefined
+        }
+        sort={sort}
+        view={view}
+        agentCatalog={agentCatalog}
+        busAgentsError={busAgentsError}
+        onRetryBusAgents={retryBusAgents}
+        onFormat={(f) => set({ format: f })}
+        onAudience={(a) => set({ audience: a })}
+        onAgent={(a) => set({ agent: a })}
+        onAsks={setAsks}
+        onClearAll={clearAllFilters}
+        onSort={(next) => set({ sort: next === "updated" ? undefined : next })}
+        onView={setView}
+        canSelect={!isSealed && hasManageableChildren}
+        selecting={effectiveSelecting}
+        onSelectingChange={setSelecting}
+        filterPopoverLabel="Filter folder"
+        leftElement={
+          <span
+            className="flex-1 text-[12px] text-muted-foreground"
+            data-folder-count=""
+          >
+            {childrenQ.isSuccess ? countLabel : " "}
+          </span>
+        }
+      />
 
       {/* Children loading / error / empty / lists */}
       <PinReadError {...pins.status} />
@@ -920,9 +745,7 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       {(pins.loading || childrenQ.isPending) && (
         <div
-          className={
-            view === "grid" ? (headerV2 ? GRID : GRID_MOBILE_SINGLE) : LIST
-          }
+          className={view === "grid" ? GRID : LIST}
           role="status"
           aria-busy="true"
           aria-label="Loading folder contents"
@@ -1052,7 +875,6 @@ export function FolderView({ folderId }: { folderId: string }) {
           currentFolderId={folder.id}
           currentFolderName={folder.name}
           folderSealed={folder.kind === "sealed"}
-          mobileSingleColumn={!headerV2}
           selecting={effectiveSelecting}
           onSelectingChange={setSelecting}
           heading={
@@ -1078,82 +900,6 @@ export function FolderView({ folderId }: { folderId: string }) {
           {childrenQ.isFetchingNextPage ? "Loading…" : "Load more"}
         </Button>
       )}
-
-      {/* Mobile bottom sheet for the New menu (legacy path when library.header_v2 is off) */}
-      {!headerV2 && foldersEnabled && mobileNewOpen && hasNewMenu && (
-        <Modal
-          onClose={() => setMobileNewOpen(false)}
-          title="New"
-          sheetOnPhone
-          footer={
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setMobileNewOpen(false)}
-            >
-              Cancel
-            </Button>
-          }
-        >
-          <div className="grid gap-1">
-            {canCreateFolder && (
-              <Button
-                type="button"
-                variant="ghost"
-                className="justify-start gap-2"
-                onClick={() => {
-                  setMobileNewOpen(false);
-                  setDialog({ kind: "new" });
-                }}
-              >
-                <FolderPlus className="size-4" aria-hidden="true" />
-                New folder
-              </Button>
-            )}
-            {canCreatePage && (
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="justify-start gap-2"
-                  disabled={creatingDoc}
-                  onClick={() => void createNewPage()}
-                >
-                  <FilePlus2 className="size-4" aria-hidden="true" />
-                  New page
-                </Button>
-                {canCreateDesign && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="justify-start gap-2"
-                    disabled={creatingDesign}
-                    onClick={() => {
-                      setMobileNewOpen(false);
-                      void createDesign();
-                    }}
-                  >
-                    <Palette className="size-4" aria-hidden="true" />
-                    New design
-                    <DesignBetaPill />
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="justify-start gap-2"
-                  onClick={triggerUpload}
-                >
-                  <Upload className="size-4" aria-hidden="true" />
-                  Upload a file
-                </Button>
-              </>
-            )}
-          </div>
-        </Modal>
-      )}
-
-      {designFolderConfirm}
 
       {/* Dialogs */}
       {foldersEnabled && dialog?.kind === "new" && (
