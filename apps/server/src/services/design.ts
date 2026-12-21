@@ -79,6 +79,7 @@ export async function createDesign(
   input: z.infer<typeof DesignCreateSchema>,
   agent: AgentAttr | null,
   ctx?: Ctx,
+  onCreated?: (page: { id: string; version: number; url: string }) => void,
 ) {
   await requireDesignEnabled(env, who, ctx);
   if (
@@ -204,12 +205,14 @@ export async function createDesign(
     validateFreeSizing(source.native);
   }
   try {
-    return await commitNativeVersion(
+    const result = await commitNativeVersion(
       env,
       state.authority,
       { source, inverse: "[]", htmlBlobs: stored?.blobs },
       ctx,
     );
+    onCreated?.(result);
+    return result;
   } catch (e) {
     if (!(e instanceof ApiError) || e.code !== "conflict") throw e;
     const concurrent = (await nativeCreateState(env, who, agent, input))

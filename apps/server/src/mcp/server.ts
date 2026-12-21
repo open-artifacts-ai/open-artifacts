@@ -88,6 +88,11 @@ export type McpContext = {
     claim(input: ArtifactDataUpdateInput, creator: boolean): Promise<DataDoc>;
     committed(updatedAt: string): void;
   };
+  /** Bound only by the Assistant turn. Retries reuse their original receipt. */
+  assistantCreateDesign?: {
+    claim(): Promise<RequestCaller>;
+    committed(page: { id: string; version: number; url: string }): void;
+  };
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
