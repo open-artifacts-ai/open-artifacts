@@ -1,16 +1,38 @@
 import { env } from "cloudflare:workers";
-import { HOSTED_AI_DEFAULT_MODEL, newId, R, SystemAskSchema } from "@oa/shared";
+import {
+  HOSTED_AI_DEFAULT_MODEL,
+  newId,
+  R,
+  RecordRemovalSchema,
+  SystemAskSchema,
+} from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { callRegisteredTool } from "../src/ai/mcp-handler.js";
 import { executeMcpRead } from "../src/ai/mcp-reads.js";
 import { proposeRecordRemoval } from "../src/ai/record-delete.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
+import { withBrokerProps } from "../src/auth/broker-transport.js";
+import { activeFreeCaps } from "../src/billing/caps.js";
+import { planNow, withPlanScope } from "../src/billing/features.js";
+import {
+  insertSystemAsks,
+  MAX_PENDING_REVISIONS,
+  systemRows,
+} from "../src/db/system-asks.js";
 import type { Env } from "../src/env.js";
+import { runtimeFlags } from "../src/flags/index.js";
+import { ApiError } from "../src/http/errors.js";
+import { createServer } from "../src/mcp/server.js";
 import { mintHostedAiJobCaller } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
+import { registerBegin, registerFinish } from "../src/services/passkeys.js";
+import { standaloneSources } from "../src/services/system-ask-inbox.js";
+import { cachePlan, fakeBilling, H } from "./billing-helpers.js";
 import { api, login } from "./helpers.js";
+import { FakeAuthenticator } from "./passkey-helper.js";
 
 const flags =
   "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,ai.workspace_reads=true,asks.system=true";
@@ -281,4 +303,138 @@ describe("private record removal (#5429)", () => {
     expect((await a.answer()).status).toBe(404);
     expect((await f.current())?.data).toEqual(sample);
   });
+});
+
+it.each(["constructor", "prototype", "__proto__"])(
+  "rejects reserved key %s at the card boundary",
+  (key) => {
+    expect(
+      RecordRemovalSchema.safeParse({
+        collection: "notes",
+        docId: "one",
+        updatedAt: new Date().toISOString(),
+        data: { ok: true, [key]: false },
+      }).success,
+    ).toBe(false);
+  },
+);
+it("deduplicates requests, shares the pending limit and keeps records out of push", async () => {
+  const f = await fixture();
+  const a = await f.stage();
+  expect((await proposeRecordRemoval(f.ctx, await f.read())).ok).toBe(false);
+  expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+  const row = (await systemRows(f.e, f.user.id, [a.id])).get(a.id);
+  if (!row) throw Error();
+  for (let n = 1; n <= MAX_PENDING_REVISIONS; n++) {
+    const id = newId();
+    const r = await insertSystemAsks(f.e, [
+      {
+        ...row,
+        id,
+        askRef: "system:" + id,
+        targetArtifactId: (
+          await f.post(R.artifacts, {
+            title: "Spare",
+            format: "markdown",
+            content: "# Notes",
+            visibility: "private",
+          })
+        ).id,
+        kind: n === 1 ? "assistant_design_undo" : row.kind,
+      },
+    ]).run();
+    expect(r.meta.changes).toBe(n === MAX_PENDING_REVISIONS ? 0 : 1);
+  }
+});
+it("requires a passkey after policy tightens", async () => {
+  const f = await fixture();
+  const prior = await f.stage();
+  const auth = await FakeAuthenticator.create();
+  const origin = `http://${f.e.APP_HOST}`;
+  const rpId = f.e.APP_HOST.split(":")[0] as string;
+  const begin = await registerBegin(f.e, f.user, undefined);
+  const key = await registerFinish(
+    f.e,
+    f.user,
+    await auth.attest({
+      challenge: begin.options.challenge as string,
+      origin,
+      rpId,
+    }),
+    "Test Key",
+    undefined,
+  );
+  await f.e.DB.prepare("update passkeys set created_at=? where id=?")
+    .bind(Date.now() - 48 * 3600000, key.id)
+    .run();
+
+  expect((await prior.answer()).ok).toBe(false);
+  expect((await prior.answer("cancel")).ok).toBe(true);
+  const a = await f.stage();
+  expect((await a.card()).ask.confirm).toBe("passkey");
+  expect((await a.answer()).status).toBe(403);
+  expect((await f.current())?.data).toEqual(sample);
+});
+it.each(["title", "description", "archived", "folder_id"])(
+  "preserves the record after changing %s",
+  async (col) => {
+    const f = await fixture();
+    const a = await f.stage();
+    f.e.FLAG_OVERRIDES = flags + ",folders.enabled=true";
+    const value =
+      col === "folder_id"
+        ? (await f.post(R.folders, { name: "Other" })).id
+        : col === "archived"
+          ? 1
+          : "Other";
+    await f.e.DB.prepare("update artifacts set " + col + "=? where id=?")
+      .bind(value, f.id)
+      .run();
+    const r = await a.answer();
+    if (r.ok) expect((await a.card()).recordReview?.state).toBe("changed");
+    else expect(r.status).toBe(404);
+    expect((await f.current())?.data).toEqual(sample);
+  },
+);
+it("does not count a refused claim against the free daily cap", async () => {
+  const f = await fixture();
+  const e = { ...H, FLAG_OVERRIDES: flags, FREE_DATA_DAILY_WRITES_TOTAL: "4" };
+  const { props } = fakeBilling();
+  await cachePlan({
+    tier: "solo",
+    status: "active",
+    trialEndsAt: 1,
+    graceUntil: null,
+    version: 1,
+  });
+  await withBrokerProps({ props }, () =>
+    withPlanScope(e, async () => {
+      await planNow(e);
+      expect(activeFreeCaps(e)?.data_daily_writes_total).toBe(4);
+      const count = () =>
+        e.DB.prepare("select sum(n) as n from data_writes_total").first("n");
+      const before = await count();
+      let attempted = false;
+      const server = createServer({
+        env: e,
+        user: f.user,
+        sessionEpoch: 0,
+        agent: hostedAiAgentAttr(),
+        flags: await runtimeFlags(e, f.user),
+        assistantDeleteRecord: {
+          async claim() {
+            attempted = true;
+            throw new ApiError("not_found", "Not found");
+          },
+          committed() {
+            throw Error("unexpected write");
+          },
+        },
+      });
+      await callRegisteredTool(server, "artifact_data_delete", f.target);
+      expect(attempted).toBe(true);
+      expect(await count()).toBe(before);
+      expect((await f.current())?.data).toEqual(sample);
+    }),
+  );
 });

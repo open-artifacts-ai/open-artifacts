@@ -1,7 +1,6 @@
 import {
   ANALYTICS_MCP_TRACKING_FLAG,
   ArtifactDataDeleteInputSchema,
-  DataPatchBodySchema,
   type Member,
   RecordRemovalSchema,
 } from "@oa/shared";
@@ -57,7 +56,8 @@ function snapshot(record: Proposal["record"], owner: string) {
   const { collection, docId: id, updatedAt, data } = record;
   const doc = { id, updatedAt, data, updatedBy: "u:" + owner };
   if (
-    new TextEncoder().encode(JSON.stringify(doc)).length > 4096 ||
+    new TextEncoder().encode(JSON.stringify({ ...doc, collection })).length >
+      4096 ||
     [id, collection].some(unsafe) ||
     Object.entries(data).some(
       ([k, v]) =>
@@ -136,8 +136,7 @@ export async function proposeRecordRemoval(
       prior.doc.id !== docId ||
       prior.doc.updatedAt !== expectedUpdatedAt ||
       prior.doc.outsider ||
-      prior.doc.updatedBy !== "u:" + user.id ||
-      !DataPatchBodySchema.safeParse(prior.doc.data).success
+      prior.doc.updatedBy !== "u:" + user.id
     )
       return denied;
     const record = RecordRemovalSchema.parse({
@@ -149,8 +148,7 @@ export async function proposeRecordRemoval(
     const expected = snapshot(record, user.id);
     const epoch = fresh.sessionEpoch;
     if (prior.epoch !== epoch) return denied;
-    await target(env, user.id, id, epoch, expected);
-    const { page, live } = await target(env, user.id, id, epoch);
+    const { page, live } = await target(env, user.id, id, epoch, expected);
     if (page.currentVersion !== expectedVersion || unsafe(page.title))
       return denied;
     const row = recordBinding(user.id, {
@@ -191,8 +189,8 @@ export async function executeApprovedRemoval(
   if (p.source !== "record") return changed;
   const { collection, docId } = p.record;
   const id = p.pageId;
-  const expected = snapshot(p.record, user.id);
-  const verify = async () => {
+  const verify = async (checkRecord = false) => {
+    const expected = snapshot(p.record, user.id);
     const stored = (await systemRows(env, user.id, [row.id])).get(row.id);
     if (
       !stored ||
@@ -210,7 +208,13 @@ export async function executeApprovedRemoval(
       !stored.decidedAt
     )
       throw unavailable();
-    const { page, live, flags } = await target(env, user.id, id, p.epoch);
+    const { page, live, flags } = await target(
+      env,
+      user.id,
+      id,
+      p.epoch,
+      checkRecord ? expected : undefined,
+    );
     if (
       page.title !== p.title ||
       page.currentVersion !== p.currentVersion ||
@@ -222,6 +226,7 @@ export async function executeApprovedRemoval(
     return {
       live,
       flags,
+      expected,
       reviewedAt: stored.createdAt,
       expiresAt: Math.min(stored.expiresAt, stored.decidedAt + 120000),
     };
@@ -248,8 +253,15 @@ export async function executeApprovedRemoval(
         )
           throw unavailable();
         claimed = true;
-        const { reviewedAt, expiresAt } = await verify();
-        return { expected, reviewedAt, expiresAt };
+        const { expected, reviewedAt, expiresAt } = await verify(true);
+        return {
+          expected,
+          reviewedAt,
+          expiresAt,
+          async recheck() {
+            await verify(true);
+          },
+        };
       },
       committed() {
         committed = true;
