@@ -31,6 +31,7 @@ import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { postConnectorApproval } from "./approval.js";
 import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
+import { proposeAttachment } from "./attachment.js";
 import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
@@ -926,6 +927,14 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "attach_artifact" ||
+            action.name === "detach_artifact")
+        ) {
+          content = serializeToolResult(
+            await proposeAttachment(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&

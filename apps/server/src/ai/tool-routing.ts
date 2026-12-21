@@ -9,6 +9,7 @@ import { docsAvailable } from "../services/docs-available.js";
 import { spacesOn } from "../services/spaces.js";
 import { removeSlotInput, withdrawInput } from "./ask-change.js";
 import type { assistant } from "./assistant-stub.js";
+import { attachInput, attachmentAvailable } from "./attachment.js";
 import { currentAuthor } from "./author-access.js";
 import { authoringTools } from "./authoring.js";
 import { busToolDefinition, isBusRead } from "./bus-reads.js";
@@ -78,6 +79,25 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (
+      t.registry === "mcp" &&
+      (t.name === "attach_artifact" || t.name === "detach_artifact")
+    ) {
+      const add = t.name === "attach_artifact";
+      const description = add
+        ? "Request owner review to link an existing private page to the current private page or change a link label. Omit label for an unlabelled new link. Explicit null clears a label. Do not copy private details into replies."
+        : "Request owner review to remove a single link on this private page. Keep both pages and all permissions. Do not copy private details into replies.";
+      return ctx.agent.hosted && ctx.artifactId && attachmentAvailable(flags)
+        ? [
+            {
+              ...t,
+              description,
+              summary: description,
+              ...(add ? { schema: () => schemaFor(attachInput) } : {}),
+            },
+          ]
+        : [];
+    }
     if (
       t.registry === "mcp" &&
       (t.name === "withdraw_ask" || t.name === "remove_ask_slot")
