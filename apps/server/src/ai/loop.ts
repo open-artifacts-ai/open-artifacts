@@ -68,6 +68,7 @@ import { isMove, previewMove } from "./move-preview.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
 import { proposeDesignUndo, proposeRestore } from "./restore.js";
+import { proposeSignature } from "./signature.js";
 import {
   localTools,
   routeTool,
@@ -929,6 +930,14 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          (action.name === "request_signatures" ||
+            action.name === "withdraw_signature_request")
+        ) {
+          content = serializeToolResult(
+            await proposeSignature(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&

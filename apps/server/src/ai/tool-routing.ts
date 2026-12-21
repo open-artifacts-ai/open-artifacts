@@ -24,6 +24,7 @@ import { isMove, movePreviewTool } from "./move-preview.js";
 import { recordCreationTool } from "./record-create.js";
 import { deleteInput } from "./record-delete.js";
 import { restoreAvailable } from "./restore.js";
+import { signatureAvailable } from "./signature-preview.js";
 import {
   type CatalogTool,
   connectorSource,
@@ -81,6 +82,19 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (
+      t.registry === "mcp" &&
+      (t.name === "request_signatures" ||
+        t.name === "withdraw_signature_request")
+    ) {
+      if (!ctx.agent.hosted || !ctx.artifactId || !signatureAvailable(flags))
+        return [];
+      const description =
+        t.name === "request_signatures"
+          ? "Request private owner review to freeze this private page revision and post signer emails on the page. Omit parties to read HTML signer hints. Invitations need a second owner decision. Never repeat signer details in replies."
+          : "Request private owner review to withdraw one pending signature request on this private page. Sent mail cannot be recalled. Never repeat signer details in replies.";
+      return [{ ...t, description, summary: description }];
+    }
     if (
       t.registry === "mcp" &&
       (t.name === "attach_artifact" || t.name === "detach_artifact")

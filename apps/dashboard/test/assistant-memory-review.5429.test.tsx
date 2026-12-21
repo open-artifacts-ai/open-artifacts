@@ -54,6 +54,7 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "ai.workspace_reads": true,
       "design.enabled": true,
       "artifacts.attachments": true,
+      "artifacts.esigning": true,
       [off]: false,
     },
   });
@@ -887,4 +888,139 @@ it.each([
   "asks.system",
 ])("hides link review without %s", (flag) =>
   expect(mount(linkFixture(), "owner", flag).container.textContent).toBe(""),
+);
+function signingFixture(withdraw = false): SystemAsk {
+  const { memoryReview: _memory, ...base } = fixture();
+  return {
+    ...base,
+    id: "signature_Cr8sJ6x9Yp3Na2Wv",
+    kind: "assistant_signature",
+    ask: {
+      ...base.ask,
+      question: withdraw
+        ? "Withdraw this pending request?"
+        : "Create this signature request?",
+      options: [
+        {
+          id: "approve_once",
+          label: "Approve once",
+          action: withdraw ? "delete" : "command",
+        },
+        { id: "cancel", label: "Cancel" },
+      ],
+    },
+    signatureReview: {
+      workspace: "acme.open-artifacts.app",
+      state: "proposal",
+      page: { id: "L4qZ7eN8uS6jH3cP", title: "Service agreement", version: 12 },
+      requestId: withdraw ? "Qg6Yp2Ks8tL3Nc4W" : null,
+      title: null,
+      message: "<b>Line one</b>\nLine two",
+      parties: Array.from({ length: 25 }, (_, i) => ({
+        name: `Signer ${i + 1}`,
+        email: `signer${i}@example.com`,
+        role: "signer",
+        org: null,
+      })),
+    },
+  };
+}
+it.each([false, true])(
+  "shows the full signing proposal and checks status without retry (withdraw=%s)",
+  async (withdraw) => {
+    const card = signingFixture(withdraw);
+    const r = card.signatureReview;
+    if (!r) throw Error();
+    const receipt: SystemAsk = {
+      ...card,
+      ask: {
+        ...card.ask,
+        closed: true,
+        answer: {
+          by: owner,
+          typed: true,
+          at: new Date().toISOString(),
+          optionId: "approve_once",
+          yes: true,
+        },
+      },
+      signatureReview: { ...r, state: "completed" },
+    };
+    const submit = vi
+      .spyOn(system, "submitSystemAskAnswer")
+      .mockRejectedValue(new Error("lost"));
+    vi.spyOn(system, "fetchSystemAsk").mockResolvedValue(receipt);
+    const view = mount(card);
+    for (const text of [
+      r.page.id,
+      "Signer 25 of 25",
+      "signer24@example.com",
+      "Not supplied",
+      "<b>Line one</b>\nLine two",
+      "Request Cr8sJ6x9Yp3Na2Wv",
+      withdraw
+        ? "Qg6Yp2Ks8tL3Nc4W"
+        : "Sending invitations requires a separate confirmation.",
+    ])
+      expect(view.container.textContent).toContain(text);
+    expect(view.container.querySelector("code b,a")).toBeNull();
+    fireEvent.click(screen.getByText("Approve once"));
+    fireEvent.click(await screen.findByText("Check status"));
+    await screen.findByText("Action completed");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).toContain(
+      withdraw
+        ? "No further signatures can be added."
+        : "No invitations were sent.",
+    );
+  },
+);
+it.each([
+  "request",
+  "email",
+  "order",
+  "page",
+  "version",
+  "host",
+  "title",
+  "message",
+  "organization",
+  "role",
+])("refuses a signing receipt with a changed %s", async (key) => {
+  const card = signingFixture(true);
+  const next = structuredClone(card);
+  const r = next.signatureReview;
+  const first = r?.parties[0];
+  if (!r || !first) throw Error();
+  if (key === "request") r.requestId = null;
+  if (key === "order") r.parties.reverse();
+  if (key === "email") first.email = "elsewhere@example.org";
+  if (key === "role") first.role = "witness";
+  if (key === "organization") first.org = "Group";
+  if (key === "page") r.page.id = "U7jd4LzQ8fK5x3aB";
+  if (key === "version") r.page.version++;
+  if (key === "host") r.workspace = "example.org";
+  if (key === "title") r.title = "Changed";
+  if (key === "message") r.message = null;
+  vi.spyOn(system, "submitSystemAskAnswer").mockResolvedValue({
+    systemAsk: next,
+    result: {},
+  });
+  const view = mount(card);
+  fireEvent.click(screen.getByText("Approve once"));
+  await waitFor(() => expect(view.container.textContent).toBe(""));
+});
+it.each([
+  "other",
+  "artifacts.esigning",
+  "agents.hosted_ai",
+  "ai.tool_search",
+  "ai.workspace_reads",
+  "ai.guarded_authoring",
+  "asks.system",
+])("hides private signing requests for %s", (off) =>
+  expect(
+    mount(signingFixture(), off === "other" ? "other" : "owner", off).container
+      .textContent,
+  ).toBe(""),
 );
