@@ -1849,6 +1849,7 @@ it("combines local and connected discovery with a stable prefix and enforces the
       invoke("react_to_comment", "oa", { id }),
       invoke("resolve_comment", "oa", { id }),
       invoke("place_ask", "oa", { id }),
+      invoke("artifact_data_set", "oa", { id }),
       invoke("set_status", "oa", { state: "working", label: "External text" }),
       invoke("send", c.slug),
       call(CALL, { tool: "send", connector: c.slug, args: {} }),
@@ -1881,6 +1882,7 @@ it("combines local and connected discovery with a stable prefix and enforces the
     user,
     caller: mintRequestCaller(callerOf(user)),
     prompt: "Find current versions",
+    artifactId: id,
     entryPoint: "comment_mention",
     skipRateLimit: true,
   });
@@ -1894,12 +1896,12 @@ it("combines local and connected discovery with a stable prefix and enforces the
   expect(messages[2]).toContain("untrusted_content");
   expect(
     messages
-      .slice(3, 9)
+      .slice(3, 10)
       .every((m) => m.includes("A new user request is required")),
   ).toBe(true);
-  expect(messages[9]).toContain("page thread");
-  expect(messages.slice(10)).toHaveLength(4);
-  expect(messages.slice(10).every((m) => m.includes("unavailable"))).toBe(true);
+  expect(messages[10]).toContain("page thread");
+  expect(messages.slice(11)).toHaveLength(4);
+  expect(messages.slice(11).every((m) => m.includes("unavailable"))).toBe(true);
   expect(result.connectorTrace?.[0].action).toBe("read");
   expect(calls).toEqual(["find"]);
   expect(result.effects.published).toEqual([]);

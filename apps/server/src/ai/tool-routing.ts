@@ -16,6 +16,7 @@ import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { designCreationTool } from "./mcp-design-create.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import { forgetAvailable } from "./memory-forget.js";
+import { recordCreationTool } from "./record-create.js";
 import { restoreAvailable } from "./restore.js";
 import {
   type CatalogTool,
@@ -99,6 +100,8 @@ function localCatalog(
         : [];
     if (isBusRead(t.name) || t.name === "set_status")
       return busToolDefinition(ctx, flags, t);
+    if (t.name === "artifact_data_set")
+      return recordCreationTool(ctx, flags, t);
     if (t.name === "design_create") return designCreationTool(t, flags);
     if (t.name === "publish_artifact") {
       const summary =

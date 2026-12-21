@@ -257,6 +257,29 @@ describe("private restore decision (#5429)", () => {
     expect((await b.read()).restoreReview?.state).toBe("changed");
     expect(await f.current()).toBe(3);
   });
+  it("invalidates metadata edits without storing the description and hides archived targets", async () => {
+    const f = await fixture(true);
+    await f.post(
+      R.artifact(f.args.id),
+      { description: "Private description" },
+      "PATCH",
+    );
+    const a = await f.stage();
+    const row = (await systemRows(f.e, f.user.id, [a.id])).get(a.id);
+    expect(row?.payloadJson).not.toContain("Private description");
+    await f.post(
+      R.artifact(f.args.id),
+      { description: "Updated description" },
+      "PATCH",
+    );
+    expect((await a.answer()).ok).toBe(true);
+    expect((await a.read()).restoreReview?.state).toBe("changed");
+    const b = await f.stage();
+    await f.post(R.artifact(f.args.id), { archived: true }, "PATCH");
+    expect((await b.get()).status).toBe(404);
+    expect((await b.answer()).status).toBe(404);
+    expect(await f.current()).toBe(2);
+  });
   it("requires a consumed server receipt even for registered calls", async () => {
     const f = await fixture();
     const a = await f.stage();

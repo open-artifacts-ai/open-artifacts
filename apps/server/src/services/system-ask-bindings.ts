@@ -101,6 +101,7 @@ export const restorePayload = base.extend({
   currentVersion: z.int().positive(),
   sourceVersion: z.int().positive(),
   sourceAt: z.iso.datetime(),
+  descriptionHash: z.string().regex(/^[a-f0-9]{64}$/),
   title: z.string().min(1).max(500),
   workspace: z.string().min(1).max(512),
   epoch: z.int().nonnegative(),

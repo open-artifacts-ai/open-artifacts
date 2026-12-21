@@ -29,6 +29,7 @@ import {
   type restorePayload,
   systemCard,
 } from "../services/system-ask-bindings.js";
+import { sha256Hex } from "../util/crypto.js";
 import { currentAuthor } from "./author-access.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { callRegisteredTool } from "./mcp-handler.js";
@@ -123,6 +124,7 @@ export async function proposeRestore(
       currentVersion: page.currentVersion,
       sourceVersion: version,
       sourceAt: source.createdAt,
+      descriptionHash: await sha256Hex(JSON.stringify(page.description)),
       epoch: fresh.sessionEpoch,
       passkey: await verifyRestore(ctx.env, fresh.user),
     });

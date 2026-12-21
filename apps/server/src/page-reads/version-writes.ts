@@ -1723,6 +1723,7 @@ export async function restoreVersionWithOpts(
       ...opts,
       expectedVersion: approved.version,
       expectedTitle: approved.title,
+      expectedDescription: approved.description,
     };
   }
   if (

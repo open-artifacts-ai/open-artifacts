@@ -61,6 +61,7 @@ import {
   type HostedAiMeter,
 } from "./meter-types.js";
 import { isModel } from "./models.js";
+import { createRecord } from "./record-create.js";
 import { proposeRestore } from "./restore.js";
 import {
   localTools,
@@ -921,6 +922,13 @@ export async function runHostedAiTurn(
         ) {
           content = serializeToolResult(
             await executePublish(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          action.name === "artifact_data_set"
+        ) {
+          content = serializeToolResult(
+            await createRecord(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "design_create") {
           content = serializeToolResult(

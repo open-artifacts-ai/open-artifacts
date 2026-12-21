@@ -140,6 +140,7 @@ const API = [
   "backfillProjectLink",
   "broadcastAiStatus",
   "assistantFollowsThread",
+  "assistantPrivateRecordPage",
   "assistantRestoreTarget",
   "enqueueHostedAiCommentReply",
   "pauseHostedAi",

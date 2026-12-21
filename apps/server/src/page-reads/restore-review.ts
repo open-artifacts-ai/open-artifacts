@@ -2,6 +2,7 @@ import { billingCreateEntitlementSql } from "../billing/memory.js";
 import { systemRows } from "../db/system-asks.js";
 import type { Env } from "../env.js";
 import { payloadOf, systemCard } from "../services/system-ask-bindings.js";
+import { sha256Hex } from "../util/crypto.js";
 import { assistantRestoreTarget } from "./hosted-ai.js";
 import { liveMemoryMemberGuard } from "./memory.js";
 import { type PageProof, pageOf } from "./proof.js";
@@ -24,6 +25,8 @@ export async function approvedRestore(
   if (
     p.source !== "restore" ||
     p.pageId !== id ||
+    p.descriptionHash !==
+      (await sha256Hex(JSON.stringify(proof.artifact.description))) ||
     p.sourceVersion !== source ||
     source >= p.currentVersion ||
     !card.ask.answer?.yes ||
@@ -49,7 +52,7 @@ export async function approvedRestore(
   // deadline and exact payload. Neither a share nor a move can race the CAS.
   const guard: [string, unknown[]] = [
     ` and owner_id=? and space_id=? and folder_id is null and attachment_only=0
-       and visibility='private' and native_design=0 and doc=0 and slides=0
+       and visibility='private' and archived=0 and native_design=0 and doc=0 and slides=0
        and capabilities=? and format=?
        and not exists(select 1 from shares where artifact_id=?)
        and exists(select 1 from versions where artifact_id=? and version=? and created_at=?)
@@ -75,5 +78,10 @@ export async function approvedRestore(
       row.payloadJson,
     ],
   ];
-  return { version: p.currentVersion, title: p.title, guard };
+  return {
+    version: p.currentVersion,
+    title: p.title,
+    description: proof.artifact.description,
+    guard,
+  };
 }
