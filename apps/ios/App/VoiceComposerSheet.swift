@@ -65,12 +65,18 @@ struct VoiceComposerSheet: View {
       DeniedCard(
         title: legacyDeniedTitle,
         message: legacyDeniedMessage,
-        onSettings: dictation.state.deniedReason == .restricted ? nil : SpeechDictation.openSystemSettings,
-        onRetry: dictation.state.deniedReason == nil ? nil : { Task { await dictation.start(base: model.draft) } },
+        onSettings: legacyDeniedSettings,
+        onRetry: legacyDeniedRetry,
         onType: { dictation.typeInstead() }
       )
     case .failed(let message):
-      DeniedCard(title: "Dictation stopped", message: message, onSettings: nil, onRetry: nil, onType: { dictation.typeInstead() })
+      DeniedCard(
+        title: "Dictation stopped",
+        message: message,
+        onSettings: nil,
+        onRetry: nil,
+        onType: { dictation.typeInstead() }
+      )
     case .listening:
       TranscriptCard(text: dictation.state.text, caret: true)
       VoiceWave(label: "Listening\u{2026} \(dictation.state.elapsedLabel)", heights: dictation.state.barHeights)
@@ -151,6 +157,18 @@ struct VoiceComposerSheet: View {
       "Speech Recognition is restricted on this iPhone. You can keep typing below."
     case nil:
       "Allow Microphone & Speech Recognition in iOS Settings to dictate comments, or keep typing below."
+    }
+  }
+
+  private var legacyDeniedSettings: (@MainActor () -> Void)? {
+    guard dictation.state.deniedReason != .restricted else { return nil }
+    return { SpeechDictation.openSystemSettings() }
+  }
+
+  private var legacyDeniedRetry: (@MainActor () -> Void)? {
+    guard dictation.state.deniedReason != nil else { return nil }
+    return {
+      _ = Task { await dictation.start(base: model.draft) }
     }
   }
 
@@ -273,24 +291,34 @@ private struct VoiceWave: View {
 private struct DeniedCard: View {
   let title: String
   let message: String
-  let onSettings: (() -> Void)?
-  let onRetry: (() -> Void)?
-  let onType: () -> Void
+  let onSettings: (@MainActor () -> Void)?
+  let onRetry: (@MainActor () -> Void)?
+  let onType: @MainActor () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
       Text(title).oaText(14, 650).foregroundStyle(OA.danger)
       Text(message).oaText(13).foregroundStyle(OA.danger).fixedSize(horizontal: false, vertical: true)
-      HStack(spacing: 8) {
-        if let onSettings {
-          Button("Open iOS Settings", action: onSettings).buttonStyle(OAButtonStyle(kind: .accent))
+      if let onRetry {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 8) {
+            if let onSettings {
+              Button("Open iOS Settings") { onSettings() }.buttonStyle(OAButtonStyle(kind: .accent))
+            }
+            Button("Try again") { onRetry() }.buttonStyle(OAButtonStyle())
+          }
+          Button("Type instead") { onType() }.buttonStyle(OAButtonStyle())
         }
-        if let onRetry {
-          Button("Try again", action: onRetry).buttonStyle(OAButtonStyle())
+        .padding(.top, 4)
+      } else {
+        HStack(spacing: 8) {
+          if let onSettings {
+            Button("Open iOS Settings") { onSettings() }.buttonStyle(OAButtonStyle(kind: .accent))
+          }
+          Button("Type instead") { onType() }.buttonStyle(OAButtonStyle())
         }
-        Button("Type instead", action: onType).buttonStyle(OAButtonStyle())
+        .padding(.top, 4)
       }
-      .padding(.top, 4)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(OA.cardPadding)

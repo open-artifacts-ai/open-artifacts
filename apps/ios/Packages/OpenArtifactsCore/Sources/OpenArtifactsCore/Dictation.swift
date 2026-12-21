@@ -92,6 +92,20 @@ public struct DictationState: Sendable, Equatable {
     guard phase == .listening else { return }
     let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
+
+    if !committedTranscript.isEmpty {
+      let committedKey = Self.alphanumericKey(committedTranscript)
+      let incomingKey = Self.alphanumericKey(trimmed)
+      if !committedKey.isEmpty, incomingKey.hasPrefix(committedKey) {
+        // Recognizer recovered the full cumulative hypothesis; drop committed prefix to avoid duplication.
+        committedTranscript = ""
+        activeSegment = trimmed
+        transcript = trimmed
+        text = Self.compose(base: base, transcript: transcript)
+        return
+      }
+    }
+
     if !activeSegment.isEmpty, Self.isSegmentReset(previous: activeSegment, incoming: trimmed) {
       committedTranscript = Self.compose(base: committedTranscript, transcript: activeSegment)
     }
@@ -201,7 +215,8 @@ public struct DictationState: Sendable, Equatable {
 
   /// Detect when `SFSpeechRecognizer` resets its hypothesis to a brand-new
   /// clause after a mid-utterance pause, while allowing normal prefix
-  /// extensions, capitalization/punctuation edits, and word-level revisions.
+  /// extensions, contractions, compound merges, capitalization/punctuation
+  /// edits, and word-level revisions.
   public static func isSegmentReset(previous: String, incoming: String) -> Bool {
     let prev = normalizedWords(previous)
     let next = normalizedWords(incoming)
@@ -211,12 +226,51 @@ public struct DictationState: Sendable, Equatable {
        prev[0].hasPrefix(next[0]) || next[0].hasPrefix(prev[0]) {
       return false
     }
+    let prevKey = alphanumericKey(previous)
+    let nextKey = alphanumericKey(incoming)
+    if !prevKey.isEmpty, !nextKey.isEmpty {
+      if prevKey == nextKey || nextKey.hasPrefix(prevKey) || prevKey.hasPrefix(nextKey) {
+        return false
+      }
+      if prevKey.first == nextKey.first, nextKey.count * 2 >= prevKey.count,
+         isSubsequence(nextKey, of: prevKey) {
+        return false
+      }
+    }
+    if isContractionMerge(previous: prev, incoming: next) {
+      return false
+    }
     if prev.count <= 3, next.count == 1, next[0].contains(where: \.isNumber) {
       return false
     }
-    let overlap = Set(prev).intersection(next).count
-    if overlap * 2 >= prev.count { return false }
+    let prevSet = Set(prev)
+    let overlap = prevSet.intersection(next).count
+    if overlap * 2 >= prevSet.count { return false }
     return true
+  }
+
+  private static func isContractionMerge(previous: [String], incoming: [String]) -> Bool {
+    guard previous.count >= 2, let first = incoming.first,
+          first.contains("'") || first.contains("\u{2019}") else { return false }
+    let pairKey = alphanumericKey(previous[0] + previous[1])
+    let firstKey = alphanumericKey(first)
+    guard !pairKey.isEmpty, !firstKey.isEmpty, pairKey.first == firstKey.first else { return false }
+    if isSubsequence(firstKey, of: pairKey) { return true }
+    if previous[1] == "not", firstKey.hasSuffix("nt") { return true }
+    return false
+  }
+
+  private static func isSubsequence(_ needle: String, of haystack: String) -> Bool {
+    var i = needle.startIndex
+    for ch in haystack {
+      if i == needle.endIndex { return true }
+      if ch == needle[i] { i = needle.index(after: i) }
+    }
+    return i == needle.endIndex
+  }
+
+  private static func alphanumericKey(_ text: String) -> String {
+    text.lowercased().filter { $0.isLetter || $0.isNumber }
   }
 
   private static func normalizedWords(_ text: String) -> [String] {

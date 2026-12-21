@@ -434,7 +434,9 @@ final class AppleSpeechInput: SpeechInput {
         Task { @MainActor in level(value) }
       }
       self.tap = tap
-      input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, when in
+      // Mark `@Sendable` explicitly so Swift 6 (SE-0423) never injects a
+      // `@MainActor` runtime queue assertion on CoreAudio's real-time IO thread.
+      input.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable buffer, when in
         tap.tap(buffer, when)
       }
       tapInstalled = true
@@ -506,7 +508,7 @@ final class AppleSpeechInput: SpeechInput {
             type == .began,
             let self else { return }
       Task { @MainActor [weak self] in
-        guard let self, self.runToken == token else { return }
+        guard let self, self.runToken == token, self.tap != nil else { return }
         event(.interrupted(notice: "Dictation paused because audio was interrupted. Review your transcript or record again."))
       }
     }
@@ -520,10 +522,9 @@ final class AppleSpeechInput: SpeechInput {
             let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
             let self else { return }
       switch reason {
-      case .oldDeviceUnavailable, .newDeviceAvailable, .noSuitableRouteForCategory,
-           .routeConfigurationChange, .wakeFromSleep:
+      case .oldDeviceUnavailable, .newDeviceAvailable, .noSuitableRouteForCategory, .wakeFromSleep:
         Task { @MainActor [weak self] in
-          guard let self, self.runToken == token else { return }
+          guard let self, self.runToken == token, self.tap != nil else { return }
           event(.interrupted(notice: "Audio device changed. Review your transcript or record again."))
         }
       default:
@@ -539,7 +540,7 @@ final class AppleSpeechInput: SpeechInput {
       guard let self else { return }
       // Hop off AVAudioEngine's internal queue before touching the engine.
       Task { @MainActor [weak self] in
-        guard let self, self.runToken == token else { return }
+        guard let self, self.runToken == token, self.tap != nil else { return }
         event(.interrupted(notice: "Audio input changed. Review your transcript or record again."))
       }
     }

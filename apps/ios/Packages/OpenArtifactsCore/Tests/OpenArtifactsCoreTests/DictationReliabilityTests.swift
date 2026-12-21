@@ -72,6 +72,40 @@ struct DictationReliabilityTests {
     #expect(at.transcript == "@Design")
   }
 
+  @Test("contractions, compound merges, repeated words, and cumulative recovery never duplicate")
+  func contractionsCompoundMergesAndCumulativeRecovery() {
+    let pairs: [(String, String)] = [
+      ("I am", "I'm"),
+      ("I am", "I\u{2019}m"),
+      ("do not", "don't"),
+      ("it is", "it's"),
+      ("we are", "we're"),
+      ("will not", "won't"),
+      ("to day", "today"),
+      ("Q 4 memo", "Q4 memo"),
+      ("a test test", "the test test"),
+      ("I am going", "I'm going"),
+    ]
+    for (before, after) in pairs {
+      var d = DictationState()
+      d.begin(base: "")
+      d.permission(granted: true)
+      d.partial(before)
+      d.partial(after)
+      #expect(d.transcript == after, "Unexpected duplication for \(before) -> \(after): \(d.transcript)")
+    }
+
+    // Cumulative recovery after a transient reset clears committedTranscript instead of duplicating.
+    var recovered = DictationState()
+    recovered.begin(base: "")
+    recovered.permission(granted: true)
+    recovered.partial("Add the renewal chart")
+    recovered.partial("Please")
+    #expect(recovered.transcript == "Add the renewal chart Please")
+    recovered.partial("Add the renewal chart, please check slide 4.")
+    #expect(recovered.transcript == "Add the renewal chart, please check slide 4.")
+  }
+
   @Test("compose preserves whitespace around committed mention tokens")
   func composePreservesMentionTokens() {
     let design = MentionTarget(name: "Design", key: "role:design")
