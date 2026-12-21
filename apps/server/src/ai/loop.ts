@@ -47,6 +47,7 @@ import {
 import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
 import { executeDocEdit } from "./mcp-doc.js";
 import { executeMemorySave } from "./mcp-memory.js";
+import { executePublish } from "./mcp-publish.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import {
   getHostedAiMeter,
@@ -883,6 +884,13 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && action.name === "save_memory") {
           content = serializeToolResult(
             await executeMemorySave(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          action.name === "publish_artifact"
+        ) {
+          content = serializeToolResult(
+            await executePublish(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "edit_doc") {
           content = serializeToolResult(
