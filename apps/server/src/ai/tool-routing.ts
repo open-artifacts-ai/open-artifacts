@@ -41,6 +41,8 @@ import {
   searchTools,
 } from "./tool-search.js";
 import { type HostedAiToolContext, hostedAiToolDefinitions } from "./tools.js";
+import { trashAvailable } from "./trash.js";
+import { isTrashOperation } from "./trash-target.js";
 import type { AiToolCall, AiToolDefinition } from "./workers-ai.js";
 import { workspaceReadTools } from "./workspace-reads.js";
 
@@ -80,6 +82,21 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "mcp" && isTrashOperation(t.name)) {
+      const folder = t.name.endsWith("folder");
+      if (
+        !ctx.agent.hosted ||
+        !ctx.artifactId ||
+        !trashAvailable(flags, folder)
+      )
+        return [];
+      const move = t.name === "delete_artifact" || t.name === "trash_folder";
+      const item = folder
+        ? "empty private top-level folder"
+        : "private unfiled page other than this task page";
+      const description = `Request owner review in Inbox to ${move ? "move" : "restore"} one ${item} ${move ? "to" : "from"} Trash. Use the exact ID. Never claim completion from a proposal.`;
+      return [{ ...t, description, summary: description }];
+    }
     if (
       t.registry === "mcp" &&
       (t.name === "request_signatures" ||

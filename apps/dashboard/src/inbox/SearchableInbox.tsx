@@ -759,6 +759,7 @@ function InboxRow({
         item.systemAsk?.kind === "assistant_version_restore" ||
         item.systemAsk?.kind === "assistant_design_undo" ||
         item.systemAsk?.kind === "assistant_ask_change" ||
+        item.systemAsk?.kind === "assistant_trash" ||
         item.systemAsk?.kind === "assistant_signature" ||
         item.systemAsk?.kind === "assistant_attachment" ||
         item.systemAsk?.kind === "assistant_record_delete" ? (
