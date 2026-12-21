@@ -226,23 +226,31 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     return layer["source"] as? String
   }
 
-  /// Fallback read in the isolated content world when UIKit invokes the edit menu
-  /// before the asynchronous `selectionchange` IPC message has arrived.
+  /// Read the active DOM selection directly in the isolated content world.
+  /// Enforces the same origin/query/frame checks as `userContentController(_:didReceive:)`.
   func readCurrentSelection() async -> (quote: ReaderQuote, source: String)? {
     guard let view else { return nil }
     if let demoVersion {
-      guard let fields = try? await view.evaluateJavaScript(
-        Self.currentSelectionScript, in: nil, contentWorld: Self.world
-      ) as? [String: String],
+      guard view.url?.scheme == "about",
+            let fields = try? await view.evaluateJavaScript(
+              Self.currentSelectionScript, in: nil, contentWorld: Self.world
+            ) as? [String: String],
             let quote = Self.decode(fields, version: demoVersion) else { return nil }
       return (quote, "")
     }
+    guard let page, let url = view.url,
+          page.allows(url, mainFrame: true),
+          url.query == page.nativeURL.query else { return nil }
     guard let layer = try? await view.evaluateJavaScript(Self.layerScript, in: nil, contentWorld: Self.world)
             as? [String: Any],
           let version = layer["version"] as? Int, version > 0,
           let activeSource = layer["source"] as? String else { return nil }
     let contentFrame = activeSource.isEmpty ? nil : frames.first(where: { $0.source == activeSource })?.frame
     guard activeSource.isEmpty || contentFrame != nil else { return nil }
+    if let contentFrame {
+      guard let frameURL = contentFrame.request.url,
+            page.allows(frameURL, mainFrame: false) else { return nil }
+    }
     guard let fields = try? await view.evaluateJavaScript(
       Self.currentSelectionScript, in: contentFrame, contentWorld: Self.world
     ) as? [String: String],
@@ -250,14 +258,16 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     return (quote, activeSource)
   }
 
+  /// Prefer a fresh isolated DOM read over cached IPC state so changing selection
+  /// immediately before tapping Comment/Voice cannot anchor to a stale passage.
   func chooseCurrentSelection(voice: Bool) async {
     guard canComment else { return }
-    if let quote {
-      await choose(quote, from: source, voice: voice)
+    if let captured = await readCurrentSelection() {
+      await choose(captured.quote, from: captured.source, voice: voice)
       return
     }
-    guard let captured = await readCurrentSelection() else { return }
-    await choose(captured.quote, from: captured.source, voice: voice)
+    guard let quote else { return }
+    await choose(quote, from: source, voice: voice)
   }
 
   func choose(_ quote: ReaderQuote, from source: String, voice: Bool) async {
@@ -316,9 +326,15 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
           scroller.scrollBy({top: delta, behavior});
           return {found: true, remaining: 0};
         }
+        const doc = document.documentElement;
+        const maxScrollY = Math.max(0, Math.max(doc.scrollHeight, document.body.scrollHeight) - window.innerHeight);
+        const targetY = window.scrollY + delta;
+        const clamped = Math.min(maxScrollY, Math.max(0, targetY));
+        if (Math.abs(targetY - clamped) > 2) {
+          return {found: true, remaining: delta};
+        }
         window.scrollBy({top: delta, behavior});
-        const after = range.getBoundingClientRect();
-        return {found: true, remaining: after.top - targetTop};
+        return {found: true, remaining: 0};
       }
       const element = startNode.parentElement;
       element?.scrollIntoView({block: "center", behavior});
@@ -372,7 +388,6 @@ final class ReaderWebView: WKWebView {
   override func buildMenu(with builder: any UIMenuBuilder) {
     super.buildMenu(with: builder)
     guard builder.system == .context, let bridge = selectionBridge, bridge.canComment else { return }
-    if bridge.reselecting, bridge.quote == nil { return }
     let titles: [String]
     if bridge.reselecting {
       titles = ["Use selection"]

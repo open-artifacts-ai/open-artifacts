@@ -91,6 +91,21 @@ enum ReaderThreadFilter: String, CaseIterable, Hashable, Sendable, Identifiable 
     return .all
   }
 
+  /// Eligible inline choices can be answered directly in `All` / `Asks` with the
+  /// 5-second grace period. Sensitive actions (passkey/confirmation, irreversible,
+  /// sign-offs, one-use option actions, or weigh-only asks) route to full review.
+  static func allowsInlineAnswer(_ comment: Comment) -> Bool {
+    guard let ask = comment.ask,
+          ask.role == "decide",
+          ask.isOpen,
+          !ask.options.isEmpty,
+          ask.irreversible != true,
+          ask.confirm == nil,
+          ask.shape == nil,
+          !ask.options.contains(where: { $0.action != nil }) else { return false }
+    return true
+  }
+
   /// Select the primary Ask to summarize for an Ask thread card:
   /// prefers an unanswered Ask waiting on this viewer, else any open Ask, else the latest Ask.
   static func primaryAsk(in thread: CommentThread) -> ReaderAskSummary? {
@@ -432,6 +447,26 @@ struct ReaderBubble: View {
   }
 }
 
+/// Adds subtle elevation shadow behind `ReaderDock` on iOS 17/18 and when
+/// Reduce Transparency is enabled so the dock separates cleanly over pure white pages.
+/// No-op on iOS 26+ when Liquid Glass supplies its own optical lift.
+private struct ReaderDockFallbackShadow: ViewModifier {
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorScheme) private var colorScheme
+
+  func body(content: Content) -> some View {
+    if #available(iOS 26, *), !reduceTransparency {
+      content
+    } else {
+      content.shadow(
+        color: .black.opacity(colorScheme == .dark ? 0.36 : 0.14),
+        radius: 12,
+        y: 6
+      )
+    }
+  }
+}
+
 /// `.reader-dock`: ONE regular Liquid Glass capsule backing (with iOS 17/18 material
 /// and Reduce Transparency fallbacks) wrapping Comments (N), the high-contrast gold
 /// pending-Ask jump (hidden at zero), and the Voice note button (hidden when unavailable).
@@ -480,6 +515,7 @@ struct ReaderDock: View {
         .oaGlassCapsule(interactive: false)
       }
     }
+    .modifier(ReaderDockFallbackShadow())
     .accessibilityElement(children: .contain)
   }
 
@@ -544,6 +580,7 @@ struct CommentsSheet: View {
   /// The composer's mic: the Voice Comment sheet takes this sheet's place.
   let onVoice: () -> Void
   @State private var confirmDiscardDraft = false
+  @State private var sendFailed = false
   @State private var pendingAnswer: (card: ReaderModel.AskCard, optionId: String)?
 
   private var hasDraft: Bool {
@@ -576,6 +613,16 @@ struct CommentsSheet: View {
 
         ReaderThreadFilterControl(selection: $filter, threads: model.threads)
 
+        if filter == .all && model.canWriteComments {
+          Composer(
+            model: model,
+            focused: composerFocused,
+            canUseVoice: model.canUseVoiceComments,
+            onSend: { Task { await submitDraft() } },
+            onVoice: onVoice
+          )
+        }
+
         if let message = model.actionError {
           HStack(spacing: 8) {
             Text(message)
@@ -598,8 +645,12 @@ struct CommentsSheet: View {
               .frame(maxWidth: .infinity, alignment: .leading)
             Button("Retry") {
               Task {
-                if hasDraft { _ = await model.sendDraft() }
-                else { await model.loadComments() }
+                if sendFailed && hasDraft {
+                  await submitDraft()
+                } else {
+                  sendFailed = false
+                  await model.loadComments()
+                }
               }
             }
             .buttonStyle(OAButtonStyle(minimumHitSize: 44))
@@ -608,19 +659,13 @@ struct CommentsSheet: View {
         }
 
         threadList
-
-        if model.canWriteComments {
-          Composer(
-            model: model,
-            focused: composerFocused,
-            canUseVoice: model.canUseVoiceComments,
-            onVoice: onVoice
-          )
-        }
       }
       .padding(16)
     }
     .scrollBounceBehavior(.basedOnSize)
+    .onChange(of: hasDraft) { _, present in
+      if !present { sendFailed = false }
+    }
     .confirmationDialog(
       "Discard draft?",
       isPresented: $confirmDiscardDraft,
@@ -628,6 +673,7 @@ struct CommentsSheet: View {
     ) {
       Button("Discard Draft", role: .destructive) {
         model.draft = ""
+        sendFailed = false
       }
       Button("Keep Draft", role: .cancel) {}
     }
@@ -664,9 +710,18 @@ struct CommentsSheet: View {
 
   private var emptyMessage: String {
     switch filter {
-    case .all: model.canWriteComments ? "No comments yet. Start one below." : "No comments yet."
+    case .all: model.canWriteComments ? "No comments yet. Start one above." : "No comments yet."
     case .asks: "No open asks."
     case .resolved: "No resolved threads."
+    }
+  }
+
+  private func submitDraft() async {
+    sendFailed = false
+    if await model.sendDraft() {
+      sendFailed = false
+    } else {
+      sendFailed = true
     }
   }
 
@@ -796,6 +851,7 @@ struct Composer: View {
   @Bindable var model: ReaderModel
   var focused: FocusState<Bool>.Binding
   var canUseVoice = true
+  var onSend: (() -> Void)? = nil
   let onVoice: () -> Void
 
   var body: some View {
@@ -808,12 +864,16 @@ struct Composer: View {
       .lineLimit(1...4)
       .focused(focused)
       .submitLabel(.send)
-      .onSubmit { Task { await model.sendDraft() } }
+      .onSubmit {
+        if let onSend { onSend() }
+        else { Task { await model.sendDraft() } }
+      }
       .oaInput(.sheet, focused: focused.wrappedValue, multiline: true)
       if hasText || canUseVoice {
         Button {
           if hasText {
-            Task { await model.sendDraft() }
+            if let onSend { onSend() }
+            else { Task { await model.sendDraft() } }
           } else {
             focused.wrappedValue = false
             onVoice()

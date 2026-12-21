@@ -167,5 +167,66 @@ final class ReaderSelectionTests: XCTestCase {
     XCTAssertEqual(picked?.0.suffix, " Omega")
     XCTAssertEqual(picked?.0.version, 4)
     XCTAssertEqual(picked?.1, true)
+
+    // Changing the DOM selection after a cached quote exists must pick the fresh selection,
+    // not the stale cached quote.
+    let staleFields = ["exact": "Alpha", "prefix": "", "suffix": " Net"]
+    let staleLayer: [String: Any] = ["version": 4, "source": ""]
+    selection.apply(staleFields, from: "", sequence: 1, layer: staleLayer)
+    XCTAssertEqual(selection.quote?.exact, "Alpha")
+    picked = nil
+    await selection.chooseCurrentSelection(voice: false)
+    XCTAssertEqual(picked?.0.exact, "Net retention reached 124%.")
+    XCTAssertEqual(picked?.1, false)
+
+    // Without demoVersion and without an authorized ReaderPage, readCurrentSelection fails closed.
+    selection.demoVersion = nil
+    let unauthorized = await selection.readCurrentSelection()
+    XCTAssertNil(unauthorized)
+  }
+
+  func testRevealSmoothScrollDoesNotOvershootOrDoubleScroll() async throws {
+    let web = ReaderWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), configuration: WKWebViewConfiguration())
+    web.additionalBottomInset = 380
+    web.applyBottomInset()
+
+    let selection = ReaderSelection()
+    selection.demoVersion = 4
+    selection.view = web
+
+    let spacer = String(repeating: "<p style='height:90px'>Smooth clearance paragraph.</p>", count: 14)
+    let html = """
+      <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+      <body style="margin:0;padding:16px">
+        \(spacer)
+        <p id="mid">Mid prefix <span id="qmid">Mid-page target sentence.</span> Mid suffix</p>
+        \(spacer)
+        <p id="end">End prefix <span id="qend">Final line target sentence.</span> End suffix</p>
+      </body>
+      """
+    try await ReaderExample.loadHTML(html, in: web)
+
+    // Mid-page quote with reduceMotion: false uses window.scrollBy only (no competing setContentOffset).
+    let midQuote = try XCTUnwrap(ReaderQuote(
+      exact: "Mid-page target sentence.",
+      prefix: "Mid prefix ",
+      suffix: " Mid suffix",
+      version: 4
+    ))
+    let midRevealed = await selection.reveal(midQuote, clearanceFraction: 0.52, reduceMotion: false)
+    XCTAssertTrue(midRevealed)
+
+    // Bottom-of-page quote needing contentInset.bottom clearance delegates cleanly to UIScrollView.
+    let endQuote = try XCTUnwrap(ReaderQuote(
+      exact: "Final line target sentence.",
+      prefix: "End prefix ",
+      suffix: " End suffix",
+      version: 4
+    ))
+    let endRevealedSmooth = await selection.reveal(endQuote, clearanceFraction: 0.52, reduceMotion: false)
+    XCTAssertTrue(endRevealedSmooth)
+    let endRevealedInstant = await selection.reveal(endQuote, clearanceFraction: 0.52, reduceMotion: true)
+    XCTAssertTrue(endRevealedInstant)
+    XCTAssertGreaterThan(web.scrollView.contentOffset.y, 0)
   }
 }

@@ -247,4 +247,77 @@ final class ReaderThreadFilterTests: XCTestCase {
       .sizeThatFits(in: CGSize(width: 358, height: 240))
     XCTAssertGreaterThanOrEqual(filterLarge.height, filterStd.height)
   }
+
+  func testInlineAnswerEligibilityExcludesSensitiveAndNonDeciderAsks() throws {
+    let decoder = JSONDecoder()
+    func makeComment(_ askJSON: String) throws -> Comment {
+      let ask = try decoder.decode(CommentAsk.self, from: Data(askJSON.utf8))
+      return Comment(id: "c1", body: "", author: product, createdAt: "2026-12-21T09:00:00Z", ask: ask)
+    }
+
+    let eligible = try makeComment("""
+      {"question":"Ship now?","role":"decide","options":[{"id":"a","label":"Yes"},{"id":"b","label":"Hold"}]}
+      """)
+    XCTAssertTrue(ReaderThreadFilter.allowsInlineAnswer(eligible))
+
+    let weighOnly = try makeComment("""
+      {"question":"Thoughts?","role":"weigh","options":[{"id":"a","label":"Yes"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(weighOnly))
+
+    let otherRecipient = try makeComment("""
+      {"question":"Legal ok?","options":[{"id":"a","label":"Yes"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(otherRecipient))
+
+    let passkeyConfirm = try makeComment("""
+      {"question":"Deploy prod?","role":"decide","confirm":"passkey","options":[{"id":"a","label":"Deploy"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(passkeyConfirm))
+
+    let irreversible = try makeComment("""
+      {"question":"Purge tenant?","role":"decide","irreversible":true,"options":[{"id":"a","label":"Purge"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(irreversible))
+
+    let signoffShape = try makeComment("""
+      {"question":"Sign off?","role":"decide","shape":"signoff","options":[{"id":"a","label":"Sign"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(signoffShape))
+
+    let oneUseAction = try makeComment("""
+      {"question":"Run command?","role":"decide","options":[{"id":"a","label":"Run","action":"exec"}]}
+      """)
+    XCTAssertFalse(ReaderThreadFilter.allowsInlineAnswer(oneUseAction))
+  }
+
+  func testInlineGracePeriodUndoAndSendNowCommitOnce() async throws {
+    let source = DemoDataSource(scenario: .nativeReader("m1-reader"))
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: source)
+    await model.load()
+    let session = ReaderConversation(model)
+
+    let pendingBefore = ReaderThreadFilter.viewerPendingAsks(in: model.threads)
+    let ask = try XCTUnwrap(pendingBefore.first)
+    XCTAssertEqual(ask.id, "headline")
+
+    // Staging starts the 5-second grace countdown; Undo cancels locally without sending.
+    session.stageInlineChoice(askId: ask.id, optionId: "use")
+    XCTAssertEqual(session.inlineGrace?.askId, ask.id)
+    XCTAssertEqual(session.inlineGrace?.optionId, "use")
+    XCTAssertEqual(session.inlineGrace?.remainingSeconds, 5)
+    XCTAssertEqual(session.inlineGrace?.sending, false)
+
+    session.undoInlineChoice()
+    XCTAssertNil(session.inlineGrace)
+    XCTAssertEqual(ReaderThreadFilter.viewerPendingAsks(in: model.threads).count, 1)
+
+    // Send now commits once and clears gold jump while keeping the open Ask thread in Asks.
+    session.stageInlineChoice(askId: ask.id, optionId: "use")
+    await session.commitInlineChoice(askId: ask.id)
+    XCTAssertNil(session.inlineGrace)
+    XCTAssertTrue(ReaderThreadFilter.viewerPendingAsks(in: model.threads).isEmpty)
+    XCTAssertNil(ReaderThreadFilter.goldJumpLabel(in: model.threads))
+    XCTAssertEqual(ReaderThreadFilter.count(in: model.threads, for: .asks), 2)
+  }
 }

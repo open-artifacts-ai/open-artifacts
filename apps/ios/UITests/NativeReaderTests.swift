@@ -72,7 +72,20 @@ final class NativeReaderTests: XCTestCase {
     shot(app, "ask")
     app.buttons["Done"].tap()
     wait(app.buttons["Asks (2)"])
+    wait(app.buttons["Use $4.2M"])
+    let decided = app.buttons["thread-t-memo-decided"]
+    wait(decided)
+    XCTAssertTrue(decided.label.contains("Use cohort chart v2 on Slide 4?"))
+    shot(app, "asks")
+    app.buttons["Use $4.2M"].tap()
+    wait(app.buttons["Undo send"])
+    XCTAssertTrue(app.buttons["Send now"].exists)
+    shot(app, "inline-undo")
+    app.buttons["Undo send"].tap()
+    XCTAssertTrue(app.buttons["Undo send"].waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Use $4.2M"].isEnabled)
     app.buttons["All (3)"].tap()
+    wait(app.buttons["Add comment"])
     let thread = app.buttons["thread-renewal"]
     wait(thread)
     shot(app, "comments")
@@ -95,11 +108,22 @@ final class NativeReaderTests: XCTestCase {
     wait(app.buttons["Resolved (1)"])
     app.buttons["Resolved (1)"].tap()
     wait(app.buttons["thread-renewal"])
+    shot(app, "resolved-list")
     app.buttons["thread-renewal"].tap()
     wait(app.buttons["Reopen"])
     app.buttons["Reopen"].tap()
     wait(app.buttons["Resolve"])
     shot(app, "reopened")
+  }
+
+  func testResolvedDeepLinkRevealsTargetInResolved() {
+    let app = launch("resolved-deeplink")
+    wait(app.buttons["Reopen"])
+    shot(app, "resolved-deeplink-thread")
+    app.buttons["Done"].tap()
+    wait(app.buttons["Resolved (1)"])
+    wait(app.buttons["thread-renewal"])
+    shot(app, "resolved-deeplink")
   }
 
   func testVoice() {

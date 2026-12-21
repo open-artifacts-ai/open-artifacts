@@ -20,6 +20,15 @@ final class ReaderConversation {
     }
   }
 
+  /// Tracks the 5-second web grace period for eligible inline Ask choices.
+  /// Undo cancels locally without sending; Send now or countdown expiry commits once.
+  struct InlineGrace: Equatable, Sendable {
+    let askId: String
+    let optionId: String
+    var remainingSeconds: Int
+    var sending: Bool
+  }
+
   let reader: ReaderModel
   var sheet: Sheet?
   var filter: ReaderThreadFilter = .all
@@ -31,6 +40,8 @@ final class ReaderConversation {
   var scrollToReply: String?
   var highlightedThreadID: String?
   var choice: String?
+  var inlineGrace: InlineGrace?
+  var failedInlineChoice: (askId: String, optionId: String)?
   var notice: String?
   var directory: [MentionTarget] = []
   var directoryError = false
@@ -42,6 +53,7 @@ final class ReaderConversation {
   var retry = 0
   var focus = 0
   private(set) var savedDrafts: [DraftKey: CommentDraft] = [:]
+  @ObservationIgnored private var inlineGraceTask: Task<Void, Never>?
 
   init(_ reader: ReaderModel) { self.reader = reader }
 
@@ -134,6 +146,10 @@ final class ReaderConversation {
   }
 
   func dismissSheetPreservingDraft() {
+    if inlineGrace?.sending != true {
+      undoInlineChoice()
+    }
+    failedInlineChoice = nil
     if sheet == .compose || sheet == .voice {
       saveDraftIfNeeded()
     }
@@ -142,6 +158,61 @@ final class ReaderConversation {
     composerEditing = false
     beforeVoice = nil
     sheet = nil
+  }
+
+  func stageInlineChoice(askId: String, optionId: String, graceSeconds: Int = 5) {
+    guard inlineGrace?.sending != true else { return }
+    inlineGraceTask?.cancel()
+    inlineGraceTask = nil
+    failedInlineChoice = nil
+    reader.clearError()
+    let clamped = max(1, graceSeconds)
+    inlineGrace = InlineGrace(askId: askId, optionId: optionId, remainingSeconds: clamped, sending: false)
+    inlineGraceTask = Task { [weak self] in
+      var remaining = clamped
+      while remaining > 0 {
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        guard !Task.isCancelled, let self,
+              let current = self.inlineGrace,
+              current.askId == askId,
+              current.optionId == optionId,
+              !current.sending else { return }
+        remaining -= 1
+        if remaining > 0 {
+          self.inlineGrace?.remainingSeconds = remaining
+        } else {
+          await self.commitInlineChoice(askId: askId)
+          return
+        }
+      }
+    }
+  }
+
+  func undoInlineChoice() {
+    guard inlineGrace?.sending != true else { return }
+    inlineGraceTask?.cancel()
+    inlineGraceTask = nil
+    inlineGrace = nil
+  }
+
+  func commitInlineChoice(askId: String) async {
+    guard let grace = inlineGrace, grace.askId == askId, !grace.sending else { return }
+    inlineGraceTask?.cancel()
+    inlineGraceTask = nil
+    inlineGrace?.sending = true
+    guard let card = reader.askCard(for: askId) else {
+      inlineGrace = nil
+      return
+    }
+    let ok = await reader.answer(card, optionId: grace.optionId)
+    failedInlineChoice = ok ? nil : (askId: askId, optionId: grace.optionId)
+    inlineGrace = nil
+  }
+
+  func retryFailedInlineChoice() async {
+    guard let failed = failedInlineChoice, let card = reader.askCard(for: failed.askId) else { return }
+    let ok = await reader.answer(card, optionId: failed.optionId)
+    if ok { failedInlineChoice = nil }
   }
 
   func send() async {
@@ -244,13 +315,13 @@ struct NativeReader: View {
       if openVoice, model.canUseVoiceComments { session.begin(voice: true, thread: replyThreadId) }
       else if openSheet { session.openComments() }
       #if DEBUG
-      if LaunchOptions.demoMode { prepareDemo() }
+      if LaunchOptions.demoMode { await prepareDemo() }
       #endif
     }
   }
 
   #if DEBUG
-  private func prepareDemo() {
+  private func prepareDemo() async {
     let screen = LaunchOptions.demoScreen
     let quote = session.thread("renewal")?.anchor?.quote
     switch screen {
@@ -258,6 +329,14 @@ struct NativeReader: View {
       studioPDF = try? ExportedDocument.studioExample()
     case "m1-blank", "m1-comments": session.sheet = .comments
     case "m1-thread": session.sheet = .thread("renewal")
+    case "m1-resolved-deeplink":
+      if let renewal = session.thread("renewal") {
+        await model.toggleResolved(renewal)
+      }
+      if let resolved = session.thread("renewal") {
+        session.filter = .asks
+        session.applyDeepLink(commentId: "source", thread: resolved)
+      }
     case "m1-voice", "m1-voicefail", "m1-review": session.begin(quote, voice: true)
     case "m1-compose", "m1-mention", "m1-mentionfail", "m1-long", "m1-nomatch":
       session.begin(quote)
@@ -350,7 +429,7 @@ struct ReaderSurface<Canvas: View>: View {
           .presentationDetents([.medium, .large], selection: $sheetDetent)
           .presentationDragIndicator(.visible)
           .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-          .interactiveDismissDisabled(model.sending || sheet == .voice)
+          .interactiveDismissDisabled(model.sending || sheet == .voice || session.inlineGrace?.sending == true)
       }
     }
     .oaSheet(isPresented: Binding(get: { flow != nil }, set: { if !$0 { flow = nil } }),
@@ -381,6 +460,7 @@ struct ReaderSurface<Canvas: View>: View {
     .onChange(of: session.sheet, initial: true) { oldSheet, nextSheet in
       if oldSheet != nextSheet {
         session.notice = nil
+        session.failedInlineChoice = nil
         model.clearError()
       }
       guard let nextSheet else { return }
@@ -434,7 +514,7 @@ struct ReaderSurface<Canvas: View>: View {
       nil
     }
     guard let activeQuote else { return }
-    let clearance: CGFloat = sheetDetent == .medium ? 0.52 : 0.3
+    let clearance: CGFloat = sheetDetent == .medium ? 0.52 : 0.72
     let reduced = reduceMotion
     Task {
       _ = await selection.reveal(activeQuote, clearanceFraction: clearance, reduceMotion: reduced)
@@ -482,7 +562,13 @@ struct ReaderSurface<Canvas: View>: View {
         }
       }
       .onChange(of: session.highlightedThreadID, initial: true) { _, target in
-        if sheet == .comments, let target {
+        if session.sheet == .comments, let target {
+          proxy.scrollTo(target, anchor: .center)
+          session.highlightedThreadID = nil
+        }
+      }
+      .onChange(of: session.sheet) { _, nextSheet in
+        if nextSheet == .comments, let target = session.highlightedThreadID {
           proxy.scrollTo(target, anchor: .center)
           session.highlightedThreadID = nil
         }
@@ -583,7 +669,13 @@ struct ReaderSurface<Canvas: View>: View {
             .buttonStyle(OAButtonStyle(minimumHitSize: 44))
             .disabled(model.sending)
         }
-      case .comments, .voice:
+      case .comments:
+        if session.failedInlineChoice != nil {
+          Button("Retry") { Task { await session.retryFailedInlineChoice() } }
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .disabled(model.sending)
+        }
+      case .voice:
         EmptyView()
       }
     }
@@ -607,7 +699,7 @@ struct ReaderSurface<Canvas: View>: View {
       Task {
         let sheet = session.sheet
         let isEditing = sheet == .compose || sheet == .voice
-        let clearance: CGFloat = isEditing ? (sheetDetent == .medium ? 0.52 : 0.3) : 0
+        let clearance: CGFloat = isEditing ? (sheetDetent == .medium ? 0.52 : 0.72) : 0
         if await selection.reveal(quote, clearanceFraction: clearance, reduceMotion: reduceMotion) {
           guard session.sheet == sheet, !isEditing else { return }
           session.sheet = nil
@@ -637,6 +729,17 @@ struct ReaderSurface<Canvas: View>: View {
       selection: Binding(get: { session.filter }, set: { session.filter = $0 }),
       threads: model.threads
     )
+
+    if session.filter == .all && model.canWriteComments {
+      HStack(spacing: 9) {
+        Button("Add comment") { session.begin() }
+          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+        if model.canUseVoiceComments {
+          Button("Voice note") { session.begin(voice: true) }
+            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+        }
+      }
+    }
 
     if case .failed(let reason) = model.commentsState {
       Text(reason).foregroundStyle(OA.danger)
@@ -683,17 +786,6 @@ struct ReaderSurface<Canvas: View>: View {
     ForEach(threads) { thread in
       threadCard(thread)
         .id(thread.id)
-    }
-
-    if model.canWriteComments {
-      HStack(spacing: 9) {
-        Button("Add comment") { session.begin() }
-          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
-        if model.canUseVoiceComments {
-          Button("Voice note") { session.begin(voice: true) }
-            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
-        }
-      }
     }
   }
 
@@ -748,72 +840,157 @@ struct ReaderSurface<Canvas: View>: View {
     let ask = card.ask
     let isOpen = ReaderThreadFilter.isOpen(thread)
     let viewerCanAnswer = isOpen && ask.isOpen && (ask.role == "decide" || ask.role == "weigh")
+    let inlineEligible = isOpen && ReaderThreadFilter.allowsInlineAnswer(card.comment)
     let pending = session.pending(card.id)
-    return Button {
-      if viewerCanAnswer || pending != nil {
-        session.choice = nil
-        session.sheet = .decision(card.id)
-      } else {
-        session.sheet = .thread(thread.id)
-      }
-    } label: {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack {
-          if !isOpen {
-            OAPill(text: "Resolved · \(card.comment.author.name)", tone: .success)
-          } else if pending != nil {
-            OAPill(text: "Pending · \(card.comment.author.name)", tone: .amber)
-          } else if ask.withdrawn != nil {
-            OAPill(text: "Withdrawn · \(card.comment.author.name)", tone: .neutral)
-          } else if ask.isOpen {
-            OAPill(
-              text: viewerCanAnswer ? "Open ask · \(card.comment.author.name)" : "Ask · \(card.comment.author.name)",
-              tone: viewerCanAnswer ? .amber : .neutral
-            )
-          } else {
-            OAPill(text: "Selected · \(card.comment.author.name)", tone: .success)
+    let grace = session.inlineGrace?.askId == card.id ? session.inlineGrace : nil
+    let replies = thread.comments.count - 1
+
+    return VStack(alignment: .leading, spacing: 10) {
+      Button {
+        if pending != nil || (viewerCanAnswer && !inlineEligible) {
+          session.choice = nil
+          session.sheet = .decision(card.id)
+        } else {
+          session.sheet = .thread(thread.id)
+        }
+      } label: {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            if !isOpen {
+              OAPill(text: "Resolved · \(card.comment.author.name)", tone: .success)
+            } else if pending != nil {
+              OAPill(text: "Pending · \(card.comment.author.name)", tone: .amber)
+            } else if ask.withdrawn != nil {
+              OAPill(text: "Withdrawn · \(card.comment.author.name)", tone: .neutral)
+            } else if ask.isOpen {
+              if grace != nil {
+                OAPill(text: "Ask · \(card.comment.author.name)", tone: .neutral)
+              } else {
+                OAPill(
+                  text: viewerCanAnswer ? "Open ask · \(card.comment.author.name)" : "Ask · \(card.comment.author.name)",
+                  tone: viewerCanAnswer ? .amber : .neutral
+                )
+              }
+            } else {
+              OAPill(text: "Selected · \(card.comment.author.name)", tone: .success)
+            }
+            Spacer(minLength: 6)
+            Text(Presentation.relativeTime(ask.answer?.at ?? card.comment.createdAt))
+              .font(.oa(12)).foregroundStyle(OA.muted)
           }
-          Spacer(minLength: 6)
-          Text(Presentation.relativeTime(ask.answer?.at ?? card.comment.createdAt))
-            .font(.oa(12)).foregroundStyle(OA.muted)
-        }
-        Text(ask.question)
-          .font(.oa(15, .semibold))
-          .foregroundStyle(OA.text)
-          .multilineTextAlignment(.leading)
-          .fixedSize(horizontal: false, vertical: true)
-        if let answered = Presentation.answeredLabel(ask) {
-          HStack(spacing: 6) {
-            Image(systemName: "checkmark")
-              .font(.system(size: 12, weight: .bold))
-            Text(answered)
-              .font(.oa(13, .semibold))
+          Text(ask.question)
+            .font(.oa(15, .semibold))
+            .foregroundStyle(OA.text)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+          if let answered = Presentation.answeredLabel(ask) {
+            HStack(spacing: 6) {
+              Image(systemName: "checkmark")
+                .font(.system(size: 12, weight: .bold))
+              Text(answered)
+                .font(.oa(13, .semibold))
+            }
+            .foregroundStyle(OA.success)
+          } else if ask.isOpen && !viewerCanAnswer {
+            let waiting = ask.waitingFor.isEmpty ? "another recipient" : ask.waitingFor.joined(separator: ", ")
+            Text("Waiting on \(waiting)")
+              .font(.oa(13))
+              .foregroundStyle(OA.muted)
           }
-          .foregroundStyle(OA.success)
-        } else if ask.isOpen && !viewerCanAnswer {
-          let waiting = ask.waitingFor.isEmpty ? "another recipient" : ask.waitingFor.joined(separator: ", ")
-          Text("Waiting on \(waiting)")
-            .font(.oa(13))
-            .foregroundStyle(OA.muted)
-        } else if viewerCanAnswer {
-          Text("Choose an option")
-            .font(.oa(12, .semibold))
-            .foregroundStyle(OA.accentFg)
+          if replies > 0 {
+            Text("\(replies) \(replies == 1 ? "reply" : "replies")")
+              .font(.oa(12)).foregroundStyle(OA.muted)
+          }
         }
-        let replies = thread.comments.count - 1
-        if replies > 0 {
-          Text("\(replies) \(replies == 1 ? "reply" : "replies")")
-            .font(.oa(12)).foregroundStyle(OA.muted)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(14)
-      .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
-      .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(OA.sep, lineWidth: OA.hairline))
-      .contentShape(Rectangle())
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("thread-" + thread.id)
+
+      if pending != nil {
+        Button("View pending choice") {
+          session.choice = nil
+          session.sheet = .decision(card.id)
+        }
+        .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+      } else if inlineEligible {
+        let locked = grace != nil || model.sending
+        VStack(spacing: 7) {
+          ForEach(ask.options) { option in
+            let staged = grace?.optionId == option.id
+            Button {
+              session.stageInlineChoice(askId: card.id, optionId: option.id)
+            } label: {
+              HStack(spacing: 8) {
+                Text(option.label)
+                  .multilineTextAlignment(.leading)
+                  .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+              }
+              .font(.oa(15, .semibold))
+              .padding(.horizontal, 12)
+              .padding(.vertical, 10)
+              .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+              .background(staged ? OA.accentSoft : OA.surface, in: RoundedRectangle(cornerRadius: 11))
+              .foregroundStyle(staged ? OA.accentFg : OA.text)
+              .overlay(
+                RoundedRectangle(cornerRadius: 11)
+                  .strokeBorder(staged ? OA.accentFg : OA.sep, lineWidth: staged ? 1 : OA.hairline)
+              )
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(OAPressStyle())
+            .disabled(locked)
+            .accessibilityAddTraits(staged ? .isSelected : [])
+          }
+          if let grace {
+            if grace.sending {
+              HStack(spacing: 8) {
+                ProgressView()
+                Text("Waiting for confirmation…")
+                  .font(.oa(14))
+                  .foregroundStyle(OA.text2)
+              }
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.top, 2)
+            } else {
+              HStack(spacing: 12) {
+                Text("Sending in \(grace.remainingSeconds)s")
+                  .font(.oa(13))
+                  .monospacedDigit()
+                  .foregroundStyle(OA.text2)
+                Spacer(minLength: 4)
+                Button("Send now") {
+                  Task { await session.commitInlineChoice(askId: card.id) }
+                }
+                .font(.oa(14, .semibold))
+                .foregroundStyle(OA.accentFg)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                Button("Undo send") {
+                  session.undoInlineChoice()
+                }
+                .font(.oa(14, .semibold))
+                .foregroundStyle(OA.text2)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+              }
+            }
+          }
+        }
+      } else if viewerCanAnswer {
+        Button("Review ask") {
+          session.choice = nil
+          session.sheet = .decision(card.id)
+        }
+        .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+      }
     }
-    .buttonStyle(.plain)
-    .accessibilityIdentifier("thread-" + thread.id)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(14)
+    .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(OA.sep, lineWidth: OA.hairline))
   }
 
   @ViewBuilder private func conversation(_ thread: CommentThread) -> some View {
