@@ -109,6 +109,8 @@ struct SettingsView: View {
         workspaceSection
       }
       .formStyle(.grouped)
+      .listSectionSpacing(.compact)
+      .environment(\.defaultMinListRowHeight, 44)
       .refreshable { await refresh() }
       .navigationTitle("Settings")
       .navigationBarTitleDisplayMode(.large)
@@ -135,6 +137,7 @@ struct SettingsView: View {
       }
       .pickerStyle(.segmented)
       .accessibilityIdentifier("settings-appearance-picker")
+      .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
     } header: {
       Text("Appearance")
     } footer: {
@@ -145,32 +148,33 @@ struct SettingsView: View {
   private var notificationsSection: some View {
     Section {
       HStack(spacing: 12) {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
           Text("iPhone Push Alerts")
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(OA.text)
           Text(pushDetail)
-            .font(.footnote)
+            .font(.caption)
             .foregroundStyle(OA.muted)
             .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 8)
         pushControl
       }
-      .frame(minHeight: 44)
+      .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+
       if let prefs = model.prefs {
         ForEach(NotifyLevel.displayOrder, id: \.self) { level in
           let on = prefs.level == level
           Button {
             Task { await model.setLevel(level) }
           } label: {
-            HStack(alignment: .top, spacing: 12) {
-              VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 10) {
+              VStack(alignment: .leading, spacing: 1) {
                 Text(level.title)
                   .font(.subheadline.weight(.semibold))
                   .foregroundStyle(on ? OA.accentFg : OA.text)
                 Text(level.detail)
-                  .font(.footnote)
+                  .font(.caption)
                   .foregroundStyle(OA.text2)
                   .fixedSize(horizontal: false, vertical: true)
               }
@@ -184,16 +188,16 @@ struct SettingsView: View {
               }
             }
             .multilineTextAlignment(.leading)
-            .frame(minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .disabled(model.saving)
           .accessibilityAddTraits(on ? .isSelected : [])
+          .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
         }
         if let error = model.prefsError {
           Text(error)
-            .font(.footnote)
+            .font(.caption)
             .foregroundStyle(OA.danger)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -202,7 +206,7 @@ struct SettingsView: View {
           Text(prefs.quietHoursLabel())
             .foregroundStyle(OA.muted)
         }
-        .frame(minHeight: 44)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
       } else if let error = model.prefsError {
         Text(error)
           .font(.footnote)
@@ -235,9 +239,11 @@ struct SettingsView: View {
     Section("Workspace") {
       Button(action: env.showWorkspaces) {
         Label("Switch or add workspace", systemImage: "globe")
-          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+          .frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(Rectangle())
       }
+      .accessibilityLabel("Switch or add workspace")
+      .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
     }
   }
 
