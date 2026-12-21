@@ -254,8 +254,8 @@ for (const w of [1280, 390]) {
       card.getByRole("button", { name: /Something else/ }),
     ).toBeEnabled();
     await card.locator("[data-option]").first().click();
-    await expect(card.locator("[data-ask-answer]")).toContainText(
-      "You decided A",
+    await expect(card.locator("[data-decided-tag]")).toHaveText(
+      "✓ You decided",
     );
     await expect(
       card.getByRole("button", { name: /Something else/ }),
