@@ -368,6 +368,15 @@ export interface Env {
    */
   GOOGLE_DIRECTORY_CLIENT_ID?: string;
   GOOGLE_DIRECTORY_CLIENT_SECRET?: string;
+  /**
+   * Self-host direct mode only: static OAuth app credentials for non-DCR MCP
+   * connector presets (#5474). HOSTED=1 never reads these and uses the auth
+   * broker relay instead.
+   */
+  GITHUB_MCP_CLIENT_ID?: string;
+  GITHUB_MCP_CLIENT_SECRET?: string;
+  SLACK_MCP_CLIENT_ID?: string;
+  SLACK_MCP_CLIENT_SECRET?: string;
   TURNSTILE_SECRET?: string;
   /** Bearer key for /__test/* (32+ chars). */
   TEST_HOOK_KEY?: string;

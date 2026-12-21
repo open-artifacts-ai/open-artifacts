@@ -30,6 +30,10 @@ export type TenantConfig = {
     | "ENVIRONMENT"
     | "OAUTH_STORE"
     | "ANALYTICS_TOKEN"
+    | "GITHUB_MCP_CLIENT_ID"
+    | "GITHUB_MCP_CLIENT_SECRET"
+    | "SLACK_MCP_CLIENT_ID"
+    | "SLACK_MCP_CLIENT_SECRET"
     | (typeof apnsBindings)[number]
   >;
 };

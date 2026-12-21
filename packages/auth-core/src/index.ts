@@ -18,6 +18,18 @@ export {
   ticketTranscript,
   verifyBrokerTicket,
 } from "./broker-ticket.js";
+export {
+  brokerConnectorRedeemRequest,
+  brokerConnectorRefreshRequest,
+  CONNECTOR_CALLBACK_PATH,
+  CONNECTOR_OAUTH_SPECS,
+  type ConnectorOAuthSpec,
+  connectorBrokerPaths,
+  connectorBrokerStateDomain,
+  isStaticOAuthConnectorPreset,
+  STATIC_OAUTH_CONNECTOR_PRESETS,
+  type StaticOAuthConnectorPreset,
+} from "./connectors.js";
 export { inDomains, parseDomains } from "./domains.js";
 export {
   brokerNonce,

@@ -112,6 +112,17 @@ export function validateHostedEnv(env: Partial<Env>): string[] {
     );
   }
 
+  if (
+    nonEmpty(e.GITHUB_MCP_CLIENT_ID) ||
+    nonEmpty(e.GITHUB_MCP_CLIENT_SECRET) ||
+    nonEmpty(e.SLACK_MCP_CLIENT_ID) ||
+    nonEmpty(e.SLACK_MCP_CLIENT_SECRET)
+  ) {
+    errors.push(
+      "HOSTED=1 forbids direct connector OAuth credentials (GITHUB_MCP_CLIENT_ID / GITHUB_MCP_CLIENT_SECRET / SLACK_MCP_CLIENT_ID / SLACK_MCP_CLIENT_SECRET); use AUTH_BROKER_URL",
+    );
+  }
+
   if (nonEmpty(e.DIRECTORY_BROKER_URL)) {
     const dirBrokerOrigin = parseHttpsOrigin(e.DIRECTORY_BROKER_URL);
     if (!dirBrokerOrigin) {

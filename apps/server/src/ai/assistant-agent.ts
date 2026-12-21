@@ -1,4 +1,8 @@
 import {
+  isStaticOAuthConnectorPreset,
+  type StaticOAuthConnectorPreset,
+} from "@oa/auth-core";
+import {
   type ConnectorCreateInput,
   type ConnectorOAuthStart,
   type ConnectorPatch,
@@ -12,6 +16,7 @@ import {
   newId,
 } from "@oa/shared";
 import { Agent } from "agents";
+import { connectorOAuthConfig } from "../auth/config.js";
 import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
@@ -31,12 +36,13 @@ import {
   MAX_PEER_TURNS,
   MAX_TOTAL_PEER_TURNS,
 } from "./bus.js";
-import { catalog, untrusted } from "./connector-tools.js";
+import { catalog, catalogFor, untrusted } from "./connector-tools.js";
 import { runBusPeerTurn, trackHostedAiTask } from "./dispatch.js";
 import type { HostedAiStatusUpdate } from "./loop.js";
 import { generateStep } from "./provider.js";
 import {
   type Invocation,
+  type OAuthTokens,
   type Remote,
   RemoteClient,
   type RemoteTool,
@@ -53,6 +59,16 @@ export type ConnectorAction =
   | { op: "create"; input: ConnectorCreateInput }
   | { op: "start"; input: ConnectorOAuthStart }
   | { op: "callback"; state: string; code?: string; iss?: string }
+  | { op: "prepare_broker_callback"; state: string }
+  | {
+      op: "finish_broker_callback";
+      connectorId: string;
+      tokens?: OAuthTokens;
+      returnTo?: string;
+      error?: string;
+    }
+  | { op: "broker_refresh_token"; id: string }
+  | { op: "save_broker_tokens"; id: string; tokens: OAuthTokens }
   | { op: "patch"; id: string; input: ConnectorPatch }
   | { op: "attach"; id: string; key: string; enabled: boolean }
   | { op: "refresh" | "delete"; id: string };
@@ -529,7 +545,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (a.op !== "list" && this.#kv.get("connectors:erased")) throw missing();
     switch (a.op) {
       case "list":
-        return { connectors: this.#all().map(summary), catalog };
+        return {
+          connectors: this.#all().map(summary),
+          catalog: catalogFor(this.env),
+        };
       case "test": {
         const input = a.input;
         const serverUrl = connectorUrl(input.serverUrl).href;
@@ -590,6 +609,11 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           });
         const preset = catalog.find((p) => p.presetId === presetId);
         if (!preset && !serverUrl) throw invalid();
+        if (preset && isStaticOAuthConnectorPreset(preset.presetId)) {
+          const cfg = connectorOAuthConfig(this.env, preset.presetId);
+          if (cfg.kind === "unavailable")
+            throw new ApiError("connector_oauth_unavailable", cfg.reason);
+        }
         const created = await this.#create(
           {
             name:
@@ -604,6 +628,28 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       }
       case "callback":
         return { redirect: await this.#callback(a) };
+      case "prepare_broker_callback":
+        return await this.#prepareBrokerCallback(a.state);
+      case "finish_broker_callback":
+        return { redirect: await this.#finishBrokerCallback(a) };
+      case "broker_refresh_token": {
+        const c = this.#load(a.id);
+        if (!isStaticOAuthConnectorPreset(c.presetId)) return { token: null };
+        const refreshToken = await this.#remote.readBrokerRefreshToken(c);
+        if (!refreshToken) return { token: null };
+        return {
+          token: {
+            presetId: c.presetId as StaticOAuthConnectorPreset,
+            refreshToken,
+          },
+        };
+      }
+      case "save_broker_tokens":
+        return await this.#exclusive(a.id, async () => {
+          const c = this.#load(a.id);
+          await this.#remote.saveBrokerTokens(c, a.tokens, true);
+          return { saved: true };
+        });
       default:
         return await this.#exclusive(a.id, async () => {
           const c = this.#load(a.id);
@@ -791,6 +837,78 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     } catch {
       return fail + (a.code ? "invalid_state" : "access_denied");
     }
+  }
+  async #prepareBrokerCallback(state: string): Promise<
+    | { redirect: string }
+    | {
+        connectorId: string;
+        presetId: StaticOAuthConnectorPreset;
+        verifier: string;
+        nonce: string;
+        returnTo?: string;
+      }
+  > {
+    const fail = "/settings/connectors?oauth_error=";
+    try {
+      const { id, nonce, returnTo, brokerPreset } =
+        await this.#remote.verify(state);
+      if (!brokerPreset) return { redirect: `${fail}invalid_state` };
+      return await this.#exclusive(id, async () => {
+        const c = this.#load(id);
+        if (
+          c.status !== "pending_oauth" ||
+          c.oauthState !== state ||
+          c.presetId !== brokerPreset
+        )
+          return { redirect: `${fail}invalid_state` };
+        c.oauthState = undefined;
+        try {
+          const verifier = await this.#remote.takeBrokerVerifier(c, nonce);
+          this.#save(c);
+          return {
+            connectorId: c.id,
+            presetId: brokerPreset,
+            verifier,
+            nonce,
+            returnTo,
+          };
+        } catch {
+          c.status = "needs_reconnect";
+          c.statusMessage = "Reconnect this account.";
+          this.#save(c);
+          return { redirect: `${fail}invalid_state` };
+        }
+      });
+    } catch {
+      return { redirect: `${fail}invalid_state` };
+    }
+  }
+  async #finishBrokerCallback(
+    a: Extract<ConnectorAction, { op: "finish_broker_callback" }>,
+  ) {
+    const fail = "/settings/connectors?oauth_error=";
+    return await this.#exclusive(a.connectorId, async () => {
+      const c = this.#load(a.connectorId);
+      if (a.error || !a.tokens) {
+        c.status = "needs_reconnect";
+        c.statusMessage = "Reconnect this account.";
+        this.#save(c);
+        return `${fail}${a.error ?? "authorization_failed"}`;
+      }
+      try {
+        await this.#remote.saveBrokerTokens(c, a.tokens);
+      } catch {
+        c.status = "needs_reconnect";
+        c.statusMessage = "Reconnect this account.";
+        this.#save(c);
+        return `${fail}authorization_failed`;
+      }
+      c.status = "connected";
+      if (!(await this.#refresh(c)).ok) return `${fail}discovery_failed`;
+      const dest = uiReturnTo(a.returnTo, appOrigin(this.env));
+      if (dest) return dest;
+      return `/settings/connectors?connected=${encodeURIComponent(c.slug)}`;
+    });
   }
 
   async invoke(
