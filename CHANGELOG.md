@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.590.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.589.0...v0.590.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** show each typed field before one-use record deletion in Inbox ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5531](https://github.com/open-artifacts-ai/open-artifacts/issues/5531)) ([0c6dfef](https://github.com/open-artifacts-ai/open-artifacts/commit/0c6dfef2f4c7c72ef533592f04044c402f7aa525))
+
+
+### Bug Fixes
+
+* **ai:** bind reviewed Trash actions inside the existing write transaction ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5550](https://github.com/open-artifacts-ai/open-artifacts/issues/5550)) ([2744991](https://github.com/open-artifacts-ai/open-artifacts/commit/2744991cbeb66449a473a4823a51a1d20f686987))
+
 ## [0.589.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.588.0...v0.589.0) (2026-12-21)
 
 
