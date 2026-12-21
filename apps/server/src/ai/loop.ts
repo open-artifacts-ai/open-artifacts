@@ -506,7 +506,17 @@ export async function runHostedAiTurn(
       agent && entryPoint !== "draft" ? await agent.servers() : [];
     const bus =
       flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
-        ? { attempts: 0, sent: 0 }
+        ? {
+            attempts: 0,
+            sent: 0,
+            replace: !!(
+              artifactId &&
+              threadId &&
+              !peer &&
+              entryPoint !== "draft" &&
+              searchEnabled(flags)
+            ),
+          }
         : undefined;
     const images = new TurnImages(model);
     const ctx: HostedAiToolContext = {

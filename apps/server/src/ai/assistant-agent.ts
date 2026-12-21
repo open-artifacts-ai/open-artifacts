@@ -351,20 +351,31 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           this.#origins(Date.now()).filter((o) => o.chainId !== chainId),
         );
     };
-    let result: BusReceipt;
     try {
-      result = await hub.assistantSendMessage(
+      const result = await hub.assistantSendMessage(
         userId,
         input,
         chainId,
         thread?.artifactId,
+        thread?.threadId,
       );
+      if (!result.ok) {
+        clearOrigin();
+        return { ...result };
+      }
+      const { replaced, ...receipt } = result;
+      if (replaced?.length) {
+        const ids = new Set(replaced);
+        this.#kv.put(
+          BUS_ORIGINS,
+          this.#origins(Date.now()).filter((o) => !ids.has(o.chainId)),
+        );
+      }
+      return receipt;
     } catch (error) {
       clearOrigin();
       throw error;
     }
-    if (!result.ok) clearOrigin();
-    return { ...result };
   }
 
   async receiveBusMessage(
