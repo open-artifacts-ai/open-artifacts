@@ -382,6 +382,48 @@ it("hides page reports from unrelated peers and after a project change", async (
 });
 
 describe("hosted Assistant peer messaging", () => {
+  it("delivers a full 8,000-unit reply inline with no fetchable copy (#5429)", async () => {
+    const s = await scene();
+    const { a, userId, d, run } = s;
+    await a.sendBusMessage(
+      userId,
+      { to: "Product", text: "Review" },
+      await thread(s),
+    );
+    const mail = await waitFor(d, "deliver");
+    d.send({ v: 1, id: "ack", type: "ack", msg_id: mail.msg_id });
+
+    // One UTF-16 unit over the limit must leave the reply route available.
+    const body = `${"x".repeat(7_995)}📎end`;
+    const oversized = inbound({ body: `${body}!` });
+    d.send(oversized);
+    const refused = await waitForId(d, "receipt", oversized.id);
+    expect(refused).toMatchObject({ state: "refused", reason: "too_large" });
+    expect(run).not.toHaveBeenCalled();
+
+    const reply = inbound({ body });
+    d.send(reply);
+    const accepted = await waitForId(d, "receipt", reply.id);
+    expect(await waitFor(d, "receipt_update")).toMatchObject({
+      msg_id: accepted.msg_id,
+      state: "delivered",
+    });
+    await Promise.all(tasks);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(run.mock.calls[0]?.[1])).toContain(body);
+    expect(run.mock.calls[0]?.[1].tools).toBeUndefined();
+    const copies = await runInDurableObject(s.hub, (_, state) =>
+      state.storage.sql
+        .exec(
+          "select id from mail where id in (?,?)",
+          refused.msg_id,
+          accepted.msg_id,
+        )
+        .toArray(),
+    );
+    expect(copies).toEqual([]);
+  });
+
   it("lists the hosted peer, sends via the model tools and correlates a pinned reply once", async () => {
     const s = await scene();
     const { d, userId, run } = s;
