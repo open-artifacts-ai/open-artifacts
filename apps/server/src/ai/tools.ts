@@ -1533,9 +1533,26 @@ export async function executeHostedAiTool(
 export function serializeToolResult(outcome: HostedAiToolOutcome): string {
   const json = JSON.stringify(outcome);
   if (json.length <= MAX_TOOL_RESULT_CHARS) return json;
-  return JSON.stringify({
-    ok: outcome.ok,
-    truncated: true,
-    preview: json.slice(0, MAX_TOOL_RESULT_CHARS - 200),
-  });
+  // Structured results may contain many separate trust frames. Neutralize
+  // those inside a single complete preview, and measure after JSON escaping.
+  const cursor = outcome.output.nextCursor;
+  const output =
+    typeof cursor === "string" && /^[A-Za-z0-9_-]{1,1024}$/.test(cursor)
+      ? { nextCursor: cursor }
+      : undefined;
+  let end = MAX_TOOL_CONTENT_CHARS;
+  for (;;) {
+    const preview = wrapUntrustedContent(
+      "tool_result",
+      `${json.slice(0, end)}\n[truncated]`,
+    );
+    const message = JSON.stringify({
+      ok: outcome.ok,
+      truncated: true,
+      output,
+      preview,
+    });
+    if (message.length <= MAX_TOOL_RESULT_CHARS) return message;
+    end = Math.floor(end * 0.75);
+  }
 }
