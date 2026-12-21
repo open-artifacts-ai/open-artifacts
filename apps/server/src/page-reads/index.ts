@@ -366,6 +366,7 @@ export {
   alwaysOnSessionCharsFor,
   memoryConsentSummary,
   memoryFolderMeta,
+  memoryForgetTarget,
   demoteMemoryAlwaysOn,
   memoryItemForAlwaysOnToggle,
   parseStoredSources,

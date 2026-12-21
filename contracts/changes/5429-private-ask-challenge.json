@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "System Ask challenge stays interactive and requires asks.system. Each domain checks its own flags before challenge. The Memory tests cover passkey approval with instance config off, disabled search, revocation and actor isolation. The instance configuration and system Ask suites cover the existing decisions.",
+  "changes": ["change routes POST /api/v1/me/system-asks/:id/challenge"]
+}
