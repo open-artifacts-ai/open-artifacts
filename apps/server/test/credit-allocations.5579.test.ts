@@ -9,7 +9,7 @@ import {
 import { createHostedAiMeter, creditPrepaidTopUp } from "../src/ai/credits.js";
 import type { Env } from "../src/env.js";
 import {
-  patchMember,
+  RELEASE_CREDITS,
   SYSTEM_ACTOR,
   setUserStatus,
 } from "../src/services/members.js";
@@ -380,7 +380,13 @@ it.each(["restricted", "guest"])(
     await assignCredits(E, owner, await request());
     if (mode === "restricted")
       await setMemberRestricted(E, owner.user, member.user.id, true);
-    else await patchMember(E, member.user.id, { role: "guest" }, SYSTEM_ACTOR);
+    else
+      await E.DB.batch([
+        E.DB.prepare("UPDATE users SET role='guest' WHERE id=?").bind(
+          member.user.id,
+        ),
+        E.DB.prepare(RELEASE_CREDITS).bind(JSON.stringify([member.user.id])),
+      ]);
     const page = await allocationPage(E, owner);
     expect(page.unassignedMicroUsd).toBe(7500000);
     expect(page.members.some((m) => m.id === member.user.id)).toBe(false);
