@@ -20,11 +20,11 @@ async function pair(hosted = false) {
   const e = {
     ...env,
     FLAG_OVERRIDES:
-      "artifacts.attachments=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
+      "ai.workspace_reads=true,artifacts.attachments=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
     HOSTED: hosted ? "1" : undefined,
     TIER: hosted ? "team" : undefined,
   } as Env;
-  const session = await login(newId() + "@example.test", "member");
+  const session = await login(newId() + "@x.com", "member");
   const actor = await mintHostedAiJobCaller(e, session.userId);
   if (!actor) throw Error();
   const { user, caller, sessionEpoch } = actor;
@@ -232,4 +232,43 @@ it("refuses hosted tools without a bound approval", async () => {
     );
     expect(codes).toEqual(["not_found"]);
   }
+});
+
+it("checks each live flag and domain at preview and commit", async () => {
+  const f = await pair();
+  const a = await f.authorize({ label: "Link" });
+  const flags = f.e.FLAG_OVERRIDES ?? "";
+  for (const flag of flags.split(",")) {
+    f.e.FLAG_OVERRIDES = flags.replace(flag, flag.replace("true", "false"));
+    expect(await f.read()).toBeUndefined();
+    expect(await a.apply()).toBe(false);
+  }
+  f.e.FLAG_OVERRIDES = flags;
+  // Auth configuration is cached per environment.
+  const outside = { ...f.e, AUTH_DOMAINS: "unrelated.example" };
+  expect(await reviewedAttachment(outside, f.parent, f.child)).toBeUndefined();
+  expect(
+    await applyReviewedAttachment(outside, f.parent, f.child, a.id, a.json),
+  ).toBe(false);
+});
+it("treats a malformed or mismatched payload as a clean refusal", async () => {
+  const f = await pair();
+  const a = await f.authorize({ label: "Link" });
+  for (const raw of [
+    "{",
+    "null",
+    "{}",
+    JSON.stringify({ ...JSON.parse(a.json), pageId: f.cid }),
+  ]) {
+    expect(
+      await applyReviewedAttachment(f.e, f.parent, f.child, a.id, raw),
+    ).toBe(false);
+  }
+  expect(await a.apply()).toBe(true);
+  await f.e.DB.prepare(
+    "update artifact_attachments set label='' where parent_artifact_id=?",
+  )
+    .bind(f.pid)
+    .run();
+  expect(await f.read()).toBeUndefined();
 });
