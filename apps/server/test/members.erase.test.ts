@@ -1106,3 +1106,35 @@ describe("Google login after erase, and the way back (reset the Google link)", (
     });
   });
 });
+
+it("reclaims a member's assigned share without reducing purchased credits (#5579)", async () => {
+  const { userId } = await removed();
+  const scope = newId();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO ai_credit_accounts(scope_id, prepaid_balance_micro_usd, updated_at) VALUES (?, 7500000, ?)",
+    ).bind(scope, Date.now()),
+    ...[userId, owner.userId].map((id) =>
+      env.DB.prepare(
+        "INSERT INTO ai_credit_allocations(scope_id, user_id, remaining_micro_usd, revision, updated_at) VALUES (?, ?, 500000, ?, ?)",
+      ).bind(scope, id, newId(), Date.now()),
+    ),
+  ]);
+  expect((await erase(userId, admin.cookie)).status).toBe(204);
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT user_id, remaining_micro_usd FROM ai_credit_allocations WHERE scope_id = ?",
+      )
+        .bind(scope)
+        .all()
+    ).results,
+  ).toEqual([{ user_id: owner.userId, remaining_micro_usd: 500000 }]);
+  expect(
+    await env.DB.prepare(
+      "SELECT prepaid_balance_micro_usd FROM ai_credit_accounts WHERE scope_id = ?",
+    )
+      .bind(scope)
+      .first("prepaid_balance_micro_usd"),
+  ).toBe(7500000);
+});

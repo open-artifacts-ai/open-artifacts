@@ -2647,6 +2647,30 @@ export const aiCreditAccounts = sqliteTable(
   ],
 );
 
+// #5579: Spending limits against the existing prepaid account. Assigning a
+// share neither transfers money nor creates another balance.
+export const aiCreditAllocations = sqliteTable(
+  "ai_credit_allocations",
+  {
+    scopeId: text("scope_id")
+      .notNull()
+      .references(() => aiCreditAccounts.scopeId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    remainingMicroUsd: integer("remaining_micro_usd").notNull(),
+    revision: text("revision").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scopeId, t.userId] }),
+    check(
+      "ai_credit_allocations_remaining_check",
+      sql`${t.remainingMicroUsd} >= 0`,
+    ),
+  ],
+);
+
 // #5212: Non-rollover monthly included allowance grants per (scope_id, period_key).
 export const aiCreditAllowances = sqliteTable(
   "ai_credit_allowances",
@@ -2682,12 +2706,23 @@ export const aiCreditReservations = sqliteTable(
     periodKey: text("period_key").notNull(),
     model: text("model").notNull(),
     reservedMicroUsd: integer("reserved_micro_usd").notNull(),
+    memberLimitMicroUsd: integer("member_limit_micro_usd"),
+    heldPrepaidMicroUsd: integer("held_prepaid_micro_usd"),
     state: text("state").notNull().default("active"),
     createdAt: integer("created_at").notNull(),
     expiresAt: integer("expires_at").notNull(),
     settledAt: integer("settled_at"),
   },
   (t) => [
+    check(
+      "ai_credit_reservations_member_limit_check",
+      sql`${t.memberLimitMicroUsd} >= 0`,
+    ),
+    check(
+      "ai_credit_reservations_member_hold_check",
+      sql`(${t.memberLimitMicroUsd} IS NULL AND ${t.heldPrepaidMicroUsd} IS NULL) OR
+      (${t.memberLimitMicroUsd} IS NOT NULL AND ${t.heldPrepaidMicroUsd} IS NOT NULL AND ${t.heldPrepaidMicroUsd} BETWEEN 0 AND ${t.reservedMicroUsd})`,
+    ),
     index("idx_ai_credit_reservations_scope_active").on(
       t.scopeId,
       t.state,
@@ -2743,6 +2778,12 @@ export const aiCreditLedger = sqliteTable(
       t.scopeId,
       t.createdAt,
       t.id,
+    ),
+    index("idx_ai_credit_ledger_member_period").on(
+      t.scopeId,
+      t.userId,
+      t.periodKey,
+      t.kind,
     ),
     index("idx_ai_credit_ledger_user_created")
       .on(t.userId, t.createdAt)

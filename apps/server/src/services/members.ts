@@ -1272,6 +1272,7 @@ const ERASE_WIPES = [
   `delete from assistant_watch_events where watch in (select id from assistant_watches where owner = ?1)`,
   `delete from assistant_watches where owner = ?1`,
   `delete from assistant_github_grants where owner = ?1`,
+  `delete from ai_credit_allocations where user_id = ?1`,
   `delete from connector_handoffs where user_id = ?1`,
   `delete from assistant_prefs where user_id = ?1`,
   `delete from github_repo_access where user_id = ?1`,
