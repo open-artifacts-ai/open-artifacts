@@ -83,6 +83,29 @@ export async function nativePredicate<A extends Action>(
   proof: PageProof<A>,
   action: A,
 ) {
+  return pagePredicate(
+    env,
+    proof,
+    action,
+    action !== "versions" && action !== "copy",
+  );
+}
+
+/** Use the same live policy predicate on ordinary Assistant revisions.
+ * The allocation statement already pins the ordinary format. */
+export function ordinaryPublishPredicate(
+  env: Env,
+  proof: PageProof<"publish">,
+) {
+  return pagePredicate(env, proof, "publish", false);
+}
+
+async function pagePredicate<A extends Action>(
+  env: Env,
+  proof: PageProof<A>,
+  action: A,
+  requireNative: boolean,
+) {
   const id = pageOf(proof, action);
   const fresh = await callerNow(env, callerOfProof(proof, action));
   if (!fresh) throw missing();
@@ -94,9 +117,7 @@ export async function nativePredicate<A extends Action>(
     .where(
       and(
         eq(artifacts.id, id),
-        action === "versions" || action === "copy"
-          ? undefined
-          : eq(artifacts.nativeDesign, 1),
+        requireNative ? eq(artifacts.nativeDesign, 1) : undefined,
         capsActionSql(action, capsStaticOf(fresh), capsInputsSql(fresh)),
         sameUserSql(fresh),
       ),
