@@ -5,6 +5,7 @@ import {
 } from "@modelcontextprotocol/server";
 import {
   type ArtifactDataUpdateInput,
+  type Comment,
   type DataDoc,
   type DataLimitEnv,
   type DesignFieldApply,
@@ -125,6 +126,8 @@ export type McpContext = {
   viewerAgent?: ViewerAgent;
   /** Internal turn settlement only. An idempotent no-op is not a committed write. */
   onCollaborationChange?: () => void;
+  /** Record the committed comment before tool result formatting or transport. */
+  onAssistantPost?: (threadId: string, comment: Comment) => void;
   onFolderChange?: () => void;
 };
 

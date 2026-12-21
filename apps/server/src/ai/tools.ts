@@ -1,11 +1,9 @@
 import {
-  anchorInputSchema,
   DOC_ENTRY,
   EditDocBodySchema,
   FormatSchema,
   type HostedAiStatusPhase,
   IdSchema,
-  KeyRefSchema,
   type ListQuery,
   LoadMemoryInputSchema,
   MAX_EDITS,
@@ -61,13 +59,17 @@ import { search } from "../services/search.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
-import { mentionReceipt, resolveRequestedMention } from "./comment-mentions.js";
+import {
+  claimRequestedMention,
+  mentionReceipt,
+  type resolveRequestedMention,
+} from "./comment-mentions.js";
 import { updateRecord } from "./data-authoring.js";
 import { designWrite } from "./design-tools.js";
 import { folderWrite, isFolderWrite } from "./folder-tools.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
 import { publishSlides } from "./slide-authoring.js";
-import { hostedAsk, hostedInputs } from "./tool-inputs.js";
+import { AddCommentArgs, commentParameters } from "./tool-inputs.js";
 import type { AiToolDefinition } from "./workers-ai.js";
 import { isWorkspaceRead, workspaceRead } from "./workspace-reads.js";
 
@@ -452,40 +454,7 @@ export function hostedAiToolDefinitions(
         name: "add_comment",
         description:
           "Post a reply in a comment thread, open a new comment thread, or post an Ask card for a user decision.",
-        parameters: {
-          type: "object",
-          properties: {
-            id: { type: "string", description: "Page ID." },
-            threadId: {
-              type: "string",
-              description: "Thread ID to reply to (omit for a new thread).",
-            },
-            body: { type: "string", description: "Comment text." },
-            anchor: hostedInputs.anchor,
-            ask: hostedInputs.ask,
-            ...(mentionKey
-              ? {
-                  mentions: {
-                    type: "array",
-                    minItems: 1,
-                    maxItems: 1,
-                    description:
-                      "Use once in this thread for the explicitly requested agent. Check the returned delivery state.",
-                    items: {
-                      type: "object",
-                      properties: {
-                        key: { type: "string", enum: [mentionKey] },
-                      },
-                      required: ["key"],
-                      additionalProperties: false,
-                    },
-                  },
-                }
-              : {}),
-          },
-          required: ["id", "body"],
-          additionalProperties: false,
-        },
+        parameters: commentParameters(mentionKey),
       },
     },
     {
@@ -620,15 +589,6 @@ const ListCommentsArgs = z.strictObject({
   id: IdSchema,
   threadId: IdSchema.optional(),
   status: z.enum(["open", "resolved", "all"]).optional(),
-});
-
-const AddCommentArgs = z.strictObject({
-  id: IdSchema,
-  threadId: IdSchema.optional(),
-  body: z.string().trim().min(1).max(2000),
-  anchor: anchorInputSchema.optional(),
-  ask: hostedAsk.optional(),
-  mentions: z.array(KeyRefSchema.strict()).length(1).optional(),
 });
 
 export function commentAccessContext(
@@ -1225,34 +1185,7 @@ export async function executeHostedAiTool(
 
       case "add_comment": {
         const input = AddCommentArgs.parse(rawArgs);
-        if (input.mentions) {
-          const target = ctx.mention;
-          if (
-            !target ||
-            target.used ||
-            input.id !== ctx.artifactId ||
-            !input.threadId ||
-            input.threadId !== ctx.threadId ||
-            input.ask ||
-            input.anchor ||
-            input.mentions[0]?.key !== target.key ||
-            ctx.effects.postedComments.length
-          )
-            throw new ApiError(
-              "forbidden",
-              "Mention only the requested agent once in the current thread.",
-            );
-          // An ambiguous write failure must not result in a second notification.
-          target.used = true;
-          if (
-            (await resolveRequestedMention(ctx, target.request))?.key !==
-            target.key
-          )
-            throw new ApiError(
-              "forbidden",
-              "The requested agent is no longer available for this mention.",
-            );
-        }
+        await claimRequestedMention(ctx, input);
         // #1218 Memory Guard (#4333): thread-only writes on a memory page are allowed,
         // while cross-page ask replaces or ask slots on memory are refused.
         await refuseMemoryWrite(
@@ -1324,6 +1257,7 @@ export async function executeHostedAiTool(
           viewer,
           {
             anchor: input.anchor ?? { kind: "note" },
+            notifyPageAgent: false,
             body: input.body,
             ...(input.ask ? { ask: input.ask } : {}),
           },
