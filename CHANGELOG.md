@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.584.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.584.0...v0.584.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ai:** refuse unbound record deletes and compare the entire reviewed record ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5519](https://github.com/open-artifacts-ai/open-artifacts/issues/5519)) ([818ee50](https://github.com/open-artifacts-ai/open-artifacts/commit/818ee5062c53f13ddf204cc346caaf1b99aa50e2))
+
+## [0.584.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.583.1...v0.584.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** bind version restores to a one-use private owner decision ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5514](https://github.com/open-artifacts-ai/open-artifacts/issues/5514)) ([2b642b4](https://github.com/open-artifacts-ai/open-artifacts/commit/2b642b43572b3c01c54b272aea114a7847d8a36f))
+* **ai:** derive an exact Design label undo preview from the native receipt ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5516](https://github.com/open-artifacts-ai/open-artifacts/issues/5516)) ([dd36865](https://github.com/open-artifacts-ai/open-artifacts/commit/dd36865aaa27cd5acf9f2ebd1190ad3f4fa28ac8))
+
 ## [0.583.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.583.0...v0.583.1) (2026-12-21)
 
 
