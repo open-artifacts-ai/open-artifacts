@@ -56,7 +56,6 @@ const withHeaderV2 = (
         },
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "library.header_v2": true,
           ...extraFlags,
         },
       }),
@@ -247,40 +246,7 @@ describe("agentCatalog pure helpers (#4163)", () => {
   });
 });
 
-describe("Library header v2 flag OFF (kill-switch, fail closed)", () => {
-  it("preserves legacy Library header, stacked filters, and fires zero v2 queries", async () => {
-    withHeaderV2({ "library.header_v2": false });
-    mount("/");
-    // Wait for /me to resolve (legacy Who can see & tabs mount after /me loads).
-    expect(
-      await screen.findByRole("radiogroup", { name: "Who can see" }),
-    ).toBeVisible();
-    expect(screen.getByRole("group", { name: "Waiting on" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Upload files" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Upload folder" })).toBeVisible();
-    // Legacy shows all 4 tabs unconditionally.
-    expect(screen.getByRole("tab", { name: "Team" })).toBeVisible();
-    // Zero v2 toolbar or extra bus/teammates requests.
-    expect(document.querySelector("[data-library-toolbar-v2]")).toBeNull();
-    expect(seen.some((u) => u.pathname === R.meTeammates)).toBe(false);
-    expect(seen.some((u) => u.pathname === R.busAgents)).toBe(false);
-
-    // Legacy drag overlay keeps the exact original SVG icon path when flag is off.
-    act(() => {
-      const e = new Event("dragenter", { bubbles: true, cancelable: true });
-      Object.defineProperty(e, "dataTransfer", {
-        value: { types: ["Files"] },
-      });
-      window.dispatchEvent(e);
-    });
-    const overlayPath = document.querySelector(".up-drop .up-icon svg path");
-    expect(overlayPath?.getAttribute("d")).toBe(
-      "M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 10v3.5h11V10",
-    );
-  });
-});
-
-describe("Library header v2 flag ON (#4163)", () => {
+describe("Library header v2 (#4163)", () => {
   it("renders compact 1-row toolbar, hides legacy filter bars, and hides Team on solo workspaces", async () => {
     withHeaderV2({ "folders.enabled": true });
     mount("/");
@@ -336,7 +302,6 @@ describe("Library header v2 flag ON (#4163)", () => {
       { tier: "team" },
       (m) => ({
         ...m,
-        flags: { ...m.flags, "library.header_v2": true },
       }),
       [http.get(`*${R.meTeammates}`, () => HttpResponse.json({ members: [] }))],
     );
@@ -358,7 +323,6 @@ describe("Library header v2 flag ON (#4163)", () => {
       { tier: "team" },
       (m) => ({
         ...m,
-        flags: { ...m.flags, "library.header_v2": true },
       }),
       [
         http.get(`*${R.meTeammates}`, () =>

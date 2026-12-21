@@ -803,7 +803,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     runtimeFlag: DESKTOP_LOCAL_SYNC_FLAG,
   }),
   // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
-  // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
+  // Commenters can reach suggest: true.
   // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
   // publish for direct edits and publish or explicit Commenter for suggest.
   [`POST ${ARTS}/doc/ops`]: art("view", signedIn),
@@ -1502,7 +1502,7 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   list_versions: art("versions"),
   restore_version: art("restore"),
   // #1100, #4142: offered only while docs are available; floor is view so
-  // Commenters can submit suggest: true (behind docs.suggesting_and_ask_bar),
+  // Commenters can submit suggest: true,
   // while editDoc enforces publish for direct edits.
   edit_doc: art("view"),
   share_artifact: art("share"),

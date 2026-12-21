@@ -2751,9 +2751,9 @@ export const EditDocBodySchema = z.strictObject({
   ops: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
   expectedVersion: z.number().int().min(1).optional(),
   /**
-   * #4142: when true (gated behind Quonfig `docs.suggesting_and_ask_bar`),
-   * writes tracked `suggestionInsert` / `suggestionDelete` marks instead of
-   * direct edits and creates paired Comments sidebar cards for Accept / Reject.
+   * #4142: when true, writes tracked `suggestionInsert` / `suggestionDelete`
+   * marks instead of direct edits and creates paired Comments sidebar cards
+   * for Accept / Reject.
    */
   suggest: z.boolean().optional(),
 });

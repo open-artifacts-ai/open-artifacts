@@ -198,7 +198,7 @@ describe("the guest home, filters (Design, #2590)", () => {
       { level: 1, name: "Shared with you" },
       { timeout: FIRST_LOAD_MS },
     );
-    // library.header_v2 (GA): the filters live in the Filter popover.
+    // The filters live in the Filter popover.
     fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     // Format stays.
     expect(

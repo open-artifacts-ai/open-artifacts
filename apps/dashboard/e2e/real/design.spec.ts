@@ -1305,7 +1305,7 @@ test("the Library filters native Design separately from a nested HTML artifact",
   await page.goto("/");
   await expect(link(title)).toBeVisible();
   await expect(link(htmlTitle)).toBeVisible();
-  // library.header_v2 is GA: Format lives in the header's Filter popover.
+  // Format lives in the header's Filter popover.
   await page.locator("[data-library-filter-trigger]").click();
   const pop = page.locator("[data-library-filter-popover]");
   await pop.locator("[data-filter-format='design']").click();
@@ -2459,7 +2459,7 @@ test("design collaboration through the Library, properties, MCP and mobile pinne
   page,
   member,
 }) => {
-  // library.header_v2 is GA: "+ New -> New design" creates a blank design
+  // "+ New -> New design" creates a blank design
   // directly, so seed the "sample" template via the idempotent create API.
   const requestId = randomUUID();
   const firstCreate = await page.request.post(DESIGN_CREATE_PATH, {

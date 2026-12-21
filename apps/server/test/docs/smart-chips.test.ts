@@ -7,7 +7,7 @@ import {
   docFromJSON,
   docToYXmlFragment,
 } from "@oa/doc-schema";
-import { DOCS_SUGGESTING_FLAG, newId, R } from "@oa/shared";
+import { newId, R } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -360,8 +360,7 @@ describe("DocRoom & MCP get_artifact smartChip export (#4142 Slice 3)", () => {
 
   it("enforces durable suggestionId ownership for chip-only suggested deletions even after resolution", async () => {
     const prevFlags = (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES;
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const commenterA = await login(`sc-ca-${tag}@x.com`);
     const commenterB = await login(`sc-cb-${tag}@x.com`);
 
@@ -545,8 +544,7 @@ describe("DocRoom & MCP get_artifact smartChip export (#4142 Slice 3)", () => {
 
   it("backfills pre-upgrade chip-only suggestion ownership in v1-seeded rooms so resolution does not leave IDs unclaimed", async () => {
     const prevFlags = (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES;
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const commenterA = await login(`sc-v1-a-${tag}@x.com`);
     const commenterB = await login(`sc-v1-b-${tag}@x.com`);
 

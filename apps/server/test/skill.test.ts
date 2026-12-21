@@ -138,7 +138,7 @@ function toolSections(md: string): Map<string, string> {
 
 // GA flags that change what the skill advertises default on; "all off" must
 // set their kill-switch explicitly.
-const GA_SKILL_OFF = "folders.enabled=false,docs.suggesting_and_ask_bar=false";
+const GA_SKILL_OFF = "folders.enabled=false";
 
 describe("skill.md drift", () => {
   it("guides concise chat without internal staging or style rules", async () => {
@@ -249,7 +249,6 @@ describe("skill.md drift", () => {
         formatHabits: coreFormatHabits(features),
         docFormat: docFormatLine(
           Boolean(features.docs),
-          Boolean(features.docSuggest),
           features.docCreation !== false,
         ),
         slidesFormat: slidesFormatLine(Boolean(features.slides)),
@@ -306,8 +305,7 @@ describe("skill.md drift", () => {
 
       const onEnv = E({
         FEATURES,
-        FLAG_OVERRIDES:
-          "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+        FLAG_OVERRIDES: "docs.enabled,slides.enabled,folders.enabled",
       });
       const cOn = await connect(pat, { env: onEnv });
       const { tools: onTools } = await cOn.listTools();
@@ -2161,29 +2159,20 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(skillEtag(foldersEnv)).not.toBe(skillEtag(offEnv));
   });
 
-  it("Collaborative Docs ON: advertises format doc + edit_doc, and adds suggest: true only when docs.suggesting_and_ask_bar is ON", async () => {
-    const docsOnlyEnv = E({
+  it("Collaborative Docs ON: advertises format doc + edit_doc with suggest: true, and stays fail-closed when docs are OFF", async () => {
+    const docsOffEnv = E({
+      PLAN: "free",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
+    const docsOnEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled`,
     });
-    const docsSuggestEnv = E({
-      PLAN: "paid",
-      DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled,docs.suggesting_and_ask_bar`,
-    });
 
-    const coreNoSuggest = await skill(docsOnlyEnv);
-    const filesNoSuggest = await skillPart("files", docsOnlyEnv);
-    expect(coreNoSuggest).toContain("`doc`");
-    expect(coreNoSuggest).toContain("`edit_doc`");
-    expect(coreNoSuggest).not.toContain("suggest: true");
-    expect(filesNoSuggest).toContain("- doc: a collaborative document");
-    expect(filesNoSuggest).toContain("Prefer edit_doc");
-    expect(filesNoSuggest).not.toContain("suggest: true");
-
-    const coreSuggest = await skill(docsSuggestEnv);
-    const filesSuggest = await skillPart("files", docsSuggestEnv);
+    const coreSuggest = await skill(docsOnEnv);
+    const filesSuggest = await skillPart("files", docsOnEnv);
     expect(coreSuggest).toContain("`doc`");
     expect(coreSuggest).toContain("`edit_doc`");
     expect(coreSuggest).toContain("`suggest: true`");
@@ -2192,17 +2181,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(filesSuggest).toContain("suggest: true");
     expect(filesSuggest).toContain("silently overwriting");
 
-    expect(skillEtag(docsSuggestEnv)).not.toBe(skillEtag(docsOnlyEnv));
-    expect(skillEtag(docsSuggestEnv)).not.toMatch(/-f[a-z]+-/);
+    expect(skillEtag(docsOnEnv)).not.toBe(skillEtag(docsOffEnv));
+    expect(skillEtag(docsOnEnv)).not.toMatch(/-f[a-z]+-/);
 
-    // Fail-closed: docs.suggesting_and_ask_bar alone without docsAvailable advertises neither doc nor suggest mode.
-    const suggestWithoutDocs = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.suggesting_and_ask_bar`,
-    });
-    const coreClosed = await skill(suggestWithoutDocs);
-    const filesClosed = await skillPart("files", suggestWithoutDocs);
+    // Fail-closed: without docsAvailable, advertises neither doc nor suggest mode.
+    const coreClosed = await skill(docsOffEnv);
+    const filesClosed = await skillPart("files", docsOffEnv);
     expect(coreClosed).not.toContain("edit_doc");
     expect(coreClosed).not.toContain("suggest: true");
     expect(filesClosed).not.toContain("edit_doc");
@@ -2243,8 +2227,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const onEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES:
-        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: "docs.enabled,slides.enabled,folders.enabled",
     });
     const cOn = await connect(pat, { env: onEnv });
     try {
@@ -2372,36 +2355,20 @@ describe("flag-aware format selection & collaboration habits", () => {
       skillPartEtag("tools", offEnv),
     );
 
-    // Docs ON with docs.suggesting_and_ask_bar OFF vs ON: gates edit_doc suggest: true.
-    const docsOnlyEnv = E({
+    // Docs ON advertises edit_doc with suggest: true.
+    const docsOnEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled`,
     });
-    const docsSuggestEnv = E({
-      PLAN: "paid",
-      DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled,docs.suggesting_and_ask_bar`,
-    });
-    const editOff = toolSections(await skillPart("tools", docsOnlyEnv)).get(
+    const editOn = toolSections(await skillPart("tools", docsOnEnv)).get(
       "edit_doc",
     );
-    const editOn = toolSections(await skillPart("tools", docsSuggestEnv)).get(
-      "edit_doc",
-    );
-    expect(editOff).toBeDefined();
-    expect(editOff).not.toContain("suggest: true");
-    expect(editOff).not.toContain("`suggest?`");
-    expect(editOff).not.toContain("tracked suggestions");
-    expect(editOff).not.toContain("suggestionIds");
     expect(editOn).toBeDefined();
     expect(editOn).toContain("suggest: true");
     expect(editOn).toContain("`suggest?` boolean");
     expect(editOn).toContain("tracked suggestions");
     expect(editOn).toContain("suggestionIds");
-    expect(skillPartEtag("tools", docsSuggestEnv)).not.toBe(
-      skillPartEtag("tools", docsOnlyEnv),
-    );
 
     // Install values containing inline flag markers are never stripped.
     const hostWithMarkers =
@@ -2417,7 +2384,6 @@ describe("flag-aware format selection & collaboration habits", () => {
   it("ask-card guidance preserves the no-recommendation exception on shares, deletes, and access/visibility changes", async () => {
     const ins = INSTRUCTIONS("paid", `${APP}/skill.md`, undefined, true, {
       docs: true,
-      docSuggest: true,
       slides: true,
       folders: true,
     });
@@ -2515,7 +2481,6 @@ describe("flag-aware format selection & collaboration habits", () => {
         `${GA_SKILL_OFF},memory.enabled=false`,
         {
           docs: false,
-          docSuggest: false,
           slides: false,
           folders: false,
           memory: false,
@@ -2524,10 +2489,9 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-on-except-memory",
         "1",
-        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled=false",
+        "docs.enabled,slides.enabled,folders.enabled,memory.enabled=false",
         {
           docs: true,
-          docSuggest: true,
           slides: true,
           folders: true,
           memory: false,
@@ -2536,10 +2500,9 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-on",
         "1",
-        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled",
+        "docs.enabled,slides.enabled,folders.enabled,memory.enabled",
         {
           docs: true,
-          docSuggest: true,
           slides: true,
           folders: true,
           memory: true,

@@ -2,8 +2,6 @@
 // (e2e/doc-room.mjs) with two people and an agent as remote collaborators.
 // One flow, light at 1280 (#2711): the tooltip, link popover, size limit,
 // read-only and caret-flag timing are unit tests in test/doc-editor.test.tsx.
-// The first flow drives the top Formatting toolbar: docs.suggesting_and_ask_bar
-// is GA (the floating bottom bar), so that flow pins it off.
 import type { ChildProcess } from "node:child_process";
 import { expect, type Page, test } from "@playwright/test";
 import { startRoom, stopRoom } from "./room";
@@ -30,9 +28,7 @@ const flagShown = (page: Page, name: string) =>
     .evaluate((el) => getComputedStyle(el).opacity === "1");
 
 test("two people and an agent, while editing", async ({ page }) => {
-  await page.goto(
-    `/a/${LANDING}?mock=doc&flags=docs.suggesting_and_ask_bar=false`,
-  );
+  await page.goto(`/a/${LANDING}?mock=doc`);
   await expect(page.locator(".ProseMirror")).toBeVisible();
   await expect(page.getByText("Launch plan")).toBeVisible();
   // Three remote cursors: two people, one agent.
@@ -59,10 +55,9 @@ test("two people and an agent, while editing", async ({ page }) => {
     "aria-pressed",
     "true",
   );
-  await expect(page.getByRole("button", { name: "Heading 2" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(
+    page.getByRole("button", { name: "Text and headings: H2" }),
+  ).toBeVisible();
   // #4139: normal editing and saving stays quiet (no "Saving…" or "Saved").
   await expect(page.locator(".oa-docstate")).toHaveCount(0);
   await expect(

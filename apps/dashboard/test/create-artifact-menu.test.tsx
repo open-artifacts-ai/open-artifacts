@@ -92,7 +92,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   describe("Sidebar Library [+] trigger", () => {
     it("opens from Library and from other routes like /inbox with all enabled flags", async () => {
       setupMe({
-        "library.header_v2": true,
         "slides.enabled": true,
         "folders.enabled": true,
         "design.enabled": true,
@@ -129,7 +128,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("creates a blank Doc from Sidebar [+] on /inbox and navigates to /a/<id>", async () => {
       setupMe({
-        "library.header_v2": true,
         "slides.enabled": true,
         "folders.enabled": true,
       });
@@ -155,7 +153,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("creates a valid native Slides deck from Sidebar [+] when slides.enabled is ON", async () => {
-      setupMe({ "library.header_v2": true, "slides.enabled": true });
+      setupMe({ "slides.enabled": true });
       const router = mount("/");
       const posts = calls("POST");
 
@@ -199,7 +197,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("creates a native Design via POST /api/v1/design (never HTML) when design.enabled is ON", async () => {
       setupMe({
-        "library.header_v2": true,
         "design.enabled": true,
       });
       const designPosts: unknown[] = [];
@@ -254,7 +251,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("opens FolderNameDialog and UploadDialog from Sidebar [+] on /inbox", async () => {
-      setupMe({ "library.header_v2": true, "folders.enabled": true });
+      setupMe({ "folders.enabled": true });
       mount("/inbox");
 
       const plusBtn = await screen.findByRole("button", {
@@ -294,7 +291,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("shows the DocsGate modal cleanly on /inbox when docs=needs_paid instead of referencing a missing note", async () => {
-      setupMe({ "library.header_v2": true }, {}, "needs_paid");
+      setupMe({}, {}, "needs_paid");
       mount("/inbox");
       const posts = calls("POST");
 
@@ -343,7 +340,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   describe("Library Header v2 + New trigger", () => {
     it("opens the exact same shared CreateArtifactMenu and triggers Doc, Slides, New folder, and Upload", async () => {
       setupMe({
-        "library.header_v2": true,
         "slides.enabled": true,
         "folders.enabled": true,
       });
@@ -391,7 +387,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("handles docs=needs_paid cleanly by pointing to DocsGate without POSTing", async () => {
-      setupMe({ "library.header_v2": true }, {}, "needs_paid");
+      setupMe({}, {}, "needs_paid");
       mount("/");
       const posts = calls("POST");
 
@@ -419,30 +415,8 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   });
 
   describe("Quonfig fail-closed flag gating", () => {
-    it("leaves Sidebar untouched (no [+] trigger) when library.header_v2 is OFF", async () => {
-      setupMe({
-        "library.header_v2": false,
-        "slides.enabled": true,
-        "folders.enabled": true,
-        "design.enabled": true,
-      });
-      mount("/");
-
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      expect(
-        screen.queryByRole("button", { name: "Create new artifact" }),
-      ).toBeNull();
-      expect(
-        document.querySelector('[data-create-artifact-trigger="sidebar"]'),
-      ).toBeNull();
-      expect(
-        document.querySelector('[data-create-artifact-trigger="header"]'),
-      ).toBeNull();
-    });
-
     it("omits Docs, Slides, Design, and New folder on Workers Free when rollout flags are OFF even with stale Docs capability", async () => {
       setupMe({
-        "library.header_v2": true,
         "docs.enabled": false,
         "slides.enabled": false,
         "folders.enabled": false,
@@ -474,7 +448,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       async (_label, instancePatch) => {
         setupMe(
           {
-            "library.header_v2": true,
             "docs.enabled": false,
             "slides.enabled": false,
             "folders.enabled": false,
@@ -506,7 +479,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("gates Slides and New folder independently on slides.enabled and folders.enabled", async () => {
       setupMe({
-        "library.header_v2": true,
         "slides.enabled": false,
         "folders.enabled": true,
       });
@@ -527,7 +499,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     it("omits Doc and avoids orphan separator when instance docs are off", async () => {
       setupMe(
         {
-          "library.header_v2": true,
           "slides.enabled": false,
           "folders.enabled": true,
         },
@@ -551,9 +522,8 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   });
 
   describe("FolderView + New shared menu & loading folder guard", () => {
-    it("wires FolderView header + New to shared CreateArtifactMenu scoped to folderId when library.header_v2 is ON", async () => {
+    it("wires FolderView header + New to shared CreateArtifactMenu scoped to folderId", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "slides.enabled": true,
         "design.enabled": true,
@@ -600,7 +570,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
         releaseFolder = resolve;
       });
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "slides.enabled": true,
       });
@@ -662,7 +631,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("keeps Sidebar [+] hidden on a read-only folder where the caller cannot create", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
       });
       server.use(
@@ -716,7 +684,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("never offers Sidebar [+] CreateArtifactMenu inside a sealed Memory folder", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "memory.enabled": true,
       });
@@ -774,7 +741,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     it("hides Sidebar [+] immediately when an active folder query refreshes into a 404 error (no stale cached data)", async () => {
       let revoked = false;
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "slides.enabled": true,
       });
@@ -846,7 +812,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("files a Design created inside a private folder (zero access changes) via R.moveArtifactFolder and invalidates folder queries", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "design.enabled": true,
       });
@@ -933,7 +898,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("NEVER auto-submits confirmToken when filing a newly created Design into a shared folder (access widening) and lets the user keep it private", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "design.enabled": true,
       });
@@ -1020,7 +984,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("submits confirmToken for a shared folder ONLY after explicit user confirmation and handles preview_stale refresh", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "design.enabled": true,
       });
@@ -1149,7 +1112,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("still navigates to the created Design and warns if filing into the folder fails", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "design.enabled": true,
       });
@@ -1199,7 +1161,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("shows an over-bound warning and NEVER 'No access changes for this action.' when an overBound-only preview is returned", async () => {
       setupMe({
-        "library.header_v2": true,
         "folders.enabled": true,
         "design.enabled": true,
       });
@@ -1276,7 +1237,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   describe("Keyboard navigation & Escape focus return", () => {
     it("supports ArrowDown/ArrowUp wrapping, Home/End, and Escape focus return on Sidebar [+]", async () => {
       setupMe({
-        "library.header_v2": true,
         "slides.enabled": true,
         "folders.enabled": true,
       });
@@ -1324,7 +1284,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("returns focus to Library Header v2 + New button on Escape", async () => {
       setupMe({
-        "library.header_v2": true,
         "slides.enabled": true,
       });
       mount("/");
@@ -1355,7 +1314,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       const restoreViewport = mockPhoneViewport(390);
       try {
         setupMe({
-          "library.header_v2": true,
           "slides.enabled": true,
           "folders.enabled": true,
         });
@@ -1417,7 +1375,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     it("hides Sidebar [+] and Library + New for restricted members", async () => {
       setupMe(
         {
-          "library.header_v2": true,
           "slides.enabled": true,
           "folders.enabled": true,
         },
@@ -1444,7 +1401,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     it("hides Sidebar [+] and Library + New for read-only users", async () => {
       setupMe(
         {
-          "library.header_v2": true,
           "slides.enabled": true,
           "folders.enabled": true,
         },
@@ -1471,7 +1427,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     it("hides Sidebar [+] and Library + New for guests", async () => {
       setupMe(
         {
-          "library.header_v2": true,
           "slides.enabled": true,
           "folders.enabled": true,
         },
@@ -1502,7 +1457,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
           instance: { ...m.instance, docs: "on" },
           flags: {
             ...m.flags,
-            "library.header_v2": true,
             "slides.enabled": true,
             "folders.enabled": true,
           },

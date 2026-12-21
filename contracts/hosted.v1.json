@@ -2803,10 +2803,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "docs.suggesting_and_ask_bar": {
-      "defaultEnabled": true,
-      "tier": "ga"
-    },
     "folders.bulk_mcp_move": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2829,10 +2825,6 @@
     },
     "labs.early_access": {
       "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "library.header_v2": {
-      "defaultEnabled": true,
       "tier": "internal"
     },
     "library.pins": {
