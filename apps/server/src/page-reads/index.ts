@@ -491,7 +491,11 @@ export {
   applyReviewedAttachment,
 } from "./attachment-change.js";
 
-export { reviewedAccess } from "./access-review.js";
+export {
+  reviewedAccess,
+  accessBatch,
+  type AccessDecision,
+} from "./access-review.js";
 export {
   reviewedTrashTarget,
   trashBatch,

@@ -47,6 +47,8 @@ import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
 import {
+  type AccessDecision,
+  accessBatch,
   enqueueXShare,
   inheritedShares,
   listInheritedShares,
@@ -252,6 +254,7 @@ export async function putShare(
   id: string,
   s: { email: string; role?: ShareRole },
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  decision?: AccessDecision,
 ): Promise<ShareResult> {
   const artifact = await ownerOnly(env, user, id);
   // Sharing is free on every payment plan and lock (a mechanism to make OA
@@ -269,6 +272,7 @@ export async function putShare(
   // #2590: with the owner's switch off, no new share to an address outside
   // the instance (no user row here). A person already in stays shareable.
   if (
+    !decision &&
     outsideAddress(env, email) &&
     !(await stmt(env.DB, IS_USER).bind(email).first()) &&
     !(await outsideSharingOn(env))
@@ -278,7 +282,9 @@ export async function putShare(
       "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
     );
   const crossInstance =
-    outsideAddress(env, email) && (await sharingEnabled(env, user));
+    !decision &&
+    outsideAddress(env, email) &&
+    (await sharingEnabled(env, user));
   const grant = newId();
   const now = Date.now();
   // One atomic statement: a new email is inserted only while under the cap;
@@ -287,11 +293,11 @@ export async function putShare(
   // changed a row (a share refused at the cap, or a re-share at the same
   // role, writes none).
   // page-read-ok: writer writes the page's own share row after authorize(share)
-  const [, res] = await env.DB.batch<{
+  const [, res] = await accessBatch<{
     email: string;
     role: string;
     createdAt: number;
-  }>([
+  }>(env, user.id, "share_artifact", { ...s, id }, decision, [
     // Materialize a preserved grant before the upsert compares roles so that
     // a repeated Commenter grant stays a no-op and a Viewer downgrade is audited.
     env.DB.prepare(`UPDATE shares SET can_comment = 1
@@ -361,7 +367,7 @@ export async function putShare(
   // A changed share at viewer/commenter is a downgrade: await socket closure
   // synchronously before returning so already-connected sockets stop receiving
   // broadcastComments immediately (#4201).
-  if (res?.results[0] && !created && role !== "editor")
+  if (res?.results[0] && (decision || !created) && role !== "editor")
     await closeRuntimeSockets(env, [id], "share narrowed");
   if (crossInstance && res?.results[0])
     await inBackground(ctx, drainSharing(env));
@@ -369,7 +375,7 @@ export async function putShare(
   // (same row: their history and name are intact). After the insert, so a
   // concurrent cleanup either sees this share or is undone here.
   // Audited (user.status, active) in the same batch, only when it happened.
-  if (created) {
+  if (created && !decision) {
     const guest = await stmt(env.DB, GUEST_ID)
       .bind(email)
       .first<{ id: string }>();
@@ -393,7 +399,8 @@ export async function putShare(
       }),
     );
   const memberId = await memberIdOfEmail(env, row.email);
-  if (memberId)
+  // The reviewed grant never authorizes sending old mention emails.
+  if (memberId && !decision)
     await inBackground(ctx, deliverSharedMentions(env, id, memberId));
   // Review item 37: whether they can sign in at all (an in-domain
   // non-member on an invite-only install can't); the share stands either way.
@@ -401,7 +408,7 @@ export async function putShare(
     ...toShare(row),
     memberId,
     ...(guest ? { guest: true } : {}),
-    ...(await emailed(created, () =>
+    ...(await emailed(created && !decision, () =>
       emailShare(env, user, artifact, email, role, reach),
     )),
     ...(reach.recipient ? { recipient: reach.recipient } : {}),
@@ -691,36 +698,46 @@ export async function deleteShare(
   id: string,
   email: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  decision?: AccessDecision,
 ): Promise<void> {
   const artifact = await ownerOnly(env, user, id, "unshare");
   const e = normalizeEmail(email);
   if (!e) throw new ApiError("not_found", "Not found");
-  const [out] = await env.DB.batch([
-    stmt(
-      env.DB,
-      "DELETE FROM shares WHERE artifact_id = ? AND email = ? RETURNING email",
-    ).bind(id, e),
-    shareAudit(
-      env,
-      "artifact.unshare",
-      user,
-      artifact,
-      {},
-      {
-        sql: `case
+  const [out] = await accessBatch(
+    env,
+    user.id,
+    "unshare_artifact",
+    { id, email },
+    decision,
+    [
+      stmt(
+        env.DB,
+        "DELETE FROM shares WHERE artifact_id = ? AND email = ? RETURNING email",
+      ).bind(id, e),
+      shareAudit(
+        env,
+        "artifact.unshare",
+        user,
+        artifact,
+        {},
+        {
+          sql: `case
           when exists (select 1 from users where email = ?)
             then json_object('granteeUserId', (select id from users where email = ?))
           else '{}'
         end`,
-        args: [e, e],
-      },
-    ),
-  ]);
+          args: [e, e],
+        },
+      ),
+    ],
+  );
   if (!out?.results.length) throw new ApiError("not_found", "Not found");
   // Closes the artifact's sockets and records the change in its DO, so a
   // socket authorized before it is refused on accept (P3 T7). Not the
   // person's presence: their sockets on other artifacts are unaffected.
   await closeRuntimeSockets(env, [id], "share revoked");
+  // The approval only covers a local member. Never lapse an account or drain external mail.
+  if (decision) return;
   await inBackground(ctx, drainSharing(env));
   // Best effort: the share is already gone, and that is what the caller asked.
   // A guest left with no share is deactivated, which revokes their presence.
