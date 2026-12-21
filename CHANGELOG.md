@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.606.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.605.1...v0.606.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** assign prepaid shares once from an owner session ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5587](https://github.com/open-artifacts-ai/open-artifacts/issues/5587)) ([cf276de](https://github.com/open-artifacts-ai/open-artifacts/commit/cf276de00402467f170edc6eeff390e04e745a46))
+
 ## [0.605.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.605.0...v0.605.1) (2026-12-21)
 
 
