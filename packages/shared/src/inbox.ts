@@ -135,6 +135,16 @@ export const isShownInboxKind = (kind: string): boolean =>
 
 /** #4730. System cards have the page Ask contract, without invented page,
  * thread or comment coordinates. The server alone creates and binds them. */
+export const MemoryReviewStateSchema = z.enum([
+  "proposal",
+  "expired",
+  "cancelled",
+  "applying",
+  "completed",
+  "changed",
+  "unknown",
+  "failed",
+]);
 export const SystemAskSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   artifactId: z.null(),
@@ -144,8 +154,18 @@ export const SystemAskSchema = z.object({
     "bus_reach_link",
     "held_agent_request",
     "instance_config_change",
+    "assistant_memory_forget",
   ]),
   createdAt: Iso,
+  memoryReview: z
+    .strictObject({
+      noteId: z.string(),
+      version: z.int().positive(),
+      title: z.string(),
+      scope: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
   diff: z
     .object({
       section: z.string(),

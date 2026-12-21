@@ -2,11 +2,14 @@ import {
   ASK_QUESTION_MAX,
   type AskAction,
   type BusRoleProposal,
+  IdSchema,
   INSTANCE_CONFIG_ASK_TTL_MS,
   type InstanceConfigDiff,
   InstanceConfigDiffSchema,
   InstanceConfigPatchSchema,
   type Member,
+  MemoryReviewStateSchema,
+  newId,
   type RoleCard,
   SYSTEM_ASKS_FLAG,
   type SystemAsk,
@@ -82,11 +85,22 @@ export const configChangePayload = base.extend({
     })
     .optional(),
 });
+export const memoryForgetPayload = base.extend({
+  source: z.literal("forget"),
+  noteId: IdSchema,
+  version: z.int().positive(),
+  folderId: IdSchema,
+  title: z.string().min(1).max(500),
+  scope: z.string().min(1).max(512),
+  epoch: z.int().nonnegative(),
+  passkey: z.boolean(),
+});
 const payloadSchema = z.discriminatedUnion("source", [
   streamPayload,
   rolePayload,
   reachLinkPayload,
   heldPayload,
+  memoryForgetPayload,
   configChangePayload,
 ]);
 type Payload = z.infer<typeof payloadSchema>;
@@ -120,6 +134,13 @@ const options = {
     cancel: "not_now",
     cancelLabel: "Not now",
   },
+  forget: {
+    kind: "assistant_memory_forget",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
   config: {
     kind: "instance_config_change",
     confirm: "approve",
@@ -147,7 +168,12 @@ function binding(
     kind,
     actorId,
     askArtifactId: null,
-    targetArtifactId: payload.source === "held" ? payload.artifactId : null,
+    targetArtifactId:
+      payload.source === "held"
+        ? payload.artifactId
+        : payload.source === "forget"
+          ? payload.noteId
+          : null,
     confirmOptionId,
     cancelOptionId,
     requireUnedited: 1,
@@ -267,6 +293,22 @@ export function configChangeBinding(
   });
 }
 
+export function memoryForgetBinding(
+  actorId: string,
+  input: Omit<
+    z.infer<typeof memoryForgetPayload>,
+    "id" | "source" | "question"
+  >,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "forget",
+    id: newId(),
+    question: "Forget this memory?",
+  });
+}
+
 export function payloadOf(row: SystemRow): Payload {
   const parsed = payloadSchema.safeParse(JSON.parse(row.payloadJson));
   if (!parsed.success) throw new ApiError("conflict", "Invalid system Ask.");
@@ -276,7 +318,12 @@ export function payloadOf(row: SystemRow): Payload {
     row.id !== systemId(p) ||
     row.askRef !== systemRef(row.id) ||
     row.askArtifactId !== null ||
-    row.targetArtifactId !== (p.source === "held" ? p.artifactId : null) ||
+    row.targetArtifactId !==
+      (p.source === "held"
+        ? p.artifactId
+        : p.source === "forget"
+          ? p.noteId
+          : null) ||
     row.kind !== kind ||
     row.confirmOptionId !== confirm ||
     row.cancelOptionId !== cancel ||
@@ -284,6 +331,37 @@ export function payloadOf(row: SystemRow): Payload {
   )
     throw new ApiError("conflict", "Invalid system Ask.");
   return p;
+}
+
+function memoryState(
+  row: SystemRow,
+): NonNullable<SystemAsk["memoryReview"]>["state"] {
+  if (row.status === "cancelled") return "cancelled";
+  if (
+    row.status === "expired" ||
+    (row.status === "pending" && row.expiresAt <= Date.now())
+  )
+    return "expired";
+  if (row.status === "pending") return "proposal";
+  if (row.status !== "committed" || !row.resultJson || !row.decidedAt)
+    return "unknown";
+  const parsed = MemoryReviewStateSchema.safeParse(
+    JSON.parse(row.resultJson)?.result?.state,
+  );
+  if (!parsed.success) return "unknown";
+  switch (parsed.data) {
+    case "applying":
+      // A worker that lost the final receipt must never encourage a retry.
+      return Date.now() >= Math.min(row.expiresAt, row.decidedAt + 120_000)
+        ? "unknown"
+        : "applying";
+    case "changed":
+    case "failed":
+    case "completed":
+      return parsed.data;
+    default:
+      return "unknown";
+  }
 }
 
 export function systemCard(row: SystemRow, actor: Member): SystemAsk {
@@ -297,11 +375,13 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    p.source === "config"
-      ? "command"
-      : "action" in p && (p.action === "clear" || p.action === "unlink")
-        ? "delete"
-        : "share";
+    p.source === "forget"
+      ? "delete"
+      : p.source === "config"
+        ? "command"
+        : "action" in p && (p.action === "clear" || p.action === "unlink")
+          ? "delete"
+          : "share";
   const answered = row.status === "committed" || row.status === "cancelled";
   const pick =
     answered && row.decidedAt !== null
@@ -318,6 +398,17 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     artifactId: null,
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
+    ...(p.source === "forget"
+      ? {
+          memoryReview: {
+            noteId: p.noteId,
+            version: p.version,
+            title: p.title,
+            scope: p.scope,
+            state: memoryState(row),
+          },
+        }
+      : {}),
     ask: {
       question: p.question,
       irreversible: true,
@@ -325,12 +416,16 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       role: "decide",
       to: [decider],
       expiresAt: new Date(row.expiresAt).toISOString(),
-      ...(p.source === "config" ? { confirm: "passkey" as const } : {}),
+      ...(p.source === "config" || (p.source === "forget" && p.passkey)
+        ? { confirm: "passkey" as const }
+        : {}),
       options: [
         { id: confirm, label, action },
         { id: cancel, label: cancelLabel },
       ],
-      closed: row.status !== "pending",
+      closed:
+        row.status !== "pending" ||
+        (p.source === "forget" && row.expiresAt <= Date.now()),
       ...(pick
         ? {
             picks: [pick],

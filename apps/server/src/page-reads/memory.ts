@@ -1243,6 +1243,7 @@ export async function saveMemoryCore(
   const { id, title, summary, body, alwaysOn, sources, ttl } = input;
   const credential = opts?.credential;
   if (
+    credential?.kind === "assistant_forget" ||
     credential?.kind === "assistant_read" ||
     (credential?.kind === "assistant_save" &&
       (credential.userId !== user.id || credential.target !== (id ?? null)))
@@ -2136,6 +2137,25 @@ export async function memoryFolderMeta(
 
 // --------------------------------------------------------------- forget
 
+/** Owner-only projection for a one-use review. Never load the body, summary
+ * or provenance, including when checking a stale proposal. */
+export async function memoryForgetTarget(env: Env, user: Member, id: string) {
+  mayCreate(user);
+  // page-read-ok: own-rows only the owner's personal sealed note and its scope
+  return env.DB.prepare(`select a.title,a.current_version as version,a.folder_id as folderId,mp.key as project
+    from artifacts a left join memory_projects mp on mp.folder_id=a.folder_id and mp.user_id=?2
+    left join memory_meta mm on mm.artifact_id=a.id
+    where a.id=?1 and a.space_id=?2 and a.owner_id=?2 and ${sealedRaw("a")} and a.deleted_at is null
+    and (mm.expires_at is null or mm.expires_at>?3)`)
+    .bind(id, user.id, Date.now())
+    .first<{
+      title: string;
+      version: number;
+      folderId: string;
+      project: string | null;
+    }>();
+}
+
 export async function forgetMemory(
   env: Env,
   user: Member,
@@ -2143,6 +2163,7 @@ export async function forgetMemory(
   ctx?: Ctx,
   opts?: {
     writeGuard?: MemoryWriteGuard;
+    review?: { title: string; folderId: string };
     /**
      * #4354: the forget batch's time, the `decided_at` it stamps on the
      * pending always-on proposals it rejects, so the caller can withdraw
@@ -2163,6 +2184,16 @@ export async function forgetMemory(
   const reason = input.reason?.trim();
   await softDelete(env, user, input.id, ctx, {
     expectedVersion: input.expectedVersion,
+    ...(opts?.review
+      ? {
+          expectedTitle: opts.review.title,
+          whereGuard: {
+            sql: `folder_id=? and space_id=? and ${sealedRaw("artifacts")} and not exists
+          (select 1 from memory_meta mm where mm.artifact_id=artifacts.id and mm.expires_at<=cast(unixepoch('subsec')*1000 as integer))`,
+            params: [opts.review.folderId, user.id],
+          },
+        }
+      : {}),
     writeGuard: guard,
     extraStatements: (at: number) => {
       opts?.onBatchAt?.(at);

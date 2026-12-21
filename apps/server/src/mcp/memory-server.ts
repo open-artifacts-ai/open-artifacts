@@ -252,6 +252,14 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           "insufficient_scope",
           "Only the requested note can be saved.",
         );
+      if (
+        ctx.credential.kind === "assistant_forget" &&
+        (toolName !== "forget_memory" || !ctx.agent?.hosted)
+      )
+        throw new ApiError(
+          "insufficient_scope",
+          "Only the approved note can be forgotten.",
+        );
       if (ctx.tokenScope === "read" && !MEMORY_READONLY_TOOLS.has(toolName)) {
         throw new ApiError(
           "insufficient_scope",
@@ -273,6 +281,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   // #4447: the caller's verified bus session namespace (auto-default for project key).
   // Hosted attribution is not a verified project namespace.
   const busNamespace =
+    ctx.credential.kind === "assistant_forget" ||
     ctx.credential.kind === "assistant_read" ||
     ctx.credential.kind === "assistant_save"
       ? undefined
@@ -442,12 +451,29 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     MEMORY_TOOL_DEFS.forget_memory,
     (input) =>
       runTool("forget_memory", async () => {
+        const review =
+          ctx.credential.kind === "assistant_forget" ? ctx.credential : null;
+        if (
+          review &&
+          (input.id !== review.noteId ||
+            input.expectedVersion !== review.version ||
+            input.reason !== undefined)
+        )
+          throw new ApiError(
+            "insufficient_scope",
+            "Only the approved revision can be forgotten.",
+          );
         // #3895: verify the caller's grant/token and canConnect are still live
         // BEFORE any side effect, AND pass an atomic SQL writeGuard into the D1 batch.
         const liveUser = await verifyMemoryWriteCredential(
           ctx.env,
           ctx.user.id,
           ctx.credential,
+          {
+            operation: "forget_memory",
+            target: input.id,
+            version: input.expectedVersion,
+          },
         );
         // #3593: enforce bus mustLink / linkUnknown / invalid proof on writes.
         if (MEMORY_WRITE_TOOLS.has("forget_memory")) {
@@ -458,8 +484,16 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           ctx.env,
           liveUser.id,
           ctx.credential,
+          {
+            operation: "forget_memory",
+            target: input.id,
+            version: input.expectedVersion,
+          },
         );
         const res = await forgetMemory(ctx.env, liveUser, input, ctx.exec, {
+          ...(review
+            ? { review: { title: review.title, folderId: review.folderId } }
+            : {}),
           writeGuard,
         });
         return memoryResult(

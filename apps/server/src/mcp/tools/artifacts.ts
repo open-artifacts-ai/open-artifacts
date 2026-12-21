@@ -191,6 +191,16 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("design_create", sp),
     (input) =>
       guard(async () => {
+        const binding = t.agent?.hosted ? t.assistantCreateDesign : undefined;
+        if (
+          t.agent?.hosted &&
+          (!binding ||
+            input.spaceId !== undefined ||
+            input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined)
+        )
+          throw notFound();
         if (
           (input.folderId !== undefined ||
             input.folderPath !== undefined ||
@@ -208,7 +218,14 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           };
         return ok(
           "Created Design",
-          await createDesign(env, t.caller, input, t.agentNow(), t.exec),
+          await createDesign(
+            env,
+            binding ? await binding.claim() : t.caller,
+            input,
+            t.agentNow(),
+            t.exec,
+            binding?.committed,
+          ),
         );
       }),
   );

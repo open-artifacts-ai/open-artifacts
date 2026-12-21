@@ -363,6 +363,7 @@ const API = [
   "formatMemoryReaches",
   "memoryConsentSummary",
   "memoryFolderMeta",
+  "memoryForgetTarget",
   "memoryItemForAlwaysOnToggle",
   "mintHostedAiJobCaller",
   "watchTask",

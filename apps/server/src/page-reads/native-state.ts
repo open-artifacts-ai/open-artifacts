@@ -496,11 +496,22 @@ export async function commitNativeVersion(
   requestCallerOf(who);
   if (who.kind !== "user") throw missing();
   if (create) {
+    // Assistant creates at the personal root. A project link or the
+    // installation's default visibility must never add an audience.
+    if (
+      agent?.hosted &&
+      (create.folderId !== undefined ||
+        create.folderPath !== undefined ||
+        create.spaceId !== undefined ||
+        create.autoFile !== undefined)
+    )
+      throw missing();
     return publishNative(
       env,
       who.user,
       {
         title: create.title,
+        ...(agent?.hosted ? { visibility: "private" as const } : {}),
         spaceId: create.spaceId,
         folderId: create.folderId,
         folderPath: create.folderPath,
@@ -512,6 +523,7 @@ export async function commitNativeVersion(
       ctx,
       "create",
       {
+        assistantCaller: agent?.hosted ? who : undefined,
         design: {
           authority,
           creationId: id,
