@@ -1,6 +1,7 @@
 import {
   ASK_QUESTION_MAX,
   type AskAction,
+  AskChangeSchema,
   type BusRoleProposal,
   IdSchema,
   INSTANCE_CONFIG_ASK_TTL_MS,
@@ -109,6 +110,22 @@ export const restorePayload = base.extend({
   epoch: z.int().nonnegative(),
   passkey: z.boolean(),
 });
+export const askChangePayload = restorePayload
+  .omit({ sourceVersion: true, sourceAt: true })
+  .extend({
+    source: z.literal("ask_change"),
+    target: AskChangeSchema,
+    postedAt: z.iso.datetime(),
+    placementHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable(),
+  })
+  .refine(
+    (p) =>
+      (p.target.operation.name === "withdraw_ask") ===
+      (p.placementHash === null),
+  );
 export const recordPayload = restorePayload
   .omit({ sourceVersion: true, sourceAt: true })
   .extend({
@@ -135,6 +152,7 @@ const payloadSchema = z.discriminatedUnion("source", [
   restorePayload,
   undoPayload,
   recordPayload,
+  askChangePayload,
   configChangePayload,
 ]);
 type Payload = z.infer<typeof payloadSchema>;
@@ -167,6 +185,13 @@ const options = {
     label: "Allow",
     cancel: "not_now",
     cancelLabel: "Not now",
+  },
+  ask_change: {
+    kind: "assistant_ask_change",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
   },
   record: {
     kind: "assistant_record_delete",
@@ -226,7 +251,8 @@ function binding(
     targetArtifactId:
       payload.source === "restore" ||
       payload.source === "undo" ||
-      payload.source === "record"
+      payload.source === "record" ||
+      payload.source === "ask_change"
         ? payload.pageId
         : payload.source === "held"
           ? payload.artifactId
@@ -368,6 +394,21 @@ export function memoryForgetBinding(
   });
 }
 
+export function askChangeBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof askChangePayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "ask_change",
+    id: newId(),
+    question:
+      input.target.operation.name === "withdraw_ask"
+        ? "Withdraw this Ask?"
+        : "Remove this placement?",
+  });
+}
 export function recordBinding(
   actorId: string,
   input: Omit<z.infer<typeof recordPayload>, "id" | "source" | "question">,
@@ -417,7 +458,10 @@ export function payloadOf(row: SystemRow): Payload {
     row.askRef !== systemRef(row.id) ||
     row.askArtifactId !== null ||
     row.targetArtifactId !==
-      (p.source === "restore" || p.source === "undo" || p.source === "record"
+      (p.source === "restore" ||
+      p.source === "undo" ||
+      p.source === "record" ||
+      p.source === "ask_change"
         ? p.pageId
         : p.source === "held"
           ? p.artifactId
@@ -518,7 +562,7 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    p.source === "forget" || p.source === "record"
+    p.source === "forget" || p.source === "record" || p.source === "ask_change"
       ? "delete"
       : p.source === "config" || p.source === "restore" || p.source === "undo"
         ? "command"
@@ -542,6 +586,18 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     createdAt: new Date(row.createdAt).toISOString(),
     ...(p.source === "config" ? { diff: p.diff } : {}),
     ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "ask_change"
+      ? {
+          askReview: {
+            ...p.target,
+            pageId: p.pageId,
+            title: p.title,
+            workspace: p.workspace,
+            currentVersion: p.currentVersion,
+            state: reviewState(row),
+          },
+        }
+      : {}),
     ...(p.source === "record"
       ? {
           recordReview: {
@@ -577,7 +633,8 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       ((p.source === "forget" ||
         p.source === "restore" ||
         p.source === "undo" ||
-        p.source === "record") &&
+        p.source === "record" ||
+        p.source === "ask_change") &&
         p.passkey)
         ? { confirm: "passkey" as const }
         : {}),
@@ -590,7 +647,8 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
         ((p.source === "forget" ||
           p.source === "restore" ||
           p.source === "undo" ||
-          p.source === "record") &&
+          p.source === "record" ||
+          p.source === "ask_change") &&
           row.expiresAt <= Date.now()),
       ...(pick
         ? {

@@ -479,3 +479,10 @@ export {
 } from "./tenant-stores.js";
 
 export { watchTasks, watchTask } from "./watch-tasks.js";
+
+// Hosted access depends on grants.js and sealed.js.
+export {
+  reviewedAskTarget,
+  reviewedPlacementGuard,
+  withdrawReviewedAsk,
+} from "./ask-change.js";
