@@ -111,8 +111,24 @@
     padding: 9px 0 25px;
   }
   [data-memory-web="true"] .oa-mem-ob-btn-copy,
-  [data-memory-web="true"] details summary {
-    min-height: 36px;
+  [data-memory-web="true"] details summary,
+  [data-memory-web="true"] .oa-mem-connect {
+    position: relative;
+  }
+  [data-memory-web="true"] .oa-mem-ob-btn-copy::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  [data-memory-web="true"] details summary::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-26, -9px) 0;
+  }
+  [data-memory-web="true"] .oa-mem-connect::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28, -8px) 0;
   }
   [data-memory-web="true"] .oa-mem-ob-card-title {
     font-size: var(--oa-text-md);
@@ -122,8 +138,5 @@
   }
   [data-memory-web="true"] .oa-mem-ob-hero {
     margin-bottom: 15px;
-  }
-  [data-memory-web="true"] .oa-mem-connect {
-    min-height: 36px;
   }
 }
