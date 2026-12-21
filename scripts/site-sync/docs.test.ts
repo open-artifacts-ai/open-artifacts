@@ -133,6 +133,7 @@ describe("docs pages in git", () => {
       "formats",
       "memory",
       "sharing",
+      "assistant",
     ]);
   });
 

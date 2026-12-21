@@ -9,6 +9,9 @@
     "AI": {
       "type": "ai"
     },
+    "AI_GATEWAY_ID": {
+      "type": "plain_text"
+    },
     "APP_HOST": {
       "type": "plain_text"
     },
@@ -105,6 +108,12 @@
       "type": "ratelimit"
     },
     "RL_DIRECTORY": {
+      "type": "ratelimit"
+    },
+    "RL_GITHUB_READ": {
+      "type": "ratelimit"
+    },
+    "RL_GITHUB_WEBHOOK": {
       "type": "ratelimit"
     },
     "RL_HOOKS": {

@@ -33,6 +33,7 @@ const err = (name: string, value: string) => {
 describe("validators", () => {
   it("the allowlist matches the shared tunables", () => {
     expect(Object.keys(TUNABLES).sort()).toEqual([
+      "AI_GATEWAY_ID",
       "ANON_WRITES_PER_MIN",
       "AUDIT_TEAM_WINDOW_DAYS",
       "DATA_DAILY_WRITES",
@@ -1241,5 +1242,107 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
     expect(() =>
       parseVarFlags(["FLAG_OVERRIDES=design.enabled=true,typo.flag=true"]),
     ).toThrow(/unknown runtime flag key\(s\): typo\.flag/);
+  });
+});
+
+describe("AI_GATEWAY_ID tunable (#5463)", () => {
+  it("accepts valid gateway ids and empty clear", () => {
+    for (const ok of ["a", "prod", "my-gateway", "oa_prod_01", "MyGateway-1"])
+      expect(err("AI_GATEWAY_ID", ok), ok).toBeUndefined();
+    expect(err("AI_GATEWAY_ID", "")).toBeUndefined();
+    expect(err("AI_GATEWAY_ID", "a".repeat(64))).toBeUndefined();
+  });
+
+  it("rejects malformed gateway ids", () => {
+    for (const bad of [
+      "-bad",
+      "bad-",
+      "_bad",
+      "bad_",
+      "bad id",
+      "bad/id",
+      "bad.id",
+      "a".repeat(65),
+    ])
+      expect(err("AI_GATEWAY_ID", bad), bad).toMatch(/AI_GATEWAY_ID/);
+  });
+
+  it("resolveVars precedence: flag > state > live, and empty flag clears", () => {
+    expect(
+      resolveVars({
+        flags: { AI_GATEWAY_ID: "gw-flag" },
+        state: { AI_GATEWAY_ID: "gw-state" },
+        live: { AI_GATEWAY_ID: "gw-live" },
+      }).values.AI_GATEWAY_ID,
+    ).toBe("gw-flag");
+    expect(
+      resolveVars({
+        flags: {},
+        state: { AI_GATEWAY_ID: "gw-state" },
+        live: { AI_GATEWAY_ID: "gw-live" },
+      }).values.AI_GATEWAY_ID,
+    ).toBe("gw-state");
+    const kept = resolveVars({
+      flags: {},
+      state: {},
+      live: { AI_GATEWAY_ID: "gw-live" },
+    });
+    expect(kept.values.AI_GATEWAY_ID).toBe("gw-live");
+    expect(kept.kept).toEqual(["AI_GATEWAY_ID=gw-live"]);
+    expect(
+      resolveVars({
+        flags: { AI_GATEWAY_ID: "" },
+        state: { AI_GATEWAY_ID: "gw-state" },
+        live: { AI_GATEWAY_ID: "gw-live" },
+      }).values.AI_GATEWAY_ID,
+    ).toBe("");
+  });
+
+  it("persists --var AI_GATEWAY_ID across --upgrade and keeps live dashboard values", async () => {
+    const w = world();
+    expect(
+      await run([...HOSTS, "--var", "AI_GATEWAY_ID=oa-prod-gw"], w.deps, ROOT),
+    ).toBe(0);
+    expect(cfgVars(w).AI_GATEWAY_ID).toBe("oa-prod-gw");
+    expect(w.state().vars).toMatchObject({ AI_GATEWAY_ID: "oa-prod-gw" });
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(0);
+    expect(cfgVars(w).AI_GATEWAY_ID).toBe("oa-prod-gw");
+
+    const wLive = world({
+      workerBindings: [
+        { type: "plain_text", name: "AI_GATEWAY_ID", text: "dash-gw" },
+      ],
+    });
+    expect(await run(HOSTS, wLive.deps, ROOT)).toBe(0);
+    expect(cfgVars(wLive).AI_GATEWAY_ID).toBe("dash-gw");
+    expect(line(wLive, "deploy").message).toContain(
+      "kept live AI_GATEWAY_ID=dash-gw",
+    );
+  });
+
+  it("drops invalid live or saved AI_GATEWAY_ID and clears with empty flag", async () => {
+    const r = resolveVars({
+      flags: {},
+      state: { AI_GATEWAY_ID: "bad/id" },
+      live: { AI_GATEWAY_ID: "valid-gw" },
+    });
+    expect(r.values.AI_GATEWAY_ID).toBe("valid-gw");
+    expect(r.ignoredSaved).toContain("AI_GATEWAY_ID");
+    expect(r.kept).toEqual(["AI_GATEWAY_ID=valid-gw"]);
+
+    const rLive = resolveVars({
+      flags: {},
+      state: {},
+      live: { AI_GATEWAY_ID: "bad id" },
+    });
+    expect(rLive.values.AI_GATEWAY_ID).toBeUndefined();
+    expect(rLive.ignored).toContain("AI_GATEWAY_ID");
+
+    const w = world();
+    await run([...HOSTS, "--var", "AI_GATEWAY_ID=oa-prod-gw"], w.deps, ROOT);
+    expect(await run([...HOSTS, "--var", "AI_GATEWAY_ID="], w.deps, ROOT)).toBe(
+      0,
+    );
+    expect(cfgVars(w).AI_GATEWAY_ID ?? "").toBe("");
   });
 });

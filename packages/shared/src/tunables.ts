@@ -76,6 +76,13 @@ export const TUNABLES: Record<string, Tunable> = {
         ? undefined
         : 'expected "kv", "dual", or "d1" (or empty to clear)',
   },
+  // #5463: optional Cloudflare AI Gateway ID preserved across oa:setup upgrades.
+  AI_GATEWAY_ID: {
+    check: (v) =>
+      /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/i.test(v)
+        ? undefined
+        : "expected a gateway id (1-64 letters, digits, hyphens, or underscores; start and end with a letter or digit)",
+  },
   // #4367: FLAG_OVERRIDES kept across deploys so a dashboard-set value
   // survives oa:setup --upgrade. Format: comma-separated key or key=value.
   FLAG_OVERRIDES: {
