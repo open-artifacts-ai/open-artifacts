@@ -851,6 +851,7 @@ export const R = {
   aiConnectorRefresh: (id: string) =>
     `/api/v1/ai/connectors/${seg(id)}/refresh`,
   aiGithubReads: "/api/v1/ai/github-reads",
+  aiPdf: (receipt: string) => `/api/v1/ai/pdf/${seg(receipt)}`,
   aiWatches: "/api/v1/ai/watches",
   aiWatchStop: (id: string) => `/api/v1/ai/watches/${seg(id)}/stop`,
   /** POST HostedAiDraftInput -> 201 HostedAiDraftResult (#5211): draft a v1 artifact via the hosted built-in agent (gated behind agents.hosted_ai). */

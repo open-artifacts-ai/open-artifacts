@@ -16,6 +16,7 @@ import {
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   MOBILE_APNS_PUSH_FLAG,
+  PDF_EXPORT_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
   RELINK_AGENT_FLAG,
@@ -538,6 +539,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PATCH /api/v1/ai/github-reads": {
     org: "github.read",
     runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
+  },
+  "GET /api/v1/ai/pdf/:id": {
+    org: "mcp.connect",
+    runtimeFlag: [
+      HOSTED_AI_FLAG,
+      AI_TOOL_SEARCH_FLAG,
+      AI_WORKSPACE_READS_FLAG,
+      PDF_EXPORT_FLAG,
+    ],
   },
   "GET /api/v1/ai/watches": {
     org: "mcp.connect",
@@ -1210,6 +1220,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/ai/github-reads",
   "PATCH /api/v1/ai/github-reads",
+  "GET /api/v1/ai/pdf/:id",
   "GET /api/v1/ai/watches",
   "POST /api/v1/ai/watches",
   "POST /api/v1/ai/watches/:id/stop",
