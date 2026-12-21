@@ -1660,6 +1660,7 @@ export async function publishNative(
 
 export type RestoreVersionOpts = {
   viewerAgent?: ViewerAgent;
+  assistantRestoreId?: string;
   expectedVersion?: number;
   expectedTitle?: string;
   expectedDescription?: string | null;
@@ -1683,9 +1684,11 @@ export async function restoreVersion(
   agent: AgentAttr | null,
   ctx?: Ctx,
   viewerAgent?: ViewerAgent,
+  assistantRestoreId?: string,
 ): Promise<PublishResult> {
   return await restoreVersionWithOpts(env, who, id, v, agent, ctx, {
     viewerAgent,
+    assistantRestoreId,
   });
 }
 
@@ -1704,6 +1707,25 @@ export async function restoreVersionWithOpts(
   const user = who.user;
   const restoreProof = await authorizePage(env, who, id, "restore");
   const { artifact, sealed } = restoreProof;
+  let approval: Guard | undefined;
+  if (agent?.hosted || opts?.assistantRestoreId) {
+    if (!agent?.hosted || !opts?.assistantRestoreId) throw notFound();
+    const { approvedRestore } = await import("./restore-review.js");
+    const approved = await approvedRestore(
+      env,
+      restoreProof,
+      v,
+      opts.assistantRestoreId,
+    );
+    if (!approved) throw notFound();
+    approval = approved.guard;
+    opts = {
+      ...opts,
+      expectedVersion: approved.version,
+      expectedTitle: approved.title,
+      expectedDescription: approved.description,
+    };
+  }
   if (
     opts?.expectedVersion !== undefined &&
     artifact.currentVersion !== opts.expectedVersion
@@ -1756,6 +1778,7 @@ export async function restoreVersionWithOpts(
     >();
   if (!stored) throw notFound();
   const src = { ...stored, format: decodeVersionFormat(stored) };
+  if (approval && src.format !== artifact.format) throw notFound();
   if (
     (src.format === "slides" || artifact.slides === 1) &&
     !(await isSlidesEnabled(env, who, ctx))
@@ -1915,6 +1938,12 @@ export async function restoreVersionWithOpts(
   const beforeArgs: unknown[] = [];
   const afterParts: string[] = [];
   const afterArgs: unknown[] = [];
+  // Check the time-bound credential on the CAS update. The version insert
+  // follows only a winning update in this batch, even at the expiry boundary.
+  if (approval) {
+    beforeParts.push(approval[0]);
+    beforeArgs.push(...approval[1]);
+  }
   if (opts?.expectedVersion !== undefined) {
     beforeParts.push(" and current_version = ?");
     beforeArgs.push(opts.expectedVersion);

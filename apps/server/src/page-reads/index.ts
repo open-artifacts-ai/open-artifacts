@@ -464,6 +464,7 @@ export {
   broadcastAiStatus,
   assistantFollowsThread,
   assistantPrivateRecordPage,
+  assistantRestoreTarget,
   enqueueHostedAiCommentReply,
   pauseHostedAi,
   type HostedAiStatusFrame,

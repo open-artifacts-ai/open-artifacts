@@ -36,6 +36,7 @@ import {
   heldPayload,
   memoryForgetPayload,
   reachLinkPayload,
+  restorePayload,
   roleBinding,
   rolePayload,
   sameCard,
@@ -357,6 +358,22 @@ export const systemEffects = {
       if (r) return { card: await heldBinding(actor, r) };
     },
     held,
+  ),
+  assistant_version_restore: systemEffect(
+    restorePayload,
+    async (env, actor, p) => {
+      const id = systemId(p);
+      const row = (await systemRows(env, actor, [id])).get(id);
+      if (row) return { card: row };
+    },
+    async (env, c, e, pick) => {
+      if (pick === e.cancelOptionId) return { state: "cancelled" };
+      const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
+      if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
+        conflict();
+      const { executeApprovedRestore } = await import("../ai/restore.js");
+      return executeApprovedRestore(env, c.user, row);
+    },
   ),
   assistant_memory_forget: systemEffect(
     memoryForgetPayload,

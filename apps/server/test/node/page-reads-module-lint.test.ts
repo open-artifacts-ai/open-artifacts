@@ -141,6 +141,7 @@ const API = [
   "broadcastAiStatus",
   "assistantFollowsThread",
   "assistantPrivateRecordPage",
+  "assistantRestoreTarget",
   "enqueueHostedAiCommentReply",
   "pauseHostedAi",
   "buildSignatureRequestCreateStmts",
