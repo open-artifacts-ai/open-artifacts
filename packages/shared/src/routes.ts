@@ -459,6 +459,7 @@ export const R = {
   billingUsage: "/api/v1/billing/usage",
   /** Hosted Built-in Agents AI credits (#5212). GET -> AiCreditsView. Gated behind `agents.hosted_ai` (404 when off or off hosted). */
   billingAiCredits: "/api/v1/billing/ai-credits",
+  billingAiAllocations: "/api/v1/billing/ai-credits/allocations",
   /** POST AiCreditsCheckoutInput -> AiCreditsCheckoutResponse (prepaid $10 / $24 credit pack via BillingGate). Gated behind `agents.hosted_ai`. */
   billingAiCreditsCheckout: "/api/v1/billing/ai-credits/checkout",
   /** POST {} -> AiCreditsSyncResponse (idempotently ingests confirmed top-up grants from BillingGate GET /ai/topups). Gated behind `agents.hosted_ai`. */

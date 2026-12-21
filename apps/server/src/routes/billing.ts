@@ -9,6 +9,13 @@ import {
   R,
 } from "@oa/shared";
 import { z } from "zod";
+import {
+  AssignCredits,
+  allocationAccess,
+  allocationPage,
+  assignCredits,
+  assignmentStatus,
+} from "../ai/credit-allocations.js";
 import { getAiCreditsView, updateAutoReloadConfig } from "../ai/credits.js";
 import {
   caller,
@@ -157,6 +164,33 @@ async function stripeUrl(
 }
 
 export function mountBilling(app: AppType): void {
+  function allocationOwner(c: Parameters<typeof requireUser>[0]) {
+    const user = requireHostedAiBillingManager(c);
+    const epoch = c.var.sessionEpoch;
+    if (
+      epoch == null ||
+      !orgCan(user, "billing.allocate", { cap: capOfCaller(caller(c)) })
+    )
+      throw new ApiError("not_found", "Not found");
+    c.header("cache-control", "private, no-store");
+    return { user, epoch };
+  }
+  app.get(R.billingAiAllocations, async (c) => {
+    const actor = allocationOwner(c);
+    const { after, requestId } = c.req.query();
+    if (requestId !== undefined)
+      return c.json({
+        receipt: await assignmentStatus(c.env, actor, requestId),
+      });
+    return c.json(await allocationPage(c.env, actor, after));
+  });
+  app.post(R.billingAiAllocations, async (c) => {
+    const actor = allocationOwner(c);
+    await allocationAccess(c.env, actor);
+    const input = await jsonBody(c, AssignCredits);
+    return c.json({ receipt: await assignCredits(c.env, actor, input) });
+  });
+
   app.post(R.billingCheckout, async (c) => {
     const user = requireBillingManager(c);
     const { tier, interval, seats } = await jsonBody(

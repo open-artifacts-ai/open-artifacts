@@ -3598,6 +3598,9 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/billing/usage": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
+  "POST /api/v1/billing/ai-credits/allocations": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
   "POST /api/v1/billing/ai-credits/checkout": {
     real: {
       req: () => ({ path: "", body: { packUsd: 10 } }),
@@ -4391,6 +4394,20 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   [
     "POST /api/v1/billing/usage",
     org("billing.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "GET /api/v1/billing/ai-credits/allocations",
+    org("billing.allocate"),
+    [200],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/billing/ai-credits/allocations",
+    org("billing.allocate"),
     [],
     undefined,
     HOSTED_ONLY,

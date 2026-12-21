@@ -121,6 +121,8 @@ export type OrgAction =
   | "usage.read"
   /** Hosted billing: Checkout, Portal, the usage report and Me's billing details. Uncapped org owner or admin. */
   | "billing.manage"
+  /** Assign existing prepaid credits from the workspace. Uncapped owner only. */
+  | "billing.allocate"
   /** The owner's referral invites (R.referrals, cloud#862): the uncapped org owner, in a cookie session (the handler refuses bearer auth). */
   | "referrals.manage"
   | "tokens.create"
@@ -729,6 +731,7 @@ export function orgCan(
     // link reset): owner only (#475).
     case "members.manageAdmins":
     // The six referral invites are the owner's own (cloud#862).
+    case "billing.allocate":
     case "referrals.manage":
       return m.role === "owner" && !capped;
     // Guests and restricted members never connect agents (fail closed).
