@@ -3,8 +3,10 @@ import { HOSTED_AI_DEFAULT_MODEL, newId, R, SystemAskSchema } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { runHostedAiTurn } from "../src/ai/loop.js";
 import { executeMemorySave } from "../src/ai/mcp-memory.js";
 import { proposeForget } from "../src/ai/memory-forget.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
@@ -14,6 +16,7 @@ import {
   systemRows,
 } from "../src/db/system-asks.js";
 import type { Env } from "../src/env.js";
+import { runtimeFlags } from "../src/flags/index.js";
 import {
   memoryCredentialGuardSql,
   verifyMemoryWriteCredential,
@@ -22,6 +25,10 @@ import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { memoryForgetTarget } from "../src/page-reads/index.js";
 import { registerBegin, registerFinish } from "../src/services/passkeys.js";
 import { payloadOf } from "../src/services/system-ask-bindings.js";
+import {
+  standaloneSources,
+  systemInboxItems,
+} from "../src/services/system-ask-inbox.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
@@ -98,6 +105,96 @@ async function fixture(hosted = false) {
   return { ctx, user, e, current, session, note, args, stage };
 }
 describe("private memory confirmation (#5429)", () => {
+  it.each([false, true])(
+    "stages through search and shows the review only in the owner's interactive Inbox (hosted=%s)",
+    async (hosted) => {
+      const f = await fixture(hosted);
+      const catalog = turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []);
+      expect(catalog.allowed.has("forget_memory")).toBe(true);
+      expect(catalog.inline.has("forget_memory")).toBe(false);
+      const output: string[] = [];
+      const calls = [
+        {
+          name: "search_tools",
+          arguments: { query: "forget_memory", source: "oa" },
+        },
+        {
+          name: "call_tool",
+          arguments: { name: "forget_memory", source: "oa", args: f.args },
+        },
+      ];
+      const AI = {
+        async run(
+          _model: string,
+          input: { messages: Array<{ role: string; content: string }> },
+        ) {
+          const results = input.messages.filter((m) => m.role === "tool");
+          if (results.length)
+            output.push(results[results.length - 1]?.content ?? "");
+          const call = calls.shift();
+          if (!call)
+            return { response: "Review the request in your private Inbox." };
+          return {
+            choices: [
+              {
+                message: {
+                  tool_calls: [
+                    {
+                      id: newId(),
+                      type: "function",
+                      function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.arguments),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      } as unknown as Ai;
+      const turn = await runHostedAiTurn({
+        user: f.user,
+        caller: f.ctx.caller,
+        env: { ...f.e, AI, ASSISTANT_AGENT: undefined },
+        entryPoint: "doc_ask",
+        prompt: "Please forget that note.",
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn: async () => {},
+          releaseTurn: async () => {},
+        },
+      });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(output[0]).toContain("forget_memory");
+      expect(output[1]).toContain("confirmation_required");
+      expect(output.join("")).not.toContain(f.note.title);
+      const inbox = (who = f.user) =>
+        systemInboxItems(f.e, who, [], [], Date.now(), "details");
+      const rows = await inbox();
+      expect(rows).toHaveLength(1);
+      const item = rows[0];
+      expect(item?.systemAsk?.memoryReview?.noteId).toBe(f.args.id);
+      expect(item?.artifact).toBeNull();
+      expect(JSON.stringify(rows)).not.toContain(f.note.body);
+      expect(await standaloneSources(f.e, f.user, Date.now())).toEqual([]);
+      const other = await login(`other-${newId()}@x.com`, "member");
+      const stranger = await getUser(f.e, other.userId);
+      if (!stranger) throw new Error("Missing member");
+      expect(await inbox(stranger)).toEqual([]);
+      expect(await f.current()).toBeTruthy();
+      for (const key of flags.split(",")) {
+        f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
+        expect(
+          turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(
+            "forget_memory",
+          ),
+        ).toBe(false);
+        expect(await inbox()).toEqual([]);
+      }
+    },
+  );
   it.each([false, true])(
     "requires a typed owner answer and records a single result (hosted=%s)",
     async (hosted) => {

@@ -44,12 +44,17 @@ import {
   executeInstanceConfigTool,
   isInstanceConfigTool,
 } from "./instance-config-tools.js";
-import { executeCommentTool, isCommentTool } from "./mcp-comment-tools.js";
+import {
+  executeAddComment,
+  executeCommentTool,
+  isCommentTool,
+} from "./mcp-comment-tools.js";
 import { executeDesignCreate } from "./mcp-design-create.js";
 import { executeDocEdit } from "./mcp-doc.js";
 import { executeMemorySave } from "./mcp-memory.js";
 import { executePublish } from "./mcp-publish.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
+import { proposeForget } from "./memory-forget.js";
 import {
   getHostedAiMeter,
   type HostedAiEntryPoint,
@@ -894,6 +899,10 @@ export async function runHostedAiTurn(
           )
         ) {
           content = "A new user request is required before making changes.";
+        } else if (route?.kind === "local" && action.name === "forget_memory") {
+          content = serializeToolResult(
+            await proposeForget(ctx, action.arguments),
+          );
         } else if (route?.kind === "local" && action.name === "save_memory") {
           content = serializeToolResult(
             await executeMemorySave(ctx, action.arguments),
@@ -912,6 +921,10 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && action.name === "edit_doc") {
           content = serializeToolResult(
             await executeDocEdit(ctx, action.arguments),
+          );
+        } else if (route?.kind === "local" && action.name === "add_comment") {
+          content = serializeToolResult(
+            await executeAddComment(ctx, action.arguments, opts.triggerId),
           );
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
           content = serializeToolResult(

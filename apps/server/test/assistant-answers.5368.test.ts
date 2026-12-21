@@ -155,21 +155,24 @@ async function fixture(flags = on, hosted = false) {
   return { id, user, ask, thread, drain, inputs, pick, states, stub, threadId };
 }
 describe("Assistant Ask resumption", () => {
-  it("continues a task once, with the current answer and no tools", async () => {
-    const f = await fixture();
-    expect(await f.states()).toEqual([]);
-    await f.pick();
-    await f.pick();
-    expect(await f.states()).toEqual(["answer_ready"]);
-    await f.drain();
-    await f.pick();
-    await f.drain();
-    expect(f.inputs).toHaveLength(1);
-    expect(JSON.stringify(f.inputs[0])).toContain("Compact");
-    expect(f.inputs[0]).not.toHaveProperty("tools");
-    expect((await f.thread()).comments.at(-1)?.body).toBe("Compact fits.");
-    expect(await f.states()).toEqual([]);
-  });
+  it.each([false, true])(
+    "continues a task once, with the current answer and no tools (search=%s)",
+    async (search) => {
+      const f = await fixture(`${on},ai.tool_search=${search}`);
+      expect(await f.states()).toEqual([]);
+      await f.pick();
+      await f.pick();
+      expect(await f.states()).toEqual(["answer_ready"]);
+      await f.drain();
+      await f.pick();
+      await f.drain();
+      expect(f.inputs).toHaveLength(1);
+      expect(JSON.stringify(f.inputs[0])).toContain("Compact");
+      expect(f.inputs[0]).not.toHaveProperty("tools");
+      expect((await f.thread()).comments.at(-1)?.body).toBe("Compact fits.");
+      expect(await f.states()).toEqual([]);
+    },
+  );
   it("resumes the request owner when another member first brought Assistant into the thread", async () => {
     const f = await fixture();
     const first = await login(`first-${newId().toLowerCase()}@x.com`, "member");

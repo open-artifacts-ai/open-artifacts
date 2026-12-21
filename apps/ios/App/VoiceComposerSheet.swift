@@ -13,6 +13,7 @@ struct VoiceComposerSheet: View {
   @State private var dictation = SpeechDictation()
   @State private var posting = false
   @FocusState private var editorFocused: Bool
+  @Environment(\.scenePhase) private var scenePhase
 
   /// The sheet's rows, for an `OASheet` (which supplies the grabber, the
   /// padding and the 11pt gap).
@@ -42,6 +43,11 @@ struct VoiceComposerSheet: View {
       phaseBody
     }
     .task { await dictation.start(base: model.draft) }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active {
+        Task { await dictation.recheckIfDenied(base: model.draft) }
+      }
+    }
     .onDisappear {
       _ = dictation.cancel()
     }
@@ -57,13 +63,20 @@ struct VoiceComposerSheet: View {
       .padding(.vertical, 12)
     case .denied:
       DeniedCard(
-        title: "Microphone access is turned off",
-        message: "Allow Microphone & Speech Recognition in iOS Settings to dictate comments, or keep typing below.",
-        onSettings: SpeechDictation.openSystemSettings,
+        title: legacyDeniedTitle,
+        message: legacyDeniedMessage,
+        onSettings: legacyDeniedSettings,
+        onRetry: legacyDeniedRetry,
         onType: { dictation.typeInstead() }
       )
     case .failed(let message):
-      DeniedCard(title: "Dictation stopped", message: message, onSettings: nil, onType: { dictation.typeInstead() })
+      DeniedCard(
+        title: "Dictation stopped",
+        message: message,
+        onSettings: nil,
+        onRetry: nil,
+        onType: { dictation.typeInstead() }
+      )
     case .listening:
       TranscriptCard(text: dictation.state.text, caret: true)
       VoiceWave(label: "Listening\u{2026} \(dictation.state.elapsedLabel)", heights: dictation.state.barHeights)
@@ -73,13 +86,19 @@ struct VoiceComposerSheet: View {
         }
         .buttonStyle(OAButtonStyle(fullWidth: true))
         Button("Send now") {
-          Task { if await dictation.stop() { await post() } }
+          Task { if await dictation.stop(requireTranscript: true) { await post() } }
         }
         .buttonStyle(OAButtonStyle(kind: .accent, fullWidth: true))
-        .disabled(dictation.state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(dictation.state.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       .disabled(dictation.isFinishing)
     case .review:
+      if let notice = dictation.state.notice {
+        Text(notice)
+          .oaText(12.5)
+          .foregroundStyle(OA.text2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       // Preserve the live transcript's line box and mention styling until
       // editing begins. The native editor owns focus, selection and typing.
       ZStack(alignment: .topLeading) {
@@ -117,6 +136,39 @@ struct VoiceComposerSheet: View {
           .buttonStyle(OAButtonStyle(kind: .accent))
           .disabled(!dictation.state.canPost || posting)
       }
+    }
+  }
+
+  private var legacyDeniedTitle: String {
+    switch dictation.state.deniedReason {
+    case .microphone, nil: "Microphone access is turned off"
+    case .speech: "Speech Recognition is turned off"
+    case .restricted: "Speech Recognition is restricted"
+    }
+  }
+
+  private var legacyDeniedMessage: String {
+    switch dictation.state.deniedReason {
+    case .microphone:
+      "Allow Microphone access in iOS Settings to dictate comments, then tap Try again, or keep typing below."
+    case .speech:
+      "Allow Speech Recognition in iOS Settings to dictate comments, then tap Try again, or keep typing below."
+    case .restricted:
+      "Speech Recognition is restricted on this iPhone. You can keep typing below."
+    case nil:
+      "Allow Microphone & Speech Recognition in iOS Settings to dictate comments, or keep typing below."
+    }
+  }
+
+  private var legacyDeniedSettings: (@MainActor () -> Void)? {
+    guard dictation.state.deniedReason != .restricted else { return nil }
+    return { SpeechDictation.openSystemSettings() }
+  }
+
+  private var legacyDeniedRetry: (@MainActor () -> Void)? {
+    guard dictation.state.deniedReason != nil else { return nil }
+    return {
+      _ = Task { await dictation.start(base: model.draft) }
     }
   }
 
@@ -239,20 +291,34 @@ private struct VoiceWave: View {
 private struct DeniedCard: View {
   let title: String
   let message: String
-  let onSettings: (() -> Void)?
-  let onType: () -> Void
+  let onSettings: (@MainActor () -> Void)?
+  let onRetry: (@MainActor () -> Void)?
+  let onType: @MainActor () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
       Text(title).oaText(14, 650).foregroundStyle(OA.danger)
       Text(message).oaText(13).foregroundStyle(OA.danger).fixedSize(horizontal: false, vertical: true)
-      HStack(spacing: 8) {
-        if let onSettings {
-          Button("Open iOS Settings", action: onSettings).buttonStyle(OAButtonStyle(kind: .accent))
+      if let onRetry {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 8) {
+            if let onSettings {
+              Button("Open iOS Settings") { onSettings() }.buttonStyle(OAButtonStyle(kind: .accent))
+            }
+            Button("Try again") { onRetry() }.buttonStyle(OAButtonStyle())
+          }
+          Button("Type instead") { onType() }.buttonStyle(OAButtonStyle())
         }
-        Button("Type instead", action: onType).buttonStyle(OAButtonStyle())
+        .padding(.top, 4)
+      } else {
+        HStack(spacing: 8) {
+          if let onSettings {
+            Button("Open iOS Settings") { onSettings() }.buttonStyle(OAButtonStyle(kind: .accent))
+          }
+          Button("Type instead") { onType() }.buttonStyle(OAButtonStyle())
+        }
+        .padding(.top, 4)
       }
-      .padding(.top, 4)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(OA.cardPadding)
@@ -265,6 +331,7 @@ struct NativeVoiceComposer: View {
   @Bindable var session: ReaderConversation
   @State private var dictation = SpeechDictation()
   @State private var focus: Int?
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -281,8 +348,19 @@ struct NativeVoiceComposer: View {
           MentionEditor(draft: $session.draft, focus: focus, label: "Transcript")
         } else {
           ScrollView {
-            Text(session.draft.text).font(.oa(15)).lineSpacing(3)
-              .frame(maxWidth: .infinity, alignment: .leading)
+            if session.draft.text.isEmpty && dictation.state.isListening {
+              Text("Start speaking\u{2026}")
+                .font(.oa(15))
+                .lineSpacing(3)
+                .foregroundStyle(OA.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+              Text(session.draft.text)
+                .font(.oa(15))
+                .lineSpacing(3)
+                .foregroundStyle(OA.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
           }
         }
       }
@@ -293,19 +371,48 @@ struct NativeVoiceComposer: View {
       case .listening:
         wave
         HStack(spacing: 9) {
-          Button("Stop & edit") { Task { _ = await dictation.stop() } }
+          Button("Stop & edit") {
+            Task {
+              if await dictation.stop() {
+                focus = (focus ?? 0) + 1
+              }
+            }
+          }
             .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
           Button("Send now") {
             Task {
-              guard await dictation.stop() else { return }
+              guard await dictation.stop(requireTranscript: true) else { return }
               session.draft.update(dictation.state.text)
+              if session.draft.query != nil {
+                focus = (focus ?? 0) + 1
+                return
+              }
               await session.send()
             }
           }.buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
-            .disabled(dictation.state.transcript.isEmpty || session.draft.query != nil)
+            .disabled(dictation.state.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.disabled(dictation.isFinishing)
       case .review:
-        Text("Check your transcript before sending.").font(.oa(13)).foregroundStyle(OA.text2)
+        if let query = session.draft.query {
+          HStack(spacing: 8) {
+            Text(query.isEmpty
+                 ? "Pick a mention above, or keep @ as text."
+                 : "Pick a mention for @\(query) above, or keep it as text.")
+              .font(.oa(13))
+              .foregroundStyle(OA.text2)
+            Spacer(minLength: 4)
+            Button("Keep as text") {
+              session.draft.update(session.draft.text + " ")
+            }
+            .font(.oa(13, .semibold))
+            .foregroundStyle(OA.accentFg)
+            .buttonStyle(.plain)
+          }
+        } else {
+          Text(dictation.state.notice ?? "Check your transcript before sending.")
+            .font(.oa(13))
+            .foregroundStyle(OA.text2)
+        }
         HStack(spacing: 9) {
           record
           Button(session.threadID == nil ? "Send comment" : "Send reply") { Task { await session.send() } }
@@ -313,13 +420,31 @@ struct NativeVoiceComposer: View {
             .disabled(session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                       session.draft.query != nil)
         }
-      case .denied: failure("Allow microphone and speech access in Settings or finish typing.", denied: true)
+      case .denied: failure(deniedMessage, denied: true)
       case .failed(let reason): failure(reason, denied: false)
       }
     }
     .task { await dictation.start(base: session.draft.text) }
     .onChange(of: dictation.state.text) { _, value in session.draft.update(value) }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active {
+        Task { await dictation.recheckIfDenied(base: session.draft.text) }
+      }
+    }
     .onDisappear { _ = dictation.cancel() }
+  }
+
+  private var deniedMessage: String {
+    switch dictation.state.deniedReason {
+    case .microphone:
+      "Microphone access is turned off. Allow Microphone in Settings, then tap Try again, or type instead."
+    case .speech:
+      "Speech Recognition is turned off. Allow Speech Recognition in Settings, then tap Try again, or type instead."
+    case .restricted:
+      "Speech Recognition is restricted on this iPhone. You can type your comment instead."
+    case nil:
+      "Allow microphone and speech access in Settings, then tap Try again, or type instead."
+    }
   }
 
   private var record: some View {
@@ -331,13 +456,25 @@ struct NativeVoiceComposer: View {
     Text(message).font(.oa(14)).foregroundStyle(OA.danger).padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
-    HStack(spacing: 9) {
-      if denied {
-        Button("Open Settings") { SpeechDictation.openSystemSettings() }
-          .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
-      } else { record }
-      Button("Type instead") { dictation.typeInstead(); focus = 1 }
-        .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+    if denied {
+      VStack(spacing: 8) {
+        HStack(spacing: 9) {
+          if dictation.state.deniedReason != .restricted {
+            Button("Open Settings") { SpeechDictation.openSystemSettings() }
+              .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+          }
+          Button("Try again") { Task { await dictation.start(base: session.draft.text) } }
+            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+        }
+        Button("Type instead") { dictation.typeInstead(); focus = (focus ?? 0) + 1 }
+          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+      }
+    } else {
+      HStack(spacing: 9) {
+        record
+        Button("Type instead") { dictation.typeInstead(); focus = (focus ?? 0) + 1 }
+          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+      }
     }
   }
 

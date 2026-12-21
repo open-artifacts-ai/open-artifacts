@@ -1,4 +1,5 @@
 import {
+  AddCommentInputSchema,
   ANCHOR_LIMITS,
   ASK_DETAIL_MAX,
   ASK_LABEL_MAX,
@@ -7,7 +8,9 @@ import {
   ASK_QUESTION_MAX,
   ASK_WHY_MAX,
   AskInputSchema,
+  COMMENT_BODY_MAX,
   COMMENT_KEY_RE,
+  KeyRefSchema,
 } from "@oa/shared";
 import { z } from "zod";
 
@@ -63,16 +66,44 @@ const ask = z.strictObject({
 
 // Narrow the input before the shared validator strips any unrecognized
 // keys. Keep its option uniqueness, reserved ID and recommendation checks.
-export const hostedAsk = ask
+const hostedAsk = ask
   .transform((value): z.input<typeof AskInputSchema> => value)
   .pipe(AskInputSchema);
 
-function schema(input: z.ZodType) {
+// A hosted turn has no picture upload or unrestricted notification capability.
+// Preserve the shared validator for anchors and use an explicit Ask subset.
+export const AddCommentArgs = AddCommentInputSchema.pick({
+  id: true,
+  threadId: true,
+  anchor: true,
+}).extend({
+  body: z.string().trim().min(1).max(COMMENT_BODY_MAX),
+  ask: hostedAsk.optional(),
+  mentions: z.array(KeyRefSchema.strict()).length(1).optional(),
+});
+
+function buildCommentParameters(mentionKey?: string) {
+  const ordinary = AddCommentArgs.omit({ mentions: true }).extend({
+    anchor: anchor.optional(),
+    ask: ask.optional(),
+  });
+  const input = mentionKey
+    ? ordinary.extend({
+        mentions: z
+          .array(z.strictObject({ key: z.enum([mentionKey]) }))
+          .length(1)
+          .optional()
+          .describe(
+            "Use once in this thread for the explicitly requested agent. Check the returned delivery state.",
+          ),
+      })
+    : ordinary;
   const { $schema: _, ...shape } = z.toJSONSchema(input, { target: "draft-7" });
   return shape;
 }
 
-export const hostedInputs = {
-  anchor: schema(anchor),
-  ask: schema(ask),
-};
+const standardParameters = buildCommentParameters();
+
+export function commentParameters(mentionKey?: string) {
+  return mentionKey ? buildCommentParameters(mentionKey) : standardParameters;
+}

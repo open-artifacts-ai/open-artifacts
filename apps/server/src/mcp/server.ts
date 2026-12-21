@@ -133,6 +133,8 @@ export type McpContext = {
     proof: PageProof<"comments.write">;
     expected: Pick<Comment, "body" | "createdAt" | "editedAt">;
   }>;
+  /** Record the committed comment before tool result formatting or transport. */
+  onAssistantPost?: (threadId: string, comment: Comment) => void;
   onFolderChange?: () => void;
 };
 

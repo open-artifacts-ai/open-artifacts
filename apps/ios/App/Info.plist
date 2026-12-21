@@ -33,6 +33,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Open Artifacts uses the camera when you take a photo or scan a document to upload.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Open Artifacts uses the microphone when you dictate a comment.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
