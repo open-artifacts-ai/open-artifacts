@@ -303,6 +303,18 @@ for (const hosted of [false, true]) {
     ).rejects.toBeDefined();
   });
 }
+it("refuses a confirmed restore with approval lasting beyond the restore deadline", async () => {
+  const f = await pair();
+  await softDelete(f.e, f.user, f.pid);
+  const a = await decision(f, "undelete_artifact");
+  await f.e.DB.prepare("update ask_effects set expires_at=? where id=?")
+    .bind(Date.now() + 31 * 86400000, a.id)
+    .run();
+  await expect(
+    undelete(f.e, f.user, f.pid, undefined, a),
+  ).rejects.toMatchObject({ code: "preview_stale" });
+  expect(await f.read("undelete_artifact", f.pid)).toBeDefined();
+});
 it("rejects a new child in the trash transaction without stamping the child or writing an audit event", async () => {
   const f = await pair();
   const { e, user, fid } = f;

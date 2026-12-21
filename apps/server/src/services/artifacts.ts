@@ -2185,6 +2185,7 @@ export async function softDelete(
       ]),
   );
   if (!res[0]?.meta.changes) {
+    if (opts.decision) throw notFound();
     if (wg) {
       const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
         .bind(...wg.params)

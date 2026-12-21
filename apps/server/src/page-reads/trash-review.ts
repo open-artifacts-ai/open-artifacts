@@ -25,7 +25,7 @@ function matches(owner: string, t: TrashTarget) {
     return {
       sql: `exists(select 1 from folders f where f.id=? and f.space_id=? and f.created_by=?
  and f.parent_id is null and f.kind='normal' and f.name=? and f.updated_at=? and f.deleted_at is ?
- and ((f.deleted_at is null and f.deleted_via is null) or (f.deleted_via=f.id and f.deleted_at>=${cutoff}))
+ and ((f.deleted_at is null and f.deleted_via is null) or (f.deleted_via=f.id and f.deleted_at>${cutoff}))
  and not exists(select 1 from share_rows s where s.resource_kind='folder' and s.resource_id=f.id)
  and not exists(select 1 from folder_project_links l where l.folder_id=f.id)
  and not exists(select 1 from ask_follows a where a.folder_id=f.id)
@@ -43,7 +43,7 @@ function matches(owner: string, t: TrashTarget) {
     sql: `exists(select 1 from artifacts a where a.id=? and a.owner_id=? and a.space_id=? and a.visibility='private'
  and a.archived=0 and a.attachment_only=0 and a.folder_id is null and a.deleted_via is null
  and a.title=? and a.current_version=? and a.updated_at=? and a.deleted_at is ?
- and (a.deleted_at is null or a.deleted_at>=${cutoff})
+ and (a.deleted_at is null or a.deleted_at>${cutoff})
  and not exists(select 1 from shares s where s.artifact_id=a.id)
  and not exists(select 1 from share_rows s where s.resource_kind='artifact' and s.resource_id=a.id)
  and not exists(select 1 from artifact_attachments l where l.parent_artifact_id=a.id or l.attached_artifact_id=a.id)
@@ -185,7 +185,7 @@ export async function trashBatch(
  and not exists(select 1 from share_rows s where s.resource_kind='artifact' and s.resource_id=p.id))
  and exists(select 1 from ask_effects ae where ae.id=? and ae.ask_ref='system:'||ae.id and ae.kind='assistant_trash'
  and ae.actor_id=? and ae.ask_artifact_id is null and ae.target_artifact_id=? and ae.payload_json=?
- and ae.status='committed' and ae.expires_at>${now} and ae.decided_at+120000>${now}
+ and ae.status='committed' and ae.expires_at>${now} and ae.expires_at<=? and ae.decided_at+120000>${now}
  and ae.require_unedited=1 and ae.cancel_option_id='cancel' and ae.confirm_option_id='approve_once'
  and json_extract(ae.result_json,'$.optionId')='approve_once' and json_extract(ae.result_json,'$.result.state')='applying'))`).bind(
       decision.id,
@@ -198,6 +198,9 @@ export async function trashBatch(
       owner,
       pageId,
       decision.payloadJson,
+      target.deletedAt === null
+        ? Number.MAX_SAFE_INTEGER
+        : target.deletedAt + LIMITS.softDeleteDays * 86400000,
     );
   try {
     const [, ...results] = await run([assertion]);
