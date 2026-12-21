@@ -1774,3 +1774,271 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
     );
   });
 });
+
+describe("Owner assignments (#5579)", () => {
+  const path = "*/api/v1/billing/ai-credits/allocations";
+  const person = {
+    id: "RdH6v9F5e2aX4nmP",
+    name: "Maya Chen",
+    email: "maya@example.com",
+    remainingMicroUsd: 1000000,
+    revision: "a".repeat(64),
+  };
+  const envelope = {
+    unassignedMicroUsd: 3000000,
+    prepaidBalanceMicroUsd: 7500000,
+    next: null,
+    members: [person],
+  };
+  const storage = "oa:credit-assignment:QdH6v9F5e2aX4nmP";
+  afterEach(() => {
+    sessionStorage.removeItem(storage);
+  });
+  function open(
+    handlers: Parameters<typeof mountHosted>[3],
+    role: "owner" | "admin" = "owner",
+    on = true,
+  ) {
+    mountHosted(
+      "/settings/plan",
+      { billing: { ...PAID_BILLING, tier: "team" } },
+      (m) => ({
+        ...m,
+        user: { ...m.user, role, id: "QdH6v9F5e2aX4nmP" },
+        flags: { ...m.flags, [HOSTED_AI_FLAG]: true, "ai.member_credits": on },
+      }),
+      [
+        http.get("*/api/v1/billing/ai-credits", () =>
+          HttpResponse.json(
+            makeAiCreditsView({
+              planTier: "team",
+              seatCount: 3,
+              monthlyAllowanceMicroUsd: 6000000,
+              includedRemainingMicroUsd: 3125000,
+            }),
+          ),
+        ),
+        ...(handlers ?? []),
+      ],
+    );
+  }
+  async function review() {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Assign to Maya Chen" }),
+    );
+    fireEvent.change(screen.getByLabelText("Credits to assign"), {
+      target: { value: "100" },
+    });
+    fireEvent.click(screen.getByText("Review"));
+    expect(screen.getByText("Unassigned · 600 → 500 credits")).toBeTruthy();
+    expect(screen.getByText("Member balance · 200 → 300 credits")).toBeTruthy();
+    return screen.getByRole("button", { name: "Assign credits" });
+  }
+  it.each([
+    ["admin", true],
+    ["owner", false],
+  ] as const)(
+    "does not request a private roster for %s with rollout %s",
+    async (role, on) => {
+      const read = vi.fn(() => HttpResponse.json(envelope));
+      open([http.get(path, read)], role, on);
+      expect(await screen.findByText("Prepaid credit balance")).toBeTruthy();
+      expect(screen.queryByText("Prepaid assignments")).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
+  it("validates whole credits locally and never writes when review is cancelled", async () => {
+    const write = vi.fn(() => HttpResponse.json({}));
+    open([
+      http.get(path, () => HttpResponse.json(envelope)),
+      http.post(path, write),
+    ]);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Assign to Maya Chen" }),
+    );
+    for (const value of ["", "0", "0.1", "601"]) {
+      fireEvent.change(screen.getByLabelText("Credits to assign"), {
+        target: { value },
+      });
+      fireEvent.click(screen.getByText("Review"));
+      expect(
+        screen.getByText("Enter a whole number from 1 to 600."),
+      ).toBeTruthy();
+    }
+    fireEvent.click(screen.getByText("Cancel"));
+    await review();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(write).not.toHaveBeenCalled();
+  });
+  it("requires a matching receipt, saves only an id and reconciles a lost response by GET", async () => {
+    let posts = 0,
+      checks = 0,
+      id = "";
+    const receipt = {
+      credits: 100,
+      memberId: person.id,
+      revision: person.revision,
+    };
+    open([
+      http.get(path, ({ request }) => {
+        const rid = new URL(request.url).searchParams.get("requestId");
+        if (!rid) return HttpResponse.json(envelope);
+        expect(rid).toBe(id);
+        return HttpResponse.json({ receipt: ++checks === 1 ? null : receipt });
+      }),
+      http.post(path, async ({ request }) => {
+        posts++;
+        const body = (await request.json()) as { requestId: string };
+        id = body.requestId;
+        expect(body).toEqual({ requestId: id, ...receipt });
+        return HttpResponse.error();
+      }),
+    ]);
+    const commit = await review();
+    fireEvent.click(commit);
+    fireEvent.click(commit);
+    await screen.findByText("Assignment status unknown");
+    expect(sessionStorage.getItem(storage)).toBe(id);
+    expect(checks).toBe(0);
+    fireEvent.click(screen.getByText("Check status"));
+    await screen.findByText("Still waiting for confirmation.");
+    expect(screen.queryByText("Assign")).toBeNull();
+    fireEvent.click(screen.getByText("Check status"));
+    await screen.findByText(
+      "Status confirmed. Maya Chen received 100 credits.",
+    );
+    expect(sessionStorage.getItem(storage)).toBeNull();
+    expect(posts).toBe(1);
+  });
+  it("recovers a pending id on reload and preserves a fractional balance without rounding up", async () => {
+    sessionStorage.setItem(storage, "AdH6v9F5e2aX4nmP");
+    let checks = 0;
+    open([
+      http.get(path, ({ request }) =>
+        new URL(request.url).searchParams.has("requestId")
+          ? HttpResponse.json({
+              receipt:
+                ++checks === 1
+                  ? null
+                  : {
+                      memberId: person.id,
+                      credits: 100,
+                      revision: person.revision,
+                    },
+            })
+          : HttpResponse.json({ ...envelope, unassignedMicroUsd: 4999 }),
+      ),
+    ]);
+    await screen.findByText("Assignment pending confirmation");
+    await screen.findByText("Still waiting for confirmation.");
+    expect(screen.getByText(/0.9998 unassigned/)).toBeTruthy();
+    expect(screen.queryByText("Assign")).toBeNull();
+    fireEvent.click(screen.getByText("Check status"));
+    await screen.findByText(
+      "Status confirmed. Maya Chen received 100 credits.",
+    );
+  });
+  it("shows a reviewed conflict without asserting success and requires refresh", async () => {
+    open([
+      http.get(path, () => HttpResponse.json(envelope)),
+      http.post(path, () =>
+        HttpResponse.json(
+          { error: { code: "conflict", message: "stale" } },
+          { status: 409 },
+        ),
+      ),
+    ]);
+    fireEvent.click(await review());
+    await screen.findByText("The balance changed");
+    expect(screen.queryByText("Assign")).toBeNull();
+    expect(sessionStorage.getItem(storage)).toBeNull();
+    fireEvent.click(screen.getByText("Refresh"));
+    await waitFor(() =>
+      expect((screen.getByText("Assign") as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+  });
+  it("keeps the previous page when a cursor fails and retries the same cursor", async () => {
+    let calls = 0;
+    open([
+      http.get(path, ({ request }) => {
+        const after = new URL(request.url).searchParams.get("after");
+        if (!after) return HttpResponse.json({ ...envelope, next: person.id });
+        expect(after).toBe(person.id);
+        return ++calls === 1
+          ? HttpResponse.error()
+          : HttpResponse.json({
+              ...envelope,
+              members: [{ ...person, name: "Last recipient" }],
+            });
+      }),
+    ]);
+    await screen.findByText("Maya Chen");
+    fireEvent.click(screen.getByText("Next"));
+    await screen.findByText(/Couldn’t load the next recipients/);
+    expect(screen.getByText("Maya Chen")).toBeTruthy();
+    fireEvent.click(screen.getByText("Retry"));
+    await screen.findByText("Last recipient");
+    fireEvent.click(screen.getByText("Previous"));
+    await screen.findByText("Maya Chen");
+  });
+  it("uses the refreshed server balance and unlocks after one matching receipt", async () => {
+    let assigned = false;
+    open([
+      http.get(path, () =>
+        HttpResponse.json(
+          assigned
+            ? {
+                ...envelope,
+                unassignedMicroUsd: 2500000,
+                members: [{ ...person, remainingMicroUsd: 1500000 }],
+              }
+            : envelope,
+        ),
+      ),
+      http.post(path, () => {
+        assigned = true;
+        return HttpResponse.json({
+          receipt: {
+            memberId: person.id,
+            credits: 100,
+            revision: person.revision,
+          },
+        });
+      }),
+    ]);
+    fireEvent.click(await review());
+    await screen.findByText("100 credits assigned to Maya Chen.");
+    await screen.findByText("500 unassigned · 1,000 assigned");
+    expect(screen.getByText("300 cr")).toBeTruthy();
+    expect(sessionStorage.getItem(storage)).toBeNull();
+  });
+  it("cannot confirm a receipt for a different amount or expose the roster after access loss", async () => {
+    open([
+      http.get(path, ({ request }) =>
+        new URL(request.url).searchParams.has("requestId")
+          ? HttpResponse.json(
+              { error: { code: "not_found", message: "Not found" } },
+              { status: 404 },
+            )
+          : HttpResponse.json(envelope),
+      ),
+      http.post(path, () =>
+        HttpResponse.json({
+          receipt: {
+            memberId: person.id,
+            credits: 500,
+            revision: person.revision,
+          },
+        }),
+      ),
+    ]);
+    fireEvent.click(await review());
+    fireEvent.click(await screen.findByText("Check status"));
+    await screen.findByText("Couldn’t load credits");
+    expect(screen.queryByText("Maya Chen")).toBeNull();
+    expect(screen.queryByText("Assign")).toBeNull();
+    expect(sessionStorage.getItem(storage)).toBeTruthy();
+  });
+});
