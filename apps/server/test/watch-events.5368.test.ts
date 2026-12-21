@@ -341,6 +341,98 @@ it("checks synchronous exclusions and charges one recipient slot for multiple ta
   await f.stop();
 });
 
+async function twoSources() {
+  const f = await setup("comment");
+  const other = await insertWatch(
+    env.DB,
+    f.watch.owner,
+    {
+      operation: newId(),
+      destination: f.id,
+      thread: f.watch.thread,
+      request: f.watch.request,
+      event: "version",
+      source: f.id,
+      hours: 1,
+      credits: 10,
+    },
+    Date.now() - 1,
+  );
+  await f.comment();
+  await f.post(R.versions(f.id), {
+    format: "html",
+    content: "<p>New build</p>",
+    expectedVersion: 1,
+  });
+  expect(await receipts(f.watch.id)).toHaveLength(1);
+  expect(await receipts(other.id)).toHaveLength(1);
+  return { f, other };
+}
+
+it("shares the final hourly slot across concurrent watches and defers the other without charging", async () => {
+  const { f, other } = await twoSources();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const key = `prefs:ai:watch-runs:${f.watch.owner}`;
+    const hour = new Date(now).toISOString().slice(0, 13);
+    await env.DB.prepare(
+      "insert or replace into counters (key,n,day) values (?,29,?)",
+    )
+      .bind(key, hour)
+      .run();
+    const ids = [f.watch.id, other.id];
+    await Promise.all(ids.map((id) => runWatch(f.hosted, id)));
+    expect(f.messages).toHaveLength(1);
+    const pending = (await ownerWatches(env.DB, f.watch.owner, now)).filter(
+      (w) => w.used === 0,
+    );
+    expect(pending).toHaveLength(1);
+    const waiting = pending[0];
+    if (!waiting) throw new Error("Missing deferred watch");
+    expect(waiting).toMatchObject({
+      state: "watching",
+      reserved: 0,
+      running: null,
+    });
+    expect(await receipts(waiting.id)).toMatchObject([{ claimed: null }]);
+    expect(
+      await env.DB.prepare("select n from counters where key=?")
+        .bind(key)
+        .first("n"),
+    ).toBe(30);
+    await drainWatches(f.hosted);
+    expect(f.messages).toHaveLength(1);
+    await env.DB.prepare("update counters set day=? where key=?")
+      .bind(new Date(now - 3600000).toISOString().slice(0, 13), key)
+      .run();
+    await drainWatches(f.hosted);
+    expect(f.messages).toHaveLength(2);
+    expect(
+      await env.DB.prepare("select n from counters where key=?")
+        .bind(key)
+        .first("n"),
+    ).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("gives another eligible owner a slot ahead of a second task from the first owner", async () => {
+  const { f, other } = await twoSources();
+  const g = await setup("comment");
+  await g.comment();
+  await drainWatches(f.hosted);
+  expect((await receipts(g.watch.id))[0]?.claimed).toEqual(expect.any(Number));
+  const firstOwner = await Promise.all([
+    receipts(f.watch.id),
+    receipts(other.id),
+  ]);
+  expect(firstOwner.flat().filter((r) => r.claimed !== null)).toHaveLength(1);
+  await drainWatches(f.hosted);
+  expect(f.messages).toHaveLength(3);
+});
+
 it("bounds pending receipts and defers a busy sender until the next tick", async () => {
   const f = await setup("comment");
   await f.comment();
@@ -366,6 +458,11 @@ it("bounds pending receipts and defers a busy sender until the next tick", async
       running: null,
     });
     expect(f.messages).toEqual([]);
+    expect(
+      await env.DB.prepare("select n from counters where key=?")
+        .bind(`prefs:ai:watch-runs:${f.watch.owner}`)
+        .first("n"),
+    ).toBe(0);
     time.mockReturnValue(now + 120000);
     await runWatch(f.hosted, f.watch.id);
     expect(f.messages).toHaveLength(1);
