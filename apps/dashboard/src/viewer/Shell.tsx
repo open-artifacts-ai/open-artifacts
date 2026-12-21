@@ -36,6 +36,11 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  CommentDenials,
+  emptyDenials,
+  useCommentDenials,
+} from "../ai/CommentCreditNotice";
 import type { AiStatusFrame } from "../api/ai";
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
@@ -4505,7 +4510,13 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     presenceEnabled && !embedded && !embed && me.status === "authed"
       ? `${me.me.user.id}/${me.me.user.role}/${me.me.auth?.cap ?? ""}`
       : undefined;
+  const denials = useCommentDenials(
+    hostedAiOn && !embed && !embedded && me.status === "authed"
+      ? me.me
+      : undefined,
+  );
   const live = useLiveVersions({
+    onCreditDenial: denials.receive,
     id,
     onAgentRun: (run) => agentHost.current?.receive(run),
     onAgentSync: () => {
@@ -4674,8 +4685,9 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     />
   );
   return (
-    <HostedAiStatusesContext.Provider
-      value={hostedAiOn ? aiStatuses : EMPTY_AI_STATUSES}
+    <LiveAssistantContext
+      statuses={hostedAiOn ? aiStatuses : EMPTY_AI_STATUSES}
+      denials={live.gone || lost ? emptyDenials : denials.events}
     >
       <div
         className="oa-vstack"
@@ -4766,6 +4778,24 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
         })}
         <LiveAnnouncer text={live.announcement} />
       </div>
+    </LiveAssistantContext>
+  );
+}
+
+function LiveAssistantContext({
+  statuses,
+  denials,
+  children,
+}: {
+  statuses: ReadonlyMap<string, AiStatusFrame>;
+  denials: ReturnType<typeof useCommentDenials>["events"];
+  children: ReactNode;
+}) {
+  return (
+    <HostedAiStatusesContext.Provider value={statuses}>
+      <CommentDenials.Provider value={denials}>
+        {children}
+      </CommentDenials.Provider>
     </HostedAiStatusesContext.Provider>
   );
 }

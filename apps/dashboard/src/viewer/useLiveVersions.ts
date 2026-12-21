@@ -2,6 +2,7 @@ import {
   type AgentReceipt,
   type ArtifactSummary,
   ArtifactSummarySchema,
+  type AssistantCreditDenial,
   R,
 } from "@oa/shared";
 import {
@@ -186,6 +187,7 @@ export function useLiveVersions(o: {
   onAgentRun?: (run: AgentReceipt) => void;
   onAgentSync?: () => void;
   /** #5213: live status update from the hosted built-in agent (`ai_status` frame). */
+  onCreditDenial?: (event: AssistantCreditDenial | null) => void;
   onAiStatus?: (status: AiStatusFrame) => void;
   /**
    * A doc open in the live editor: the room already shows every edit, so a
@@ -714,6 +716,7 @@ export function useLiveVersions(o: {
   const goGone = useCallback(
     (g: Gone) => {
       if (now.current.gone) return;
+      now.current.o.onCreditDenial?.(null);
       sock.current?.close();
       clearTimeout(debounce.current);
       debounce.current = undefined;
@@ -788,9 +791,16 @@ export function useLiveVersions(o: {
       presence,
       onEvent: (e) => {
         if (e.type === "live_presentation") receive(e.presentation);
-        if (e.type === "hello") roomHello(true);
+        if (e.type === "hello") {
+          roomHello(true);
+          now.current.o.onCreditDenial?.(null);
+        }
         if (e.type === "agent_run") {
           now.current.o.onAgentRun?.(e.run);
+          return;
+        }
+        if (e.type === "assistant_credit_denial") {
+          now.current.o.onCreditDenial?.(e);
           return;
         }
         if (e.type === "ai_status") {
@@ -829,9 +839,13 @@ export function useLiveVersions(o: {
       },
       // Deleted is final; "changed" may not concern this viewer: re-check
       // (readable: reconnect and carry on; 404: no longer available).
-      onGone: (reason: GoneReason) =>
-        reason === "deleted" ? goGone("deleted") : void check(),
+      onGone: (reason: GoneReason) => {
+        now.current.o.onCreditDenial?.(null);
+        if (reason === "deleted") goGone("deleted");
+        else void check();
+      },
       onDown: () => {
+        now.current.o.onCreditDenial?.(null);
         roomHello(false);
         disconnect(true);
         down.current = true;
@@ -851,6 +865,7 @@ export function useLiveVersions(o: {
       offWake();
       window.removeEventListener("online", onOnline);
       s.close();
+      now.current.o.onCreditDenial?.(null);
       sock.current = null;
       clearTimeout(debounce.current);
     };

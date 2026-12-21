@@ -30,6 +30,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { CommentCreditNotice } from "../../ai/CommentCreditNotice";
 import {
   HostedAiCreditsExhaustedCard,
   HostedAiModelBadge,
@@ -2140,6 +2141,7 @@ function CommentRowContent({
   thread,
   c,
   root,
+  firstVisibleReply,
   toggleReaction,
   reactionError,
   allProblems,
@@ -2148,6 +2150,7 @@ function CommentRowContent({
   thread: CommentThread;
   c: CommentT;
   root: boolean;
+  firstVisibleReply?: string;
   toggleReaction: ReturnType<typeof useToggleReaction>["mutate"];
   reactionError?: React.ReactNode;
   /** The thread's new delivery problems per comment, computed once in ThreadCard. */
@@ -2435,6 +2438,18 @@ function CommentRowContent({
         ) : (
           commentBody
         )}
+        {!root &&
+          !api.guest &&
+          !api.outsider &&
+          !api.capped &&
+          isHostedAiAuthor(c.author) && (
+            <CommentCreditNotice
+              thread={thread}
+              reply={c}
+              viewerId={api.viewerId}
+              firstVisibleReply={firstVisibleReply}
+            />
+          )}
         <ReactionPills
           reactions={c.reactions}
           canReact={canReact}
@@ -2907,6 +2922,7 @@ function ThreadCard({
                   reactionError={reactionError(c.id)}
                   allProblems={allProblems}
                   root={false}
+                  firstVisibleReply={shown[0]?.id}
                 />
               ))}
             </ul>

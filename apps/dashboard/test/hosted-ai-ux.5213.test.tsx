@@ -2,13 +2,17 @@ import {
   AI_MODEL_CREDIT_WEIGHTS,
   type AiCreditsView,
   type ArtifactAgent,
+  AssistantCreditDenialSchema,
   type CommentThread,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_FLAG,
+  type Me,
   MICRO_USD_PER_USD,
+  newId,
 } from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -19,6 +23,10 @@ import {
 import { HttpResponse, http } from "msw";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  CommentDenials,
+  useCommentDenials,
+} from "../src/ai/CommentCreditNotice";
 import {
   HostedAiCreditsExhaustedCard,
   HostedAiModelPicker,
@@ -43,6 +51,8 @@ import {
   AskAgentComposer,
   pickDefaultAgent,
 } from "../src/viewer/doc/DocBottomBar";
+import * as sockets from "../src/viewer/liveEvents";
+import { useLiveVersions } from "../src/viewer/useLiveVersions";
 import {
   arts,
   installHarness,
@@ -1111,6 +1121,208 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         expect(box).toBeEnabled();
       },
     );
+    it("requires a live personal denial for this exact comment and clears it on disconnect or identity change", async () => {
+      const ledger = vi.fn(() => HttpResponse.error());
+      mountHosted(
+        "/",
+        { billing: { ...PAID_BILLING, tier: "team" } },
+        (m) => ({
+          ...m,
+          canConnect: true,
+          flags: {
+            ...m.flags,
+            [HOSTED_AI_FLAG]: true,
+            "ai.member_credits": true,
+          },
+        }),
+        [
+          http.get("*/api/v1/billing/ai-credits", ledger),
+          http.get("*/api/v1/me/ai-credits", ledger),
+        ],
+      );
+      await screen.findByRole("heading", { name: "Library" });
+      const me = lastClient.getQueryData<Me>(qk.me);
+      if (!me) throw new Error("Missing member");
+      const owner = { ...me, user: { ...me.user, id: newId() } };
+      const thread = makeExhaustedThread(
+        "Assistant couldn’t complete this request.",
+      );
+      thread.id = newId();
+      const [trigger, reply] = thread.comments;
+      trigger.id = newId();
+      reply.id = newId();
+      const event = AssistantCreditDenialSchema.parse({
+        type: "assistant_credit_denial",
+        recipientId: owner.user.id,
+        threadId: thread.id,
+        triggerId: trigger.id,
+        replyId: reply.id,
+      });
+      const spy = vi
+        .spyOn(sockets, "connectArtifactEvents")
+        .mockReturnValue({ resume: vi.fn(), retry: vi.fn(), close: vi.fn() });
+      function View({ viewer, loading }: { viewer: Me; loading?: boolean }) {
+        const denials = useCommentDenials(loading ? undefined : viewer);
+        useLiveVersions({
+          id: "art_1",
+          embed: false,
+          chromeless: false,
+          explicit: undefined,
+          data: undefined,
+          frame: () => ({ hello: true, dirty: false, engaged: false }),
+          chromeOpen: () => false,
+          onCreditDenial: denials.receive,
+        });
+        return (
+          <CommentDenials.Provider value={denials.events}>
+            <CommentsProvider
+              value={
+                makeFakeCommentsApi([thread], {
+                  viewerId: viewer.user.id,
+                  active: null,
+                }) as never
+              }
+            >
+              <CommentsBody />
+            </CommentsProvider>
+          </CommentDenials.Provider>
+        );
+      }
+      try {
+        const { rerender } = render(<View viewer={owner} loading />, {
+          wrapper,
+        });
+        rerender(<View viewer={owner} />);
+        expect(spy).toHaveBeenCalledTimes(1);
+        const emit = (patch: Partial<typeof event> = {}) =>
+          act(() => spy.mock.calls.at(-1)?.[0].onEvent({ ...event, ...patch }));
+        expect(
+          screen.getByText("Assistant couldn’t complete this request."),
+        ).toBeTruthy();
+        expect(screen.queryByText("Only you")).toBeNull();
+        for (const patch of [
+          { recipientId: newId() },
+          { threadId: newId() },
+          { replyId: newId() },
+          { triggerId: newId() },
+        ]) {
+          emit(patch);
+          expect(screen.queryByText("Only you")).toBeNull();
+        }
+        emit();
+        expect(screen.getByText("Only you")).toBeTruthy();
+        expect(
+          screen
+            .getByRole("link", { name: "Configure assistant →" })
+            .getAttribute("href"),
+        ).toBe("/settings/agents");
+        reply.editedAt = reply.createdAt;
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        reply.editedAt = null;
+        trigger.typed = false;
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        trigger.typed = true;
+        thread.comments.unshift(
+          { ...trigger, id: newId(), body: "Root" },
+          { ...trigger, id: newId(), body: "Previous reply" },
+        );
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        thread.comments.splice(0, 2);
+        trigger.author.me = false;
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        trigger.author.me = true;
+        rerender(<View viewer={owner} />);
+        expect(screen.getByText("Only you")).toBeTruthy();
+        act(() => spy.mock.calls.at(-1)?.[0].onDown());
+        expect(screen.queryByText("Only you")).toBeNull();
+        emit();
+        expect(screen.getByText("Only you")).toBeTruthy();
+        rerender(<View viewer={me} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        rerender(<View viewer={owner} />);
+        expect(screen.queryByText("Only you")).toBeNull();
+        thread.comments.pop();
+        emit();
+        expect(screen.queryByText("Only you")).toBeNull();
+        thread.comments.push(reply);
+        rerender(<View viewer={owner} />);
+        expect(screen.getByText("Only you")).toBeTruthy();
+        for (let i = 0; i < 31; i++) emit({ replyId: newId() });
+        expect(screen.getByText("Only you")).toBeTruthy();
+        emit({ replyId: newId() });
+        expect(screen.queryByText("Only you")).toBeNull();
+        emit();
+        act(() =>
+          spy.mock.calls.at(-1)?.[0].onEvent({ type: "hello", version: 1 }),
+        );
+        expect(screen.queryByText("Only you")).toBeNull();
+        for (const viewer of [
+          { ...owner, canConnect: false },
+          { ...owner, user: { ...owner.user, role: "guest" as const } },
+          {
+            ...owner,
+            auth: {
+              method: "test" as const,
+              cap: null,
+              expiresAt: null,
+              readOnly: true,
+            },
+          },
+          { ...owner, instance: { ...owner.instance, hosted: false } },
+          ...(["solo", "free", "trial"] as const).map((tier) => ({
+            ...owner,
+            instance: { ...owner.instance, billing: { ...PAID_BILLING, tier } },
+          })),
+          {
+            ...owner,
+            instance: {
+              ...owner.instance,
+              billing: {
+                ...PAID_BILLING,
+                tier: "team" as const,
+                status: "suspended" as const,
+              },
+            },
+          },
+        ]) {
+          rerender(<View viewer={viewer} />);
+          emit();
+          expect(screen.queryByText("Only you")).toBeNull();
+        }
+        rerender(<View viewer={owner} />);
+        for (const flag of [HOSTED_AI_FLAG, "ai.member_credits"]) {
+          const toggle = (value: boolean) =>
+            lastClient.setQueryData(qk.me, {
+              ...me,
+              flags: { ...me.flags, [flag]: value },
+            });
+          emit();
+          expect(screen.getByText("Only you")).toBeTruthy();
+          toggle(false);
+          await waitFor(() =>
+            expect(screen.queryByText("Only you")).toBeNull(),
+          );
+          emit();
+          expect(screen.queryByText("Only you")).toBeNull();
+          toggle(true);
+          await waitFor(() => {
+            emit();
+            expect(screen.getByText("Only you")).toBeTruthy();
+          });
+        }
+        expect(spy).toHaveBeenCalledTimes(1);
+        act(() => spy.mock.calls.at(-1)?.[0].onGone("deleted"));
+        expect(screen.queryByText("Only you")).toBeNull();
+        expect(ledger).not.toHaveBeenCalled();
+        expect(JSON.stringify(thread)).not.toContain("Only you");
+      } finally {
+        spy.mockRestore();
+      }
+    });
     it.each([
       401,
       403,
