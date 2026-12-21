@@ -19,7 +19,10 @@ import {
   runHostedAiAsk,
   runHostedAiDraft,
 } from "../src/ai/dispatch.js";
-import { hostedAiParticipantKey } from "../src/ai/identity.js";
+import {
+  HOSTED_AI_PARTICIPANT_KEY_PREFIX,
+  hostedAiParticipantKey,
+} from "../src/ai/identity.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import {
   type HostedAiMeter,
@@ -40,6 +43,7 @@ import {
   authorizePage,
   mintHostedAiJobCaller,
 } from "../src/page-reads/index.js";
+import { setParticipantRemoved } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { saveMemory } from "../src/services/memory.js";
@@ -1059,4 +1063,94 @@ describe("Per-user @Assistant auto-follow & restricted-member fail-closed (#5586
       expect(m.settlements).toHaveLength(0);
     },
   );
+
+  it("scopes setParticipantRemoved defense-in-depth when called directly with a per-user hosted key (#5586)", async () => {
+    const testEnv = envWith({
+      HOSTED: "1",
+      FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+    });
+    const pageId = await createSharedPage(testEnv);
+    const start = await api(
+      app as never,
+      R.comments(pageId),
+      alice.cookie,
+      {
+        method: "POST",
+        body: { anchor: { kind: "note" }, body: "@Assistant scope test" },
+      },
+      testEnv,
+    );
+    expect(start.status).toBe(201);
+    const { id: threadId } = (await start.json()) as { id: string };
+    await clearQueuedJobs(testEnv, pageId, threadId);
+
+    const bobJoin = await api(
+      app as never,
+      R.commentReplies(pageId, threadId),
+      bob.cookie,
+      { method: "POST", body: { body: "@Assistant bob scope test" } },
+      testEnv,
+    );
+    expect(bobJoin.status).toBe(201);
+    await clearQueuedJobs(testEnv, pageId, threadId);
+
+    await runInDurableObject(
+      runtimeStub(
+        testEnv,
+        pageId,
+      ) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        const sql = state.storage.sql;
+        // Empty owner suffix or mismatched owner fails closed.
+        expect(
+          setParticipantRemoved(
+            sql,
+            threadId,
+            HOSTED_AI_PARTICIPANT_KEY_PREFIX,
+            true,
+          ),
+        ).toBe(false);
+        expect(
+          setParticipantRemoved(
+            sql,
+            threadId,
+            hostedAiParticipantKey(alice.userId),
+            true,
+            bob.userId,
+          ),
+        ).toBe(false);
+
+        // Omitting owner with a scoped key mutates ONLY the key's owner (Alice), never Bob.
+        expect(
+          setParticipantRemoved(
+            sql,
+            threadId,
+            hostedAiParticipantKey(alice.userId),
+            true,
+          ),
+        ).toBe(true);
+
+        const rows = sql
+          .exec<{ key: string; owner: string; removed: number }>(
+            "select key, owner, removed from comment_participants where thread_id = ? order by key",
+            threadId,
+          )
+          .toArray();
+        expect(rows).toEqual(
+          [
+            {
+              key: hostedAiParticipantKey(alice.userId),
+              owner: alice.userId,
+              removed: 1,
+            },
+            {
+              key: hostedAiParticipantKey(bob.userId),
+              owner: bob.userId,
+              removed: 0,
+            },
+          ].sort((a, b) => a.key.localeCompare(b.key)),
+        );
+      },
+    );
+  });
 });

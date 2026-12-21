@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import type { Approval } from "../ai/assistant-agent.js";
 import {
+  HOSTED_AI_PARTICIPANT_KEY_PREFIX,
   hostedAiParticipantKey,
   isHostedAiAgentKey,
   isHostedAiIdentity,
@@ -1691,14 +1692,25 @@ export function setParticipantRemoved(
 ): boolean {
   // Removing or restoring @Assistant updates every hosted-AI row for that owner atomically (#5415, #5586).
   if (isHostedAiParticipantKey(key)) {
-    const hostedKeys = hostedAiKeysOf(sql, threadId, owner);
+    const isScoped = key.startsWith(HOSTED_AI_PARTICIPANT_KEY_PREFIX);
+    const keyOwner = isScoped
+      ? key.slice(HOSTED_AI_PARTICIPANT_KEY_PREFIX.length)
+      : undefined;
+    if (
+      isScoped &&
+      (!keyOwner || (owner !== undefined && owner !== keyOwner))
+    ) {
+      return false;
+    }
+    const targetOwner = owner ?? keyOwner;
+    const hostedKeys = hostedAiKeysOf(sql, threadId, targetOwner);
     if (hostedKeys.length === 0) return false;
-    if (owner !== undefined) {
+    if (targetOwner !== undefined) {
       sql.exec(
         "update comment_participants set removed = ? where thread_id = ? and owner = ? and key in (select value from json_each(?))",
         removed ? 1 : 0,
         threadId,
-        owner,
+        targetOwner,
         JSON.stringify(hostedKeys),
       );
     } else {
