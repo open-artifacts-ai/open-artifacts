@@ -66,11 +66,13 @@ final class NativeReaderTests: XCTestCase {
 
   func testConversation() {
     let app = launch()
-    app.buttons["1 ask open"].tap()
+    app.buttons["1 ask"].tap()
     wait(app.buttons["Send answer"])
     app.buttons["Use $4.2M"].tap()
     shot(app, "ask")
     app.buttons["Done"].tap()
+    wait(app.buttons["Asks (2)"])
+    app.buttons["All (3)"].tap()
     let thread = app.buttons["thread-renewal"]
     wait(thread)
     shot(app, "comments")
@@ -89,6 +91,12 @@ final class NativeReaderTests: XCTestCase {
     app.buttons["Resolve"].tap()
     wait(app.buttons["Reopen"])
     shot(app, "resolved")
+    app.buttons["Done"].tap()
+    wait(app.buttons["Resolved (1)"])
+    app.buttons["Resolved (1)"].tap()
+    wait(app.buttons["thread-renewal"])
+    app.buttons["thread-renewal"].tap()
+    wait(app.buttons["Reopen"])
     app.buttons["Reopen"].tap()
     wait(app.buttons["Resolve"])
     shot(app, "reopened")

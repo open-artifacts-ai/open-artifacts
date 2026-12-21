@@ -174,17 +174,26 @@ struct MentionList: View {
 
 struct MentionComposer: View {
   @Bindable var session: ReaderConversation
+  var canUseVoice = true
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     VStack(spacing: 12) {
       VStack(spacing: 4) {
         ZStack(alignment: .topLeading) {
           if session.draft.text.isEmpty {
-            Text("Write a comment").font(.oa(16)).foregroundStyle(OA.muted)
+            Text("Write a comment").font(.body).foregroundStyle(OA.muted)
           }
-          MentionEditor(draft: $session.draft, focus: session.focus, label: "Comment")
-        }.frame(height: 46)
-        HStack(spacing: 8) {
+          MentionEditor(
+            draft: $session.draft,
+            focus: session.focus,
+            label: "Comment",
+            onEditingChanged: { editing in session.composerEditing = editing }
+          )
+        }
+        .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 72 : 52,
+               maxHeight: dynamicTypeSize.isAccessibilitySize ? 140 : 96)
+        HStack(spacing: 4) {
           Button {
             var draft = session.draft
             guard Range(draft.selection, in: draft.text) != nil else { return }
@@ -192,19 +201,53 @@ struct MentionComposer: View {
             draft.replace(draft.selection, with: before.last?.isWhitespace == false ? " @" : "@")
             session.draft = draft
             session.focus += 1
-          } label: { Image(systemName: "at").frame(width: 34, height: 34) }
-            .accessibilityLabel("Mention")
-          Button {
-            session.beforeVoice = session.draft
-            session.sheet = .voice
-          } label: { OAIcon(.mic, size: 20).frame(width: 34, height: 34) }
+          } label: {
+            Image(systemName: "at")
+              .font(.system(size: 17, weight: .medium))
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .accessibilityLabel("Mention")
+          if canUseVoice {
+            Button {
+              session.beforeVoice = session.draft
+              session.sheet = .voice
+            } label: {
+              Image(systemName: "mic")
+                .font(.system(size: 17, weight: .medium))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
             .disabled(session.review != nil)
             .accessibilityLabel("Voice comment")
+          }
           Spacer()
-          OACircleButton(systemImage: "arrow.up", size: 34, label: "Send") {
+          Button {
             Task { await session.send() }
-          }.disabled(session.review != nil || session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                     session.draft.query != nil)
+          } label: {
+            Group {
+              if session.reader.sending {
+                ProgressView()
+                  .tint(OA.accentText)
+              } else {
+                Image(systemName: "arrow.up")
+                  .font(.system(size: 15, weight: .semibold))
+                  .foregroundStyle(OA.accentText)
+              }
+            }
+            .frame(width: 36, height: 36)
+            .background(OA.accent, in: Circle())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Circle())
+          }
+          .buttonStyle(OAPressStyle())
+          .accessibilityLabel(session.reader.sending ? "Sending" : "Send")
+          .disabled(
+            session.reader.sending ||
+            session.review != nil ||
+            session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            session.draft.query != nil
+          )
         }.foregroundStyle(OA.accentFg)
       }
       .padding(10).background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
@@ -226,6 +269,7 @@ struct MentionEditor: UIViewRepresentable {
   @Binding var draft: CommentDraft
   let focus: Int?
   let label: String
+  var onEditingChanged: ((Bool) -> Void)? = nil
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -284,6 +328,14 @@ struct MentionEditor: UIViewRepresentable {
     var updating = false
     var pending: CommentDraft?
     init(_ parent: MentionEditor) { self.parent = parent }
+
+    func textViewDidBeginEditing(_ view: UITextView) {
+      parent.onEditingChanged?(true)
+    }
+
+    func textViewDidEndEditing(_ view: UITextView) {
+      parent.onEditingChanged?(false)
+    }
 
     func textViewDidChange(_ view: UITextView) {
       guard !updating else { return }

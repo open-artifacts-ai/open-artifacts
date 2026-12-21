@@ -1,3 +1,4 @@
+import OpenArtifactsCore
 import XCTest
 import WebKit
 @testable import OpenArtifacts
@@ -90,5 +91,45 @@ final class ReaderSelectionTests: XCTestCase {
     XCTAssertTrue(MentionEditor.fits(NSRange(location: 0, length: 2), length: length))
     XCTAssertFalse(MentionEditor.fits(NSRange(location: NSNotFound, length: 1), length: length))
     XCTAssertFalse(MentionEditor.fits(NSRange(location: 2, length: Int.max), length: length))
+  }
+
+  func testRevealScrollsQuoteAboveSheetClearance() async throws {
+    let web = ReaderWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), configuration: WKWebViewConfiguration())
+    web.additionalBottomInset = 380
+    web.applyBottomInset()
+    XCTAssertGreaterThanOrEqual(web.scrollView.contentInset.bottom, 380)
+
+    let selection = ReaderSelection()
+    selection.demoVersion = 4
+    selection.view = web
+
+    let spacer = String(repeating: "<p style='height:90px'>Filler paragraph for scroll clearance.</p>", count: 14)
+    let html = """
+      <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+      <body style="margin:0;padding:16px">
+        \(spacer)
+        <p id="target">Intro context <span id="q">Net retention reached 124%.</span> Closing context.</p>
+        \(spacer)
+      </body>
+      """
+    try await ReaderExample.loadHTML(html, in: web)
+
+    let quote = try XCTUnwrap(ReaderQuote(
+      exact: "Net retention reached 124%.",
+      prefix: "Intro context ",
+      suffix: " Closing context.",
+      version: 4
+    ))
+    let revealed = await selection.reveal(quote, clearanceFraction: 0.52, reduceMotion: true)
+    XCTAssertTrue(revealed)
+
+    let topValue = try await web.evaluateJavaScript(
+      "document.getElementById('q').getBoundingClientRect().top",
+      in: nil,
+      contentWorld: ReaderSelection.world
+    )
+    let top = try XCTUnwrap(topValue as? Double)
+    XCTAssertGreaterThanOrEqual(top, 0)
+    XCTAssertLessThan(top, 400, "Highlighted quote should sit in the unobstructed top band above the sheet (#1865)")
   }
 }
