@@ -492,6 +492,7 @@ export {
   applyReviewedAttachment,
 } from "./attachment-change.js";
 
+export { watchCommitGuard } from "./watch-review.js";
 export { signatureCommitGuard } from "./signature-review.js";
 export {
   reviewedTrashTarget,
