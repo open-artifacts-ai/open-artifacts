@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.601.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.600.0...v0.601.0) (2026-12-21)
+
+
+### Features
+
+* **ios:** Inbox, Library & Agents Web UX parity and native .searchable ([#5493](https://github.com/open-artifacts-ai/open-artifacts/issues/5493) Slice 2) ([#5568](https://github.com/open-artifacts-ai/open-artifacts/issues/5568)) ([a24ed97](https://github.com/open-artifacts-ai/open-artifacts/commit/a24ed97258eba2d312b5f8f42cdf3a246bc16225))
+
 ## [0.600.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.599.0...v0.600.0) (2026-12-21)
 
 
