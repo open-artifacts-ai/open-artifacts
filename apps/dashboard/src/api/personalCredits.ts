@@ -15,18 +15,25 @@ export function creditAmount(microUsd: number) {
   return display.format(microUsd / MICRO_USD_PER_AI_CREDIT);
 }
 
+export function personalCreditScope(
+  me: Me | null | undefined,
+  enabled: boolean,
+) {
+  const tier = me?.instance.billing?.tier;
+  return !!(
+    enabled &&
+    me?.instance.hosted &&
+    (tier === "team" || tier === "business")
+  );
+}
+
 // Keep the private allowance separate from the billing ledger, even for
 // owners. A failed or disabled read must never fall back to another balance.
 export function usePersonalCredits(me: Me | null | undefined, active = true) {
   const on = useFlag("ai.member_credits");
   const hostedAi = useFlag("agents.hosted_ai");
   const tier = me?.instance.billing?.tier;
-  const scoped = !!(
-    hostedAi &&
-    on &&
-    me?.instance.hosted &&
-    (tier === "team" || tier === "business")
-  );
+  const scoped = personalCreditScope(me, hostedAi && on);
   const enabled =
     active &&
     scoped &&
@@ -131,4 +138,19 @@ export function useTurnRefusal(
     if (refused && !current) reset();
   }, [refused, current, reset]);
   return refused && current;
+}
+
+// This is a label, never a gate on sending an ordinary comment.
+export function mentionCreditLabel({
+  personal,
+}: TurnCredits): string | null | undefined {
+  if (!personal.scoped) return;
+  const { enabled, balance } = personal;
+  if (!enabled) return null;
+  if (balance.isError) return "Credits unavailable";
+  if (!balance.data) return "Checking your credits…";
+  const { availableMicroUsd, reservedMicroUsd, workspaceLimited } =
+    balance.data;
+  const held = !availableMicroUsd && reservedMicroUsd > 0 && !workspaceLimited;
+  return `Your credits · ${creditAmount(availableMicroUsd)} available${held ? " · Reserved" : ""}`;
 }
