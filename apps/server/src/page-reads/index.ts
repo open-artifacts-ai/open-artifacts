@@ -486,3 +486,9 @@ export {
   reviewedPlacementGuard,
   withdrawReviewedAsk,
 } from "./ask-change.js";
+
+export {
+  reviewedAttachment,
+  applyReviewedAttachment,
+  attachmentTarget,
+} from "./attachment-change.js";
