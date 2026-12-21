@@ -1,9 +1,16 @@
 // #2577 slice 2: Add a teammate, "Who asked what", and the share tick box.
 import { type Me, R, viewerPath } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FirstSetupAsk } from "../src/library/FirstSetupAsk";
 import { teammatesHandlers } from "../src/mockTeammates";
 import { whenText } from "../src/settings/AskHistory";
 import { installClock, settle } from "./clock";
@@ -14,6 +21,7 @@ import {
   mount,
   mountHosted,
   server,
+  wrapper,
 } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -428,12 +436,9 @@ describe("First setup: one question", () => {
     { id: "u_dev", name: "Dev Patel", initials: "DP" },
     { id: "u_ana", name: "Ana Ruiz", initials: "AR" },
   ];
-  // library.header_v2 (GA) has the Library read /me/teammates itself for its
-  // Team tab (#4163); pin it off so these see only the first-setup card's reads.
   const member = (m: Me): Me => ({
     ...m,
     user: { ...m.user, role: "member" },
-    flags: { ...m.flags, "library.header_v2": false },
   });
   const onboarding = (over: object = {}) =>
     http.get("*/api/v1/onboarding", () =>
@@ -473,8 +478,25 @@ describe("First setup: one question", () => {
   const mountIt = (over: object = {}, people = PEOPLE) =>
     mountHosted("/", true, member, base(over, people));
 
+  const mountCardOnly = (extra: Parameters<typeof server.use> = []) => {
+    server.use(
+      ...extra,
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json(
+          member({
+            ...fixtures.me,
+            instance: { ...fixtures.me.instance, hosted: true },
+          }),
+        ),
+      ),
+      ...createHandlers({ hosted: true, events }),
+      ...events.handlers,
+    );
+    return render(<FirstSetupAsk />, { wrapper });
+  };
+
   it("asks once with the design's three answers, starting on Only people I choose", async () => {
-    mountIt();
+    mountCardOnly(base());
     const c = await waitFor(() => {
       expect(card()).not.toBeNull();
       return card() as HTMLElement;
@@ -503,9 +525,9 @@ describe("First setup: one question", () => {
   it.each([
     ["listensAsked true", { listensAsked: true }],
     ["listensAsked absent (old server)", { listensAsked: undefined }],
-  ])("the Library makes no /me/teammates request: %s", async (_n, over) => {
+  ])("FirstSetupAsk makes no /me/teammates request: %s", async (_n, over) => {
     const gets = calls("GET");
-    mountIt(over);
+    mountCardOnly(base(over));
     await waitFor(() =>
       expect(gets.some((c) => c.path === "/api/v1/onboarding")).toBe(true),
     );
@@ -515,7 +537,7 @@ describe("First setup: one question", () => {
 
   it("no teammates request until Yes is chosen; a refused one is asked once and never again", async () => {
     const gets = calls("GET");
-    mountHosted("/", true, member, [
+    mountCardOnly([
       http.get("*/api/v1/me/teammates", () =>
         HttpResponse.json(
           { error: { code: "not_found", message: "x" } },

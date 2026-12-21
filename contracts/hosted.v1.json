@@ -826,10 +826,7 @@
     },
     "DELETE /api/v1/me/inbox/filters/:id": {
       "auth": "user",
-      "interactive": true,
-      "runtimeFlags": [
-        "inbox.search_v2"
-      ]
+      "interactive": true
     },
     "DELETE /api/v1/me/inbox/mutes": {
       "auth": "user",
@@ -1273,16 +1270,10 @@
       "auth": "user"
     },
     "GET /api/v1/inbox/facets": {
-      "auth": "user",
-      "runtimeFlags": [
-        "inbox.search_v2"
-      ]
+      "auth": "user"
     },
     "GET /api/v1/inbox/search": {
-      "auth": "user",
-      "runtimeFlags": [
-        "inbox.search_v2"
-      ]
+      "auth": "user"
     },
     "GET /api/v1/integrations/github/app": {
       "action": "github.manage",
@@ -1353,10 +1344,7 @@
       "auth": "user"
     },
     "GET /api/v1/me/inbox/filters": {
-      "auth": "user",
-      "runtimeFlags": [
-        "inbox.search_v2"
-      ]
+      "auth": "user"
     },
     "GET /api/v1/me/inbox/mutes": {
       "auth": "user"
@@ -1681,10 +1669,7 @@
     },
     "PATCH /api/v1/me/inbox/filters/:id": {
       "auth": "user",
-      "interactive": true,
-      "runtimeFlags": [
-        "inbox.search_v2"
-      ]
+      "interactive": true
     },
     "PATCH /api/v1/me/push/subscriptions/:id": {
       "auth": "user",
@@ -2210,17 +2195,11 @@
     },
     "POST /api/v1/me/inbox/bulk": {
       "auth": "user",
-      "interactive": true,
-      "runtimeFlags": [
-        "inbox.search_v2"
-      ]
+      "interactive": true
     },
     "POST /api/v1/me/inbox/filters": {
       "auth": "user",
-      "interactive": true,
-      "runtimeFlags": [
-        "inbox.search_v2"
-      ]
+      "interactive": true
     },
     "POST /api/v1/me/inbox/mutes": {
       "auth": "user",
@@ -2803,25 +2782,13 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "docs.suggesting_and_ask_bar": {
-      "defaultEnabled": true,
-      "tier": "ga"
-    },
     "folders.bulk_mcp_move": {
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "folders.enabled": {
-      "defaultEnabled": true,
-      "tier": "ga"
-    },
     "folders.project_links": {
       "defaultEnabled": false,
       "tier": "internal"
-    },
-    "inbox.search_v2": {
-      "defaultEnabled": true,
-      "tier": "ga"
     },
     "inbox.slide_over_tray": {
       "defaultEnabled": false,
@@ -2829,10 +2796,6 @@
     },
     "labs.early_access": {
       "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "library.header_v2": {
-      "defaultEnabled": true,
       "tier": "internal"
     },
     "library.pins": {

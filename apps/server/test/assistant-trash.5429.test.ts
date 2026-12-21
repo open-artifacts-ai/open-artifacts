@@ -43,7 +43,7 @@ async function pair(hosted = false) {
   const e = {
     ...env,
     FLAG_OVERRIDES:
-      "ai.workspace_reads=true,folders.enabled=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
+      "ai.workspace_reads=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
     HOSTED: hosted ? "1" : undefined,
     TIER: hosted ? "team" : undefined,
   } as Env;
@@ -716,7 +716,6 @@ for (const hosted of [false, true])
       expect(await inbox(stranger)).toEqual([]);
       const flags = f.e.FLAG_OVERRIDES ?? "";
       for (const key of flags.split(",")) {
-        if (!folder && key.startsWith("folders.")) continue;
         f.e.FLAG_OVERRIDES = flags.replace(key, key.replace("true", "false"));
         expect(
           turnCatalog(f.ctx, await runtimeFlags(f.e, f.user), []).allowed.has(

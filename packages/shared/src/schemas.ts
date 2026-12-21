@@ -253,15 +253,13 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
     folderId: z.string().optional(),
     /**
      * #1499 Slice 2A: slash-separated path of an existing non-sealed folder
-     * (e.g. "Engineering/RFCs") in the target space. Create only; ignored/404
-     * when `folders.enabled` is off. Never resolves sealed folders.
+     * (e.g. "Engineering/RFCs") in the target space. Create only. Never resolves sealed folders.
      */
     folderPath: z.string().max(500).optional(),
     /**
-     * #1499 Slice 2A: when true on create (without folderId/folderPath) and
-     * `folders.enabled` is on, automatically file into the best-matching
-     * non-sealed folder in the target space when confidence is sufficient.
-     * Strictly never files into sealed folders.
+     * #1499 Slice 2A: when true on create (without folderId/folderPath),
+     * automatically file into the best-matching non-sealed folder in the target
+     * space when confidence is sufficient. Strictly never files into sealed folders.
      */
     autoFile: z.boolean().optional(),
     /**
@@ -533,7 +531,7 @@ export const ArtifactSummarySchema = z.object({
   slug: z.string().optional(),
   /** #3997: slugged artifact path `/@<handle>/<slug>` when owner has a handle and artifacts.slug_urls is on. */
   slugUrl: z.string().optional(),
-  /** #1499 Slice 2A: the page's live folder (rule 10: only when folders.enabled is on and caller has folder access). */
+  /** #1499 Slice 2A: the page's live folder (rule 10: only when caller has folder access). */
   folder: FolderSummarySchema.optional(),
   /** #1499 Slice 2A: visible folder breadcrumb from the highest folder the caller can open down to `folder`. */
   folderBreadcrumb: z.array(FolderSummarySchema).optional(),
@@ -2751,9 +2749,9 @@ export const EditDocBodySchema = z.strictObject({
   ops: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
   expectedVersion: z.number().int().min(1).optional(),
   /**
-   * #4142: when true (gated behind Quonfig `docs.suggesting_and_ask_bar`),
-   * writes tracked `suggestionInsert` / `suggestionDelete` marks instead of
-   * direct edits and creates paired Comments sidebar cards for Accept / Reject.
+   * #4142: when true, writes tracked `suggestionInsert` / `suggestionDelete`
+   * marks instead of direct edits and creates paired Comments sidebar cards
+   * for Accept / Reject.
    */
   suggest: z.boolean().optional(),
 });

@@ -466,13 +466,10 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const reads = useFlag("ai.workspace_reads");
   const { ask } = card;
   const design = useFlag("design.enabled");
-  const folders = useFlag("folders.enabled");
   const signing = useFlag("artifacts.esigning");
   const attachments = useFlag("artifacts.attachments");
   const review =
-    card.kind === "assistant_trash" &&
-    reads &&
-    (folders || !card.trashReview?.operation.endsWith("folder"))
+    card.kind === "assistant_trash" && reads
       ? card.trashReview
       : card.kind === "assistant_signature" && reads && signing
         ? card.signatureReview

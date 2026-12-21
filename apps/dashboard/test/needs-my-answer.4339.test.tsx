@@ -125,7 +125,7 @@ describe("Folder view, every depth", () => {
   ) => {
     server.use(
       ...createHandlers({
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        seedFolders: true,
       }),
     );
     server.use(
@@ -219,7 +219,7 @@ describe("Folder view, every depth", () => {
         HttpResponse.json({
           ...fixtures.me,
           user: { ...fixtures.me.user, role: "guest" },
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+          flags: { ...DEFAULT_RUNTIME_FLAGS },
         }),
       ),
     );

@@ -434,7 +434,6 @@ export function ShareV2({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
-  const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
   const slugEnabled = useFlag("artifacts.slug_urls");
   const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
@@ -443,10 +442,9 @@ export function ShareV2({
     id,
     people && !memoryLocked,
   );
-  const inheritedRows =
-    foldersEnabled && people
-      ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
-      : [];
+  const inheritedRows = people
+    ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
+    : [];
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
@@ -974,7 +972,7 @@ export function ShareV2({
               ))}
             </div>
 
-            {foldersEnabled && people && inheritedShares.hasNextPage && (
+            {people && inheritedShares.hasNextPage && (
               <Button
                 type="button"
                 variant="outline"
