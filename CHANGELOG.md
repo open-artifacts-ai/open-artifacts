@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.608.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.607.0...v0.608.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** review prepaid credit assignments in Plan and billing ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5594](https://github.com/open-artifacts-ai/open-artifacts/issues/5594)) ([a5bc0b8](https://github.com/open-artifacts-ai/open-artifacts/commit/a5bc0b8270cd7b669a402bd1b79d5b48b7e27bde))
+* **ai:** send private comment credit denials only to the requesting member ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5600](https://github.com/open-artifacts-ai/open-artifacts/issues/5600)) ([8424261](https://github.com/open-artifacts-ai/open-artifacts/commit/84242610e1969706402119ae050451d96bdbea7f))
+
+
+### Bug Fixes
+
+* **ai:** preserve saved answers and watches on member credit refusals ([#5579](https://github.com/open-artifacts-ai/open-artifacts/issues/5579)) ([#5605](https://github.com/open-artifacts-ai/open-artifacts/issues/5605)) ([d711fd6](https://github.com/open-artifacts-ai/open-artifacts/commit/d711fd679df550a8d81f7d3953706965d6278bbf))
+
 ## [0.607.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.606.0...v0.607.0) (2026-12-21)
 
 
