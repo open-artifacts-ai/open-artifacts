@@ -1,11 +1,19 @@
 import { readFileSync } from "node:fs";
 import { R } from "@oa/shared";
 import type { Page } from "@playwright/test";
+import { freshSignInUrl } from "./bus-confirm";
 import { APP, artifactFrame, expect, publishViaApi } from "./fixtures";
 import { mcpWithToken } from "./mcp-client";
 
 // Test agents have no verified presence. Filter on the Asks themselves.
 export const filtered = "/inbox?scope=needs_you&q=type%3Aask+is%3Aopen";
+
+export async function openFilteredInbox(page: Page, email: string) {
+  await page.goto(freshSignInUrl(email, filtered));
+  // Search can return before /me. The bell mounts once the same /me response
+  // that enables the tray has rendered. Earlier clicks follow full-page links.
+  await expect(page.locator("[data-for-you-bell]").first()).toBeAttached();
+}
 
 type Ask = { id: string; title: string; threadId: string; commentId: string };
 function memoPage(pat: string, title: string) {

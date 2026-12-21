@@ -95,14 +95,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct SettingsView: View {
   @State var model: SettingsModel
   @Environment(StudioEnvironment.self) private var env
+  @State private var path: [StudioRoute] = []
 
   var body: some View {
-    VStack(spacing: 0) {
-      StudioHeader(title: "Settings", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-        if let pill = model.headerPill { OAPill(text: pill.text, tone: pill.tone) }
-      } bottom: {
-        EmptyView()
-      }
+    NavigationStack(path: $path) {
       ScrollView {
         VStack(spacing: 11) {
           notificationsCard
@@ -117,15 +113,30 @@ struct SettingsView: View {
         .padding(.bottom, 18)
       }
       .refreshable { await refresh() }
-      StudioTabBar()
+      .background(OA.bg.ignoresSafeArea())
+      .navigationTitle("Settings")
+      .navigationBarTitleDisplayMode(.large)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+      }
+      .navigationDestination(for: StudioRoute.self) { route in
+        route.destination(env: env)
+      }
     }
-    .background(OA.bg.ignoresSafeArea())
     .task { await refresh() }
   }
 
   private var notificationsCard: some View {
     OACard {
-      SectionLabel(text: "Notifications")
+      HStack(spacing: 8) {
+        SectionLabel(text: "Notifications")
+        Spacer(minLength: 8)
+        if let pill = model.headerPill {
+          OAPill(text: pill.text, tone: pill.tone)
+        }
+      }
       HStack(spacing: 8) {
         VStack(alignment: .leading, spacing: 2) {
           Text("iPhone Push Alerts").font(.oa(14, .semibold)).foregroundStyle(OA.text)
@@ -134,7 +145,7 @@ struct SettingsView: View {
         Spacer(minLength: 8)
         pushControl
       }
-      Divider().overlay(OA.sep)
+      OAHairline()
       if let prefs = model.prefs {
         Text("Notify me about").font(.oa(13, .semibold)).foregroundStyle(OA.text)
         Text(NotifyLevel.summary)
@@ -170,7 +181,7 @@ struct SettingsView: View {
             .accessibilityAddTraits(on ? .isSelected : [])
           }
         }
-        Divider().overlay(OA.sep)
+        OAHairline()
         HStack {
           Text("Quiet Hours").font(.oa(13)).foregroundStyle(OA.text)
           Spacer()

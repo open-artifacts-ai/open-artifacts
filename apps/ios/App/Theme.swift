@@ -18,7 +18,17 @@ enum OA {
   static let surface2 = dyn(0xF5F6F8, 0x2C2C2E)
   static let fill = dyn(0x787880, 0x787880, la: 0.12, da: 0.28)
   static let sep = dyn(0x3C3C43, 0x545458, la: 0.14, da: 0.55)
+  /// Stronger divider color used when Increase Contrast is enabled.
+  static let sepHighContrast = dyn(0x3C3C43, 0x8E8E93, la: 0.38, da: 0.78)
   static let chrome = dyn(0xF9F9FB, 0x1C1C1E, la: 0.88, da: 0.88)
+
+  static func dividerColor(for contrast: ColorSchemeContrast) -> Color {
+    contrast == .increased ? sepHighContrast : sep
+  }
+
+  static func dividerWidth(for contrast: ColorSchemeContrast) -> CGFloat {
+    contrast == .increased ? 1 : hairline
+  }
   static let text = dyn(0x15181C, 0xF3F5F8)
   static let text2 = dyn(0x454C56, 0xB8BFC9)
   static let muted = dyn(0x6E7682, 0x8E8E93)

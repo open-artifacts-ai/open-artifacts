@@ -5,6 +5,7 @@ import { expect, test } from "./fixtures";
 import {
   fallbacks,
   filtered,
+  openFilteredInbox,
   resizeComments,
   review,
   reviewQueue,
@@ -18,13 +19,6 @@ test.afterEach(async ({ page }) => {
   // A last answer invalidates /me and search even when the tray is gone.
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
-
-async function openFilteredInbox(page: Page, email: string) {
-  await page.goto(freshSignInUrl(email, filtered));
-  // Search can return before /me. The bell mounts once the same /me response
-  // that enables the tray has rendered. Earlier clicks follow full-page links.
-  await expect(page.locator("[data-for-you-bell]").first()).toBeAttached();
-}
 
 async function openQueue(page: Page, member: { pat: string; email: string }) {
   const asks = await trayAsks(member.pat);

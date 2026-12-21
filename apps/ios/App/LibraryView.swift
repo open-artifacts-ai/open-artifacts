@@ -9,6 +9,11 @@ struct LibraryView: View {
   @Bindable var model: LibraryModel
   @Environment(StudioEnvironment.self) private var env
   @State private var path: [StudioRoute]
+  @State private var searchFocused = false
+
+  private var searchActive: Bool {
+    searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   init(model: LibraryModel, initialPath: [StudioRoute] = []) {
     self.model = model
@@ -24,7 +29,6 @@ struct LibraryView: View {
           legacyLibrary
         }
       }
-      .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: StudioRoute.self) { route in
         route.destination(env: env)
       }
@@ -32,57 +36,67 @@ struct LibraryView: View {
   }
 
   private var legacyLibrary: some View {
-    VStack(spacing: 0) {
-      StudioHeader(title: "Library", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-        FilterMenu(format: $model.format) { Task { await model.search() } }
-      } bottom: {
-        SearchField(text: $model.query, prompt: "Search artifacts and folders",
-                    onSubmit: { Task { await model.search() } })
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        SearchField(
+          text: $model.query,
+          prompt: "Search artifacts and folders",
+          onFocus: { searchFocused = $0 },
+          onSubmit: { Task { await model.search() } }
+        )
+        content
       }
-      content
-      StudioTabBar()
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+      .padding(.bottom, 18)
     }
+    .refreshable { await model.load() }
     .background(OA.bg.ignoresSafeArea())
+    .navigationTitle("Library")
+    .navigationBarTitleDisplayMode(.large)
+    .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        FilterMenu(format: $model.format) { Task { await model.search() } }
+      }
+    }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: .library)
+    }
+    .onAppear { env.setSearching(searchActive, for: .library) }
+    .onDisappear { searchFocused = false }
     .task { if model.state == .idle { await model.load() } }
   }
 
   @ViewBuilder private var content: some View {
     switch model.state {
     case .idle, .loading:
-      ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      ProgressView().frame(maxWidth: .infinity).padding(.top, 64)
     case .failed(let message) where model.recent.isEmpty && model.folders.isEmpty:
-      ScrollView {
-        StateMessage(
-          systemImage: "wifi.exclamationmark", title: "Couldn't load your library", message: message,
-          tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
-        )
-      }
+      StateMessage(
+        systemImage: "wifi.exclamationmark", title: "Couldn't load your library", message: message,
+        tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
+      )
     default:
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          if !model.visibleFolders.isEmpty {
-            SectionLabel(text: "Folders")
-            FolderStrip(folders: model.visibleFolders)
-          }
-          HStack {
-            SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
-            Spacer()
-            SortMenu(order: model.sort, select: model.sort(by:))
-          }
-          if model.recent.isEmpty {
-            Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
-              .font(.oa(13.5))
-              .foregroundStyle(OA.text2)
-              .padding(.top, 8)
-          } else {
-            ArtifactGrid(items: model.recent, backTitle: "Library", cursor: model.nextCursor, more: model.loadMore)
-          }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 18)
+      if !model.visibleFolders.isEmpty {
+        SectionLabel(text: "Folders")
+        FolderStrip(folders: model.visibleFolders)
       }
-      .refreshable { await model.load() }
+      HStack {
+        SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
+        Spacer()
+        SortMenu(order: model.sort, select: model.sort(by:))
+      }
+      if model.recent.isEmpty {
+        Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
+          .font(.oa(13.5))
+          .foregroundStyle(OA.text2)
+          .padding(.top, 8)
+      } else {
+        ArtifactGrid(items: model.recent, backTitle: "Library", cursor: model.nextCursor, more: model.loadMore)
+      }
     }
   }
 }
@@ -91,47 +105,54 @@ struct LibraryView: View {
 struct FolderView: View {
   @State var model: FolderModel
   let backTitle: String
-  @Environment(\.dismiss) private var dismiss
+  @Environment(StudioEnvironment.self) private var env
+  @State private var searchFocused = false
+
+  private var searchActive: Bool {
+    searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   var body: some View {
-    VStack(spacing: 0) {
-      navigation
-      HStack(spacing: 10) {
-        SearchField(text: $model.query, prompt: "Search this folder")
-        FilterMenu(format: $model.format, inFolder: true)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        SearchField(text: $model.query, prompt: "Search this folder", onFocus: { searchFocused = $0 })
+          .disabled(model.state != .loaded)
+        switch model.state {
+        case .idle, .loading:
+          message {
+            FolderLoadingRing()
+            Text("Loading folder")
+          }
+        case .failed:
+          message {
+            OAIcon(.folder, size: 15).foregroundStyle(OA.muted)
+            Text("Couldn't open this folder").bold().foregroundStyle(OA.text)
+            Text("Check your connection and try again.")
+            Button("Try again") { Task { await model.load() } }.buttonStyle(OAButtonStyle(size: .small))
+          }
+        case .loaded:
+          children
+        }
       }
       .padding(.horizontal, 16)
-      .padding(.top, 12)
-      .padding(.bottom, 8)
-      .disabled(model.state != .loaded)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          switch model.state {
-          case .idle, .loading:
-            message {
-              FolderLoadingRing()
-              Text("Loading folder")
-            }
-          case .failed:
-            message {
-              OAIcon(.folder, size: 15).foregroundStyle(OA.muted)
-              Text("Couldn't open this folder").bold().foregroundStyle(OA.text)
-              Text("Check your connection and try again.")
-              Button("Try again") { Task { await model.load() } }.buttonStyle(OAButtonStyle(size: .small))
-            }
-          case .loaded:
-            children
-          }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 18)
-      }
-      .refreshable { await model.load() }
-      StudioTabBar()
+      .padding(.top, 8)
+      .padding(.bottom, 18)
     }
+    .refreshable { await model.load() }
     .background(OA.bg.ignoresSafeArea())
-    .toolbar(.hidden, for: .navigationBar)
+    .navigationTitle(model.folder.name)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        FilterMenu(format: $model.format, inFolder: true)
+          .disabled(model.state != .loaded)
+      }
+    }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: env.tab)
+    }
+    .onAppear { env.setSearching(searchActive, for: env.tab) }
+    .onDisappear { searchFocused = false }
     .task {
       guard model.state == .idle else { return }
       if LaunchOptions.demoMode && model.folder.id == "f-oa" && !model.isFiltering {
@@ -145,35 +166,6 @@ struct FolderView: View {
       }
       await model.load()
     }
-  }
-
-  private var navigation: some View {
-    GeometryReader { proxy in
-      let width = max(0, proxy.size.width - 40)
-      let side = width / (backTitle == "Library" ? 3.8 : 3)
-      HStack(spacing: 8) {
-        Button { dismiss() } label: {
-          ViewThatFits(in: .horizontal) {
-            Text("‹ " + backTitle).fixedSize()
-            Text("‹")
-          }
-          .oaText(13, 550)
-          .foregroundStyle(OA.accentFg)
-          .frame(width: side, height: 44, alignment: .leading)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Back to " + backTitle)
-        Text(model.folder.name).oaText(14, 700).foregroundStyle(OA.text)
-          .lineLimit(1).frame(width: width - 2 * side)
-          .accessibilityAddTraits(.isHeader)
-          .contextMenu { Text(model.folder.name) }
-      }
-      .padding(.horizontal, 12)
-    }
-    .frame(height: 44)
-    .background(OA.chrome, ignoresSafeAreaEdges: [])
-    .overlay(alignment: .bottom) { OAHairline() }
   }
 
   @ViewBuilder private var children: some View {
@@ -291,7 +283,7 @@ struct SearchField: View {
   }
 }
 
-/// The zero-row Filter control (#4391): a menu, no filter rows on the page.
+/// The zero-row Filter control (#4391): a native toolbar menu.
 struct FilterMenu: View {
   @Binding var format: String?
   var inFolder = false
@@ -305,14 +297,11 @@ struct FilterMenu: View {
         }
       }
     } label: {
-      Text(format.map { "\(Presentation.formatLabel($0)) \u{25BE}" } ?? "Filter \u{25BE}")
-        .font(.oa(12, .semibold))
-        .foregroundStyle(inFolder && format != nil ? OA.accentFg : OA.text)
-        .padding(.horizontal, inFolder ? 10 : 12)
-        .frame(height: inFolder ? 30 : 28)
-        .background(inFolder && format != nil ? OA.accentSoft : OA.surface,
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
+      HStack(spacing: 4) {
+        Image(systemName: "line.3.horizontal.decrease")
+        Text(format.map(Presentation.formatLabel) ?? "Filter")
+      }
+      .foregroundStyle(format != nil ? OA.accentFg : OA.text)
     }
     .onChange(of: format) { onChange?() }
     .accessibilityLabel("Filter")

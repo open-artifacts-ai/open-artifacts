@@ -194,7 +194,7 @@ struct ReaderSurface<Canvas: View>: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       .background(OA.surface.ignoresSafeArea())
-      .toolbar(.hidden, for: .navigationBar)
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar(.hidden, for: .tabBar)
       .onAppear { flow = nil; session.sheet = nil; selection.reset() }
     } else {
@@ -205,13 +205,8 @@ struct ReaderSurface<Canvas: View>: View {
   private var permittedReader: some View {
     ZStack(alignment: .bottom) {
       VStack(spacing: 0) {
-        if let actions = model.actions, model.workspace?.features.readerActions == true {
-          ReaderNavigation(model: model, backTitle: backTitle, selection: selection, session: session) {
-            flow = ReaderActionSession(actions: actions, step: $0)
-          }
+        if model.actions != nil, model.workspace?.features.readerActions == true {
           ReaderVersionNotice(model: model)
-        } else {
-          navigation
         }
         ZStack(alignment: .bottom) {
           canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -266,7 +261,11 @@ struct ReaderSurface<Canvas: View>: View {
     .onChange(of: model.workspace?.features.readerActions) { _, enabled in
       if enabled == false { flow = nil; session.sheet = nil }
     }
-    .toolbar(.hidden, for: .navigationBar)
+    .modifier(ReaderNavigationToolbar(model: model, selection: selection, session: session) { step in
+      if let actions = model.actions {
+        flow = ReaderActionSession(actions: actions, step: step)
+      }
+    })
     .toolbar(.hidden, for: .tabBar)
     .onChange(of: session.sheet) { _, _ in
       session.notice = nil
@@ -287,31 +286,6 @@ struct ReaderSurface<Canvas: View>: View {
       model.sheetTab = .decisions
       session.sheet = .comments
     }
-  }
-
-  private var navigation: some View {
-    HStack(spacing: 8) {
-      Button { dismiss() } label: {
-        HStack(spacing: 0) {
-          Image(systemName: "chevron.left")
-          Text(backTitle).lineLimit(1)
-        }
-        .frame(width: 78, height: 44, alignment: .leading)
-      }
-      VStack(spacing: 0) {
-        Text(model.title).font(.oa(14, .bold)).foregroundStyle(OA.text).lineLimit(1)
-        if model.version > 0 { Text(Presentation.versionLabel(model.version)).font(.oa(12)) }
-      }.frame(maxWidth: .infinity)
-      HStack(spacing: 0) {
-        if let page = env.pageURL(artifactId: model.artifactId) {
-          ShareLink(item: page) { OAIcon(.share, size: 20).frame(width: 44, height: 44) }
-            .accessibilityLabel("Share")
-        }
-      }.frame(width: 78, alignment: .trailing)
-    }
-    .font(.oa(15, .medium)).foregroundStyle(OA.accentFg)
-    .padding(.horizontal, 10).frame(height: 44)
-    .background(OA.chrome).overlay(alignment: .bottom) { OAHairline() }
   }
 
   @ViewBuilder private var canvas: some View {
@@ -402,8 +376,12 @@ struct ReaderSurface<Canvas: View>: View {
       session.sheet = nil
     }
     @Bindable var model = model
-    OASegmented(items: [.init(tag: ReaderModel.SheetTab.comments, title: "Comments"),
-                        .init(tag: .decisions, title: "Decisions")], selection: $model.sheetTab)
+    Picker("Sheet section", selection: $model.sheetTab) {
+      Text("Comments").tag(ReaderModel.SheetTab.comments)
+      Text("Decisions").tag(ReaderModel.SheetTab.decisions)
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
     if case .failed(let reason) = model.commentsState {
       Text(reason).foregroundStyle(OA.danger)
       Button("Try again") { Task { await model.loadComments() } }

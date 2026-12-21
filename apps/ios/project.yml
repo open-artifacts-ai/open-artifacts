@@ -51,7 +51,6 @@ targets:
         NSCameraUsageDescription: Open Artifacts uses the camera when you take a photo or scan a document to upload.
         NSMicrophoneUsageDescription: Open Artifacts uses the microphone when you dictate a comment.
         NSSpeechRecognitionUsageDescription: Open Artifacts turns your dictated comments into text, on your iPhone when it can.
-        UIDesignRequiresCompatibility: true
         UILaunchScreen:
           UIColorName: ""
         UIRequiredDeviceCapabilities:
@@ -90,7 +89,6 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDevelopmentRegion: en
         AppIdentifierPrefix: $(AppIdentifierPrefix)
-        UIDesignRequiresCompatibility: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
