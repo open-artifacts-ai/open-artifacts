@@ -141,6 +141,28 @@
     pointer-events: none;
   }
 
+  .oa-mcp-setup [data-slot="tab-rule"] {
+    margin-bottom: -5px;
+    box-shadow: none;
+    background:
+      linear-gradient(var(--color-border), var(--color-border)) left bottom 5px
+      / 100% 1px no-repeat;
+  }
+
+  .oa-mcp-setup [role="tablist"] {
+    padding-block: 5px;
+  }
+
+  .oa-mcp-setup [data-slot="tabs-trigger"]::before {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+
+  .oa-mcp-setup [data-slot="tabs-trigger"]:disabled::before {
+    pointer-events: none;
+  }
+
   .oa-mcp-setup [data-slot="input"] {
     display: none;
   }
