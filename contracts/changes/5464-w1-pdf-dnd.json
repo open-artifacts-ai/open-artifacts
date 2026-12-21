@@ -1,7 +1,8 @@
 {
   "compatibility": "compatible",
-  "tests": "Both flags are GA on in prod since 2026-12-10/11; removing them keeps 100% of ON behavior. Shared (flags, schemas), server (flags, flags.evaluator, pdf-export, content-host.sandbox, json-shapes.snapshot, mcp.tools), dashboard (print-pdf, library-dnd-context-menu, library-dnd-native-ghost, library, folders-ui, share-outside-off, library-header-v2, upload-dropzone-4332, folder-library-parity-4507, context-menu-shortcuts), and iOS reader tests cover the GA behavior.",
+  "tests": "Both flags are GA on in prod since 2026-12-10/11; removing them keeps 100% of ON behavior while preserving all #5479 security invariants on GET /api/v1/ai/pdf/:id. Shared (flags, schemas), server (flags, flags.evaluator, pdf-export, content-host.sandbox, json-shapes.snapshot, mcp.tools, page-reads-module-lint), dashboard (print-pdf, library-dnd-context-menu, folders-ui, library), and iOS reader tests cover the GA behavior.",
   "changes": [
+    "change routes GET /api/v1/ai/pdf/:id",
     "remove runtimeFlags artifacts.pdf_export",
     "remove runtimeFlags library.dnd_context_menu"
   ]

@@ -87,7 +87,9 @@ import {
   mentionToken,
   newProblems,
   nextAskFor,
+  openAsks,
   removeMention,
+  settleCommentForDisplay,
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
@@ -2185,12 +2187,18 @@ function CommentRowContent({
   const problems = allProblems.get(c.id);
   // #3939: a comment that mentions the viewer gets the yellow row.
   const mentionsMe = c.people?.some((p) => p.me);
+  // #5455: suppress stale queued/gone delivery UI when the same linked agent
+  // already replied later in this thread (historical threads).
+  const displayComment = useMemo(
+    () => settleCommentForDisplay(c, thread.comments),
+    [c, thread.comments],
+  );
   // The mentions (each with its delivery) and the thread agents told by a reply, together.
-  const mentioned = (c.mentions ?? []).filter(
+  const mentioned = (displayComment.mentions ?? []).filter(
     (m): m is typeof m & { delivery: NonNullable<typeof m.delivery> } =>
       !!m.delivery,
   );
-  const told = c.notified ?? [];
+  const told = displayComment.notified ?? [];
   const tight = useTightHeader(
     marks && (mentioned.length > 0 || told.length > 0),
   );
@@ -2236,8 +2244,8 @@ function CommentRowContent({
           <div className="break-words" {...roving}>
             <MentionedText
               body={c.body}
-              mentions={mentionsWithPeople(c)}
-              requestFacts={c.requestFacts}
+              mentions={mentionsWithPeople(displayComment)}
+              requestFacts={displayComment.requestFacts}
               guest={api.guest}
               marks={marks}
               createdAt={c.createdAt}
@@ -2251,8 +2259,8 @@ function CommentRowContent({
           <div className={`break-words ${CTXT}`} {...roving}>
             <MentionedText
               body={c.body}
-              mentions={mentionsWithPeople(c)}
-              requestFacts={c.requestFacts}
+              mentions={mentionsWithPeople(displayComment)}
+              requestFacts={displayComment.requestFacts}
               guest={api.guest}
               marks={marks}
               createdAt={c.createdAt}
@@ -2312,7 +2320,7 @@ function CommentRowContent({
             <DeliveryFaces
               mentions={mentioned}
               told={told}
-              requestFacts={c.requestFacts}
+              requestFacts={displayComment.requestFacts}
               createdAt={c.createdAt}
               compact={tight.stage >= 2}
             />
@@ -3340,9 +3348,20 @@ export function CommentsBody({
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
   // Standalone comments exclude only threads actually paired onto a suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
-  const askIds = useMemo(
-    () => new Set(asksForMe([...api.ordered, ...api.orphans])),
+  const forMe = useMemo(
+    () => asksForMe([...api.ordered, ...api.orphans]),
     [api.ordered, api.orphans],
+  );
+  const askIds = useMemo(
+    () =>
+      new Set(
+        openAsks(
+          [...api.ordered, ...api.orphans].filter(
+            (t) => !pairedThreadIds.has(t.id),
+          ),
+        ),
+      ),
+    [api.ordered, api.orphans, pairedThreadIds],
   );
   const filter =
     flat && api.showResolved ? "resolved" : asksOnly ? "asks" : "all";
@@ -3588,7 +3607,6 @@ export function CommentsBody({
     return () => observer.disconnect();
   }, [box, onDisplayedThreads, displayedThreads]);
   useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
-  const forMe = [...askIds];
   const stickyRow =
     compact && !decisions && (forMe.length > 0 || resolvedCount > 0);
   // #2118: one composer at a time: a quote open hides the whole-page box
@@ -3727,7 +3745,7 @@ export function CommentsBody({
           !orphans.length &&
           !(showSuggestions && suggestionCards.length) ? (
           <p className={`${TXT} ${MUTED}`}>
-            {filter === "asks" ? "No asks for you." : "No resolved comments."}
+            {filter === "asks" ? "No open asks." : "No resolved comments."}
           </p>
         ) : none ? (
           flat && api.canComment && !draftOpen ? (

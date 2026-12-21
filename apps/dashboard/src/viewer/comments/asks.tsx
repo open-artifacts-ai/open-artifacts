@@ -287,6 +287,14 @@ export function asksForMe(threads: readonly CommentThread[]): string[] {
     .map((t) => t.id);
 }
 
+/** Open threads containing an ask (unanswered or answered/selected), in the given order. */
+export function openAsks(threads: readonly CommentThread[]): string[] {
+  return threads
+    .filter((t) => t.status === "open")
+    .filter((t) => t.comments.some((c) => Boolean(c.ask)))
+    .map((t) => t.id);
+}
+
 /**
  * The next unanswered ask for the viewer after `fromId`, in page order (whole-page
  * asks, then by position, then earlier text), wrapping. Never `fromId` itself.
@@ -670,16 +678,130 @@ type Problem = {
   fact?: RequestFact;
 };
 
+const sameAnimal = (
+  a?: { id: string; color: number },
+  b?: { id: string; color: number },
+) => !!a && !!b && a.id === b.id && a.color === b.color;
+
+const sameOwner = (m: CommentMention, a: CommentAuthor): boolean =>
+  m.for !== undefined && a.for !== undefined && m.for === a.for;
+
+/**
+ * Defensive guard for historical threads (#5455): true when a later comment
+ * in the same thread was authored by this same linked agent (strict owner and
+ * identity match, never unlinked tokens or naive display-name-only match).
+ */
+export function agentRepliedLater(
+  target: CommentMention,
+  laterComments: readonly CommentT[],
+): boolean {
+  const targetName = target.name.trim().toLowerCase();
+  if (!targetName) return false;
+  const roleTarget = isRoleKey(target.key);
+  if (!roleTarget && !target.linked) return false;
+  return laterComments.some((reply) => {
+    const a = reply.author;
+    if (a?.kind !== "agent" || !a.linked) return false;
+    if (Boolean(target.hosted) !== Boolean(a.hosted)) return false;
+    if (!sameOwner(target, a)) return false;
+    if (roleTarget) {
+      const roleName = a.role?.name?.trim().toLowerCase();
+      return (
+        roleName === targetName ||
+        (!!a.role && a.name.trim().toLowerCase() === targetName)
+      );
+    }
+    const nameMatch =
+      a.name.trim().toLowerCase() === targetName ||
+      a.session?.trim().toLowerCase() === targetName;
+    if (!nameMatch) return false;
+    if ((target.product ?? undefined) !== (a.product ?? undefined))
+      return false;
+    if ((target.appKind ?? undefined) !== (a.appKind ?? undefined))
+      return false;
+    if ((target.animal || a.animal) && !sameAnimal(target.animal, a.animal))
+      return false;
+    return true;
+  });
+}
+
+const isSuppressedByReply = (
+  m: CommentMention,
+  laterComments: readonly CommentT[],
+  fact?: RequestFact,
+): boolean =>
+  fact?.status !== "waiting_owner" &&
+  fact?.status !== "lapsed" &&
+  (m.delivery === "queued" ||
+    m.delivery === "gone" ||
+    fact?.status === "offline") &&
+  laterComments.length > 0 &&
+  agentRepliedLater(m, laterComments);
+
+/**
+ * Normalizes a comment's target delivery states for display (#5455): when a
+ * later comment in the same thread was authored by the same linked agent, stale
+ * queued/gone targets (and stale offline facts) render as `seen` with existing
+ * delivery markup. Returns `c` unchanged when nothing is suppressed.
+ */
+export function settleCommentForDisplay(
+  c: CommentT,
+  threadComments: readonly CommentT[],
+): CommentT {
+  const idx = threadComments.findIndex((x) => x.id === c.id);
+  if (idx < 0 || idx >= threadComments.length - 1) return c;
+  const later = threadComments.slice(idx + 1);
+  const facts = factMap(c.requestFacts);
+  const settledKeys = new Set<string>();
+  let changed = false;
+
+  const mapList = <T extends CommentMention>(
+    list: readonly T[] | undefined,
+  ): T[] | undefined => {
+    if (!list) return undefined;
+    let listChanged = false;
+    const next = list.map((m) => {
+      if (!isSuppressedByReply(m, later, facts.get(m.key))) return m;
+      listChanged = true;
+      changed = true;
+      settledKeys.add(m.key);
+      const { busy: _b, busySince: _bs, busyUntil: _bu, ...rest } = m;
+      return { ...rest, delivery: "seen" as const } as T;
+    });
+    return listChanged ? next : (list as T[]);
+  };
+
+  const mentions = mapList(c.mentions);
+  const notified = mapList(c.notified);
+  if (!changed) return c;
+  const requestFacts = c.requestFacts?.filter(
+    (f) => !(f.status === "offline" && settledKeys.has(f.key)),
+  );
+  return {
+    ...c,
+    ...(mentions ? { mentions } : {}),
+    ...(notified ? { notified } : {}),
+    ...(requestFacts?.length
+      ? { requestFacts }
+      : c.requestFacts
+        ? { requestFacts: undefined }
+        : {}),
+  };
+}
+
 /** Per comment, the problems that are new in it: an agent held or expired in an
     earlier comment of the thread is not told again, only marked. */
 export function newProblems(comments: readonly CommentT[]) {
   const seen = new Set<string>();
   const out = new Map<string, Problem[]>();
-  for (const c of comments) {
+  for (let i = 0; i < comments.length; i++) {
+    const c = comments[i] as CommentT;
+    const later = comments.slice(i + 1);
     const facts = factMap(c.requestFacts);
     const list: Problem[] = [];
     const add = (m: CommentMention, notified: boolean) => {
       const fact = facts.get(m.key);
+      if (isSuppressedByReply(m, later, fact)) return;
       if (!fact && (!m.delivery || !isWait(m.delivery))) return;
       // An offline mention and the reply notification describe the same queue.
       const state =

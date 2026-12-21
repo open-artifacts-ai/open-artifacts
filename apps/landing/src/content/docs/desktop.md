@@ -33,6 +33,10 @@ Under **Startup & tray**, you can start Desktop at login and keep it running in 
 
 ## Update Desktop
 
-Open **Updates** to see your version and select **Check for updates**. Once the download finishes, save your work and choose **Restart to update**.
+Open **Settings → Desktop → Updates** to see your current version and select **Check for updates**.
+
+On signed macOS and Windows builds, Desktop checks the stable release channel automatically over HTTPS about 15 seconds after launch and every 4 hours after that. Before applying an update, Desktop checks platform code signing (and notarization on macOS) and verifies the downloaded file's SHA-512 checksum.
+
+Downloads cache in the background without closing your work or installing silently on quit. Once an update is ready, save your work and choose **Restart to update**. Linux builds update manually from the [download page](/download/).
 
 For app-specific instructions and manual setup, see [Connect agents](/docs/connect-agents/).

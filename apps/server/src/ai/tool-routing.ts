@@ -1,5 +1,6 @@
 import {
   AI_CONNECTORS_FLAG,
+  AI_GUARDED_AUTHORING_FLAG,
   AI_TOOL_SEARCH_FLAG,
   HOSTED_AI_FLAG,
   type RuntimeFlags,
@@ -44,7 +45,11 @@ export function localTools(
 ) {
   return [
     ...authoringTools(
-      hostedAiToolDefinitions(!!ctx.bus, ctx.mention?.key),
+      hostedAiToolDefinitions(
+        !!ctx.bus,
+        ctx.mention?.key,
+        ctx.bus?.replace === true && searchEnabled(flags),
+      ),
       flags,
     ),
     ...(flags ? workspaceReadTools(ctx.env, flags) : []),
@@ -65,12 +70,59 @@ function localCatalog(
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
+    if (t.registry === "memory" && t.name === "save_memory")
+      return searchEnabled(flags) && flags["memory.enabled"]
+        ? [
+            {
+              ...t,
+              summary:
+                "Save a private note. Omit project for global or specify a project key. For updates supply id and expectedVersion. Always-on proposals require owner confirmation. Manage active rules in Memory.",
+            },
+          ]
+        : [];
     if (isBusRead(t.name)) return busReadDefinition(ctx, flags, t);
+    if (t.name === "publish_artifact") {
+      const summary =
+        "Create privately in your personal space. For revisions send id and expectedVersion. Prefer unique edits to the entry with only those fields and optional message. Read again after conflicts. No settings, sharing, automatic filing or imports.";
+      if (flags[AI_GUARDED_AUTHORING_FLAG])
+        return [
+          {
+            ...t,
+            summary:
+              summary +
+              " For a complete replacement preserve paths, entry and format. Inline text or base64 only. Slides require a complete text bundle and unchanged notes should be omitted.",
+          },
+        ];
+      const fn = handlers.get(t.name);
+      if (!fn) return [];
+      const properties = fn.parameters.properties as Record<string, unknown>;
+      return [
+        {
+          ...t,
+          summary,
+          schema: () => ({
+            ...fn.parameters,
+            properties: {
+              ...properties,
+              visibility: { type: "string", enum: ["private"] },
+            },
+          }),
+        },
+      ];
+    }
     if (t.name === "edit_doc")
       return [
         { ...t, summary: handlers.get(t.name)?.description ?? t.summary },
       ];
     if (t.registry === "mcp" && commentToolAvailable(flags, t.name)) return [t];
+    if (t.name === "download_pdf" && localReadAvailable(env, flags, t))
+      return [
+        {
+          ...t,
+          summary:
+            "Prepare a PDF download for the signed-in requester only. Works for two hours while page access remains active.",
+        },
+      ];
     if (usesMcpRead(t.name))
       return localReadAvailable(env, flags, t, ctx.githubGrant) ? [t] : [];
     const fn = handlers.get(t.name);
@@ -108,7 +160,10 @@ export function turnCatalog(
             name: t.name,
             description: t.summary,
             parameters:
-              t.name === "edit_doc" || usesMcpRead(t.name)
+              t.name === "save_memory" ||
+              t.name === "publish_artifact" ||
+              t.name === "edit_doc" ||
+              usesMcpRead(t.name)
                 ? inlineParameters(t.schema())
                 : t.schema(),
           },

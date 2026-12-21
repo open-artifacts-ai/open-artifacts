@@ -15,6 +15,8 @@ import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { executeCommentTool } from "../src/ai/mcp-comment-tools.js";
 import { executeDocEdit } from "../src/ai/mcp-doc.js";
+import { callRegisteredTool } from "../src/ai/mcp-handler.js";
+import { executePublish } from "../src/ai/mcp-publish.js";
 import { turnCatalog } from "../src/ai/tool-routing.js";
 import {
   executeHostedAiTool,
@@ -25,13 +27,14 @@ import { app } from "../src/app.js";
 import { callerOf, withCap } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { runtimeFlags } from "../src/flags/index.js";
+import { createServer } from "../src/mcp/server.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   commitDesign,
   createDesign,
   inspectDesign,
 } from "../src/services/design.js";
-import { createSealedFolder } from "../src/services/folders.js";
+import { createSealedFolder, sealedRoot } from "../src/services/folders.js";
 import { saveMemory } from "../src/services/memory.js";
 import { createSpace, putSpaceMember } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
@@ -434,7 +437,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const releaseTurn = vi.fn(async () => {});
     const turn = await runHostedAiTurn({
       env: { ...ctx.env, AI: { run } as unknown as Ai },
-      user: actor,
+      user: ctx.user,
       caller: ctx.caller,
       prompt: "Save this change",
       entryPoint: "comment_mention",
@@ -458,6 +461,40 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       followUp ? [call.name, lastTool] : [call.name],
     );
     return { turn, settleTurn, releaseTurn };
+  }
+  if (hosted) {
+    it.each(["save_memory", "call_tool"])(
+      "settles a private note once through %s at cutoff (#5429)",
+      async (name) => {
+        const account = await login(
+          `mem-cutoff-${newId().toLowerCase()}@x.com`,
+          "member",
+        );
+        const member = await getUser(env, account.userId);
+        if (!member) throw new Error("Missing member");
+        const ctx = context(
+          member,
+          hosted,
+          `${on},ai.tool_search=true,memory.enabled=true`,
+        );
+        const args = {
+          title: newId(),
+          summary: newId(),
+          body: "One note",
+          confirmNew: true,
+        };
+        const { turn, settleTurn, releaseTurn } = await timeoutAfter(ctx, {
+          name,
+          arguments:
+            name === "call_tool"
+              ? { name: "save_memory", source: "oa", args }
+              : args,
+        });
+        expect(turn.effects.savedMemories).toBe(1);
+        expect(settleTurn).toHaveBeenCalledTimes(1);
+        expect(releaseTurn).not.toHaveBeenCalled();
+      },
+    );
   }
   if (hosted) {
     it.each(["create", "rename", "unchanged", "stale"])(
@@ -1413,6 +1450,69 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       target,
     };
   }
+  it("requires a turn snapshot for registered Assistant updates but keeps regular MCP upserts (#5429)", async () => {
+    const l = await live();
+    const flags = await runtimeFlags(l.ctx.env, actor);
+    const call = (agent: HostedAiToolContext["agent"] | null) =>
+      callRegisteredTool(
+        createServer({
+          env: l.ctx.env,
+          user: actor,
+          sessionEpoch: 0,
+          agent,
+          flags,
+        }),
+        "artifact_data_update",
+        {
+          ...l.target,
+          docId: "new",
+          patch: { status: "done" },
+        },
+      );
+    expect(await call(l.ctx.agent)).toBeNull();
+    const result = await call(null);
+    expect(result?.structuredContent).toMatchObject({
+      id: "new",
+      data: { status: "done" },
+    });
+  });
+  if (hosted) {
+    it("settles one registered record update at cutoff through tool search (#5429)", async () => {
+      const l = await live();
+      l.ctx.env.FLAG_OVERRIDES = `${on},ai.workspace_reads=true,ai.tool_search=true`;
+      const { turn, settleTurn, releaseTurn } = await timeoutAfter(
+        l.ctx,
+        {
+          name: "call_tool",
+          arguments: {
+            name: "artifact_data_get",
+            source: "oa",
+            args: l.target,
+          },
+        },
+        (message) => {
+          const { output } = JSON.parse(message);
+          const { pageVersion, doc } = JSON.parse(
+            output.content.split("\n")[1],
+          );
+          return {
+            name: "artifact_data_update",
+            source: "oa",
+            args: {
+              ...l.target,
+              expectedVersion: pageVersion,
+              expectedUpdatedAt: doc.updatedAt,
+              patch: { status: "done" },
+            },
+          };
+        },
+      );
+      expect((await l.current()).data).toEqual({ ...l.base, status: "done" });
+      expect(turn.effects.workspaceWrites).toBe(1);
+      expect(settleTurn).toHaveBeenCalledOnce();
+      expect(releaseTurn).not.toHaveBeenCalled();
+    });
+  }
   if (hosted) {
     it.each(["read", "stale", "saved"])(
       "settles a live data timeout only after a committed patch (%s)",
@@ -1646,6 +1746,288 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       edits: [{ old: "unique", new: "edited" }],
     };
   }
+  const publishFlags = `${deckFlags},ai.tool_search=true,folders.enabled=true,docs.enabled=true`;
+  const bundle = {
+    title: "Report",
+    entry: "index.html",
+    format: "html",
+    files: {
+      "index.html": "<p>First</p>",
+      "script.js": "const a = 1;",
+      "icon.png": { base64: bytes.toString("base64") },
+    },
+  };
+  it("uses the registered publisher for complete bundles, inline bytes and patches (#5429)", async () => {
+    const ctx = context(actor, hosted, publishFlags);
+    const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, actor), []);
+    const schema = catalog.tools.find(
+      (t) => t.function.name === "publish_artifact",
+    )?.function.parameters;
+    expect(schema?.properties).toMatchObject({
+      files: { type: "object" },
+      edits: { type: "array" },
+      entry: { type: "string" },
+    });
+    expect(JSON.stringify(schema)).not.toMatch(
+      /"(?:const|exclusiveMinimum|exclusiveMaximum|\$schema|oneOf|propertyNames|\$ref)"\s*:/,
+    );
+    const first = await executePublish(ctx, bundle);
+    expect(first).toMatchObject({ ok: true, output: { version: 1 } });
+    const id = String(first.output.id);
+    expect(
+      (await api(app as never, R.artifact(id), bobCookie, {}, ctx.env)).status,
+    ).toBe(404);
+    const files = {
+      ...bundle.files,
+      "script.js": "const a = 2;",
+      "new.css": "p { color: red }",
+    };
+    const revision = { id, files, expectedVersion: 1, entry: "index.html" };
+    for (const change of [
+      { files: { "index.html": "missing assets" } },
+      { entry: "script.js" },
+      { format: "code" },
+      { expectedVersion: undefined },
+      { visibility: "private" },
+      { files: undefined },
+      { files: { ...files, "script.js": { uploadId: newId() } } },
+    ])
+      expect((await executePublish(ctx, { ...revision, ...change })).ok).toBe(
+        false,
+      );
+    expect(
+      (await executePublish(context(other, hosted, publishFlags), revision)).ok,
+    ).toBe(false);
+    expect(ctx.effects.published).toHaveLength(1);
+    expect(await executePublish(ctx, revision)).toMatchObject({
+      ok: true,
+      output: { id, version: 2 },
+    });
+    expect(await executePublish(ctx, revision)).toMatchObject({
+      ok: false,
+      output: { error: "version_conflict" },
+    });
+    const patch = {
+      id,
+      expectedVersion: 2,
+      edits: [{ old: "First", new: "Second" }],
+    };
+    expect(await executePublish(ctx, patch)).toMatchObject({
+      ok: true,
+      output: { id, version: 3 },
+    });
+    const file = (path: string) =>
+      api(app as never, R.versionFile(id, 3, path), cookie, {}, ctx.env);
+    expect(await (await file("index.html")).text()).toBe("<p>Second</p>");
+    expect(await (await file("script.js")).text()).toBe(files["script.js"]);
+    expect(Buffer.from(await (await file("icon.png")).arrayBuffer())).toEqual(
+      bytes,
+    );
+    expect(ctx.effects.published).toHaveLength(3);
+  });
+  it("keeps settings, imports, inherited sharing, session edits and upload reservations out of publishing (#5429)", async () => {
+    const ctx = folderContext(actor, publishFlags);
+    const sealed =
+      (await sealedRoot(ctx.env, actor.id)) ??
+      (await createSealedFolder(ctx.env, actor.id, null, newId()));
+    for (const change of [
+      { visibility: "team" },
+      { visibility: "public" },
+      { capabilities: {} },
+      { importKey: "hidden" },
+      { comments: "off" },
+      { dataWriters: "viewers" },
+      { allowAnonymousWrites: true },
+      { autoFile: true },
+      { spaceId: other.id },
+      { folderId: sealed.id },
+      { files: { "index.html": { base64: "YQ==", uploadId: newId() } } },
+    ])
+      expect((await executePublish(ctx, { ...bundle, ...change })).ok).toBe(
+        false,
+      );
+    for (const disabled of [
+      "agents.hosted_ai",
+      "ai.guarded_authoring",
+      "ai.tool_search",
+    ]) {
+      const off = context(
+        actor,
+        hosted,
+        publishFlags.replace(`${disabled}=true`, `${disabled}=false`),
+      );
+      expect((await executePublish(off, bundle)).ok).toBe(false);
+    }
+    const parent = String((await make(ctx, { name: newId() })).output.id);
+    const folderId = String(
+      (await make(ctx, { parentId: parent, name: newId() })).output.id,
+    );
+    expect((await executePublish(ctx, { ...bundle, folderId })).ok).toBe(true);
+    const grant = await api(
+      app as never,
+      R.folderShares(parent),
+      cookie,
+      { method: "PUT", body: { email: other.email, role: "viewer" } },
+      ctx.env,
+    );
+    expect(grant.status).toBe(200);
+    const { confirmToken } = (await grant.json()) as { confirmToken: string };
+    expect(confirmToken).toBeTruthy();
+    const confirmed = await api(
+      app as never,
+      R.folderShares(parent),
+      cookie,
+      {
+        method: "PUT",
+        body: { email: other.email, role: "viewer", confirmToken },
+      },
+      ctx.env,
+    );
+    expect(confirmed.status).toBe(200);
+    const existing = ctx.effects.published[0];
+    if (!existing) throw new Error("Missing publish receipt");
+    expect(
+      (await api(app as never, R.artifact(existing.id), bobCookie, {}, ctx.env))
+        .status,
+    ).toBe(200);
+    expect((await executePublish(ctx, { ...bundle, folderId })).ok).toBe(false);
+    const patch = await page();
+    await env.DB.prepare(
+      "update versions set edit_session_id = ? where artifact_id = ? and version = 1",
+    )
+      .bind(newId(), patch.id)
+      .run();
+    const replacement = {
+      ...bundle,
+      id: patch.id,
+      expectedVersion: 1,
+      files: {
+        "index.html": "Replacement",
+        "app.js": "run()",
+        "img/logo.png": bundle.files["icon.png"],
+      },
+    };
+    expect((await executePublish(ctx, replacement)).ok).toBe(false);
+    expect((await executePublish(ctx, { ...patch, title: "Renamed" })).ok).toBe(
+      false,
+    );
+    expect(ctx.effects.published).toHaveLength(1);
+    const basic = context(
+      actor,
+      hosted,
+      publishFlags.replace(
+        "ai.guarded_authoring=true",
+        "ai.guarded_authoring=false",
+      ),
+    );
+    expect((await executePublish(basic, patch)).ok).toBe(true);
+  });
+  it.each(["editor", "manifest"])(
+    "fences a racing %s change inside the publish batch (#5429)",
+    async (kind) => {
+      const patch = await page();
+      const ctx = context(other, hosted, publishFlags);
+      const share = async (role: string) =>
+        (
+          await api(
+            app as never,
+            R.shares(patch.id),
+            cookie,
+            { method: "PUT", body: { email: other.email, role } },
+            { ...ctx.env, DB: env.DB },
+          )
+        ).status;
+      expect(await share("editor")).toBe(200);
+      let racing = false,
+        changed = false;
+      ctx.env.DB = new Proxy(env.DB, {
+        get(db, key) {
+          if (key === "prepare")
+            return (sql: string) => {
+              if (
+                /update artifacts set[\s\S]*current_version[\s\S]*returning current_version/i.test(
+                  sql,
+                )
+              )
+                racing = true;
+              return db.prepare(sql);
+            };
+          if (key === "batch")
+            return async (stmts: D1PreparedStatement[]) => {
+              if (racing && !changed) {
+                changed =
+                  kind === "editor"
+                    ? (await share("viewer")) === 200
+                    : (
+                        await db
+                          .prepare(
+                            "update versions set manifest = manifest || ' ' where artifact_id = ? and version = 1",
+                          )
+                          .bind(patch.id)
+                          .run()
+                      ).meta.changes === 1;
+              }
+              return db.batch(stmts);
+            };
+          const v = Reflect.get(db, key);
+          return typeof v === "function" ? v.bind(db) : v;
+        },
+      });
+      expect((await executePublish(ctx, patch)).ok).toBe(false);
+      expect(changed).toBe(true);
+      expect(ctx.effects.published).toEqual([]);
+      expect(
+        await env.DB.prepare(
+          "select current_version from artifacts where id = ?",
+        )
+          .bind(patch.id)
+          .first("current_version"),
+      ).toBe(1);
+    },
+  );
+  it("keeps notes private on MCP Slides revisions and protects live Docs (#5429)", async () => {
+    const ctx = context(actor, hosted, publishFlags);
+    const first = await executePublish(ctx, {
+      ...deck(),
+      title: "Deck",
+      presenterNotes: { cover: "Editor only" },
+    });
+    expect(first.ok).toBe(true);
+    const id = String(first.output.id);
+    const next = await executePublish(ctx, {
+      ...deck("Changed"),
+      id,
+      expectedVersion: 1,
+    });
+    expect(next).toMatchObject({ ok: true, output: { id, version: 2 } });
+    expect(JSON.stringify([first, next])).not.toContain("Editor only");
+    expect(
+      await (
+        await api(app as never, R.presenterNotes(id, 2), cookie, {}, ctx.env)
+      ).json(),
+    ).toEqual({ notes: { cover: "Editor only" } });
+    const doc = await executePublish(ctx, { title: "Live Doc", format: "doc" });
+    expect(doc.ok).toBe(true);
+    expect(
+      (
+        await executePublish(ctx, {
+          ...bundle,
+          id: doc.output.id,
+          expectedVersion: 1,
+        })
+      ).ok,
+    ).toBe(false);
+  });
+  if (hosted)
+    it("counts a committed discovered publish at cutoff (#5429)", async () => {
+      const ctx = context(actor, hosted, publishFlags);
+      const { turn, settleTurn } = await timeoutAfter(ctx, {
+        name: "call_tool",
+        arguments: { name: "publish_artifact", source: "oa", args: bundle },
+      });
+      expect(turn.effects.published).toHaveLength(1);
+      expect(settleTurn).toHaveBeenCalledOnce();
+    });
   it("exposes edits on hosted AI even before ai.guarded_authoring rolls out while still refusing when agents.hosted_ai is off (#5427)", async () => {
     const patch = await page();
     const tools = hostedAiToolDefinitions();

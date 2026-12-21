@@ -12,6 +12,7 @@ import { addReply } from "../services/comments.js";
 import { calculateTurnCostMicroUsd, createHostedAiMeter } from "./credits.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { HOSTED_AI_TURNS_PER_MIN } from "./loop.js";
+import { isQuietUpdate } from "./quiet-update.js";
 import { wrapUntrustedContent } from "./tools.js";
 import { watchContext, watchEnabled } from "./watch-access.js";
 import { watchEvidence } from "./watch-events.js";
@@ -206,7 +207,7 @@ export async function runWatch(
       !text
     )
       return;
-    if (text === "SKIP") {
+    if (isQuietUpdate(text)) {
       reason = null;
       return;
     }

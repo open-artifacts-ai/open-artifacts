@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.576.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.575.0...v0.576.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route private memory saves through scoped MCP handler ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5454](https://github.com/open-artifacts-ai/open-artifacts/issues/5454)) ([00a256d](https://github.com/open-artifacts-ai/open-artifacts/commit/00a256d491f8a9f3e33b18e4abf4b50c1dc552fc))
+* **ai:** use the registered MCP handler for guarded live record updates ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5485](https://github.com/open-artifacts-ai/open-artifacts/issues/5485)) ([f9e070d](https://github.com/open-artifacts-ai/open-artifacts/commit/f9e070d3cb827b23fa93e0bbf5454cea3999c715))
+* **self-host,docs:** document AI_GATEWAY_ID, Assistant, Connectors, Slides Live Present, Desktop Auto-Updates & update wrangler template ([#5469](https://github.com/open-artifacts-ai/open-artifacts/issues/5469)) ([f0daab4](https://github.com/open-artifacts-ai/open-artifacts/commit/f0daab42b8df2bf6c023f42a4d3a4584555537b2))
+
+
+### Bug Fixes
+
+* **ai:** suppress standalone watch acknowledgements and skip markers ([#5368](https://github.com/open-artifacts-ai/open-artifacts/issues/5368)) ([#5472](https://github.com/open-artifacts-ai/open-artifacts/issues/5472)) ([a57cb2c](https://github.com/open-artifacts-ai/open-artifacts/commit/a57cb2cff2d1a6d8b4e4b1802e56d776ad14512b))
+* **asks:** remove redundant amber 'Approval hasn’t been sent.' banner ([#5478](https://github.com/open-artifacts-ai/open-artifacts/issues/5478)) ([16d4cf2](https://github.com/open-artifacts-ai/open-artifacts/commit/16d4cf289f80765a7eeccc464b920d0d3ae9f758))
+* **comments:** show all non-resolved asks in Asks filter pill ([#5477](https://github.com/open-artifacts-ai/open-artifacts/issues/5477)) ([#5481](https://github.com/open-artifacts-ai/open-artifacts/issues/5481)) ([d0b87aa](https://github.com/open-artifacts-ai/open-artifacts/commit/d0b87aaa8eaf48945a852c66ef642d52ee49a554))
+
+## [0.575.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.574.0...v0.575.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** replace pending peer updates within one Assistant thread ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5468](https://github.com/open-artifacts-ai/open-artifacts/issues/5468)) ([d29b24d](https://github.com/open-artifacts-ai/open-artifacts/commit/d29b24df5a41cbc9c17283d963c488c7ddbf4527))
+
+## [0.574.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.573.0...v0.574.0) (2026-12-21)
+
+
+### Features
+
+* **ai:** route private pages and complete bundle revisions through MCP ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5453](https://github.com/open-artifacts-ai/open-artifacts/issues/5453)) ([d6df349](https://github.com/open-artifacts-ai/open-artifacts/commit/d6df3499564b16f06df47e9ed20b58dc99d7b356))
+
+
+### Bug Fixes
+
+* **comments,bus:** settle queued/busy delivery status on in-thread agent reply ([#5458](https://github.com/open-artifacts-ai/open-artifacts/issues/5458)) ([d5f6a20](https://github.com/open-artifacts-ai/open-artifacts/commit/d5f6a208e4cf2ec97333d70ee99ae371e07ce1db))
+
 ## [0.573.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.572.0...v0.573.0) (2026-12-20)
 
 

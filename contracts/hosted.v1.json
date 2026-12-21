@@ -9,6 +9,9 @@
     "AI": {
       "type": "ai"
     },
+    "AI_GATEWAY_ID": {
+      "type": "plain_text"
+    },
     "APP_HOST": {
       "type": "plain_text"
     },
@@ -105,6 +108,12 @@
       "type": "ratelimit"
     },
     "RL_DIRECTORY": {
+      "type": "ratelimit"
+    },
+    "RL_GITHUB_READ": {
+      "type": "ratelimit"
+    },
+    "RL_GITHUB_WEBHOOK": {
       "type": "ratelimit"
     },
     "RL_HOOKS": {
@@ -948,6 +957,16 @@
     },
     "GET /api/v1/ai/github-reads": {
       "action": "github.read",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "ai.tool_search",
+        "ai.workspace_reads"
+      ]
+    },
+    "GET /api/v1/ai/pdf/:id": {
+      "action": "mcp.connect",
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [

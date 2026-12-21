@@ -116,6 +116,7 @@ import {
   nativeAuthorityOf,
   nativePredicate,
   nativeSnapshot,
+  ordinaryPublishPredicate,
 } from "./native-state.js";
 import { authorizePage, type PageProof } from "./proof.js";
 import { clearPreviousSlidesBodyStmt } from "./slide-writes.js";
@@ -464,6 +465,7 @@ export async function publishNative(
   opts: {
     noCreator?: boolean;
     viewerAgent?: ViewerAgent;
+    assistantCaller?: RequestCaller;
     sealedFolderId?: string;
     design?: DesignWrite;
     /**
@@ -490,7 +492,19 @@ export async function publishNative(
     onBeforeResults?: (results: D1Result<unknown>[]) => void;
   } = {},
 ): Promise<PublishResult> {
-  const { design } = opts;
+  const { design, assistantCaller } = opts;
+  if (assistantCaller) {
+    requestCallerOf(assistantCaller);
+    if (
+      !agent?.hosted ||
+      assistantCaller.kind !== "user" ||
+      assistantCaller.user.id !== user.id ||
+      (input.id && !input.expectedVersion) ||
+      (input.spaceId && input.spaceId !== user.id) ||
+      (input.id === undefined && input.visibility !== "private")
+    )
+      throw new ApiError("not_found", "Not found");
+  }
   if (design) {
     const request = design.authority
       ? nativeAuthorityOf(design.authority).who
@@ -831,6 +845,7 @@ export async function publishNative(
     );
   const expected = input.expectedVersion ?? (input.edits ? seen : undefined);
   if (expected !== undefined && expected !== seen) throw versionConflict(seen);
+  let patchManifest: string | undefined;
   if (!plan && input.edits) {
     // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
     const cur = await db
@@ -848,6 +863,7 @@ export async function publishNative(
         } & VersionFormatStorage
       >();
     if (!cur) throw notFound();
+    if (assistantCaller) patchManifest = cur.manifest;
     plan = await planEdits(env, input.edits, {
       ...cur,
       format: decodeVersionFormat(cur),
@@ -943,6 +959,7 @@ export async function publishNative(
     !opts.sealedFolderId &&
     spaceId === user.id &&
     !attachIntent &&
+    !assistantCaller &&
     agent?.identity?.namespace
   ) {
     const { isProjectLinksEnabled, linkedFolderFor } = await import(
@@ -1080,15 +1097,20 @@ export async function publishNative(
   let writeGuard: { sql: string; params: unknown[] } | null = null;
   try {
     writeGuard =
-      design && !create
-        ? design.restoreProof
-          ? await nativePredicate(env, design.restoreProof, "restore")
-          : await nativePredicate(
-              env,
-              nativeAuthorityOf(design.authority!).proof!,
-              "publish",
-            )
-        : null;
+      assistantCaller && !create
+        ? await ordinaryPublishPredicate(
+            env,
+            await authorizePage(env, assistantCaller, id, "publish"),
+          )
+        : design && !create
+          ? design.restoreProof
+            ? await nativePredicate(env, design.restoreProof, "restore")
+            : await nativePredicate(
+                env,
+                nativeAuthorityOf(design.authority!).proof!,
+                "publish",
+              )
+          : null;
   } catch (error) {
     // No batch has been submitted: these are only this attempt's fresh keys.
     if (written.length)
@@ -1098,18 +1120,32 @@ export async function publishNative(
     throw error;
   }
   const createUserGuard =
-    design && create
+    (design || assistantCaller) && create
       ? new SQLiteSyncDialect().sqlToQuery(sameUserSql(callerOf(user)))
       : null;
   const uploadsGuard = n
     ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
     : "";
+  // A human editing session can change a bundle without advancing the
+  // version. Pin the exact source of a surgical patch. A full replacement
+  // has no trusted source manifest, so refuse it on a coalescing head.
+  // A private create must not silently inherit an audience from a folder.
+  const assistantGuard = !assistantCaller
+    ? ""
+    : !create
+      ? ` and exists (select 1 from versions v where v.artifact_id = artifacts.id and v.version = artifacts.current_version and ${patchManifest === undefined ? "v.edit_session_id is null" : "v.manifest = ?"})`
+      : inFolder
+        ? " and not exists (select 1 from folder_paths fp join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id where fp.folder_id = ?)"
+        : "";
   const guard =
+    assistantGuard +
     uploadsGuard +
     (writeGuard ? ` and ${writeGuard.sql}` : "") +
     (createUserGuard ? ` and ${createUserGuard.sql}` : "") +
     (memWg ? ` and (${memWg.sql})` : "");
   const guardArgs = [
+    ...(patchManifest === undefined ? [] : [patchManifest]),
+    ...(assistantCaller && create && inFolder ? [inFolder] : []),
     ...(n ? [ids, n] : []),
     ...(writeGuard?.params ?? []),
     ...(createUserGuard?.params ?? []),
@@ -1522,6 +1558,7 @@ export async function publishNative(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    if (live && assistantCaller) throw changed();
     if (live && sealedPage) throw memoryShapeRefusal();
     if (live)
       throw visCas
@@ -2004,6 +2041,7 @@ export async function publishOrdinary(
     noCreator?: boolean;
     sealedFolderId?: string;
     viewerAgent?: ViewerAgent;
+    assistantCaller?: RequestCaller;
   } = {},
 ): Promise<PublishResult> {
   return await publishNative(env, user, input, agent, ctx, mode, opts);

@@ -204,12 +204,15 @@ it("keeps the active weigh-in on a failed Unsend and drops the entire bar at ser
   expect(first.getByText("Change")).toBeEnabled();
 });
 
-it("never marks a risky selection approved during grace", () => {
+it("never marks a risky selection approved or shows the amber banner during grace", () => {
   const { first, pick, calls } = mount({
     options: [{ id: "b", label: "Friday", action: "deploy" }],
   });
   pick();
-  expect(first.getByText("Approval hasn’t been sent.")).toBeVisible();
+  expect(first.getByRole("status")).toHaveTextContent("Sending in 5s");
+  expect(first.getByRole("button", { name: "Send now" })).toBeVisible();
+  expect(first.getByRole("button", { name: "Undo send" })).toBeVisible();
+  expect(first.queryByText("Approval hasn’t been sent.")).toBeNull();
   expect(first.queryByText(/Approved|was told/)).toBeNull();
   fireEvent.click(first.getByText("Undo send"));
   expect(calls).toHaveLength(0);

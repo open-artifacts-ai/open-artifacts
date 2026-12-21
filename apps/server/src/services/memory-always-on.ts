@@ -183,7 +183,10 @@ export async function attachAlwaysOnConfirmCard(args: {
   } = args;
   // #3895: re-verify credential liveness right before posting the Ask card to the DO.
   if (credential) {
-    await verifyMemoryWriteCredential(env, user.id, credential);
+    await verifyMemoryWriteCredential(env, user.id, credential, {
+      operation: "save_memory",
+      target: version === 1 ? null : artifactId,
+    });
   }
   const authCaller = args.caller ?? callerOf(user);
   const { artifact } = await authorize(

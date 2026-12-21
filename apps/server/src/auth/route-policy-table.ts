@@ -539,6 +539,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "github.read",
     runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
   },
+  "GET /api/v1/ai/pdf/:id": {
+    org: "mcp.connect",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
+  },
   "GET /api/v1/ai/watches": {
     org: "mcp.connect",
     runtimeFlag: [HOSTED_AI_FLAG, AI_ASSISTANT_WATCHES_FLAG],
@@ -1209,6 +1213,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/ai/github-reads",
   "PATCH /api/v1/ai/github-reads",
+  "GET /api/v1/ai/pdf/:id",
   "GET /api/v1/ai/watches",
   "POST /api/v1/ai/watches",
   "POST /api/v1/ai/watches/:id/stop",
