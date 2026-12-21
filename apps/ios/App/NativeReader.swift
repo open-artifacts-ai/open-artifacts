@@ -95,9 +95,10 @@ final class ReaderConversation {
   func begin(_ quote: ReaderQuote? = nil, voice: Bool = false, thread: String? = nil) {
     if sheet == .compose || sheet == .voice {
       saveDraftIfNeeded()
+    } else {
+      returnTo = sheet
     }
     review = nil
-    returnTo = sheet
     reader.clearError()
     threadID = thread
     self.quote = quote ?? self.thread(thread)?.anchor?.quote
