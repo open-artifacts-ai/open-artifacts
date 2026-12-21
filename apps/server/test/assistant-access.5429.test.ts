@@ -11,7 +11,10 @@ import {
   mintHostedAiJobCaller,
   reviewedAccess,
 } from "../src/page-reads/index.js";
+import { patch } from "../src/services/artifacts.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
+import { deleteShare, putShare } from "../src/services/shares.js";
+import { raced } from "./db-race.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -67,6 +70,7 @@ async function pair(hosted = false) {
   };
   return {
     e,
+    post,
     caller,
     user,
     sessionEpoch,
@@ -342,3 +346,176 @@ it.each(["filed", "sealed", "shared", "trashed"])(
     expect(result).toBeUndefined();
   },
 );
+
+type Fixture = Awaited<ReturnType<typeof pair>>;
+async function approve(
+  f: Fixture,
+  name: Parameters<Fixture["read"]>[0],
+  raw: unknown,
+) {
+  const target = await f.read(name, raw);
+  if (!target) throw Error("Missing preview");
+  const pageId = await f.post("Private task");
+  const id = newId();
+  const payloadJson = JSON.stringify({
+    source: "access",
+    pageId,
+    epoch: f.sessionEpoch,
+    target,
+  });
+  const result = JSON.stringify({
+    optionId: "approve_once",
+    result: { state: "applying" },
+  });
+  const now = Date.now();
+  await f.e.DB.prepare(`insert into ask_effects(id,ask_ref,kind,actor_id,target_artifact_id,confirm_option_id,cancel_option_id,payload_json,status,result_json,expires_at,created_at,decided_at)
+ values(?,?,'assistant_access',?,?,'approve_once','cancel',?,'committed',?,?,?,?)`)
+    .bind(
+      id,
+      "system:" + id,
+      f.user.id,
+      pageId,
+      payloadJson,
+      result,
+      now + 900000,
+      now - 2000,
+      now - 1000,
+    )
+    .run();
+  const read = () =>
+    f.e.DB.prepare(
+      "select json_extract(result_json,'$.result.state') as state from ask_effects where id=?",
+    )
+      .bind(id)
+      .first("state");
+  return { decision: { id, payloadJson }, pageId, read };
+}
+const put = (
+  f: Fixture,
+  decision: Awaited<ReturnType<typeof approve>>["decision"],
+  env = f.e,
+) =>
+  putShare(
+    env,
+    f.user,
+    f.pid,
+    { email: f.email, role: "viewer" },
+    undefined,
+    decision,
+  );
+
+it.each([false, true])(
+  "guards adding, changing and removing one direct grant (hosted=%s)",
+  async (hosted) => {
+    const f = await pair(hosted);
+    const first = await approve(f, "share_artifact", f.share);
+    expect(await put(f, first.decision)).toMatchObject({
+      role: "viewer",
+      emailed: false,
+    });
+    expect(await first.read()).toBe("completed");
+    const next = await approve(f, "share_artifact", {
+      ...f.share,
+      role: "commenter",
+    });
+    await expect(put(f, next.decision)).rejects.toMatchObject({
+      code: "preview_stale",
+    });
+    await putShare(
+      f.e,
+      f.user,
+      f.pid,
+      { email: f.email, role: "commenter" },
+      undefined,
+      next.decision,
+    );
+    expect(await next.read()).toBe("completed");
+    const last = await approve(f, "unshare_artifact", {
+      id: f.pid,
+      email: f.email,
+    });
+    await deleteShare(f.e, f.user, f.pid, f.email, undefined, last.decision);
+    expect(await last.read()).toBe("completed");
+    // The original before-state now matches again. Its receipt still prevents replay.
+    await expect(put(f, first.decision)).rejects.toMatchObject({
+      code: "preview_stale",
+    });
+    expect(await f.read("share_artifact", f.share)).toMatchObject({
+      before: null,
+    });
+  },
+);
+it("only applies the reviewed visibility without settings or role changes", async () => {
+  const f = await pair();
+  const { decision, read } = await approve(f, "set_visibility", f.visible);
+  const change = (visibility: "public" | "team", other = {}) =>
+    patch(f.e, f.user, f.pid, { visibility, ...other }, undefined, decision);
+  await expect(change("public", { title: "Changed" })).rejects.toMatchObject({
+    code: "not_found",
+  });
+  await expect(change("team")).rejects.toMatchObject({ code: "preview_stale" });
+  await expect(put(f, decision)).rejects.toMatchObject({
+    code: "preview_stale",
+  });
+  expect(await change("public")).toMatchObject({ visibility: "public" });
+  expect(await read()).toBe("completed");
+});
+it.each([
+  "title",
+  "recipient",
+  "epoch",
+  "task",
+  "grant",
+  "approval",
+  "recipient-epoch",
+])("rolls back before granting when %s changes after review", async (race) => {
+  const f = await pair();
+  const { decision, pageId } = await approve(f, "share_artifact", f.share);
+  const env = raced(
+    f.e,
+    /select share_id as id, created_at as createdAt/,
+    "after",
+    async () => {
+      const queries = {
+        title: f.e.DB.prepare(
+          "update artifacts set title='Changed' where id=?",
+        ).bind(f.pid),
+        recipient: f.e.DB.prepare(
+          "update users set erase_claimed_at=1 where id=?",
+        ).bind(f.member.userId),
+        epoch: f.e.DB.prepare(
+          "update users set session_epoch=session_epoch+1 where id=?",
+        ).bind(f.user.id),
+        "recipient-epoch": f.e.DB.prepare(
+          "update users set session_epoch=session_epoch+1 where id=?",
+        ).bind(f.member.userId),
+        task: f.e.DB.prepare(
+          "update artifacts set visibility='team' where id=?",
+        ).bind(pageId),
+        approval: f.e.DB.prepare(
+          "update ask_effects set expires_at=1 where id=?",
+        ).bind(decision.id),
+      };
+      if (race === "grant") await f.seed();
+      else await queries[race as keyof typeof queries].run();
+    },
+  );
+  await expect(put(f, decision, env)).rejects.toMatchObject({
+    code: "preview_stale",
+  });
+  const grants = await f.e.DB.prepare(
+    "select role,can_comment from shares where artifact_id=?",
+  )
+    .bind(f.pid)
+    .all();
+  expect(grants.results).toEqual(
+    race === "grant" ? [{ role: "viewer", can_comment: 1 }] : [],
+  );
+  expect(
+    await f.e.DB.prepare(
+      "select 1 from audit_events where target_id=? and action='artifact.share'",
+    )
+      .bind(f.pid)
+      .first(),
+  ).toBeNull();
+});
