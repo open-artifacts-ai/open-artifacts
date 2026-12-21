@@ -4,9 +4,9 @@ import {
   HOSTED_AI_IDENTITY_ID,
   HOSTED_AI_IDENTITY_NAMESPACE,
 } from "@oa/shared";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   hostedAiRosterEntry,
-  isEligibleForHostedAi,
   isHostedAiEnabled,
   isHostedAiIdentity,
 } from "../ai/identity.js";

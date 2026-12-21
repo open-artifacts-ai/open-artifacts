@@ -45,11 +45,11 @@ import {
 import * as Y from "yjs";
 import type { Approval } from "../ai/assistant-agent.js";
 import { assistant } from "../ai/assistant-stub.js";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   hostedAiAgentAttr,
   hostedAiParticipantKey,
   hostedAiRosterEntry,
-  isEligibleForHostedAi,
   isHostedAiAgentKey,
   isHostedAiEnabled,
   isHostedAiIdentity,

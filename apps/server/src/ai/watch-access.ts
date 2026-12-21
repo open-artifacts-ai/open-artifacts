@@ -17,7 +17,7 @@ import {
 } from "../page-reads/index.js";
 import { list } from "../services/artifacts.js";
 import { canAccessGithubRepo, getGithubRepo } from "../services/github.js";
-import { isEligibleForHostedAi } from "./identity.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
 import {
   activeThreadWatches,
   endWatch,

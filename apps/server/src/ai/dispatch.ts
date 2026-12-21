@@ -41,11 +41,8 @@ import {
 } from "../services/comments.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type BusPeerMessage, busCaller } from "./bus.js";
-import {
-  hostedAiAgentAttr,
-  isEligibleForHostedAi,
-  isHostedAiEnabled,
-} from "./identity.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
+import { hostedAiAgentAttr, isHostedAiEnabled } from "./identity.js";
 import {
   type HostedAiStatusUpdate,
   runHostedAiTurn,

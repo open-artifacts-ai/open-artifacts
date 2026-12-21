@@ -7,11 +7,8 @@ import {
   isId,
   type RelinkAgentBody,
 } from "@oa/shared";
-import {
-  isEligibleForHostedAi,
-  isHostedAiAgentKey,
-  isHostedAiEnabled,
-} from "../ai/identity.js";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
+import { isHostedAiAgentKey, isHostedAiEnabled } from "../ai/identity.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { writeLinkedAgentOverride } from "../page-reads/index.js";

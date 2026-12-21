@@ -27,9 +27,9 @@ import {
 import type { Context } from "hono";
 import { z } from "zod";
 import { scheduleHostedAiCommentReply } from "../ai/dispatch.js";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   bodyMentionsHostedAi,
-  isEligibleForHostedAi,
   isHostedAiAgentKey,
   isHostedAiEnabled,
 } from "../ai/identity.js";

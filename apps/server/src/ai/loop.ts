@@ -42,12 +42,9 @@ import {
   calculateTurnCostMicroUsd,
   createHostedAiMeter as createD1CreditsMeter,
 } from "./credits.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
 import { assistantGithubRevision } from "./github-grant.js";
-import {
-  hostedAiAgentAttr,
-  hostedAiAttributionLabel,
-  isEligibleForHostedAi,
-} from "./identity.js";
+import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
 import { TurnImages } from "./images.js";
 import {
   executeInstanceConfigTool,

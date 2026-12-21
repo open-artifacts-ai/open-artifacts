@@ -1,8 +1,8 @@
 import { type DataDoc, HOSTED_AI_IDENTITY_ID, type Member } from "@oa/shared";
 import { and, eq, isNull } from "drizzle-orm";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   hostedAiParticipantKey,
-  isEligibleForHostedAi,
   isHostedAiAgentKey,
   isHostedAiIdentity,
   isHostedAiParticipantKey,
