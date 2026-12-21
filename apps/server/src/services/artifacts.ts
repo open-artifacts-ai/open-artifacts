@@ -1,4 +1,6 @@
 import {
+  type AccessDecision,
+  accessBatch,
   allocateVersion,
   artifactColumns,
   listSortSpec,
@@ -1747,7 +1749,13 @@ export async function patch(
   id: string,
   p: ArtifactPatch,
   ctx?: Ctx,
+  decision?: AccessDecision,
 ): Promise<ArtifactPatchResult> {
+  if (
+    decision &&
+    (!p.visibility || Object.keys(p).some((key) => key !== "visibility"))
+  )
+    throw new ApiError("not_found", "Not found");
   const who = asUser(user);
   // Sharing is free on every plan: a plan-capped member may change who can
   // open their artifact (visibility alone), nothing else in the PATCH.
@@ -1876,8 +1884,17 @@ export async function patch(
     let res: D1Result | undefined;
     try {
       res =
-        batch.length > 1
-          ? (await env.DB.batch(batch))[updateAt]
+        decision || batch.length > 1
+          ? (
+              await accessBatch(
+                env,
+                user.id,
+                "set_visibility",
+                { ...p, id },
+                decision,
+                batch,
+              )
+            )[updateAt]
           : await upd.run();
     } catch (e) {
       if (isScopeCap(e)) throw scopeFullRefusal("this change");
