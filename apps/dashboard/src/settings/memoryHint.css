@@ -44,10 +44,16 @@
     gap: 5px;
   }
   .oa-memory-hint .hide {
-    width: 36px;
-    height: 40px;
+    position: relative;
+    width: 28px;
+    height: 28px;
     margin-left: auto;
-    margin-right: -6px;
+    margin-right: 0;
+  }
+  .oa-memory-hint .hide::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28, -8px);
   }
 }
 [aria-labelledby="oa-mcp-h"] {

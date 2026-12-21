@@ -1,5 +1,10 @@
 import { HOSTED_AI_IDENTITY_ID } from "@oa/shared";
-import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
+import {
+  hostedAiParticipantKey,
+  isHostedAiAgentKey,
+  isHostedAiIdentity,
+  isHostedAiParticipantKey,
+} from "../ai/identity.js";
 import { isTyped } from "../services/comment-provenance.js";
 import {
   getThread,
@@ -79,10 +84,27 @@ export function answerContext(sql: SqlStorage, task: AnswerTask) {
   )
     return null;
   const participants = participantsOf(sql, [t.id]).get(t.id) ?? [];
-  const canonical = participants.find((p) => isHostedAiAgentKey(p.key));
-  const active = canonical
-    ? !canonical.removed
-    : participants.some((p) => !p.removed && isHostedAiIdentity(p.identity));
+  const userHosted = participants.filter(
+    (p) =>
+      p.owner === task.userId &&
+      (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity)),
+  );
+  let active: boolean;
+  if (userHosted.length > 0) {
+    const scopedKey = hostedAiParticipantKey(task.userId);
+    const authoritative =
+      userHosted.find((p) => p.key === scopedKey) ??
+      userHosted.find((p) => isHostedAiAgentKey(p.key));
+    active = authoritative
+      ? !authoritative.removed
+      : userHosted.some((p) => !p.removed);
+  } else {
+    // Backward compatibility for an in-flight pre-#5586 Ask where another member
+    // created the single shared legacy canonical `"hosted:assistant"` row.
+    // Never match another user's per-user `"hosted:assistant:<other>"` row.
+    const legacyCanonical = participants.find((p) => isHostedAiAgentKey(p.key));
+    active = !!legacyCanonical && !legacyCanonical.removed;
+  }
   if (!active) return null;
   const prompt = t.comments
     .slice(0, i)

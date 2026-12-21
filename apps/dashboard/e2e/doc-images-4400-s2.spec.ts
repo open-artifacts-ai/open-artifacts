@@ -197,7 +197,19 @@ test.describe("390px action sheet", () => {
     expect(box!.y + box!.height).toBeLessThanOrEqual(844);
     for (const b of await bar.getByRole("button").all()) {
       const bb = await b.boundingBox();
-      expect(bb!.height).toBeGreaterThanOrEqual(40);
+      expect(bb?.height).toBe(28);
+      expect(
+        await b.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return [-7, 7].every((dy) => {
+            const hit = document.elementFromPoint(
+              r.x + r.width / 2,
+              dy < 0 ? r.top + dy : r.bottom + dy,
+            );
+            return hit === el || el.contains(hit);
+          });
+        }),
+      ).toBe(true);
     }
     const handle = await page
       .locator(".oa-doc-img-handle")
