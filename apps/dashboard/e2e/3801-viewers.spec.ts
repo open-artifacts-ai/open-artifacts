@@ -7,7 +7,7 @@ import { openAsks } from "./3801-open";
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
 
-const D = "mock=deciders&flags=comments.ask_cards_v2";
+const D = "mock=deciders";
 const CASES = [
   // [viewer, state, question, query]
   ["asker-chosen", "open", "Monthly or yearly shown first?", D],
@@ -37,13 +37,13 @@ const CASES = [
     "guest-chosen",
     "open",
     "Monthly or yearly on the enterprise page?",
-    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
+    "mock=deciders&role=guest",
   ],
   [
     "guest-chosen",
     "decided",
     "Monthly or yearly on the blog?",
-    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
+    "mock=deciders&role=guest",
   ],
 ] as const;
 
@@ -88,13 +88,8 @@ for (const w of [1280, 720, 390]) {
         await snap(state);
         if (state === "decided") {
           const fold = card.first().locator("[data-ask-decided]");
-          if (viewer === "signedout-chosen") {
-            await expect(fold).toBeVisible();
-            await fold.click();
-            await expect(card.first().locator("[data-ask]")).toBeVisible();
-          } else {
-            await expect(fold).toHaveCount(0);
-          }
+          await expect(fold).toHaveCount(0);
+          await expect(card.first().locator("[data-ask]")).toBeVisible();
           if (/^(asker|decider|weigher|reader)-chosen$/.test(viewer)) {
             // #3801: the who-asked-whom line stays on a decided card.
             await expect(

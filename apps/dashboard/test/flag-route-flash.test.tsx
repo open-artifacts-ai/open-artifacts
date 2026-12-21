@@ -168,28 +168,23 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     expect(gets.filter((c) => c.path.includes("/folders"))).toEqual([]);
   });
 
-  it.each([true, false])(
-    "/decisions redirects to decision search without flashing Page not found (asks.phase2=%s, #4358)",
-    async (on) => {
-      const me = deferMe(() =>
-        HttpResponse.json(meWithFlags({ "asks.phase2": on })),
+  it("/decisions redirects to decision search without flashing Page not found (#4358)", async () => {
+    const me = deferMe(() => HttpResponse.json(meWithFlags({})));
+    const watcher = watchForNotFound();
+    try {
+      const router = mount("/decisions");
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/inbox"),
       );
-      const watcher = watchForNotFound();
-      try {
-        const router = mount("/decisions");
-        await waitFor(() =>
-          expect(router.state.location.pathname).toBe("/inbox"),
-        );
-        expect(router.state.location.search).toEqual({ q: "is:decided" });
-        expect(watcher.saw()).toBe(false);
-        me.release();
-        await screen.findByRole("heading", { level: 1, name: "Inbox" });
-        expect(watcher.saw()).toBe(false);
-      } finally {
-        watcher.disconnect();
-      }
-    },
-  );
+      expect(router.state.location.search).toEqual({ q: "is:decided" });
+      expect(watcher.saw()).toBe(false);
+      me.release();
+      await screen.findByRole("heading", { level: 1, name: "Inbox" });
+      expect(watcher.saw()).toBe(false);
+    } finally {
+      watcher.disconnect();
+    }
+  });
 
   it("/a/:id/v/:v/presenter waits for /me and mounts PresenterConsole without flashing Page not found", async () => {
     const baseArtifact = fixtures.artifacts[0];

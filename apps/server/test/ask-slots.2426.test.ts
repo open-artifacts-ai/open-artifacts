@@ -133,23 +133,19 @@ describe("ask slots: the read route", () => {
       const a = await ask(owner, home);
       await slot(board, "release", { id: home, ...a });
       const path = `${R.askSlots(board)}?view=${view}&person=*&page=${home}&seen=${a.commentId}`;
-      const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
       const empty =
         view === "list"
           ? { items: [], nextOffset: null, asOf: expect.any(String) }
           : [];
-      // Kill-switch: asks.phase2 is GA (default on); off still 404s.
-      const off = { ...E, FLAG_OVERRIDES: "asks.phase2=false" };
-      expect((await api(app, path, owner.cookie, {}, off)).status).toBe(404);
-      expect((await api(app, path, null, {}, on)).status).toBe(404);
-      expect(
-        await (await api(app, path, viewer.cookie, {}, on)).json(),
-      ).toEqual(empty);
+      expect((await api(app, path, null, {}, E)).status).toBe(404);
+      expect(await (await api(app, path, viewer.cookie, {}, E)).json()).toEqual(
+        empty,
+      );
       await api(app, R.shares(home), owner.cookie, {
         method: "PUT",
         body: { email: viewer.email, role: "commenter" },
       });
-      const allowed = await api(app, path, viewer.cookie, {}, on);
+      const allowed = await api(app, path, viewer.cookie, {}, E);
       expect(allowed.headers.get("cache-control")).toContain("no-store");
       const body = (await allowed.json()) as { items?: AskSlot[] };
       expect(body.items ?? body).toMatchObject([
@@ -158,16 +154,16 @@ describe("ask slots: the read route", () => {
       if (view === "list") {
         expect(
           await (
-            await api(app, `${path}&agent=missing`, viewer.cookie, {}, on)
+            await api(app, `${path}&agent=missing`, viewer.cookie, {}, E)
           ).json(),
         ).toEqual(empty);
       }
       await api(app, R.share(home, viewer.email), owner.cookie, {
         method: "DELETE",
       });
-      expect(
-        await (await api(app, path, viewer.cookie, {}, on)).json(),
-      ).toEqual(empty);
+      expect(await (await api(app, path, viewer.cookie, {}, E)).json()).toEqual(
+        empty,
+      );
     },
   );
 
@@ -198,10 +194,9 @@ describe("ask slots: the read route", () => {
       )
         .bind(JSON.stringify({ agent: { name: agent } }), a.commentId)
         .run();
-      const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
       const path = `${R.askSlots(board)}?person=*&page=${board}&pins=priority`;
       const list = (cookie: string, filter: string) =>
-        api(app, `${path}&view=list&agent=${filter}`, cookie, {}, on);
+        api(app, `${path}&view=list&agent=${filter}`, cookie, {}, E);
       expect(await (await list(owner.cookie, agent)).json()).toMatchObject({
         items: [{ commentId: a.commentId }],
       });
@@ -217,7 +212,7 @@ describe("ask slots: the read route", () => {
           `${path}&view=${view}`,
           guest.cookie,
           {},
-          on,
+          E,
         );
         expect(response.status).toBe(200);
         const body = await response.text();
@@ -240,7 +235,6 @@ describe("ask slots: the read route", () => {
       note: "Gates launch",
       agent: "Manager",
     });
-    const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
     const read = async (extra = "") =>
       (await (
         await api(
@@ -248,7 +242,7 @@ describe("ask slots: the read route", () => {
           `${R.askSlots(board)}?view=list&pins=priority${extra}`,
           user.cookie,
           {},
-          on,
+          E,
         )
       ).json()) as {
         items: AskSlot[];
@@ -283,7 +277,7 @@ describe("ask slots: the read route", () => {
       R.commentAnswer(last.id, last.threadId, last.commentId),
       user.cookie,
       { method: "POST", body: { optionId: "yes" } },
-      on,
+      E,
     );
     expect(answer.status).toBe(200);
     expect(

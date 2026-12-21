@@ -25,14 +25,12 @@ describe("runtime flag registry (#3947)", () => {
       "slides.manual_edit",
       "slides.live_present",
       "folders.enabled",
-      "comments.ask_cards_v2",
       "comments.permalinks",
       "comments.reaction_cards",
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "bus.send_only",
       "artifacts.streams",
-      "asks.phase2",
       "artifacts.slug_urls",
       "artifacts.esigning",
       "docs.suggesting_and_ask_bar",
@@ -86,8 +84,6 @@ describe("runtime flag registry (#3947)", () => {
     );
     expect([...GA_RUNTIME_FLAGS].sort()).toEqual(
       [
-        "asks.phase2",
-        "comments.ask_cards_v2",
         "docs.suggesting_and_ask_bar",
         "folders.enabled",
         "inbox.search_v2",
@@ -298,12 +294,10 @@ describe("parseFlagOverrides", () => {
 
   it("drops unknown keys but keeps the known ones, and trims", () => {
     expect(
-      parseFlagOverrides(
-        " folders.enabled = true , junk , comments.ask_cards_v2 ",
-      ),
+      parseFlagOverrides(" folders.enabled = true , junk , library.header_v2 "),
     ).toEqual({
       "folders.enabled": true,
-      "comments.ask_cards_v2": true,
+      "library.header_v2": true,
     });
   });
 
@@ -329,13 +323,11 @@ describe("Early Access catalog (#4308)", () => {
       "analytics.onboarding",
       "design.html_artboards",
       "labs.early_access",
-      "comments.ask_cards_v2",
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "bus.send_only",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
-      "asks.phase2",
       "library.header_v2",
     ] as const)
       expect(RUNTIME_FLAG_CATALOG[key].tier, key).toBe("internal");

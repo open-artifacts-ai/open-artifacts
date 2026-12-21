@@ -1,7 +1,6 @@
 // #3794 viewer matrix: every viewer x state of the decision card, shot at both
 // widths and themes. Shots only when DESIGN_SHOTS_DIR is set; also dumps what
 // each viewer can do (footer, clickable options, "Something else") to facts.jsonl.
-// The pre-v2 cards: comments.ask_cards_v2 is GA, so the spec pins it off.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -58,9 +57,7 @@ const goto = async (page: Page, w: number, theme: string, role?: string) => {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width: w, height: 1400 });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
-  await page.goto(
-    `/a/${ID}?mock=deciders&flags=comments.ask_cards_v2=false${role ? `&role=${role}` : ""}`,
-  );
+  await page.goto(`/a/${ID}?mock=deciders${role ? `&role=${role}` : ""}`);
   // On a phone the visible control is "N asks for you" (there is no Comments button).
   await page
     .getByRole("button", { name: w < 600 ? /asks? for you$/ : /^Comments/ })
@@ -127,7 +124,6 @@ for (const w of [1280, 390]) {
           .getByRole("button")
           .click();
         const t = page.locator("[data-decision-thread]");
-        await t.locator("[data-ask-decided]").click();
         await facts(t, `${v.viewer}-decided-${w}-${theme}`);
         // The decision tick sits inside the chosen option, with that option's
         // weigh-in under it, and nowhere else.

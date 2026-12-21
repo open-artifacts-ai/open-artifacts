@@ -36,7 +36,7 @@ export const R = {
   inboxFilter: (id: string) => `/api/v1/me/inbox/filters/${seg(id)}`,
   /** POST InboxBulkBody -> 200 InboxBulkResponse (#4145 Slice 2, gated behind `inbox.search_v2`). */
   inboxBulk: "/api/v1/me/inbox/bulk",
-  /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages (gated behind `asks.phase2`). */
+  /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages. */
   meDecisions: "/api/v1/me/decisions",
   /** GET (?since) -> DesktopFeed (#4270): the caller's open asks and unread agent replies and mentions, for the desktop app's notifications and tray; `since` (the last answer's `cursor`) returns only newer items. Gated behind `desktop.app` (404 when off). */
   desktopEnrollMachine: "/api/v1/desktop/enroll-machine",
