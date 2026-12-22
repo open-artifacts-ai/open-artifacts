@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.617.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.2...v0.617.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ai:** accept the advertised description when creating Slides ([#5646](https://github.com/open-artifacts-ai/open-artifacts/issues/5646)) ([c1aea55](https://github.com/open-artifacts-ai/open-artifacts/commit/c1aea559a81258a1782edde3f9b730934bc15d96))
+
 ## [0.617.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.1...v0.617.2) (2026-12-22)
 
 
