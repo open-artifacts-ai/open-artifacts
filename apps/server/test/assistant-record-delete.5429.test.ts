@@ -37,7 +37,7 @@ import {
 } from "../src/services/system-ask-inbox.js";
 import { getUser } from "../src/services/users.js";
 import { cachePlan, fakeBilling, H } from "./billing-helpers.js";
-import { api, login } from "./helpers.js";
+import { api, login, NO_CHARGE } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
 
 const flags =
@@ -216,7 +216,7 @@ describe("private record removal (#5429)", () => {
         prompt: "Please delete the first task.",
         meter: {
           reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
-          settleTurn: async () => {},
+          settleTurn: async () => NO_CHARGE,
           releaseTurn: async () => {},
         },
       });

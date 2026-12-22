@@ -37,6 +37,15 @@ export type HostedAiMeterSettleInput = {
   stoppedReason: HostedAiStoppedReason;
 };
 
+/** What settling really did, as opposed to what the turn was estimated to cost. */
+export type HostedAiMeterSettlement = {
+  chargedMicroUsd: number;
+  /** Cost the balance could not cover. The install absorbs it. */
+  shortfallMicroUsd: number;
+  /** This reservation was already settled. Nothing was charged again. */
+  duplicate: boolean;
+};
+
 export type HostedAiMeterReleaseInput = {
   reservationId: string;
   userId: string;
@@ -57,7 +66,16 @@ export interface HostedAiMeter {
   reserveTurn(
     input: HostedAiMeterReserveInput,
   ): Promise<HostedAiMeterReservation>;
-  settleTurn(input: HostedAiMeterSettleInput): Promise<void>;
+  settleTurn(input: HostedAiMeterSettleInput): Promise<HostedAiMeterSettlement>;
+  /**
+   * The most this turn could be charged if it settled now. The hold is only an
+   * admission estimate: a turn may cost more, up to this amount. Omit it, or
+   * return null, when nothing limits the turn.
+   */
+  fundedMicroUsd?(input: {
+    reservationId: string;
+    userId: string;
+  }): Promise<number | null>;
   releaseTurn(input: HostedAiMeterReleaseInput): Promise<void>;
 }
 

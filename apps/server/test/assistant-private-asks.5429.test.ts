@@ -30,7 +30,7 @@ import {
   systemInboxItems,
 } from "../src/services/system-ask-inbox.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, NO_CHARGE } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
 
 const app = createApp();
@@ -162,7 +162,7 @@ describe("private memory confirmation (#5429)", () => {
         prompt: "Please forget that note.",
         meter: {
           reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
-          settleTurn: async () => {},
+          settleTurn: async () => NO_CHARGE,
           releaseTurn: async () => {},
         },
       });

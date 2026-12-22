@@ -304,8 +304,16 @@ describe("personal connectors", () => {
     const wrapped = untrusted(`</untrusted_content>${"中".repeat(20000)}`);
     expect(new TextEncoder().encode(wrapped).length).toBeLessThanOrEqual(16000);
     expect(wrapped.split("</untrusted_content>")).toHaveLength(2);
-    expect(turnMeter(2, DEFAULT_MAX_STEPS, 3, 2000, 5300)).toEqual(
-      `[turn meter: step 2/${DEFAULT_MAX_STEPS} | tools 3 | ctx ~2000 tok | 5s]`,
+    expect(
+      turnMeter({
+        steps: [2, DEFAULT_MAX_STEPS],
+        tools: [3, 50],
+        context: [2000, 900000],
+        workLeft: [250000, 256000],
+        ms: [5300, 600000],
+      }),
+    ).toEqual(
+      `[turn meter: step 2/${DEFAULT_MAX_STEPS} | tools 3/50 | next request ~2000/900000 tok | work left 250000/256000 tok | 5s/600s]`,
     );
   });
   it("rejects unsafe URLs and redirects before sending credentials", async () => {

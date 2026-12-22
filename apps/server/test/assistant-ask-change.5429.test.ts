@@ -19,7 +19,7 @@ import {
   systemInboxItems,
 } from "../src/services/system-ask-inbox.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, NO_CHARGE } from "./helpers.js";
 
 const flags =
   "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,ai.workspace_reads=true,asks.system=true";
@@ -353,7 +353,7 @@ describe("ask control routing (#5429)", () => {
         prompt: "Please request review of this change.",
         meter: {
           reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
-          settleTurn: async () => {},
+          settleTurn: async () => NO_CHARGE,
           releaseTurn: async () => {},
         },
       });

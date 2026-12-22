@@ -286,7 +286,7 @@ describe("tariff table and integer micro-USD arithmetic", () => {
     // $0.006 / 1M cached input = 6_000 micro-USD
     expect(
       calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
-        inputTokens: 0,
+        inputTokens: 1_000_000,
         cachedInputTokens: 1_000_000,
         outputTokens: 0,
       }).costMicroUsd,
@@ -301,10 +301,10 @@ describe("tariff table and integer micro-USD arithmetic", () => {
       }).costMicroUsd,
     ).toBe(1_200_000);
 
-    // Realistic mixed turn: 10k input (3_000) + 5k cached (30) + 2k output (2_400) = 5_430
+    // Realistic mixed turn: 10k uncached input (3_000) + 5k cached (30) + 2k output (2_400) = 5_430
     expect(
       calculateTurnCostMicroUsd(HOSTED_AI_DEFAULT_MODEL, {
-        inputTokens: 10_000,
+        inputTokens: 15_000,
         cachedInputTokens: 5_000,
         outputTokens: 2_000,
       }).costMicroUsd,
@@ -349,7 +349,7 @@ describe("tariff table and integer micro-USD arithmetic", () => {
     expect(
       calculateTurnCostMicroUsd(
         "anthropic/claude-sonnet-4",
-        { inputTokens: 10_000, cachedInputTokens: 10_000, outputTokens: 1_000 },
+        { inputTokens: 20_000, cachedInputTokens: 10_000, outputTokens: 1_000 },
         { extraTariffs: frontier },
       ).costMicroUsd,
     ).toBe(30_000 + 3_000 + 15_000);
