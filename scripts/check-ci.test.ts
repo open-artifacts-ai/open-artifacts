@@ -838,6 +838,7 @@ describe("ci.yml", () => {
         "released-migrations-frozen",
         "migrations-additive",
         "pack-bus",
+        "hosted-contract-gate",
       ]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job.if).toBe("${{ always() }}");
@@ -857,8 +858,11 @@ describe("ci.yml", () => {
       expect(gate.env.ADDITIVE).toBe("${{ needs.migrations-additive.result }}");
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.PACKED).toBe("${{ needs.pack-bus.result }}");
+      // The contract gate blocks through `test` once it enforces.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.GATE).toBe("${{ needs.hosted-contract-gate.result }}");
       expect(gate.run).toMatch(
-        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \]$/m,
+        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \] && \[ "\$GATE" = success \]$/m,
       );
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
