@@ -29,7 +29,7 @@ extension DemoDataSource: ReaderCommentSource {
       guard let i = threadsByArtifact[artifactId]?.firstIndex(where: { $0.id == thread }),
             let old = threadsByArtifact[artifactId]?[i] else { throw APIError.notFound }
       threadsByArtifact[artifactId]?[i] = CommentThread(id: thread, createdAt: old.createdAt,
-        comments: old.comments + [comment], quote: old.anchor?.quote)
+        comments: old.comments + [comment], quote: old.anchor?.quote, agents: old.agents)
       return .reply(comment)
     }
     let created = CommentThread(id: UUID().uuidString, createdAt: now, comments: [comment], quote: quote)
@@ -44,6 +44,12 @@ extension DemoDataSource: ReaderCommentSource {
                                            at: DemoFixtures.iso(Date())) : old.withStatus("open")
     threadsByArtifact[artifactId]?[i] = updated
     return updated
+  }
+
+  public func setThreadAgent(artifactId: String, thread: String, agentKey: String, removed: Bool) async throws {
+    guard let i = threadsByArtifact[artifactId]?.firstIndex(where: { $0.id == thread }),
+          let old = threadsByArtifact[artifactId]?[i] else { throw APIError.notFound }
+    threadsByArtifact[artifactId]?[i] = old.withAgent(agentKey, removed: removed)
   }
 }
 

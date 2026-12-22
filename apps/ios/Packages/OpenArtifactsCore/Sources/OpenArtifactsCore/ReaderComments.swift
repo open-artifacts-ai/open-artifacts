@@ -59,18 +59,23 @@ public struct MentionTarget: Codable, Equatable, Sendable, Identifiable {
   let canRead: Bool?
   let invited: Bool?
   let askState: String?
+  public static let hostedAssistantKey = "hosted:assistant"
   public private(set) var owner: String?
   public private(set) var vacant: Bool?
+  public private(set) var hosted: Bool?
+  public private(set) var linked: Bool?
+  public var isHostedAssistant: Bool { hosted == true || key == Self.hostedAssistantKey }
   public var reachable: Bool { key != nil && owner == nil && online == true && vacant != true && askState != "off" }
   public var id: String { key ?? "person:" + (userID ?? "") }
   public var token: String { "@" + (handle ?? name) }
 
   enum CodingKeys: String, CodingKey {
-    case key, name, handle, userID = "id", product, appKind, machine, animal, online, canRead, invited, askState, owner, vacant
+    case key, name, handle, userID = "id", product, appKind, machine, animal, online, canRead, invited, askState, owner, vacant, hosted, linked
   }
 
   init(name: String, key: String? = nil, userID: String? = nil, product: String? = nil,
-       machine: String? = nil, animal: Animal? = nil, online: Bool? = nil) {
+       machine: String? = nil, animal: Animal? = nil, online: Bool? = nil,
+       hosted: Bool? = nil, linked: Bool? = nil) {
     self.name = name
     self.key = key
     self.userID = userID
@@ -78,6 +83,8 @@ public struct MentionTarget: Codable, Equatable, Sendable, Identifiable {
     self.machine = machine
     self.animal = animal
     self.online = online
+    self.hosted = hosted
+    self.linked = linked
     handle = nil
     appKind = nil
     canRead = nil
@@ -95,10 +102,48 @@ public struct CommentDraft: Codable, Equatable, Sendable {
   public private(set) var text = ""
   public private(set) var tokens: [Token] = []
   public var selection = NSRange(location: 0, length: 0)
+  /// When `false`, starting a new thread opts out of notifying the page's default agent
+  /// (encoded as `"notifyPageAgent": false` when no agent is explicitly `@`-mentioned).
+  /// Preserved while editing the draft and reset when starting a fresh draft after posting.
+  public var notifyPageAgent = true
+  /// Optional per-reply recipient override for Assistant (matching server `ReplyBody.notify`).
+  /// When non-nil on a reply, encoded as `"notify": [{"key": ...}]`; `[]` opts out of Assistant.
+  public var replyNotifyKeys: [String]?
 
-  public init(_ text: String = "") {
+  public init(_ text: String = "", notifyPageAgent: Bool = true, replyNotifyKeys: [String]? = nil) {
     self.text = text
+    self.notifyPageAgent = notifyPageAgent
+    self.replyNotifyKeys = replyNotifyKeys
     selection.location = text.utf16.count
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case text, tokens, selection, notifyPageAgent, replyNotifyKeys
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    text = try c.decode(String.self, forKey: .text)
+    tokens = try c.decode([Token].self, forKey: .tokens)
+    selection = try c.decode(NSRange.self, forKey: .selection)
+    notifyPageAgent = try c.decodeIfPresent(Bool.self, forKey: .notifyPageAgent) ?? true
+    replyNotifyKeys = try c.decodeIfPresent([String].self, forKey: .replyNotifyKeys)
+  }
+
+  /// Explicit agent keys `@`-mentioned in this draft (excludes people).
+  public var mentionedAgentKeys: [String] {
+    recipients.compactMap(\.key)
+  }
+
+  /// Wire value for `notifyPageAgent` on a new thread: `false` only when explicitly
+  /// unticked and no agent is `@`-mentioned (matching web `notifyChip.tsx`).
+  public var resolvedNotifyPageAgent: Bool? {
+    (!notifyPageAgent && mentionedAgentKeys.isEmpty) ? false : nil
+  }
+
+  /// Reset draft text, mentions, and notification opt-out state after a successful post.
+  public mutating func reset() {
+    self = CommentDraft()
   }
 
   public var query: String? {
@@ -163,6 +208,21 @@ public protocol ReaderCommentSource: Sendable {
   @discardableResult
   func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?) async throws -> PostedComment
   func changeStatus(artifactId: String, thread: String, resolved: Bool) async throws -> CommentThread
+  func setThreadAgent(artifactId: String, thread: String, agentKey: String, removed: Bool) async throws
+}
+
+public extension ReaderCommentSource {
+  @discardableResult
+  func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?,
+              notifyPageAgent: Bool?) async throws -> PostedComment {
+    var adjusted = draft
+    if let notifyPageAgent { adjusted.notifyPageAgent = notifyPageAgent }
+    return try await submit(artifactId: artifactId, draft: adjusted, quote: quote, thread: thread)
+  }
+
+  func setThreadAgent(artifactId: String, thread: String, agentKey: String, removed: Bool) async throws {
+    throw APIError.notFound
+  }
 }
 
 public enum PostedComment: Sendable {
@@ -202,11 +262,19 @@ extension APIClient: ReaderCommentSource {
 
   @discardableResult
   public func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?) async throws -> PostedComment {
-    try await submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread, requestID: nil)
+    try await submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread,
+                     notifyPageAgent: nil, requestID: nil)
+  }
+
+  @discardableResult
+  public func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?,
+                     notifyPageAgent: Bool?) async throws -> PostedComment {
+    try await submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread,
+                     notifyPageAgent: notifyPageAgent, requestID: nil)
   }
 
   func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?,
-              requestID: UUID?) async throws -> PostedComment {
+              notifyPageAgent: Bool? = nil, requestID: UUID?) async throws -> PostedComment {
     var path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments"
     var payload: [String: Any] = ["body": draft.text.trimmingCharacters(in: .whitespacesAndNewlines)]
     if let thread {
@@ -221,6 +289,13 @@ extension APIClient: ReaderCommentSource {
     let people = draft.recipients.filter { $0.key == nil }.compactMap(\.userID)
     if !agents.isEmpty { payload["mentions"] = agents.map { ["key": $0] } }
     if !people.isEmpty { payload["people"] = people }
+    let effectiveNotifyPageAgent = notifyPageAgent ?? draft.notifyPageAgent
+    if thread == nil, effectiveNotifyPageAgent == false, agents.isEmpty {
+      payload["notifyPageAgent"] = false
+    }
+    if thread != nil, let replyNotify = draft.replyNotifyKeys {
+      payload["notify"] = replyNotify.map { ["key": $0] }
+    }
     let (data, _) = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(payload),
                                                     mobileRequest: requestID)
     // A successful POST is committed. Never offer to send it again just
@@ -239,11 +314,30 @@ extension APIClient: ReaderCommentSource {
                                                    body: try Self.json(["status": resolved ? "resolved" : "open"]))
     return try Self.decode(CommentThread.self, data)
   }
+
+  /// Stop replies in a thread reaching an agent (`removed: true`, DELETE) or undo (`removed: false`, PUT).
+  /// Matches `R.commentThreadAgent` (`DELETE`/`PUT /api/v1/artifacts/:id/comments/:threadId/agents/:key`).
+  public func setThreadAgent(artifactId: String, thread: String, agentKey: String, removed: Bool) async throws {
+    let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments/"
+      + "\(try Self.pathSegment(thread))/agents/\(try Self.pathSegment(agentKey))"
+    _ = try await authenticatedRequest(path: path, method: removed ? "DELETE" : "PUT")
+  }
 }
 
 extension CommentThread {
   func withStatus(_ status: String, by author: Author? = nil, at date: String? = nil) -> Self {
     Self(id: id, status: status, createdAt: createdAt, comments: comments,
-         quote: anchor?.quote, resolvedBy: author, resolvedAt: date)
+         quote: anchor?.quote, resolvedBy: author, resolvedAt: date, agents: agents)
+  }
+
+  func withAgent(_ key: String, removed: Bool) -> Self {
+    let updated = agents?.map { agent -> ThreadAgent in
+      guard agent.key == key else { return agent }
+      var copy = agent
+      copy.removed = removed ? true : nil
+      return copy
+    }
+    return Self(id: id, status: status, createdAt: createdAt, comments: comments,
+                quote: anchor?.quote, resolvedBy: resolvedBy, resolvedAt: resolvedAt, agents: updated)
   }
 }

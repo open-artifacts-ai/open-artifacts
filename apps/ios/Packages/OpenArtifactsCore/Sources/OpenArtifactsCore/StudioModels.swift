@@ -638,6 +638,11 @@ public final class ReaderModel {
   public private(set) var commentsState: LoadState = .idle
   public var sheetTab: SheetTab = .comments
   public var draft = ""
+  /// Whether a new note from `sendDraft()` notifies the page's default agent.
+  /// Preserved while editing and reset to `true` after a successful post.
+  public var notifyPageAgent = true
+  /// Resolved default page agent (including hosted `@Assistant`) when page metadata is loaded.
+  public var pageAgent: MentionTarget? { actions?.page?.pageAgent }
   /// The page text a voice comment is anchored to ("Anchored to highlight"), if any.
   public var voiceAnchor: String?
   /// Initial thread or reply to reveal once this page's comments load.
@@ -718,6 +723,28 @@ public final class ReaderModel {
     } catch {
       if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i] = thread }
       actionError = InboxModel.message(for: error)
+    }
+  }
+
+  /// Stop replies in `thread` reaching `agentKey` (`removed: true`) or restore it (`removed: false`),
+  /// updating local thread state optimistically and rolling back on refusal or error.
+  @discardableResult
+  public func setThreadAgent(_ agentKey: String, in thread: CommentThread, removed: Bool) async -> Bool {
+    guard !sending, let discussion, let index = threads.firstIndex(where: { $0.id == thread.id }) else { return false }
+    sending = true
+    defer { sending = false }
+    actionError = nil
+    let previous = threads[index]
+    commentsRevision = UUID()
+    threads[index] = previous.withAgent(agentKey, removed: removed)
+    do {
+      try await discussion.setThreadAgent(artifactId: artifactId, thread: thread.id,
+                                          agentKey: agentKey, removed: removed)
+      return true
+    } catch {
+      if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i] = previous }
+      actionError = InboxModel.message(for: error)
+      return false
     }
   }
 
@@ -934,9 +961,10 @@ public final class ReaderModel {
       if let threadId {
         try await data.reply(artifactId: artifactId, threadId: threadId, body: body)
       } else {
-        try await data.addNote(artifactId: artifactId, body: body)
+        try await data.addNote(artifactId: artifactId, body: body, notifyPageAgent: notifyPageAgent ? nil : false)
       }
       draft = ""
+      if threadId == nil { notifyPageAgent = true }
       await loadComments()
       return true
     } catch {

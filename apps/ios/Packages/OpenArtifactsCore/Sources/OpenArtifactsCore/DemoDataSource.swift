@@ -188,6 +188,10 @@ public actor DemoDataSource: StudioDataSource {
   }
 
   public func addNote(artifactId: String, body: String) async throws {
+    try await addNote(artifactId: artifactId, body: body, notifyPageAgent: nil)
+  }
+
+  public func addNote(artifactId: String, body: String, notifyPageAgent: Bool?) async throws {
     notes.append(body)
     let thread = CommentThread(
       id: "t-note-\(notes.count)", createdAt: DemoFixtures.iso(now),

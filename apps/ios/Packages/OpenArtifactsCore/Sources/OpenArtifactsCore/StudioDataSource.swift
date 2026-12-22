@@ -42,10 +42,14 @@ public protocol StudioDataSource: Sendable {
   func answerAsk(artifactId: String, threadId: String, commentId: String, optionId: String) async throws
   func reply(artifactId: String, threadId: String, body: String) async throws
   func addNote(artifactId: String, body: String) async throws
+  func addNote(artifactId: String, body: String, notifyPageAgent: Bool?) async throws
 }
 
 public extension StudioDataSource {
   func markAllUpdatesRead() async throws {}
+  func addNote(artifactId: String, body: String, notifyPageAgent: Bool?) async throws {
+    try await addNote(artifactId: artifactId, body: body)
+  }
 }
 
 extension APIClient: StudioDataSource {
