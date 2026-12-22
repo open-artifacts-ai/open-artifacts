@@ -23,7 +23,7 @@ const WHOLE: Rule[] = [
   ["auth_header", /\b[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{6,}/g],
   [
     "auth_header",
-    /\b(?:Basic|BASIC)\s+(?=[A-Za-z0-9+/]*[A-Z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}/g,
+    /\b[Bb][Aa][Ss][Ii][Cc]\s+(?=[A-Za-z0-9+/]{0,512}(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/]{8,}={0,2}/g,
   ],
   ["jwt", /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g],
   ["anthropic_key", /\bsk-ant-[A-Za-z0-9_-]{10,}/g],
@@ -43,16 +43,29 @@ const WHOLE: Rule[] = [
 ];
 
 // The first group stays; the value after it goes.
+// A value: quoted (with escapes), JSON inside a string, a quote never closed,
+// or a bare word.
+const QUOTED = String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'`;
+const VALUE = String.raw`(?:${QUOTED}|\\"[^\n]*?\\"|["'][^\n]*|[^\s"',;&}\]]+)`;
+// A header's value runs to the end of its line or its closing quote.
+const HEADER = String.raw`(?:${QUOTED}|[^\s"'}][^\r\n"'}]*)`;
+const SECRET_NAMES = String.raw`(?:secret|token|passw(?:or)?d|passwd|pwd|api[_-]?key|[_-]key|access[_-]?key|private[_-]?key|account[_-]?key|session[_-]?(?:id|key|token)|credential|signature|\bsig|auth(?![a-z])|cookie|dsn|connection[_-]?string)`;
+const after = (name: string, value: string) =>
+  new RegExp(
+    String.raw`(${name}(?:\\?["'])?[ \t]*[:=][ \t]*)(?!\[REDACTED|["']\[REDACTED)${value}`,
+    "gi",
+  );
+
 // No pattern opens with an unbounded run: it would rescan it from every letter.
 const VALUES: Rule[] = [
   [
     "url_credentials",
-    /\b([a-z][a-z0-9+.-]{0,20}:\/\/)(?:[^\s/"'<>:@]{0,256}:[^\s"'<>@]{0,512}|[^\s/"'<>[\]]{1,512})(?=@)/gi,
+    // A port ("host:8080/…") is not the start of a password.
+    /\b([a-z][a-z0-9+.-]{0,20}:\/\/)(?:[^\s/?#"'<>:@]{0,256}:(?!\d{1,5}(?:[/?#\s]|$))[^\s"'<>@]{0,512}|[^\s/?#"'<>[\]]{1,512})(?=@)/gi,
   ],
-  [
-    "secret",
-    /((?:secret|token|passw(?:or)?d|passwd|pwd|api[_-]?key|[_-]key|access[_-]?key|private[_-]?key|account[_-]?key|credential|signature|\bsig|auth(?![a-z])|cookie|dsn|connection[_-]?string)[A-Za-z0-9_.-]{0,64}["']?[ \t]*[:=][ \t]*)(?!\[REDACTED)(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;&}\]]+)/gi,
-  ],
+  ["cookie", after("cookie", HEADER)],
+  ["auth_header", after("(?:authorization|bearer)", HEADER)],
+  ["secret", after(`${SECRET_NAMES}[A-Za-z0-9_.-]{0,64}`, VALUE)],
   [
     "secret",
     /(--(?:token|password|secret|api-key|key)(?:=|\s+))(?!\[REDACTED)[^\s"']+/gi,
@@ -74,6 +87,33 @@ const PII: Rule[] = [
   ],
   ["phone", /(?<![\w.])\+\d{2,3}(?:[\s.-]?\d{2,4}){3,4}(?!\w)/g],
 ];
+
+// A user's name after a home folder, and the separator that follows.
+const NAME = String.raw`[^/\\\s"'\x60:,;()[\]]+([/\\]+)?`;
+const HOMES = [
+  new RegExp(
+    String.raw`(?:\/home\/|\/Users\/|[A-Za-z]:[/\\]+[Uu][Ss][Ee][Rr][Ss][/\\]+)${NAME}`,
+    "g",
+  ),
+  // Lowercase "/users/" is also a web path: only where a path can start, or
+  // behind a drive letter as Git Bash and WSL write it.
+  new RegExp(
+    String.raw`(?<![\w.-])(?:(?:\/mnt)?\/[a-z])?\/users\/${NAME}`,
+    "g",
+  ),
+];
+
+/** The user's home as written; Windows and macOS ignore case. */
+function homePattern(home: string): RegExp {
+  const loose = /^(?:[A-Za-z]:|\/Users\/)/i.test(home);
+  const parts = home
+    .split(/[/\\]+/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(
+    String.raw`${parts.join(loose ? String.raw`[/\\]+` : "/")}(?![\w-])`,
+    loose ? "gi" : "g",
+  );
+}
 
 const entropy = (text: string) => {
   const counts = new Map<string, number>();
@@ -124,13 +164,11 @@ export function redactText(
       text = text.replace(pattern, () => mark(type));
   // Home folders name the user: not secrets, so not counted.
   if (options.home && options.home.length > 1)
-    text = text.split(options.home).join("~");
-  text = text
-    .replace(
-      /(?:\/home\/|\/Users\/|[A-Za-z]:\\+Users\\+)[^/\\\s"'`:,;()[\]]+([/\\]+)?/g,
-      (_, slash) => (slash ? "~/" : "~"),
-    )
-    .replace(/-(?:home|Users)-[A-Za-z0-9_.]+/g, "-~");
+    text = text.replace(homePattern(options.home), "~");
+  for (const pattern of HOMES)
+    text = text.replace(pattern, (_, slash) => (slash ? "~/" : "~"));
+  // Claude Code names a project's folder after its path.
+  text = text.replace(/(?<![A-Za-z0-9])-(?:home|users)-[A-Za-z0-9_.]+/gi, "-~");
   text = text.replace(/[A-Za-z0-9+/_=-]{20,}/g, (token) =>
     randomToken(token) ? mark("high_entropy") : token,
   );

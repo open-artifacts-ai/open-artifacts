@@ -1,7 +1,15 @@
 // Track A: the files in a folder that could be published as artifacts.
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, relative, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  sep,
+} from "node:path";
 import { entries, readBytes, readText, statOf } from "./files.ts";
 import { findRepo } from "./git.ts";
 import { type IgnoreRule, isIgnored, parseIgnore } from "./gitignore.ts";
@@ -96,8 +104,9 @@ function deckOf(dir: string): Deck | undefined {
       return undefined;
     let bytes = stat.size;
     for (const asset of Array.isArray(json.assets) ? json.assets : []) {
-      if (typeof asset !== "string" || asset.split("/").includes(".."))
-        continue;
+      if (typeof asset !== "string" || isAbsolute(asset)) continue;
+      // Either separator climbs out on Windows.
+      if (asset.split(/[/\\]/).includes("..")) continue;
       const found = statOf(join(dir, asset));
       if (found?.isFile()) bytes += found.size;
     }

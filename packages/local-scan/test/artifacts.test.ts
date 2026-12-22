@@ -64,6 +64,51 @@ describe("scanArtifacts", () => {
     ]);
   });
 
+  // A backtracking matcher never finishes these.
+  it("matches a hostile .gitignore in linear time", () => {
+    const deep = "d/".repeat(10);
+    const root = tree({
+      ".gitignore": `${"*a".repeat(24)}*b\n${"**/".repeat(12)}zzz\n`,
+      [`${"a".repeat(60)}c.md`]: "# a",
+      [`${deep}x.md`]: "# x",
+    });
+    expect(scanArtifacts({ root }).candidates).toHaveLength(2);
+  });
+
+  it("matches globs the way git does", () => {
+    const root = tree({
+      ".gitignore": "a/**/z.md\nlogs/**\n**/cache\nv?.md\nf[0-9].md\n\\#x.md\n",
+      "a/z.md": "# 1",
+      "a/b/c/z.md": "# 2",
+      "logs/deep/l.md": "# 3",
+      "s/t/cache/c.md": "# 4",
+      "v1.md": "# 5",
+      "f7.md": "# 6",
+      "#x.md": "# 7",
+      "fx.md": "# keep",
+      "v12.md": "# keep",
+      "a/zz.md": "# keep",
+    });
+    expect(paths(scanArtifacts({ root }))).toEqual([
+      "a/zz.md",
+      "fx.md",
+      "v12.md",
+    ]);
+  });
+
+  it("does not count slide assets that point outside with a backslash", () => {
+    const manifest = JSON.stringify({
+      schemaVersion: 1,
+      assets: ["..\\big.bin"],
+      slides: [{ id: "one", title: "T" }],
+    });
+    const root = tree({
+      "deck/slides.json": manifest,
+      "deck/..\\big.bin": "x".repeat(50),
+    });
+    expect(scanArtifacts({ root }).candidates[0]?.bytes).toBe(manifest.length);
+  });
+
   it("skips build output, hidden folders, secrets, rules and binaries", () => {
     const root = tree({
       "node_modules/x/README.md": "# n",

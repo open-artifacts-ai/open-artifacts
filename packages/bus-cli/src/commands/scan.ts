@@ -1,7 +1,16 @@
 // `oa-bus scan` (#5643): what on this machine could be published or
 // remembered. It only reads and prints; nothing is sent anywhere.
-import { chmodSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, resolve } from "node:path";
 import { stripTerminalControls } from "@oa/bus-ipc";
 import {
   type ArtifactScan,
@@ -73,6 +82,30 @@ function memoryLines(packet: MemoryPacket, bus: string): string[] {
   ];
 }
 
+/**
+ * Writes a file only its owner can read. A link at `file` could point at
+ * anything of theirs, so links (soft or hard) are refused untouched.
+ */
+function writePrivate(file: string, text: string): void {
+  const refuse = () =>
+    new Error(`--out ${safe(basename(file))}: refused, not a plain file`);
+  const before = lstatSync(file, { throwIfNoEntry: false });
+  if (before && !before.isFile()) throw refuse();
+  const { O_WRONLY, O_CREAT, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = constants;
+  const flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK;
+  const fd = openSync(file, flags, 0o600);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink > 1) throw refuse();
+    // Tighten before writing: an older file may be readable by others.
+    if (process.platform !== "win32") fchmodSync(fd, 0o600);
+    ftruncateSync(fd);
+    writeFileSync(fd, text);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export async function scan(cmd: ScanCommand, ctx: Ctx): Promise<number> {
   if (cmd.mode === "help") {
     say(ctx, HELP(ctx.busCmd));
@@ -92,9 +125,7 @@ export async function scan(cmd: ScanCommand, ctx: Ctx): Promise<number> {
         });
   if (cmd.out) {
     const file = resolve(ctx.cwd, cmd.out);
-    writeFileSync(file, `${JSON.stringify(result)}\n`, { mode: 0o600 });
-    // The mode above applies only to a new file.
-    chmodSync(file, 0o600);
+    writePrivate(file, `${JSON.stringify(result)}\n`);
     say(ctx, `Wrote ${safe(file)}`);
   }
   if (cmd.json) say(ctx, JSON.stringify(result));

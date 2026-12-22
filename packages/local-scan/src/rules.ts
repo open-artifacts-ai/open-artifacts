@@ -60,16 +60,18 @@ function atHome(home: string): string[] {
   ];
 }
 
+/** Whether `path` is inside `root` (both resolved). */
+const within = (root: string, path: string) =>
+  path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+
 export function ruleFiles(home: string, workspace: string): RuleFile[] {
-  const roots = [real(workspace), real(home)].filter((r) => r !== undefined);
   const seen = new Set<string>();
   const out: RuleFile[] = [];
-  const add = (path: string, fromWorkspace: boolean) => {
+  const add = (path: string, root: string, fromWorkspace: boolean) => {
     // A linked rule file is read only when it leads to a rule or Markdown file
-    // inside the workspace or the home folder.
+    // inside the same folder: a repo cannot point into the home folder.
     const target = real(path);
-    if (!target || !statOf(target)?.isFile()) return;
-    if (!roots.some((root) => target.startsWith(`${root}${sep}`))) return;
+    if (!target || !statOf(target)?.isFile() || !within(root, target)) return;
     if (!target.endsWith(".md") && basename(target) !== ".cursorrules") return;
     let text = readText(target, MAX_BYTES);
     if (text && (statOf(target)?.size ?? 0) > MAX_BYTES)
@@ -78,7 +80,9 @@ export function ruleFiles(home: string, workspace: string): RuleFile[] {
     seen.add(text);
     out.push({ path, text, inWorkspace: fromWorkspace });
   };
-  for (const path of inWorkspace(workspace)) add(path, true);
-  for (const path of atHome(home)) add(path, false);
+  const repo = real(workspace);
+  if (repo) for (const path of inWorkspace(workspace)) add(path, repo, true);
+  const own = real(home);
+  if (own) for (const path of atHome(home)) add(path, own, false);
   return out;
 }

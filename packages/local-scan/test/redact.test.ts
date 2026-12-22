@@ -55,6 +55,65 @@ describe("redactText", () => {
     expect(redactText(input).text).not.toContain(raw);
   });
 
+  it.each([
+    ["lowercase windows home", "c:\\users\\alice\\project"],
+    ["forward slash windows home", "c:/users/alice/project"],
+    ["lowercase mac home", "open /users/alice/project"],
+    ["git bash home", "/c/users/alice/project"],
+    ["file url home", "file:///users/alice/project"],
+    ["encoded folder", "dir -users-alice-code"],
+    ["encoded windows folder", "dir C--Users-alice-code"],
+  ])("anonymizes a %s", (_name, input) => {
+    expect(redactText(input).text).not.toContain("alice");
+  });
+
+  it("matches the given home folder whatever its case and slashes", () => {
+    const windows = redactText("see d:/people/alice/app", {
+      home: "D:\\People\\Alice",
+    });
+    expect(windows.text).toBe("see ~/app");
+    const linux = redactText("see /srv/People/x", { home: "/srv/people" });
+    expect(linux.text).toBe("see /srv/People/x");
+  });
+
+  it("leaves web paths that only look like home folders", () => {
+    const text =
+      "GET /api/users/list and github.com/users/octocat from the sign-home-page";
+    expect(redactText(text).text).toBe(text);
+  });
+
+  it.each([
+    ["lowercase basic", "authorization: basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+    ["bare lowercase basic", "send basic dXNlcjpwYXNz now", "dXNlcjpwYXNz"],
+    ["token scheme", "Authorization: Token abc123def", "abc123def"],
+    ["api key scheme", "Authorization: ApiKey k3yv4lue", "k3yv4lue"],
+    ["json authorization", '{"Authorization": "Token t0kv4l"}', "t0kv4l"],
+    ["json bearer", '{"bearer": "t0kv4l"}', "t0kv4l"],
+    ["curl header", "-H 'Authorization: Token t0kv4l' x", "t0kv4l"],
+    ["escaped quote", '{"password": "foo\\"barsecret"}', "barsecret"],
+    ["nested json", '{\\"password\\": \\"hunterx9\\"}', "hunterx9"],
+    ["unterminated quote", 'password="hunterx9', "hunterx9"],
+    [
+      "later cookie",
+      "Cookie: a=1; session_id=mysecretval123; theme=dark",
+      "mysecretval123",
+    ],
+    ["set-cookie", "Set-Cookie: sid=zz91kq; Path=/", "zz91kq"],
+    ["json cookie", '{"cookie": "a=1; b=zz91kq"}', "zz91kq"],
+    ["session id", "session_id=mysecretval123", "mysecretval123"],
+    ["slash in url password", "redis://u:pa/ss9word@cache:6379", "ss9word"],
+  ])("removes a %s", (_name, input, raw) => {
+    expect(redactText(input).text).not.toContain(raw);
+  });
+
+  it("does not read a port and a query email as URL credentials", () => {
+    for (const url of [
+      "https://example.com:8080/p?e=alice@example.com",
+      "https://example.com?e=alice@example.com",
+    ])
+      expect(redactText(url, { pii: false }).text).toBe(url);
+  });
+
   it("removes a whole PEM block, even when it is cut off", () => {
     const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC";
     const begin = j("-----BEGIN ", "RSA PRIVATE KEY-----");
@@ -96,6 +155,14 @@ describe("redactText", () => {
       ).not.toThrow();
     },
   );
+
+  it("leaves an already redacted header as it is", () => {
+    const once = redactText("Authorization: Bearer abcdef123456");
+    expect(once).toEqual({
+      text: "Authorization: [REDACTED:auth_header]",
+      count: 1,
+    });
+  });
 
   it("is stable when run twice", () => {
     const once = redactText(`API_KEY=${RANDOM} and ${secrets[0]?.[1]}`).text;

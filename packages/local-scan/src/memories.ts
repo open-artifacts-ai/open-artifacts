@@ -46,6 +46,8 @@ export type MemoryScanOptions = {
   maxSignals?: number;
   /** Newest session files read per harness. */
   maxFiles?: number;
+  /** Session bytes read over all harnesses together. */
+  maxTotalBytes?: number;
 };
 
 const MAX_SIGNAL_TEXT = 300;
@@ -173,6 +175,7 @@ export async function scanMemories(
     maxBytes = 64 * 1024,
     maxSignals = 200,
     maxFiles = 400,
+    maxTotalBytes = 384 * 1024 * 1024,
   } = options;
   const since = now.getTime() - sinceDays * 86_400_000;
   let redactions = 0;
@@ -191,7 +194,7 @@ export async function scanMemories(
     since,
     maxFiles,
     maxFileBytes: 16 * 1024 * 1024,
-    maxTotalBytes: 512 * 1024 * 1024,
+    maxTotalBytes,
   });
   const templates = repeatedBlocks(reads.flatMap((r) => r.turns));
   const mined = new Map<string, Seen>();

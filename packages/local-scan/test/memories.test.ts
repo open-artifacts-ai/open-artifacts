@@ -272,6 +272,67 @@ describe("scanMemories", () => {
     expect(r.signals.every((s) => s.kind === "rule")).toBe(true);
   });
 
+  it("never follows a rule link out of the workspace or out of home", async () => {
+    const h = tree({ "diary.md": "private-diary" });
+    const workspace = tree({ "docs/shared.md": "- inside-rule" });
+    symlinkSync(join(h, "diary.md"), join(workspace, "CLAUDE.md"));
+    symlinkSync(
+      join(workspace, "docs/shared.md"),
+      join(workspace, "AGENTS.md"),
+    );
+    const elsewhere = tree({ "x.md": "elsewhere-rule" });
+    write(h, { ".codex/.keep": "" });
+    symlinkSync(join(elsewhere, "x.md"), join(h, ".codex/AGENTS.md"));
+    const r = await scanMemories({ home: h, workspace, now: NOW, env: {} });
+    expect(r.signals.map((s) => s.text)).toEqual(["- inside-rule"]);
+  });
+
+  it("still knows who drove a session too big to read whole", async () => {
+    const filler = `${JSON.stringify({ type: "x", pad: "p".repeat(1000) })}\n`;
+    const h = tree({
+      ".codex/sessions/big.jsonl": [
+        jsonl({ type: "session_meta", payload: { source: "exec" } }),
+        filler.repeat(17_000),
+        jsonl({
+          type: "response_item",
+          timestamp: at,
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "Never from-big-exec." }],
+          },
+        }),
+      ].join(""),
+    });
+    expect(await texts(h)).toBe("");
+  });
+
+  it("shares one byte cap across harnesses, small stores first", async () => {
+    const pad = "p".repeat(900);
+    const row = (text: string) => jsonl(claude(text), { pad });
+    const h = tree({
+      ".claude/projects/p/new.jsonl": row("Never claude-new."),
+      ".claude/projects/p/mid.jsonl": row("Never claude-mid."),
+      ".claude/projects/p/old.jsonl": row("Never claude-old."),
+      ".pi/agent/sessions/d/s.jsonl": jsonl({
+        type: "message",
+        timestamp: at,
+        message: { role: "user", content: "Never pi-small." },
+      }),
+    });
+    const older = (path: string, day: number) => {
+      const when = new Date(Date.UTC(2026, 5, day));
+      utimesSync(join(h, path), when, when);
+    };
+    older(".claude/projects/p/new.jsonl", 25);
+    older(".claude/projects/p/mid.jsonl", 24);
+    older(".claude/projects/p/old.jsonl", 23);
+    const all = await texts(h, { maxTotalBytes: 2600 });
+    expect(all).toContain("pi-small");
+    expect(all).toContain("claude-new");
+    expect(all).not.toContain("claude-old");
+  });
+
   it("names the project by its git remote", async () => {
     const repo = tree({
       ".git/config":

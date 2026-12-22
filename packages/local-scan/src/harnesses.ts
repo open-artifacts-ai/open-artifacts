@@ -1,7 +1,7 @@
 // Where each agent keeps its sessions, and which records in them are words the
 // user typed. Tool output, replies and injected context are never returned.
 import { dirname, join } from "node:path";
-import { findFiles, readBytes, statOf } from "./files.ts";
+import { type Found, findFiles, readBytes, statOf } from "./files.ts";
 
 export type Turn = {
   text: string;
@@ -15,7 +15,7 @@ export type ReadLimits = {
   since: number;
   maxFiles: number;
   maxFileBytes: number;
-  /** Per harness, over all its files. */
+  /** Over all harnesses together. */
   maxTotalBytes: number;
 };
 
@@ -266,13 +266,28 @@ function* records(
   }
 }
 
-function readStore(store: Store, limits: ReadLimits): HarnessRead {
-  const files = findFiles(store.root, store.want, store.skipDirs)
+const listFiles = (store: Store, limits: ReadLimits) =>
+  findFiles(store.root, store.want, store.skipDirs)
     .filter((f) => f.mtimeMs >= limits.since)
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, limits.maxFiles);
+
+/** A file's first line says who drove the session: keep that when cut. */
+function readHead(path: string, store: Store, state: State): void {
+  const head = readBytes(path, 1024 * 1024)?.toString("utf8") ?? "";
+  const end = head.indexOf("\n");
+  const record = end === -1 ? undefined : parse(head.slice(0, end));
+  if (record) store.turn(record, state);
+}
+
+function readStore(
+  store: Store,
+  files: Found[],
+  limits: ReadLimits,
+  share: number,
+): HarnessRead & { bytes: number } {
   const turns: Turn[] = [];
-  let budget = limits.maxTotalBytes;
+  let budget = share;
   let read = 0;
   for (const file of files) {
     if (budget <= 0) break;
@@ -285,6 +300,7 @@ function readStore(store: Store, limits: ReadLimits): HarnessRead {
     budget -= bytes.length;
     read++;
     const state: State = { session: `${store.harness}:${file.path}` };
+    if (cut) readHead(file.path, store, state);
     const content = bytes.toString("utf8");
     for (const record of records(file.path, content, cut, store.marks)) {
       const found =
@@ -302,7 +318,12 @@ function readStore(store: Store, limits: ReadLimits): HarnessRead {
       }
     }
   }
-  return { harness: store.harness, turns, files: read };
+  return {
+    harness: store.harness,
+    turns,
+    files: read,
+    bytes: share - budget,
+  };
 }
 
 type Database = {
@@ -330,10 +351,10 @@ async function openCode(
       const query = (directory: string, join: string) =>
         db
           .prepare(
-            `select m.session_id, m.time_created, substr(m.data, 1, ${MAX_LINE}) as data${directory}
+            `select m.session_id, m.time_created, substr(m.data, 1, 32768) as data${directory}
              from session_message m${join}
              where m.type = 'user' and m.time_created >= ?
-             order by m.time_created desc limit 5000`,
+             order by m.time_created desc limit 2000`,
           )
           .all(limits.since) as Json[];
       let rows: Json[];
@@ -369,8 +390,23 @@ export async function readHarnesses(
   env: Record<string, string | undefined>,
   limits: ReadLimits,
 ): Promise<HarnessRead[]> {
-  return [
-    ...stores(home, env).map((store) => readStore(store, limits)),
-    await openCode(home, env, limits),
-  ];
+  const found = stores(home, env).map((store, order) => {
+    const files = listFiles(store, limits);
+    const size = files.reduce(
+      (n, f) => n + Math.min(f.size, limits.maxFileBytes),
+      0,
+    );
+    return { store, files, size, order };
+  });
+  // The smallest stores go first, so what they leave goes to the large ones.
+  const reads: HarnessRead[] = [];
+  let left = limits.maxTotalBytes;
+  const bySize = [...found].sort((a, b) => a.size - b.size);
+  for (const [i, { store, files, order }] of bySize.entries()) {
+    const share = Math.floor(left / (bySize.length - i));
+    const { bytes, ...read } = readStore(store, files, limits, share);
+    left -= bytes;
+    reads[order] = read;
+  }
+  return [...reads, await openCode(home, env, limits)];
 }

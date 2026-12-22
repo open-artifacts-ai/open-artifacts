@@ -1,9 +1,12 @@
 import {
+  chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,6 +71,14 @@ describe("oa-bus scan (#5643)", () => {
       mode: "help",
     });
     expect(parse(["--help"]).cmd).toBe("help");
+  });
+
+  it("explains only its own command", () => {
+    expect(parse(["help", "scan"])).toMatchObject({
+      cmd: "scan",
+      mode: "help",
+    });
+    expect(parse(["status", "scan", "--help"]).cmd).toBe("help");
   });
 
   it.each([
@@ -156,6 +167,25 @@ describe("oa-bus scan (#5643)", () => {
     if (process.platform !== "win32")
       expect(statSync(file).mode & 0o777).toBe(0o600);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "never writes through a link",
+    async () => {
+      const target = join(tree({ rc: "keep me" }), "rc");
+      chmodSync(target, 0o644);
+      const cwd = tree({ other: "shared" });
+      symlinkSync(target, join(cwd, "soft.json"));
+      linkSync(join(cwd, "other"), join(cwd, "hard.json"));
+      for (const name of ["soft.json", "hard.json"]) {
+        const { code, err } = await run(["--memories", "--out", name], cwd);
+        expect(code).toBe(1);
+        expect(err).toContain(name);
+      }
+      expect(readFileSync(target, "utf8")).toBe("keep me");
+      expect(statSync(target).mode & 0o777).toBe(0o644);
+      expect(readFileSync(join(cwd, "other"), "utf8")).toBe("shared");
+    },
+  );
 
   it("sums up memories for a person without printing them", async () => {
     const userHome = tree({ ".claude/projects/p/a.jsonl": session });

@@ -243,7 +243,7 @@ export function parse(argv: string[]): Command {
   const help =
     own.includes("--help") || own.includes("-h") || argv[0] === "help";
   // scan explains its own flags (#5643).
-  if (help && own.includes("scan"))
+  if (help && (own[0] === "scan" || (own[0] === "help" && own[1] === "scan")))
     return { cmd: "scan", mode: "help", noColor: own.includes("--no-color") };
   if (help) return { cmd: "help", noColor: own.includes("--no-color") };
   // Flags may come before or after the subcommand: it is the first positional.
