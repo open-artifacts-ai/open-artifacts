@@ -490,6 +490,7 @@ export async function runHostedAiTurn(
   };
   let steps = 0;
   let toolCallsExecuted = 0;
+  let rejectedDeckBatches = 0;
   const toolCallsList: string[] = [];
   let stoppedReason: HostedAiStoppedReason = "completed";
   let finalReply = "";
@@ -734,6 +735,7 @@ export async function runHostedAiTurn(
       let hitCap = false;
       let capReason: "timeout" | "max_steps" | null = null;
       let cutoffCommitsExecuted = 0;
+      let rejectedDecks = 0;
       for (let i = 0; i < res.toolCalls.length; i++) {
         const tc = res.toolCalls[i];
         const toolElapsedMs = now() - startedAt;
@@ -936,13 +938,18 @@ export async function runHostedAiTurn(
           content = serializeToolResult(
             await executeMemorySave(ctx, action.arguments),
           );
-        } else if (
-          route?.kind === "local" &&
-          action.name === "publish_artifact"
-        ) {
-          content = serializeToolResult(
-            await executePublish(ctx, action.arguments),
-          );
+        } else if (action.name === "publish_artifact") {
+          const outcome =
+            route?.kind === "local"
+              ? await executePublish(ctx, action.arguments)
+              : await executeHostedAiTool(ctx, action.name, action.arguments);
+          if (
+            action.arguments.format === "slides" &&
+            !outcome.ok &&
+            outcome.output.error === "bad_request"
+          )
+            rejectedDecks++;
+          content = serializeToolResult(outcome);
         } else if (route?.kind === "local" && isAccessName(action.name)) {
           content = serializeToolResult(
             await proposeAccess(ctx, action.name, action.arguments),
@@ -1039,6 +1046,16 @@ export async function runHostedAiTurn(
       // Keep all tool results adjacent to their calls before sending images.
       images.flush(messages);
       if (hitCap) break;
+      // Give the model one chance to repair a deck. Finish the full batch
+      // first so we never drop another emitted write or mask a recovery.
+      rejectedDeckBatches =
+        rejectedDecks === res.toolCalls.length ? rejectedDeckBatches + 1 : 0;
+      if (rejectedDeckBatches >= 2) {
+        stoppedReason = "unavailable";
+        finalReply =
+          "I couldn't publish the slides. Please check the deck files and try again.";
+        break;
+      }
       if (steps >= maxSteps) {
         stoppedReason = "max_steps";
         break;

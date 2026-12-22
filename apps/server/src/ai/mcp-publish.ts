@@ -21,6 +21,7 @@ import { EntryPatch } from "./authoring.js";
 import { callRegisteredTool } from "./mcp-handler.js";
 import {
   InvalidSlideBundle,
+  normalizeSlideBundle,
   prepareSlides,
   slideBundleHint,
   slidesOn,
@@ -127,7 +128,11 @@ export async function executePublish(
       spacesOn(env),
       docsAvailable(env, flags),
     );
-    const parsed = config.inputSchema.safeParse(raw);
+    const args =
+      raw.format === "slides" && slidesOn(flags)
+        ? normalizeSlideBundle(raw)
+        : raw;
+    const parsed = config.inputSchema.safeParse(args);
     if (!parsed.success)
       return raw.format === "slides" && slidesOn(flags)
         ? failure(slideBundleHint)
@@ -191,7 +196,7 @@ export async function executePublish(
     );
     // Private speaker notes are merged only in the trusted server path.
     const plan =
-      input.format === "slides" ? (await prepareSlides(ctx, raw)).plan : input;
+      input.format === "slides" ? (await prepareSlides(ctx, args)).plan : input;
     const server = createServer({
       env,
       agent,

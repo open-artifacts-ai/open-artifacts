@@ -48,7 +48,7 @@ export function slidesOn(flags: RuntimeFlags) {
 // Show the model the same minimal valid file in both tool catalogs and
 // when it needs to repair a malformed bundle. Never echo files or notes.
 export const slideBundleHint =
-  'Use format slides, an .html entry and files containing up to 20 text strings. Include the entry and slides.json as a JSON string like {"schemaVersion":1,"assets":[],"slides":[{"id":"cover","title":"Intro","text":"","alt":[]}]}. Put private notes only in top-level presenterNotes keyed by slide ID.';
+  'Use format slides, entry deck.html and files with up to 20 text strings. Omit content. Put HTML in files["deck.html"]. Include the entry and slides.json as a JSON string like {"schemaVersion":1,"assets":[],"slides":[{"id":"cover","title":"Intro","text":"","alt":[]}]}. Put private notes only in top-level presenterNotes keyed by slide ID.';
 export const slideDescription =
   " " +
   slideBundleHint +
@@ -82,6 +82,35 @@ export const slideFields = {
   },
 };
 
+// Models sometimes unpack JSON-valued strings and echo the HTML entry in
+// content. Normalize only these equivalent representations, without editing
+// the tool history. The canonical file, manifest and publish checks still run.
+export function normalizeSlideBundle(raw: Record<string, unknown>) {
+  const { files, entry, content } = raw;
+  if (!files || typeof files !== "object" || Array.isArray(files)) return raw;
+  const bundle = files as Record<string, unknown>;
+  const manifest = bundle["slides.json"];
+  const normalized = { ...raw };
+  if (
+    typeof entry === "string" &&
+    /\.html$/i.test(entry) &&
+    typeof content === "string" &&
+    Object.hasOwn(bundle, entry) &&
+    bundle[entry] === content
+  )
+    delete normalized.content;
+  if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
+    const encoded = JSON.stringify(manifest);
+    if (
+      new TextEncoder().encode(encoded).byteLength > maxBytes ||
+      !SlidesManifestSchema.safeParse(manifest).success
+    )
+      throw new InvalidSlideBundle();
+    normalized.files = { ...bundle, "slides.json": encoded };
+  }
+  return normalized;
+}
+
 // Notes go directly from the authorized storage read into the version write.
 // Neither the model nor the tool result receives existing private notes.
 export async function prepareSlides(
@@ -92,7 +121,7 @@ export async function prepareSlides(
   if (!slidesOn(flags)) throw unavailable();
   const { env } = ctx;
   const { caller, user } = fresh;
-  const parsed = Slides.safeParse(raw);
+  const parsed = Slides.safeParse(normalizeSlideBundle(raw));
   if (!parsed.success) throw new InvalidSlideBundle();
   const input = parsed.data;
   if (
