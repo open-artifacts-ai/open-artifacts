@@ -11,6 +11,7 @@ git merge-base --is-ancestor "$base" "$sha^1"
 # pack-npm also ships LICENSE and bundle.mjs inlines these shared leaves.
 inputs=(
   'packages/bus-*' LICENSE
+  packages/local-scan
   packages/shared/src/connector-detection.ts
   packages/shared/src/harness-skills.ts
   packages/shared/src/secrets.ts

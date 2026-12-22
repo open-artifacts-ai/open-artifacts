@@ -423,7 +423,7 @@ jobs:
             # packages/shared is here too: the bus bundles its secrets and
             # harness-skills sources, so a shared change can break the tarball.
             if [ -z "${BASE_SHA:-}" ] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)" \
-              || grep -qE '^(packages/bus-|packages/shared/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/check-bus-bundle\.ts$)' <<< "$files"; then
+              || grep -qE '^(packages/bus-|packages/shared/|packages/local-scan/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/check-bus-bundle\.ts$)' <<< "$files"; then
               run=true
             fi
           fi

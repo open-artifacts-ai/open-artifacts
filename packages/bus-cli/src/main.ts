@@ -24,6 +24,7 @@ import { menubarCommand } from "./commands/menubar.ts";
 import { namespace } from "./commands/namespace.ts";
 import { restore } from "./commands/restore.ts";
 import { rules } from "./commands/rules.ts";
+import { scan } from "./commands/scan.ts";
 import { skill } from "./commands/skill.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
@@ -56,6 +57,7 @@ const TERMINAL = new Set([
   "start",
   "stream",
   "keys",
+  "scan",
   "version",
   "help",
 ]);
@@ -288,6 +290,8 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       return stream(cmd, ctx);
     case "keys":
       return keysCreate(cmd, ctx);
+    case "scan":
+      return scan(cmd, ctx);
     case "menubar":
       return menubarCommand({ sub: cmd.sub }, ctx);
     case "link":
