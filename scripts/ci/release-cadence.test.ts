@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   ACTIONS_APP_ID,
   arm,
@@ -1944,5 +1945,24 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     expect(t).toContain("over 24 hours");
     expect(t).not.toContain("failing checks");
     expect(b).not.toContain("pr-title");
+  });
+});
+
+describe("release branch writes", () => {
+  it("serialize release-please with cadence and drop no pending release run", () => {
+    for (const [file, job] of [
+      ["release-please", "release-please"],
+      ["release-cadence", "cadence"],
+    ]) {
+      const path = new URL(
+        `../../.github/workflows/${file}.yml`,
+        import.meta.url,
+      );
+      expect(parse(readFileSync(path, "utf8")).jobs[job].concurrency).toEqual({
+        group: "release-please",
+        "cancel-in-progress": false,
+        queue: "max",
+      });
+    }
   });
 });

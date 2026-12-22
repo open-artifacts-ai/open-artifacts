@@ -1,6 +1,6 @@
 // A dispatch is one write, with an uncertain outcome even on HTTP 204. Read
-// PUBLIC_PIN independently. A staged pin proves dispatch only. Main proves
-// landing. Neither is evidence of a hosted deployment.
+// PUBLIC_PIN independently. A staged pin, this release's or a descendant's,
+// proves dispatch only. Main proves landing. Neither is evidence of a hosted deployment.
 import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -66,8 +66,7 @@ export async function observePin(target: Pin, o: Options) {
       const data = await (raw ? res.text() : res.json());
       if (
         data === null ||
-        (!raw &&
-          (typeof data !== "object" || Array.isArray(data) || "errors" in data))
+        (!raw && (typeof data !== "object" || "errors" in (data as object)))
       )
         throw new Error("invalid pin read");
       return data as T;
@@ -87,6 +86,58 @@ export async function observePin(target: Pin, o: Options) {
     if (commit?.sha !== pin.sha)
       throw new Error("public tag and pin SHA disagree");
   }
+  async function checkDescendant(pin: Pin) {
+    await checkTag(pin);
+    const cmp = await get<Comparison>(
+      PUBLIC,
+      `compare/${target.sha}...${pin.sha}`,
+    );
+    if (cmp?.status !== "ahead" || cmp.merge_base_commit?.sha !== target.sha)
+      throw new Error("newer cloud pin is not a verified descendant");
+  }
+  async function readStaged(tag: string, ref: Ref) {
+    const sha = ref.object?.sha;
+    if (
+      ref.ref !== `refs/heads/pin-land/${tag}` ||
+      ref.object?.type !== "commit" ||
+      !sha ||
+      !SHA.test(sha)
+    )
+      throw new Error("invalid cloud pin ref");
+    const head = await get<Commit>(CLOUD, `commits/${sha}`);
+    if (
+      head?.sha !== sha ||
+      head.commit?.verification?.verified !== true ||
+      head.author?.login !== BOT ||
+      ![BOT, "web-flow"].includes(head.committer?.login ?? "")
+    )
+      throw new Error("unverified cloud pin branch");
+    const staged = await readPin(sha);
+    if (staged.tag !== tag) throw new Error("staged cloud pin conflicts");
+    return staged;
+  }
+  // pin-bump takes the newest public release, so one published before it ran
+  // is staged in this one's place and this one never gets its own branch.
+  async function newerStaged() {
+    const refs = await get<Ref[]>(CLOUD, "git/matching-refs/heads/pin-land/v");
+    if (!Array.isArray(refs)) throw new Error("invalid cloud pin list");
+    const newest = refs
+      .map((ref) => ({
+        ref,
+        tag: String(ref?.ref).slice("refs/heads/pin-land/".length),
+      }))
+      .filter(
+        ({ tag }) =>
+          SEMVER.test(tag.slice(1)) &&
+          cmpSemver(tag.slice(1), target.tag.slice(1)) > 0,
+      )
+      .sort((a, b) => cmpSemver(a.tag.slice(1), b.tag.slice(1)))
+      .at(-1);
+    if (!newest) return;
+    const staged = await readStaged(newest.tag, newest.ref);
+    await checkDescendant(staged);
+    return staged;
+  }
   await checkTag(target);
   // A new pin normally takes minutes to prepare. Poll for state changes
   // separately from the short transient-read budget. Never dispatch again.
@@ -99,39 +150,23 @@ export async function observePin(target: Pin, o: Options) {
       return { status: "landed", ...main };
     }
     if (order > 0) {
-      await checkTag(main);
-      const cmp = await get<Comparison>(
-        PUBLIC,
-        `compare/${target.sha}...${main.sha}`,
-      );
-      if (cmp?.status !== "ahead" || cmp.merge_base_commit?.sha !== target.sha)
-        throw new Error("newer cloud pin is not a verified descendant");
+      await checkDescendant(main);
       return { status: "landed", ...main };
     }
-    const branch = `heads/pin-land/${target.tag}`;
-    const ref = await get<Ref>(CLOUD, `git/ref/${branch}`, false, true);
+    const ref = await get<Ref>(
+      CLOUD,
+      `git/ref/heads/pin-land/${target.tag}`,
+      false,
+      true,
+    );
     if (ref) {
-      const sha = ref.object?.sha;
-      if (
-        ref.ref !== `refs/${branch}` ||
-        ref.object?.type !== "commit" ||
-        !sha ||
-        !SHA.test(sha)
-      )
-        throw new Error("invalid cloud pin ref");
-      const head = await get<Commit>(CLOUD, `commits/${sha}`);
-      if (
-        head?.sha !== sha ||
-        head.commit?.verification?.verified !== true ||
-        head.author?.login !== BOT ||
-        ![BOT, "web-flow"].includes(head.committer?.login ?? "")
-      )
-        throw new Error("unverified cloud pin branch");
-      const staged = await readPin(sha);
-      if (staged.tag !== target.tag || staged.sha !== target.sha)
+      const staged = await readStaged(target.tag, ref);
+      if (staged.sha !== target.sha)
         throw new Error("staged cloud pin conflicts with release");
       return { status: "staged", ...staged };
     }
+    const newer = await newerStaged();
+    if (newer) return { status: "staged", ...newer };
     if (now() + 15_000 >= deadline)
       throw new Error(
         `no cloud pin progress for ${target.tag}. Check pin-bump and pin-land.`,
