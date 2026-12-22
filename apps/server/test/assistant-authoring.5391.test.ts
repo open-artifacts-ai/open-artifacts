@@ -2865,16 +2865,22 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     const valid = await executePublish(ctx, input);
     expect(valid).toMatchObject({ ok: true, output: { version: 1 } });
     expect(ctx.effects.published).toHaveLength(1);
-    const denied = await executePublish(context(actor, hosted, publishFlags), {
-      ...deck(),
-      id: valid.output.id,
-      expectedVersion: 1,
-    });
-    expect(denied).toMatchObject({
-      ok: false,
-      output: { error: "unavailable" },
-    });
-    expect(JSON.stringify(denied)).not.toContain("slides.json");
+    for (const manifest of [input.files["slides.json"], "invalid JSON"]) {
+      const denied = await executePublish(
+        context(actor, hosted, publishFlags),
+        {
+          ...deck(),
+          files: { ...input.files, "slides.json": manifest },
+          id: valid.output.id,
+          expectedVersion: 1,
+        },
+      );
+      expect(denied).toMatchObject({
+        ok: false,
+        output: { error: "unavailable" },
+      });
+      expect(JSON.stringify(denied)).not.toContain("slides.json");
+    }
   });
   it("shows a valid Slides example only with Slides enabled in the routed publisher (#5391)", async () => {
     for (const enabled of [true, false]) {
@@ -2911,6 +2917,142 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       }
     }
   });
+  it.each([false, true])(
+    "normalizes only unambiguous deck inputs for ordinary members (search=%s)",
+    async (search) => {
+      const ctx = context(other, hosted, search ? publishFlags : deckFlags);
+      const send = (input: Record<string, unknown>) =>
+        search ? executePublish(ctx, input) : run(ctx, input);
+      const base = deck("Iris");
+      const html = base.files["deck.html"];
+      const manifest = JSON.parse(base.files["slides.json"]);
+      const request = {
+        ...base,
+        title: "Iris Report",
+        content: html,
+        files: { ...base.files, "slides.json": manifest },
+        presenterNotes: { cover: "Presenter cue" },
+      };
+      for (const invalid of [
+        { ...request, content: "unrelated" },
+        { ...request, visibility: "public" },
+        {
+          ...request,
+          files: {
+            ...request.files,
+            "slides.json": {
+              ...manifest,
+              presenterNotes: request.presenterNotes,
+            },
+          },
+        },
+        {
+          ...request,
+          files: {
+            ...request.files,
+            "slides.json": { ...manifest, assets: ["missing.png"] },
+          },
+        },
+        { ...request, files: { ...request.files, "other.json": manifest } },
+        {
+          ...request,
+          files: { ...request.files, "other.html": { uploadId: newId() } },
+        },
+        {
+          ...request,
+          files: {
+            ...request.files,
+            "slides.json": {
+              ...manifest,
+              slides: [{ ...manifest.slides[0], alt: [{}] }],
+            },
+          },
+        },
+      ]) {
+        const denied = await send(invalid);
+        expect(denied.ok).toBe(false);
+        expect(JSON.stringify(denied)).not.toContain("Presenter cue");
+      }
+      expect(ctx.effects.published).toEqual([]);
+      const saved = await send(request);
+      expect(saved).toMatchObject({ ok: true, output: { version: 1 } });
+      expect(request.files["slides.json"]).toBe(manifest);
+      expect(request.content).toBe(html);
+      expect(ctx.effects.published).toHaveLength(1);
+      const id = String(saved.output.id);
+      expect(
+        await (
+          await api(
+            app as never,
+            R.presenterNotes(id, 1),
+            bobCookie,
+            {},
+            ctx.env,
+          )
+        ).json(),
+      ).toEqual({ notes: { cover: "Presenter cue" } });
+      for (const file of ["slides.json", "deck.html"] as const) {
+        const data = await (
+          await api(
+            app as never,
+            R.versionFile(id, 1, file),
+            bobCookie,
+            {},
+            ctx.env,
+          )
+        ).text();
+        expect(data).toBe(base.files[file]);
+      }
+    },
+  );
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "bounds invalid Slides retries after one correction and keeps emitted writes (search=%s, recover=%s)",
+    async (search, recover) => {
+      const ctx = context(other, hosted, search ? publishFlags : deckFlags);
+      const invalid = {
+        name: "publish_artifact",
+        arguments: { ...deck(), title: "Deck", content: "conflict" },
+      };
+      const valid = {
+        name: "publish_artifact",
+        arguments: { ...deck(), title: "Recovered" },
+      };
+      let calls = 0;
+      const invoke = vi.fn(async () => {
+        calls++;
+        if (calls === 1) return { tool_calls: [invalid] };
+        if (calls === 2 && recover) return { tool_calls: [invalid, valid] };
+        if (calls === 3 && recover) return { response: "Saved." };
+        return { tool_calls: [invalid] };
+      });
+      nextStart += 120000;
+      const settleTurn = vi.fn(async () => {});
+      const result = await runHostedAiTurn({
+        env: { ...ctx.env, AI: { run: invoke } as unknown as Ai },
+        user: ctx.user,
+        caller: ctx.caller,
+        prompt: "Create slides",
+        entryPoint: "comment_mention",
+        now: () => nextStart,
+        maxSteps: 5,
+        meter: {
+          reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
+          settleTurn,
+          releaseTurn: vi.fn(async () => {}),
+        },
+      });
+      expect(result.effects.published).toHaveLength(recover ? 1 : 0);
+      expect(invoke).toHaveBeenCalledTimes(recover ? 3 : 2);
+      expect(result.stoppedReason).toBe(recover ? "completed" : "unavailable");
+      expect(result.reply).toContain(recover ? "Saved" : "slides");
+      if (hosted) expect(settleTurn).toHaveBeenCalledTimes(1);
+    },
+  );
   it("keeps notes private on MCP Slides revisions and protects live Docs (#5429)", async () => {
     const ctx = context(actor, hosted, publishFlags);
     const first = await executePublish(ctx, {
