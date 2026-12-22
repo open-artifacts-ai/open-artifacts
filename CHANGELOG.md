@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.622.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.621.0...v0.622.0) (2026-12-22)
+
+
+### Features
+
+* **library,ai:** add Library Assistant v6 floating pill, conversation, and drafting ([#5665](https://github.com/open-artifacts-ai/open-artifacts/issues/5665)) ([c6f444e](https://github.com/open-artifacts-ai/open-artifacts/commit/c6f444e6da7df544d86c52c00accbeff7e2d03f5))
+
+
+### Bug Fixes
+
+* **ios:** add one-tap Notify toggle in composer to opt out of @Assistant ([#5657](https://github.com/open-artifacts-ai/open-artifacts/issues/5657)) ([5b49ecf](https://github.com/open-artifacts-ai/open-artifacts/commit/5b49ecf220836267f5732d367633030b3298c1f6)), closes [#5649](https://github.com/open-artifacts-ai/open-artifacts/issues/5649)
+
 ## [0.621.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.620.2...v0.621.0) (2026-12-22)
 
 
