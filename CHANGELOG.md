@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.623.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.1...v0.623.0) (2026-12-22)
+
+
+### Features
+
+* **ai:** unify @Assistant turn accounting and split context/work budgets ([#5664](https://github.com/open-artifacts-ai/open-artifacts/issues/5664) Slice 1) ([#5672](https://github.com/open-artifacts-ai/open-artifacts/issues/5672)) ([0642b36](https://github.com/open-artifacts-ai/open-artifacts/commit/0642b36ca88d972b2316f154d3cb0d79abf04e4d))
+
 ## [0.622.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.0...v0.622.1) (2026-12-22)
 
 
