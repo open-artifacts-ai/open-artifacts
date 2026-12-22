@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.616.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.616.0...v0.616.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **bus-daemon:** fence agent_ok and hello_ok in lanes-carry test ([#5631](https://github.com/open-artifacts-ai/open-artifacts/issues/5631)) ([11bbc9b](https://github.com/open-artifacts-ai/open-artifacts/commit/11bbc9b8d2804187a819c14b0518b5238a227760))
+* **e2e:** verify T19 viewer permissions on both navigation layouts ([#5632](https://github.com/open-artifacts-ai/open-artifacts/issues/5632)) ([3d45d2a](https://github.com/open-artifacts-ai/open-artifacts/commit/3d45d2a9ec9e63dcc191e6597adda0895e992dc8))
+
 ## [0.616.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.615.0...v0.616.0) (2026-12-22)
 
 
