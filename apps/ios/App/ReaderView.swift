@@ -314,13 +314,10 @@ struct ReaderView: View {
     }
     // Dictation ends on Cancel, Send or the back control, not on a stray tap.
     .sheet(isPresented: $voiceOpen) {
-      ScrollView {
-        VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
-          .padding(16)
-      }
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
-      .interactiveDismissDisabled(true)
+      VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(true)
     }
     .onChange(of: sheetOpen) { _, open in
       if open {

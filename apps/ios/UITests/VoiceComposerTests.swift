@@ -22,7 +22,15 @@ final class VoiceComposerTests: XCTestCase {
   func testStopAndEditKeepsTheTranscript() {
     let app = launch("voice")
     let stop = app.buttons["Stop & edit"]
+    let send = app.buttons["Send now"]
     XCTAssertTrue(stop.waitForExistence(timeout: 10))
+    XCTAssertTrue(send.exists)
+    XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
+    XCTAssertGreaterThanOrEqual(send.frame.height, 44)
+    XCTAssertTrue(app.frame.contains(stop.frame))
+    XCTAssertTrue(app.frame.contains(send.frame))
+    XCTAssertTrue(stop.isHittable)
+    XCTAssertTrue(send.isHittable)
     capture(app, "voice-listening")
     stop.tap()
     let editor = app.textViews.firstMatch
@@ -77,6 +85,12 @@ final class VoiceComposerTests: XCTestCase {
     XCTAssertTrue(stopEmpty.isEnabled)
     XCTAssertTrue(sendEmpty.exists)
     XCTAssertFalse(sendEmpty.isEnabled)
+    XCTAssertGreaterThanOrEqual(stopEmpty.frame.height, 44)
+    XCTAssertGreaterThanOrEqual(sendEmpty.frame.height, 44)
+    XCTAssertTrue(emptyListeningApp.frame.contains(stopEmpty.frame))
+    XCTAssertTrue(emptyListeningApp.frame.contains(sendEmpty.frame))
+    XCTAssertTrue(stopEmpty.isHittable)
+    XCTAssertTrue(sendEmpty.isHittable)
     capture(emptyListeningApp, "voice-listening-empty")
     emptyListeningApp.terminate()
 
