@@ -25,7 +25,7 @@ import {
   MAIN_INSTANCE,
 } from "./instances.ts";
 import { writePrivate } from "./namespaces.ts";
-import { readOwnFile } from "./own-file.ts";
+import { type GroupCheck, readOwnFile } from "./own-file.ts";
 
 /**
  * Which instance each folder uses (#2793, #5288), `<home>/folders.json`:
@@ -351,6 +351,21 @@ function findWorktreeCheckout(
   }
 }
 
+/** Who git's own files must belong to; tests inject both. */
+type GitFileCheck = { uid?: number; group?: GroupCheck };
+
+/**
+ * Reads a file git wrote. Under `umask 0002` git makes them 0664 (#5675), so
+ * the group bit passes for the user's private group, as for `.oa-bus.json`.
+ */
+function readGitFile(file: string, maxBytes: number, check: GitFileCheck) {
+  return readOwnFile(file, check.uid, {
+    allowGroupWrite: true,
+    maxBytes,
+    ...(check.group ? { group: check.group } : {}),
+  });
+}
+
 /** Parses a single-line `gitdir: <path>` pointer file; undefined if malformed/empty. */
 function parseGitdirPointer(text: string): string | undefined {
   if (!text.startsWith("gitdir: ")) return undefined;
@@ -386,8 +401,8 @@ function isValidGitRef(ref: string): boolean {
 }
 
 /** Validates a Git `HEAD` file (valid symbolic ref or 40/64-char hex OID). */
-function isValidHeadFile(file: string): boolean {
-  const head = readOwnFile(file, undefined, { maxBytes: 4096 });
+function isValidHeadFile(file: string, check: GitFileCheck): boolean {
+  const head = readGitFile(file, 4096, check);
   if (head.state !== "ok") return false;
   const line = head.text.replace(/\r?\n$/, "");
   if (/[\r\n\0]/.test(line)) return false;
@@ -401,10 +416,11 @@ function isValidHeadFile(file: string): boolean {
  * - `"absent"` when no `commondir` file exists
  * - `"invalid"` when unsafe, empty, malformed, or pointing to a non-Git directory
  */
-function inspectCommonDir(dir: string): "valid" | "absent" | "invalid" {
-  const common = readOwnFile(join(dir, "commondir"), undefined, {
-    maxBytes: 4096,
-  });
+function inspectCommonDir(
+  dir: string,
+  check: GitFileCheck,
+): "valid" | "absent" | "invalid" {
+  const common = readGitFile(join(dir, "commondir"), 4096, check);
   if (common.state === "none") return "absent";
   if (common.state === "unsafe") return "invalid";
   const rawCommon = common.text.replace(/\r?\n$/, "");
@@ -417,7 +433,7 @@ function inspectCommonDir(dir: string): "valid" | "absent" | "invalid" {
       if (lstatSync(join(commonDir, "objects")).isDirectory())
         commonBacked = true;
     } catch {}
-    if (!commonBacked && isValidHeadFile(join(commonDir, "HEAD")))
+    if (!commonBacked && isValidHeadFile(join(commonDir, "HEAD"), check))
       commonBacked = true;
     return commonBacked ? "valid" : "invalid";
   } catch {
@@ -428,7 +444,7 @@ function inspectCommonDir(dir: string): "valid" | "absent" | "invalid" {
 /**
  * Positively validates a legitimate non-worktree gitdir (submodule or
  * `--separate-git-dir`):
- * - `HEAD` must exist, pass `readOwnFile`, and contain a valid symbolic ref or
+ * - `HEAD` must exist, pass `readGitFile`, and contain a valid symbolic ref or
  *   commit OID.
  * - If `commondir` is present (even when `objects` also exists), it must be a
  *   non-empty single-line path resolving to an existing directory with Git
@@ -439,15 +455,19 @@ function inspectCommonDir(dir: string): "valid" | "absent" | "invalid" {
  *   other checkout `.git` file referencing that entry (never `realPointer`,
  *   missing, or an unrelated file).
  */
-function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
-  if (!isValidHeadFile(join(dir, "HEAD"))) return false;
+function isValidNonWorktreeGitDir(
+  dir: string,
+  realPointer: string,
+  check: GitFileCheck,
+): boolean {
+  if (!isValidHeadFile(join(dir, "HEAD"), check)) return false;
 
   let hasObjects = false;
   try {
     if (lstatSync(join(dir, "objects")).isDirectory()) hasObjects = true;
   } catch {}
 
-  const commonState = inspectCommonDir(dir);
+  const commonState = inspectCommonDir(dir, check);
   if (commonState === "invalid") return false;
   if (!hasObjects && commonState !== "valid") return false;
 
@@ -480,9 +500,7 @@ function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
       } catch {
         return false;
       }
-      const gd = readOwnFile(join(realAdmin, "gitdir"), undefined, {
-        maxBytes: 8192,
-      });
+      const gd = readGitFile(join(realAdmin, "gitdir"), 8192, check);
       if (gd.state !== "ok") return false;
       const raw = gd.text.replace(/\r?\n$/, "");
       if (!raw.trim() || /[\r\n\0]/.test(raw)) return false;
@@ -490,7 +508,7 @@ function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
         const target = realpathSync(resolve(realAdmin, raw));
         if (target === realPointer) return false;
         if (basename(target) !== ".git") return false;
-        const other = readOwnFile(target, undefined, { maxBytes: 8192 });
+        const other = readGitFile(target, 8192, check);
         if (other.state !== "ok") return false;
         const otherGitDir = parseGitdirPointer(other.text);
         if (otherGitDir === undefined) return false;
@@ -511,12 +529,12 @@ function isValidNonWorktreeGitDir(dir: string, realPointer: string): boolean {
  * legitimate non-worktree gitdir), or `{ state: "untrusted" }` on any
  * malformed, disappearing, or unverifiable metadata.
  */
-function worktreeEntry(target: string): WorktreeLookup {
+function worktreeEntry(target: string, check: GitFileCheck): WorktreeLookup {
   const found = findWorktreeCheckout(target);
   if (found.state !== "pointer") return found;
   const checkout = found.checkout;
   const pointer = join(checkout, ".git");
-  const file = readOwnFile(pointer, undefined, { maxBytes: 8192 });
+  const file = readGitFile(pointer, 8192, check);
   if (file.state !== "ok") return { state: "untrusted" };
   const rawGitDir = parseGitdirPointer(file.text);
   if (rawGitDir === undefined) return { state: "untrusted" };
@@ -541,16 +559,16 @@ function worktreeEntry(target: string): WorktreeLookup {
   const registry = dirname(admin);
   const common = dirname(registry);
   if (basename(registry) !== "worktrees") {
-    return isValidNonWorktreeGitDir(admin, realPointer)
+    return isValidNonWorktreeGitDir(admin, realPointer, check)
       ? { state: "none" }
       : { state: "untrusted" };
   }
   // Validate HEAD and commondir on registered worktrees as well.
-  if (!isValidHeadFile(join(admin, "HEAD"))) return { state: "untrusted" };
-  if (inspectCommonDir(admin) === "invalid") return { state: "untrusted" };
-  const backlink = readOwnFile(join(admin, "gitdir"), undefined, {
-    maxBytes: 8192,
-  });
+  if (!isValidHeadFile(join(admin, "HEAD"), check))
+    return { state: "untrusted" };
+  if (inspectCommonDir(admin, check) === "invalid")
+    return { state: "untrusted" };
+  const backlink = readGitFile(join(admin, "gitdir"), 8192, check);
   if (backlink.state !== "ok") return { state: "untrusted" };
   const rawBacklink = backlink.text.replace(/\r?\n$/, "");
   if (!rawBacklink.trim() || /[\r\n\0]/.test(rawBacklink))
@@ -562,7 +580,7 @@ function worktreeEntry(target: string): WorktreeLookup {
       isThisWorktree = true;
     } else {
       if (basename(backlinkTarget) !== ".git") return { state: "untrusted" };
-      const other = readOwnFile(backlinkTarget, undefined, { maxBytes: 8192 });
+      const other = readGitFile(backlinkTarget, 8192, check);
       if (other.state !== "ok") return { state: "untrusted" };
       const otherGitDir = parseGitdirPointer(other.text);
       if (otherGitDir === undefined) return { state: "untrusted" };
@@ -605,6 +623,7 @@ export function resolveFolderHome(
   cwd: string,
   h: string = home(),
   _keyOf = folderKey,
+  gitCheck: GitFileCheck = {},
 ): FolderBinding {
   const list = listInstances(h);
   const mainEnrolled = isMainEnrolled(h);
@@ -616,7 +635,7 @@ export function resolveFolderHome(
   const real = canonicalizePath(cwd);
   if (real === undefined) return { unmapped: true, reason: "unusable" };
 
-  const wt = worktreeEntry(real);
+  const wt = worktreeEntry(real, gitCheck);
   if (wt.state === "untrusted") return { unmapped: true, reason: "unusable" };
   const cov = coveringEntryResult(folders, real);
   if (cov.state === "ambiguous") return { unmapped: true, reason: "unusable" };
