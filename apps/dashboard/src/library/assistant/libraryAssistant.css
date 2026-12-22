@@ -414,6 +414,13 @@
   font-size: 12px;
   color: var(--oa-text-muted);
 }
+/* The redraft notice takes its own line above Keep and Redraft. */
+.oa-lib-controls > .oa-lib-cost {
+  flex-basis: 100%;
+  font-size: 13px;
+  line-height: 1.45;
+  color: inherit;
+}
 .oa-lib-controls:has(.oa-lib-access) {
   row-gap: 8px;
 }

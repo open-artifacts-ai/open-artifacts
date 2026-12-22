@@ -60,6 +60,14 @@ for (const [install, q] of INSTALLS) {
       await expect(panel.getByText("Keep counts legible")).toBeVisible();
       await panel.getByLabel("Format").selectOption("html");
       await expect(
+        panel.getByRole("button", { name: "Keep Slides" }),
+      ).toBeFocused();
+      await panel.getByRole("button", { name: "Keep Slides" }).click();
+      await expect(panel.getByLabel("Format")).toBeFocused();
+      await expect(panel.getByLabel("Format")).toHaveValue("slides");
+      await panel.getByLabel("Format").selectOption("html");
+      await panel.getByRole("button", { name: "Redraft as HTML" }).click();
+      await expect(
         panel.getByRole("button", { name: "Create HTML" }),
       ).toBeVisible();
       await panel.getByRole("button", { name: "Revise" }).click();
@@ -134,7 +142,9 @@ for (const [install, q] of INSTALLS) {
       await box.check();
       await expect(create).toBeEnabled();
       await dialog(page).getByLabel("Format").selectOption("html");
-      await expect(dialog(page).getByRole("checkbox")).not.toBeChecked();
+      await dialog(page).getByRole("button", { name: "Keep Doc" }).click();
+      await expect(box).not.toBeChecked();
+      await expect(create).toBeDisabled();
     });
   });
 }

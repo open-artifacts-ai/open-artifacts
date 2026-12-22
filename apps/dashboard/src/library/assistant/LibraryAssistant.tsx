@@ -2,6 +2,7 @@ import {
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_ASK_PROMPT_MAX,
   type LibraryAudience,
+  type LibraryDraftFormat,
   viewerPath,
 } from "@oa/shared";
 import {
@@ -22,6 +23,7 @@ import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import {
   useForgetLibraryAvailability,
   useLibraryAudience,
+  useRecheckLibraryAvailability,
 } from "../../api/libraryAssistant";
 import { useTurnCredits, useTurnRefusal } from "../../api/personalCredits";
 import { useMe } from "../../auth/useMe";
@@ -146,6 +148,7 @@ export function LibraryAssistant({
   const tier = me?.instance.billing?.tier ?? "free";
   const forget = useForgetLibraryAvailability();
   const column = useColumn();
+  const recheck = useRecheckLibraryAvailability();
 
   // The preview id and audience the member accepted. Anything else unchecks it.
   const [agreed, setAgreed] = useState<string | null>(null);
@@ -164,6 +167,7 @@ export function LibraryAssistant({
       setAgreed(null);
       audienceRetry.current();
     },
+    onRefused: () => void recheck(),
   });
   const { turns, preview, q, setQ, pending, create, failure } = chat;
 
@@ -188,6 +192,20 @@ export function LibraryAssistant({
     q,
   );
 
+  // A format picked but not asked for yet. Only Redraft runs a turn.
+  const [picked, setPicked] = useState<{
+    id: string;
+    format: LibraryDraftFormat;
+  } | null>(null);
+  const redraftTo =
+    picked && picked.id === preview?.draft.id ? picked.format : null;
+  const formatSelect = useRef<HTMLSelectElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const redrafting = useRef(false);
+  useEffect(() => {
+    if (redraftTo) keep.current?.focus({ preventScroll: true });
+  }, [redraftTo]);
+
   const trail = useRef<HTMLDivElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -201,13 +219,22 @@ export function LibraryAssistant({
   // As the design does: the prompt when it is there to type in, else Close.
   // biome-ignore lint/correctness/useExhaustiveDependencies: move focus when the panel changes state
   useEffect(() => {
-    if (open) (prompt.current ?? close.current)?.focus({ preventScroll: true });
+    if (!open) return;
+    // After a redraft, however it ended, the format picker has focus again.
+    if (redrafting.current && preview && pending === null) {
+      redrafting.current = false;
+      formatSelect.current?.focus({ preventScroll: true });
+      return;
+    }
+    (prompt.current ?? close.current)?.focus({ preventScroll: true });
   }, [pending, preview?.draft.id, failure, create]);
 
   const setOpen = (next: boolean) => {
     if (!next) {
       chat.dismiss();
       setAgreed(null);
+      setPicked(null);
+      redrafting.current = false;
     }
     onOpenChange(next);
   };
@@ -237,6 +264,13 @@ export function LibraryAssistant({
     prompt.current?.focus();
   };
 
+  const viewOnly = `${
+    destination.folderId
+      ? "This folder"
+      : destination.spaceId
+        ? "This space"
+        : "Your Library"
+  } is view only.`;
   const footerAudience = destination.readOnly
     ? "View only"
     : who.failed
@@ -337,7 +371,7 @@ export function LibraryAssistant({
                   <FileText aria-hidden="true" /> Save as page
                 </button>
                 {destination.readOnly && (
-                  <div className="oa-lib-meta">This folder is view only.</div>
+                  <div className="oa-lib-meta">{viewOnly}</div>
                 )}
                 <button
                   type="button"
@@ -391,10 +425,16 @@ export function LibraryAssistant({
                     ...(slides ? (["slides"] as const) : []),
                   ]}
                   disabled={destination.readOnly}
+                  selected={redraftTo ?? preview.draft.format}
+                  selectRef={formatSelect}
                   onFormat={(format) => {
                     // A different page is a new thing to agree to.
                     setAgreed(null);
-                    void chat.send(preview.request, format);
+                    setPicked(
+                      format === preview.draft.format
+                        ? null
+                        : { id: preview.draft.id, format },
+                    );
                   }}
                 />
               </>
@@ -407,7 +447,7 @@ export function LibraryAssistant({
             {failure?.kind === "create" && (
               <Result bad>{failure.message}</Result>
             )}
-            {limit && !busy && !preview && (
+            {limit && !busy && (!preview || failure?.kind === "limit") && (
               <Result bad>
                 {hosted
                   ? "No credits left. Check Plan & Billing."
@@ -431,7 +471,38 @@ export function LibraryAssistant({
               <TurnCreditNotice credits={credits} refused={refused} />
             </div>
           )}
-          {preview && !create ? (
+          {preview && !create && redraftTo ? (
+            <div className="oa-lib-controls">
+              <small className="oa-lib-cost">
+                {hosted
+                  ? "Redrafting uses another Assistant turn and may spend credits."
+                  : "Redrafting sends another request to your configured model."}
+              </small>
+              <button
+                ref={keep}
+                type="button"
+                className="oa-lib-btn"
+                onClick={() => {
+                  setPicked(null);
+                  formatSelect.current?.focus({ preventScroll: true });
+                }}
+              >
+                Keep {FORMAT_LABEL[preview.draft.format]}
+              </button>
+              <button
+                type="button"
+                className="oa-lib-btn oa-lib-solid oa-lib-push"
+                disabled={credits.blocked}
+                onClick={() => {
+                  redrafting.current = true;
+                  setPicked(null);
+                  void chat.send(preview.request, redraftTo);
+                }}
+              >
+                Redraft as {FORMAT_LABEL[redraftTo]}
+              </button>
+            </div>
+          ) : preview && !create ? (
             <div className="oa-lib-controls">
               <small>{footerAudience}</small>
               {!destination.readOnly && who.failed && (
@@ -478,8 +549,7 @@ export function LibraryAssistant({
                   (needsAgreement && !checked)
                 }
                 onClick={() =>
-                  who.audience &&
-                  void chat.save({ ...dest, audience: who.audience })
+                  who.audience && chat.save({ ...dest, audience: who.audience })
                 }
               >
                 Create {FORMAT_LABEL[preview.draft.format]}
@@ -493,8 +563,7 @@ export function LibraryAssistant({
                 disabled={create === "writing"}
                 onClick={() => {
                   if (busy) chat.stop();
-                  else if (create === "lost" && who.audience)
-                    void chat.save({ ...dest, audience: who.audience });
+                  else if (create === "lost") chat.checkStatus();
                   else setOpen(false);
                 }}
               >

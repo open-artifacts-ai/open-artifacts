@@ -935,6 +935,9 @@ it("never writes in a read-only Library turn, whatever the connector allows (#54
   });
   expect(result).toEqual({ error: "Writes are disabled." });
   expect(calls).toEqual([]);
+  // Connector slots are limited and this file shares one member.
+  const removed = await request(R.aiConnector(c.id), "DELETE");
+  expect(removed.ok).toBe(true);
 });
 
 it("keeps the original call private, never clips input and never replays an uncertain write", async () => {

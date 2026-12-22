@@ -4,6 +4,7 @@ import {
   HOSTED_AI_DEFAULT_MODEL,
   type LibraryAskInput,
   type LibraryAskResult,
+  type LibraryAudience,
   type LibraryCreateInput,
   type LibraryDraftFormat,
   type LibrarySource,
@@ -120,6 +121,11 @@ export async function runLibraryAsk(
     "html",
     ...(slides ? (["slides"] as const) : []),
   ];
+  // Refused before the turn: a format nobody can save must not cost one.
+  if (input.format && !formats.includes(input.format))
+    throw new ApiError("bad_request", "That format isn’t available here.", {
+      path: "format",
+    });
   const turn = await runHostedAiTurn({
     env,
     user,
@@ -220,11 +226,12 @@ export async function createLibraryPage(
   // Checked now, not at preview time: the audience the user accepted must
   // still be the audience the page gets.
   const dest = await libraryDestination(env, user, { spaceId, folderId });
-  if (dest.audience !== audience)
-    throw new ApiError("conflict", "Who can access this page changed.", {
+  const audienceChanged = (now?: LibraryAudience) =>
+    new ApiError("conflict", "Who can access this page changed.", {
       reason: "audience_changed",
-      audience: dest.audience,
+      ...(now ? { audience: now } : {}),
     });
+  if (dest.audience !== audience) throw audienceChanged(dest.audience);
   await reserveLibraryPage(env, user.id, id);
   try {
     await publish(
@@ -242,10 +249,15 @@ export async function createLibraryPage(
       hostedAiAgentAttr(HOSTED_AI_DEFAULT_MODEL),
       exec,
       "create",
+      dest.guard ? { writeGuard: dest.guard } : {},
     );
   } catch (err) {
     // Two Creates raced: the other one made this page.
     if (await libraryPageMade(env, user.id, id)) return { id };
+    // publish answers a refused write guard with "unauthorized"; the only
+    // guard here is the audience one.
+    if (dest.guard && err instanceof ApiError && err.code === "unauthorized")
+      throw audienceChanged();
     throw err;
   }
   return { id };

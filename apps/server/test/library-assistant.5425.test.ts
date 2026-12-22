@@ -448,4 +448,77 @@ describe.each([
     );
     expect(await count(alice.userId)).toBe((before ?? 0) + 1);
   });
+
+  it("writes nothing when the folder is shared while Create is running", async () => {
+    const target = await folder(alice);
+    const draft = await draftOf(alice, on());
+    const before = await count(alice.userId);
+    const share = async () => {
+      const grant = { email: `lib-bob-${tag}@x.com`, role: "viewer" };
+      const put = (body: unknown) =>
+        api(
+          app as never,
+          R.folderShares(target),
+          alice.cookie,
+          { method: "PUT", body },
+          on(),
+        );
+      const { confirmToken } = await json<{ confirmToken: string }>(
+        await put(grant),
+      );
+      expect((await put({ ...grant, confirmToken })).ok).toBe(true);
+    };
+    // Shares the folder after the audience check, just before the insert.
+    let armed = false;
+    let raced = false;
+    const DB = new Proxy(env.DB, {
+      get(db, key) {
+        if (key === "prepare")
+          return (sql: string) => {
+            if (sql.startsWith("insert into artifacts (")) armed = true;
+            return db.prepare(sql);
+          };
+        if (key === "batch")
+          return async (stmts: D1PreparedStatement[]) => {
+            if (armed && !raced) {
+              raced = true;
+              await share();
+            }
+            return db.batch(stmts);
+          };
+        const value = Reflect.get(db, key);
+        return typeof value === "function" ? value.bind(db) : value;
+      },
+    });
+    const body = { ...draft, folderId: target };
+    const res = await call(on({ DB }), alice, R.aiLibraryCreate, {
+      ...body,
+      audience: "private",
+    });
+    expect(raced).toBe(true);
+    expect(res.status, await res.clone().text()).toBe(409);
+    expect((await errOf(res)).details).toMatchObject({
+      reason: "audience_changed",
+    });
+    expect(await count(alice.userId)).toBe(before);
+    await json(
+      await call(on(), alice, R.aiLibraryCreate, {
+        ...body,
+        audience: "folder",
+      }),
+      201,
+    );
+  });
+
+  it("refuses a format this install can't make, before any model call", async () => {
+    const mock = model("unused");
+    const res = await call(
+      on({ AI: mock.AI, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+      alice,
+      R.aiLibrary,
+      { prompt: "Make slides", format: "slides" },
+    );
+    expect(res.status, await res.clone().text()).toBe(400);
+    expect(mock.inputs).toHaveLength(0);
+  });
 });

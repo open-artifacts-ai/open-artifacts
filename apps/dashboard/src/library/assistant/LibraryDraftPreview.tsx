@@ -1,5 +1,5 @@
 import type { LibraryDraft, LibraryDraftFormat } from "@oa/shared";
-import { useState } from "react";
+import { type Ref, useState } from "react";
 import { Markdown } from "../../viewer/comments/Markdown";
 
 export const FORMAT_LABEL: Record<LibraryDraftFormat, string> = {
@@ -15,11 +15,16 @@ export function LibraryDraftPreview({
   draft,
   formats,
   disabled,
+  selected,
+  selectRef,
   onFormat,
 }: {
   draft: LibraryDraft;
   formats: readonly LibraryDraftFormat[];
   disabled: boolean;
+  /** The format in the picker: the draft's, or one not yet asked for. */
+  selected: LibraryDraftFormat;
+  selectRef: Ref<HTMLSelectElement>;
   onFormat: (format: LibraryDraftFormat) => void;
 }) {
   const [page, setPage] = useState(0);
@@ -30,9 +35,10 @@ export function LibraryDraftPreview({
       <div className="oa-lib-row">
         <b>Preview</b>
         <select
+          ref={selectRef}
           className="oa-lib-btn oa-lib-push"
           aria-label="Format"
-          value={draft.format}
+          value={selected}
           disabled={disabled}
           onChange={(e) => onFormat(e.target.value as LibraryDraftFormat)}
         >

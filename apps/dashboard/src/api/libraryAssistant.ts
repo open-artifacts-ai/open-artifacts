@@ -44,6 +44,15 @@ export function useForgetLibraryAvailability() {
   return () => qc.resetQueries({ queryKey: libraryAssistantQk });
 }
 
+/** Asks again whether the Assistant is still available to this member. */
+export function useRecheckLibraryAvailability() {
+  const qc = useQueryClient();
+  return () =>
+    qc.invalidateQueries({
+      queryKey: [...libraryAssistantQk, "availability"],
+    });
+}
+
 export const askLibrary = (input: LibraryAskInput, signal: AbortSignal) =>
   api.send("POST", R.aiLibrary, input, LibraryAskResultSchema, signal);
 

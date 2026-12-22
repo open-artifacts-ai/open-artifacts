@@ -10,13 +10,18 @@ import { folderTarget } from "./folders-lifecycle.js";
 /**
  * Resolves a destination the caller may create in (else it throws) and says
  * who else would see a page made there: a shared space's members, a shared
- * folder's members, both, or nobody.
+ * folder's members, both, or nobody. `guard` holds that answer inside the
+ * write, so a share added after this read makes the create write nothing.
  */
 export async function libraryDestination(
   env: Env,
   user: Member,
   dest: { spaceId?: string; folderId?: string },
-): Promise<{ spaceId: string; audience: LibraryAudience }> {
+): Promise<{
+  spaceId: string;
+  audience: LibraryAudience;
+  guard?: { sql: string; params: unknown[] };
+}> {
   let spaceId = dest.spaceId ?? user.id;
   if (dest.folderId)
     spaceId = (await folderTarget(env, user, dest.folderId, dest.spaceId))
@@ -28,12 +33,14 @@ export async function libraryDestination(
     await publishTarget(env, callerOf(user), spaceId, "create");
   }
   // A share on the folder or any folder above it reaches the new page.
+  const sharedFolder =
+    "exists (select 1 from folder_paths fp join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id where fp.folder_id = ?)";
   const folder = dest.folderId
-    ? (await env.DB.prepare(
-        "select 1 as hit from folder_paths fp join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id where fp.folder_id = ? limit 1",
-      )
-        .bind(dest.folderId)
-        .first()) !== null
+    ? (
+        await env.DB.prepare(`select ${sharedFolder} as hit`)
+          .bind(dest.folderId)
+          .first<{ hit: number }>()
+      )?.hit === 1
     : false;
   return {
     spaceId,
@@ -44,6 +51,14 @@ export async function libraryDestination(
       : folder
         ? "folder"
         : "private",
+    ...(dest.folderId
+      ? {
+          guard: {
+            sql: `${sharedFolder} = ?`,
+            params: [dest.folderId, folder ? 1 : 0],
+          },
+        }
+      : {}),
   };
 }
 

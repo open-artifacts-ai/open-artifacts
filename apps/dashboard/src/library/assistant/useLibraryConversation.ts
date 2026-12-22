@@ -1,6 +1,7 @@
 import type {
   LibraryAskInput,
   LibraryAudience,
+  LibraryCreateInput,
   LibraryDraft,
   LibraryDraftFormat,
   LibrarySource,
@@ -36,6 +37,12 @@ const historyOf = (turns: readonly Turn[]): LibraryAskInput["history"] =>
     { role: "assistant" as const, text: t.reply.slice(0, HISTORY_CHARS) },
   ]);
 
+const audienceChanged = (err: unknown) =>
+  err instanceof ApiClientError &&
+  err.status === 409 &&
+  (err.details as { reason?: unknown } | undefined)?.reason ===
+    "audience_changed";
+
 const accessGone = (err: unknown) =>
   err instanceof ApiClientError && [401, 403, 404].includes(err.status);
 
@@ -48,11 +55,14 @@ export function useLibraryConversation({
   onAccessGone,
   onCreated,
   onAudienceChanged,
+  onRefused,
 }: {
   hosted: boolean;
   onAccessGone: () => void;
   onCreated: (id: string) => void;
   onAudienceChanged: () => void;
+  /** Create was refused here; the Assistant itself may still be available. */
+  onRefused: () => void;
 }) {
   const qc = useQueryClient();
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -69,6 +79,8 @@ export function useLibraryConversation({
   const running = useRef<AbortController | null>(null);
   // The preview a format change replaces, restored if that turn fails.
   const replaced = useRef<Preview | null>(null);
+  // Exactly what was confirmed, so a status check replays that and no more.
+  const confirmed = useRef<LibraryCreateInput | null>(null);
 
   useEffect(() => () => running.current?.abort(), []);
 
@@ -141,19 +153,15 @@ export function useLibraryConversation({
     spent();
   };
 
-  const save = async (dest: {
-    spaceId?: string;
-    folderId?: string;
-    audience: LibraryAudience;
-  }) => {
-    if (!preview || running.current) return;
+  const write = async (input: LibraryCreateInput) => {
+    if (running.current) return;
     const ctl = new AbortController();
     running.current = ctl;
     setCreate("writing");
     setFailure(null);
-    const { draft } = preview;
+    confirmed.current = input;
     try {
-      const { id } = await createFromLibrary({ ...draft, ...dest }, ctl.signal);
+      const { id } = await createFromLibrary(input, ctl.signal);
       if (running.current !== ctl) return;
       running.current = null;
       setCreate(null);
@@ -165,16 +173,30 @@ export function useLibraryConversation({
     } catch (err) {
       if (running.current !== ctl) return;
       running.current = null;
-      if (accessGone(err)) return onAccessGone();
+      if (err instanceof ApiClientError && err.status === 401)
+        return onAccessGone();
       if (replyLost(err)) return setCreate("lost");
       setCreate(null);
-      if (err instanceof ApiClientError && err.status === 409)
-        return onAudienceChanged();
+      if (audienceChanged(err)) return onAudienceChanged();
+      // Losing this folder or space is not losing the Assistant.
+      if (accessGone(err)) onRefused();
       setFailure({
         kind: "create",
         message: errorCopy(err, "Couldn’t create the page."),
       });
     }
+  };
+
+  const save = (dest: {
+    spaceId?: string;
+    folderId?: string;
+    audience: LibraryAudience;
+  }) => {
+    if (preview) void write({ ...preview.draft, ...dest });
+  };
+
+  const checkStatus = () => {
+    if (confirmed.current) void write(confirmed.current);
   };
 
   /** Closing stops a request. A create in flight has to be checked later. */
@@ -200,6 +222,7 @@ export function useLibraryConversation({
     send,
     stop,
     save,
+    checkStatus,
     dismiss,
     /** Opens a Doc preview of the latest answer. Nothing is saved yet. */
     previewAnswer: (draft: LibraryDraft) => {
