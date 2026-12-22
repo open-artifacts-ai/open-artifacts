@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.615.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.614.2...v0.615.0) (2026-12-22)
+
+
+### Features
+
+* **auth:** allow guests with Editor access to edit on self-hosted installs ([#5619](https://github.com/open-artifacts-ai/open-artifacts/issues/5619)) ([#5623](https://github.com/open-artifacts-ai/open-artifacts/issues/5623)) ([c9a745e](https://github.com/open-artifacts-ai/open-artifacts/commit/c9a745e633ee57e21ffcce39c599460413fabe39))
+
 ## [0.614.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.614.1...v0.614.2) (2026-12-21)
 
 
