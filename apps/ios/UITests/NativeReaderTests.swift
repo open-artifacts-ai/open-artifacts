@@ -23,6 +23,24 @@ final class NativeReaderTests: XCTestCase {
     XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing \(element)")
   }
 
+  private func assertFullyVisible(
+    _ element: XCUIElement,
+    in app: XCUIApplication,
+    file: StaticString = #filePath,
+    line: UInt = #line
+  ) {
+    let windowFrame = app.frame
+    let frame = element.frame
+    XCTAssertFalse(frame.isEmpty, "Expected non-empty frame for \(element)", file: file, line: line)
+    XCTAssertTrue(
+      windowFrame.contains(frame),
+      "Expected \(element) frame \(frame) to fit within window \(windowFrame) without clipping",
+      file: file,
+      line: line
+    )
+    XCTAssertTrue(element.isHittable, "Expected \(element) to be visible without scrolling", file: file, line: line)
+  }
+
   private func assertFullyVisibleAndHittable(
     _ element: XCUIElement,
     in app: XCUIApplication,
@@ -191,11 +209,19 @@ final class NativeReaderTests: XCTestCase {
     let stop = app.buttons["Stop & edit"]
     let sendNow = app.buttons["Send now"]
     let notifyToggle = app.buttons["notify-primary-toggle"]
+    let indicator = app.descendants(matching: .any)["voice-listening-indicator"]
     wait(chip)
     wait(stop)
     wait(sendNow)
     wait(notifyToggle)
+    wait(indicator)
     shot(app, "notify-voice")
+    assertFullyVisible(indicator, in: app)
+    XCTAssertLessThanOrEqual(
+      indicator.frame.maxY,
+      notifyToggle.frame.minY,
+      "Expected listening indicator above Notify before @Design"
+    )
     assertFullyVisibleAndHittable(notifyToggle, in: app)
     assertFullyVisibleAndHittable(stop, in: app)
     assertFullyVisibleAndHittable(sendNow, in: app)
@@ -203,6 +229,12 @@ final class NativeReaderTests: XCTestCase {
     let staticRecipient = app.descendants(matching: .any)["notify-static-recipient"]
     wait(staticRecipient)
     shot(app, "voice")
+    assertFullyVisible(indicator, in: app)
+    XCTAssertLessThanOrEqual(
+      indicator.frame.maxY,
+      staticRecipient.frame.minY,
+      "Expected listening indicator above Notify after @Design"
+    )
     XCTAssertTrue(app.frame.contains(staticRecipient.frame), "Expected Notify recipient to remain visible after @Design")
     assertFullyVisibleAndHittable(stop, in: app)
     assertFullyVisibleAndHittable(sendNow, in: app)

@@ -710,7 +710,7 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 12) {
+      VStack(alignment: .leading, spacing: (dictation.state.phase == .review || isListeningFooterVisible) ? 8 : 12) {
         header
         if !dictation.awaitingPermissionPrompt && !dictation.awaitingNetworkFallback && dictation.state.phase != .denied {
           MentionList(session: session, query: session.draft.query ?? "", quick: true) { target in
@@ -748,11 +748,7 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
           case .idle, .requestingPermission:
             VoicePermissionCard(draft: "", onContinue: nil, onType: nil)
           case .listening:
-            if dictation.isFinishing {
-              VoiceFinishingBanner()
-            } else {
-              wave
-            }
+            EmptyView()
           case .review:
             if let query = session.draft.query {
               HStack(spacing: 8) {
@@ -799,24 +795,29 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
         }
       }
       .padding(.horizontal, 16)
-      .padding(.top, 16)
+      .padding(.top, isListeningFooterVisible ? 10 : 16)
       // Keep extra bottom padding in review and editing states so the action row
       // stays clear of the keyboard when scrolled.
-      .padding(.bottom, isListeningFooterVisible ? 16 : 40)
+      .padding(.bottom, isListeningFooterVisible ? 10 : 40)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .accessibilityIdentifier("reader-sheet-scroll")
     .scrollBounceBehavior(.basedOnSize)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if isListeningFooterVisible {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          if dictation.isFinishing {
+            VoiceFinishingBanner()
+          } else {
+            wave
+          }
           ComposerNotifyRow(session: session, style: .standalone)
           errorBanner
           listeningActions
         }
         .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
         .background(OA.surface)
         .overlay(alignment: .top) { OAHairline() }
       }
@@ -906,8 +907,8 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
         }
       }
     }
-    .padding(dictation.state.phase == .review ? 10 : 13)
-    .frame(height: dictation.state.phase == .review ? 76 : 104)
+    .padding(dictation.state.phase == .review || isListeningFooterVisible ? 10 : 13)
+    .frame(height: dictation.state.phase == .review ? 76 : (isListeningFooterVisible ? 72 : 104))
     .background(OA.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(borderColor, lineWidth: borderWidth))
   }
@@ -975,20 +976,22 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
         .accessibilityHidden(true)
       Text("Listening \u{00B7} \(dictation.state.elapsedLabel)").font(.oa(15, .semibold)).monospacedDigit()
       Spacer()
-      let heights: [Double] = LaunchOptions.demoMode ? [8,14,9,24,16,32,28,12,22,10,26,14,6] : dictation.state.barHeights
+      let heights: [Double] = LaunchOptions.demoMode ? [7,12,8,20,14,26,22,10,18,9,22,12,6] : dictation.state.barHeights
       HStack(spacing: 3) {
         ForEach(heights.indices, id: \.self) { i in
-          Capsule().frame(width: 3, height: reduceMotion ? 14 : heights[i])
+          Capsule().frame(width: 3, height: reduceMotion ? 14 : min(heights[i], 26.0))
         }
       }
+      .frame(height: 26)
       .oaAnimation(.easeOut(duration: 0.12), value: heights)
       .accessibilityHidden(true)
     }
     .padding(.horizontal, 12)
-    .frame(minHeight: 53)
+    .frame(minHeight: 42)
     .foregroundStyle(OA.accentFg)
     .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("voice-listening-indicator")
     .accessibilityLabel(hasPartialSpeech ? "Listening, \(dictation.state.elapsedLabel), receiving speech" : "Listening, \(dictation.state.elapsedLabel)")
   }
 }
