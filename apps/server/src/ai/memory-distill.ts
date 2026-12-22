@@ -5,10 +5,12 @@ import {
   MEMORY_LIMITS,
   MEMORY_PROPOSAL_LIMITS,
   type Member,
+  type MemoryDistillInput,
   type MemoryDistillPacket,
   type MemoryProposalDraft,
   MemoryProposalDraftSchema,
   type MemoryProposalProvenance,
+  maskSecrets,
   newId,
   type StageMemoryProposalsOutput,
 } from "@oa/shared";
@@ -17,6 +19,7 @@ import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { mayCreateMemory } from "../page-reads/index.js";
 import {
   pendingMemoryProposals,
   stageMemoryProposals,
@@ -58,7 +61,10 @@ const Cited = z.object({
   signals: z.array(z.number().int()).min(1),
 });
 
-function promptOf(packet: MemoryDistillPacket): string {
+/** What the model sees and the notes cite. */
+type Evidence = Pick<MemoryDistillPacket, "signals">;
+
+function promptOf(packet: Evidence): string {
   return packet.signals
     .map((s, i) => {
       const seen = s.occurrences ? `, seen ${s.occurrences} times` : "";
@@ -99,7 +105,7 @@ function provenanceOf(
  */
 export function parseDistilled(
   content: string,
-  packet: MemoryDistillPacket,
+  packet: Evidence,
 ): MemoryProposalDraft[] {
   let raw: unknown;
   try {
@@ -137,20 +143,26 @@ export function parseDistilled(
 }
 
 /**
- * Drafts memory proposals from a redacted scan packet (#5643) and stages them
- * for the owner's review. One metered model call with no tools and none of the
+ * Drafts memory proposals from a redacted scan packet or pasted text (#5643)
+ * and stages them for the owner's review. One metered model call with no tools and none of the
  * owner's saved memory, so text in the packet can reach nothing.
  */
 export async function distillMemoryProposals(opts: {
   env: Env;
   user: Member;
-  packet: MemoryDistillPacket;
+  input: MemoryDistillInput;
   meter?: HostedAiMeter | null;
   now?: () => number;
 }): Promise<StageMemoryProposalsOutput> {
-  const { env, user, packet } = opts;
+  const { env, user, input } = opts;
   const now = opts.now ?? Date.now;
-  if (packet.signals.some((s) => hasSecret(s.text)))
+  // A scan was redacted on the computer, so a credential in it is a fault to
+  // report. A person pasting text was not: mask it before anything reads it.
+  const pasted = "source" in input;
+  const packet: Evidence = pasted
+    ? { signals: [{ kind: "rule", text: maskSecrets(input.text).text }] }
+    : input;
+  if (!pasted && packet.signals.some((s) => hasSecret(s.text)))
     throw new ApiError(
       "bad_request",
       "This packet still holds a password, key or token. Redact it on your computer and try again.",
@@ -158,6 +170,8 @@ export async function distillMemoryProposals(opts: {
     );
   if (!isEligibleForHostedAi(env, user))
     throw new ApiError("forbidden", "Only team members can use @Assistant.");
+  // Before any credit is spent: staging refuses the same callers.
+  mayCreateMemory(user);
   if (typeof env.AI?.run !== "function")
     throw new ApiError(
       "ai_unavailable",
@@ -253,15 +267,18 @@ export async function distillMemoryProposals(opts: {
     stoppedReason: "completed",
   });
 
-  const drafts = parseDistilled(content, packet);
+  const drafts = parseDistilled(content, packet).map((d) =>
+    // One paste says nothing about how often or when.
+    pasted ? { ...d, provenance: undefined } : d,
+  );
   if (!drafts.length)
     throw new ApiError(
       "ai_unavailable",
-      "@Assistant could not draft memories from this scan. Try again.",
+      "@Assistant could not draft memories from this. Try again.",
     );
   // The call takes a while. Someone removed or restricted meanwhile gets nothing.
   const live = await getUser(env, user.id);
   if (!live || !isEligibleForHostedAi(env, live))
     throw new ApiError("forbidden", "Only team members can use @Assistant.");
-  return stageMemoryProposals(env, live, drafts, { source: "distill" });
+  return await stageMemoryProposals(env, live, drafts, { source: "distill" });
 }

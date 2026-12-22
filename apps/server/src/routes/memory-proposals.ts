@@ -1,7 +1,7 @@
 import {
   MEMORY_PROPOSAL_LIMITS,
   type Member,
-  MemoryDistillPacketSchema,
+  MemoryDistillInputSchema,
   MemoryProposalEditSchema,
   R,
   ReviewMemoryProposalsInputSchema,
@@ -76,19 +76,23 @@ export function mountMemoryProposals(app: AppType): void {
 
   app.post(R.memoryProposalsDistill, async (c) => {
     const user = member(c);
-    const packet = await cappedJson(
-      c,
-      MemoryDistillPacketSchema,
-      MEMORY_PROPOSAL_LIMITS.packetBytes,
-    ).catch((e) => {
-      // Over the packet cap is a malformed packet, like any other bad field.
-      if (e instanceof ApiError && e.code === "too_large")
-        throw new ApiError("bad_request", "The packet is over 64 KiB", {
-          reason: "packet_too_large",
-        });
-      throw e;
-    });
-    const out = await distillMemoryProposals({ env: c.env, user, packet });
+    const tooLarge = () =>
+      new ApiError("bad_request", "The packet is over 64 KiB", {
+        reason: "packet_too_large",
+      });
+    // The limit is on the packet or the text itself, not on JSON escapes.
+    const input = await cappedJson(c, MemoryDistillInputSchema, max).catch(
+      (e) => {
+        throw e instanceof ApiError && e.code === "too_large" ? tooLarge() : e;
+      },
+    );
+    const measured = "source" in input ? input.text : JSON.stringify(input);
+    if (
+      new TextEncoder().encode(measured).length >
+      MEMORY_PROPOSAL_LIMITS.packetBytes
+    )
+      throw tooLarge();
+    const out = await distillMemoryProposals({ env: c.env, user, input });
     return c.json(out, out.staged.length ? 201 : 200);
   });
 

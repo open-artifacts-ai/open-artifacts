@@ -691,7 +691,8 @@ For an agent with a shell on the user's computer. Two separate tracks: files bec
 
 1. Run \`oa-bus scan --artifacts\`, or list finished documents, reports and pages in the workspace yourself (not source code, dependencies, build output or \`.env\` files).
 2. Show the list with title, path and type. Publish only the ones the user confirms.
-3. Publish each one with \`visibility: "private"\`. Where \`publish_artifact\` accepts \`importKey\`, pass \`importKey: "local:<project key>/<path in the project>"\`, with no home folder or user name in it, so a second run updates the same page. Otherwise call \`search_artifacts\` for the title first and skip a match.
+3. Publish each one with \`visibility: "private"\` and an \`importKey\`: the one the scan printed, or \`"local:<project key>/<path in the project>"\` for a file you listed yourself, with no home folder or user name in it. A second run with the same key skips an unchanged file and adds a version to a changed one. It never changes who can see the page or where it is filed.
+4. On \`import_key_trashed\`, the user deleted that page. Leave it, tell them, and restore it only if they ask.
 
 ### Lessons: propose, never save
 

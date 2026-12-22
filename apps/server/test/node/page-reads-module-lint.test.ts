@@ -375,6 +375,8 @@ const API = [
   "versionWrittenGuard",
   "wantsAsksForMe",
   "formatMemoryReaches",
+  "liveMemoryMemberGuard",
+  "mayCreateMemory",
   "memoryCloseMatches",
   "memoryConsentSummary",
   "memoryFolderMeta",

@@ -416,6 +416,111 @@ describe("review", () => {
     expect(await memories(a.userId)).toHaveLength(2);
   });
 
+  it("settles each id on its own, and reads the same on a retry", async () => {
+    const a = await person();
+    const s = await staged(a.cookie, [
+      item(0),
+      item(1),
+      item(2),
+      item(3, { cadence: "alwaysOn" }),
+    ]);
+    const [plain, similar, stale, rule] = s.staged.map((x) => x.id) as string[];
+    const seen = (await list(a.cookie))[0]?.proposals.find(
+      (p) => p.id === stale,
+    );
+    await saveMemory(
+      ON,
+      a.user,
+      { title: "birch1", summary: "saved elsewhere", body: "b" },
+      null,
+    );
+    // Another tab rewrites one after the owner read it.
+    expect(
+      (await edit(a.cookie, stale as string, { body: "new" })).status,
+    ).toBe(200);
+    const body = {
+      action: "approve",
+      items: [
+        { id: plain },
+        { id: similar, edits: { body: "edited" } },
+        { id: stale, expectedUpdatedAt: seen?.updatedAt },
+        { id: rule, confirmAlwaysOn: true },
+      ],
+    };
+    const outcomes = (o: ReviewMemoryProposalsOutput) =>
+      o.results.map((r) => [r.id, r.outcome]);
+    const first = await reviewed(a.cookie, body);
+    expect(outcomes(first)).toEqual([
+      [plain, "saved"],
+      [similar, "similar_exists"],
+      [stale, "stale_edit"],
+      [rule, "saved"],
+    ]);
+    // Nothing refused was saved or changed: the edit went with the save.
+    const waiting = (await list(a.cookie)).flatMap((b) => b.proposals);
+    expect(waiting.find((p) => p.id === similar)?.body).toBe(
+      "Rule about birch",
+    );
+    expect(waiting.find((p) => p.id === stale)?.body).toBe("new");
+    expect(outcomes(await reviewed(a.cookie, body))).toEqual(outcomes(first));
+    // Shown the new text, the owner can approve it.
+    const now = waiting.find((p) => p.id === stale)?.updatedAt;
+    expect(
+      outcomes(
+        await reviewed(a.cookie, {
+          action: "approve",
+          items: [
+            { id: stale, expectedUpdatedAt: now },
+            { id: similar, confirmNew: true },
+          ],
+        }),
+      ),
+    ).toEqual([
+      [stale, "saved"],
+      [similar, "saved"],
+    ]);
+  });
+
+  it("says when a memory was saved but could not be made always-on", async () => {
+    const a = await person();
+    const id = (await staged(a.cookie, [item(0, { cadence: "alwaysOn" })]))
+      .staged[0]?.id as string;
+    // The save commits; recording the always-on decision then fails.
+    const DB = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "prepare")
+          return (sql: string) => {
+            if (/insert into ask_effects/i.test(sql)) throw new Error("down");
+            return target.prepare(sql);
+          };
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const body = {
+      action: "approve",
+      items: [{ id, confirmAlwaysOn: true }],
+    } as const;
+    const out = await reviewMemoryProposals(
+      { ...ON, DB } as Env,
+      a.user,
+      body as never,
+    );
+    expect(out.results).toMatchObject([
+      {
+        id,
+        outcome: "saved_without_always_on",
+        status: "approved",
+        alwaysOn: false,
+        alwaysOnError: { code: "internal" },
+      },
+    ]);
+    expect(await memories(a.userId)).toHaveLength(1);
+    expect((await reviewed(a.cookie, body)).results).toMatchObject([
+      { outcome: "saved_without_always_on", alwaysOn: false },
+    ]);
+  });
+
   it("dismisses some or all, keeps no text, and opens a new batch after", async () => {
     const a = await person();
     const s = await staged(a.cookie, [item(0), item(1), item(2)]);
@@ -429,7 +534,7 @@ describe("review", () => {
       batchId: s.batchId,
     });
     expect(all).toEqual({
-      results: [{ id: z, status: "dismissed" }],
+      results: [{ id: z, outcome: "dismissed", status: "dismissed" }],
       pending: 0,
     });
     // Repeats are safe, and a dismissal never undoes an approval.
@@ -439,7 +544,7 @@ describe("review", () => {
     expect(
       (await reviewed(a.cookie, { action: "approve", items: [{ id: y }] }))
         .results,
-    ).toMatchObject([{ status: "failed", error: { code: "conflict" } }]);
+    ).toMatchObject([{ outcome: "stale_edit", error: { code: "conflict" } }]);
     const rows = await env.DB.prepare(
       "select distinct summary, body, provenance_json as p from memory_proposals where owner_id = ?",
     )

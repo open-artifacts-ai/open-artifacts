@@ -16,7 +16,7 @@ export const MEMORY_PROPOSAL_LIMITS = {
   batchItems: 15,
   /** Candidates the distiller is asked for, at least. */
   distillMin: 5,
-  /** UTF-8 bytes of a distill packet. */
+  /** UTF-8 bytes of a distill packet, or of pasted text. */
   packetBytes: 65_536,
   packetSignals: 200,
   signalText: 600,
@@ -135,6 +135,8 @@ export const ReviewMemoryProposalsInputSchema = z.discriminatedUnion("action", [
               confirmAlwaysOn: z.boolean().optional(),
               /** Save it although a near-identical memory exists. */
               confirmNew: z.boolean().optional(),
+              /** The `updatedAt` the owner was shown. If the proposal changed since, it is not saved. */
+              expectedUpdatedAt: IsoTime.optional(),
             })
             .strict(),
         )
@@ -211,6 +213,27 @@ export const MemoryDistillPacketSchema = z
   .strict();
 export type MemoryDistillPacket = z.infer<typeof MemoryDistillPacketSchema>;
 
+/**
+ * For someone with no local agent: instructions pasted from another AI app.
+ * Not redacted by the caller, so the server masks credentials first. The byte
+ * limit is the packet's.
+ */
+export const MemoryDistillPasteSchema = z
+  .object({
+    version: z.literal(1),
+    source: z.literal("paste"),
+    text: z.string().trim().min(1),
+  })
+  .strict();
+export type MemoryDistillPaste = z.infer<typeof MemoryDistillPasteSchema>;
+
+/** POST R.memoryProposalsDistill. */
+export const MemoryDistillInputSchema = z.union([
+  MemoryDistillPacketSchema,
+  MemoryDistillPasteSchema,
+]);
+export type MemoryDistillInput = z.infer<typeof MemoryDistillInputSchema>;
+
 // ------------------------------------------------------------------- outputs
 
 export interface MemoryProposal {
@@ -262,9 +285,23 @@ export interface StageMemoryProposalsOutput {
   pending: number;
 }
 
+/**
+ * How one id settled. `stale_edit`: it changed or was decided elsewhere since
+ * the owner saw it. `similar_exists` and `stale_edit` save nothing.
+ */
+export type MemoryProposalOutcome =
+  | "saved"
+  | "saved_without_always_on"
+  | "dismissed"
+  | "similar_exists"
+  | "stale_edit"
+  | "failed";
+
+/** One per requested id, in the order asked. */
 export type MemoryProposalReviewResult =
   | {
       id: string;
+      outcome: "saved" | "saved_without_always_on";
       status: "approved";
       artifactId: string;
       /** The memory loads in every session of its scope. */
@@ -272,9 +309,10 @@ export type MemoryProposalReviewResult =
       /** Set when it was saved but could not be made always-on. */
       alwaysOnError?: { code: string; message: string };
     }
-  | { id: string; status: "dismissed" }
+  | { id: string; outcome: "dismissed"; status: "dismissed" }
   | {
       id: string;
+      outcome: "similar_exists" | "stale_edit" | "failed";
       status: "failed";
       error: { code: string; message: string; details?: unknown };
     };

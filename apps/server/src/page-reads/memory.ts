@@ -261,7 +261,7 @@ export function clearMemoryAlwaysOnStmts(
  * effect: a capped member (restricted, guest), a plan lock or an unpaid Solo
  * leaves no root, mapping or page behind.
  */
-function mayCreate(user: Member): void {
+export function mayCreate(user: Member): void {
   refuseViewOnly(planOfMember(user));
   const cap = capOfCaller(callerOf(user));
   const can = (c: typeof cap) =>

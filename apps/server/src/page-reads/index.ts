@@ -365,6 +365,8 @@ export {
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
   alwaysOnSessionCharsFor,
+  liveMemoryMemberGuard,
+  mayCreate as mayCreateMemory,
   memoryCloseMatches,
   memoryConsentSummary,
   memoryFolderMeta,

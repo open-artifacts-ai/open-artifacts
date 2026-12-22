@@ -18,6 +18,7 @@ import {
   type SkippedMemoryProposal,
   type StageMemoryProposalsOutput,
 } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -26,13 +27,16 @@ import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
 import {
   deletePendingMemoryAlwaysOnProposal,
   findPendingMemoryAlwaysOnProposal,
+  liveMemoryMemberGuard,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  mayCreateMemory,
   memoryCloseMatches,
   memoryItemForAlwaysOnToggle,
   recordMemoryAlwaysOnProposal,
   saveMemoryCore,
 } from "../page-reads/index.js";
 import { executeMemoryDecision } from "./memory-always-on.js";
+import { getUser } from "./users.js";
 
 /**
  * Batched private memory proposals (#5643). Every statement names owner_id, so
@@ -95,8 +99,15 @@ const output = (r: Row): MemoryProposal => ({
 });
 
 const notFound = () => new ApiError("not_found", "Not found");
+const STALE = { reason: "stale_edit" } as const;
 const decided = () =>
-  new ApiError("conflict", "This proposal was already decided.");
+  new ApiError("conflict", "This proposal was already decided.", STALE);
+const changed = () =>
+  new ApiError(
+    "conflict",
+    "This proposal changed in another tab. Reload and try again.",
+    STALE,
+  );
 
 async function rowsOf(env: Env, ownerId: string, ids: string[]) {
   const { results } = await env.DB.prepare(
@@ -179,10 +190,12 @@ const STAGES_PER_MIN = 10;
  */
 export async function stageMemoryProposals(
   env: Env,
-  owner: Pick<Member, "id">,
+  owner: Member,
   drafts: MemoryProposalDraft[],
   opts: { source: MemoryProposal["source"]; writeGuard?: MemoryWriteGuard },
 ): Promise<StageMemoryProposalsOutput> {
+  // As for save_memory: who may not create a memory may not stage one.
+  mayCreateMemory(owner);
   const now = Date.now();
   if (
     opts.source === "agent" &&
@@ -203,8 +216,8 @@ export async function stageMemoryProposals(
       index,
       id: newId(),
       // A marker can be longer than what it replaced.
-      title: title.text.slice(0, MEMORY_LIMITS.titleMax),
-      summary: summary.text.slice(0, MEMORY_LIMITS.summaryMax),
+      title: title.text.slice(0, MEMORY_LIMITS.titleMax).trim(),
+      summary: summary.text.slice(0, MEMORY_LIMITS.summaryMax).trim(),
       body: body.text,
       scope: d.scope,
       project: d.project ?? null,
@@ -252,9 +265,13 @@ export async function stageMemoryProposals(
 
   const staged: typeof fresh = [];
   if (fresh.length) {
-    await opts.writeGuard?.beforeCommit?.();
-    const guard = opts.writeGuard ? ` and (${opts.writeGuard.sql})` : "";
-    const guardParams = opts.writeGuard?.params ?? [];
+    // Membership, plan and credential, checked again in the batch itself (#3895).
+    const live = liveMemoryMemberGuard(env, owner.id, opts.writeGuard, {
+      requireCreate: true,
+    });
+    await live.beforeCommit?.();
+    const guard = ` and (${live.sql})`;
+    const guardParams = live.params;
     const results = await env.DB.batch([
       env.DB.prepare(
         `insert into memory_proposal_batches (id, owner_id, created_at, updated_at)
@@ -294,8 +311,8 @@ export async function stageMemoryProposals(
         ),
       ),
       env.DB.prepare(
-        `update memory_proposal_batches set updated_at = ?2 where owner_id = ?1 and status = 'pending'`,
-      ).bind(owner.id, now),
+        `update memory_proposal_batches set updated_at = ? where owner_id = ? and status = 'pending'${guard}`,
+      ).bind(now, owner.id, ...guardParams),
     ]);
     const lost: typeof fresh = [];
     fresh.forEach((item, n) => {
@@ -303,17 +320,17 @@ export async function stageMemoryProposals(
       (wrote ? staged : lost).push(item);
     });
     if (lost.length) {
-      if (opts.writeGuard) {
-        const live = await env.DB.prepare(
-          `select 1 as ok where (${opts.writeGuard.sql})`,
-        )
-          .bind(...guardParams)
-          .first();
-        if (!live)
-          throw new ApiError(
-            "unauthorized",
-            "Your memory write credential or membership is no longer valid.",
-          );
+      const ok = await env.DB.prepare(`select 1 as ok where (${live.sql})`)
+        .bind(...guardParams)
+        .first();
+      if (!ok) {
+        // A plan change says so; anything else is the credential or membership.
+        const user = await getUser(env, owner.id);
+        if (user && canConnect(user)) mayCreateMemory(user);
+        throw new ApiError(
+          "unauthorized",
+          "Your memory write credential or membership is no longer valid.",
+        );
       }
       // Another scan won the race for the slot or the title.
       const full =
@@ -398,10 +415,7 @@ async function storeEdit(env: Env, ownerId: string, row: Row, next: Row) {
   const now = (await rowsOf(env, ownerId, [row.id])).get(row.id);
   if (!now) throw notFound();
   if (now.status !== "pending") throw decided();
-  throw new ApiError(
-    "conflict",
-    "This proposal changed in another tab. Reload and try again.",
-  );
+  throw changed();
 }
 
 export async function editMemoryProposal(
@@ -423,13 +437,18 @@ async function settledResult(
   row: Row,
 ): Promise<MemoryProposalReviewResult> {
   if (row.status !== "approved" || !row.artifactId)
-    return { id: row.id, status: "dismissed" };
+    return { id: row.id, outcome: "dismissed", status: "dismissed" };
   const item = await memoryItemForAlwaysOnToggle(env, owner.id, row.artifactId);
+  const alwaysOn = item?.alwaysOn === true;
   return {
     id: row.id,
+    outcome:
+      row.cadence === "alwaysOn" && !alwaysOn
+        ? "saved_without_always_on"
+        : "saved",
     status: "approved",
     artifactId: row.artifactId,
-    alwaysOn: item?.alwaysOn === true,
+    alwaysOn,
   };
 }
 
@@ -498,9 +517,13 @@ async function approveOne(
   item: ApproveItem,
   ctx: Ctx,
 ): Promise<MemoryProposalReviewResult> {
-  let p = row;
-  if (item.edits)
-    p = await storeEdit(env, owner.id, row, merged(row, item.edits));
+  if (
+    item.expectedUpdatedAt !== undefined &&
+    Date.parse(item.expectedUpdatedAt) !== row.updatedAt
+  )
+    throw changed();
+  // Edits land only with the save, so a refused one leaves the proposal as shown.
+  const p = item.edits ? merged(row, item.edits) : row;
   if (!item.confirmNew) {
     const match = await savedDuplicate(env, owner.id, p);
     if (match)
@@ -537,9 +560,20 @@ async function approveOne(
         onCreate: ({ id, now, written }) => [
           env.DB.prepare(
             `update memory_proposals set status = 'approved', approved_artifact_id = ?,
-                summary = '', body = '', provenance_json = '{}', updated_at = ?, resolved_at = ?
+                title = ?, scope = ?, project_key = ?, cadence = ?, summary = '', body = '', provenance_json = '{}', updated_at = ?, resolved_at = ?
               where id = ? and owner_id = ? and status = 'pending' and (${written.sql})`,
-          ).bind(id, now, now, p.id, owner.id, ...written.params),
+          ).bind(
+            id,
+            p.title,
+            p.scope,
+            p.project,
+            p.cadence,
+            now,
+            now,
+            p.id,
+            owner.id,
+            ...written.params,
+          ),
           closeBatch(env, owner.id, now),
         ],
       },
@@ -549,11 +583,7 @@ async function approveOne(
     const now = (await rowsOf(env, owner.id, [p.id])).get(p.id);
     if (now?.status === "approved") return settledResult(env, owner, now);
     if (now?.status === "dismissed") throw decided();
-    if (now && now.updatedAt !== p.updatedAt)
-      throw new ApiError(
-        "conflict",
-        "This proposal changed in another tab. Reload and try again.",
-      );
+    if (now && now.updatedAt !== p.updatedAt) throw changed();
     throw e;
   }
   const { id: artifactId, version } = saved.output;
@@ -567,6 +597,7 @@ async function approveOne(
     : undefined;
   return {
     id: p.id,
+    outcome: alwaysOnError ? "saved_without_always_on" : "saved",
     status: "approved",
     artifactId,
     alwaysOn: alwaysOn && !alwaysOnError,
@@ -648,8 +679,17 @@ export async function reviewMemoryProposals(
     } catch (e) {
       if (!(e instanceof ApiError))
         logError("memory_proposal_approve_failed", e);
+      const reason =
+        e instanceof ApiError &&
+        (e.details as { reason?: unknown } | undefined)?.reason;
       results.push({
         id: item.id,
+        outcome:
+          reason === STALE.reason
+            ? "stale_edit"
+            : e instanceof ApiError && e.code === "similar_exists"
+              ? "similar_exists"
+              : "failed",
         status: "failed",
         error:
           e instanceof ApiError

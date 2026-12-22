@@ -12,6 +12,7 @@ import {
   reviewMemoryProposals,
   stageMemoryProposals,
 } from "../../src/services/memory-proposals.js";
+import { getUser } from "../../src/services/users.js";
 import { tenant } from "./fixture.js";
 
 const target = "0130_memory_proposals.sql";
@@ -65,7 +66,8 @@ it.each([false, true])(
       "insert into users(id,email,name,role,created_at) values('a','a@example.org','A','member',1),('b','b@example.org','B','member',1)",
     ).run();
     await upgrade();
-    const [a, b] = [{ id: "a" } as Member, { id: "b" } as Member];
+    const a = (await getUser(e, "a")) as Member;
+    const b = (await getUser(e, "b")) as Member;
     const draft = {
       title: "Prefers pnpm",
       summary: "Use pnpm",

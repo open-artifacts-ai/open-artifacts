@@ -593,18 +593,20 @@ export async function publishNative(
   let prevOwnerId = user.id;
   let prevTitle: string | null = null;
   let prevSlug: string | null = null;
-  const newComments = commentsSettingOf(input.comments);
-  // #4263 importKey: refused while artifacts.react_runtime is off; a key this
+  // #4263 importKey: refused while its flags are off; a key this
   // owner already bound publishes a new version of that artifact.
   const importKey = input.importKey;
   let importHit: string | null = null;
+  let localImport = false;
   if (importKey !== undefined) {
     if (design)
       throw new ApiError("bad_request", "importKey is not for Design.", {
         path: "importKey",
         reason: "not_for_design",
       });
-    const { requireImportKeys } = await import("../services/import-keys.js");
+    const { isLocalImportKey, requireImportKeys } = await import(
+      "../services/import-keys.js"
+    );
     await requireImportKeys(env, callerOf(user), ctx);
     const hit = await artifactByImportKey(env, user.id, importKey);
     if (hit?.trashed)
@@ -642,8 +644,25 @@ export async function publishNative(
       importHit = hit.id;
       input = { ...input, id: hit.id };
       mode = "any";
+      // #5643: an import says "private" and names a folder every time. Run
+      // again, it must not undo sharing or a move the owner made since.
+      localImport = isLocalImportKey(importKey);
+      if (localImport)
+        input = {
+          ...input,
+          visibility: undefined,
+          capabilities: undefined,
+          dataWriters: undefined,
+          allowAnonymousWrites: undefined,
+          comments: undefined,
+          spaceId: undefined,
+          folderId: undefined,
+          folderPath: undefined,
+          autoFile: undefined,
+        };
     }
   }
+  const newComments = commentsSettingOf(input.comments);
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = design?.creationId ?? newId();
@@ -1083,8 +1102,15 @@ export async function publishNative(
   mark();
   // #4263: an importKey re-publish of byte-identical content (same entry,
   // format and per-file digests, no title or visibility change) writes no
-  // version: the existing one is the answer, so a rerun adds none.
-  if (importHit !== null && !create && !design && uploadIds.length === 0) {
+  // version: the existing one is the answer, so a rerun adds none. A local
+  // import (#5643) also skips an unchanged upload (left unconsumed, so the
+  // sweep removes it) and a page the owner renamed.
+  if (
+    importHit !== null &&
+    !create &&
+    !design &&
+    (localImport || uploadIds.length === 0)
+  ) {
     const cur = await db
       .prepare(
         `select v.entry, v.manifest, ${VERSION_FORMAT_STORAGE}
@@ -1095,7 +1121,7 @@ export async function publishNative(
       .first<{ entry: string; manifest: string } & VersionFormatStorage>();
     const same =
       cur !== null &&
-      (input.title === undefined || input.title === prevTitle) &&
+      (localImport || input.title === undefined || input.title === prevTitle) &&
       (input.visibility === undefined ||
         input.visibility === prior.visibility) &&
       cur.entry === plan.entry &&

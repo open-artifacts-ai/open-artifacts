@@ -122,7 +122,9 @@ describe.each([false, true])("served skill (hosted=%s)", (hosted) => {
       "## Bootstrap from this computer",
       "oa-bus scan --artifacts",
       "oa-bus scan --memories --since 90d --json",
-      "importKey",
+      "`importKey`",
+      "local:<project key>",
+      "import_key_trashed",
       TOOL,
       "Never send raw transcripts",
     ])
