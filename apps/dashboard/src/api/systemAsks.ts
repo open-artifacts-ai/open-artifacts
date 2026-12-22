@@ -6,7 +6,11 @@ import {
   SystemAskSchema,
 } from "@oa/shared";
 import { z } from "zod";
-import { credentialToJSON, decodeRequestOptions } from "../auth/webauthn";
+import {
+  credentialToJSON,
+  decodeRequestOptions,
+  sameOriginUrl,
+} from "../auth/webauthn";
 import { ApiClientError, api } from "./client";
 
 export const SystemAskChallengeResponseSchema = z.object({
@@ -116,6 +120,8 @@ export type PasskeyPromptResult =
       message: string;
       code?: string;
       status?: number;
+      /** The forced login a sign-in change needs before its passkey. */
+      reauthUrl?: string;
     };
 
 export async function obtainSystemAskPasskeyAssertion(
@@ -169,12 +175,19 @@ export async function obtainSystemAskPasskeyAssertion(
           status: err.status,
         };
       }
+      const reauthUrl =
+        err.code === "reauth_required"
+          ? sameOriginUrl(
+              (err.details as { reauthUrl?: unknown } | undefined)?.reauthUrl,
+            )
+          : null;
       return {
         ok: false,
         reason: "error",
         message: err.message || "Could not start passkey verification.",
         code: err.code,
         status: err.status,
+        ...(reauthUrl ? { reauthUrl } : {}),
       };
     }
     return {

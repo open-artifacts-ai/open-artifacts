@@ -42,6 +42,12 @@ const WRITE_POLICY_LABEL: Record<ConnectorHandoffView["writePolicy"], string> =
     allow_writes: "Allow writes",
   };
 
+/** What the sheet asks for, or null when the server needs no credential. */
+function credentialLabel(h: ConnectorHandoffView): string | null {
+  if (h.authType === "bearer") return "Bearer token";
+  return h.authType === "header" ? `API key · ${h.headerName}` : null;
+}
+
 function expiresLabel(expiresAt: string, nowMs: number): string {
   const ms = Date.parse(expiresAt) - nowMs;
   if (Number.isNaN(ms) || ms <= 0) return "One-time link · Expired";
@@ -89,6 +95,8 @@ export function ConnectorHandoffModal({
   const cancelSentRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+
+  const credential = handoff ? credentialLabel(handoff) : null;
 
   const clearSecret = useCallback(() => {
     setSecret("");
@@ -236,7 +244,7 @@ export function ConnectorHandoffModal({
       setState("expired");
       return;
     }
-    if (handoff.authType === "bearer") {
+    if (credential) {
       const trimmed = secret.trim();
       if (!trimmed || !/^[!-~]+$/.test(trimmed)) {
         clearSecret();
@@ -264,6 +272,9 @@ export function ConnectorHandoffModal({
     try {
       await completeConnectorHandoffApi(token, {
         ...(handoff.authType === "bearer" ? { bearerToken: tokenValue } : {}),
+        ...(handoff.headerName
+          ? { customHeaders: { [handoff.headerName]: tokenValue } }
+          : {}),
         writePolicy: handoff.writePolicy,
         attachToAssistants: handoff.attachToAssistants,
       });
@@ -311,8 +322,7 @@ export function ConnectorHandoffModal({
     ? WRITE_POLICY_LABEL[handoff.writePolicy]
     : "Read only";
   const canReview =
-    handoff !== null &&
-    (handoff.authType === "none" || secret.trim().length > 0);
+    handoff !== null && (!credential || secret.trim().length > 0);
   const titleText = handoff ? `Connect ${handoff.name}` : "Custom MCP";
 
   const statusBox = (() => {
@@ -433,7 +443,7 @@ export function ConnectorHandoffModal({
                 }}
               >
                 <p className="oa-ic-sub" style={{ marginTop: 0 }}>
-                  {handoff.authType === "bearer"
+                  {credential
                     ? "Assistant prepared this connection for you. Check the server before entering a secret."
                     : "Assistant prepared this connection for you. Check the server before continuing."}
                 </p>
@@ -441,13 +451,13 @@ export function ConnectorHandoffModal({
                 <div className="oa-ic-url" data-handoff-url="">
                   {handoff.serverUrl}
                 </div>
-                {handoff.authType === "bearer" ? (
+                {credential ? (
                   <>
                     <label
                       htmlFor="handoff-secret"
                       className="oa-ic-field-label"
                     >
-                      Bearer token
+                      {credential}
                     </label>
                     <input
                       ref={inputRef}
@@ -547,13 +557,10 @@ export function ConnectorHandoffModal({
                   {handoff.serverUrl}
                 </div>
                 <div className="oa-ic-context">
-                  {handoff.authType === "bearer"
-                    ? "Bearer token"
-                    : "No credential"}{" "}
-                  · {policyLabel}
+                  {credential ?? "No credential"} · {policyLabel}
                 </div>
                 <p className="oa-ic-sub">
-                  {handoff.authType === "bearer"
+                  {credential
                     ? "Connecting sends your credential to this server. Assistant can use the tools after you enable them."
                     : "No credential is sent to this server. Assistant can use the tools after you enable them."}
                 </p>

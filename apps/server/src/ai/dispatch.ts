@@ -18,7 +18,7 @@ import {
   planOfMember,
   publishTarget,
 } from "../auth/authz.js";
-import { can, capsReads } from "../auth/policy.js";
+import { can, capsReads, ownsPage } from "../auth/policy.js";
 import { billingOn, requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -107,7 +107,7 @@ async function threadContext(args: {
   model?: string;
   prompt: string;
   onOwnTrigger?: (id: string) => void;
-}): Promise<string[]> {
+}): Promise<{ lines: string[]; untrusted: boolean }> {
   const { env, user, caller, artifactId, threadId, commentId, prompt } = args;
   const proof = await authorizePage(env, caller, artifactId, "comments.read");
   if (proof.artifact.comments !== 1)
@@ -166,15 +166,13 @@ async function threadContext(args: {
     body: c.body.slice(0, 1200),
     truncated: c.body.length > 1200,
   }));
-  return [
+  const anchor = args.anchor ?? thread.anchor;
+  const lines = [
     "Your final text posts once in this thread. Use add_comment only for an Ask, an authorized mention or a separate requested thread. Use list_comments with this thread ID if more context is needed.",
     "Invoking user: " +
       wrapUntrustedContent("user_name", user.name || user.handle || "Member"),
     "Selection or pin: " +
-      wrapUntrustedContent(
-        "thread_anchor",
-        JSON.stringify(args.anchor ?? thread.anchor),
-      ),
+      wrapUntrustedContent("thread_anchor", JSON.stringify(anchor)),
     ...(recent.length
       ? [
           "Prior comments, oldest first: " +
@@ -182,6 +180,14 @@ async function threadContext(args: {
         ]
       : []),
   ];
+  return {
+    lines,
+    // Only the user's own typed words on their own page are theirs.
+    untrusted:
+      !ownsPage(user, proof.artifact) ||
+      ("exact" in anchor && !!anchor.exact) ||
+      recent.some((c) => !(c.me && c.typed)),
+  };
 }
 
 /**
@@ -270,12 +276,24 @@ export async function runHostedAiAsk(args: {
     commentId = created.comments[0]?.id;
   }
 
+  const context = await threadContext({
+    env,
+    user,
+    caller,
+    artifactId: artifact.id,
+    threadId,
+    commentId,
+    anchor: input.anchor,
+    model: input.model,
+    prompt: input.prompt,
+  });
   const turn = await runHostedAiTurn({
     env,
     user,
     caller,
     prompt: input.prompt,
     model: input.model,
+    untrustedContext: context.untrusted,
     entryPoint: "doc_ask",
     exec,
     artifactId: artifact.id,
@@ -293,17 +311,7 @@ export async function runHostedAiAsk(args: {
       `- Target page title: ${wrapUntrustedContent("page_title", artifact.title)}`,
       `- Target page format: ${artifact.format}`,
       `- Active comment thread ID: ${threadId}`,
-      ...(await threadContext({
-        env,
-        user,
-        caller,
-        artifactId: artifact.id,
-        threadId,
-        commentId,
-        anchor: input.anchor,
-        model: input.model,
-        prompt: input.prompt,
-      })),
+      ...context.lines,
       "Read the selection in context. Suggest edits to existing prose with suggest:true. Draft directly in an empty Doc.",
     ],
     onStatus: (status) => broadcastAiStatus(env, proof, status),
@@ -507,11 +515,24 @@ export async function executeHostedAiCommentReplyJob(args: {
   const postedComments: HostedAiToolSideEffects["postedComments"] = [];
 
   try {
+    const context = await threadContext({
+      env,
+      user,
+      caller,
+      artifactId,
+      threadId,
+      commentId: args.commentId,
+      onOwnTrigger: (id) => {
+        triggerId = id;
+      },
+      prompt,
+    });
     const turn = await runHostedAiTurn({
       env,
       user,
       caller,
       prompt,
+      untrustedContext: context.untrusted,
       entryPoint: "comment_mention",
       postedComments,
       imagePage: proof.artifact.format === "image",
@@ -524,18 +545,7 @@ export async function executeHostedAiCommentReplyJob(args: {
       contextLines: [
         `- Mentioned in comment thread ${threadId} on page ${artifactId} (format: ${proof.artifact.format}).`,
         `- Page title: ${wrapUntrustedContent("page_title", proof.artifact.title)}`,
-        ...(await threadContext({
-          env,
-          user,
-          caller,
-          artifactId,
-          threadId,
-          commentId: args.commentId,
-          onOwnTrigger: (id) => {
-            triggerId = id;
-          },
-          prompt,
-        })),
+        ...context.lines,
       ],
       onStatus:
         args.onStatus ?? ((status) => broadcastAiStatus(env, proof, status)),

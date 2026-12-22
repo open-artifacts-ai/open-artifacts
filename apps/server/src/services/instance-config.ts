@@ -35,6 +35,12 @@ import {
   getAssistantPrefs,
   validateAndComputeDiff,
 } from "./instance-config-apply.js";
+import {
+  type ConnectorOp,
+  configQuestion,
+  connectorDiff,
+  ownConnector,
+} from "./instance-config-diff.js";
 import { listMembers, settingsView } from "./members.js";
 import { getPrefs } from "./notification-prefs.js";
 import { listSpaces, spacesOn } from "./spaces.js";
@@ -60,6 +66,7 @@ type HandoffRow = {
   name: string;
   server_url: string;
   auth_type: "bearer" | "none";
+  header_name: string | null;
   write_policy: "read_only" | "ask_to_write" | "allow_writes";
   attach_to_assistants_json: string;
   state: "pending" | "completed" | "expired" | "cancelled";
@@ -67,6 +74,8 @@ type HandoffRow = {
   created_at: number;
   completed_at: number | null;
 };
+
+const WRITE_RANK = { read_only: 0, ask_to_write: 1, allow_writes: 2 } as const;
 
 const DISABLED_MESSAGE =
   "Instance configuration tools are not enabled on this instance.";
@@ -417,23 +426,12 @@ async function stageConfigAsk(
   { onStaged }: InstanceConfigCallOpts,
   args: {
     requestId: string;
-    question: string;
     section: string;
     operation: string;
     targetId: string | null;
     patch: ProposeInstanceChangeInput["patch"];
     diff: InstanceConfigDiff;
-    connectorOp?: {
-      action: "toggle" | "disconnect" | "start_oauth";
-      connectorId?: string;
-      assistantKey?: string;
-      enabled?: boolean;
-      writePolicy?: "read_only" | "ask_to_write" | "allow_writes";
-      presetId?: string;
-      name?: string;
-      serverUrl?: string;
-      returnTo?: string;
-    };
+    connectorOp?: ConnectorOp;
     now: number;
   },
 ): Promise<Record<string, unknown>> {
@@ -444,7 +442,11 @@ async function stageConfigAsk(
   ).slice(0, 32);
   const row = configChangeBinding(
     user.id,
-    { ...args, requestId: scopedRequestId },
+    {
+      ...args,
+      question: configQuestion(args.diff),
+      requestId: scopedRequestId,
+    },
     args.now,
   );
   const inserted = await insertSystemAsks(env, [row]).run();
@@ -473,6 +475,33 @@ async function stageConfigAsk(
     diff: args.diff,
     note: "This change was not applied. Confirm it in Open Artifacts with your passkey.",
   };
+}
+
+async function stageConnectorAsk(
+  env: Env,
+  user: Member,
+  opts: InstanceConfigCallOpts,
+  now: number,
+  op: ConnectorOp,
+): Promise<Record<string, unknown>> {
+  const diff = await connectorDiff(
+    env,
+    user,
+    op,
+    opts.afterRead
+      ? "Requested after reading untrusted content."
+      : "Requested in your conversation.",
+  );
+  return stageConfigAsk(env, user, opts, {
+    requestId: newId(),
+    section: diff.section,
+    operation: diff.operation,
+    targetId: diff.targetId,
+    patch: {},
+    diff,
+    connectorOp: op,
+    now,
+  });
 }
 
 /**
@@ -531,35 +560,13 @@ export async function manageConnectors(
         );
       }
       if (opts.afterRead) {
-        return stageConfigAsk(env, user, opts, {
-          requestId: newId(),
-          question: `Start OAuth connection for ${input.name ?? input.presetId ?? input.connectorId ?? "connector"}?`,
-          section: "connectors",
-          operation: "connectors.start_oauth",
-          targetId: input.connectorId ?? null,
-          patch: {},
-          diff: {
-            section: "connectors",
-            operation: "connectors.start_oauth",
-            targetId: input.connectorId ?? null,
-            before: {},
-            after: {
-              ...(input.presetId ? { presetId: input.presetId } : {}),
-              ...(input.connectorId ? { connectorId: input.connectorId } : {}),
-              ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
-              ...(input.name ? { name: input.name } : {}),
-            },
-            reason: "Requested after reading untrusted content.",
-          },
-          connectorOp: {
-            action: "start_oauth",
-            ...(input.presetId ? { presetId: input.presetId } : {}),
-            ...(input.connectorId ? { connectorId: input.connectorId } : {}),
-            ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
-            ...(input.name ? { name: input.name } : {}),
-            ...(input.returnTo ? { returnTo: input.returnTo } : {}),
-          },
-          now,
+        return stageConnectorAsk(env, user, opts, now, {
+          action: "start_oauth",
+          ...(input.presetId ? { presetId: input.presetId } : {}),
+          ...(input.connectorId ? { connectorId: input.connectorId } : {}),
+          ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
+          ...(input.name ? { name: input.name } : {}),
+          ...(input.returnTo ? { returnTo: input.returnTo } : {}),
         });
       }
       if (!env.ASSISTANT_AGENT) {
@@ -590,13 +597,19 @@ export async function manageConnectors(
       if (!input.name || !input.serverUrl || !input.authType) {
         throw new ApiError(
           "bad_request",
-          "Provide name, serverUrl, and authType ('bearer' or 'none') to stage a custom connector.",
+          "Provide name, serverUrl, and authType ('bearer', 'header' or 'none') to stage a custom connector.",
+        );
+      }
+      if ((input.authType === "header") !== (input.headerName !== undefined)) {
+        throw new ApiError(
+          "bad_request",
+          "Provide headerName with authType 'header' only. Never send the key itself.",
         );
       }
       // Strict SSRF validation before staging any handoff.
       const safeUrl = connectorUrl(input.serverUrl, false).href;
       const writePolicy =
-        input.authType === "none"
+        input.authType !== "bearer"
           ? "read_only"
           : (input.writePolicy ?? "ask_to_write");
       const attachToAssistants = [
@@ -609,15 +622,17 @@ export async function manageConnectors(
       await stmt(
         env.DB,
         `insert into connector_handoffs
-           (token_hash, user_id, name, server_url, auth_type, write_policy, attach_to_assistants_json, state, expires_at, created_at)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9)`,
+           (token_hash, user_id, name, server_url, auth_type, header_name, write_policy, attach_to_assistants_json, state, expires_at, created_at)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10)`,
       )
         .bind(
           tokenHash,
           user.id,
           input.name,
           safeUrl,
-          input.authType,
+          // An API key travels in its header, so the connector has no token.
+          input.authType === "bearer" ? "bearer" : "none",
+          input.headerName ?? null,
           writePolicy,
           JSON.stringify(attachToAssistants),
           expiresAt,
@@ -633,6 +648,7 @@ export async function manageConnectors(
         name: wrapStr("connector_name", input.name),
         serverUrl: safeUrl,
         authType: input.authType,
+        ...(input.headerName ? { headerName: input.headerName } : {}),
         writePolicy,
         attachToAssistants,
         note: "Open the handoff link in your browser to enter any credentials and confirm.",
@@ -660,40 +676,24 @@ export async function manageConnectors(
           "Provide enabled when toggling an assistant attachment.",
         );
       }
-      if (opts.afterRead) {
-        return stageConfigAsk(env, user, opts, {
-          requestId: newId(),
-          question: `Update connector ${input.connectorId}?`,
-          section: "connectors",
-          operation: "connectors.toggle",
-          targetId: input.connectorId,
-          patch: {},
-          diff: {
-            section: "connectors",
-            operation: "connectors.toggle",
-            targetId: input.connectorId,
-            before: {},
-            after: {
-              ...(input.assistantKey !== undefined
-                ? { assistantKey: input.assistantKey, enabled: input.enabled }
-                : {}),
-              ...(input.writePolicy !== undefined
-                ? { writePolicy: input.writePolicy }
-                : {}),
-            },
-            reason: "Requested after reading untrusted content.",
-          },
-          connectorOp: {
-            action: "toggle",
-            connectorId: input.connectorId,
-            ...(input.assistantKey !== undefined
-              ? { assistantKey: input.assistantKey, enabled: input.enabled }
-              : {}),
-            ...(input.writePolicy !== undefined
-              ? { writePolicy: input.writePolicy }
-              : {}),
-          },
-          now,
+      // Letting a connector write more is Tier 2. Narrowing it is reversible.
+      if (
+        opts.afterRead ||
+        (input.writePolicy !== undefined &&
+          WRITE_RANK[input.writePolicy] >
+            WRITE_RANK[
+              (await ownConnector(env, user, input.connectorId)).writePolicy
+            ])
+      ) {
+        return stageConnectorAsk(env, user, opts, now, {
+          action: "toggle",
+          connectorId: input.connectorId,
+          ...(input.assistantKey !== undefined
+            ? { assistantKey: input.assistantKey, enabled: input.enabled }
+            : {}),
+          ...(input.writePolicy !== undefined
+            ? { writePolicy: input.writePolicy }
+            : {}),
         });
       }
       if (!env.ASSISTANT_AGENT) {
@@ -728,41 +728,11 @@ export async function manageConnectors(
       if (!input.connectorId) {
         throw new ApiError("bad_request", "Provide connectorId to disconnect.");
       }
-      if (opts.afterRead) {
-        return stageConfigAsk(env, user, opts, {
-          requestId: newId(),
-          question: `Disconnect connector ${input.connectorId}?`,
-          section: "connectors",
-          operation: "connectors.disconnect",
-          targetId: input.connectorId,
-          patch: {},
-          diff: {
-            section: "connectors",
-            operation: "connectors.disconnect",
-            targetId: input.connectorId,
-            before: { connected: true },
-            after: { connected: false },
-            reason: "Requested after reading untrusted content.",
-          },
-          connectorOp: {
-            action: "disconnect",
-            connectorId: input.connectorId,
-          },
-          now,
-        });
-      }
-      if (!env.ASSISTANT_AGENT) {
-        throw new ApiError(
-          "ai_unavailable",
-          "Connectors are currently unavailable.",
-        );
-      }
-      const res = await assistant(env, user.id).manage({
-        op: "delete",
-        id: input.connectorId,
+      // Tier 2: it discards the stored sign-in, so it cannot be undone here.
+      return stageConnectorAsk(env, user, opts, now, {
+        action: "disconnect",
+        connectorId: input.connectorId,
       });
-      if (res.error) throw new ApiError(res.error.code, res.error.message);
-      return { status: "disconnected", connectorId: input.connectorId };
     }
   }
 }
@@ -821,7 +791,6 @@ export async function proposeInstanceChange(
   if (tier === 2 || opts.afterRead === true) {
     return stageConfigAsk(env, user, opts, {
       requestId: input.requestId,
-      question: `Approve ${input.operation}? ${input.reason}`.slice(0, 280),
       section: input.section,
       operation: input.operation,
       targetId: input.targetId ?? null,
@@ -883,7 +852,8 @@ export async function getConnectorHandoff(
   return {
     name: row.name,
     serverUrl: row.server_url,
-    authType: row.auth_type,
+    authType: row.header_name ? ("header" as const) : row.auth_type,
+    ...(row.header_name ? { headerName: row.header_name } : {}),
     writePolicy: row.write_policy,
     attachToAssistants: JSON.parse(row.attach_to_assistants_json) as string[],
     expiresAt: new Date(row.expires_at).toISOString(),
@@ -954,6 +924,22 @@ export async function completeConnectorHandoff(
     throw new ApiError(
       "validation_error",
       "This connector does not use a bearer token.",
+    );
+  }
+  // The card named one header. Accept that one and nothing else.
+  const headers = Object.entries(input.customHeaders ?? {});
+  if (
+    row.header_name
+      ? headers.length !== 1 ||
+        headers[0]?.[0] !== row.header_name ||
+        !headers[0][1].trim()
+      : headers.length > 0
+  ) {
+    throw new ApiError(
+      "validation_error",
+      row.header_name
+        ? "Enter the API key to complete this connector setup."
+        : "This connector does not use custom headers.",
     );
   }
   const claimed = await stmt(

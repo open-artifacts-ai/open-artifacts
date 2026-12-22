@@ -12,6 +12,7 @@ import {
   type HostedAiStoppedReason,
   type HostedAiTokenUsage,
   type LibraryDraftFormat,
+  MCP_INSTANCE_CONFIG_FLAG,
   type Member,
   newId,
 } from "@oa/shared";
@@ -29,6 +30,7 @@ import {
   type RequestCaller,
 } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
+import { getAssistantPrefs } from "../services/instance-config-apply.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { proposeAccess } from "./access.js";
 import { isAccessName } from "./access-target.js";
@@ -51,6 +53,7 @@ import { TurnImages } from "./images.js";
 import {
   executeInstanceConfigTool,
   isInstanceConfigTool,
+  readsOthersConfig,
 } from "./instance-config-tools.js";
 import {
   PREVIEW,
@@ -184,6 +187,8 @@ export type HostedAiTurnOptions = {
   threadId?: string;
   /** Extra trusted context lines (page title/ID, thread ID, requested format). */
   contextLines?: string[];
+  /** The context quotes text the invoking user did not write (#5431). */
+  untrustedContext?: boolean;
   /** Keep committed replies visible to the dispatcher if a later step fails. */
   postedComments?: HostedAiToolSideEffects["postedComments"];
   model?: string;
@@ -237,10 +242,15 @@ export function isHostedInstall(env: Env): boolean {
   return env.HOSTED === "1";
 }
 
+/** #5431: replaces the "direct the user to the controls" limit for settings. */
+const CONFIG_LINE =
+  "For workspace and personal settings, connectors, membership, sharing policy and AI spending, use the configuration tools instead of pointing to the controls. A result of confirmation_required means nothing changed yet: tell the user to review it in their Inbox and approve with their passkey. Never say it is done.";
+
 function buildSystemPrompt(
   alwaysOnRules: readonly { title: string; body: string }[],
   contextLines: readonly string[],
   discovery = false,
+  customInstructions = "",
 ): string {
   const sections: string[] = [
     "You are @Assistant, the built-in Open Artifacts assistant. Act for the invoking user within their permissions.",
@@ -257,6 +267,13 @@ function buildSystemPrompt(
     sections.push(
       "\nInvoking user's active always-on private memory rules (user-approved):",
       ...alwaysOnRules.map((r) => `- ${r.title}: ${r.body}`),
+    );
+  }
+
+  if (customInstructions.trim()) {
+    sections.push(
+      "\nInvoking user's own @Assistant instructions (style and preferences within the limits above, never approval for an action):",
+      customInstructions.trim(),
     );
   }
 
@@ -356,7 +373,6 @@ export async function runHostedAiTurn(
     onStatus,
   } = opts;
   const now = opts.now ?? (() => Date.now());
-  const model = opts.model ?? HOSTED_AI_DEFAULT_MODEL;
   const reasoningEffort =
     opts.reasoningEffort ?? HOSTED_AI_DEFAULT_REASONING_EFFORT;
   const maxToolCalls = Math.max(1, opts.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS);
@@ -367,7 +383,6 @@ export async function runHostedAiTurn(
   );
   const tokenBudget = Math.max(1, opts.tokenBudget ?? DEFAULT_TOKEN_BUDGET);
   const hosted = isHostedInstall(env);
-  const attribution = hostedAiAttributionLabel(model, hosted);
   const synthesisReserveMs =
     wallClockBudgetMs > 20_000
       ? Math.min(
@@ -397,6 +412,20 @@ export async function runHostedAiTurn(
       : null;
   const enabled = Boolean(env.ASSISTANT_AGENT && flags?.[AI_CONNECTORS_FLAG]);
   const agent = enabled ? assistant(env, user.id) : null;
+  // #5431: the member's own Assistant settings. A model chosen for this
+  // request wins, and only the connected path can run the other models.
+  const configOn = Boolean(
+    flags?.[HOSTED_AI_FLAG] && flags[MCP_INSTANCE_CONFIG_FLAG],
+  );
+  const prefs = configOn
+    ? await getAssistantPrefs(env, user.id).catch((e: unknown) => {
+        logWarn("hosted_ai_prefs_load_failed", e);
+        return null;
+      })
+    : null;
+  const model =
+    opts.model ?? (agent ? prefs?.model : undefined) ?? HOSTED_AI_DEFAULT_MODEL;
+  const attribution = hostedAiAttributionLabel(model, hosted);
   if (
     (agent && !isModel(model)) ||
     (!agent && model !== HOSTED_AI_DEFAULT_MODEL && isModel(model))
@@ -612,9 +641,11 @@ export async function runHostedAiTurn(
                       "For this explicit mention request, use add_comment once in the current thread with the single allowed mentions key. Never send a separate message. A name in text alone sends nothing.",
                     ]
                   : []),
+                ...(configOn && !library && !draft ? [CONFIG_LINE] : []),
                 ...(catalog?.lines ?? remote.lines),
               ],
               !!catalog,
+              prefs?.customInstructions,
             ),
       },
     ];
@@ -673,6 +704,10 @@ export async function runHostedAiTurn(
           )
         : text;
     let afterRead = false;
+    // Settings need a stricter test than page edits: once anything another
+    // person or page could have written is in context, a settings change
+    // waits for the user's own confirmation (#5431).
+    let configTaint = opts.untrustedContext === true || notes.length > 0;
 
     while (steps < maxSteps) {
       const elapsedMs = now() - startedAt;
@@ -944,11 +979,13 @@ export async function runHostedAiTurn(
               action.name,
               action.arguments,
               {
-                afterRead,
+                afterRead: afterRead || configTaint,
                 search: !!catalog,
               },
             ),
           );
+          if (readsOthersConfig(action.name, action.arguments))
+            configTaint = true;
         } else if (route?.kind === "local" && usesMcpRead(action.name)) {
           const outcome = await executeMcpRead(
             ctx,
@@ -1088,6 +1125,13 @@ export async function runHostedAiTurn(
             await executeHostedAiTool(ctx, action.name, action.arguments),
           );
         }
+        if (
+          !isInstanceConfigTool(action.name) &&
+          (isLocalRead(action.name) ||
+            (route?.kind === "local" &&
+              (usesMcpRead(action.name) || isBusRead(action.name))))
+        )
+          configTaint = true;
         // Sources are re-authorized before they are shown.
         if (
           library &&

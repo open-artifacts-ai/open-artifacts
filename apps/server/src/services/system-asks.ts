@@ -1,4 +1,5 @@
 import {
+  CONFIG_OP,
   MCP_INSTANCE_CONFIG_FLAG,
   type Member,
   RATE_PREFIX,
@@ -6,6 +7,7 @@ import {
   type SystemAskAnswerBody,
 } from "@oa/shared";
 import type { Context } from "hono";
+import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import { interactiveSession, requireUser } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
@@ -29,6 +31,9 @@ import { receiverCanOpen } from "./agent-requests.js";
 import { checkEffectExpiry, conflict, replay } from "./ask-effect-registry.js";
 import { AskEffectRegistry } from "./ask-effects.js";
 import { busOn } from "./bus.js";
+import { assertConfigCurrent } from "./instance-config-diff.js";
+import { loginEditable } from "./login.js";
+import { requireProvenDomains } from "./login-change.js";
 import { systemAskChallenge, verifySystemAskPick } from "./passkeys.js";
 import {
   payloadOf,
@@ -70,6 +75,26 @@ async function systemActor(c: RequestContext) {
   )
     throw new ApiError("not_found", "Not found");
   return user;
+}
+
+/** Sign-in domains keep their Settings rule: approving needs a fresh login,
+ * whose verified Workspace domain is the proof (#2520). */
+function requireLoginProof(c: RequestContext, p: ReturnType<typeof payloadOf>) {
+  if (
+    p.source === "config" &&
+    p.operation === CONFIG_OP.SHARING_UPDATE_LOGIN_DOMAINS
+  ) {
+    requireFreshReauth(c, "/inbox");
+    if (!loginEditable(c.env))
+      throw new ApiError(
+        "apply_pending",
+        "This instance can't apply a login change yet; try again later.",
+      );
+    requireProvenDomains(
+      z.array(z.string()).catch([]).parse(p.diff.after.allowedDomains),
+      c.var.sessionHd,
+    );
+  }
 }
 
 async function current(c: RequestContext, user: Member, id: string) {
@@ -192,7 +217,10 @@ export async function challengeSystemAsk(
       "This confirmation has expired. Request a fresh proposal.",
     );
   }
-  return systemAskChallenge(c.env, user.id, id, optionId);
+  const p = payloadOf(row);
+  requireLoginProof(c, p);
+  if (p.source === "config") await assertConfigCurrent(c.env, user, p);
+  return systemAskChallenge(c.env, user.id, id, optionId, row.payloadJson);
 }
 
 /** Shared interactive answer for the API, legacy browser forms and Inbox
@@ -259,6 +287,7 @@ export async function answerSystemAsk(
       "Passkey verification is required to confirm this change.",
     );
   }
+  if (!bound.cancelling) requireLoginProof(c, p);
   // A changed selection, scope, expiry or label is not an identical retry.
   // Never cache hashes of the comments themselves or a passkey assertion.
   const { assertion, ...intentBody } = body;
@@ -285,13 +314,22 @@ export async function answerSystemAsk(
     body,
     roleSecret: legacy?.roleSecret,
     form: legacy?.form,
+    sessionHd: c.var.sessionHd,
   };
   try {
     const source = legacy ? undefined : await entry.source(c.env, row, body);
     if (!legacy && !source) conflict();
     if (source?.decided && source.decided.optionId !== pick) conflict();
     if (!source?.decided && requiresPasskey) {
-      await verifySystemAskPick(c.env, user.id, id, pick, assertion, now);
+      await verifySystemAskPick(
+        c.env,
+        user.id,
+        id,
+        pick,
+        row.payloadJson,
+        assertion,
+        now,
+      );
     }
     if (
       (p.source === "forget" ||

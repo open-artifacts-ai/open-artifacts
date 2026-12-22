@@ -24,6 +24,7 @@ import {
   viewBusReachProposal,
 } from "./bus.js";
 import { applyInstanceConfigOperation } from "./instance-config-apply.js";
+import { assertConfigCurrent } from "./instance-config-diff.js";
 import {
   decideStreamKeyRequest,
   REQUEST_TTL_MS,
@@ -67,6 +68,8 @@ export type SystemContext = {
    * secret only lives for the original form POST; never persist or return it. */
   roleSecret?: string;
   deferred?: boolean;
+  /** The verified Workspace domain of the approving login (#2520). */
+  sessionHd?: string | null;
 };
 
 /** The domain record can outlive a worker which committed the mutation
@@ -204,6 +207,8 @@ const configChange: Handler<
   if (pick === e.cancelOptionId) {
     return { rejected: true, operation: e.payload.operation };
   }
+  // The approval covers one before/after pair. Refuse it once either moved.
+  await assertConfigCurrent(env, c.user, e.payload);
   if (e.payload.connectorOp) {
     const op = e.payload.connectorOp;
     const flags = await runtimeFlags(env, c.user, undefined, {
@@ -286,6 +291,8 @@ const configChange: Handler<
     e.payload.operation,
     e.payload.targetId,
     e.payload.patch,
+    undefined,
+    c.sessionHd,
   );
   return { applied: true, operation: e.payload.operation, result: applied };
 };
