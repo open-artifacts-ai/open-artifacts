@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.617.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.616.2...v0.617.0) (2026-12-22)
+
+
+### Features
+
+* **bus,connectors:** support the standalone Kimi Code CLI ([#5637](https://github.com/open-artifacts-ai/open-artifacts/issues/5637)) ([1ee84c1](https://github.com/open-artifacts-ai/open-artifacts/commit/1ee84c14ebb531b98c4d356760d75aac69707a0c))
+
 ## [0.616.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.616.1...v0.616.2) (2026-12-22)
 
 
