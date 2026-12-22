@@ -263,6 +263,7 @@ export function trackViewportVar(): () => void {
     };
 
     const scheduleSettle = () => {
+      if (!window.visualViewport) return;
       later();
       cancelSettle();
       let step = 0;
@@ -306,7 +307,7 @@ export function trackViewportVar(): () => void {
     vv?.addEventListener("scroll", onVv);
 
     const onFocusIn = (e: FocusEvent) => {
-      if (!isEditable(e.target)) return;
+      if (!window.visualViewport || !isEditable(e.target)) return;
       set(true);
       scheduleSettle();
     };
