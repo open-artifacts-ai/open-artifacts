@@ -65,6 +65,37 @@ import its schema or install its dependencies to read the contract. Compare
 entries by ID and meaning. The literal `${installKey}:` represents an
 install-scoped prefix and must never be evaluated as code.
 
+## The cloud verdict gate
+
+The `hosted-contract-gate` job runs
+[hosted-contract-gate.ts](../scripts/ci/hosted-contract-gate.ts) on pull
+requests and again on the merge queue's commit. A tree that changes the
+contract, a disposition or a generator source needs a verdict from the trusted
+cloud reader:
+
+```json
+{
+  "schemaVersion": 1,
+  "publicCommitSha": "<pull request head, or merge group head>",
+  "contractBlobSha": "<git rev-parse <tested tree>:contracts/hosted.v1.json>",
+  "cloudPolicyRevision": "<cloud commit that holds the policy>",
+  "pinnedVersion": "v1.2.3",
+  "verdict": "compatible"
+}
+```
+
+`verdict` is `compatible` or `incompatible`. The file is at most 4 KiB, lives
+outside the checkout and has no other fields. The gate compares all four
+identifiers with what it computes and what the trusted side supplies. A
+pull request behind a contract change on main must rebase, because the tested
+tree's blob differs from its head's.
+
+The job only observes today: nothing supplies verdicts yet, so it reports what
+it would withhold and passes. Set `HOSTED_CONTRACT_GATE_MODE: enforce` in
+ci.yml once a trusted source sets `HOSTED_VERDICT_FILE`,
+`HOSTED_CLOUD_POLICY_REVISION` and `HOSTED_PINNED_VERSION` for both events.
+The job is part of the required `test` check, so enforcing blocks merges.
+
 ## Provisioning
 
 Inventory `topology` and `error.intermediateVersion` on `do_step_required`
