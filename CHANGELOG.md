@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.616.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.616.1...v0.616.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **db:** drop retired assistant_watches tables and sweep assistant_watch effects ([#5634](https://github.com/open-artifacts-ai/open-artifacts/issues/5634)) ([27e9dd3](https://github.com/open-artifacts-ai/open-artifacts/commit/27e9dd32d5fd23caabda3a2ef961010139fe908b))
+
 ## [0.616.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.616.0...v0.616.1) (2026-12-22)
 
 
