@@ -315,7 +315,12 @@ describe("composed SQL", () => {
     // table, whereas dynamic UPDATE / quoted table names / DELETE FROM still fail.
     expect(
       runW(
-        [c("w.ts", "const reply = `Update from ${sender}: ${body}`;")],
+        [
+          c(
+            "w.ts",
+            "const reply = `Update from ${message.from}: ${turn.reply}`;",
+          ),
+        ],
         [...W, m("0002_d.sql", "drop table widgets;")],
       ),
     ).toEqual([]);
@@ -329,6 +334,45 @@ describe("composed SQL", () => {
         ],
         [...W, m("0002_d.sql", "drop table widgets;")],
       ),
+    ).toHaveLength(1);
+    expect(
+      runW(
+        [
+          c(
+            "w.ts",
+            "export const u = (db, suffix: string) => db.exec(`UPDATE from${suffix} SET keep = 1 FROM widgets`);",
+          ),
+        ],
+        [...W, m("0002_d.sql", "drop table widgets;")],
+      ),
+    ).toHaveLength(1);
+    expect(
+      runW(
+        [
+          c(
+            "w.ts",
+            "export const u = (db, suffix: string) => db.exec(`UPDATE from${suffix} SET keep = 1 WHERE id IN (SELECT id FROM widgets)`);",
+          ),
+        ],
+        [...W, m("0002_d.sql", "drop table widgets;")],
+      ),
+    ).toHaveLength(1);
+    expect(
+      check({
+        tag: "v1.0.0",
+        target: "HEAD",
+        tagMigrations: [
+          ...W,
+          m("0001_t.sql", "create table t (id text primary key, keep text);"),
+        ],
+        targetMigrations: [
+          ...W,
+          m("0001_t.sql", "create table t (id text primary key, keep text);"),
+          m("0002_d.sql", "drop table widgets;"),
+        ],
+        tagCode: [c("w.ts", 'db.exec("UPDATE t SET keep = 1 FROM widgets");')],
+        targetCode: [],
+      }),
     ).toHaveLength(1);
     expect(
       check({

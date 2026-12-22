@@ -79,6 +79,7 @@ function inspect(sql: string, line: number, sources: string[]) {
   const ids = new Set<string>();
   const holes: string[] = [];
   const head: string[] = [];
+  let headGlued = false;
   let opaqueTable = false;
   let catalogTable = false;
   let opaque = false;
@@ -90,9 +91,16 @@ function inspect(sql: string, line: number, sources: string[]) {
     else opaque = true;
     holes.push(sources[Number(index)] ?? "?");
   };
-  for (const [t] of sql.matchAll(TOKEN)) {
+  for (const m of sql.matchAll(TOKEN)) {
+    const t = m[0];
     const isComment = comment(t);
-    if (!isComment && t.trim() && head.length < 2) head.push(t);
+    if (!isComment && t.trim() && head.length < 2) {
+      head.push(t);
+      if (head.length === 2) {
+        const next = sql[(m.index ?? 0) + t.length];
+        headGlued = next === OPAQUE || next === CATALOG;
+      }
+    }
     const value =
       t.startsWith("'") && !TABLE.test(shape) && !shape.trimEnd().endsWith(".");
     if (t.includes(CATALOG) && !isComment && !value && TABLE.test(shape))
@@ -116,10 +124,15 @@ function inspect(sql: string, line: number, sources: string[]) {
   return {
     shape,
     // SQLite forbids an unquoted reserved keyword as UPDATE's target table, so
-    // prose like "Update from Alice: ..." is never a SQL statement.
+    // prose like "Update from Alice: ..." is never a SQL statement. A glued
+    // substitution (e.g. `UPDATE from${suffix}`) is still a valid identifier.
     isSql:
       STATEMENT.test(shape) &&
-      !(/^update$/i.test(head[0] ?? "") && /^from$/i.test(head[1] ?? "")),
+      !(
+        !headGlued &&
+        /^update$/i.test(head[0] ?? "") &&
+        /^from$/i.test(head[1] ?? "")
+      ),
     query: {
       line,
       ids,
