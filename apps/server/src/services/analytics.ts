@@ -786,6 +786,9 @@ export type McpToolCalledInput = {
   rpcMethod?: McpTrackedRpcMethod;
   /** Negotiated MCP protocol version, when known (normalized before sending). */
   protocolVersion?: string | null;
+  /** The result's `recall` and number of hits: sent only for `memory_search`. */
+  recall?: string;
+  hitCount?: number;
 };
 
 export type McpSessionInitializedInput = {
@@ -934,6 +937,26 @@ async function postCaptures(
 }
 
 /**
+ * #5166: the two enums a successful `memory_search` adds to `$mcp_tool_call`.
+ * Anything outside them is left out, never passed through.
+ */
+function memorySearchProps(
+  toolName: string,
+  status: "ok" | "error",
+  { recall, hitCount }: Pick<McpToolCalledInput, "recall" | "hitCount">,
+): { recall_mode?: "hybrid" | "keyword"; hit_bucket?: "0" | "1-3" | "4+" } {
+  if (toolName !== "memory_search" || status !== "ok") return {};
+  return {
+    ...(recall === "hybrid" || recall === "keyword"
+      ? { recall_mode: recall }
+      : {}),
+    ...(hitCount === undefined
+      ? {}
+      : { hit_bucket: hitCount === 0 ? "0" : hitCount <= 3 ? "1-3" : "4+" }),
+  };
+}
+
+/**
  * Sends one privacy-safe `mcp_tool_called` event now; never throws.
  * Internal helper — callers must go through `trackMcpToolCalled` so
  * `mcpTrackingOn(env, flags)` and `ctx.waitUntil` can never be bypassed.
@@ -987,6 +1010,7 @@ async function sendMcpToolCalled(
           $mcp_duration_ms: durationMs,
           $mcp_is_error: status === "error",
           ...(errorCode ? { $mcp_error_type: errorCode } : {}),
+          ...memorySearchProps(toolName, status, input),
         },
       });
     await postCaptures(env, payloads);
