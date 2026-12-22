@@ -318,7 +318,7 @@ function ReservedNameLookup() {
         <div
           role="status"
           aria-label="Name reservations"
-          className="break-words text-sm"
+          className="text-sm [overflow-wrap:anywhere]"
         >
           {lookup.isFetching ? (
             "Checking…"
@@ -341,6 +341,8 @@ function ReservedNameLookup() {
                     </>
                   ) : r.kind === "minted" ? (
                     " · No expiry"
+                  ) : r.kind === "queued" ? (
+                    " · Offline (queued)"
                   ) : (
                     " · While live"
                   )}

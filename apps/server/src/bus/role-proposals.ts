@@ -151,6 +151,7 @@ type StoredProposal = {
   agentName: string | null;
   priorAgentId: string | null;
   priorHolderName: string | null;
+  priorMachine: string | null;
   freedRole: string | null;
   createdAt: number;
   expiresAt: number;
@@ -165,10 +166,13 @@ type StoredProposal = {
 const PROPOSAL_SELECT = `select p.credential glob 'a:*' as assistant, p.id, p.token_hash as tokenHash, p.action, p.namespace, p.name, p.lname,
     p.role_id as roleId, p.agent_id as agentId, p.agent_name as agentName,
     p.prior_agent_id as priorAgentId, p.prior_holder_name as priorHolderName,
+    pm.label as priorMachine,
     p.freed_role as freedRole,
     p.created_at as createdAt, p.expires_at as expiresAt, p.status, p.reason,
     p.decided_at as decidedAt
-  from role_proposals p`;
+  from role_proposals p
+  left join agents pa on pa.id = p.prior_agent_id and pa.org_id = p.org_id
+  left join machines pm on pm.id = pa.machine_id and pm.org_id = p.org_id`;
 
 /** Agent `id`'s current name (open or not), or null when it has no row. */
 const nameOf = (sql: SqlStorage, orgId: string, id: string | null) =>
@@ -191,6 +195,9 @@ const proposalDto = (p: StoredProposal): BusRoleProposal => ({
   agentName: p.agentName,
   priorAgentId: p.priorAgentId,
   priorHolderName: p.priorHolderName,
+  ...(p.action === "set" && p.priorAgentId !== null && p.priorMachine
+    ? { priorMachine: p.priorMachine }
+    : {}),
   freedRole: p.freedRole,
   status: p.status,
   reason: p.reason,
@@ -303,11 +310,23 @@ export function closeStalePendingProposals(
     sql,
     `update role_proposals set status = 'refused', reason = 'changed', decided_at = ?
       where org_id = ? and status = 'pending' and (
-        (action = 'set' and exists (
-          select 1 from roles r
-           where r.org_id = role_proposals.org_id
-             and r.namespace = role_proposals.namespace
-             and r.lname = role_proposals.lname
+        (action = 'set' and (
+          exists (
+            select 1 from roles r
+             where r.org_id = role_proposals.org_id
+               and r.namespace = role_proposals.namespace
+               and r.lname = role_proposals.lname
+          )
+          or (prior_agent_id is not null and not exists (
+            select 1 from agents a
+             left join machines m on m.id = a.machine_id and m.org_id = a.org_id
+             where a.org_id = role_proposals.org_id
+               and a.id = role_proposals.prior_agent_id
+               and a.live = 1
+               and a.name = role_proposals.prior_holder_name
+               and (a.namespace = role_proposals.namespace or a.global = 1)
+               and m.revoked_at is null
+          ))
         ))
         or (action in ('repoint', 'clear') and not exists (
           select 1 from roles r
@@ -381,6 +400,7 @@ export function propose(
   now: number,
   newId: () => string,
   maxRoles: number = BUS_ROLE_MAX,
+  opts?: Pick<PutRoleOptions, "isMachineOnline" | "allowOfflineTakeover">,
 ): ProposeResult {
   const expired = expireProposals(sql, orgId, now);
   const lname = input.name.toLowerCase();
@@ -424,13 +444,14 @@ export function propose(
       agentId,
       now,
       maxRoles,
+      opts,
     );
     if (!c.ok) return { ...c, expired };
     if (c.existing !== null && c.existing.agentId === agentId)
       return { ok: false, reason: "unchanged", expired };
     action = c.existing === null ? "set" : "repoint";
     roleId = c.existing?.id ?? null;
-    priorAgentId = c.existing?.agentId ?? null;
+    priorAgentId = c.existing?.agentId ?? c.offlineHolder?.id ?? null;
     // #3933: the role the new holder already holds that becomes vacant.
     freedRole =
       c.heldByTarget.find((r) => c.existing === null || r.id !== c.existing.id)
@@ -502,6 +523,7 @@ function blocker(
   p: StoredProposal,
   now: number,
   maxRoles: number,
+  opts?: Pick<PutRoleOptions, "isMachineOnline">,
 ): ProposalRefusalReason | null {
   const role = one<{ id: string; agentId: string | null }>(
     sql,
@@ -524,6 +546,25 @@ function blocker(
   )
     return "changed";
   if (p.action === "clear") return null;
+  // #5662: when the proposal displaces an offline named session, verify that
+  // exact session still exists as an open, unrevoked session in scope; then
+  // checkRole verifies it is still offline (disconnected) and fails closed if
+  // the machine reconnected in the meantime.
+  const offlineTakeover = p.action === "set" && p.priorAgentId !== null;
+  if (offlineTakeover) {
+    const prior = one<{ live: number; revokedAt: number | null }>(
+      sql,
+      `select a.live, m.revoked_at as revokedAt
+         from agents a
+         left join machines m on m.id = a.machine_id and m.org_id = a.org_id
+        where a.org_id = ? and a.id = ? and (a.namespace = ? or a.global = 1)`,
+      orgId,
+      p.priorAgentId,
+      p.namespace,
+    );
+    if (prior === null || prior.live !== 1 || prior.revokedAt !== null)
+      return "changed";
+  }
   const c = checkRole(
     sql,
     orgId,
@@ -532,6 +573,15 @@ function blocker(
     p.agentId,
     now,
     maxRoles,
+    {
+      isMachineOnline: opts?.isMachineOnline,
+      ...(offlineTakeover
+        ? {
+            allowOfflineTakeover: true,
+            displaceOfflineAgentId: p.priorAgentId,
+          }
+        : {}),
+    },
   );
   if (p.assistant && c.ok && c.heldByTarget.some((r) => r.id !== p.roleId))
     return "changed";
@@ -557,6 +607,7 @@ export function viewProposal(
   tokenHash: string,
   now: number,
   maxRoles: number = BUS_ROLE_MAX,
+  opts?: Pick<PutRoleOptions, "isMachineOnline">,
 ): ViewResult {
   const expired = expireProposals(sql, orgId, now);
   const p = byHash(sql, orgId, tokenHash);
@@ -572,7 +623,7 @@ export function viewProposal(
     };
   if (linkLapsed(p, now))
     return { ok: false, reason: "expired", proposal: dto, expired };
-  const why = blocker(sql, orgId, p, now, maxRoles);
+  const why = blocker(sql, orgId, p, now, maxRoles, opts);
   return why === null
     ? {
         ok: true,
@@ -710,7 +761,7 @@ function decideStored(
     expired,
   });
   if (decision === "reject") return refuse("rejected");
-  const why = blocker(sql, orgId, p, now, maxRoles);
+  const why = blocker(sql, orgId, p, now, maxRoles, opts);
   if (why !== null) return refuse(why);
   let role: BusRole | null = null;
   let moved: RoleMove | null = null;
@@ -731,6 +782,7 @@ function decideStored(
     });
     effects = clearEffects;
   } else {
+    const offlineTakeover = p.action === "set" && p.priorAgentId !== null;
     const r = putRole(
       sql,
       orgId,
@@ -740,7 +792,16 @@ function decideStored(
       now,
       newId,
       maxRoles,
-      { ...opts, decidingProposalId: p.id },
+      {
+        ...opts,
+        decidingProposalId: p.id,
+        ...(offlineTakeover
+          ? {
+              allowOfflineTakeover: true,
+              displaceOfflineAgentId: p.priorAgentId,
+            }
+          : {}),
+      },
     );
     if (!r.ok) return refuse(r.reason);
     role = r.role;

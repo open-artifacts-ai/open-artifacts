@@ -246,6 +246,8 @@ export type RoleConfirmView = {
   name: string;
   /** The holder it displaces, by current name (null: none). */
   priorHolderName: string | null;
+  /** The displaced session's machine label when displacing an offline session (optional). */
+  priorMachine?: string | null;
   /** True when the role points at an agent whose row is gone (no name). */
   priorHolderGone: boolean;
   /** The new holder's current name (set, repoint). */
@@ -275,7 +277,11 @@ const names = (ns: string[]): SafeHtml =>
 export function renderRoleConfirm(v: RoleConfirmView): string {
   const now =
     v.action === "set"
-      ? "No role with this name yet"
+      ? v.priorHolderName !== null
+        ? v.priorMachine
+          ? `Offline (queued) session ${v.priorHolderName} on ${v.priorMachine} (will be displaced)`
+          : `Offline (queued) session ${v.priorHolderName} (will be displaced)`
+        : "No role with this name yet"
       : v.priorHolderName !== null
         ? v.priorHolderName
         : v.priorHolderGone

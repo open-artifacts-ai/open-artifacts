@@ -2064,9 +2064,10 @@ async function nameConflict(hub: BusHubRpc, namespace: string, name: string) {
   const owners = reservations.map((r) => {
     const holder = r.machine ? `${r.holder} on ${r.machine}` : r.holder;
     if (r.expiresAt) return `Reserved for ${holder} until ${r.expiresAt}.`;
-    return r.kind === "minted"
-      ? `Reserved for ${holder} with no expiry.`
-      : `In use by ${holder} while live.`;
+    if (r.kind === "minted") return `Reserved for ${holder} with no expiry.`;
+    if (r.kind === "queued")
+      return `Held by offline (queued) session ${holder}.`;
+    return `In use by ${holder} while live.`;
   });
   return new ApiError(
     "conflict",

@@ -345,7 +345,7 @@ export const BusNameReservationSchema = z.object({
   namespace: z.string().nullable(),
   holder: z.string(),
   machine: z.string().nullable(),
-  kind: z.enum(["live", "former", "minted"]),
+  kind: z.enum(["live", "queued", "former", "minted"]),
   expiresAt: z.string().nullable(),
 });
 export type BusNameReservation = z.infer<typeof BusNameReservationSchema>;
