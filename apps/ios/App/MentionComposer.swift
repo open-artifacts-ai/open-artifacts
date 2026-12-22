@@ -193,6 +193,7 @@ struct MentionComposer: View {
         }
         .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 72 : 52,
                maxHeight: dynamicTypeSize.isAccessibilitySize ? 140 : 96)
+        ComposerNotifyRow(session: session)
         HStack(spacing: 4) {
           Button {
             var draft = session.draft
@@ -244,6 +245,7 @@ struct MentionComposer: View {
           .accessibilityLabel(session.reader.sending ? "Sending" : "Send")
           .disabled(
             session.reader.sending ||
+            session.isUpdatingRecipients ||
             session.review != nil ||
             session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             session.draft.query != nil
@@ -342,6 +344,8 @@ struct MentionEditor: UIViewRepresentable {
       var draft = parent.draft
       if let pending, pending.text == view.text { draft = pending }
       pending = nil
+      draft.notifyPageAgent = parent.draft.notifyPageAgent
+      draft.replyNotifyKeys = parent.draft.replyNotifyKeys
       draft.update(view.text)
       if MentionEditor.fits(view.selectedRange, length: draft.text.utf16.count) {
         draft.selection = view.selectedRange

@@ -181,6 +181,80 @@ final class NativeReaderTests: XCTestCase {
     wait(app.buttons["Add comment"])
   }
 
+  func testNotifyOptOutAndThreadParticipants() {
+    let app = launch()
+    wait(app.buttons["Comments (3)"])
+    app.buttons["Comments (3)"].tap()
+    wait(app.buttons["Add comment"])
+    app.buttons["Add comment"].tap()
+
+    let toggle = app.buttons["notify-primary-toggle"]
+    wait(toggle)
+    XCTAssertEqual(toggle.label, "Notify @Assistant")
+    XCTAssertEqual(toggle.value as? String, "On")
+    XCTAssertTrue(toggle.isSelected)
+
+    // One-tap opt-out shows "No one" when zero recipients remain.
+    toggle.tap()
+    XCTAssertEqual(toggle.value as? String, "Off, No one")
+    XCTAssertFalse(toggle.isSelected)
+    shot(app, "notify-off")
+
+    // Opt-out persists across text entry and edits.
+    let editor = app.textViews.firstMatch
+    wait(editor)
+    editor.tap()
+    if app.keyboards.buttons["Continue"].exists { app.keyboards.buttons["Continue"].tap() }
+    editor.typeText("Quiet note")
+    XCTAssertEqual(toggle.value as? String, "Off, No one")
+    editor.typeText(" for later")
+    XCTAssertEqual(toggle.value as? String, "Off, No one")
+
+    // Posting without @Assistant creates a thread with no woken @Assistant participant.
+    app.buttons["Send"].tap()
+    wait(app.buttons["Add comment"])
+    let created = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Quiet note for later")).firstMatch
+    wait(created)
+    created.tap()
+    wait(app.buttons["Reply"])
+    XCTAssertFalse(app.buttons["notify-primary-toggle"].exists)
+    app.buttons["Done"].tap()
+
+    // Starting a new comment resets the opt-out cleanly back to @Assistant.
+    wait(app.buttons["Add comment"])
+    app.buttons["Add comment"].tap()
+    wait(toggle)
+    XCTAssertEqual(toggle.value as? String, "On")
+    XCTAssertTrue(toggle.isSelected)
+    app.buttons["Cancel"].tap()
+
+    // Existing thread with multiple agents keeps @Assistant directly toggleable,
+    // never shows "No one" while @Product remains, and opens the checklist from @Product.
+    wait(app.buttons["thread-renewal"])
+    app.buttons["thread-renewal"].tap()
+    wait(toggle)
+    XCTAssertEqual(toggle.label, "Notify @Assistant")
+    XCTAssertEqual(toggle.value as? String, "On")
+    let more = app.buttons["notify-recipients-more"]
+    wait(more)
+    toggle.tap()
+    expectation(for: NSPredicate(format: "value == %@", "Off"), evaluatedWith: toggle)
+    waitForExpectations(timeout: 5)
+    more.tap()
+    let productRow = app.buttons["notify-checklist-role:product"]
+    wait(productRow)
+    productRow.tap()
+    expectation(for: NSPredicate(format: "value == %@", "Off"), evaluatedWith: productRow)
+    waitForExpectations(timeout: 5)
+    let checklistDone = app.navigationBars["Who is notified"].buttons["Done"]
+    wait(checklistDone)
+    checklistDone.tap()
+    wait(toggle)
+    expectation(for: NSPredicate(format: "value == %@", "Off, No one"), evaluatedWith: toggle)
+    waitForExpectations(timeout: 5)
+    shot(app, "notify-thread-off")
+  }
+
   func testFallbacks() {
     for (name, label) in [("blank", "Start the conversation"), ("long", "mention-role:design"),
                           ("mentionfail", "Can’t load people and agents. Retry"),

@@ -146,6 +146,9 @@ struct VoiceComposerSheet: View {
             hasPartialSpeech: hasPartialSpeech
           )
         }
+        if replyThreadId == nil, model.pageAgent != nil {
+          LegacyNotifyRow(model: model, style: .standalone)
+        }
         HStack(spacing: 8) {
           Button("Stop & edit") {
             Task { if await dictation.stop() { editorFocused = true } }
@@ -186,6 +189,9 @@ struct VoiceComposerSheet: View {
               .allowsHitTesting(false)
               .accessibilityHidden(true)
           }
+        }
+        if replyThreadId == nil, model.pageAgent != nil {
+          LegacyNotifyRow(model: model, style: .standalone)
         }
         HStack(spacing: 8) {
           Button {
@@ -678,6 +684,7 @@ struct NativeVoiceComposer: View {
           } else {
             wave
           }
+          ComposerNotifyRow(session: session, style: .standalone)
           HStack(spacing: 9) {
             Button("Stop & edit") {
               Task {
@@ -699,7 +706,7 @@ struct NativeVoiceComposer: View {
               }
             }
             .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-            .disabled(!hasPartialSpeech)
+            .disabled(!hasPartialSpeech || session.isUpdatingRecipients || session.reader.sending)
           }
           .disabled(dictation.isFinishing)
         case .review:
@@ -726,12 +733,15 @@ struct NativeVoiceComposer: View {
               .font(.oa(13))
               .foregroundStyle(OA.text2)
           }
+          ComposerNotifyRow(session: session, style: .standalone)
           HStack(spacing: 9) {
             record
             Button(session.threadID == nil ? "Send comment" : "Send reply") { Task { await session.send() } }
               .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
               .disabled(session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        session.draft.query != nil)
+                        session.draft.query != nil ||
+                        session.isUpdatingRecipients ||
+                        session.reader.sending)
           }
         case .denied:
           failure(deniedMessage, denied: true)
