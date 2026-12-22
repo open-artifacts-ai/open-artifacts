@@ -5642,6 +5642,7 @@ export class BusHub extends DurableObject<Env> {
       namespace: string | null;
       holder: string;
       machine: string | null;
+      machineId: string | null;
       kind: "live" | "former" | "minted";
       until: number | null;
     }>(
@@ -5656,7 +5657,7 @@ export class BusHub extends DurableObject<Env> {
         union all
         select agent_id, name, null, 'minted', null from minted_names where org_id = ?1 and lname = ?2
       )
-      select distinct h.name, h.namespace, h.kind, h.until, coalesce(a.name, 'Former session ' || h.agent_id) as holder, m.label as machine
+      select distinct h.name, h.namespace, h.kind, h.until, coalesce(a.name, 'Former session ' || h.agent_id) as holder, m.label as machine, a.machine_id as machineId
       from holds h left join agents a on a.id = h.agent_id and a.org_id = ?1
       left join machines m on m.id = a.machine_id
       order by h.namespace, h.kind, holder, h.until desc
@@ -5668,8 +5669,24 @@ export class BusHub extends DurableObject<Env> {
     const assistant = this.ctx.storage.kv.get<{ name: string }>(
       "assistant:identity",
     );
-    return rows.map(({ until, ...row }) => ({
+    const online = new Map<string, boolean>();
+    const isOnline = (machineId: string | null): boolean => {
+      if (!machineId) return false;
+      let v = online.get(machineId);
+      if (v === undefined) {
+        v = machineOnline(this.ctx, machineId);
+        online.set(machineId, v);
+      }
+      return v;
+    };
+    return rows.map(({ until, machineId, ...row }) => ({
       ...row,
+      kind:
+        row.kind === "live"
+          ? isOnline(machineId)
+            ? ("live" as const)
+            : ("queued" as const)
+          : row.kind,
       holder:
         row.kind === "minted" && row.name === assistant?.name
           ? assistant.name
@@ -5748,6 +5765,7 @@ export class BusHub extends DurableObject<Env> {
       },
       nameTaken: (ns, name, global, selfId) =>
         nameTaken(sql, ns, name, global, selfId, now),
+      isMachineOnline: (machineId) => machineOnline(this.ctx, machineId),
     };
   }
 
@@ -8044,6 +8062,10 @@ export class BusHub extends DurableObject<Env> {
       this.#now(),
       newId,
       this.#maxRoles,
+      {
+        isMachineOnline: (machineId) => machineOnline(this.ctx, machineId),
+        allowOfflineTakeover: true,
+      },
     );
     logEvent("role_proposed", r.ok ? { ok: 1 } : { reason: r.reason });
     // The proposal identifies the intended holder. Its caller may be unlinked.
@@ -8063,15 +8085,16 @@ export class BusHub extends DurableObject<Env> {
    * delivery path. A live holder receives the bus notice instead.
    */
   async #notifyAwayTakeover(p: BusRoleProposal): Promise<void> {
-    if (p.action !== "repoint" || !p.priorAgentId) return;
+    if ((p.action !== "repoint" && p.action !== "set") || !p.priorAgentId)
+      return;
     const sql = this.ctx.storage.sql;
-    const prior = one<{ live: number }>(
+    const prior = one<{ live: number; machineId: string }>(
       sql,
-      "select live from agents where org_id = ? and id = ?",
+      "select live, machine_id as machineId from agents where org_id = ? and id = ?",
       OWNER_ORG_ID,
       p.priorAgentId,
     );
-    if (prior?.live === 1) return;
+    if (prior?.live === 1 && machineOnline(this.ctx, prior.machineId)) return;
     const owner = this.#userId();
     if (!owner) return;
     const targetMachine = p.agentId
@@ -8133,6 +8156,7 @@ export class BusHub extends DurableObject<Env> {
       tokenHash,
       this.#now(),
       this.#maxRoles,
+      { isMachineOnline: (machineId) => machineOnline(this.ctx, machineId) },
     );
   }
 
@@ -8148,15 +8172,17 @@ export class BusHub extends DurableObject<Env> {
   ): Promise<DecideResult> {
     const now = this.#now();
     const r = this.#withReachNotice(() =>
-      decideProposal(
-        this.ctx.storage.sql,
-        OWNER_ORG_ID,
-        tokenHash,
-        decision,
-        now,
-        newId,
-        this.#maxRoles,
-        this.#roleOpts(now),
+      this.ctx.storage.transactionSync(() =>
+        decideProposal(
+          this.ctx.storage.sql,
+          OWNER_ORG_ID,
+          tokenHash,
+          decision,
+          now,
+          newId,
+          this.#maxRoles,
+          this.#roleOpts(now),
+        ),
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
@@ -8188,15 +8214,17 @@ export class BusHub extends DurableObject<Env> {
   ): Promise<DecideResult> {
     const now = this.#now();
     const r = this.#withReachNotice(() =>
-      decideProposalById(
-        this.ctx.storage.sql,
-        OWNER_ORG_ID,
-        id,
-        decision,
-        now,
-        newId,
-        this.#maxRoles,
-        this.#roleOpts(now),
+      this.ctx.storage.transactionSync(() =>
+        decideProposalById(
+          this.ctx.storage.sql,
+          OWNER_ORG_ID,
+          id,
+          decision,
+          now,
+          newId,
+          this.#maxRoles,
+          this.#roleOpts(now),
+        ),
       ),
     );
     logEvent("role_decided", r.ok ? { ok: 1 } : { reason: r.reason });
@@ -8623,12 +8651,18 @@ export class BusHub extends DurableObject<Env> {
     }
     return {
       proposals: proposals.map((p) => {
-        if (p.status !== "pending" || p.action !== "repoint") return p;
+        if (
+          p.status !== "pending" ||
+          (p.action !== "repoint" && p.priorAgentId === null)
+        )
+          return p;
         const since = p.priorAgentId ? holders[p.priorAgentId]?.since : null;
+        const targetMachine = labels.get(p.agentId ?? "");
+        const priorMachine = labels.get(p.priorAgentId ?? "");
         return {
           ...p,
-          targetMachine: labels.get(p.agentId ?? ""),
-          priorMachine: labels.get(p.priorAgentId ?? ""),
+          ...(targetMachine ? { targetMachine } : {}),
+          ...(priorMachine ? { priorMachine } : {}),
           ...(since != null
             ? { awaySince: new Date(since).toISOString() }
             : {}),

@@ -102,7 +102,15 @@ export function roleCardText(c: RoleCard, now = Date.now()): string {
   if (c.action === "clear")
     return `An agent asks to remove the role ${c.name}.`;
   const who = c.agentName ?? "An agent";
-  if (c.action === "set") return `${who} asks for the role ${c.name}.`;
+  if (c.action === "set") {
+    if (c.priorHolderName) {
+      const prior = c.priorMachine
+        ? `offline session ${c.priorHolderName} on ${c.priorMachine}`
+        : `offline session ${c.priorHolderName}`;
+      return `${who} asks to take over ${c.name} from ${prior}.`;
+    }
+    return `${who} asks for the role ${c.name}.`;
+  }
   const state =
     c.holder === null
       ? ""
