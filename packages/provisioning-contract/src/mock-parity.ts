@@ -8,9 +8,11 @@
 // a case one driver fails today is in its knownGaps (it.fails, so a fix that
 // makes it pass fails until the entry goes); an MSW-only case is skipped on
 // the worker with its reason.
-import { describe, expect, it } from "vitest";
-import { FIXTURE_IDS } from "../src/fixtures.js";
-import { ROUTES } from "../src/routes.js";
+// The caller passes vitest's API in: this module is a public export that bare
+// Node must be able to import, so it takes only types from vitest.
+import type { describe, expect, it } from "vitest";
+import { FIXTURE_IDS } from "./fixtures.js";
+import { ROUTES } from "./routes.js";
 
 export type ParityRoute = "R2" | "R14" | "R17";
 export type ParityAnswer = {
@@ -37,10 +39,19 @@ export type ParityDriver = {
   knownGaps?: Readonly<Record<string, KnownGap>>;
 };
 
+export type ParityTestApi = {
+  describe: typeof describe;
+  expect: typeof expect;
+  it: typeof it;
+};
+
 const { leo, acme, broken, jobLeo, jobBroken, token } = FIXTURE_IDS;
 
 /** Registers the cases against `d`; returns their names. */
-export function mockParity(d: ParityDriver): string[] {
+export function mockParity(
+  d: ParityDriver,
+  { describe, expect, it }: ParityTestApi,
+): string[] {
   const names: string[] = [];
   const t = (name: string, fn: () => Promise<void>, mswOnly?: string) => {
     if (names.includes(name)) throw new Error(`duplicate case: ${name}`);
