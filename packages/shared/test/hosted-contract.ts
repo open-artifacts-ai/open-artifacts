@@ -1669,7 +1669,7 @@ export function hostedContract(d: ContractDriver): ContractCases {
     });
 
     t(
-      "guests_read_only is on for every install (parity 2), Access-only too",
+      "guests_read_only is on for hosted installs and off for self-hosted installs",
       async () => {
         await d.fresh({ hosted: { mode: "access" } });
         const me = Strict.Me.parse(await json(await d.call("GET", R.me)));
@@ -1677,6 +1677,9 @@ export function hostedContract(d: ContractDriver): ContractCases {
         await d.fresh({ hosted: true });
         const me2 = Strict.Me.parse(await json(await d.call("GET", R.me)));
         expect(me2.instance.features).toContain("guests_read_only");
+        await d.fresh({});
+        const me3 = Strict.Me.parse(await json(await d.call("GET", R.me)));
+        expect(me3.instance.features ?? []).not.toContain("guests_read_only");
       },
     );
   });

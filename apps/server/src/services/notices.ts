@@ -151,7 +151,8 @@ export async function meNotices(
   cap: CapReason | null,
   kv: Map<string, string>,
 ): Promise<MeNotices | null> {
-  if (env.HOSTED === "1" || signInMode(authConfig(env)) === "direct")
+  const cfg = authConfig(env);
+  if (!cfg.guestsReadOnly || env.HOSTED === "1" || signInMode(cfg) === "direct")
     return null;
   const own = orgCan(user, "notices.own", { cap });
   const summary =

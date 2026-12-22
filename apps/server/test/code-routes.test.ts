@@ -373,16 +373,17 @@ describe("POST AUTH.codeVerify", () => {
     expect(d1).toBe(0);
   });
 
-  it("guest round trip: 200 CodeVerified, readOnly, 24 h session p=code, cookie cleared", async () => {
+  it("guest round trip: self-hosted uncapped vs hosted readOnly, 24 h session p=code, cookie cleared", async () => {
     const guest = uniq("g", "x.com");
     await seedUser(guest, "guest");
+    // Self-hosted (#5619): guests are not forced read-only globally.
     const s = await start(direct(), guest);
     const r = await verify(s.e, s.code(), s.cookie);
     expect(r.status).toBe(200);
     const body = CodeVerifiedSchema.parse(await r.json());
     expect(body).toMatchObject({
       next: "/a/x",
-      readOnly: true,
+      readOnly: false,
       user: { email: guest, role: "guest" },
     });
     expect(setCookieLine(r, SESSION)).toContain("Max-Age=86400");
@@ -390,6 +391,20 @@ describe("POST AUTH.codeVerify", () => {
       await readSession(s.e, cookieOf(r, SESSION)?.split("=")[1]),
     ).toMatchObject({ p: "code" });
     expect(setCookieLine(r, CODE_COOKIE)).toContain("Max-Age=0");
+
+    // Hosted (HOSTED=1): guests stay capped read-only.
+    const hGuest = uniq("gh", "x.com");
+    await seedUser(hGuest, "guest");
+    const sh = await start(direct(), hGuest);
+    const rh = await verify({ ...sh.e, HOSTED: "1" }, sh.code(), sh.cookie);
+    expect(rh.status).toBe(200);
+    expect(CodeVerifiedSchema.parse(await rh.json())).toMatchObject({
+      next: "/a/x",
+      readOnly: true,
+      user: { email: hGuest, role: "guest" },
+    });
+    expect(setCookieLine(rh, SESSION)).toContain("Max-Age=86400");
+    expect(setCookieLine(rh, CODE_COOKIE)).toContain("Max-Age=0");
   });
 
   it("an invited member outside the domains on a Google install signs in by code: a member, not read-only", async () => {
@@ -580,7 +595,7 @@ describe("POST AUTH.codeVerify", () => {
     expect((await meWith(direct(), `${SESSION}=${old}`)).status).toBe(200);
   });
 
-  it("a guest code session is still capped (no m marker)", async () => {
+  it("a guest code session has no m marker: uncapped self-hosted, capped on HOSTED=1", async () => {
     const guest = uniq("gc", "x.com");
     await seedUser(guest, "guest");
     const s = await start(direct(), guest);
@@ -588,6 +603,11 @@ describe("POST AUTH.codeVerify", () => {
     expect((await readSession(s.e, cookie?.split("=")[1]))?.m).toBeUndefined();
     const me = await meWith(s.e, cookie);
     expect(((await me.json()) as { auth: unknown }).auth).toMatchObject({
+      readOnly: false,
+      cap: null,
+    });
+    const meHosted = await meWith({ ...s.e, HOSTED: "1" }, cookie);
+    expect(((await meHosted.json()) as { auth: unknown }).auth).toMatchObject({
       readOnly: true,
       cap: "guest",
     });
@@ -604,7 +624,7 @@ describe("POST AUTH.codeVerify", () => {
     expect((await meWith(direct(), `${SESSION}=${forged}`)).status).toBe(401);
   });
 
-  it("a guest row with a Google link gets a capped guest code session", async () => {
+  it("a guest row with a Google link gets a guest code session (uncapped self-hosted, capped on HOSTED=1)", async () => {
     const guest = uniq("gl", "x.com");
     await seedUser(guest, "guest", { googleSub: `L-${guest}`, tenant: "" });
     const s = await start(direct(), guest);
@@ -615,6 +635,11 @@ describe("POST AUTH.codeVerify", () => {
     expect(setCookieLine(r, SESSION)).toContain("Max-Age=86400");
     const me = await meWith(s.e, cookie);
     expect(((await me.json()) as { auth: unknown }).auth).toMatchObject({
+      readOnly: false,
+      cap: null,
+    });
+    const meHosted = await meWith({ ...s.e, HOSTED: "1" }, cookie);
+    expect(((await meHosted.json()) as { auth: unknown }).auth).toMatchObject({
       readOnly: true,
       cap: "guest",
     });
@@ -1005,12 +1030,19 @@ describe("code routes: review fixes", () => {
         const r = await verify(e, m.codeFor(addr), cookieOf(r1, CODE_COOKIE));
         expect(r.status).toBe(200);
         expect(CodeVerifiedSchema.parse(await r.json())).toMatchObject({
-          readOnly: kind !== "admin",
+          readOnly: false,
           user: { email: addr, role },
         });
-        const sess = await readSession(e, cookieOf(r, SESSION)?.split("=")[1]);
+        const cookie = cookieOf(r, SESSION);
+        const sess = await readSession(e, cookie?.split("=")[1]);
         expect(sess?.uid).toBe(rid);
         expect(sess?.m).toBe(kind === "admin" ? 1 : undefined);
+        if (kind === "linked") {
+          const meHosted = await meWith({ ...e, HOSTED: "1" }, cookie);
+          expect(
+            ((await meHosted.json()) as { auth: unknown }).auth,
+          ).toMatchObject({ readOnly: true, cap: "guest" });
+        }
       } finally {
         await env.DB.prepare(`drop trigger if exists ${trig}`).run();
       }

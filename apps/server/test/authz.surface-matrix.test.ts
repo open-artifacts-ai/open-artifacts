@@ -48,6 +48,7 @@ import {
   spaceExpected,
   TRAITS,
   type Traits,
+  traitsFor,
 } from "./authz/expect.ts";
 import {
   BASE,
@@ -207,7 +208,7 @@ it("presenter notes read the private version payload only for an editor", async 
     notes: { cover: "Private authz presenter note" },
   });
   expect((await read("spaceViewer")).status).toBe(404);
-  expect((await read("guestMappedEditor")).status).toBe(404);
+  expect((await read("guestMappedEditor")).status).toBe(HOSTED_RUN ? 404 : 200);
   expect((await read("restrictedContractor")).status).toBe(404);
   expect((await read("anonymous")).status).toBe(404);
   expect((await read("spaceEditor", 99)).status).toBe(404);
@@ -271,7 +272,11 @@ describe("coverage (derived from the router and the registries)", () => {
   ] as const)(
     "CAPPED_WRITES matches readOnlyCap for %s",
     async (who, writes) => {
-      const member = await getUser(env as never, w.users[who] as string);
+      const capEnv =
+        who === "guestShared"
+          ? ({ ...env, HOSTED: "1" } as never)
+          : (env as never);
+      const member = await getUser(capEnv, w.users[who] as string);
       if (!member) throw new Error("missing matrix caller");
       const app = new Hono<AppEnv>();
       app.use(async (c, next) => {
@@ -605,7 +610,9 @@ const want = (who: CallerName, s: Surface) => (art: ArtifactName) => {
     art,
     s.action,
     s.via,
-    bug?.via === s.via ? bug.traits : TRAITS[who],
+    bug?.via === s.via ? bug.traits : traitsFor(who, HOSTED_RUN),
+    "viewers",
+    HOSTED_RUN,
   );
 };
 
@@ -734,7 +741,16 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
         const { got, exp } = await row(
           s,
           w.creds[who],
-          (art) => expected(who, art, s.action, s.via, TRAITS[who], "editors"),
+          (art) =>
+            expected(
+              who,
+              art,
+              s.action,
+              s.via,
+              traitsFor(who, HOSTED_RUN),
+              "editors",
+              HOSTED_RUN,
+            ),
           w.editorsOnly,
           true,
         );
@@ -1097,7 +1113,7 @@ describe("space writes (the service rules behind { user })", () => {
             got[who] = await s
               .probe(BASE, w.creds[who], t, io)
               .catch((e: Error) => `error: ${e.message}`);
-            exp[who] = spaceExpected(who, s.rule);
+            exp[who] = spaceExpected(who, s.rule, HOSTED_RUN);
           }),
         );
         expect(got).toEqual(exp);
@@ -1176,6 +1192,7 @@ async function probeCell(name: string) {
           org: target,
           space,
           contentBase: io.contentBase,
+          guestsReadOnly: HOSTED_RUN,
         }),
     },
   );

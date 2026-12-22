@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import { isHostedAiAgentKey, isHostedAiEnabled } from "../ai/identity.js";
+import { isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { writeLinkedAgentOverride } from "../page-reads/index.js";
@@ -23,6 +24,8 @@ export async function relinkAgent(
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<void> {
   if (!isId(artifactId)) throw new ApiError("not_found", "Not found");
+  if (isGuestRole(user.role))
+    throw new ApiError("forbidden", "Guests can't change the linked agent");
 
   const now = Date.now();
 

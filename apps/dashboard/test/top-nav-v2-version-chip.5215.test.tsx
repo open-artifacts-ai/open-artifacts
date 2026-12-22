@@ -312,7 +312,7 @@ describe("TopNavV2 version chip (#5215, pick build_in_actions)", () => {
     expect(settled).not.toHaveClass("updated");
   });
 
-  it("renders a read-only span (no button) for signed-out viewers and guests/outsiders", async () => {
+  it("renders a read-only span (no button) for signed-out viewers and guest viewers", async () => {
     const { unmount } = renderTopNav({ authed: false, version: 4 });
     await waitFor(() => {
       const ro = document.querySelector("[data-versions-readonly]");
@@ -323,7 +323,25 @@ describe("TopNavV2 version chip (#5215, pick build_in_actions)", () => {
     expect(document.querySelector("[data-versions-chip]")).toBeNull();
     unmount();
 
-    renderTopNav({ authed: true, outsider: true, version: 4 });
+    renderTopNav({
+      authed: true,
+      outsider: true,
+      version: 4,
+      artifact: {
+        ...LANDING,
+        currentVersion: 4,
+        access: "viewer",
+        can: {
+          edit: false,
+          share: false,
+          setVisibility: false,
+          delete: false,
+          transfer: false,
+          move: false,
+          dataWrite: false,
+        },
+      },
+    });
     await waitFor(() => {
       const ro = document.querySelector("[data-versions-readonly]");
       expect(ro).not.toBeNull();
@@ -331,6 +349,40 @@ describe("TopNavV2 version chip (#5215, pick build_in_actions)", () => {
       expect(ro).toHaveTextContent("v4");
     });
     expect(document.querySelector("[data-versions-chip]")).toBeNull();
+  });
+
+  it("renders clickable vN chip for self-hosted guest editors (outsider with can.edit) (#5619)", async () => {
+    const onVersions = vi.fn();
+    renderTopNav({
+      authed: true,
+      outsider: true,
+      version: 4,
+      onVersions,
+      artifact: {
+        ...LANDING,
+        currentVersion: 4,
+        access: "editor",
+        can: {
+          edit: true,
+          share: false,
+          setVisibility: false,
+          delete: false,
+          transfer: false,
+          move: false,
+          dataWrite: true,
+        },
+      },
+    });
+    const chip = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-versions-chip]");
+      if (!el) throw new Error("Missing version chip");
+      return el;
+    });
+    expect(chip.tagName).toBe("BUTTON");
+    expect(chip).toHaveTextContent("v4");
+    expect(document.querySelector("[data-versions-readonly]")).toBeNull();
+    fireEvent.click(chip);
+    expect(onVersions).toHaveBeenCalledTimes(1);
   });
 
   it("places vN chip beside title in bar2Left when embedded in Desktop tray", async () => {

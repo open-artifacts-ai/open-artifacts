@@ -13,13 +13,14 @@ import { eq } from "drizzle-orm";
 import {
   accessCtx,
   accessLevel,
+  capOfCaller,
   planOfMember,
   planRefusal,
   publishTarget,
   roleRankQuery,
   suspendedMember,
 } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { can, isGuestRole, orgCan } from "../auth/policy.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { refuseViewOnly, requireTeamPlan } from "../billing/plan.js";
@@ -146,7 +147,7 @@ export async function copyPage(
   ctx?: Ctx,
 ): Promise<ArtifactSummary> {
   requestCallerOf(who);
-  if (who.kind !== "user") throw notFound();
+  if (who.kind !== "user" || isGuestRole(who.user.role)) throw notFound();
   const user = who.user;
   refuseViewOnly(planOfMember(user));
   const access = await accessLevel(env, who, id);
@@ -215,6 +216,11 @@ export async function copyPage(
     spaceId = target.id;
     targetPublicLinks = target.publicLinks;
   }
+  if (
+    spaceId === user.id &&
+    !orgCan(user, "artifact.create", { cap: capOfCaller(who) })
+  )
+    throw new ApiError("space_forbidden", "You can't publish to this space");
 
   // Visibility: private by default; when copying shares, match original
   // visibility, downgrading public -> team if target space disallows public links.

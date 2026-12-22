@@ -471,7 +471,7 @@ describe("Me login fields", () => {
   it("access-only installs carry them too: one shape (parity 1, A7)", async () => {
     const { cookie } = await login(uniq("plain"));
     const m = await me(env, cookie);
-    expect(m.instance.features).toContain("guests_read_only");
+    expect(m.instance.features).not.toContain("guests_read_only");
     expect(m.auth).toEqual({
       method: "access",
       readOnly: false,
@@ -486,11 +486,14 @@ describe("Me login fields", () => {
     });
   });
 
-  it("an access-only guest is told they are read-only (parity 2)", async () => {
+  it("an access-only guest is uncapped on self-host and read-only on hosted", async () => {
     const { cookie } = await login(uniq("guest", "x.com"), "guest");
     const m = await me(env, cookie);
-    expect(m.instance.features).toContain("guests_read_only");
-    expect(m.auth).toMatchObject({ readOnly: true, cap: "guest" });
+    expect(m.instance.features).not.toContain("guests_read_only");
+    expect(m.auth).toMatchObject({ readOnly: false, cap: null });
+    const mh = await me({ ...env, HOSTED: "1" } as Env, cookie);
+    expect(mh.instance.features).toContain("guests_read_only");
+    expect(mh.auth).toMatchObject({ readOnly: true, cap: "guest" });
   });
 
   it("direct: auth for a session and a PAT, signIn, features, hosted", async () => {
@@ -610,21 +613,31 @@ describe("Me login fields", () => {
     expect((await me(env, cookie)).instance.tier).toBeNull();
   });
 
-  it("a guest under direct login is read-only with cap guest", async () => {
+  it("a guest under direct login is uncapped on self-host and read-only with cap guest on hosted", async () => {
     const { cookie } = await login(uniq("guest", "x.com"), "guest");
     expect((await me(direct(), cookie)).auth).toMatchObject({
+      readOnly: false,
+      cap: null,
+    });
+    expect((await me(direct({ HOSTED: "1" }), cookie)).auth).toMatchObject({
       readOnly: true,
       cap: "guest",
     });
   });
 
   // #792 (A): item 34 refuses restricted members' PATs only; a guest's PAT
-  // keeps main's REST behaviour (capped, read-only) until #609 decides.
-  it("a guest's PAT is capped too (REST behaviour unchanged by item 34)", async () => {
+  // follows guestsReadOnly (capped on hosted, uncapped on self-hosted).
+  it("a guest's PAT is capped on hosted and uncapped on self-hosted", async () => {
     const e = direct();
     const { userId } = await login(uniq("gpat", "x.com"), "guest");
     const pat = await createPat(e, userId, "t");
     expect((await me(e, pat.token)).auth).toEqual({
+      method: "pat",
+      readOnly: false,
+      cap: null,
+      expiresAt: null,
+    });
+    expect((await me(direct({ HOSTED: "1" }), pat.token)).auth).toEqual({
       method: "pat",
       readOnly: true,
       cap: "guest",

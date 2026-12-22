@@ -725,40 +725,54 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     ]);
   });
 
-  it("effect parity: detects guest commenter-capability change even when highest share rank stays editor", async () => {
+  it("effect parity: detects guest commenter-capability change even when highest share rank stays editor (hosted)", async () => {
+    const HOSTED_ON = { ...ON, HOSTED: "1" } as Env;
     const guestEmail = `comm-guest-${tag}@x.com`;
     const { cookie: guestCookie } = await login(guestEmail, "guest");
     const f = await makeFolderApi(ownerCookie, { name: `comm-f-${tag}` });
     const page = await makePage(ownerCookie, `comm-p-${tag}`, f.id);
 
-    // Give guest a direct EDITOR share on the page (capped to viewer, cannot comment).
+    // Give guest a direct EDITOR share on the page (capped to viewer on hosted, cannot comment).
     const directShare = await api(
       app,
       R.shares(page.id),
       ownerCookie,
       { method: "PUT", body: { email: guestEmail, role: "editor" } },
-      ON,
+      HOSTED_ON,
     );
     expect(directShare.status).toBe(200);
 
-    // Real request path before folder commenter share: guest cannot comment (404).
+    // Real request path before folder commenter share: hosted guest cannot comment (404).
     const cBefore = await api(
       app,
       R.comments(page.id),
       guestCookie,
       { method: "POST", body: { anchor: { kind: "note" }, body: "before" } },
-      ON,
+      HOSTED_ON,
     );
     expect(cBefore.status).toBe(404);
 
-    // Preview sharing folder with guest as commenter: highest share rank stays
+    // On self-hosted, the same guest with an editor share CAN comment.
+    const cSelfHosted = await api(
+      app,
+      R.comments(page.id),
+      guestCookie,
+      {
+        method: "POST",
+        body: { anchor: { kind: "note" }, body: "self-hosted" },
+      },
+      ON,
+    );
+    expect(cSelfHosted.status).toBe(201);
+
+    // Preview sharing folder with guest as commenter on hosted: highest share rank stays
     // editor (3), but guest gains commenter capability!
     const p = await api(
       app,
       R.folderShares(f.id),
       ownerCookie,
       { method: "PUT", body: { email: guestEmail, role: "commenter" } },
-      ON,
+      HOSTED_ON,
     );
     expect(p.status).toBe(200);
     const preview = (await p.json()) as AccessChangePreview;
@@ -771,7 +785,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     });
     expect(preview.confirmToken).toBeTruthy();
 
-    // Commit and verify real request path: guest can now comment!
+    // Commit and verify real request path on hosted: guest can now comment!
     const commit = await api(
       app,
       R.folderShares(f.id),
@@ -784,7 +798,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
           confirmToken: preview.confirmToken,
         },
       },
-      ON,
+      HOSTED_ON,
     );
     expect(commit.status).toBe(200);
 
@@ -793,7 +807,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
       R.comments(page.id),
       guestCookie,
       { method: "POST", body: { anchor: { kind: "note" }, body: "after" } },
-      ON,
+      HOSTED_ON,
     );
     expect(cAfter.status).toBe(201);
   });

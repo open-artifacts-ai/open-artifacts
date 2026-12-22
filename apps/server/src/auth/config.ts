@@ -394,7 +394,7 @@ function build(env: Env): AuthConfig {
       !providers.has("google") &&
       turnstile !== null &&
       domains.length > 0,
-    guestsReadOnly: true,
+    guestsReadOnly: env.HOSTED === "1",
     features: parseFeatures(env.FEATURES),
     google,
     microsoft,

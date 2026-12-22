@@ -11,13 +11,14 @@ const keyed = (over: Partial<Env> = {}) =>
   direct({ TURNSTILE_SITE_KEY: "k", TURNSTILE_SECRET: "s", ...over });
 
 describe("authConfig", () => {
-  test("unset is access only; guests capped (parity 2); invite only", () => {
+  test("unset is access only; guestsReadOnly off on self-host, on when HOSTED=1; invite only", () => {
     const c = authConfig(base({}));
     expect([...c.providers]).toEqual(["access"]);
-    expect(c.guestsReadOnly).toBe(true);
+    expect(c.guestsReadOnly).toBe(false);
     expect(c.domainJoin).toBe("invite");
     expect(c.google).toBeNull();
     expect(c.problems).toEqual([]);
+    expect(authConfig(base({ HOSTED: "1" })).guestsReadOnly).toBe(true);
   });
 
   test("direct: google direct transport and codes", () => {
@@ -42,17 +43,23 @@ describe("authConfig", () => {
     );
   });
 
-  test("the guest cap is on for every install; FEATURES can't change it", () => {
+  test("the guest cap follows HOSTED=1; FEATURES can't change it", () => {
     expect(
       authConfig(base({ FEATURES: "guests_read_only" })).guestsReadOnly,
-    ).toBe(true);
-    expect(authConfig(base({ FEATURES: "" })).guestsReadOnly).toBe(true);
+    ).toBe(false);
+    expect(authConfig(base({ FEATURES: "" })).guestsReadOnly).toBe(false);
     expect(authConfig(base({ AUTH_PROVIDERS: "saml" })).guestsReadOnly).toBe(
-      true,
+      false,
     );
-    expect(authConfig(direct({ FEATURES: "" })).guestsReadOnly).toBe(true);
+    expect(authConfig(direct({ FEATURES: "" })).guestsReadOnly).toBe(false);
     expect(
       authConfig(base({ AUTH_PROVIDERS: "access,email" })).guestsReadOnly,
+    ).toBe(false);
+    expect(authConfig(base({ HOSTED: "1", FEATURES: "" })).guestsReadOnly).toBe(
+      true,
+    );
+    expect(
+      authConfig(direct({ HOSTED: "1", FEATURES: "" })).guestsReadOnly,
     ).toBe(true);
   });
 
@@ -262,8 +269,13 @@ describe("authConfig", () => {
     expect(off.problems).toContain(
       "Email login is on, but sending email isn't set up (EMAIL and EMAIL_FROM), so login codes aren't offered. Set up email sending, or turn email login off.",
     );
-    // Guests stay read-only and the mode stays direct: fail closed.
-    expect(off.guestsReadOnly).toBe(true);
+    // Self-hosted stays uncapped; hosted stays read-only when email is misconfigured.
+    expect(off.guestsReadOnly).toBe(false);
+    expect(
+      authConfig(
+        direct({ HOSTED: "1", EMAIL: undefined, EMAIL_FROM: undefined }),
+      ).guestsReadOnly,
+    ).toBe(true);
     const on = authConfig(keyed());
     expect(on.emailCodes).toBe(true);
     expect(on.problems).toEqual([]);

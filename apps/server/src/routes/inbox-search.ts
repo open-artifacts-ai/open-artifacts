@@ -8,6 +8,7 @@ import {
   SYSTEM_ASKS_FLAG,
 } from "@oa/shared";
 import { interactiveSession, requireUser } from "../auth/authz.js";
+import { isGuestRole } from "../auth/policy.js";
 import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -84,7 +85,7 @@ export function mountInboxSearch(app: AppType): void {
 
   app.post(R.inboxFilters, async (c) => {
     const user = requireUser(c);
-    if (!interactiveSession(c)) {
+    if (!interactiveSession(c) || isGuestRole(user.role)) {
       throw new ApiError("not_found", "Not found");
     }
     const body = await jsonBody(c, InboxSavedFilterCreateBodySchema);
@@ -93,7 +94,7 @@ export function mountInboxSearch(app: AppType): void {
 
   app.patch("/api/v1/me/inbox/filters/:id", async (c) => {
     const user = requireUser(c);
-    if (!interactiveSession(c)) {
+    if (!interactiveSession(c) || isGuestRole(user.role)) {
       throw new ApiError("not_found", "Not found");
     }
     const body = await jsonBody(c, InboxSavedFilterPatchBodySchema);
@@ -104,7 +105,7 @@ export function mountInboxSearch(app: AppType): void {
 
   app.delete("/api/v1/me/inbox/filters/:id", async (c) => {
     const user = requireUser(c);
-    if (!interactiveSession(c)) {
+    if (!interactiveSession(c) || isGuestRole(user.role)) {
       throw new ApiError("not_found", "Not found");
     }
     await deleteSavedFilter(c.env, user.id, c.req.param("id"));
@@ -115,7 +116,7 @@ export function mountInboxSearch(app: AppType): void {
   app.post(R.inboxBulk, async (c) => {
     const user = requireUser(c);
     const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!interactiveSession(c)) {
+    if (!interactiveSession(c) || isGuestRole(user.role)) {
       throw new ApiError("not_found", "Not found");
     }
     const who = requestCaller(c);

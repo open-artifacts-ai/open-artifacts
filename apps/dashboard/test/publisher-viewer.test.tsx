@@ -25,7 +25,7 @@ const DRAFT = (
 ).id; // Bob's agent published it
 
 /** As the server answers a guest: the role, and no agent anywhere. */
-const asGuestWithoutAgent = () => {
+const asGuestWithoutAgent = (canEdit = false) => {
   const base = createHandlers({ events });
   server.use(
     http.get(`*${R.me}`, () =>
@@ -37,8 +37,14 @@ const asGuestWithoutAgent = () => {
     http.get(`*${R.artifact(DRAFT)}`, async ({ request }) => {
       const res = await getResponse(base, request);
       if (!res?.ok) return res;
+      const a = (await res.json()) as {
+        can?: Record<string, boolean>;
+        myRole?: string;
+      };
       return HttpResponse.json({
-        ...((await res.json()) as object),
+        ...a,
+        myRole: canEdit ? "editor" : "viewer",
+        can: { ...a.can, edit: canEdit },
         lastAgent: null,
       });
     }),
@@ -77,6 +83,24 @@ describe("a guest, with the agent absent from the response", () => {
     expect(
       screen.queryByRole("button", { name: "See all versions" }),
     ).toBeNull();
+  });
+
+  it("a self-hosted guest editor can open Versions from the publisher card (#5619)", async () => {
+    asGuestWithoutAgent(true);
+    mount(viewerPath(DRAFT));
+    const picture = await screen.findByRole(
+      "button",
+      { name: /^Published by Bob Builder, / },
+      { timeout: FIRST_LOAD_MS },
+    );
+    fireEvent.click(picture);
+    const heading = await screen.findByText("Bob Builder", {
+      selector: "[data-published-by]",
+    });
+    const card = heading.closest("[data-publisher-sheet]") as HTMLElement;
+    expect(
+      within(card).getByRole("button", { name: "See all versions" }),
+    ).toBeInTheDocument();
   });
 
   it("the Versions panel's rows name the person only", async () => {

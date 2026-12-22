@@ -28,7 +28,6 @@ import {
   roleRankQuery,
   roleRankSql,
 } from "../auth/authz.js";
-import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import {
   type FolderKind,
@@ -202,8 +201,6 @@ function q(strings: TemplateStringsArray, ...vals: unknown[]): Frag {
   });
   return { sql, params };
 }
-/** SQL text with no parameters. */
-const rawFrag = (sql: string): Frag => ({ sql, params: [] });
 const prep = (env: Env, f: Frag): D1PreparedStatement =>
   env.DB.prepare(f.sql).bind(...f.params);
 
@@ -228,11 +225,8 @@ function rightFrag(
 ): Frag {
   const r = roleRankQuery(env, who, spaceId);
   const rank: Frag = { sql: r.sql, params: r.params };
-  const guestOk = authConfig(env).guestsReadOnly
-    ? "and au.role <> 'guest'"
-    : "";
   const actor = q`exists (select 1 from users au where au.id = ${userId} and au.status = 'active'
-    and au.restricted_manual = 0 and au.restricted_sync = 0 ${rawFrag(guestOk)})`;
+    and au.restricted_manual = 0 and au.restricted_sync = 0 and au.role <> 'guest')`;
   return q`(${actor} and ((exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'personal' and sp.deleted_at is null) and ${spaceId} = ${userId})
     or (exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'shared' and sp.deleted_at is null) and ${rank} >= ${need})))`;
 }
@@ -328,8 +322,9 @@ async function requireRight(
   if (sp.kind === "personal") {
     if (spaceId !== user.id) throw opened ? ownerOnly() : notFound();
     // The owner of My Artifacts. A plan lock treats a folder write like the
-    // owner's own page edit; guests and restricted members are capped.
-    if (cap !== null && cap !== "plan") throw ownerOnly();
+    // owner's own page edit; guests and restricted members cannot manage personal folders.
+    if (isGuestRole(user.role) || (cap !== null && cap !== "plan"))
+      throw ownerOnly();
     return;
   }
   if (!spacesOn(env)) throw notFound();
@@ -1336,8 +1331,9 @@ export async function listTrashedFolders(
   const { user } = c;
   const cap = capOfCaller(c);
   const on = spacesOn(env);
-  const personalAllowed = cap === null || cap === "plan";
-  const sharedAllowed = on && cap === null;
+  const personalAllowed =
+    !isGuestRole(user.role) && (cap === null || cap === "plan");
+  const sharedAllowed = !isGuestRole(user.role) && on && cap === null;
 
   let personal = personalAllowed;
   let sharedId: string | null = null;

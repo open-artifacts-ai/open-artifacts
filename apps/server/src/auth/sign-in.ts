@@ -126,7 +126,7 @@ export async function instanceSignIn(
   return out;
 }
 
-/** Me.instance.features: FEATURES plus guests_read_only (reported only; on for every install since parity 2). */
+/** Me.instance.features: FEATURES plus guests_read_only (reported only when HOSTED=1). */
 export function instanceFeatures(env: Env): FeatureFlag[] {
   const cfg = authConfig(env);
   const features = featuresOf(env);

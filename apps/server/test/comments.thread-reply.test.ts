@@ -1118,16 +1118,27 @@ describe("the thread's agents, removable (#2035)", () => {
       method: "PUT",
       body: { email: `tr-guestrole-${tag}@x.com`, role: "editor" },
     });
+    const HOSTED_E = { ...E, HOSTED: "1" } as Env;
     for (const method of ["DELETE", "PUT"]) {
+      // On hosted (HOSTED=1), the policy floor hides the route from a guest role: 404.
+      const rh = await api(
+        app,
+        R.commentThreadAgent(s.id, t.id, s.claude),
+        gr.cookie,
+        { method },
+        HOSTED_E,
+      );
+      expect(rh.status).toBe(404);
+      expect(await errOf(rh)).toMatchObject({ code: "not_found" });
+      // On self-hosted, guest editors still cannot control internal agents: 403 forbidden.
       const r = await api(
         app,
         R.commentThreadAgent(s.id, t.id, s.claude),
         gr.cookie,
         { method },
       );
-      // The policy floor hides the route from a guest role: 404, as for any comment write.
-      expect(r.status).toBe(404);
-      expect(await errOf(r)).toMatchObject({ code: "not_found" });
+      expect(r.status).toBe(403);
+      expect(await errOf(r)).toMatchObject({ code: "forbidden" });
     }
     // A capped (guest or restricted) member who reaches the service is refused too.
     for (const removed of [true, false])

@@ -23,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createApp } from "../../src/app.js";
 import { DOC_MAX_BYTES } from "../../src/docs/room.js";
+import type { Env } from "../../src/env.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
@@ -171,10 +172,17 @@ async function openSock(
   id: string,
   auth: string | null,
   headers: Record<string, string> = {},
+  e: Env = env,
 ): Promise<Sock> {
-  const r = await api(app, R.doc(id), auth, {
-    headers: { upgrade: "websocket", "cf-connecting-ip": ip(), ...headers },
-  });
+  const r = await api(
+    app,
+    R.doc(id),
+    auth,
+    {
+      headers: { upgrade: "websocket", "cf-connecting-ip": ip(), ...headers },
+    },
+    e,
+  );
   if (!r.webSocket) throw new Error(`expected websocket, got ${r.status}`);
   return wrap(r.webSocket);
 }
@@ -239,9 +247,15 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     expect((await sCommenter.hello).role).toBe("suggest");
     sCommenter.ws.close();
 
-    // Signed-in guests with a Commenter share stay read-only ("read") per OA's
-    // guest isolation model and cannot submit suggestions.
-    const sGuestCommenter = await openSock(id, guestCommenter.cookie);
+    // Hosted (HOSTED=1): signed-in guests with a Commenter share stay read-only
+    // ("read") under guestsReadOnly and cannot submit suggestions.
+    const hostedEnv = { ...env, HOSTED: "1" } as Env;
+    const sGuestCommenter = await openSock(
+      id,
+      guestCommenter.cookie,
+      {},
+      hostedEnv,
+    );
     const guestHello = await sGuestCommenter.hello;
     expect(guestHello.role).toBe("read");
     expect(guestHello.reason).toBe("access");
@@ -265,6 +279,11 @@ describe("DocRoom Commenter ACL (#4142)", () => {
     );
     sGuestCommenter.ws.close();
     expect(await roomOf(id).markdown()).toBe("Hello world today.\n");
+
+    // Self-hosted (#5619): a guest with a Commenter share gets "suggest" role.
+    const sGuestCommenterSelfHosted = await openSock(id, guestCommenter.cookie);
+    expect((await sGuestCommenterSelfHosted.hello).role).toBe("suggest");
+    sGuestCommenterSelfHosted.ws.close();
 
     const sViewer = await openSock(id, viewer.cookie);
     expect((await sViewer.hello).role).toBe("read");

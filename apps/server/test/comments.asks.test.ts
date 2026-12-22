@@ -1280,6 +1280,7 @@ describe("deciders (#2381)", () => {
     for (const [label, u] of [
       ["editor", editor],
       ["viewer", viewer],
+      ["guest", guest],
     ] as const) {
       const r = await api(app, R.artifactMentionCandidates(s.id), u.cookie, {
         method: "POST",
@@ -1288,18 +1289,21 @@ describe("deciders (#2381)", () => {
       expect(r.status, label).toBe(200);
       expect(await r.json(), label).toEqual({ items: [] });
     }
-    for (const [label, u] of [
-      ["guest", guest],
-      ["stranger", stranger],
-    ] as const) {
-      const denied = await api(
-        app,
-        R.artifactMentionCandidates(s.id),
-        u.cookie,
-        { method: "POST", body },
-      );
-      expect(denied.status, label).toBe(404);
-    }
+    const hostedGuestDenied = await baseApi(
+      app,
+      R.artifactMentionCandidates(s.id),
+      guest.cookie,
+      { method: "POST", body },
+      { ...E, HOSTED: "1" },
+    );
+    expect(hostedGuestDenied.status, "hosted guest").toBe(404);
+    const strangerDenied = await api(
+      app,
+      R.artifactMentionCandidates(s.id),
+      stranger.cookie,
+      { method: "POST", body },
+    );
+    expect(strangerDenied.status, "stranger").toBe(404);
   });
 
   it("lists eligible pass rows on shared-space pages with and without all_members_role", async () => {

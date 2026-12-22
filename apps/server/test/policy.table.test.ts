@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CanCtx,
   can,
+  canSuggestAsCommenter,
   capOf,
   type DecisionInput,
   decide,
@@ -222,7 +223,7 @@ describe("decide: decision table rows", () => {
       ),
     ).toBe("viewer");
   });
-  it("guest mapped manager is capped at viewer", () => {
+  it("guest mapped manager is capped at viewer when capped, editor when uncapped (never manager)", () => {
     expect(
       decide(
         with_({
@@ -232,6 +233,45 @@ describe("decide: decision table rows", () => {
         }),
       ),
     ).toBe("viewer");
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          spaceRole: "manager",
+        }),
+      ),
+    ).toBe("editor");
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          spaceRole: "manager",
+          artifact: { ...base.artifact, deleted: true },
+          allowDeleted: true,
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          artifact: personal(ME),
+        }),
+      ),
+    ).toBe("viewer");
+    expect(
+      decide(
+        with_({
+          caller: { id: ME, orgRole: "guest" },
+          cap: null,
+          artifact: personal(ME, { deleted: true }),
+          allowDeleted: true,
+        }),
+      ),
+    ).toBeNull();
   });
   it("restricted owner of a personal artifact is capped at viewer", () => {
     expect(decide(with_({ cap: "restricted", artifact: personal(ME) }))).toBe(
@@ -563,11 +603,38 @@ describe("orgCan", () => {
       }),
     ).toBe(false);
   });
-  it("artifact.create refuses capped members", () => {
+  it("artifact.create refuses guests and capped members", () => {
     expect(
       orgCan(member("member"), "artifact.create", { cap: "restricted" }),
     ).toBe(false);
+    expect(orgCan(member("guest"), "artifact.create")).toBe(false);
+    expect(
+      orgCan(member("guest"), "space.members", { spaceRole: "manager" }),
+    ).toBe(false);
     expect(orgCan(member("member"), "artifact.create")).toBe(true);
+  });
+  it("canSuggestAsCommenter allows uncapped guest commenters (self-hosted) and refuses capped guests (hosted)", () => {
+    expect(
+      canSuggestAsCommenter(
+        member("guest"),
+        { cap: null, shareRole: "commenter" },
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      canSuggestAsCommenter(
+        member("guest"),
+        { cap: "guest", shareRole: "commenter" },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canSuggestAsCommenter(
+        member("guest"),
+        { cap: null, shareRole: "viewer" },
+        false,
+      ),
+    ).toBe(false);
   });
   it.each([
     "directory.manage",

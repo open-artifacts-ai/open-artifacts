@@ -2132,7 +2132,7 @@ export async function softDelete(
   const extraWhere = opts.whereGuard;
   const can = `${
     role ? ` and ${role.sql} >= 3` : ""
-  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)${
+  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and role <> 'guest' and restricted_manual = 0 and restricted_sync = 0)${
     wg ? ` and (${wg.sql})` : ""
   }`;
   const canArgs = [

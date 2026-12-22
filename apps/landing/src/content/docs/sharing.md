@@ -25,7 +25,7 @@ To get feedback on a private draft, keep it **Restricted**. In **Share**, enter 
 
 - A **Viewer** can read the artifact. With only this role, they can't see comments or Asks.
 - A **Commenter** can also read comments and [leave feedback](/docs/asks-and-comments/) when comments are on.
-- An **Editor** can also change the artifact and publish versions. A guest invited as an Editor can only view until they join the team.
+- An **Editor** can also change the artifact and publish versions. On self-hosted instances, a guest granted Editor can edit the shared artifact or folder directly. On hosted workspaces, guests stay view-only (or commenting when granted Commenter) until they join the team.
 
 Check **People with access** to change a role or remove an invitation. Removing direct access leaves any access the person gets through a folder or the general link setting.
 

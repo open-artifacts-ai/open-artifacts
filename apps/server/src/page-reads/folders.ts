@@ -80,7 +80,7 @@ function computeFolderCan(
   }
   const cap = capOfCaller(c);
   if (!shared) {
-    const isOwner = f.spaceId === user.id;
+    const isOwner = f.spaceId === user.id && !isGuestRole(user.role);
     const ownerOrPlan = isOwner && (cap === null || cap === "plan");
     return {
       rename: ownerOrPlan,

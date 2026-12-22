@@ -14,10 +14,17 @@ import { uniq } from "./auth-helpers.js";
 import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
-/** Access-only: no google, no email provider. */
-const ACCESS_ONLY = { ...env, AUTH_PROVIDERS: "access" } as Env;
+/** Hosted Access-only: guestsReadOnly applies on HOSTED=1 (#5619). */
+const ACCESS_ONLY = { ...env, HOSTED: "1", AUTH_PROVIDERS: "access" } as Env;
+const SELF_HOSTED_ACCESS_ONLY = { ...env, AUTH_PROVIDERS: "access" } as Env;
 
-const send = (cookie: string, method: string, path: string, body?: unknown) =>
+const send = (
+  cookie: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  e: Env = ACCESS_ONLY,
+) =>
   fetchAndWait(
     app as never,
     new Request(`http://app.localhost${path}`, {
@@ -29,7 +36,7 @@ const send = (cookie: string, method: string, path: string, body?: unknown) =>
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
-    ACCESS_ONLY as never,
+    e as never,
   );
 
 /** A db-capable artifact shared with `email` as editor. */
@@ -130,5 +137,31 @@ describe("red line: an Access guest with an editor share is view-only (parity 2)
       .bind(target, guestEmail)
       .first<{ role: string }>();
     expect(share?.role).toBe("editor");
+  });
+
+  it("self-hosted (#5619): an Access guest with an editor share can edit, while top-level create stays 403", async () => {
+    const owner = await login(uniq("sh-own"));
+    const guestEmail = uniq("sh-g", "outside.example").toLowerCase();
+    const guest = await login(guestEmail, "guest");
+    const target = await editorShare(owner.userId, guestEmail);
+
+    for (const [what, method, path, body] of WRITES(target)) {
+      const r = await send(
+        guest.cookie,
+        method,
+        path,
+        body,
+        SELF_HOSTED_ACCESS_ONLY,
+      );
+      expect(r.status, `self-hosted guest: ${what}`).toBeLessThan(300);
+    }
+    const create = await send(
+      guest.cookie,
+      "POST",
+      R.artifacts,
+      { title: "n", format: "markdown", content: "x" },
+      SELF_HOSTED_ACCESS_ONLY,
+    );
+    expect(create.status).toBe(403);
   });
 });
