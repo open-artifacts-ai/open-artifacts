@@ -86,7 +86,7 @@ export function shortSocketDir(home: string): string {
 
 const fits = (p: string) => Buffer.byteLength(p) <= MAX_SOCKET_PATH;
 
-export const normalizeWindowsHome = (home: string): string =>
+const normalizeWindowsHome = (home: string): string =>
   canonicalHome(home).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
 
 /** Per-user 32-byte random secret mixed into Windows named-pipe names to prevent local squatting. */
@@ -200,6 +200,9 @@ export function socketDirProblem(
   return why && `${dir} ${why}`;
 }
 // </socket-path>
+
+// Outside the block: pi's byte-identical copy has no use for it.
+export { normalizeWindowsHome };
 
 export { rotatePipeSecret } from "@oa/bus-ipc";
 
