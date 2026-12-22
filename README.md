@@ -23,7 +23,7 @@ Download [Open Artifacts Desktop](https://open-artifacts.com/download/) to creat
 
 [Sign up with Google](https://signup.open-artifacts.app/) to get your own hosted instance right away.
 
-- **Solo:** Free for 30 days, no card needed. Then `$1/mo` or `$10/yr` (2 months free on yearly billing).
+- **Solo:** Free for 30 days, no card needed. Then `$5/mo` or `$50/yr` (2 months free on yearly billing).
 - **Team:** `$10/mo` or `$100/yr` per creator, with a 30-day free trial when you invite someone.
 - **Business:** `$25/mo` or `$250/yr` per creator, with 400 days of audit history.
 - **Viewers and commenters are always free.**
