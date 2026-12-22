@@ -5,6 +5,7 @@ import {
   HOSTED_AI_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
+import { STAGE_MEMORY_PROPOSALS_TOOL } from "../mcp/tool-defs.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { spacesOn } from "../services/spaces.js";
 import { accessAvailable } from "./access.js";
@@ -20,6 +21,7 @@ import { undoInput } from "./design-undo.js";
 import { instanceConfigToolDefinitions } from "./instance-config-tools.js";
 import { commentToolAvailable } from "./mcp-comment-tools.js";
 import { designCreationTool } from "./mcp-design-create.js";
+import { memoryStageAvailable } from "./mcp-memory.js";
 import { localReadAvailable, usesMcpRead } from "./mcp-reads.js";
 import { forgetAvailable } from "./memory-forget.js";
 import { isMove, movePreviewTool } from "./move-preview.js";
@@ -215,6 +217,12 @@ function localCatalog(
       return forgetAvailable(flags)
         ? [{ ...t, description, summary: description }]
         : [];
+    }
+    if (t.registry === "memory" && t.name === STAGE_MEMORY_PROPOSALS_TOOL) {
+      if (!ctx.agent.hosted || !memoryStageAvailable(flags)) return [];
+      const description =
+        "Stage up to 15 short private suggestions for owner review only when requested. Nothing is saved. Omit provenance and redactionCount. Never send transcripts, file contents or secrets. Do not retry skipped suggestions.";
+      return [{ ...t, description, summary: description }];
     }
     if (t.registry === "memory" && t.name === "save_memory")
       return searchEnabled(flags) && flags["memory.enabled"]

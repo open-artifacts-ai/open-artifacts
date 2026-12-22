@@ -16,7 +16,10 @@ import {
   SearchInput,
   searchTools,
 } from "../src/ai/tool-search.js";
-import { MEMORY_TOOL_DEFS } from "../src/mcp/memory-tool-defs.js";
+import {
+  MEMORY_TOOL_DEFS,
+  STAGE_MEMORY_PROPOSALS_DEF,
+} from "../src/mcp/memory-tool-defs.js";
 import {
   MEMORY_TOOL_NAMES,
   TOOL_DEFS,
@@ -89,6 +92,10 @@ describe("unified tool discovery (#5429)", () => {
       if (!expected.has(name))
         expected.set(name, inputSchema(MEMORY_TOOL_DEFS[name].inputSchema));
     }
+    expected.set(
+      "stage_memory_proposals",
+      inputSchema(STAGE_MEMORY_PROPOSALS_DEF.inputSchema),
+    );
     for (const tool of BUS_TOOL_DEFS) expected.set(tool.name, tool.inputSchema);
     expect(oa.map((t) => t.name).sort()).toEqual([...expected.keys()].sort());
     for (const entry of oa) {

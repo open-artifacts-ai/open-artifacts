@@ -1,8 +1,11 @@
 import { BUS_TOOL_DEFS } from "@oa/bus-protocol";
 import { z } from "zod";
-import { MEMORY_TOOL_DEFS } from "../mcp/memory-tool-defs.js";
 import {
-  MEMORY_TOOL_NAMES,
+  MEMORY_TOOL_DEFS,
+  STAGE_MEMORY_PROPOSALS_DEF,
+} from "../mcp/memory-tool-defs.js";
+import {
+  STAGE_MEMORY_PROPOSALS_TOOL,
   TOOL_DEFS,
   type ToolName,
   toolConfig,
@@ -19,13 +22,20 @@ export const HOSTED_EXCLUDED_DISK_TOOLS: ReadonlySet<string> = new Set([
   "append_upload_chunk",
 ] satisfies ToolName[]);
 
+// Include conditional registrations in inventory even when the current
+// user cannot discover them. This also reserves their names for OA.
+const memoryTools = {
+  ...MEMORY_TOOL_DEFS,
+  [STAGE_MEMORY_PROPOSALS_TOOL]: STAGE_MEMORY_PROPOSALS_DEF,
+};
+
 // Even a disabled local name requires explicit source selection before
 // it may be routed to a third party.
 export const reservedNames: ReadonlySet<string> = new Set([
   "search_tools",
   "call_tool",
   ...TOOL_DEFS.map((t) => t.name),
-  ...MEMORY_TOOL_NAMES,
+  ...Object.keys(memoryTools),
   ...BUS_TOOL_DEFS.map((t) => t.name),
 ]);
 
@@ -119,11 +129,10 @@ export function oaInventory(options: {
       schema: () => schemaFor(def.inputSchema),
     });
   }
-  for (const name of MEMORY_TOOL_NAMES) {
+  for (const [name, def] of Object.entries(memoryTools)) {
     // The ordinary registry includes the workspace-capable superset of
     // memory_search and the same memory_read. Do not mask either one.
     if (name === "memory_search" || name === "memory_read") continue;
-    const def = MEMORY_TOOL_DEFS[name];
     tools.push({
       source: "oa",
       registry: "memory",

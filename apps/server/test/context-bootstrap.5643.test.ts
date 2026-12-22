@@ -8,6 +8,7 @@ import {
   type RuntimeFlags,
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { oaInventory } from "../src/ai/tool-catalog.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { MEMORY_TOOL_NAMES } from "../src/mcp/memory-server.js";
@@ -52,6 +53,11 @@ describe("stage_memory_proposals on /memory/mcp", () => {
     expect(on.map((t) => t.name).sort()).toEqual(
       [...MEMORY_TOOL_NAMES, TOOL].sort(),
     );
+    // Check the actual server, including registrations outside MEMORY_TOOL_NAMES.
+    const all = new Set(
+      oaInventory({ docs: true, spaces: true }).map((t) => t.name),
+    );
+    for (const t of on) expect(all.has(t.name), t.name).toBe(true);
     const schema = JSON.stringify(on.find((t) => t.name === TOOL)?.inputSchema);
     for (const k of [
       "const",

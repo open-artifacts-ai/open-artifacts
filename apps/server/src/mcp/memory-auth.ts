@@ -43,6 +43,13 @@ export type MemoryCredential =
       title: string;
       payload: string;
     }
+  // In-process review queue only, bound to the exact validated batch.
+  | {
+      kind: "assistant_stage";
+      userId: string;
+      sessionEpoch: number;
+      payloadHash: string;
+    }
   // Internal save only. Null binds a create. An update pins one existing note.
   | {
       kind: "assistant_save";
@@ -211,6 +218,7 @@ export type MemoryReadCredentialOptions = {
 };
 
 type MemoryIntent =
+  | { operation: "stage_memory_proposals"; payloadHash: string }
   | { operation: "save_memory"; target: string | null }
   | { operation: "forget_memory"; target: string; version: number };
 
@@ -224,6 +232,7 @@ function buildCredentialGuardSql(
   const allowWorkspace = opts?.allowWorkspace === true;
   if (
     cred.kind === "assistant_read" ||
+    cred.kind === "assistant_stage" ||
     cred.kind === "assistant_save" ||
     cred.kind === "assistant_forget"
   ) {
@@ -351,13 +360,13 @@ export function memoryCredentialGuardSql(
       ],
     };
   }
-  if (cred.kind === "assistant_save") {
-    if (
-      cred.userId !== userId ||
-      intent?.operation !== "save_memory" ||
-      intent.target !== cred.target
-    )
-      return { sql: "0", params: [] };
+  if (cred.kind === "assistant_save" || cred.kind === "assistant_stage") {
+    const matches =
+      cred.kind === "assistant_save"
+        ? intent?.operation === "save_memory" && intent.target === cred.target
+        : intent?.operation === "stage_memory_proposals" &&
+          intent.payloadHash === cred.payloadHash;
+    if (cred.userId !== userId || !matches) return { sql: "0", params: [] };
     const plan = billingCreateEntitlementSql(env, true);
     return {
       sql: `exists (select 1 from users mu where mu.id=? and mu.status='active' and mu.session_epoch=?${plan.sql})`,
@@ -413,6 +422,7 @@ async function verifyMemoryCredential(
 
   if (
     cred.kind === "assistant_read" ||
+    cred.kind === "assistant_stage" ||
     cred.kind === "assistant_save" ||
     cred.kind === "assistant_forget"
   ) {
@@ -510,7 +520,11 @@ export async function verifyMemoryWriteCredential(
   cred: MemoryCredential,
   intent?: MemoryIntent,
 ): Promise<Member> {
-  if (cred.kind === "assistant_save" || cred.kind === "assistant_forget") {
+  if (
+    cred.kind === "assistant_stage" ||
+    cred.kind === "assistant_save" ||
+    cred.kind === "assistant_forget"
+  ) {
     const live = await mintHostedAiJobCaller(env, userId);
     const guard = memoryCredentialGuardSql(env, userId, cred, intent);
     if (
