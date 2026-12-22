@@ -184,6 +184,7 @@ import {
   keyboardInset,
   onViewport,
   onViewportResize,
+  syncViewportVar,
   trackViewportVar,
   viewBottom,
 } from "./viewport";
@@ -461,6 +462,12 @@ export function focusField(el: HTMLElement | null) {
 }
 
 /**
+ * Bottom clearance (px) inside the mobile keyboard sheet so the focused
+ * composer and its action row stay above iOS 26's ~54px floating accessory bar (#5658).
+ */
+export const KEYBOARD_ACCESSORY_CLEARANCE = 64;
+
+/**
  * Center a clipped composer in the visible part of its own scroller. A tall
  * Ask can span several screens, so measure just the field and its actions.
  */
@@ -476,9 +483,20 @@ export function keepCardClear(el: HTMLElement | null) {
     bounds.top + head,
     window.visualViewport?.offsetTop ?? 0,
   );
-  const bottom = Math.min(bounds.bottom, viewBottom());
+  const rawBottom = Math.min(bounds.bottom, viewBottom());
   const rect = composer.getBoundingClientRect();
-  if (bottom <= top || (rect.top >= top && rect.bottom <= bottom)) return;
+  if (rawBottom <= top) return;
+  // #5658: inside the mobile keyboard sheet, keep the active composer and its
+  // action row clear of iOS 26's floating accessory pill when room allows.
+  const inKeyboardSheet = Boolean(box.closest("[data-shelf-keyboard]"));
+  const clearance = inKeyboardSheet
+    ? Math.min(
+        KEYBOARD_ACCESSORY_CLEARANCE,
+        Math.max(0, rawBottom - top - rect.height),
+      )
+    : 0;
+  const bottom = rawBottom - clearance;
+  if (rect.top >= top && rect.bottom <= bottom) return;
   if (rect.height <= bottom - top) {
     box.scrollTop += rect.top - top - (bottom - top - rect.height) / 2;
     return;
@@ -490,7 +508,7 @@ export function keepCardClear(el: HTMLElement | null) {
     box.scrollTop += Math.min(rect.bottom - bottom, room);
 }
 
-/** #5016: the keyboard can open and pan after focus without resizing the field. */
+/** #5016, #5658: the keyboard can open, pan, and silently snap back after focus without resizing the field. */
 export function watchComposer(el: HTMLElement) {
   const box = scrollerOf(el);
   const composer = el.closest("[data-oa-composer]");
@@ -504,10 +522,21 @@ export function watchComposer(el: HTMLElement) {
       keepCardClear(el);
     });
   };
+  const refreshAndSchedule = () => {
+    syncViewportVar();
+    schedule();
+  };
+  const onSelectionChange = () => {
+    if (document.activeElement !== el || keyboardInset() === 0) return;
+    refreshAndSchedule();
+  };
   const settled = (event: TransitionEvent) => {
-    if (event.target === sheet && event.propertyName === "height") schedule();
+    if (event.target === sheet && event.propertyName === "height")
+      refreshAndSchedule();
   };
   const off = onViewport(schedule);
+  el.addEventListener("input", refreshAndSchedule);
+  document.addEventListener("selectionchange", onSelectionChange);
   sheet?.addEventListener("transitionend", settled);
   // Opening the keyboard can cancel the half-to-full height transition.
   sheet?.addEventListener("transitioncancel", settled);
@@ -518,9 +547,11 @@ export function watchComposer(el: HTMLElement) {
   // A short viewport can hide the filters without resizing the scroller.
   const filters = sheet?.querySelector(".filter-pills");
   if (filters) observer?.observe(filters);
-  schedule();
+  refreshAndSchedule();
   return () => {
     off();
+    el.removeEventListener("input", refreshAndSchedule);
+    document.removeEventListener("selectionchange", onSelectionChange);
     sheet?.removeEventListener("transitionend", settled);
     sheet?.removeEventListener("transitioncancel", settled);
     observer?.disconnect();
@@ -1307,6 +1338,7 @@ function CommentComposer({
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: text is what changes the height.
   useLayoutEffect(() => {
+    syncViewportVar();
     growField(ref.current);
     keepCardClear(ref.current);
   }, [text]);
