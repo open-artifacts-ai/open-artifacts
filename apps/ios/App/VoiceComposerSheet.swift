@@ -8,52 +8,87 @@ import UIKit
 /// permission, service fallback, listening, partial speech, finishing, review,
 /// denial, interruption, and silence. Posting requires an explicit Send/Post tap.
 struct VoiceComposerSheet: View {
-  @Bindable var model: ReaderModel
+  let model: ReaderModel
   let onClose: () -> Void
   var replyThreadId: String?
   @State private var dictation = SpeechDictation()
   @State private var posting = false
+  @State private var notify: LegacyNotifyController
   @FocusState private var editorFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.colorSchemeContrast) private var contrast
+
+  init(model: ReaderModel, onClose: @escaping () -> Void, replyThreadId: String? = nil) {
+    self.model = model
+    self.onClose = onClose
+    self.replyThreadId = replyThreadId
+    _notify = State(initialValue: LegacyNotifyController(model: model, replyThreadID: replyThreadId))
+  }
 
   private var hasPartialSpeech: Bool {
     !dictation.state.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
-  /// The sheet's rows, for an `OASheet` (which supplies the grabber, the
-  /// padding and the 11pt gap).
+  private var isListeningFooterVisible: Bool {
+    !dictation.awaitingPermissionPrompt &&
+    !dictation.awaitingNetworkFallback &&
+    dictation.state.phase == .listening
+  }
+
+  /// The sheet's scrollable content with the Notify row and primary actions
+  /// pinned in a bottom safe-area inset while listening.
   var body: some View {
-    VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
-      HStack {
-        Text("Voice Comment")
-          .font(.oa(16, .bold))
-          .foregroundStyle(OA.text)
-          .accessibilityAddTraits(.isHeader)
-        Spacer()
-        Button("Cancel") {
-          model.draft = dictation.cancel()
-          onClose()
+    ScrollView {
+      VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 11) {
+        HStack {
+          Text("Voice Comment")
+            .font(.oa(16, .bold))
+            .foregroundStyle(OA.text)
+            .accessibilityAddTraits(.isHeader)
+          Spacer()
+          Button("Cancel") {
+            model.draft = dictation.cancel()
+            onClose()
+          }
+          .buttonStyle(OAButtonStyle(minimumHitSize: 44))
         }
-        .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+        // "Highlight Anchor Preserved": the passage the comment pins to. The
+        // denied state draws neither this line nor the chips.
+        if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
+           dictation.state.phase != .denied {
+          (Text("Anchored to highlight: ") + Text("\u{201C}\(anchor)\u{201D}").italic())
+            .oaText(11.5)
+            .foregroundStyle(OA.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        if !model.mentionableAgents.isEmpty,
+           dictation.state.phase != .denied,
+           !dictation.awaitingPermissionPrompt,
+           !dictation.awaitingNetworkFallback {
+          MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
+            .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
+        }
+        phaseBody
       }
-      // "Highlight Anchor Preserved": the passage the comment pins to. The
-      // denied state draws neither this line nor the chips.
-      if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
-         dictation.state.phase != .denied {
-        (Text("Anchored to highlight: ") + Text("\u{201C}\(anchor)\u{201D}").italic())
-          .oaText(11.5)
-          .foregroundStyle(OA.muted)
-          .fixedSize(horizontal: false, vertical: true)
+      .padding(EdgeInsets(top: 16, leading: 16, bottom: isListeningFooterVisible ? 16 : 24, trailing: 16))
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if isListeningFooterVisible {
+        VStack(alignment: .leading, spacing: 10) {
+          LegacyNotifyRow(controller: notify, style: .standalone)
+          if notify.failedAgentUpdate != nil, let message = model.actionError {
+            legacyNotifyErrorBanner(message)
+          }
+          listeningActions
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(OA.surface)
+        .overlay(alignment: .top) { OAHairline() }
       }
-      if !model.mentionableAgents.isEmpty,
-         dictation.state.phase != .denied,
-         !dictation.awaitingPermissionPrompt,
-         !dictation.awaitingNetworkFallback {
-        MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
-          .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
-      }
-      phaseBody
     }
     .task { await dictation.prepare(base: model.draft) }
     .onChange(of: scenePhase) { _, phase in
@@ -146,18 +181,6 @@ struct VoiceComposerSheet: View {
             hasPartialSpeech: hasPartialSpeech
           )
         }
-        HStack(spacing: 8) {
-          Button("Stop & edit") {
-            Task { if await dictation.stop() { editorFocused = true } }
-          }
-          .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
-          Button("Send now") {
-            Task { if await dictation.stop(requireTranscript: true) { await post() } }
-          }
-          .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-          .disabled(!hasPartialSpeech)
-        }
-        .disabled(dictation.isFinishing)
       case .review:
         if let notice = dictation.state.notice {
           VoiceReviewBanner(kind: dictation.noticeKind, message: notice)
@@ -187,6 +210,10 @@ struct VoiceComposerSheet: View {
               .accessibilityHidden(true)
           }
         }
+        LegacyNotifyRow(controller: notify, style: .standalone)
+        if notify.failedAgentUpdate != nil, let message = model.actionError {
+          legacyNotifyErrorBanner(message)
+        }
         HStack(spacing: 8) {
           Button {
             Task { await dictation.resume() }
@@ -202,11 +229,26 @@ struct VoiceComposerSheet: View {
           Spacer(minLength: 8)
           Button(posting ? "Posting\u{2026}" : "Post comment") { Task { await post() } }
             .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, minimumHitSize: 44))
-            .disabled(!dictation.state.canPost || posting)
+            .disabled(!dictation.state.canPost || posting || model.sending || notify.blocksSend)
         }
         .padding(.bottom, 4)
       }
     }
+  }
+
+  private var listeningActions: some View {
+    HStack(spacing: 8) {
+      Button("Stop & edit") {
+        Task { if await dictation.stop() { editorFocused = true } }
+      }
+      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
+      Button("Send now") {
+        Task { if await dictation.stop(requireTranscript: true) { await post() } }
+      }
+      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
+      .disabled(!hasPartialSpeech || posting || model.sending || notify.blocksSend)
+    }
+    .disabled(dictation.isFinishing)
   }
 
   private var legacyDeniedTitle: String {
@@ -242,20 +284,32 @@ struct VoiceComposerSheet: View {
     }
   }
 
+  private func legacyNotifyErrorBanner(_ message: String) -> some View {
+    HStack(spacing: 8) {
+      Text(message)
+        .font(.footnote)
+        .foregroundStyle(OA.danger)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Button("Retry") {
+        Task { await notify.retryFailedAgentUpdate() }
+      }
+      .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+      .disabled(posting || model.sending || notify.isUpdatingRecipients)
+      .accessibilityIdentifier("notify-agent-retry")
+    }
+  }
+
   private func post() async {
     let text = dictation.state.text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty, !posting else { return }
+    guard !text.isEmpty, !posting, !model.sending, !notify.blocksSend else { return }
     posting = true
     defer { posting = false }
-    let original = model.draft
-    model.draft = text
-    if await model.sendDraft(replyTo: replyThreadId) {
+    if await notify.send(text: text) {
       UIImpactFeedbackGenerator(style: .medium).impactOccurred()
       onClose()
     } else {
       // Keep the words in dictation for retry. A dismissed reply must
       // never turn into an unrelated page note in the main composer.
-      if replyThreadId != nil { model.draft = original }
       dictation.typeInstead()
     }
   }
@@ -623,126 +677,151 @@ private struct DeniedCard: View {
   }
 }
 
-struct NativeVoiceComposer: View {
+struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
   @Bindable var session: ReaderConversation
+  private let header: Header
+  private let errorBanner: ErrorBanner
   @State private var dictation = SpeechDictation()
   @State private var focus: Int?
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  @MainActor
+  init(
+    session: ReaderConversation,
+    @ViewBuilder header: () -> Header,
+    @ViewBuilder errorBanner: () -> ErrorBanner
+  ) {
+    self._session = Bindable(wrappedValue: session)
+    self.header = header()
+    self.errorBanner = errorBanner()
+  }
+
   private var hasPartialSpeech: Bool {
     !dictation.state.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
+  private var isListeningFooterVisible: Bool {
+    !dictation.awaitingPermissionPrompt &&
+    !dictation.awaitingNetworkFallback &&
+    dictation.state.phase == .listening
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: dictation.state.phase == .review ? 8 : 12) {
-      if !dictation.awaitingPermissionPrompt && !dictation.awaitingNetworkFallback && dictation.state.phase != .denied {
-        MentionList(session: session, query: session.draft.query ?? "", quick: true) { target in
-          if dictation.state.isListening {
-            dictation.state.mention(target, in: &session.draft)
-          } else {
-            session.draft.insert(target)
+    ScrollView {
+      VStack(alignment: .leading, spacing: (dictation.state.phase == .review || isListeningFooterVisible) ? 8 : 12) {
+        header
+        if !dictation.awaitingPermissionPrompt && !dictation.awaitingNetworkFallback && dictation.state.phase != .denied {
+          MentionList(session: session, query: session.draft.query ?? "", quick: true) { target in
+            if dictation.state.isListening {
+              dictation.state.mention(target, in: &session.draft)
+            } else {
+              session.draft.insert(target)
+            }
+          }
+          .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
+        }
+        if !dictation.awaitingPermissionPrompt && !dictation.awaitingNetworkFallback {
+          transcriptBox
+        }
+        if dictation.awaitingPermissionPrompt {
+          VoicePermissionCard(
+            draft: session.draft.text,
+            onContinue: { Task { await dictation.confirmPermissionPrompt() } },
+            onType: {
+              dictation.typeInstead()
+              focus = (focus ?? 0) + 1
+            }
+          )
+        } else if dictation.awaitingNetworkFallback {
+          VoiceServiceFallbackCard(
+            draft: session.draft.text,
+            onContinue: { Task { await dictation.confirmNetworkFallback() } },
+            onType: {
+              dictation.typeInstead()
+              focus = (focus ?? 0) + 1
+            }
+          )
+        } else {
+          switch dictation.state.phase {
+          case .idle, .requestingPermission:
+            VoicePermissionCard(draft: "", onContinue: nil, onType: nil)
+          case .listening:
+            EmptyView()
+          case .review:
+            if let query = session.draft.query {
+              HStack(spacing: 8) {
+                Text(query.isEmpty
+                     ? "Pick a mention above, or keep @ as text."
+                     : "Pick a mention for @\(query) above, or keep it as text.")
+                  .font(.oa(13))
+                  .foregroundStyle(OA.text2)
+                Spacer(minLength: 4)
+                Button("Keep as text") {
+                  session.draft.update(session.draft.text + " ")
+                }
+                .font(.oa(13, .semibold))
+                .foregroundStyle(OA.accentFg)
+                .contentShape(OAHitArea(minimum: 44))
+                .buttonStyle(.plain)
+              }
+            } else if let notice = dictation.state.notice {
+              VoiceReviewBanner(kind: dictation.noticeKind, message: notice)
+            } else {
+              Text("Check your transcript before sending.")
+                .font(.oa(13))
+                .foregroundStyle(OA.text2)
+            }
+            ComposerNotifyRow(session: session, style: .standalone)
+            HStack(spacing: 9) {
+              record
+              Button(session.threadID == nil ? "Send comment" : "Send reply") { Task { await session.send() } }
+                .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
+                .disabled(session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                          session.draft.query != nil ||
+                          session.isUpdatingRecipients ||
+                          session.hasUnresolvedReplyTarget ||
+                          session.reader.sending)
+            }
+          case .denied:
+            failure(deniedMessage, denied: true)
+          case .failed(let reason):
+            failure(reason, denied: false)
           }
         }
-        .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
+        if !isListeningFooterVisible {
+          errorBanner
+        }
       }
-      if !dictation.awaitingPermissionPrompt && !dictation.awaitingNetworkFallback {
-        transcriptBox
-      }
-      if dictation.awaitingPermissionPrompt {
-        VoicePermissionCard(
-          draft: session.draft.text,
-          onContinue: { Task { await dictation.confirmPermissionPrompt() } },
-          onType: {
-            dictation.typeInstead()
-            focus = (focus ?? 0) + 1
-          }
-        )
-      } else if dictation.awaitingNetworkFallback {
-        VoiceServiceFallbackCard(
-          draft: session.draft.text,
-          onContinue: { Task { await dictation.confirmNetworkFallback() } },
-          onType: {
-            dictation.typeInstead()
-            focus = (focus ?? 0) + 1
-          }
-        )
-      } else {
-        switch dictation.state.phase {
-        case .idle, .requestingPermission:
-          VoicePermissionCard(draft: "", onContinue: nil, onType: nil)
-        case .listening:
+      .padding(.horizontal, 16)
+      .padding(.top, isListeningFooterVisible ? 10 : 16)
+      // Keep extra bottom padding in review and editing states so the action row
+      // stays clear of the keyboard when scrolled.
+      .padding(.bottom, isListeningFooterVisible ? 10 : 40)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .accessibilityIdentifier("reader-sheet-scroll")
+    .scrollBounceBehavior(.basedOnSize)
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if isListeningFooterVisible {
+        VStack(alignment: .leading, spacing: 2) {
           if dictation.isFinishing {
             VoiceFinishingBanner()
           } else {
             wave
           }
-          HStack(spacing: 9) {
-            Button("Stop & edit") {
-              Task {
-                if await dictation.stop() {
-                  focus = (focus ?? 0) + 1
-                }
-              }
-            }
-            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
-            Button("Send now") {
-              Task {
-                guard await dictation.stop(requireTranscript: true) else { return }
-                session.draft.update(dictation.state.text)
-                if session.draft.query != nil {
-                  focus = (focus ?? 0) + 1
-                  return
-                }
-                await session.send()
-              }
-            }
-            .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-            .disabled(!hasPartialSpeech)
-          }
-          .disabled(dictation.isFinishing)
-        case .review:
-          if let query = session.draft.query {
-            HStack(spacing: 8) {
-              Text(query.isEmpty
-                   ? "Pick a mention above, or keep @ as text."
-                   : "Pick a mention for @\(query) above, or keep it as text.")
-                .font(.oa(13))
-                .foregroundStyle(OA.text2)
-              Spacer(minLength: 4)
-              Button("Keep as text") {
-                session.draft.update(session.draft.text + " ")
-              }
-              .font(.oa(13, .semibold))
-              .foregroundStyle(OA.accentFg)
-              .contentShape(OAHitArea(minimum: 44))
-              .buttonStyle(.plain)
-            }
-          } else if let notice = dictation.state.notice {
-            VoiceReviewBanner(kind: dictation.noticeKind, message: notice)
-          } else {
-            Text("Check your transcript before sending.")
-              .font(.oa(13))
-              .foregroundStyle(OA.text2)
-          }
-          HStack(spacing: 9) {
-            record
-            Button(session.threadID == nil ? "Send comment" : "Send reply") { Task { await session.send() } }
-              .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-              .disabled(session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        session.draft.query != nil)
-          }
-        case .denied:
-          failure(deniedMessage, denied: true)
-        case .failed(let reason):
-          failure(reason, denied: false)
+          ComposerNotifyRow(session: session, style: .standalone)
+          errorBanner
+          listeningActions
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(OA.surface)
+        .overlay(alignment: .top) { OAHairline() }
       }
     }
-    // Offset NativeReader's `-16pt` sheet bottom padding so the action row
-    // stays completely clear of the keyboard in review and editing states.
-    .padding(.bottom, 16)
     .task { await dictation.prepare(base: session.draft.text) }
     .onChange(of: dictation.state.text) { _, value in session.draft.update(value) }
     .onChange(of: scenePhase) { _, phase in
@@ -773,6 +852,33 @@ struct NativeVoiceComposer: View {
     .onDisappear { _ = dictation.cancel() }
   }
 
+  private var listeningActions: some View {
+    HStack(spacing: 9) {
+      Button("Stop & edit") {
+        Task {
+          if await dictation.stop() {
+            focus = (focus ?? 0) + 1
+          }
+        }
+      }
+      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
+      Button("Send now") {
+        Task {
+          guard await dictation.stop(requireTranscript: true) else { return }
+          session.draft.update(dictation.state.text)
+          if session.draft.query != nil {
+            focus = (focus ?? 0) + 1
+            return
+          }
+          await session.send()
+        }
+      }
+      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
+      .disabled(!hasPartialSpeech || session.isUpdatingRecipients || session.hasUnresolvedReplyTarget || session.reader.sending)
+    }
+    .disabled(dictation.isFinishing)
+  }
+
   private var transcriptBox: some View {
     let activeSpeech = dictation.state.isListening && hasPartialSpeech && !dictation.isFinishing
     let borderColor: Color = activeSpeech
@@ -801,8 +907,8 @@ struct NativeVoiceComposer: View {
         }
       }
     }
-    .padding(dictation.state.phase == .review ? 10 : 13)
-    .frame(height: dictation.state.phase == .review ? 76 : 104)
+    .padding(dictation.state.phase == .review || isListeningFooterVisible ? 10 : 13)
+    .frame(height: dictation.state.phase == .review ? 76 : (isListeningFooterVisible ? 72 : 104))
     .background(OA.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(borderColor, lineWidth: borderWidth))
   }
@@ -870,20 +976,22 @@ struct NativeVoiceComposer: View {
         .accessibilityHidden(true)
       Text("Listening \u{00B7} \(dictation.state.elapsedLabel)").font(.oa(15, .semibold)).monospacedDigit()
       Spacer()
-      let heights: [Double] = LaunchOptions.demoMode ? [8,14,9,24,16,32,28,12,22,10,26,14,6] : dictation.state.barHeights
+      let heights: [Double] = LaunchOptions.demoMode ? [7,12,8,20,14,26,22,10,18,9,22,12,6] : dictation.state.barHeights
       HStack(spacing: 3) {
         ForEach(heights.indices, id: \.self) { i in
-          Capsule().frame(width: 3, height: reduceMotion ? 14 : heights[i])
+          Capsule().frame(width: 3, height: reduceMotion ? 14 : min(heights[i], 26.0))
         }
       }
+      .frame(height: 26)
       .oaAnimation(.easeOut(duration: 0.12), value: heights)
       .accessibilityHidden(true)
     }
     .padding(.horizontal, 12)
-    .frame(minHeight: 53)
+    .frame(minHeight: 42)
     .foregroundStyle(OA.accentFg)
     .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("voice-listening-indicator")
     .accessibilityLabel(hasPartialSpeech ? "Listening, \(dictation.state.elapsedLabel), receiving speech" : "Listening, \(dictation.state.elapsedLabel)")
   }
 }

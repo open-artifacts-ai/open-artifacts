@@ -23,7 +23,7 @@ extension DemoDataSource: ReaderCommentSource {
 
   public func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?) async throws -> PostedComment {
     let now = DemoFixtures.iso(Date())
-    let comment = Comment(id: UUID().uuidString, body: draft.text, author: .init(kind: .user, name: "You"),
+    let comment = Comment(id: UUID().uuidString, body: draft.text, author: .init(kind: .user, name: "You", me: true),
                           createdAt: now)
     if let thread {
       guard let i = threadsByArtifact[artifactId]?.firstIndex(where: { $0.id == thread }),
@@ -32,7 +32,29 @@ extension DemoDataSource: ReaderCommentSource {
         comments: old.comments + [comment], quote: old.anchor?.quote, agents: old.agents)
       return .reply(comment)
     }
-    let created = CommentThread(id: UUID().uuidString, createdAt: now, comments: [comment], quote: quote)
+    let agents: [ThreadAgent]
+    if !draft.mentionedAgentKeys.isEmpty {
+      agents = draft.recipients.compactMap { target in
+        guard let key = target.key else { return nil }
+        return ThreadAgent(
+          key: key, name: target.name, hosted: target.hosted, linked: target.linked,
+          product: target.product, appKind: target.appKind, animal: target.animal,
+          owner: target.owner, machine: target.machine, canRemove: true
+        )
+      }
+    } else if draft.resolvedNotifyPageAgent != false,
+              let pageAgent = artifacts.first(where: { $0.id == artifactId })?.pageAgent,
+              let key = pageAgent.key {
+      agents = [ThreadAgent(
+        key: key, name: pageAgent.name, hosted: pageAgent.hosted, linked: pageAgent.linked,
+        product: pageAgent.product, appKind: pageAgent.appKind, animal: pageAgent.animal,
+        owner: pageAgent.owner, machine: pageAgent.machine, canRemove: true
+      )]
+    } else {
+      agents = []
+    }
+    let created = CommentThread(id: UUID().uuidString, createdAt: now, comments: [comment],
+                                quote: quote, agents: agents)
     threadsByArtifact[artifactId, default: []].insert(created, at: 0)
     return .thread(created)
   }
@@ -67,7 +89,11 @@ extension DemoFixtures {
         Comment(id: "source", body: "Can you add a source for the renewal rate?", author: product, createdAt: ago(5)),
         Comment(id: "appendix", body: "The December cohort is in the appendix.", author: design, createdAt: ago(3)),
         Comment(id: "link", body: "Let’s link it from this paragraph.", author: product, createdAt: ago(1))
-      ], quote: quote),
+      ], quote: quote, agents: [
+        ThreadAgent(key: MentionTarget.hostedAssistantKey, name: "Assistant", hosted: true, canRemove: true),
+        ThreadAgent(key: "role:product", name: "Product", product: "Claude Code",
+                    animal: .init(id: "panda", color: 1), canRemove: true)
+      ]),
       CommentThread(id: "arr", createdAt: ago(5), comments: [
         Comment(id: "headline", body: "", author: product, createdAt: ago(5), ask: ask)
       ]),

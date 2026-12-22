@@ -381,4 +381,22 @@ struct ReaderCommentTests {
     #expect(t.requests[3].url.path == "/api/v1/artifacts/a/comments/t1/agents/hosted:assistant")
     #expect(t.requests[3].body == nil)
   }
+
+  @MainActor @Test func readerModelLoadsSummaryPageAgentAndDemoSubmitRespectsOptOut() async throws {
+    let source = DemoDataSource(scenario: .nativeReader("m1-reader"))
+    let reader = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: source)
+    await reader.load()
+    #expect(reader.pageAgent?.key == MentionTarget.hostedAssistantKey)
+    #expect(reader.pageAgent?.name == "Assistant")
+
+    let quiet = CommentDraft("Quiet demo note", notifyPageAgent: false)
+    #expect(await reader.post(quiet, quote: nil, replyTo: nil))
+    let quietThread = try #require(reader.threads.first)
+    #expect(quietThread.agents?.isEmpty == true)
+
+    let loud = CommentDraft("Loud demo note", notifyPageAgent: true)
+    #expect(await reader.post(loud, quote: nil, replyTo: nil))
+    let loudThread = try #require(reader.threads.first)
+    #expect(loudThread.agents?.map(\.key) == [MentionTarget.hostedAssistantKey])
+  }
 }

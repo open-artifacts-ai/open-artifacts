@@ -30,6 +30,13 @@ final class ReaderConversation {
     var sending: Bool
   }
 
+  struct FailedAgentUpdate: Equatable, Sendable {
+    let threadID: String
+    let agentKey: String
+    let agentName: String
+    let removed: Bool
+  }
+
   let reader: ReaderModel
   var sheet: Sheet?
   var filter: ReaderThreadFilter = .all
@@ -52,8 +59,19 @@ final class ReaderConversation {
   var reselecting = false
   var hasSelection = false
   var composerEditing = false
+  var updatingAgentKey: String?
+  var failedAgentUpdate: FailedAgentUpdate?
+  var reloadingRecipients = false
   var retry = 0
   var focus = 0
+
+  var isUpdatingRecipients: Bool { updatingAgentKey != nil }
+  /// True when replying to a thread whose recipient list has not resolved yet
+  /// (e.g. `loadComments()` failed or omitted that thread). Posting is blocked until resolved.
+  var hasUnresolvedReplyTarget: Bool {
+    guard let threadID else { return false }
+    return thread(threadID) == nil
+  }
   private(set) var savedDrafts: [DraftKey: CommentDraft] = [:]
   @ObservationIgnored private var inlineGraceTask: Task<Void, Never>?
   @ObservationIgnored var onInlineCommit: (() -> Void)?
@@ -114,6 +132,7 @@ final class ReaderConversation {
       returnTo = sheet
     }
     review = nil
+    failedAgentUpdate = nil
     reader.clearError()
     threadID = thread
     self.quote = quote ?? self.thread(thread)?.anchor?.quote
@@ -126,6 +145,7 @@ final class ReaderConversation {
 
   func cancel(preserveDraft: Bool = true) {
     reader.clearError()
+    failedAgentUpdate = nil
     composerEditing = false
     if sheet == .voice, let beforeVoice {
       draft = beforeVoice
@@ -156,6 +176,7 @@ final class ReaderConversation {
       saveDraftIfNeeded()
     }
     reader.clearError()
+    failedAgentUpdate = nil
     notice = nil
     composerEditing = false
     beforeVoice = nil
@@ -233,7 +254,9 @@ final class ReaderConversation {
   }
 
   func send() async {
-    guard review == nil, await reader.post(draft, quote: quote, replyTo: threadID) else { return }
+    guard review == nil, !isUpdatingRecipients, !hasUnresolvedReplyTarget,
+          await reader.post(draft, quote: quote, replyTo: threadID) else { return }
+    failedAgentUpdate = nil
     savedDrafts.removeValue(forKey: currentDraftKey)
     draft = CommentDraft()
     quote = nil
@@ -242,6 +265,43 @@ final class ReaderConversation {
     scrollToReply = thread(threadID)?.comments.last?.id
     sheet = threadID.map(Sheet.thread) ?? .comments
     threadID = nil
+  }
+
+  func toggleThreadAgent(key: String, name: String, in threadID: String, currentlyNotified: Bool) async {
+    guard !isUpdatingRecipients, let thread = thread(threadID) else { return }
+    let nextRemoved = currentlyNotified
+    updatingAgentKey = key
+    failedAgentUpdate = nil
+    defer { updatingAgentKey = nil }
+    let ok = await reader.setThreadAgent(key, in: thread, removed: nextRemoved)
+    if !ok {
+      failedAgentUpdate = FailedAgentUpdate(
+        threadID: threadID,
+        agentKey: key,
+        agentName: name,
+        removed: nextRemoved
+      )
+    }
+  }
+
+  func retryFailedAgentUpdate() async {
+    guard let failed = failedAgentUpdate, !isUpdatingRecipients, let thread = thread(failed.threadID) else { return }
+    updatingAgentKey = failed.agentKey
+    defer { updatingAgentKey = nil }
+    let ok = await reader.setThreadAgent(failed.agentKey, in: thread, removed: failed.removed)
+    if ok {
+      failedAgentUpdate = nil
+    }
+  }
+
+  func reloadRecipients() async {
+    guard !reloadingRecipients, !reader.offline else { return }
+    reloadingRecipients = true
+    defer { reloadingRecipients = false }
+    await reader.loadComments()
+    if let threadID, quote == nil {
+      quote = thread(threadID)?.anchor?.quote
+    }
   }
 
   func loadDirectory(_ query: String) async {
@@ -490,6 +550,7 @@ struct ReaderSurface<Canvas: View>: View {
           session.undoInlineChoice()
         }
         session.notice = nil
+        session.failedAgentUpdate = nil
         model.clearError()
       }
       guard let nextSheet else { return }
@@ -584,32 +645,44 @@ struct ReaderSurface<Canvas: View>: View {
           .background(OA.surface)
           .overlay(alignment: .bottom) { OAHairline() }
       }
-      ScrollViewReader { proxy in
-        ScrollView {
-          panel(sheet)
-            .padding(.horizontal, 16)
-            .padding(.top, sheet == .comments && session.inlineGrace != nil ? 10 : 16)
-            .padding(.bottom, 24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+      if sheet == .voice {
+        NativeVoiceComposer(
+          session: session,
+          header: { voiceSheetContext },
+          errorBanner: { sheetErrorRow(for: .voice) }
+        )
+        .disabled(model.sending && !session.isUpdatingRecipients)
+        .onChange(of: model.actionError) { _, error in
+          if let error { UIAccessibility.post(notification: .announcement, argument: error) }
         }
-        .accessibilityIdentifier("reader-sheet-scroll")
-        .scrollBounceBehavior(.basedOnSize)
-        .onChange(of: session.scrollToReply, initial: true) { _, target in
-          if let target {
-            proxy.scrollTo(target, anchor: .bottom)
-            session.scrollToReply = nil
+      } else {
+        ScrollViewReader { proxy in
+          ScrollView {
+            panel(sheet)
+              .padding(.horizontal, 16)
+              .padding(.top, sheet == .comments && session.inlineGrace != nil ? 10 : 16)
+              .padding(.bottom, 24)
+              .frame(maxWidth: .infinity, alignment: .leading)
           }
-        }
-        .onChange(of: session.highlightedThreadID, initial: true) { _, target in
-          if session.sheet == .comments, let target {
-            proxy.scrollTo(target, anchor: .center)
-            session.highlightedThreadID = nil
+          .accessibilityIdentifier("reader-sheet-scroll")
+          .scrollBounceBehavior(.basedOnSize)
+          .onChange(of: session.scrollToReply, initial: true) { _, target in
+            if let target {
+              proxy.scrollTo(target, anchor: .bottom)
+              session.scrollToReply = nil
+            }
           }
-        }
-        .onChange(of: session.sheet) { _, nextSheet in
-          if nextSheet == .comments, let target = session.highlightedThreadID {
-            proxy.scrollTo(target, anchor: .center)
-            session.highlightedThreadID = nil
+          .onChange(of: session.highlightedThreadID, initial: true) { _, target in
+            if session.sheet == .comments, let target {
+              proxy.scrollTo(target, anchor: .center)
+              session.highlightedThreadID = nil
+            }
+          }
+          .onChange(of: session.sheet) { _, nextSheet in
+            if nextSheet == .comments, let target = session.highlightedThreadID {
+              proxy.scrollTo(target, anchor: .center)
+              session.highlightedThreadID = nil
+            }
           }
         }
       }
@@ -631,6 +704,37 @@ struct ReaderSurface<Canvas: View>: View {
     }
   }
 
+  @ViewBuilder private var voiceSheetContext: some View {
+    let title = session.threadID == nil ? "Voice comment" : "Voice reply"
+    header(title, close: "Cancel") {
+      if session.beforeVoice != nil {
+        session.cancel(preserveDraft: true)
+      } else if session.hasUnsavedDraft {
+        confirmDiscardDraft = true
+      } else {
+        session.cancel(preserveDraft: false)
+      }
+    }
+    if let quote = session.quote {
+      if session.review == .staleQuote { ActionNote("From v\(quote.version)") }
+      quoteHeader(quote)
+    }
+    if session.review != nil { ReviewAnchor(session: session, selection: selection) }
+  }
+
+  @ViewBuilder private func sheetErrorRow(for sheet: ReaderConversation.Sheet) -> some View {
+    if let error = session.notice ?? model.actionError {
+      HStack(spacing: 8) {
+        Text(error)
+          .font(.oa(14))
+          .foregroundStyle(OA.danger)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityLabel("Error. " + error)
+        retryControl(for: sheet)
+      }
+    }
+  }
+
   @ViewBuilder private func panel(_ sheet: ReaderConversation.Sheet) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       switch sheet {
@@ -641,15 +745,12 @@ struct ReaderSurface<Canvas: View>: View {
       case .decision(let id):
         if let ask = session.pending(id)?.card ?? model.openAsks.first(where: { $0.id == id }) { decision(ask) }
         else { comments }
-      case .compose, .voice:
+      case .compose:
         let reply = session.thread(session.threadID)
         let name = reply?.comments.first?.author.name
-        let title = sheet == .voice ? (session.threadID == nil ? "Voice comment" : "Voice reply")
-          : name.map { "Reply to " + $0 } ?? (session.quote == nil ? "Page comment" : "New comment")
+        let title = name.map { "Reply to " + $0 } ?? (session.quote == nil ? "Page comment" : "New comment")
         header(title, close: "Cancel") {
-          if sheet == .voice && session.beforeVoice != nil {
-            session.cancel(preserveDraft: true)
-          } else if session.hasUnsavedDraft {
+          if session.hasUnsavedDraft {
             confirmDiscardDraft = true
           } else {
             session.cancel(preserveDraft: false)
@@ -660,25 +761,14 @@ struct ReaderSurface<Canvas: View>: View {
           quoteHeader(quote)
         }
         if session.review != nil { ReviewAnchor(session: session, selection: selection) }
-        if sheet == .voice {
-          NativeVoiceComposer(session: session)
-        } else {
-          if let root = reply?.comments.first { ReaderMessage(comment: root) }
-          MentionComposer(session: session, canUseVoice: model.canUseVoiceComments)
-        }
+        if let root = reply?.comments.first { ReaderMessage(comment: root) }
+        MentionComposer(session: session, canUseVoice: model.canUseVoiceComments)
+      case .voice:
+        EmptyView()
       }
-      if let error = session.notice ?? model.actionError {
-        HStack(spacing: 8) {
-          Text(error)
-            .font(.oa(14))
-            .foregroundStyle(OA.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Error. " + error)
-          retryControl(for: sheet)
-        }
-      }
+      sheetErrorRow(for: sheet)
     }
-    .disabled(model.sending)
+    .disabled(model.sending && !session.isUpdatingRecipients)
     .onChange(of: model.actionError) { _, error in
       if let error { UIAccessibility.post(notification: .announcement, argument: error) }
     }
@@ -688,10 +778,14 @@ struct ReaderSurface<Canvas: View>: View {
     if model.actionError != nil {
       switch sheet {
       case .compose:
-        if session.review == nil && session.hasUnsavedDraft && session.draft.query == nil {
+        if session.failedAgentUpdate != nil {
+          Button("Retry") { Task { await session.retryFailedAgentUpdate() } }
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .disabled(model.sending || session.isUpdatingRecipients)
+        } else if session.review == nil && session.hasUnsavedDraft && session.draft.query == nil && !session.hasUnresolvedReplyTarget {
           Button("Retry") { Task { await session.send() } }
             .buttonStyle(OAButtonStyle(minimumHitSize: 44))
-            .disabled(model.sending)
+            .disabled(model.sending || session.isUpdatingRecipients || session.hasUnresolvedReplyTarget)
         }
       case .decision(let id):
         if let card = model.openAsks.first(where: { $0.id == id }), let choice = session.choice {
@@ -704,7 +798,11 @@ struct ReaderSurface<Canvas: View>: View {
           .disabled(model.sending)
         }
       case .thread(let id):
-        if let thread = session.thread(id), model.canWriteComments {
+        if session.failedAgentUpdate != nil {
+          Button("Retry") { Task { await session.retryFailedAgentUpdate() } }
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .disabled(model.sending || session.isUpdatingRecipients)
+        } else if let thread = session.thread(id), model.canWriteComments {
           Button("Retry") { Task { await model.toggleResolved(thread) } }
             .buttonStyle(OAButtonStyle(minimumHitSize: 44))
             .disabled(model.sending)
@@ -716,7 +814,11 @@ struct ReaderSurface<Canvas: View>: View {
             .disabled(model.sending)
         }
       case .voice:
-        EmptyView()
+        if session.failedAgentUpdate != nil {
+          Button("Retry") { Task { await session.retryFailedAgentUpdate() } }
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .disabled(model.sending || session.isUpdatingRecipients)
+        }
       }
     }
   }
@@ -1107,6 +1209,9 @@ struct ReaderSurface<Canvas: View>: View {
         .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
       }
     } else if model.canWriteComments {
+      if thread.agents?.isEmpty == false {
+        ComposerNotifyRow(session: session, threadOverride: thread, style: .standalone)
+      }
       HStack(spacing: 8) {
         if model.canUseVoiceComments {
           Button { session.begin(voice: true, thread: thread.id) } label: {
