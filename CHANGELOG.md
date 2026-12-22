@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.617.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.1...v0.617.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ai:** accept equivalent Slides inputs and bound rejected retries ([#5642](https://github.com/open-artifacts-ai/open-artifacts/issues/5642)) ([ee65d62](https://github.com/open-artifacts-ai/open-artifacts/commit/ee65d62cff5d256ab9e97049a6d66db3e7d54b47))
+
 ## [0.617.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.0...v0.617.1) (2026-12-22)
 
 
