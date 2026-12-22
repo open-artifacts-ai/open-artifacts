@@ -508,6 +508,55 @@ public struct Comment: Sendable, Codable, Equatable, Identifiable {
   }
 }
 
+public struct ThreadAgent: Sendable, Codable, Equatable, Identifiable {
+  public let key: String
+  public let name: String
+  public let hosted: Bool?
+  public let linked: Bool?
+  public let product: String?
+  public let appKind: String?
+  public let animal: MentionTarget.Animal?
+  public let owner: String?
+  public let session: String?
+  public let machine: String?
+  public let canRemove: Bool
+  public let canMute: Bool?
+  public let muted: Bool?
+  public internal(set) var removed: Bool?
+
+  public var id: String { key }
+  public var isHostedAssistant: Bool { hosted == true || key == MentionTarget.hostedAssistantKey }
+  public var isNotified: Bool { removed != true }
+
+  enum CodingKeys: String, CodingKey {
+    case key, name, hosted, linked, product, appKind, animal
+    case owner = "for"
+    case session, machine, canRemove, canMute, muted, removed
+  }
+
+  public init(
+    key: String, name: String, hosted: Bool? = nil, linked: Bool? = nil,
+    product: String? = nil, appKind: String? = nil, animal: MentionTarget.Animal? = nil,
+    owner: String? = nil, session: String? = nil, machine: String? = nil,
+    canRemove: Bool = false, canMute: Bool? = nil, muted: Bool? = nil, removed: Bool? = nil
+  ) {
+    self.key = key
+    self.name = name
+    self.hosted = hosted
+    self.linked = linked
+    self.product = product
+    self.appKind = appKind
+    self.animal = animal
+    self.owner = owner
+    self.session = session
+    self.machine = machine
+    self.canRemove = canRemove
+    self.canMute = canMute
+    self.muted = muted
+    self.removed = removed
+  }
+}
+
 public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
   public let id: String
   public let status: String
@@ -517,9 +566,12 @@ public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
   public let resolvedAt: String?
   /** The first comment is the root. */
   public internal(set) var comments: [Comment]
+  /** #2035: participating agents that replies in this thread reach. */
+  public internal(set) var agents: [ThreadAgent]?
 
   public init(id: String, status: String = "open", createdAt: String, comments: [Comment],
-              quote: ReaderQuote? = nil, resolvedBy: Author? = nil, resolvedAt: String? = nil) {
+              quote: ReaderQuote? = nil, resolvedBy: Author? = nil, resolvedAt: String? = nil,
+              agents: [ThreadAgent]? = nil) {
     anchor = quote.map(ThreadAnchor.init)
     self.resolvedBy = resolvedBy
     self.resolvedAt = resolvedAt
@@ -527,6 +579,7 @@ public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
     self.status = status
     self.createdAt = createdAt
     self.comments = comments
+    self.agents = agents
   }
 }
 

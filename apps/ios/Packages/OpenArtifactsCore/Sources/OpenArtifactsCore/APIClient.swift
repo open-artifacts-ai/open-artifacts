@@ -234,8 +234,14 @@ public actor APIClient {
 
   /// Start a page-level note thread.
   public func addNote(artifactId: String, body: String) async throws {
+    try await addNote(artifactId: artifactId, body: body, notifyPageAgent: nil)
+  }
+
+  /// Start a page-level note thread, optionally opting out of notifying the page agent (`notifyPageAgent: false`).
+  public func addNote(artifactId: String, body: String, notifyPageAgent: Bool?) async throws {
     let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments"
-    let payload: [String: Any] = ["anchor": ["kind": "note"], "body": body]
+    var payload: [String: Any] = ["anchor": ["kind": "note"], "body": body]
+    if notifyPageAgent == false { payload["notifyPageAgent"] = false }
     _ = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(payload))
   }
 
