@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.621.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.620.2...v0.621.0) (2026-12-22)
+
+
+### Features
+
+* **mcp:** align MCP tool descriptions, annotations, and schemas for connector directories ([#5661](https://github.com/open-artifacts-ai/open-artifacts/issues/5661)) ([#5667](https://github.com/open-artifacts-ai/open-artifacts/issues/5667)) ([17961fc](https://github.com/open-artifacts-ai/open-artifacts/commit/17961fc7e0c9da84adfa75ddb1ab5d1ecf9b5667))
+
 ## [0.620.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.620.1...v0.620.2) (2026-12-22)
 
 
