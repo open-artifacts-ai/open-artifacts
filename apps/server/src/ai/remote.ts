@@ -19,6 +19,7 @@ import {
 } from "../auth/config.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { isReservedHeader } from "./connector-headers.js";
 import { connectorUrl, guardedFetch } from "./ssrf.js";
 
 export type OAuthTokens = {
@@ -109,8 +110,6 @@ export type Invocation = {
   access: "read" | "write";
 };
 const encoder = new TextEncoder();
-const fields =
-  /^(?:authorization|host|cookie|set-cookie|origin|referer|forwarded|x-forwarded-.*|proxy-.*|cf-.*|sec-.*|connection|transfer-encoding|content-.*|accept|upgrade|te|trailer|mcp-.*)$/i;
 export class RemoteClient {
   constructor(
     private env: Env,
@@ -143,7 +142,7 @@ export class RemoteClient {
     input: Pick<ConnectorTestInput, "customHeaders" | "bearerToken">,
   ) {
     const { bearerToken, customHeaders = {} } = input;
-    if (Object.keys(customHeaders).some((k) => fields.test(k)))
+    if (Object.keys(customHeaders).some(isReservedHeader))
       throw new ApiError("validation_error", "Unsupported custom header.");
     return new CompactEncrypt(
       encoder.encode(JSON.stringify({ customHeaders, bearerToken })),

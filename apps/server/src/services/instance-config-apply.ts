@@ -41,7 +41,7 @@ import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { userActor } from "./audit.js";
 import { loginSettings, soloPlan } from "./login.js";
-import { changeLoginDomains } from "./login-change.js";
+import { changeLoginDomains, platformLoginDomains } from "./login-change.js";
 import {
   inviteMemberOutcome,
   listMembers,
@@ -217,6 +217,23 @@ async function requireHostedAiBillingEnabled(
       "not_found",
       "AI billing settings are not enabled on this instance.",
     );
+  }
+}
+
+/** The feature an operation belongs to is on, checked apart from its target. */
+export async function requireConfigFeature(
+  env: Env,
+  user: Member,
+  operation: string,
+): Promise<void> {
+  switch (operation) {
+    case CONFIG_OP.SPACES_CREATE:
+    case CONFIG_OP.SPACES_UPDATE:
+    case CONFIG_OP.SPACES_SET_MEMBER:
+    case CONFIG_OP.SPACES_REMOVE_MEMBER:
+      return requireSpaces(env);
+    case CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD:
+      return requireHostedAiBillingEnabled(env, user);
   }
 }
 
@@ -608,7 +625,7 @@ export async function validateAndComputeDiff(
       const current = await loginSettings(env, user.id, null, plan);
       // Assistant turns hold no login gate, so whether the platform can apply
       // it now is checked when the owner approves, in their own request.
-      if (env.HOSTED !== "1")
+      if (!platformLoginDomains(env))
         throw new ApiError(
           "bad_request",
           "Sign-in domains on this instance are set by its server configuration.",

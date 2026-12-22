@@ -16,9 +16,15 @@ import {
   SECRET_FIELD_NAMES_LOWER,
 } from "@oa/shared";
 import { assistant } from "../ai/assistant-stub.js";
+import { isReservedHeader } from "../ai/connector-headers.js";
 import { getAiCreditsView } from "../ai/credits.js";
 import { connectorUrl } from "../ai/ssrf.js";
-import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
+import {
+  callerOf,
+  capOfCaller,
+  planOfMember,
+  suspendedMember,
+} from "../auth/authz.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { insertSystemAsks, systemRows } from "../db/system-asks.js";
@@ -41,6 +47,8 @@ import {
   connectorDiff,
   ownConnector,
 } from "./instance-config-diff.js";
+import { loginSettings, soloPlan } from "./login.js";
+import { platformLoginDomains } from "./login-change.js";
 import { listMembers, settingsView } from "./members.js";
 import { getPrefs } from "./notification-prefs.js";
 import { listSpaces, spacesOn } from "./spaces.js";
@@ -348,6 +356,13 @@ export async function inspectInstanceConfig(
       }
       const view = await settingsView(env, spacesOn(env));
       const canManage = orgCan(user, "settings.manage", { cap, read: false });
+      const plan = planOfMember(user);
+      const login =
+        platformLoginDomains(env) &&
+        !soloPlan(plan) &&
+        orgCan(user, "login.manage", { cap })
+          ? await loginSettings(env, user.id, null, plan)
+          : null;
       return {
         section: "sharing",
         data: {
@@ -356,12 +371,17 @@ export async function inspectInstanceConfig(
           ...(canManage
             ? { outsideSharing: view.outsideSharing ?? false }
             : {}),
+          ...(login
+            ? { allowedDomains: login.domains, autoJoin: login.autoJoin }
+            : {}),
         },
-        patchableKeys: canManage
-          ? orgCan(user, "outside.manage", { cap })
-            ? ["defaultVisibility", "outsideSharing"]
-            : ["defaultVisibility"]
-          : [],
+        patchableKeys: [
+          ...(canManage ? ["defaultVisibility"] : []),
+          ...(canManage && orgCan(user, "outside.manage", { cap })
+            ? ["outsideSharing"]
+            : []),
+          ...(login ? ["allowedDomains", "autoJoin"] : []),
+        ],
       };
     }
     case "billing": {
@@ -604,6 +624,12 @@ export async function manageConnectors(
         throw new ApiError(
           "bad_request",
           "Provide headerName with authType 'header' only. Never send the key itself.",
+        );
+      }
+      if (input.headerName && isReservedHeader(input.headerName)) {
+        throw new ApiError(
+          "bad_request",
+          "A connector cannot set that header. Use authType 'bearer' for an Authorization token, or the API key header the server documents.",
         );
       }
       // Strict SSRF validation before staging any handoff.
@@ -941,6 +967,10 @@ export async function completeConnectorHandoff(
         ? "Enter the API key to complete this connector setup."
         : "This connector does not use custom headers.",
     );
+  }
+  // The connector store refuses these too, but only after the link is spent.
+  if (headers.some(([name]) => isReservedHeader(name))) {
+    throw new ApiError("validation_error", "Unsupported custom header.");
   }
   const claimed = await stmt(
     env.DB,

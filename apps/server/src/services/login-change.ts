@@ -11,6 +11,9 @@ import { firstUnproven, loginEditable, soloPlan } from "./login.js";
 import { applyLoginChange } from "./login-apply.js";
 import { ensureSeatLimit, setSeatLimit } from "./seat-limit.js";
 
+/** Whether sign-in domains are a setting here; self-host has server config. */
+export const platformLoginDomains = (env: Env): boolean => env.HOSTED === "1";
+
 /** Every domain must be the verified Workspace domain `hd` (#2520). */
 export function requireProvenDomains(
   domains: readonly string[],

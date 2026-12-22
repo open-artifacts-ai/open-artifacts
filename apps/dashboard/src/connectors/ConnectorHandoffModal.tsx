@@ -246,7 +246,9 @@ export function ConnectorHandoffModal({
     }
     if (credential) {
       const trimmed = secret.trim();
-      if (!trimmed || !/^[!-~]+$/.test(trimmed)) {
+      // A header may hold a prefix and a space ("Token abc"). A token may not.
+      const valid = handoff.authType === "header" ? /^[ -~]+$/ : /^[!-~]+$/;
+      if (!valid.test(trimmed)) {
         clearSecret();
         setErrorText("Enter a valid credential to continue.");
         setState("invalid");

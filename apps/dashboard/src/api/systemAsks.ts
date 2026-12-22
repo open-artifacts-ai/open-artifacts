@@ -108,6 +108,15 @@ export function normalizeAssertionForSchema(
   return out;
 }
 
+/** This site's login step from a `reauth_required` refusal, else null. */
+export function reauthUrlOf(err: unknown): string | null {
+  if (!(err instanceof ApiClientError) || err.code !== "reauth_required")
+    return null;
+  return sameOriginUrl(
+    (err.details as { reauthUrl?: unknown } | undefined)?.reauthUrl,
+  );
+}
+
 /**
  * Result of executing the real browser WebAuthn assertion ceremony against
  * `POST /api/v1/me/system-asks/:id/challenge`. Never spoofs an assertion.
@@ -175,12 +184,7 @@ export async function obtainSystemAskPasskeyAssertion(
           status: err.status,
         };
       }
-      const reauthUrl =
-        err.code === "reauth_required"
-          ? sameOriginUrl(
-              (err.details as { reauthUrl?: unknown } | undefined)?.reauthUrl,
-            )
-          : null;
+      const reauthUrl = reauthUrlOf(err);
       return {
         ok: false,
         reason: "error",

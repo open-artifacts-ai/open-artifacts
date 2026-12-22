@@ -11,6 +11,7 @@ import { qk } from "../api/queries";
 import {
   fetchSystemAsk,
   obtainSystemAskPasskeyAssertion,
+  reauthUrlOf,
   submitSystemAskAnswer,
 } from "../api/systemAsks";
 import { useMePassiveQuery } from "../api/useFlag";
@@ -380,7 +381,11 @@ export function InstanceConfigAskCard({
       refreshInbox();
     } catch (err) {
       if (abortRef.current !== ac) return;
-      if (err instanceof ApiClientError && err.status !== 0) {
+      const reauthUrl = reauthUrlOf(err);
+      if (reauthUrl) {
+        // The login aged out while the passkey prompt was open.
+        window.location.assign(reauthUrl);
+      } else if (err instanceof ApiClientError && err.status !== 0) {
         if (err.code === "no_passkey" || err.code === "passkey_cooling") {
           setDetail(err.message);
           setState("missing");

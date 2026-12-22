@@ -1,4 +1,5 @@
 import {
+  AI_CONNECTORS_FLAG,
   CONFIG_OP,
   type ConnectorSummary,
   type InstanceConfigDiff,
@@ -6,9 +7,16 @@ import {
 } from "@oa/shared";
 import type { z } from "zod";
 import { assistant } from "../ai/assistant-stub.js";
+import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
-import { validateAndComputeDiff } from "./instance-config-apply.js";
+import {
+  assertCanPerformConfigOperation,
+  requireConfigFeature,
+  validateAndComputeDiff,
+} from "./instance-config-apply.js";
 import type { configChangePayload } from "./system-ask-bindings.js";
 
 type ConfigPayload = z.infer<typeof configChangePayload>;
@@ -93,6 +101,42 @@ const stale = () =>
     "The current settings changed. Request a fresh comparison.",
   );
 
+type ConfigProposal = Pick<
+  ConfigPayload,
+  "section" | "operation" | "targetId" | "patch" | "diff" | "connectorOp"
+>;
+
+/**
+ * Whether this person may still make the change, and its feature is still on.
+ * It reads no current settings, so call it before anything that does: someone
+ * demoted since the proposal must not learn whether they moved.
+ */
+export async function requireConfigAccess(
+  env: Env,
+  user: Member,
+  p: Pick<ConfigProposal, "operation" | "patch" | "connectorOp">,
+): Promise<void> {
+  const cap = capOfCaller(callerOf(user));
+  if (p.connectorOp) {
+    const flags = await runtimeFlags(env, user, undefined, {
+      allowStale: false,
+    });
+    if (!flags[AI_CONNECTORS_FLAG])
+      throw new ApiError(
+        "not_found",
+        "Connectors are not enabled on this instance.",
+      );
+    if (!orgCan(user, "mcp.connect", { cap, suspended: suspendedMember(user) }))
+      throw new ApiError(
+        "forbidden",
+        "You do not have permission to manage connectors.",
+      );
+    return;
+  }
+  assertCanPerformConfigOperation(user, p.operation, p.patch, cap);
+  await requireConfigFeature(env, user, p.operation);
+}
+
 /**
  * An approval covers the one before/after pair on the card. Recompute it from
  * live state with the approver's current permissions and refuse if anything
@@ -101,11 +145,9 @@ const stale = () =>
 export async function assertConfigCurrent(
   env: Env,
   user: Member,
-  p: Pick<
-    ConfigPayload,
-    "section" | "operation" | "targetId" | "patch" | "diff" | "connectorOp"
-  >,
+  p: ConfigProposal,
 ): Promise<void> {
+  await requireConfigAccess(env, user, p);
   let live: InstanceConfigDiff;
   try {
     live = p.connectorOp
@@ -118,7 +160,7 @@ export async function assertConfigCurrent(
           reason: p.diff.reason,
         });
   } catch (e) {
-    // The target itself is gone.
+    // The feature is on (checked above), so what is missing is the target.
     if (e instanceof ApiError && e.code === "not_found") throw stale();
     throw e;
   }

@@ -31,7 +31,10 @@ import { receiverCanOpen } from "./agent-requests.js";
 import { checkEffectExpiry, conflict, replay } from "./ask-effect-registry.js";
 import { AskEffectRegistry } from "./ask-effects.js";
 import { busOn } from "./bus.js";
-import { assertConfigCurrent } from "./instance-config-diff.js";
+import {
+  assertConfigCurrent,
+  requireConfigAccess,
+} from "./instance-config-diff.js";
 import { loginEditable } from "./login.js";
 import { requireProvenDomains } from "./login-change.js";
 import { systemAskChallenge, verifySystemAskPick } from "./passkeys.js";
@@ -197,7 +200,9 @@ export async function challengeSystemAsk(
 ) {
   const user = await systemActor(c);
   const row = await current(c, user, id);
-  await authorize(c, user, row, true);
+  const p = await authorize(c, user, row, true);
+  // Before the login step and anything that reads current settings.
+  if (p.source === "config") await requireConfigAccess(c.env, user, p);
   const card = systemCard(row, user);
   if (card.ask.confirm !== "passkey") {
     throw new ApiError(
@@ -217,7 +222,6 @@ export async function challengeSystemAsk(
       "This confirmation has expired. Request a fresh proposal.",
     );
   }
-  const p = payloadOf(row);
   requireLoginProof(c, p);
   if (p.source === "config") await assertConfigCurrent(c.env, user, p);
   return systemAskChallenge(c.env, user.id, id, optionId, row.payloadJson);
@@ -287,7 +291,10 @@ export async function answerSystemAsk(
       "Passkey verification is required to confirm this change.",
     );
   }
-  if (!bound.cancelling) requireLoginProof(c, p);
+  if (!bound.cancelling) {
+    if (p.source === "config") await requireConfigAccess(c.env, user, p);
+    requireLoginProof(c, p);
+  }
   // A changed selection, scope, expiry or label is not an identical retry.
   // Never cache hashes of the comments themselves or a passkey assertion.
   const { assertion, ...intentBody } = body;

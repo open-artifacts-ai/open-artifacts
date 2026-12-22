@@ -18,7 +18,7 @@ import {
   planOfMember,
   publishTarget,
 } from "../auth/authz.js";
-import { can, capsReads, ownsPage } from "../auth/policy.js";
+import { can, capsReads } from "../auth/policy.js";
 import { billingOn, requireTeamPlan } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -31,6 +31,7 @@ import {
   mintHostedAiJobCaller,
   type PageProof,
   type RequestCaller,
+  titleIsOwn,
 } from "../page-reads/index.js";
 import { getSummary, publish } from "../services/artifacts.js";
 import {
@@ -182,11 +183,12 @@ async function threadContext(args: {
   ];
   return {
     lines,
-    // Only the user's own typed words on their own page are theirs.
+    // Only the user's own typed words, on a page only they could have titled,
+    // are theirs.
     untrusted:
-      !ownsPage(user, proof.artifact) ||
       ("exact" in anchor && !!anchor.exact) ||
-      recent.some((c) => !(c.me && c.typed)),
+      recent.some((c) => !(c.me && c.typed)) ||
+      !(await titleIsOwn(env, user, proof.artifact.id)),
   };
 }
 
