@@ -38,6 +38,7 @@
     "@oa/bus-daemon": "workspace:*",
     "@oa/bus-ipc": "workspace:*",
     "@oa/bus-protocol": "workspace:*",
+    "@oa/local-scan": "workspace:*",
     "@oa/shared": "workspace:*",
     "@types/node": "^22.19.0",
     "@types/ws": "^8.18.2",

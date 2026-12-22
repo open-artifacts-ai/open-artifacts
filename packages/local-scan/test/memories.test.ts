@@ -1,0 +1,416 @@
+import { symlinkSync, utimesSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { scanMemories } from "../src/index.ts";
+import { tree, write } from "./tree.ts";
+
+const NOW = new Date("2026-06-30T00:00:00Z");
+const at = "2026-06-20T10:00:00.000Z";
+const jsonl = (...rows: unknown[]) =>
+  `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`;
+const j = (...parts: string[]) => parts.join("");
+
+const claude = (text: unknown, extra: Record<string, unknown> = {}) => ({
+  type: "user",
+  timestamp: at,
+  sessionId: "s",
+  message: { role: "user", content: text },
+  ...extra,
+});
+
+/** One session file per harness, each saying one thing only it says. */
+function home(): string {
+  return tree({
+    ".claude/projects/p/a.jsonl": jsonl(
+      claude("Always use pnpm in claudeland."),
+    ),
+    ".codex/sessions/2026/06/20/r.jsonl": jsonl({
+      type: "response_item",
+      timestamp: at,
+      payload: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Never push from codexland." }],
+      },
+    }),
+    ".gemini/antigravity-cli/brain/x/.system_generated/logs/transcript.jsonl":
+      jsonl({
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        created_at: at,
+        content:
+          "<USER_REQUEST>\nPlease stop adding banners in agyland.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>never mind me</ADDITIONAL_METADATA>",
+      }),
+    ".pi/agent/sessions/d/s.jsonl": jsonl({
+      type: "message",
+      timestamp: at,
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "I prefer tabs in piland." }],
+      },
+    }),
+    ".kimi-code/sessions/w/session_1/agents/main/wire.jsonl": jsonl({
+      type: "turn.prompt",
+      time: Date.parse(at),
+      origin: { kind: "user" },
+      input: [{ type: "text", text: "Don't mock the db in kimiland." }],
+    }),
+    ".cursor/projects/p/agent-transcripts/t.jsonl": jsonl({
+      role: "user",
+      message: {
+        content: [
+          {
+            type: "text",
+            text: "<user_query>\nNever force push in cursorland.\n</user_query>",
+          },
+        ],
+      },
+    }),
+    ".gemini/tmp/h/chats/session-1.json": JSON.stringify({
+      messages: [
+        { type: "user", timestamp: at, content: "Always ask in geminiland." },
+      ],
+    }),
+    ".opentraces/traces/t.jsonl": jsonl({
+      timestamp_start: at,
+      steps: [{ role: "user", content: "Remember to lint in traceland." }],
+    }),
+  });
+}
+
+const scan = (h: string, more: Record<string, unknown> = {}) =>
+  scanMemories({ home: h, workspace: tree(), now: NOW, env: {}, ...more });
+const texts = async (h: string, more?: Record<string, unknown>) =>
+  (await scan(h, more)).signals.map((s) => s.text).join("\n");
+
+describe("scanMemories", () => {
+  it("reads every harness store that is there", async () => {
+    const r = await scan(home());
+    const all = r.signals.map((s) => s.text).join("\n");
+    for (const land of [
+      "claudeland",
+      "codexland",
+      "agyland",
+      "piland",
+      "kimiland",
+      "cursorland",
+      "geminiland",
+      "traceland",
+    ])
+      expect(all).toContain(land);
+    expect(all).not.toContain("never mind me");
+    expect(r.provenance.harnesses.map((h) => h.harness).sort()).toEqual([
+      "antigravity",
+      "claude-code",
+      "codex",
+      "cursor",
+      "gemini-cli",
+      "kimi-code",
+      "opentraces",
+      "pi",
+    ]);
+    expect(r.provenance.sessions).toBe(8);
+    expect(r.provenance.files).toBe(8);
+  });
+
+  it("returns an empty packet on an empty machine", async () => {
+    const r = await scan(tree());
+    expect(r).toEqual({
+      version: 1,
+      generatedAt: NOW.toISOString(),
+      since: "2026-04-01T00:00:00.000Z",
+      until: NOW.toISOString(),
+      redaction: { applied: true, count: 0 },
+      provenance: { sessions: 0, files: 0, harnesses: [] },
+      signals: [],
+    });
+  });
+
+  it("keeps what the user typed, not what tools and agents said", async () => {
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude([{ type: "tool_result", content: "never-tool" }]),
+        claude("Never relay-peer", { origin: { kind: "peer" } }),
+        claude("Never relay-meta", { isMeta: true }),
+        claude("Never relay-side", { isSidechain: true }),
+        claude("<system-reminder>Never relay-reminder</system-reminder>"),
+        claude(
+          [
+            "Always keep-this one.",
+            "```",
+            "never do_code_block()",
+            "```",
+            "    at never (stack.js:1:1)",
+            "+ never added-diff-line",
+            "<pasted_content>never relay-paste</pasted_content>",
+            "Error: never relay-error",
+          ].join("\n"),
+        ),
+        {
+          type: "assistant",
+          timestamp: at,
+          message: { role: "assistant", content: "Never relay-assistant" },
+        },
+      ),
+    });
+    const all = await texts(h);
+    expect(all).toBe("Always keep-this one.");
+  });
+
+  it("skips sessions another program drove", async () => {
+    const say = (text: string) => ({
+      type: "response_item",
+      timestamp: at,
+      payload: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text }],
+      },
+    });
+    const meta = (payload: Record<string, unknown>) => ({
+      type: "session_meta",
+      payload,
+    });
+    const h = tree({
+      ".codex/sessions/a.jsonl": jsonl(
+        meta({ source: "exec" }),
+        say("Never from-exec."),
+      ),
+      ".codex/sessions/b.jsonl": jsonl(
+        meta({ source: { subagent: {} }, thread_source: "subagent" }),
+        say("Never from-subagent."),
+      ),
+      ".codex/sessions/c.jsonl": jsonl(
+        meta({ source: "cli" }),
+        say("Never from-person."),
+      ),
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude("Never from-sdk.", { entrypoint: "sdk-cli" }),
+        claude("Never from-summary.", { isCompactSummary: true }),
+      ),
+    });
+    expect(await texts(h)).toBe("Never from-person.");
+  });
+
+  it("drops long blocks that repeat word for word, as templates do", async () => {
+    const template = `Do NOT modify this template. ${"It never changes. ".repeat(14)}`;
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude(`Never skip-one.\n\n${template}`),
+        claude(`Never skip-two.\n\n${template}`),
+        claude(`Never skip-three.\n\n${template}`),
+      ),
+    });
+    const all = await texts(h);
+    expect(all).toContain("skip-three");
+    expect(all).not.toContain("template");
+    expect(all).not.toContain("It never changes");
+  });
+
+  it("counts a rule repeated across sessions once, and ranks it first", async () => {
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude("We decided to use sqlite."),
+        claude("Never use em dashes."),
+      ),
+      ".claude/projects/p/b.jsonl": jsonl(claude("never use em dashes!")),
+    });
+    const [first, second] = (await scan(h)).signals;
+    expect(first).toEqual({
+      kind: "correction",
+      text: "Never use em dashes.",
+      harnesses: ["claude-code"],
+      occurrences: 2,
+      firstSeen: at,
+      lastSeen: at,
+    });
+    expect(second?.kind).toBe("decision");
+  });
+
+  it("drops what is older than the window", async () => {
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude("Never old-record.", { timestamp: "2026-01-01T00:00:00Z" }),
+        claude("Never new-record."),
+      ),
+      ".claude/projects/p/stale.jsonl": jsonl(claude("Never stale-file.")),
+    });
+    const old = new Date("2026-01-01T00:00:00Z");
+    utimesSync(join(h, ".claude/projects/p/stale.jsonl"), old, old);
+    expect(await texts(h)).toBe("Never new-record.");
+    expect(await texts(h, { sinceDays: 200 })).toContain("old-record");
+  });
+
+  it("reads static rules from the workspace and home folders", async () => {
+    const h = tree({
+      ".claude/CLAUDE.md": "# Global\n\n- Be brief home-rule.\n",
+      ".claude/projects/p/memory/MEMORY.md": "- memory-rule\n",
+    });
+    const workspace = tree({
+      "AGENTS.md": "# Project\n\n- Use pnpm ws-rule.\n",
+      "pkg/.cursorrules": "cursor-file-rule\n",
+      "node_modules/x/AGENTS.md": "dependency-rule\n",
+    });
+    const outside = tree({ "notes.md": "outside-rule" });
+    symlinkSync(join(outside, "notes.md"), join(workspace, "CLAUDE.md"));
+    const r = await scanMemories({
+      home: h,
+      workspace,
+      now: NOW,
+      env: {},
+    });
+    const all = r.signals.map((s) => s.text).join("\n");
+    for (const rule of [
+      "home-rule",
+      "memory-rule",
+      "ws-rule",
+      "cursor-file-rule",
+    ])
+      expect(all).toContain(rule);
+    expect(all).not.toContain("dependency-rule");
+    expect(all).not.toContain("outside-rule");
+    expect(r.signals.every((s) => s.kind === "rule")).toBe(true);
+  });
+
+  it("names the project by its git remote", async () => {
+    const repo = tree({
+      ".git/config":
+        '[remote "origin"]\n\turl = git@GitHub.com:Acme/Widget.git\n',
+    });
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude("Never squash widgets.", { cwd: repo }),
+      ),
+    });
+    expect((await scan(h)).signals[0]?.project).toBe("github.com/acme/widget");
+  });
+
+  it("never lets a raw secret or home path into the packet", async () => {
+    const secrets = [
+      j("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"),
+      j("AKIA", "IOSFODNN7EXAMPLE"),
+      j("sk_", "live_51H8abcdEFGHijklMNOPqrst"),
+      j("eyJhbGciOiJIUzI1NiJ9", ".eyJzdWIiOiIxIn0", ".dBjftJeZ4CVPmB92K"),
+      "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+      "hunter2!",
+      "letmein99",
+      j("q7Zr2Lm9Xv4T", "b8Nc1Kd6Hf3Wj5"),
+      "jdoe",
+    ];
+    const pem = j(
+      "-----BEGIN ",
+      "PRIVATE KEY-----\n",
+      secrets[4] ?? "",
+      "\n-----END PRIVATE KEY-----",
+    );
+    const leak = [
+      `Never commit ${secrets[0]} or ${secrets[1]} again.`,
+      `Always rotate ${secrets[2]} first.`,
+      `Never log Bearer ${secrets[3]} please.`,
+      `Never paste this: ${pem}`,
+      "Always connect with postgres://app:hunter2!@db/x instead.",
+      "Never write API_TOKEN=letmein99 to disk.",
+      `Never reuse ${secrets[7]} anywhere.`,
+      "Always look in /home/jdoe/code/app first.",
+    ].join("\n");
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(claude(leak)),
+      ".claude/CLAUDE.md": `- rules\n${leak}\n`,
+    });
+    const r = await scan(h);
+    const out = JSON.stringify(r);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("[REDACTED:");
+    expect(out).toContain("~/code/app");
+    expect(r.redaction.count).toBeGreaterThan(0);
+  });
+
+  it("never cuts a secret in two before redacting it", async () => {
+    const secret = j("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+    // The turn is cut at 16000 characters, ten into the secret.
+    const lead = "Never leak this key: ";
+    const pad = `${"so ".repeat(6000)}`.slice(0, 15_990 - lead.length - 1);
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude(`${pad}\n${lead}${secret} ok`),
+      ),
+    });
+    const out = JSON.stringify(await scan(h));
+    expect(out).toContain("Never leak this key");
+    expect(out).not.toContain("ghp_");
+  });
+
+  it("shrinks noisy transcripts by 95% or more", async () => {
+    const noise = claude([
+      { type: "tool_result", content: "never ".repeat(3000) },
+    ]);
+    const rows = Array.from({ length: 50 }, () => noise);
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(...rows, claude("Never guess.")),
+    });
+    const size = jsonl(...rows).length;
+    expect(JSON.stringify(await scan(h)).length).toBeLessThan(size * 0.05);
+  });
+
+  it("stays under the packet and signal ceilings", async () => {
+    const rows = Array.from({ length: 900 }, (_, i) =>
+      claude(`Never do thing number ${i} ${"ünï words ".repeat(20)}`),
+    );
+    const h = tree({ ".claude/projects/p/a.jsonl": jsonl(...rows) });
+    const full = await scan(h);
+    expect(full.signals.length).toBeLessThanOrEqual(200);
+    expect(Buffer.byteLength(JSON.stringify(full))).toBeLessThanOrEqual(65536);
+    expect(full.signals.every((s) => s.text.length <= 600)).toBe(true);
+    const small = await scan(h, { maxBytes: 4096 });
+    expect(Buffer.byteLength(JSON.stringify(small))).toBeLessThanOrEqual(4096);
+    expect(small.signals.length).toBeGreaterThan(0);
+  });
+
+  it("bounds the files it reads, newest first, and skips symlinks", async () => {
+    const h = tree({
+      ".claude/projects/p/new.jsonl": jsonl(claude("Never newest.")),
+      ".claude/projects/p/older.jsonl": jsonl(claude("Never older.")),
+    });
+    const older = new Date("2026-06-01T00:00:00Z");
+    utimesSync(join(h, ".claude/projects/p/older.jsonl"), older, older);
+    const outside = tree();
+    write(outside, { "x.jsonl": jsonl(claude("Never linked.")) });
+    symlinkSync(outside, join(h, ".claude/projects/linked"));
+    expect(await texts(h, { maxFiles: 1 })).toBe("Never newest.");
+    expect(await texts(h)).not.toContain("linked");
+  });
+
+  it("survives broken and unreadable input", async () => {
+    const h = tree({
+      ".claude/projects/p/a.jsonl": `{"type":"user" broken\nnull\n${jsonl(claude("Never crash."))}`,
+      ".gemini/tmp/h/chats/session-1.json": "{not json",
+      ".opentraces/bad.jsonl": '"user"\n',
+      ".local/share/opencode/opencode.db": "not a database",
+    });
+    expect(await texts(h)).toBe("Never crash.");
+  });
+
+  it("reads OpenCode's database", async () => {
+    const sqlite = await import("node:sqlite").catch(() => undefined);
+    if (!sqlite) return;
+    const h = tree({ ".local/share/opencode/.keep": "" });
+    const db = new sqlite.DatabaseSync(
+      join(h, ".local/share/opencode/opencode.db"),
+    );
+    db.exec(
+      "create table session_message (session_id text, type text, time_created integer, data text)",
+    );
+    db.prepare("insert into session_message values (?, ?, ?, ?)").run(
+      "s1",
+      "user",
+      Date.parse(at),
+      JSON.stringify({ text: "Never rebase in opencodeland." }),
+    );
+    db.close();
+    const r = await scan(h);
+    expect(r.signals[0]?.text).toContain("opencodeland");
+    expect(r.provenance.harnesses).toEqual([
+      { harness: "opencode", sessions: 1, files: 1 },
+    ]);
+  });
+});

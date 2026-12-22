@@ -1,0 +1,173 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { Ctx } from "../src/context.ts";
+import { copy } from "../src/copy.ts";
+import { parse } from "../src/index.ts";
+import { main } from "../src/main.ts";
+import { TAGS } from "./fake.ts";
+
+function tree(files: Record<string, string>): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "oa-bus-scan-")));
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  return root;
+}
+
+const at = new Date().toISOString();
+const session = `${JSON.stringify({
+  type: "user",
+  timestamp: at,
+  message: { role: "user", content: "Never ship on a Friday." },
+})}\n`;
+
+/** `oa-bus scan …` in a folder and a home of its own. */
+async function run(args: string[], cwd = tree({}), userHome = tree({})) {
+  let out = "";
+  let err = "";
+  const ctx = {
+    cwd,
+    userHome,
+    env: {},
+    home: join(userHome, ".oa-bus"),
+    stdout: { write: (s: string) => (out += s) },
+    stderr: { write: (s: string) => (err += s) },
+    style: TAGS,
+    copy: copy(TAGS),
+    version: "0.0.0",
+    busCmd: "oa-bus",
+    which: () => false,
+  } as unknown as Ctx;
+  const code = await main(["scan", ...args], () => ctx);
+  return { code, out, err, cwd };
+}
+
+describe("oa-bus scan (#5643)", () => {
+  it("parses its flags", () => {
+    expect(parse(["scan", "--artifacts", "docs", "--json"])).toMatchObject({
+      cmd: "scan",
+      mode: "artifacts",
+      dir: "docs",
+      json: true,
+    });
+    expect(
+      parse(["scan", "--memories", "--since", "30d", "--workspace", "w"]),
+    ).toMatchObject({ mode: "memories", sinceDays: 30, workspace: "w" });
+    expect(parse(["scan", "--help"])).toMatchObject({
+      cmd: "scan",
+      mode: "help",
+    });
+    expect(parse(["--help"]).cmd).toBe("help");
+  });
+
+  it.each([
+    [[]],
+    [["--artifacts", "--memories"]],
+    [["--memories", "--since", "soon"]],
+    [["--memories", "--since", "0d"]],
+    [["--memories", "--since", "900d"]],
+    [["--memories", "somewhere"]],
+    [["--artifacts", "--since", "30d"]],
+    [["--artifacts", "--max-files", "many"]],
+    [["--artifacts", "a", "b"]],
+  ])("refuses %j", async (args) => {
+    const { code, err } = await run(args);
+    expect(code).toBe(2);
+    expect(err).not.toBe("");
+  });
+
+  it("explains itself", async () => {
+    const { code, out } = await run(["--help"]);
+    expect(code).toBe(0);
+    for (const flag of [
+      "--artifacts",
+      "--memories",
+      "--since",
+      "--workspace",
+      "--json",
+      "--out",
+      "--max-files",
+    ])
+      expect(out).toContain(flag);
+  });
+
+  it("lists artifacts for a person", async () => {
+    const cwd = tree({ "docs/plan.md": "# The plan" });
+    const { code, out } = await run(["--artifacts"], cwd);
+    expect(code).toBe(0);
+    expect(out).toContain("docs/plan.md");
+    expect(out).toContain("1 file");
+  });
+
+  it("prints artifacts as JSON, for the folder named", async () => {
+    const cwd = tree({
+      "docs/a.md": "# a",
+      "docs/b.md": "# b",
+      "c.md": "# c",
+    });
+    const { out } = await run(
+      ["--artifacts", "docs", "--json", "--max-files", "1"],
+      cwd,
+    );
+    const json = JSON.parse(out);
+    expect(json.workspaceRoot).toBe(join(cwd, "docs"));
+    expect(
+      json.candidates.map((c: { relativePath: string }) => c.relativePath),
+    ).toEqual(["a.md"]);
+  });
+
+  it("prints the memory packet as one JSON line", async () => {
+    const userHome = tree({ ".claude/projects/p/a.jsonl": session });
+    const { code, out } = await run(
+      ["--memories", "--json"],
+      tree({}),
+      userHome,
+    );
+    expect(code).toBe(0);
+    expect(out.trimEnd().split("\n")).toHaveLength(1);
+    const packet = JSON.parse(out);
+    expect(packet.version).toBe(1);
+    expect(packet.signals[0].text).toBe("Never ship on a Friday.");
+  });
+
+  it("writes the packet to an owner-only file", async () => {
+    const userHome = tree({ ".claude/projects/p/a.jsonl": session });
+    const cwd = tree({ "packet.json": "old" });
+    const { code, out } = await run(
+      ["--memories", "--out", "packet.json"],
+      cwd,
+      userHome,
+    );
+    expect(code).toBe(0);
+    expect(out).toContain("packet.json");
+    expect(out).not.toContain("Friday");
+    const file = join(cwd, "packet.json");
+    expect(JSON.parse(readFileSync(file, "utf8")).version).toBe(1);
+    if (process.platform !== "win32")
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it("sums up memories for a person without printing them", async () => {
+    const userHome = tree({ ".claude/projects/p/a.jsonl": session });
+    const { out } = await run(["--memories"], tree({}), userHome);
+    expect(out).toContain("claude-code");
+    expect(out).toContain("--json");
+    expect(out).not.toContain("Friday");
+  });
+
+  it("says when the folder is not there", async () => {
+    const { code, err } = await run(["--artifacts", "nowhere"]);
+    expect(code).toBe(1);
+    expect(err).toContain("nowhere");
+  });
+});

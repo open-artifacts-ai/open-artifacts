@@ -653,6 +653,7 @@ export function copy(
       "  stream       <name> --run <cmd>: push the JSON lines a command prints to a live stream",
       "  keys         create --scope stream --name <stream>: ask for a write-only stream key; you approve it in a browser",
       "  leads        check [name]",
+      "  scan         --artifacts [dir] or --memories: find work to bring over (scan --help)",
       "  auto-update  off, on or status: whether the bus keeps itself up to date",
       "  upgrade      [x.y.z] Install a newer bus, after checking its release proof",
       "  update       Install the update that is waiting",
