@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.617.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.0...v0.617.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ai:** show a valid Slides manifest and a safe correction on invalid input ([#5638](https://github.com/open-artifacts-ai/open-artifacts/issues/5638)) ([044eb0c](https://github.com/open-artifacts-ai/open-artifacts/commit/044eb0cb0f0f295a4660b14e255302b76a4e453a))
+
 ## [0.617.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.616.2...v0.617.0) (2026-12-22)
 
 
