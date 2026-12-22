@@ -201,10 +201,9 @@ export function socketDirProblem(
 }
 // </socket-path>
 
+export { rotatePipeSecret } from "@oa/bus-ipc";
 // Outside the block: pi's byte-identical copy has no use for it.
 export { normalizeWindowsHome };
-
-export { rotatePipeSecret } from "@oa/bus-ipc";
 
 /**
  * Creates socket folder `dir` (0700, never recursive, never a chmod that
