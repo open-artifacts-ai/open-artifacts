@@ -2256,7 +2256,7 @@ export const UploadCreateInputSchema = z.strictObject({
   label: z.string().trim().min(1).max(200).optional(),
   path: z.string(),
   /** Exact byte size the PUT must match. Omit it and the server measures the bytes at PUT (up to 25 MB). */
-  size: z.number().int().positive().optional(),
+  size: z.number().int().min(1).optional(),
   contentType: z.string().optional(),
   sha256: z
     .string()

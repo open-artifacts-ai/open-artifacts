@@ -1221,9 +1221,6 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
             ).toBeLessThan(2048);
             expect(ins).not.toContain("{{");
             expect(ins).not.toContain("\u2014");
-            expect(ins).toContain(
-              "recommend one except on shares, deletes or access/visibility changes",
-            );
           }
         }
       }

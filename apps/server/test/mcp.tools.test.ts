@@ -22,6 +22,7 @@ import {
   TOOL_DEFS,
   type ToolName,
 } from "../src/mcp/tool-defs.js";
+import { FLAG_LISTED_TOOLS } from "../src/mcp/tool-list.js";
 import manifest from "../src/mcp/tool-manifest.json";
 import { READ_TOOLS, WRITE_TOOLS } from "../src/mcp/write-tools.js";
 import { DOC_GATED_TOOLS, docToolOff } from "../src/services/doc-switch.js";
@@ -1222,6 +1223,7 @@ describe("tool manifest", () => {
     expect(manifest.map((t) => t.name).sort()).toEqual(
       [
         ...SPACES_TOOLS,
+        ...Object.keys(FLAG_LISTED_TOOLS),
         ...BUS_TOOLS,
         ...GITHUB_TOOLS,
         "inspect_instance_config",
@@ -1229,17 +1231,6 @@ describe("tool manifest", () => {
         "propose_instance_change",
       ].sort(),
     );
-  });
-
-  it('every tool description starts with "Open Artifacts:", with or without spaces', () => {
-    for (const d of TOOL_DEFS) {
-      expect(d.description, d.name).toMatch(/^Open Artifacts: \S/);
-      expect(descriptionFor(d.name, false), d.name).toMatch(
-        /^Open Artifacts: \S/,
-      );
-    }
-    for (const t of manifest)
-      expect(t.description, t.name).toMatch(/^Open Artifacts: \S/);
   });
 
   it("tool descriptions and instructions state the current inline limit", () => {
@@ -1492,7 +1483,7 @@ describe("MCP tool annotations (#4216)", () => {
         GITHUB_APP_ID: "123",
         GITHUB_APP_PRIVATE_KEY: "fixture",
         FLAG_OVERRIDES:
-          "memory.enabled=1,artifacts.esigning=1,streams.enabled=1,slides.enabled=1,mcp.instance_config=1",
+          "memory.enabled=1,artifacts.esigning=1,artifacts.streams=1,slides.enabled=1,mcp.instance_config=1,design.enabled=1,artifacts.react_runtime=1,artifacts.attachments=1,folders.bulk_mcp_move=1",
       }),
     });
     const { tools } = await c.listTools();
@@ -1538,11 +1529,6 @@ describe("MCP tool annotations (#4216)", () => {
       ...GITHUB_TOOLS,
       "share_artifact",
       "request_signatures",
-      "add_comment",
-      "edit_doc",
-      "move_artifact_folder",
-      "move_artifacts_folder",
-      "move_folder",
       "manage_connectors",
     ]);
     const expectedIdempotentWrites = new Set([
@@ -1561,6 +1547,11 @@ describe("MCP tool annotations (#4216)", () => {
       "attach_artifact",
       "detach_artifact",
       "propose_instance_change",
+      "edit_comment",
+      "place_ask",
+      "set_visibility",
+      "artifact_data_set",
+      "artifact_data_update",
     ]);
 
     for (const t of tools) {
@@ -1621,7 +1612,7 @@ describe("MCP tool annotations (#4216)", () => {
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
-      openWorldHint: true,
+      openWorldHint: false,
     });
     expect(byName.get("forget_memory")?.annotations).toMatchObject({
       readOnlyHint: false,

@@ -478,7 +478,7 @@ export type CommentPicture = z.infer<typeof CommentPictureSchema>;
 /** POST R.commentPictures body. The server reads w and h from the file; nothing a client says about them is used. */
 export const CommentPictureReserveSchema = z.strictObject({
   type: z.string().min(1).max(100),
-  bytes: z.number().int().positive(),
+  bytes: z.number().int().min(1),
   sha256: z
     .string()
     .regex(/^[a-fA-F0-9]{64}$/)
