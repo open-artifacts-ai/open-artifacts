@@ -554,7 +554,7 @@ describe("mobile & compact WhoIsNotified (#5650)", () => {
     expect(document.activeElement).toBe(field);
   });
 
-  it("computes visualCollisionPadding above the on-screen keyboard and visual-viewport pan", () => {
+  it("computes visualCollisionPadding without double-counting keyboard lift or visual-viewport pan", () => {
     const originalInnerHeight = window.innerHeight;
     const originalVisualViewport = window.visualViewport;
     Object.defineProperty(window, "innerHeight", {
@@ -564,7 +564,9 @@ describe("mobile & compact WhoIsNotified (#5650)", () => {
     Object.defineProperty(window, "visualViewport", {
       configurable: true,
       value: {
+        width: 390,
         height: 360,
+        offsetLeft: 0,
         offsetTop: 120,
         scale: 1,
         addEventListener: vi.fn(),
@@ -572,11 +574,13 @@ describe("mobile & compact WhoIsNotified (#5650)", () => {
       },
     });
     try {
-      // Visible bottom is 120 + 360 = 480, so sheetLift is 844 - 480 = 364.
+      // Floating UI already bounds collisions to window.visualViewport, so
+      // visualCollisionPadding keeps uniform edge padding instead of adding
+      // sheetLift() or offsetTop a second time.
       expect(visualCollisionPadding(8)).toEqual({
-        top: 128,
+        top: 8,
         right: 8,
-        bottom: 372,
+        bottom: 8,
         left: 8,
       });
     } finally {
@@ -588,6 +592,245 @@ describe("mobile & compact WhoIsNotified (#5650)", () => {
         configurable: true,
         value: originalVisualViewport,
       });
+    }
+  });
+
+  it("positions WhoIsNotified inside a 400px WebKit visualViewport with positive available height for high, low, and panned triggers", async () => {
+    const originalInnerHeight = window.innerHeight;
+    const originalInnerWidth = window.innerWidth;
+    const originalVisualViewport = window.visualViewport;
+    const originalCss = globalThis.CSS;
+    const originalGetBcr = HTMLElement.prototype.getBoundingClientRect;
+    const originalOffsetWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetWidth",
+    );
+    const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    );
+
+    const makeRect = (x: number, y: number, width: number, height: number) =>
+      ({
+        x,
+        y,
+        left: x,
+        top: y,
+        right: x + width,
+        bottom: y + height,
+        width,
+        height,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const menuHeight = 103;
+    const menuWidth = 300;
+    let triggerY = 80.69;
+
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      value: 844,
+    });
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      value: 390,
+    });
+    Object.defineProperty(document.documentElement, "clientHeight", {
+      configurable: true,
+      value: 844,
+    });
+    // Simulate WebKit feature detection used by @floating-ui/utils/dom isWebKit().
+    Object.defineProperty(globalThis, "CSS", {
+      configurable: true,
+      value: {
+        ...(originalCss ?? {}),
+        supports: (prop: string, val?: string) =>
+          prop === "-webkit-backdrop-filter" ||
+          (typeof originalCss?.supports === "function"
+            ? originalCss.supports(prop, val ?? "")
+            : false),
+      },
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.hasAttribute("data-notify-trigger")) {
+          return makeRect(16, triggerY, 44, 24);
+        }
+        if (
+          this.hasAttribute("data-radix-popper-content-wrapper") ||
+          this.hasAttribute("data-notify-menu")
+        ) {
+          return makeRect(0, 0, menuWidth, menuHeight);
+        }
+        return originalGetBcr.call(this);
+      },
+    );
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get() {
+        if (
+          this.hasAttribute?.("data-radix-popper-content-wrapper") ||
+          this.hasAttribute?.("data-notify-menu")
+        ) {
+          return menuWidth;
+        }
+        return originalOffsetWidth?.get?.call(this) ?? 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get() {
+        if (
+          this.hasAttribute?.("data-radix-popper-content-wrapper") ||
+          this.hasAttribute?.("data-notify-menu")
+        ) {
+          return menuHeight;
+        }
+        return originalOffsetHeight?.get?.call(this) ?? 0;
+      },
+    });
+
+    const recipients = [
+      {
+        key: HOSTED_AI_AGENT_KEY,
+        name: "Assistant",
+        sub: "page agent",
+        kind: "agent" as const,
+        a: {
+          kind: "agent" as const,
+          name: "Assistant",
+          hosted: true as const,
+          linked: true,
+          me: false,
+        },
+        canTick: true,
+      },
+    ];
+
+    const measurePlacement = async (opts: {
+      triggerTop: number;
+      vvHeight: number;
+      vvOffsetTop: number;
+    }) => {
+      triggerY = opts.triggerTop;
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: {
+          width: 390,
+          height: opts.vvHeight,
+          offsetLeft: 0,
+          offsetTop: opts.vvOffsetTop,
+          scale: 1,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      });
+      const view = render(
+        <WhoIsNotified
+          recipients={recipients}
+          excluded={new Set()}
+          onToggle={vi.fn()}
+        />,
+      );
+      const trigger = view.container.querySelector(
+        "[data-notify-trigger]",
+      ) as HTMLElement;
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: "touch" });
+      const menu = await screen.findByRole("menu");
+      const wrapper = menu.closest(
+        "[data-radix-popper-content-wrapper]",
+      ) as HTMLElement;
+
+      let availableHeight = Number.NaN;
+      let y = Number.NaN;
+      let side = "";
+      await waitFor(() => {
+        availableHeight = Number.parseFloat(
+          wrapper.style.getPropertyValue("--radix-popper-available-height"),
+        );
+        const match = /translate(?:3d)?\([^,]+,\s*([-\d.]+)px/.exec(
+          wrapper.style.transform,
+        );
+        y = match ? Number.parseFloat(match[1]) : Number.NaN;
+        side = menu.getAttribute("data-side") ?? "";
+        expect(Number.isFinite(availableHeight)).toBe(true);
+        expect(Number.isFinite(y)).toBe(true);
+      });
+      view.unmount();
+      return { availableHeight, y, side };
+    };
+
+    try {
+      // 1) High trigger (WebKit legacy NewThread regression case: y = 80.69 in 400px viewport).
+      const high = await measurePlacement({
+        triggerTop: 80.69,
+        vvHeight: 400,
+        vvOffsetTop: 0,
+      });
+      expect(high.side).toBe("bottom");
+      expect(high.availableHeight).toBeGreaterThan(250);
+      expect(high.y).toBeGreaterThanOrEqual(8);
+      expect(high.y + menuHeight).toBeLessThanOrEqual(400 - 8);
+
+      // 2) Low trigger near the bottom of the 400px viewport (above keyboard): flips to top.
+      const low = await measurePlacement({
+        triggerTop: 350,
+        vvHeight: 400,
+        vvOffsetTop: 0,
+      });
+      expect(low.side).toBe("top");
+      expect(low.availableHeight).toBeGreaterThan(300);
+      expect(low.y).toBeGreaterThanOrEqual(8);
+      expect(low.y + menuHeight).toBeLessThanOrEqual(400 - 8);
+
+      // 3) Panned iOS visual viewport (vv.height = 360, vv.offsetTop = 120 -> visible [120, 480]).
+      // Place trigger inside the panned visual viewport so both Chromium (layout-relative
+      // client rects) and WebKit (visual-viewport-relative client rects) keep positive
+      // available height and stay inside [128, 472].
+      const panned = await measurePlacement({
+        triggerTop: 180,
+        vvHeight: 360,
+        vvOffsetTop: 120,
+      });
+      expect(panned.side).toBe("bottom");
+      expect(panned.availableHeight).toBeGreaterThan(140);
+      expect(panned.y).toBeGreaterThanOrEqual(120 + 8);
+      expect(panned.y + menuHeight).toBeLessThanOrEqual(480 - 8);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: originalInnerHeight,
+      });
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: originalVisualViewport,
+      });
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        value: originalCss,
+      });
+      if (originalOffsetWidth) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "offsetWidth",
+          originalOffsetWidth,
+        );
+      }
+      if (originalOffsetHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "offsetHeight",
+          originalOffsetHeight,
+        );
+      }
     }
   });
 

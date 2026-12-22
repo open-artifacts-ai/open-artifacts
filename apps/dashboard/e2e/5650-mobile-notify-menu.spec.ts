@@ -86,14 +86,19 @@ async function assertMenuUsableAboveSheet(
   page: Page,
   visibleTop: number,
   visibleBottom: number,
+  expectedSide?: "top" | "bottom",
 ) {
   const menu = page.locator("[data-notify-menu]");
   await expect(menu).toBeVisible();
   await expect
     .poll(() =>
       menu.evaluate(
-        (el, { visibleTop, visibleBottom }) => {
+        (el, { visibleTop, visibleBottom, expectedSide }) => {
           const r = el.getBoundingClientRect();
+          const heading = el.querySelector<HTMLElement>(
+            '[data-slot="dropdown-menu-label"]',
+          );
+          const hr = heading?.getBoundingClientRect();
           const item = el.querySelector<HTMLElement>("[data-notify-item]");
           const ir = item?.getBoundingClientRect();
           const hit = ir
@@ -102,16 +107,38 @@ async function assertMenuUsableAboveSheet(
                 ir.top + ir.height / 2,
               )
             : null;
+          const avail = Number.parseFloat(
+            getComputedStyle(el).getPropertyValue(
+              "--radix-dropdown-menu-content-available-height",
+            ),
+          );
+          const side = el.getAttribute("data-side");
           return {
             inX: r.left >= 0 && r.right <= window.innerWidth,
             inY: r.top >= visibleTop && r.bottom <= visibleBottom,
+            headingInY: Boolean(
+              hr && hr.top >= visibleTop && hr.bottom <= visibleBottom,
+            ),
+            itemInY: Boolean(
+              ir && ir.top >= visibleTop && ir.bottom <= visibleBottom,
+            ),
             onTop: Boolean(hit && el.contains(hit)),
+            availableHeightPositive: Number.isFinite(avail) && avail > 0,
+            sideOk: expectedSide ? side === expectedSide : true,
           };
         },
-        { visibleTop, visibleBottom },
+        { visibleTop, visibleBottom, expectedSide },
       ),
     )
-    .toEqual({ inX: true, inY: true, onTop: true });
+    .toEqual({
+      inX: true,
+      inY: true,
+      headingInY: true,
+      itemInY: true,
+      onTop: true,
+      availableHeightPositive: true,
+      sideOk: true,
+    });
 }
 
 async function selectInFrame(page: Page) {
@@ -305,20 +332,41 @@ for (const scheme of ["light", "dark"] as const) {
         body: "Legacy sheet note",
         notifyPageAgent: false,
       });
+      await expect(note).toHaveValue("");
+      await expect(dialog.getByText("Legacy sheet note")).toBeVisible();
 
-      // NewThread (selection draft) in legacy mobile sheet.
+      // NewThread (selection draft) in legacy mobile sheet: test BOTH a high
+      // trigger (opens below, side="bottom", the WebKit #5652 regression case)
+      // and a lower trigger (flips above, side="top", above the keyboard).
       await setKeyboard(page, 844, 0);
       await selectInFrame(page);
       const draftBox = dialog.getByRole("textbox", { name: "Add a comment" });
       await expect(draftBox).toBeVisible();
+      await draftBox.tap();
+      await expect(draftBox).toBeFocused();
       const draftCard = dialog.locator("[data-oa-composing]", {
         has: page.getByRole("textbox", { name: "Add a comment" }),
       });
       await setKeyboard(page, 400, 0);
       const draftTrigger = draftCard.locator("[data-notify-trigger]");
       await expect(draftTrigger).toHaveAccessibleName("Who is notified");
+
+      // 1) High trigger placement: scroll draftTrigger near y = 80 in the 400px
+      // visual viewport (exact WebKit #5652 regression geometry) so the menu must
+      // open below (side="bottom") with heading + checkbox visible inside [0, 400].
+      await draftTrigger.evaluate((el) => {
+        const scroller = el.closest(".overflow-y-auto");
+        if (!scroller) return;
+        const r = el.getBoundingClientRect();
+        scroller.scrollTop += r.top - 80;
+      });
+      await expect
+        .poll(() =>
+          draftTrigger.evaluate((el) => el.getBoundingClientRect().top),
+        )
+        .toBeLessThan(120);
       await draftTrigger.tap();
-      await assertMenuUsableAboveSheet(page, 0, 400);
+      await assertMenuUsableAboveSheet(page, 0, 400, "bottom");
       await page.getByRole("menuitemcheckbox", { name: /Assistant/ }).tap();
       await expect(draftTrigger).toHaveAccessibleName("No one is notified");
       await draftTrigger.tap();
@@ -337,6 +385,47 @@ for (const scheme of ["light", "dark"] as const) {
         body: "Legacy selection note",
         notifyPageAgent: false,
       });
+
+      // 2) Low trigger placement: ReplyBox on the @Assistant thread positioned
+      // near the bottom of the 400px visual viewport (trigger bottom > 290) so
+      // menu must flip above the trigger and stay above the keyboard.
+      await setKeyboard(page, 844, 0);
+      const replyThread = dialog
+        .locator("[data-thread]")
+        .filter({ hasText: "Can we tighten this headline?" })
+        .first();
+      await replyThread.scrollIntoViewIfNeeded();
+      await replyThread
+        .getByRole("button", { name: "Reply", exact: true })
+        .tap();
+      const legacyReplyBox = replyThread.getByRole("textbox", {
+        name: "Reply",
+      });
+      await expect(legacyReplyBox).toBeFocused();
+      await setKeyboard(page, 400, 0);
+      const legacyReplyTrigger = replyThread.locator("[data-notify-trigger]");
+      await expect(legacyReplyTrigger).toHaveAccessibleName("Who is notified");
+      await legacyReplyTrigger.evaluate((el) => {
+        const scroller = el.closest(".overflow-y-auto");
+        if (!scroller) return;
+        const r = el.getBoundingClientRect();
+        scroller.scrollTop += r.bottom - 360;
+      });
+      await expect
+        .poll(() =>
+          legacyReplyTrigger.evaluate(
+            (el) => el.getBoundingClientRect().bottom,
+          ),
+        )
+        .toBeGreaterThan(290);
+      await legacyReplyTrigger.tap();
+      await assertMenuUsableAboveSheet(page, 0, 400, "top");
+      await page.getByRole("menuitemcheckbox", { name: /Assistant/ }).tap();
+      await expect(legacyReplyTrigger).toHaveAccessibleName(
+        "No one is notified",
+      );
+      await legacyReplyTrigger.tap();
+      await expect(page.locator("[data-notify-menu]")).toHaveCount(0);
     });
   });
 }

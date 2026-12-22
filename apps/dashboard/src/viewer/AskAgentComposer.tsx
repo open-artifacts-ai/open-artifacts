@@ -19,7 +19,10 @@ import {
   liveAgentsOf,
   resolveAskTarget,
 } from "./askAgentSelection";
-import { useVisualCollisionPadding } from "./comments/viewport";
+import { visualCollisionPadding } from "./comments/viewport";
+
+const TARGET_COLLISION_PADDING = visualCollisionPadding(8);
+
 import { askSubmitNotice } from "./doc/DocBottomBar";
 
 type NewThreadAnchor = Parameters<
@@ -224,9 +227,7 @@ export function AskAgentComposer({
     sendDisabled,
     submit,
   } = ask;
-  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const targetOpenedByTouchRef = useRef(false);
-  const targetCollisionPadding = useVisualCollisionPadding(targetMenuOpen, 8);
   const attr = (name: string) => `data-${hook}-ask-${name}`;
   const hooks = (name: string) => ({ [attr(name)]: "" });
   const anchorAttrs = Object.fromEntries(
@@ -257,11 +258,7 @@ export function AskAgentComposer({
         </span>
 
         {showTarget ? (
-          <DropdownMenu
-            modal={false}
-            open={targetMenuOpen}
-            onOpenChange={setTargetMenuOpen}
-          >
+          <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
@@ -310,7 +307,7 @@ export function AskAgentComposer({
               side="top"
               align="start"
               sideOffset={8}
-              collisionPadding={targetCollisionPadding}
+              collisionPadding={TARGET_COLLISION_PADDING}
               className="oa-fb-menu min-w-[216px] max-w-[calc(100vw-16px)]"
               onOpenAutoFocus={(e) => {
                 if (targetOpenedByTouchRef.current) e.preventDefault();

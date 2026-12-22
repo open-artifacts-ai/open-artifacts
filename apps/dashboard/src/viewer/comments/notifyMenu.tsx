@@ -12,7 +12,9 @@ import {
 import { BellOff, ChevronDown, Share2 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { AuthorFace, PartyFace, PresenceDot } from "./AuthorFace";
-import { useVisualCollisionPadding } from "./viewport";
+import { visualCollisionPadding } from "./viewport";
+
+const NOTIFY_COLLISION_PADDING = visualCollisionPadding(8);
 
 /** One person or agent the composer will notify, with what the menu shows. */
 export type NotifyRecipient = {
@@ -60,7 +62,6 @@ export function WhoIsNotified({
 }) {
   const [open, setOpen] = useState(false);
   const openedByTouchRef = useRef(false);
-  const collisionPadding = useVisualCollisionPadding(open, 8);
   const handleOpenChange = useCallback(
     (next: boolean) => {
       setOpen(next);
@@ -144,7 +145,7 @@ export function WhoIsNotified({
       <DropdownMenuContent
         align="start"
         sideOffset={4}
-        collisionPadding={collisionPadding}
+        collisionPadding={NOTIFY_COLLISION_PADDING}
         className="w-[300px] max-w-[calc(100vw-16px)] p-1"
         data-notify-menu=""
         data-notify-owner={ownerId}

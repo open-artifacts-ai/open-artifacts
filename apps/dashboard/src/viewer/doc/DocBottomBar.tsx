@@ -95,8 +95,11 @@ import { HostedAiStatusesContext } from "../comments/CommentsBody";
 import {
   trackViewportVar,
   useKeyboardOpen,
-  useVisualCollisionPadding,
+  visualCollisionPadding,
 } from "../comments/viewport";
+
+const TARGET_COLLISION_PADDING = visualCollisionPadding(8);
+
 import {
   DOC_ASK_AGENT_EVENT,
   docImageSource,
@@ -645,9 +648,7 @@ export function AskAgentComposer({
     canUpgrade: boolean;
   } | null>(null);
 
-  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const targetOpenedByTouchRef = useRef(false);
-  const targetCollisionPadding = useVisualCollisionPadding(targetMenuOpen, 8);
   const createThread = useCreateThread(artifactId, guest);
   const isHostedTarget = hostedAiOn && isHostedAiAgent(targetAgent);
   const assistantCreditsQ = useTurnCredits(
@@ -840,11 +841,7 @@ export function AskAgentComposer({
         </span>
 
         {showTargetDropdown ? (
-          <DropdownMenu
-            modal={false}
-            open={targetMenuOpen}
-            onOpenChange={setTargetMenuOpen}
-          >
+          <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               {targetAgent ? (
                 <button
@@ -937,7 +934,7 @@ export function AskAgentComposer({
               side="top"
               align="start"
               sideOffset={8}
-              collisionPadding={targetCollisionPadding}
+              collisionPadding={TARGET_COLLISION_PADDING}
               className="oa-fb-menu min-w-[216px] max-w-[calc(100vw-16px)]"
               data-ask-target-menu=""
               onOpenAutoFocus={(e) => {
