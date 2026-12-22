@@ -9,12 +9,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { revokedMarker, StartError } from "@oa/bus-daemon";
 import { DaemonSilentError } from "@oa/bus-ipc";
 import { newMachineToken } from "@oa/bus-protocol";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { daemon } from "../src/commands/daemon.ts";
 import { doctor } from "../src/commands/doctor.ts";
 import { logs } from "../src/commands/logs.ts";
@@ -1234,7 +1235,7 @@ describe("purge safety", () => {
     expect(readFileSync(join(other, "mine"), "utf8")).toBe("x");
   });
 
-  it("removes the bus's folders once they are empty, then the home", () => {
+  it("removes the bus's folders once they are empty, then the home", async () => {
     const home = mkdtempSync(join(tmpdir(), "ob-purge-"));
     writeFileSync(join(home, "machine.json"), "{}");
     mkdirSync(join(home, "logs"));
@@ -1243,6 +1244,14 @@ describe("purge safety", () => {
     mkdirSync(join(home, "opencode-tui"));
     writeFileSync(join(home, "opencode-tui/4321.json"), "{}");
     mkdirSync(join(home, "claude-return"));
+    mkdirSync(join(home, "kimi-code"));
+    const pickup = createServer();
+    await new Promise<void>((done) =>
+      pickup.listen(join(home, "kimi-code/4321.sock"), done),
+    );
+    onTestFinished(() => {
+      pickup.close();
+    });
     expect(purge(home, own)).toMatchObject({ leftDir: false });
     expect(existsSync(home)).toBe(false);
   });

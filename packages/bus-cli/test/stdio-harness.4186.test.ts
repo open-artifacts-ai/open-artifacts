@@ -84,11 +84,16 @@ it("covers every harness once and keeps Kimi Code, plain app installs and Antigr
   put(join(deps.home, ".kimi-code/mcp.json"), "{}");
   expect(checkAdapters(deps)).toMatchObject({
     "kimi-work": "absent",
+    "kimi-code": "missing",
     "gemini-cli": "absent",
   });
-  expect((await installAdapters(deps)).installed).toEqual([]);
+  expect((await installAdapters(deps)).installed).toEqual(["kimi-code"]);
   expect(existsSync(file)).toBe(false);
-  expect(read(join(deps.home, ".kimi-code/mcp.json"))).toBe("{}");
+  expect(
+    JSON.parse(read(join(deps.home, ".kimi-code/mcp.json"))).mcpServers.oa_bus
+      .args,
+  ).toEqual([deps.busBin[1], "mcp", "kimi-code"]);
+  // Kimi Work's private profile is never created from the CLI's presence.
   expect(existsSync(join(deps.home, work))).toBe(false);
 });
 
@@ -300,4 +305,132 @@ it("respects Gemini server exclusions and preserves JSONC while Kimi needs stric
   put(kimi.file, source);
   expect((await installAdapters(kimi.deps)).installed).toEqual([]);
   expect(read(kimi.file)).toBe(source);
+});
+
+describe("Kimi Code CLI (#5636)", () => {
+  function setup(found: string[] = ["kimi"]) {
+    const ctx = fakeCtx({ which: (bin) => found.includes(bin) });
+    const deps: AdapterDeps = {
+      home: ctx.userHome,
+      busHome: ctx.home,
+      env: ctx.env,
+      exec: ctx.exec,
+      which: ctx.which,
+      busBin: ["/opt/node", join(ctx.home, "bin/dist/index.js")],
+      assets: { pi: "", opencodePlugin: "" },
+    };
+    const dir = join(ctx.userHome, ".kimi-code");
+    return {
+      ctx,
+      deps,
+      dir,
+      mcp: join(dir, "mcp.json"),
+      toml: join(dir, "config.toml"),
+      skillFile: join(dir, "skills", folder, "SKILL.md"),
+    };
+  }
+
+  it.each([
+    ["the kimi binary", ["kimi"], [], true],
+    ["a kimi-code binary", ["kimi-code"], [], true],
+    ["its home folder alone", [], [".kimi-code"], true],
+    ["only the older kimi-cli", ["kimi"], [".kimi"], false],
+    ["nothing", [], [], false],
+  ])("is detected from %s", (_name, found, dirs, detected) => {
+    const { deps } = setup(found);
+    for (const dir of dirs)
+      mkdirSync(join(deps.home, dir), { recursive: true, mode: 0o700 });
+    expect(checkAdapters(deps)["kimi-code"]).toBe(
+      detected ? "missing" : "absent",
+    );
+  });
+
+  it("wires mcp.json and hooks, checks them, and takes back only its own", async () => {
+    const { deps, ctx, mcp, toml } = setup();
+    const servers = '{ "mcpServers": { "other": {"command":"mine"} } }\n';
+    const config = '# my model\ndefault_model = "k3"\n';
+    put(mcp, servers);
+    put(toml, config);
+    expect(parse(["mcp", "kimi-code"])).toMatchObject({
+      cmd: "mcp",
+      harness: "kimi-code",
+    });
+    expect(MCP_SERVER["kimi-code"]).toBeTypeOf("function");
+    expect((await installAdapters(deps)).installed).toEqual(["kimi-code"]);
+    const [command, script] = deps.busBin;
+    expect(JSON.parse(read(mcp)).mcpServers).toEqual({
+      other: { command: "mine" },
+      oa_bus: {
+        command,
+        args: [script, "mcp", "kimi-code"],
+        env: { OA_BUS_HOME: ctx.home },
+      },
+    });
+    expect(read(toml).startsWith(config)).toBe(true);
+    expect(read(toml)).toContain("hook kimi-code");
+    expect(checkAdapters(deps)["kimi-code"]).toBe("configured");
+    await doctor(ctx);
+    expect(ctx.raw()).toContain("Kimi Code wired");
+    const written = read(toml);
+    await installAdapters(deps);
+    expect(read(toml)).toBe(written);
+    deps.which = () => false;
+    expect((await uninstallAdapters(deps)).removed).toContain("kimi-code");
+    expect(read(mcp)).toBe(servers);
+    expect(read(toml)).toBe(config);
+  });
+
+  it("reports missing hooks and repairs them", async () => {
+    const { deps, toml } = setup();
+    await installAdapters(deps);
+    put(toml, "");
+    expect(checkAdapters(deps)["kimi-code"]).toBe("missing");
+    await installAdapters(deps);
+    expect(checkAdapters(deps)["kimi-code"]).toBe("configured");
+  });
+
+  it("keeps the MCP server but never touches a config.toml it cannot parse", async () => {
+    const { deps, mcp, toml } = setup();
+    put(toml, "default_model = [\n");
+    const result = await installAdapters(deps);
+    expect(result.skipped).toContainEqual(
+      expect.objectContaining({ harness: "kimi-code" }),
+    );
+    expect(read(toml)).toBe("default_model = [\n");
+    expect(JSON.parse(read(mcp)).mcpServers.oa_bus).toBeTruthy();
+    expect(checkAdapters(deps)["kimi-code"]).toBe("missing");
+    await uninstallAdapters(deps);
+    expect(read(toml)).toBe("default_model = [\n");
+  });
+
+  it("follows KIMI_CODE_HOME and saves its own skill there", async () => {
+    const { deps, ctx } = setup();
+    const moved = join(ctx.userHome, "moved kimi");
+    ctx.env.KIMI_CODE_HOME = moved;
+    await installAdapters(deps);
+    expect(existsSync(join(moved, "mcp.json"))).toBe(true);
+    expect(existsSync(join(moved, "config.toml"))).toBe(true);
+    expect(existsSync(join(ctx.userHome, ".kimi-code"))).toBe(false);
+    expect(await skill({ hub: HUB, check: false }, ctx)).toBe(0);
+    expect(ctx.fetch).toHaveBeenCalledWith(
+      `${HUB}/skill.md?harness=kimi-code`,
+      expect.anything(),
+    );
+    expect(read(join(moved, "skills", folder, "SKILL.md"))).toContain(
+      SKILL_MARKER,
+    );
+  });
+
+  it("purges the files it made", async () => {
+    const { deps, ctx, mcp, toml, skillFile } = setup();
+    noteMade(deps);
+    await installAdapters(deps);
+    expect(await skill({ hub: HUB, check: false }, ctx)).toBe(0);
+    pruneMade(deps);
+    await uninstallAdapters(deps);
+    uninstallSkill(deps);
+    removeMade(readMade(join(ctx.home, "install.json")));
+    for (const file of [mcp, toml, skillFile])
+      expect(existsSync(file)).toBe(false);
+  });
 });

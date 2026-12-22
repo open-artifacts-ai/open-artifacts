@@ -95,6 +95,7 @@ describe("checkAdapters", () => {
       freehand: "absent",
       t3code: "absent",
       "kimi-work": "absent",
+      "kimi-code": "absent",
       "gemini-cli": "absent",
     });
     expect(checkAdapters({ home: h, which: () => false })).toEqual({
@@ -110,6 +111,7 @@ describe("checkAdapters", () => {
       freehand: "absent",
       t3code: "absent",
       "kimi-work": "absent",
+      "kimi-code": "absent",
       "gemini-cli": "absent",
     });
     writeFileSync(join(h, ".claude.json"), "{ not json");
@@ -142,6 +144,7 @@ describe("checkAdapters", () => {
       freehand: "absent",
       t3code: "absent",
       "kimi-work": "absent",
+      "kimi-code": "absent",
       "gemini-cli": "absent",
     });
   });

@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { kimiCodeHome } from "@oa/bus-adapter-claude-code/kimi-code";
 import {
   jsoncServers,
   removeIfEmpty,
@@ -17,9 +18,9 @@ import {
 } from "./antigravity.ts";
 import { readInstallFile, updateInstallFile } from "./step.ts";
 
-type Kind = "kimi-work" | "gemini-cli";
+type Kind = "kimi-work" | "kimi-code" | "gemini-cli";
 export const isStdioHarness = (kind: Harness): kind is Kind =>
-  kind === "kimi-work" || kind === "gemini-cli";
+  kind === "kimi-work" || kind === "kimi-code" || kind === "gemini-cli";
 type Home = Pick<AdapterDeps, "home" | "env">;
 type Deps = Home &
   Pick<AdapterDeps, "which" | "busHome"> & { busBin?: string[] };
@@ -33,6 +34,18 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
  * override *before* appending .gemini, which it shares with Antigravity.
  */
 export function stdioPaths({ home, env }: Home, kind: Kind) {
+  if (kind === "kimi-code") {
+    const set = env?.KIMI_CODE_HOME?.trim();
+    const valid = !set || isAbsolute(set);
+    const dir = kimiCodeHome(env ?? {}, home);
+    return {
+      valid,
+      rootDir: valid && set ? dir : home,
+      dir,
+      config: join(dir, "mcp.json"),
+      skills: join(dir, "skills"),
+    };
+  }
   const kimi = kind === "kimi-work";
   const override = kimi ? env?.KIMI_SHARE_DIR?.trim() : env?.GEMINI_CLI_HOME;
   const valid = !override || isAbsolute(override);
@@ -57,8 +70,14 @@ type Profile = ReturnType<typeof stdioPaths>;
 function detected(deps: Deps, kind: Kind, profile: Profile) {
   if (!profile.valid) return false;
   if (kind === "gemini-cli") return deps.which("gemini");
+  const exists =
+    lstatSync(profile.dir, { throwIfNoEntry: false })?.isDirectory() === true;
+  if (kind === "kimi-work" || exists) return exists;
+  // The older kimi-cli also installs `kimi`; it keeps its data in ~/.kimi.
   return (
-    lstatSync(profile.dir, { throwIfNoEntry: false })?.isDirectory() === true
+    deps.which("kimi-code") ||
+    (deps.which("kimi") &&
+      !lstatSync(join(deps.home, ".kimi"), { throwIfNoEntry: false }))
   );
 }
 
@@ -72,12 +91,12 @@ export function checkStdioDir(profile: Profile, target: string) {
   }
 }
 
-// Work uses strict JSON. Gemini strips comments before JSON.parse, so the
+// Both Kimis use strict JSON. Gemini strips comments before JSON.parse, so the
 // generic JSONC editor's tolerance for trailing commas is too permissive.
 // Never include parser excerpts in an error (the file can contain secrets).
 function validated(text: string, kind: Kind, config: string) {
   try {
-    JSON.parse(kind === "kimi-work" ? text : stripJsonComments(text, " "));
+    JSON.parse(kind === "gemini-cli" ? stripJsonComments(text, " ") : text);
   } catch {
     throw new Error(
       `${config} is not valid JSON for ${kind}. Left it untouched.`,

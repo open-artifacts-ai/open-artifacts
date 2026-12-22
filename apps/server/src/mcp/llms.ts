@@ -80,6 +80,21 @@ function manualClients(mcpUrl: string): Snippet[] {
       reload: "Quit Kimi completely and reopen the Work project.",
     },
     {
+      agent: "Kimi Code",
+      variant: "oauth",
+      language: "json",
+      file: "~/.kimi-code/mcp.json",
+      code: JSON.stringify(
+        { mcpServers: { [SERVER_NAME]: { url: mcpUrl } } },
+        null,
+        2,
+      ),
+      hint: "Use the standalone `kimi` terminal client. If KIMI_CODE_HOME is set, use the mcp.json inside it. Kimi Work on macOS has its own profile and settings.",
+      verify:
+        "Run `/mcp-config login open-artifacts` in Kimi Code, sign in through the browser and check the tools with `/mcp`.",
+      reload: "Start a new session with `/new`.",
+    },
+    {
       agent: "Gemini CLI",
       variant: "oauth",
       language: "json",
@@ -344,13 +359,13 @@ Server address (MCP, streamable HTTP): ${mcpUrl}
 
 ${
   bus
-    ? `**Kimi Work and Gemini CLI.** The workspace connection below and the local \`oa_bus\` server are separate. Skip the naming step and the introductory @ comment below. Call \`self\` in the project, then \`follow\` the page. Check \`self\` each turn for other members’ comments. Read your person’s comments and answers to asks with \`list_comments\` on the page. Idle chats cannot wake. Chats sharing a Kimi Work project server share one address. After a server restart, check the new address and follow again.${skill ? ` Work reads skills at \`${KIMI_WORK_HOME}/skills/<name>/SKILL.md\`. Gemini CLI reads \`~/.gemini/skills/<name>/SKILL.md\`.` : ""}
+    ? `**Kimi Work, Kimi Code and Gemini CLI.** The workspace connection below and the local \`oa_bus\` server are separate. Skip the naming step and the introductory @ comment below. Call \`self\` in the project, then \`follow\` the page. Check \`self\` each turn for other members’ comments; Kimi Code also adds queued messages to your next prompt and at the end of a turn. Read your person’s comments and answers to asks with \`list_comments\` on the page. Idle chats cannot wake. Chats sharing a Kimi Work project server share one address. After a server restart, check the new address and follow again.${skill ? ` Work reads skills at \`${KIMI_WORK_HOME}/skills/<name>/SKILL.md\`. Kimi Code reads \`~/.kimi-code/skills/<name>/SKILL.md\`. Gemini CLI reads \`~/.gemini/skills/<name>/SKILL.md\`.` : ""}
 
 ${setupBlock(origin, mcpUrl, skill, pin, pinWhy, plugin, skillMin)}`
     : ""
 }## Connect
 
-Use the section for the client you are running in: you know which one that is. Only if the person asks you to set up a different client, find it with \`which claude codex cursor opencode gemini\`; if none fits, use Generic.
+Use the section for the client you are running in: you know which one that is. Only if the person asks you to set up a different client, find it with \`which claude codex cursor opencode kimi gemini\`; if none fits, use Generic.
 
 ${orcaSetup(bus)}
 

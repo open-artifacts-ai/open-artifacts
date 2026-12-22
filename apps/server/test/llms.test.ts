@@ -393,26 +393,29 @@ describe("llms.txt can't drift from agentClients", () => {
   const { clients: oauth } = llmsInputs(HOST);
   const token = all.filter((s) => s.variant === "token");
 
-  it("keeps every dashboard snippet and adds manual Work and Gemini CLI connections before Generic", async () => {
+  it("keeps every dashboard snippet and adds manual Work, Code and Gemini CLI connections before Generic", async () => {
     const manual = oauth.filter((s) =>
-      ["Kimi Work", "Gemini CLI"].includes(s.agent),
+      ["Kimi Work", "Kimi Code", "Gemini CLI"].includes(s.agent),
     );
     expect(oauth.filter((s) => !manual.includes(s))).toEqual(
       all.filter((s) => s.variant === "oauth"),
     );
-    expect(oauth.slice(-3).map((s) => s.agent)).toEqual([
+    expect(oauth.slice(-4).map((s) => s.agent)).toEqual([
       "Kimi Work",
+      "Kimi Code",
       "Gemini CLI",
       "Generic",
     ]);
     expect(manual.map((s) => JSON.parse(s.code))).toEqual([
       { mcpServers: { "open-artifacts": { url: mcpUrl, auth: "oauth" } } },
+      { mcpServers: { "open-artifacts": { url: mcpUrl } } },
       { mcpServers: { "open-artifacts": { httpUrl: mcpUrl } } },
     ]);
     const work =
       "~/Library/Application Support/kimi-desktop/daimon-share/daimon";
     expect(manual.map((s) => s.file)).toEqual([
       `${work}/runtime/kimi-code/home/mcp.json`,
+      "~/.kimi-code/mcp.json",
       "~/.gemini/settings.json",
     ]);
     const on = await guide(E({ HOSTED: undefined }));
@@ -425,6 +428,9 @@ describe("llms.txt can't drift from agentClients", () => {
     expect(on).toContain("registered Git worktree");
     expect(on).toContain("have the person run `oa-bus use`");
     expect(on).toContain("KIMI_SHARE_DIR");
+    expect(on).toContain("KIMI_CODE_HOME");
+    expect(on).toContain("~/.kimi-code/skills/<name>/SKILL.md");
+    expect(on).toContain("/mcp-config login open-artifacts");
     expect(on).toContain("GEMINI_CLI_HOME");
     expect(on).toContain("oa-bus status --instances");
     for (const e of [
@@ -433,6 +439,7 @@ describe("llms.txt can't drift from agentClients", () => {
     ]) {
       const off = await guide(e);
       expect(off).toContain("### Kimi Work");
+      expect(off).toContain("### Kimi Code");
       expect(off).toContain("### Gemini CLI");
       for (const name of ["orca.dev", "itsorca.dev", "orca-desktop.com"])
         expect(off).toContain(name);

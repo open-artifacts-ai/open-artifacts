@@ -15,6 +15,7 @@
     "./artifacts-proxy": "./src/artifacts-proxy-main.ts",
     "./antigravity": "./src/antigravity-main.ts",
     "./freehand": "./src/freehand-main.ts",
+    "./kimi-code": "./src/kimi-code.ts",
     "./stdio": "./src/stdio.ts",
     "./t3code": "./src/t3code-main.ts"
   },

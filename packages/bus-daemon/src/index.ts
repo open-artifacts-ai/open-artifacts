@@ -478,7 +478,7 @@ const LATE_WINDOW_MS = 60 * 60_000;
 /**
  * Pi and omp (a Pi fork) run the same extension; Hermes, OpenClaw, CyberStrike
  * and OpenCode v1 run in-process plugins that speak the same socket protocol.
- * Kimi Work and Gemini CLI use it from their stdio MCP servers. Each
+ * Kimi Work, Kimi Code and Gemini CLI use it from their stdio MCP servers. Each
  * lives as long as its connection and receives on it.
  */
 const piLike = (hello: Hello) =>
@@ -487,6 +487,7 @@ const piLike = (hello: Hello) =>
   hello.kind === "hermes" ||
   hello.kind === "openclaw" ||
   hello.kind === "kimi-work" ||
+  hello.kind === "kimi-code" ||
   hello.kind === "gemini-cli" ||
   hello.kind === "cyberstrike" ||
   isSocketOpenCodeHello(hello);
@@ -2076,6 +2077,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     hermes: (agent, text, msgId) => pi.notify(agent, text, msgId),
     openclaw: (agent, text, msgId) => pi.notify(agent, text, msgId),
     "kimi-work": (agent, text, msgId) => pi.notify(agent, text, msgId),
+    "kimi-code": (agent, text, msgId) => pi.notify(agent, text, msgId),
     "gemini-cli": (agent, text, msgId) => pi.notify(agent, text, msgId),
     codex: (agent, text, msgId) => codex.notify(agent, text, msgId),
     ...deps.notifiers,
@@ -3875,6 +3877,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       hermes: (agent, mail) => pi.deliver(agent, mail),
       openclaw: (agent, mail) => pi.deliver(agent, mail),
       "kimi-work": (agent, mail) => pi.deliver(agent, mail),
+      "kimi-code": (agent, mail) => pi.deliver(agent, mail),
       "gemini-cli": (agent, mail) => pi.deliver(agent, mail),
       codex: (agent, mail) => codex.deliver(agent, mail),
       // agy S2b: a starting session has no conversation to put mail in: held,

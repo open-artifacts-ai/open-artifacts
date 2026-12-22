@@ -16,6 +16,7 @@ describe("agent app names (agy S6)", () => {
 
   it.each([
     ["kimi-work", "Kimi Work"],
+    ["kimi-code", "Kimi Code"],
     ["gemini-cli", "Gemini CLI"],
   ])("maps %s only to the matching client product", (kind, name) => {
     expect(productOf(kind)).toBe(name);

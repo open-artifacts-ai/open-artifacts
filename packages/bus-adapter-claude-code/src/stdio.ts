@@ -18,11 +18,12 @@ import {
   stripTerminalControls,
 } from "@oa/bus-ipc";
 import { procStartOf } from "@oa/bus-ipc/process-start";
+import { kimiPickupPath, type MailBatch, servePickup } from "./kimi-code.ts";
 import { busHome } from "./session.ts";
 import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 import { callTool, TOOLS } from "./tools.ts";
 
-type Kind = "kimi-work" | "gemini-cli";
+type Kind = "kimi-work" | "kimi-code" | "gemini-cli";
 type MailClient = Pick<
   DaemonClient,
   "ack" | "welcome" | "onDeliver" | "onNotice" | "onClose"
@@ -76,52 +77,67 @@ export class MailTransport extends StdioServerTransport {
     });
   }
 
-  override async send(message: JSONRPCMessage) {
+  /**
+   * The next batch of queued mail, for one reader at a time: a tool response,
+   * or a hook. Only `commit`, on the same link, acknowledges it.
+   */
+  take(): MailBatch | undefined {
     const client = this.client;
+    if (!client || this.writing || (!this.pending.size && !this.notices.length))
+      return undefined;
+    // Keep each batch bounded even if the client has been idle for hours.
+    const batch = [...this.pending].slice(0, 5);
+    const notes = this.notices.slice(0, 5);
+    const more =
+      this.pending.size > batch.length || this.notices.length > notes.length;
+    this.writing = true;
+    let open = true;
+    const release = () => {
+      if (!open) return;
+      open = false;
+      this.writing = false;
+    };
+    return {
+      texts: [
+        ...batch.map(([, text]) => text),
+        ...notes,
+        ...(more ? ["More bus messages are waiting. Call self again."] : []),
+      ],
+      release,
+      commit: () => {
+        if (!open) return;
+        release();
+        if (client !== this.client) return;
+        this.notices.splice(0, notes.length);
+        for (const [id] of batch) {
+          this.pending.delete(id);
+          this.shown.add(id);
+          if (this.shown.size > 1000)
+            this.shown.delete(this.shown.values().next().value as string);
+          client.ack(id);
+        }
+      },
+    };
+  }
+
+  override async send(message: JSONRPCMessage) {
     if (
-      !client ||
-      this.writing ||
-      (!this.pending.size && !this.notices.length) ||
       !("result" in message) ||
       message.result.isError ||
       !Array.isArray(message.result.content)
     )
       return super.send(message);
-
-    // Keep tool results bounded even if the client has been idle for hours.
-    const batch = [...this.pending].slice(0, 5);
-    const notes = this.notices.slice(0, 5);
-    const more =
-      this.pending.size > batch.length || this.notices.length > notes.length;
+    const batch = this.take();
+    if (!batch) return super.send(message);
     const content = [
       ...message.result.content,
-      ...[...batch.map(([, text]) => text), ...notes].map((text) => ({
-        type: "text",
-        text,
-      })),
-      ...(more
-        ? [
-            {
-              type: "text",
-              text: "More bus messages are waiting. Call self again.",
-            },
-          ]
-        : []),
+      ...batch.texts.map((text) => ({ type: "text", text })),
     ];
-    this.writing = true;
     try {
       await super.send({ ...message, result: { ...message.result, content } });
-      if (client !== this.client) return;
-      this.notices.splice(0, notes.length);
-      for (const [id] of batch) {
-        this.pending.delete(id);
-        this.shown.add(id);
-        if (this.shown.size > 1000)
-          this.shown.delete(this.shown.values().next().value as string);
-        client.ack(id);
-      }
+      batch.commit();
     } finally {
-      this.writing = false;
+      batch.release();
     }
   }
 }
@@ -184,7 +200,28 @@ export async function start(
     return client;
   }
 
+  const open = () => {
+    // Lazy and single-flight: probing the tool list doesn't register an agent.
+    opening ??= connect().catch((error) => {
+      opening = undefined;
+      throw error;
+    });
+    return opening;
+  };
+
+  // Kimi Code's hooks fetch mail from here (kimi-code.ts); ppid is kimi.
+  let stopPickup: (() => void) | undefined;
+  if (kind === "kimi-code") {
+    const path = kimiPickupPath(home, process.ppid);
+    if (path)
+      stopPickup = await servePickup(home, path, async () => {
+        await open();
+        return transport.take();
+      });
+  }
+
   server.onclose = () => {
+    stopPickup?.();
     void opening?.then(
       (client) => client.close(),
       () => {},
@@ -196,18 +233,17 @@ export async function start(
         ? t
         : {
             ...t,
-            description: `${t.description} Call at the start of each turn to receive queued bus messages. Idle chats cannot wake.${kind === "kimi-work" ? " Chats sharing this project's MCP server share this address." : ""}`,
+            description: `${t.description} ${
+              kind === "kimi-code"
+                ? "Queued bus messages also arrive with your next prompt or when a turn ends."
+                : "Call at the start of each turn to receive queued bus messages."
+            } Idle chats cannot wake.${kind === "kimi-work" ? " Chats sharing this project's MCP server share this address." : ""}`,
           },
     ),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     try {
-      // Lazy and single-flight: probing the tool list doesn't register an agent.
-      opening ??= connect().catch((error) => {
-        opening = undefined;
-        throw error;
-      });
-      const client = await opening;
+      const client = await open();
       if (extra.signal.aborted) throw new Error("Tool call cancelled");
       // A cancellation must not close the socket used by other calls.
       return await callTool(

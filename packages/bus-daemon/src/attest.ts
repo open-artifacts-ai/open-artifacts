@@ -187,11 +187,14 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
     case "omp":
     case "hermes":
     case "kimi-work":
+    case "kimi-code":
     case "gemini-cli":
     case "openclaw": {
       const kind = hello.kind;
       if (
-        (kind === "kimi-work" || kind === "gemini-cli") &&
+        (kind === "kimi-work" ||
+          kind === "kimi-code" ||
+          kind === "gemini-cli") &&
         (!hello.agent_ref.startsWith(`${kind}:`) ||
           !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
             hello.agent_ref.slice(kind.length + 1),
