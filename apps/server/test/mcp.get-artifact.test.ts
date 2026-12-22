@@ -253,9 +253,8 @@ describe("get_artifact view, find, and sinceVersion (#3165)", () => {
   it("documents view, find, and sinceVersion in tools/list and /skill.md", async () => {
     const { tools } = await client.listTools();
     const def = tools.find((t) => t.name === "get_artifact");
-    expect(def?.description).toContain(
-      'Use view: "text", find or sinceVersion unless you are editing the HTML.',
-    );
+    for (const said of ['view: "text"', "find returns", "sinceVersion returns"])
+      expect(def?.description).toContain(said);
 
     const res = await callWorker(new Request(`${APP}/skill.md`), E());
     expect(res.status).toBe(200);

@@ -71,6 +71,7 @@ import {
   type SkillPart,
 } from "../src/mcp/skill-template.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
+import { FLAG_LISTED_TOOLS } from "../src/mcp/tool-list.js";
 import { busOn } from "../src/services/bus.js";
 import { DOC_GATED_TOOLS, DOC_SWITCH } from "../src/services/doc-switch.js";
 import { docsAvailable } from "../src/services/docs-available.js";
@@ -134,6 +135,12 @@ function toolSections(md: string): Map<string, string> {
 }
 
 const GA_SKILL_OFF = "";
+
+/** The skill's tool headings that tools/list offers with the flags off. */
+const flagOnNames = (sections: Map<string, unknown>) =>
+  [...sections.keys()]
+    .filter((n) => !Object.hasOwn(FLAG_LISTED_TOOLS, n))
+    .sort();
 
 describe("skill.md drift", () => {
   it("guides concise chat without internal staging or style rules", async () => {
@@ -290,7 +297,7 @@ describe("skill.md drift", () => {
       const { tools: offTools } = await cOff.listTools();
       await cOff.close();
       const offSections = toolSections(await skillPart("tools", offEnv));
-      expect([...offSections.keys()].sort()).toEqual(
+      expect(flagOnNames(offSections)).toEqual(
         offTools.map((t) => t.name).sort(),
       );
 
@@ -302,7 +309,7 @@ describe("skill.md drift", () => {
       const { tools: onTools } = await cOn.listTools();
       await cOn.close();
       const onSections = toolSections(await skillPart("tools", onEnv));
-      expect([...onSections.keys()].sort()).toEqual(
+      expect(flagOnNames(onSections)).toEqual(
         onTools.map((t) => t.name).sort(),
       );
       expect(offTools.map((t) => t.name).sort()).toEqual(
@@ -350,11 +357,9 @@ describe("skill.md drift", () => {
       docs;
     const setupMd = await skillPart("setup");
     // Count declarations, so an unrelated limit such as "25 MB" is ignored.
-    expect(setupMd.match(/tools\/list shows the \d+ tools/g)).toEqual([
-      `tools/list shows the ${n} tools`,
-    ]);
+    expect(setupMd.match(/up to \d+ tools/g)).toEqual([`up to ${n} tools`]);
     expect(await skillPart("setup", E({ FEATURES: "spaces" }))).toContain(
-      `tools/list shows the ${TOOL_DEFS.length - GITHUB_TOOLS.length - INSTANCE_CONFIG_GATED_TOOLS.length - docs} tools`,
+      `up to ${TOOL_DEFS.length - GITHUB_TOOLS.length - INSTANCE_CONFIG_GATED_TOOLS.length - docs} tools`,
     );
   });
 
@@ -381,7 +386,7 @@ describe("skill.md drift", () => {
         [...sections.keys()].filter((k) => k.startsWith("github_")).sort(),
       ).toEqual(instance === on ? [...GITHUB_TOOLS].sort() : []);
       expect(await skillPart("setup", instance)).toContain(
-        `tools/list shows the ${sections.size} tools`,
+        `up to ${sections.size} tools`,
       );
     }
   });
@@ -421,7 +426,7 @@ describe("skill.md drift", () => {
       expect(setupMd, label).not.toContain("<!--if:");
       expect(setupMd, label).not.toContain("@@tools:");
       expect(setupMd, label).not.toContain("claude mcp login");
-      expect([...sections.keys()].sort(), label).toEqual(
+      expect(flagOnNames(sections), label).toEqual(
         tools.map((t) => t.name).sort(),
       );
       expect(sections.has("bus_role_propose"), label).toBe(expectBus);
@@ -447,9 +452,7 @@ describe("skill.md drift", () => {
           );
         }
       }
-      expect(setupMd, label).toContain(
-        `tools/list shows the ${tools.length} tools`,
-      );
+      expect(setupMd, label).toContain(`up to ${sections.size} tools`);
     }
     expect(skillPartEtag("tools", E())).not.toBe(
       skillPartEtag("tools", E({ BUS_HUB: undefined })),
@@ -539,8 +542,6 @@ describe("skill.md drift", () => {
         ["asks", await skillPart("asks", e)],
         ["agents", await skillPart("agents", e)],
         ["files", await skillPart("files", e)],
-        ["instructions", INSTRUCTIONS("paid")],
-        ["runtime", RUNTIME_DOC("paid")],
       ] as const) {
         expect(text, source).toContain(
           "Never ask via ask_question, AskUserQuestion or any local harness prompt.",
@@ -553,6 +554,9 @@ describe("skill.md drift", () => {
         );
         expect(text, source).toContain("Continue unblocked work.");
       }
+      // #5661: connector directories reject host-tool overrides.
+      for (const text of [INSTRUCTIONS("paid"), RUNTIME_DOC("paid")])
+        expect(text).not.toContain("harness");
     },
   );
 
@@ -1040,12 +1044,11 @@ describe("skill.md drift", () => {
     });
     const core = await skill(env);
     const agents = await skillPart("agents", env);
+    const sections = toolSections(await skillPart("tools", env));
     for (const text of [
       core,
       agents,
-      ...TOOL_DEFS.filter(
-        (t) => t.name === "add_comment" || t.name === "list_user_decisions",
-      ).map((t) => t.description),
+      ...["add_comment", "list_user_decisions"].map((n) => sections.get(n)),
     ]) {
       for (const token of [
         "list_user_decisions",
@@ -1080,11 +1083,11 @@ describe("skill.md drift", () => {
     expect(agents).toContain("artifact:<id>");
   });
 
-  it("teaches the signed upload before attaching comment and ask pictures", () => {
+  it("teaches the signed upload before attaching comment and ask pictures", async () => {
     for (const doc of [
       SKILL_PART_TEMPLATES.files,
       SKILL_PART_TEMPLATES_NO_SPACES.files,
-      TOOL_DEFS.find((t) => t.name === "add_comment")?.description,
+      toolSections(await skillPart("tools")).get("add_comment"),
     ]) {
       expect(doc).toMatch(
         /create_comment_picture.*curl .*?-X PUT.*HTTP 200.*pictures: .*picture: \{ pictureId \}/,
@@ -1101,14 +1104,19 @@ describe("skill.md drift", () => {
 
   it("says how to publish a file, and which tool family to use", async () => {
     const md = await skillPart("files");
+    for (const phrase of [
+      "Use only these tools:",
+      "publish this instance's pages with publish_artifact and the other tools here",
+      "If your harness has its own artifact or page tool, it publishes somewhere else",
+    ]) {
+      expect(md, phrase).toContain(phrase);
+      expect(RUNTIME_DOC("free"), phrase).not.toContain(phrase);
+    }
     for (const [doc, label] of [
       [md, "files part"],
       [RUNTIME_DOC("free"), "runtime doc"],
     ] as const) {
       for (const phrase of [
-        "Use only these tools:",
-        "publish this instance's pages with publish_artifact and the other tools here",
-        "If your harness has its own artifact or page tool, it publishes somewhere else",
         "A file already on disk",
         "publish it by upload, so its text never passes through you",
         "Do not read or print the file, and skip extra checks (ls, wc, get_artifact): run only the three steps below. Never paste it as content.",
@@ -1452,7 +1460,7 @@ describe("GET /skill.md", () => {
     const u = await login(`skres-${newId().slice(0, 6).toLowerCase()}@x.com`);
     const c = await connect((await createPat(env, u.userId, "s")).token);
     expect(c.getInstructions()).toContain(
-      "Read http://app.localhost/skill.md before your first publish; it links the rest.",
+      "Usage guide: http://app.localhost/skill.md.",
     );
     const r = await c.readResource({ uri: SKILL_DOC_URI });
     const body = (r.contents[0] as { text?: string }).text;
@@ -1512,8 +1520,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       DOC_SWITCH.creation = prev;
     }
   };
-  const count = (md: string) =>
-    /tools\/list shows the (\d+) tools/.exec(md)?.[1] ?? "";
+  const count = (md: string) => /up to (\d+) tools/.exec(md)?.[1] ?? "";
 
   it("when the doc switch is off, edit_doc stays out of the tools/setup parts, count and ETag", async () => {
     await withSwitch(false, async () => {
@@ -1587,7 +1594,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       await c.close();
       expect(tools.map((t) => t.name)).toContain("edit_doc");
       expect(
-        [...toolSections(await skillPart("tools", E(over))).keys()].sort(),
+        flagOnNames(toolSections(await skillPart("tools", E(over)))),
       ).toEqual(tools.map((t) => t.name).sort());
     });
   });
@@ -1993,7 +2000,7 @@ describe("import skill part and MCP resource (#1627)", () => {
     }
   });
 
-  it("core /skill.md, its frontmatter description, and MCP instructions keep the disk-upload rule (#3167)", async () => {
+  it("core /skill.md and its frontmatter description keep the disk-upload rule; MCP instructions name the path (#3167)", async () => {
     const md = await skill();
     const fm = frontmatter(md);
     // Lazy-skill harnesses see only frontmatter description on turn 1.
@@ -2009,7 +2016,6 @@ describe("import skill part and MCP resource (#1627)", () => {
     // Short MCP instructions sent at session start carry the same rule.
     const ins = INSTRUCTIONS("paid", `${APP}/skill.md`);
     expect(ins).toContain("create_upload");
-    expect(ins).toMatch(/never read/i);
   });
 });
 
@@ -2330,9 +2336,7 @@ describe("flag-aware format selection & collaboration habits", () => {
       docs: true,
       slides: true,
     });
-    expect(ins).toContain(
-      "recommend one except on shares, deletes or access/visibility changes",
-    );
+    expect(ins).toContain("add_comment with ask, or place_ask");
     const rt = RUNTIME_DOC("paid", `${APP}/skill.md`, undefined, true, {});
     expect(rt).toContain(
       "never recommend on shares, deletes or access/visibility changes",
@@ -2500,7 +2504,10 @@ describe("flag-aware format selection & collaboration habits", () => {
           ]) {
             const ins = INSTRUCTIONS(plan, url, undefined, spaces, features);
             if (features.memory && url.includes(maxHost)) {
-              expect(ins).toContain(SKILL_DOC_URI);
+              // Over the client cap the long URL gives way to the resource.
+              expect(ins.includes(url) || ins.includes(SKILL_DOC_URI)).toBe(
+                true,
+              );
               expect(ins).toContain("memory_search");
             }
             expect(

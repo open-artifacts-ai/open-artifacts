@@ -51,6 +51,7 @@ import {
 import { isMemoryEnabled } from "./oauth-api.js";
 import { MEMORY_READONLY_TOOLS, notLinkedWriteRefusal, ok } from "./server.js";
 import { MEMORY_TOOL_NAMES, STAGE_MEMORY_PROPOSALS_TOOL } from "./tool-defs.js";
+import { exportToolList } from "./tool-list.js";
 import { MEMORY_WRITE_TOOLS } from "./write-tools.js";
 
 export { MEMORY_TOOL_NAMES };
@@ -651,6 +652,8 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       if (!MEMORY_READONLY_TOOLS.has(name)) tool.disable();
     }
   }
+
+  exportToolList(server);
 
   instrumentMcpServer(server, {
     env: ctx.env,

@@ -64,6 +64,7 @@ import {
   skillUrl,
 } from "./skill.js";
 import { needsTextPayload } from "./text-payload.js";
+import { exportToolList, unlistedTools } from "./tool-list.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerAttachmentTools } from "./tools/attachments.js";
 import { registerBusTools } from "./tools/bus.js";
@@ -370,6 +371,8 @@ export function createServer(ctx: McpContext): McpServer {
       if (!READONLY_TOKEN_TOOLS.has(name)) tool.disable();
     }
   }
+  // #5661: flag-off tools are not advertised; their calls still fail closed.
+  exportToolList(server, unlistedTools(flags, ctx.env));
   server.registerResource(
     "runtime-docs",
     RUNTIME_DOC_URI,
