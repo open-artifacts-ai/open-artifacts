@@ -70,30 +70,58 @@ install-scoped prefix and must never be evaluated as code.
 The `hosted-contract-gate` job runs
 [hosted-contract-gate.ts](../scripts/ci/hosted-contract-gate.ts) on pull
 requests and again on the merge queue's commit. A tree that changes the
-contract, a disposition or a generator source needs a verdict from the trusted
-cloud reader:
+contract, a disposition or a generator source needs a version 1 verdict from the
+trusted cloud reader:
 
 ```json
-{
-  "schemaVersion": 1,
-  "publicCommitSha": "<pull request head, or merge group head>",
-  "contractBlobSha": "<git rev-parse <tested tree>:contracts/hosted.v1.json>",
-  "cloudPolicyRevision": "<cloud commit that holds the policy>",
-  "pinnedVersion": "v1.2.3",
-  "verdict": "compatible"
-}
+{"schemaVersion":1,"publicCommitSha":"<40 hex>","contractBlobSha":"<40 hex>","cloudPolicyRevision":"sha256:<64 hex>","pinnedVersion":{"tag":"v1.2.3","sha":"<40 hex>"},"verdict":"pass","needsFullPinEvidence":false,"changeCount":1,"reviewCount":0,"reasons":[],"omittedReasons":0}
 ```
 
-`verdict` is `compatible` or `incompatible`. The file is at most 4 KiB, lives
-outside the checkout and has no other fields. The gate compares all four
-identifiers with what it computes and what the trusted side supplies. A
-pull request behind a contract change on main must rebase, because the tested
-tree's blob differs from its head's.
+| Field | Value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `publicCommitSha` | pull request head, or merge group head |
+| `contractBlobSha` | `git rev-parse <tested tree>:contracts/hosted.v1.json`; `null` only on an `error` with no verified blob |
+| `cloudPolicyRevision` | `sha256:` digest of the cloud policy that ran |
+| `pinnedVersion` | release `tag` and commit `sha` of the cloud's pin |
+| `verdict` | `pass`, `review_required` or `error` |
+| `needsFullPinEvidence` | `true` when the contract alone cannot settle the change |
+| `changeCount`, `reviewCount` | non-negative integers |
+| `reasons` | at most 20 |
+| `omittedReasons` | count of reasons past that limit |
+
+A reason is `{"code":"sql_tree_changed"}`, one of the failure codes
+`baseline_unreadable`, `contract_unreadable` or `contract_invalid`, or
+`change_needs_review` or `change_needs_full_pin` with a contract `table`, a
+`kind` (`add`, `remove` or `change`) and a `key` of at most 128 identifier
+characters.
+
+The verdict is one line of JSON with the fields in the order above, at most
+8 KiB, in a file outside the checkout. Unknown fields, any other byte layout and
+counts, codes or flags that contradict each other are malformed:
+
+- `error` has exactly one failure reason, zero counts and
+  `needsFullPinEvidence`.
+- Other verdicts name a blob and have no failure reason.
+- `review_required` means `reviewCount` is above zero, as does a
+  `change_needs_review` reason. `reviewCount` never exceeds `changeCount`.
+- `sql_tree_changed` or `change_needs_full_pin` requires
+  `needsFullPinEvidence`, which without them requires `omittedReasons`.
+
+The gate verifies only a `pass` with `needsFullPinEvidence` false whose commit,
+blob, policy revision, pin tag and pin SHA all match what it computes and what
+the trusted side supplies. A pull request behind a contract change on main must
+rebase, because the tested tree's blob differs from its head's.
 
 The job only observes today: nothing supplies verdicts yet, so it reports what
 it would withhold and passes. Set `HOSTED_CONTRACT_GATE_MODE: enforce` in
-ci.yml once a trusted source sets `HOSTED_VERDICT_FILE`,
-`HOSTED_CLOUD_POLICY_REVISION` and `HOSTED_PINNED_VERSION` for both events.
+ci.yml once a trusted source sets these for both events:
+
+- `HOSTED_VERDICT_FILE`: path of the verdict file
+- `HOSTED_CLOUD_POLICY_REVISION`: the current `sha256:` policy revision
+- `HOSTED_PINNED_VERSION`: the pin's tag
+- `HOSTED_PINNED_SHA`: the pin's commit
+
 The job is part of the required `test` check, so enforcing blocks merges.
 
 ## Provisioning

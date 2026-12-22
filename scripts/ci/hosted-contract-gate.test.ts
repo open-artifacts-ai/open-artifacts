@@ -29,8 +29,48 @@ const script = fileURLToPath(
 );
 const repo = join(dirname(script), "../..");
 const contract = "contracts/hosted.v1.json";
-const POLICY = "c".repeat(40);
+const POLICY = `sha256:${"c".repeat(64)}`;
 const PIN = "v0.614.2";
+const PIN_SHA = "d".repeat(40);
+const COMMIT = "1".repeat(40);
+const BLOB = "2".repeat(40);
+const trustedEnv = {
+  HOSTED_CLOUD_POLICY_REVISION: POLICY,
+  HOSTED_PINNED_VERSION: PIN,
+  HOSTED_PINNED_SHA: PIN_SHA,
+};
+const trusted = {
+  cloudPolicyRevision: POLICY,
+  pinnedVersion: PIN,
+  pinnedSha: PIN_SHA,
+};
+const proposal = {
+  publicCommitSha: COMMIT,
+  contractBlobSha: BLOB,
+  changed: [contract],
+};
+
+/** Bytes the cloud's v1 `serializeVerdict` wrote, for COMMIT and BLOB. */
+const cloud = (blobSha: string, rest: string) =>
+  `{"schemaVersion":1,"publicCommitSha":"${COMMIT}","contractBlobSha":${blobSha},"cloudPolicyRevision":"${POLICY}","pinnedVersion":{"tag":"${PIN}","sha":"${PIN_SHA}"},${rest}}`;
+const CLOUD = {
+  pass: cloud(
+    `"${BLOB}"`,
+    `"verdict":"pass","needsFullPinEvidence":false,"changeCount":1,"reviewCount":0,"reasons":[],"omittedReasons":0`,
+  ),
+  evidence: cloud(
+    `"${BLOB}"`,
+    `"verdict":"pass","needsFullPinEvidence":true,"changeCount":0,"reviewCount":0,"reasons":[{"code":"sql_tree_changed"}],"omittedReasons":0`,
+  ),
+  review: cloud(
+    `"${BLOB}"`,
+    `"verdict":"review_required","needsFullPinEvidence":false,"changeCount":1,"reviewCount":1,"reasons":[{"code":"change_needs_review","table":"routes","kind":"remove","key":"ALL /.well-known/apple-app-site-association"}],"omittedReasons":0`,
+  ),
+  error: cloud(
+    "null",
+    `"verdict":"error","needsFullPinEvidence":true,"changeCount":0,"reviewCount":0,"reasons":[{"code":"contract_invalid"}],"omittedReasons":0`,
+  ),
+};
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -109,14 +149,14 @@ function mergeGroup(r: Repo, base: string, files: Record<string, string>) {
 
 const blob = (r: Repo) => r.git("rev-parse", `HEAD:${contract}`);
 
+/** A cloud verdict rebound to a real repository's commit and blob. */
+const rebound = (body: string, r: Repo, head: string) =>
+  body.replace(COMMIT, head).replace(BLOB, blob(r));
+
+/** A passing verdict in schema order, so it serializes canonically. */
 function verdict(r: Repo, head: string, changes: Record<string, unknown> = {}) {
   return {
-    schemaVersion: 1,
-    publicCommitSha: head,
-    contractBlobSha: blob(r),
-    cloudPolicyRevision: POLICY,
-    pinnedVersion: PIN,
-    verdict: "compatible",
+    ...JSON.parse(rebound(CLOUD.pass, r, head)),
     ...changes,
   };
 }
@@ -125,11 +165,7 @@ function verdict(r: Repo, head: string, changes: Record<string, unknown> = {}) {
 function deliver(body: unknown) {
   const path = join(temp(), "verdict.json");
   writeFileSync(path, typeof body === "string" ? body : JSON.stringify(body));
-  return {
-    HOSTED_VERDICT_FILE: path,
-    HOSTED_CLOUD_POLICY_REVISION: POLICY,
-    HOSTED_PINNED_VERSION: PIN,
-  };
+  return { HOSTED_VERDICT_FILE: path, ...trustedEnv };
 }
 
 const enforce = { HOSTED_CONTRACT_GATE_MODE: "enforce" };
@@ -224,14 +260,10 @@ describe("events", () => {
 
     // The queue's rebased tree differs from what the PR run tested.
     const queued = mergeGroup(r, r.base, { "README.md": "b\n", ...changed });
-    const trusted = {
-      HOSTED_CLOUD_POLICY_REVISION: POLICY,
-      HOSTED_PINNED_VERSION: PIN,
-    };
     const without = await run(r.root, {
       ...queued.env,
       ...enforce,
-      ...trusted,
+      ...trustedEnv,
     });
     expect(without.code).toBe(1);
     expect(out(without)).toContain("missing-verdict");
@@ -244,6 +276,13 @@ describe("events", () => {
     });
     expect(reused.code).toBe(1);
     expect(out(reused)).toContain("stale-commit");
+
+    const own = await run(r.root, {
+      ...queued.env,
+      ...enforce,
+      ...deliver(rebound(CLOUD.pass, r, queued.head)),
+    });
+    expect(own.code).toBe(0);
   });
 
   it("includes the changes of a multi-commit queue range", () => {
@@ -300,46 +339,242 @@ describe("events", () => {
   );
 });
 
-describe("verdicts", () => {
-  async function judge(
-    make: (r: Repo, head: string) => unknown,
-    extra: Record<string, string> = {},
-  ) {
-    const r = repository();
-    const { env, head } = pullRequest(r, changed);
-    return run(r.root, {
-      ...env,
-      ...enforce,
-      ...deliver(make(r, head)),
-      ...extra,
-    });
-  }
+const review = {
+  code: "change_needs_review",
+  table: "routes",
+  kind: "remove",
+  key: "GET /a",
+};
+const fullPin = { ...review, code: "change_needs_full_pin", table: "upgrade" };
+const sql = { code: "sql_tree_changed" };
+/** Counts and flags of a consistent review_required verdict. */
+const reviewing = {
+  verdict: "review_required",
+  changeCount: 1,
+  reviewCount: 1,
+  reasons: [review],
+};
+/** And of a consistent error verdict. */
+const errored = {
+  verdict: "error",
+  needsFullPinEvidence: true,
+  changeCount: 0,
+  reasons: [{ code: "contract_unreadable" }],
+};
+const longReasons = (reason: object) =>
+  Array.from({ length: 20 }, (_, i) => ({
+    ...reason,
+    key: `GET /${i}/`.padEnd(128, "k"),
+  }));
 
-  it("passes the exact compatible verdict", async () => {
-    const result = await judge((r, head) => verdict(r, head));
+/** The whole gate on a changed contract, in enforce mode. */
+async function judge(
+  make: (r: Repo, head: string) => unknown,
+  extra: Record<string, string> = {},
+) {
+  const r = repository();
+  const { env, head } = pullRequest(r, changed);
+  return run(r.root, {
+    ...env,
+    ...enforce,
+    ...deliver(make(r, head)),
+    ...extra,
+  });
+}
+
+/** The verdict rules alone, without a repository. */
+const decide = (body: string | object) =>
+  evaluate(
+    proposal,
+    trusted,
+    async () =>
+      new TextEncoder().encode(
+        typeof body === "string" ? body : JSON.stringify(body),
+      ),
+    new AbortController().signal,
+  );
+const passing = (changes: Record<string, unknown>) => ({
+  ...JSON.parse(CLOUD.pass),
+  ...changes,
+});
+
+describe("cloud v1 verdicts", () => {
+  it("verifies a pass that needs no full pin evidence", async () => {
+    const result = await judge((r, head) => rebound(CLOUD.pass, r, head));
     expect(result.code).toBe(0);
     expect(out(result)).toContain("verified");
   });
 
+  it("accepts the trailing newline a command line prints", async () => {
+    expect(await decide(`${CLOUD.pass}\n`)).toEqual({ status: "verified" });
+  });
+
+  it.each([
+    ["needs-full-pin-evidence", "sql_tree_changed", CLOUD.evidence],
+    ["review-required", "1 of 1", CLOUD.review],
+    ["verdict-error", "contract_invalid", CLOUD.error],
+  ])("withholds %s, saying %s", async (reason, detail, body) => {
+    const result = await judge((r, head) => rebound(body, r, head));
+    expect(result.code).toBe(1);
+    expect(out(result)).toContain(`(${reason})`);
+    expect(out(result)).toContain(detail);
+  });
+
+  it.each([
+    ["verdict-error", { ...errored, contractBlobSha: BLOB }],
+    ["stale-blob", { ...errored, contractBlobSha: "a".repeat(40) }],
+    ["stale-commit", { ...errored, publicCommitSha: "a".repeat(40) }],
+    [
+      "review-required",
+      {
+        ...reviewing,
+        needsFullPinEvidence: true,
+        reasons: [review, fullPin],
+      },
+    ],
+    // Review reasons alone can push the evidence reasons past the limit.
+    [
+      "review-required",
+      { ...reviewing, needsFullPinEvidence: true, omittedReasons: 1 },
+    ],
+    [
+      "needs-full-pin-evidence",
+      { needsFullPinEvidence: true, omittedReasons: 3 },
+    ],
+  ])("withholds %s for %o", async (reason, changes) => {
+    expect(await decide(passing(changes))).toMatchObject({ reason });
+  });
+
+  it.each([
+    ["review-required", { ...reviewing, reasons: longReasons(review) }],
+    [
+      "needs-full-pin-evidence",
+      { needsFullPinEvidence: true, reasons: longReasons(fullPin) },
+    ],
+  ])("reads a valid verdict over 4 KiB: %s", async (reason, changes) => {
+    const body = JSON.stringify(
+      passing({ changeCount: 20, ...changes, omittedReasons: 9 }),
+    );
+    expect(body.length).toBeGreaterThan(4096);
+    expect(body.length).toBeLessThanOrEqual(VERDICT_MAX_BYTES);
+    expect(await decide(body)).toMatchObject({ reason });
+  });
+
+  it("reads up to 8 KiB and no more", async () => {
+    expect(VERDICT_MAX_BYTES).toBe(8 * 1024);
+    const at = await judge((r, head) =>
+      rebound(CLOUD.pass, r, head).padEnd(VERDICT_MAX_BYTES),
+    );
+    expect(at.code).toBe(0);
+    const over = await judge((r, head) =>
+      rebound(CLOUD.pass, r, head).padEnd(VERDICT_MAX_BYTES + 1),
+    );
+    expect(over.code).toBe(1);
+    expect(out(over)).toContain("oversized");
+  });
+});
+
+describe("stale bindings", () => {
+  const pin = { tag: PIN, sha: PIN_SHA };
   it.each([
     ["stale-commit", { publicCommitSha: "a".repeat(40) }],
     ["stale-blob", { contractBlobSha: "a".repeat(40) }],
-    ["stale-policy", { cloudPolicyRevision: "a".repeat(40) }],
-    ["stale-pin", { pinnedVersion: "v0.574.0" }],
-    ["incompatible", { verdict: "incompatible" }],
-    ["malformed", { verdict: "success" }],
-    ["malformed", { schemaVersion: 2 }],
-    ["malformed", { publicCommitSha: "abc123" }],
-    ["malformed", { pinnedVersion: "latest" }],
-    ["malformed", { cloudPolicyRevision: undefined }],
-    ["malformed", { extra: true }],
+    ["stale-policy", { cloudPolicyRevision: `sha256:${"a".repeat(64)}` }],
+    ["stale-pin", { pinnedVersion: { ...pin, tag: "v0.574.0" } }],
+    ["stale-pin", { pinnedVersion: { ...pin, sha: "a".repeat(40) } }],
   ])("withholds %s for %o", async (reason, changes) => {
     const result = await judge((r, head) => verdict(r, head, changes));
     expect(result.code).toBe(1);
     expect(out(result)).toContain(reason);
   });
+});
 
-  it.each(["", "not json", "null", "[]", '"compatible"'])(
+describe("malformed verdicts", () => {
+  const pin = { tag: PIN, sha: PIN_SHA };
+  const evidence = { needsFullPinEvidence: true };
+  const reviewOf = (reason: object) => ({ ...reviewing, reasons: [reason] });
+
+  it.each([
+    { schemaVersion: 2 },
+    { publicCommitSha: "abc123" },
+    { publicCommitSha: "A".repeat(40) },
+    { contractBlobSha: null },
+    { ...reviewing, contractBlobSha: null },
+    { cloudPolicyRevision: "c".repeat(40) },
+    { cloudPolicyRevision: `sha256:${"C".repeat(64)}` },
+    { cloudPolicyRevision: undefined },
+    { pinnedVersion: PIN },
+    { pinnedVersion: null },
+    { pinnedVersion: { tag: PIN } },
+    { pinnedVersion: { ...pin, tag: "latest" } },
+    { pinnedVersion: { ...pin, tag: "v1234567.0.0" } },
+    { pinnedVersion: { ...pin, sha: "abc123" } },
+    { pinnedVersion: { ...pin, extra: true } },
+    { verdict: "compatible" },
+    { needsFullPinEvidence: "false" },
+    { changeCount: -1 },
+    { changeCount: 1.5 },
+    { changeCount: 2 ** 53 },
+    { reviewCount: undefined },
+    { omittedReasons: -1 },
+    { reasons: {} },
+    { extra: true },
+    { ...evidence, reasons: Array(21).fill(sql) },
+    { ...evidence, reasons: [{ code: "other" }] },
+    { ...evidence, reasons: [null] },
+    { ...evidence, reasons: [{ ...sql, key: "a" }] },
+    reviewOf({ code: "change_needs_review" }),
+    reviewOf({ ...review, table: "secrets" }),
+    reviewOf({ ...review, kind: "rename" }),
+    reviewOf({ ...review, key: "" }),
+    reviewOf({ ...review, key: "k".repeat(129) }),
+    reviewOf({ ...review, key: "::add-mask" }),
+    reviewOf({ ...review, key: "a\nb" }),
+    reviewOf({ ...review, key: "[a](b)" }),
+    reviewOf({ ...review, extra: true }),
+  ])("refuses the shape %o", async (changes) => {
+    expect(await decide(passing(changes))).toMatchObject({
+      reason: "malformed",
+    });
+  });
+
+  it.each([
+    { ...reviewing, reviewCount: 0 },
+    { reviewCount: 1 },
+    { ...reviewing, reasons: [] },
+    { reasons: [review] },
+    { ...reviewing, changeCount: 0 },
+    { reasons: [sql] },
+    { reasons: [fullPin] },
+    evidence,
+    { ...reviewing, ...evidence },
+    { reasons: [{ code: "baseline_unreadable" }] },
+    { ...errored, needsFullPinEvidence: false },
+    { ...errored, changeCount: 1 },
+    { ...errored, omittedReasons: 1 },
+    { ...errored, reasons: [sql] },
+    { ...errored, reasons: [] },
+    {
+      ...errored,
+      reasons: [{ code: "contract_invalid" }, { code: "contract_invalid" }],
+    },
+  ])("refuses the inconsistent %o", async (changes) => {
+    expect(await decide(passing(changes))).toMatchObject({
+      reason: "malformed",
+      detail: "inconsistent verdict",
+    });
+  });
+
+  // Only the bytes the cloud's serializer can write.
+  it.each([
+    ["reordered", JSON.stringify({ omittedReasons: 0, ...passing({}) })],
+    ["indented", JSON.stringify(passing({}), null, 2)],
+    ["duplicated", CLOUD.pass.replace("{", '{"verdict":"error",')],
+  ])("refuses %s fields", async (_, body) => {
+    expect(await decide(body)).toMatchObject({ reason: "malformed" });
+  });
+
+  it.each(["not json", "null", "[]", '"pass"'])(
     "withholds a malformed payload %j",
     async (body) => {
       const result = await judge(() => body);
@@ -349,31 +584,19 @@ describe("verdicts", () => {
   );
 
   it("withholds invalid UTF-8", async () => {
-    const r = repository();
-    pullRequest(r, changed);
     expect(
       await evaluate(
-        {
-          publicCommitSha: POLICY,
-          contractBlobSha: POLICY,
-          changed: [contract],
-        },
-        { cloudPolicyRevision: POLICY, pinnedVersion: PIN },
+        proposal,
+        trusted,
         async () => new Uint8Array([0xff, 0xfe]),
         new AbortController().signal,
       ),
     ).toMatchObject({ reason: "malformed" });
   });
+});
 
-  it("withholds an oversized payload", async () => {
-    const result = await judge((r, head) =>
-      JSON.stringify(verdict(r, head)).padEnd(VERDICT_MAX_BYTES + 1),
-    );
-    expect(result.code).toBe(1);
-    expect(out(result)).toContain("oversized");
-  });
-
-  it.each(["HOSTED_CLOUD_POLICY_REVISION", "HOSTED_PINNED_VERSION"])(
+describe("unavailable verdicts", () => {
+  it.each(Object.keys(trustedEnv))(
     "withholds when the trusted %s is unset",
     async (name) => {
       const result = await judge((r, head) => verdict(r, head), { [name]: "" });
@@ -381,6 +604,18 @@ describe("verdicts", () => {
       expect(out(result)).toContain("unconfigured");
     },
   );
+
+  it.each([
+    ["HOSTED_CLOUD_POLICY_REVISION", "c".repeat(40)],
+    ["HOSTED_PINNED_VERSION", "latest"],
+    ["HOSTED_PINNED_SHA", "abc123"],
+  ])("withholds when the trusted %s is %s", async (name, value) => {
+    const result = await judge((r, head) => verdict(r, head), {
+      [name]: value,
+    });
+    expect(result.code).toBe(1);
+    expect(out(result)).toContain("unconfigured");
+  });
 
   it.each([{}, { HOSTED_VERDICT_FILE: "/nonexistent/verdict.json" }])(
     "withholds a missing verdict %o",
@@ -390,14 +625,19 @@ describe("verdicts", () => {
       const result = await run(r.root, {
         ...env,
         ...enforce,
-        HOSTED_CLOUD_POLICY_REVISION: POLICY,
-        HOSTED_PINNED_VERSION: PIN,
+        ...trustedEnv,
         ...where,
       });
       expect(result.code).toBe(1);
       expect(out(result)).toContain("missing-verdict");
     },
   );
+
+  it.each(["", " \n"])("treats the empty file %j as missing", async (body) => {
+    const result = await judge(() => body);
+    expect(result.code).toBe(1);
+    expect(out(result)).toContain("missing-verdict");
+  });
 
   it("withholds when the contract itself is gone", async () => {
     const r = repository();
@@ -416,22 +656,7 @@ describe("verdicts", () => {
 });
 
 describe("timeout", () => {
-  const proposal = {
-    publicCommitSha: POLICY,
-    contractBlobSha: POLICY,
-    changed: [contract],
-  };
-  const trusted = { cloudPolicyRevision: POLICY, pinnedVersion: PIN };
-  const good = new TextEncoder().encode(
-    JSON.stringify({
-      schemaVersion: 1,
-      publicCommitSha: POLICY,
-      contractBlobSha: POLICY,
-      cloudPolicyRevision: POLICY,
-      pinnedVersion: PIN,
-      verdict: "compatible",
-    }),
-  );
+  const good = new TextEncoder().encode(CLOUD.pass);
 
   it("withholds success from a source that never answers", async () => {
     const deadline = new AbortController();
@@ -497,10 +722,21 @@ describe("fork pull requests", () => {
     }
   });
 
-  it("reads only a regular file", async () => {
+  // A pipe with no writer would block a plain open past any deadline.
+  it.each([
+    ["a directory", () => temp()],
+    [
+      "a pipe",
+      () => {
+        const path = join(temp(), "pipe");
+        execFileSync("mkfifo", [path]);
+        return path;
+      },
+    ],
+  ])("reads only a regular file, not %s", async (_, make) => {
     const r = repository();
     await expect(
-      fileSource(temp(), r.root)(new AbortController().signal),
+      fileSource(make(), r.root)(new AbortController().signal),
     ).rejects.toThrow("regular file");
   });
 

@@ -1,6 +1,7 @@
 // Public contract gate for pull requests and the merge queue: a tree that
 // changes the hosted contract or its sources needs a trusted cloud verdict
-// about exactly that commit, contract blob, cloud policy and pin.
+// about exactly that commit, contract blob, cloud policy and pin, and passes
+// only a `pass` that needs no full pin evidence.
 //
 // CI runs the BASE commit's copy, from outside the checkout and before any
 // install, so keep this one file with Node built-ins only. It needs no secret
@@ -8,18 +9,29 @@
 //
 // HOSTED_CONTRACT_GATE_MODE: `observe` (default) reports and passes,
 // `enforce` fails without a verdict. The trusted side supplies
-// HOSTED_VERDICT_FILE (outside the checkout), HOSTED_CLOUD_POLICY_REVISION
-// and HOSTED_PINNED_VERSION. Nothing supplies them yet.
+// HOSTED_VERDICT_FILE (outside the checkout), HOSTED_CLOUD_POLICY_REVISION,
+// HOSTED_PINNED_VERSION and HOSTED_PINNED_SHA. Nothing supplies them yet.
 import { execFileSync } from "node:child_process";
-import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const CONTRACT = "contracts/hosted.v1.json";
-export const VERDICT_MAX_BYTES = 4096;
+export const VERDICT_MAX_BYTES = 8 * 1024;
+const MAX_REASONS = 20;
 const DEADLINE_MS = 20_000;
 const SHA = /^[a-f0-9]{40}$/;
-const PIN = /^v\d+\.\d+\.\d+$/;
+const POLICY = /^sha256:[a-f0-9]{64}$/;
+const TAG = /^v\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+// An identifier with no workflow commands or Markdown.
+const KEY = /^(?!.*::)[A-Za-z0-9._:/ -]{1,128}$/;
 
 // The contract, its dispositions and what `hosted-contract.ts` reads to
 // generate it. A test checks that every generator import is listed.
@@ -55,7 +67,9 @@ export type Proposal = {
 };
 export type Trusted = {
   cloudPolicyRevision?: string;
+  /** The pin's release tag. */
   pinnedVersion?: string;
+  pinnedSha?: string;
 };
 /** null means there is no verdict. */
 export type VerdictSource = (signal: AbortSignal) => Promise<Uint8Array | null>;
@@ -71,7 +85,9 @@ export type Reason =
   | "stale-blob"
   | "stale-policy"
   | "stale-pin"
-  | "incompatible";
+  | "verdict-error"
+  | "review-required"
+  | "needs-full-pin-evidence";
 export type Result =
   | { status: "unchanged" | "verified" }
   | { status: "withheld"; reason: Reason; detail: string };
@@ -145,38 +161,135 @@ const withheld = (reason: Reason, detail: string): Result => ({
   detail,
 });
 
+// The cloud's ContractVerdict v1, mirrored by hand: fields in the order its
+// serializer writes them, the same bounds and the same cross-field rules.
 type Verdict = {
   schemaVersion: 1;
   publicCommitSha: string;
-  contractBlobSha: string;
+  /** null only on an error that left no verified blob to name. */
+  contractBlobSha: string | null;
   cloudPolicyRevision: string;
-  pinnedVersion: string;
-  verdict: "compatible" | "incompatible";
+  pinnedVersion: { tag: string; sha: string };
+  verdict: "pass" | "review_required" | "error";
+  needsFullPinEvidence: boolean;
+  changeCount: number;
+  reviewCount: number;
+  reasons: { code: string }[];
+  omittedReasons: number;
 };
 
+const TABLES = [
+  "rateLimits",
+  "routes",
+  "contentRoutes",
+  "tools",
+  "hookRefusals",
+  "bindings",
+  "durableObjects",
+  "upgrade",
+  "migrations",
+  "runtimeFlags",
+  "provenInvariants",
+];
+const CHANGES = ["change_needs_review", "change_needs_full_pin"];
+const FAILURES = [
+  "baseline_unreadable",
+  "contract_unreadable",
+  "contract_invalid",
+];
+
+/** Returns the value it accepts, and throws otherwise. */
+type Check = (value: unknown, name: string) => unknown;
+const must =
+  (valid: (value: unknown) => boolean): Check =>
+  (value, name) => {
+    if (!valid(value)) throw new Error(`invalid ${name}`);
+    return value;
+  };
+const oneOf = (...allowed: unknown[]) => must((v) => allowed.includes(v));
 const matches = (pattern: RegExp) => (v: unknown) =>
   typeof v === "string" && pattern.test(v);
-const FIELDS: Record<keyof Verdict, (value: unknown) => boolean> = {
-  schemaVersion: (v) => v === 1,
-  publicCommitSha: matches(SHA),
-  contractBlobSha: matches(SHA),
-  cloudPolicyRevision: matches(SHA),
-  pinnedVersion: matches(PIN),
-  verdict: (v) => v === "compatible" || v === "incompatible",
-};
+const count = must((v) => Number.isSafeInteger(v) && (v as number) >= 0);
 
-function parseVerdict(bytes: Uint8Array): Verdict {
-  const value = JSON.parse(
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+/** An object with these fields and no others, rebuilt in this order. */
+const strict =
+  (shape: Record<string, Check>): Check =>
+  (value, name) => {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error(`invalid ${name}: expected an object`);
+    for (const key of Object.keys(value))
+      if (!Object.hasOwn(shape, key))
+        throw new Error(`unknown field ${JSON.stringify(key)} in ${name}`);
+    const fields = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.entries(shape).map(([key, check]) => [
+        key,
+        check(fields[key], key),
+      ]),
+    );
+  };
+
+const changeReason = strict({
+  code: oneOf(...CHANGES),
+  table: oneOf(...TABLES),
+  kind: oneOf("add", "remove", "change"),
+  key: must(matches(KEY)),
+});
+const codeReason = strict({ code: oneOf("sql_tree_changed", ...FAILURES) });
+const reason: Check = (value, name) =>
+  (CHANGES.includes((value as { code?: string } | null)?.code ?? "")
+    ? changeReason
+    : codeReason)(value, name);
+
+const schema = strict({
+  schemaVersion: oneOf(1),
+  publicCommitSha: must(matches(SHA)),
+  contractBlobSha: must((v) => v === null || matches(SHA)(v)),
+  cloudPolicyRevision: must(matches(POLICY)),
+  pinnedVersion: strict({ tag: must(matches(TAG)), sha: must(matches(SHA)) }),
+  verdict: oneOf("pass", "review_required", "error"),
+  needsFullPinEvidence: must((v) => typeof v === "boolean"),
+  changeCount: count,
+  reviewCount: count,
+  reasons: (value, name) => {
+    if (!Array.isArray(value) || value.length > MAX_REASONS)
+      throw new Error(`invalid ${name}`);
+    return value.map((item) => reason(item, "reason"));
+  },
+  omittedReasons: count,
+});
+
+function consistent(v: Verdict) {
+  const has = (...codes: string[]) =>
+    v.reasons.some((r) => codes.includes(r.code));
+  const failed = has(...FAILURES);
+  if (v.verdict === "error")
+    return (
+      failed &&
+      v.reasons.length === 1 &&
+      v.needsFullPinEvidence &&
+      v.changeCount + v.reviewCount + v.omittedReasons === 0
+    );
+  const evidence = has("sql_tree_changed", "change_needs_full_pin");
+  return (
+    !failed &&
+    v.contractBlobSha !== null &&
+    v.reviewCount <= v.changeCount &&
+    (v.verdict === "review_required") === v.reviewCount > 0 &&
+    has("change_needs_review") === v.reviewCount > 0 &&
+    (!evidence || v.needsFullPinEvidence) &&
+    // Only review reasons can push the evidence reasons past the limit.
+    (evidence || !v.needsFullPinEvidence || v.omittedReasons > 0)
   );
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("expected an object");
-  for (const key of Object.keys(value))
-    if (!Object.hasOwn(FIELDS, key))
-      throw new Error(`unknown field ${JSON.stringify(key)}`);
-  for (const [key, valid] of Object.entries(FIELDS))
-    if (!valid(value[key])) throw new Error(`invalid ${key}`);
-  return value as Verdict;
+}
+
+function parseVerdict(text: string): Verdict {
+  const verdict = schema(JSON.parse(text), "verdict") as Verdict;
+  if (!consistent(verdict)) throw new Error("inconsistent verdict");
+  // Rejects duplicate keys and anything else the serializer cannot write.
+  if (JSON.stringify(verdict) !== text.trim())
+    throw new Error("expected a canonical verdict");
+  return verdict;
 }
 
 /** Rejects at the deadline even if the work ignores the signal. */
@@ -199,11 +312,19 @@ export async function evaluate(
   if (!proposal.changed.length) return { status: "unchanged" };
   if (!proposal.contractBlobSha)
     return withheld("contract-missing", `no regular file at ${CONTRACT}`);
-  const { cloudPolicyRevision, pinnedVersion } = trusted;
-  if (!matches(SHA)(cloudPolicyRevision) || !matches(PIN)(pinnedVersion))
+  const {
+    cloudPolicyRevision = "",
+    pinnedVersion = "",
+    pinnedSha = "",
+  } = trusted;
+  if (
+    !POLICY.test(cloudPolicyRevision) ||
+    !TAG.test(pinnedVersion) ||
+    !SHA.test(pinnedSha)
+  )
     return withheld(
       "unconfigured",
-      "no trusted cloud policy revision and pin to compare with",
+      "no trusted cloud policy revision, pin tag and pin SHA to compare with",
     );
   const late = () => withheld("timeout", "no verdict before the deadline");
   if (signal.aborted) return late();
@@ -215,26 +336,64 @@ export async function evaluate(
     return withheld("unreadable", e instanceof Error ? e.message : String(e));
   }
   if (signal.aborted) return late();
-  if (bytes === null)
-    return withheld("missing-verdict", "no trusted verdict for this tree");
+  const missing = () =>
+    withheld("missing-verdict", "no trusted verdict for this tree");
+  if (bytes === null) return missing();
   if (bytes.length > VERDICT_MAX_BYTES)
     return withheld("oversized", `over ${VERDICT_MAX_BYTES} bytes`);
   let verdict: Verdict;
   try {
-    verdict = parseVerdict(bytes);
+    const text = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(bytes);
+    if (!text.trim()) return missing();
+    verdict = parseVerdict(text);
   } catch (e) {
     return withheld("malformed", e instanceof Error ? e.message : String(e));
   }
-  for (const [field, expected, reason] of [
-    ["publicCommitSha", proposal.publicCommitSha, "stale-commit"],
-    ["contractBlobSha", proposal.contractBlobSha, "stale-blob"],
-    ["cloudPolicyRevision", cloudPolicyRevision, "stale-policy"],
-    ["pinnedVersion", pinnedVersion, "stale-pin"],
+  const { tag, sha } = verdict.pinnedVersion;
+  for (const [field, found, expected, stale] of [
+    [
+      "publicCommitSha",
+      verdict.publicCommitSha,
+      proposal.publicCommitSha,
+      "stale-commit",
+    ],
+    [
+      "contractBlobSha",
+      // An error may name no blob. It never verifies.
+      verdict.contractBlobSha ?? proposal.contractBlobSha,
+      proposal.contractBlobSha,
+      "stale-blob",
+    ],
+    [
+      "cloudPolicyRevision",
+      verdict.cloudPolicyRevision,
+      cloudPolicyRevision,
+      "stale-policy",
+    ],
+    ["pinnedVersion.tag", tag, pinnedVersion, "stale-pin"],
+    ["pinnedVersion.sha", sha, pinnedSha, "stale-pin"],
   ] as const)
-    if (verdict[field] !== expected)
-      return withheld(reason, `${field} is ${verdict[field]}, not ${expected}`);
-  if (verdict.verdict !== "compatible")
-    return withheld("incompatible", "the cloud policy refused this contract");
+    if (found !== expected)
+      return withheld(stale, `${field} is ${found}, not ${expected}`);
+  const codes = [...new Set(verdict.reasons.map((r) => r.code))].join(", ");
+  if (verdict.verdict === "error")
+    return withheld(
+      "verdict-error",
+      `the cloud could not evaluate this commit: ${codes}`,
+    );
+  if (verdict.verdict === "review_required")
+    return withheld(
+      "review-required",
+      `${verdict.reviewCount} of ${verdict.changeCount} changes need cloud review`,
+    );
+  if (verdict.needsFullPinEvidence)
+    return withheld(
+      "needs-full-pin-evidence",
+      `the contract alone does not settle this change: ${codes || "reasons omitted"}`,
+    );
   return { status: "verified" };
 }
 
@@ -251,12 +410,14 @@ export function fileSource(path: string, root: string): VerdictSource {
     const from = relative(realpathSync(root), real);
     if (from !== ".." && !from.startsWith(`..${sep}`) && !isAbsolute(from))
       throw new Error("the verdict file must be outside the checkout");
-    if (!statSync(real).isFile())
-      throw new Error("the verdict must be a regular file");
-    // One byte past the limit is enough to know it is too large.
-    const bytes = Buffer.alloc(VERDICT_MAX_BYTES + 1);
-    const fd = openSync(real, "r");
+    // Inspect the open descriptor, so the file cannot be swapped after the
+    // check. Non-blocking, so a pipe cannot hang past the deadline.
+    const fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
+      if (!fstatSync(fd).isFile())
+        throw new Error("the verdict must be a regular file");
+      // One byte past the limit is enough to know it is too large.
+      const bytes = Buffer.alloc(VERDICT_MAX_BYTES + 1);
       let length = 0;
       let read = 1;
       while (read && length < bytes.length) {
@@ -300,6 +461,7 @@ export async function run(
       {
         cloudPolicyRevision: env.HOSTED_CLOUD_POLICY_REVISION,
         pinnedVersion: env.HOSTED_PINNED_VERSION,
+        pinnedSha: env.HOSTED_PINNED_SHA,
       },
       options.source ??
         (file ? fileSource(file, root) : () => Promise.resolve(null)),
