@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.619.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.618.0...v0.619.0) (2026-12-22)
+
+
+### Features
+
+* **local-scan,bus-cli:** add @oa/local-scan library and oa-bus scan subcommand ([#5643](https://github.com/open-artifacts-ai/open-artifacts/issues/5643) Slice 1) ([#5645](https://github.com/open-artifacts-ai/open-artifacts/issues/5645)) ([78995c2](https://github.com/open-artifacts-ai/open-artifacts/commit/78995c271d329682a1567ca72fbfccf04eb9aad6))
+
 ## [0.618.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.3...v0.618.0) (2026-12-22)
 
 
