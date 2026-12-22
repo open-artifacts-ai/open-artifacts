@@ -13,12 +13,16 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
+import { listTrashedFolders } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
+import { deliverMemberPush } from "../src/services/push.js";
 import { getUser } from "../src/services/users.js";
+import { b64u } from "../src/services/web-push.js";
 import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 
@@ -666,9 +670,244 @@ describe("#5619 self-hosted guest editing vs hosted guest read-only", () => {
     // Trashed folders list returns empty for guest
     const trashListRes = await req(SELF_HOSTED, R.trash, guestEditor.cookie);
     expect(trashListRes.status).toBe(200);
+    expect(await trashListRes.json()).toEqual({
+      items: [],
+      nextCursor: null,
+      folders: [],
+      nextFolderCursor: null,
+    });
+  });
+
+  it("self-hosted guests (demoted personal owners and shared-space manager-mapped guests) see empty trash, 404 on shared-space trash, manageMappings=false, suppressed pending pushes, and 404 on memory-always-on", async () => {
+    const spacesEnv = {
+      ...SELF_HOSTED,
+      FEATURES: "spaces",
+      FLAG_OVERRIDES: `${SELF_HOSTED.FLAG_OVERRIDES},memory.enabled=true`,
+    } as Env;
+
+    // 1a. Demoted self-hosted guest with trashed personal artifact & trashed personal folder
+    const demoted = await mk("g5619-demoted", "member");
+    const demotedArtId = newId();
+    const now = Date.now();
+    await SELF_HOSTED.DB.prepare(
+      `insert into artifacts (id, owner_id, space_id, title, format, visibility, current_version, created_at, updated_at, deleted_at)
+       values (?, ?, ?, 'Demoted Trashed Page', 'markdown', 'private', 1, ?, ?, ?)`,
+    )
+      .bind(
+        demotedArtId,
+        demoted.userId,
+        demoted.userId,
+        now - 5000,
+        now - 5000,
+        now - 1000,
+      )
+      .run();
+    const demotedTrashedF = await insertFolder({
+      spaceId: demoted.userId,
+      createdBy: demoted.userId,
+      name: `DemotedTrashedF-${tag}`,
+      deletedAt: now - 1000,
+    });
+    await SELF_HOSTED.DB.prepare(
+      "update folders set deleted_via = ? where id = ?",
+    )
+      .bind(demotedTrashedF, demotedTrashedF)
+      .run();
+
+    // Also enroll a push subscription + open ask + pending push BEFORE demotion
+    const kp = (await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"],
+    )) as CryptoKeyPair;
+    const pubRaw = new Uint8Array(
+      (await crypto.subtle.exportKey("raw", kp.publicKey)) as ArrayBuffer,
+    );
+    const authBytes = crypto.getRandomValues(new Uint8Array(16));
+    const pushArtId = await makeArtifact({ comments: "everyone" });
+    await sharePage(pushArtId, demoted.email, "editor");
+    const askCommentId = newId();
+    await SELF_HOSTED.DB.batch([
+      SELF_HOSTED.DB.prepare(
+        `insert into push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at)
+         values (?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        newId(),
+        demoted.userId,
+        `https://fcm.googleapis.com/fcm/send/${newId()}`,
+        b64u(pubRaw),
+        b64u(authBytes),
+        now - 5000,
+      ),
+      SELF_HOSTED.DB.prepare(
+        `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, question, asked_at)
+         values (?, 'th1', ?, ?, 1, 'Ready to ship?', ?)`,
+      ).bind(
+        pushArtId,
+        askCommentId,
+        demoted.userId,
+        new Date(now).toISOString(),
+      ),
+      SELF_HOSTED.DB.prepare(
+        `insert into push_pending (id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, send_after, created_at)
+         values (?, ?, ?, 'ask', ?, 'th1', 'Scout', 'Ready to ship?', ?, ?)`,
+      ).bind(
+        newId(),
+        demoted.userId,
+        `ask:${askCommentId}`,
+        pushArtId,
+        now - 1000,
+        now - 1000,
+      ),
+      // Demote member -> guest
+      SELF_HOSTED.DB.prepare(
+        "update users set role = 'guest' where id = ?",
+      ).bind(demoted.userId),
+    ]);
+
+    // Demoted guest: GET /api/v1/trash returns empty items & folders
+    const demotedTrashRes = await req(SELF_HOSTED, R.trash, demoted.cookie);
+    expect(demotedTrashRes.status).toBe(200);
+    expect(await demotedTrashRes.json()).toEqual({
+      items: [],
+      nextCursor: null,
+      folders: [],
+      nextFolderCursor: null,
+    });
+
+    // Demoted guest: pending push is suppressed (stillWanted returns [])
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("", { status: 201 }));
+    try {
+      const pushResult = await deliverMemberPush(
+        SELF_HOSTED,
+        demoted.userId,
+        now,
+      );
+      expect(pushResult.sent).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // 1b + 3. Shared-space manager-mapped self-hosted guest
+    const mgrGuest = await mk("g5619-spmgr", "guest");
+    const sharedSpaceId = newId();
+    const sharedTrashedArtId = newId();
+    await SELF_HOSTED.DB.batch([
+      SELF_HOSTED.DB.prepare(
+        "insert into spaces (id, kind, name, public_links, created_at) values (?, 'shared', ?, 1, 1)",
+      ).bind(sharedSpaceId, `GuestMgrSpace-${tag}`),
+      SELF_HOSTED.DB.prepare(
+        "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', 1)",
+      ).bind(sharedSpaceId, mgrGuest.userId),
+      SELF_HOSTED.DB.prepare(
+        `insert into artifacts (id, owner_id, space_id, title, format, visibility, current_version, created_at, updated_at, deleted_at)
+         values (?, ?, ?, 'Shared Trashed Page', 'markdown', 'private', 1, ?, ?, ?)`,
+      ).bind(
+        sharedTrashedArtId,
+        owner.userId,
+        sharedSpaceId,
+        now - 5000,
+        now - 5000,
+        now - 1000,
+      ),
+    ]);
+    const sharedTrashedF = await insertFolder({
+      spaceId: sharedSpaceId,
+      createdBy: owner.userId,
+      name: `SharedTrashedF-${tag}`,
+      deletedAt: now - 1000,
+    });
+    await SELF_HOSTED.DB.prepare(
+      "update folders set deleted_via = ? where id = ?",
+    )
+      .bind(sharedTrashedF, sharedTrashedF)
+      .run();
+
+    // Shared-space manager-mapped guest: GET /api/v1/trash returns empty items & folders
+    const mgrTrashRes = await req(spacesEnv, R.trash, mgrGuest.cookie);
+    expect(mgrTrashRes.status).toBe(200);
+    expect(await mgrTrashRes.json()).toEqual({
+      items: [],
+      nextCursor: null,
+      folders: [],
+      nextFolderCursor: null,
+    });
+
+    // GET /api/v1/trash?spaceId=<sharedSpaceId> -> 404
+    const mgrScopedTrashRes = await req(
+      spacesEnv,
+      `${R.trash}?spaceId=${encodeURIComponent(sharedSpaceId)}`,
+      mgrGuest.cookie,
+    );
+    expect(mgrScopedTrashRes.status).toBe(404);
+
+    // Direct listTrashedFolders guard also returns empty for shared-space manager-mapped guest
     expect(
-      ((await trashListRes.json()) as { folders?: unknown[] }).folders ?? [],
-    ).toEqual([]);
+      await listTrashedFolders(spacesEnv, callerOf(mgrGuest.member)),
+    ).toEqual({ folders: [], nextCursor: null });
+    expect(
+      await listTrashedFolders(spacesEnv, callerOf(mgrGuest.member), {
+        spaceId: sharedSpaceId,
+      }),
+    ).toEqual({ folders: [], nextCursor: null });
+
+    // Space detail & list report can.manageMappings === false for manager-mapped guest
+    const spRes = await req(spacesEnv, R.space(sharedSpaceId), mgrGuest.cookie);
+    expect(spRes.status).toBe(200);
+    const spBody = (await spRes.json()) as {
+      can: { manageMappings: boolean };
+    };
+    expect(spBody.can.manageMappings).toBe(false);
+
+    const spacesListRes = await req(spacesEnv, R.spaces, mgrGuest.cookie);
+    expect(spacesListRes.status).toBe(200);
+    const spacesList = (await spacesListRes.json()) as {
+      items: Array<{ id: string; can: { manageMappings: boolean } }>;
+    };
+    const listed = spacesList.items.find((s) => s.id === sharedSpaceId);
+    expect(listed?.can.manageMappings).toBe(false);
+
+    // 4. POST /api/v1/artifacts/:id/memory-always-on -> 404 for self-hosted guest
+    // (both with malformed body before schema validation AND on a legacy personal memory item)
+    const memFolderId = await insertFolder({
+      spaceId: demoted.userId,
+      createdBy: demoted.userId,
+      name: "Memory",
+      kind: "sealed",
+    });
+    const legacyMemArtId = newId();
+    await SELF_HOSTED.DB.prepare(
+      `insert into artifacts (id, owner_id, space_id, folder_id, title, format, visibility, current_version, created_at, updated_at)
+       values (?, ?, ?, ?, 'Legacy Memory', 'markdown', 'private', 1, ?, ?)`,
+    )
+      .bind(
+        legacyMemArtId,
+        demoted.userId,
+        demoted.userId,
+        memFolderId,
+        now - 5000,
+        now - 5000,
+      )
+      .run();
+
+    const malformedMemRes = await req(
+      spacesEnv,
+      `/api/v1/artifacts/${legacyMemArtId}/memory-always-on`,
+      demoted.cookie,
+      { method: "POST", body: { bogus: "not-boolean" } },
+    );
+    expect(malformedMemRes.status).toBe(404);
+
+    const validMemRes = await req(
+      spacesEnv,
+      `/api/v1/artifacts/${legacyMemArtId}/memory-always-on`,
+      demoted.cookie,
+      { method: "POST", body: { alwaysOn: true } },
+    );
+    expect(validMemRes.status).toBe(404);
   });
 
   it("hosted (HOSTED=1) keeps guest Editor shares 100% capped at viewer across all edit paths", async () => {

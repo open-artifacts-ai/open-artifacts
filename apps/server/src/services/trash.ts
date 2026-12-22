@@ -30,6 +30,7 @@ import {
   notSealedPageSql,
   roleRankSql,
 } from "../auth/authz.js";
+import { isGuestRole } from "../auth/policy.js";
 import { billingOn } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { artifacts, spaces, users } from "../db/schema.js";
@@ -85,6 +86,15 @@ export async function listTrash(
 > {
   if (c.kind !== "user") throw new ApiError("unauthorized", "Login required");
   const { user } = c;
+  if (isGuestRole(user.role)) {
+    if (q.spaceId !== undefined && q.spaceId !== user.id) throw notFound();
+    return {
+      items: [],
+      nextCursor: null,
+      folders: [],
+      nextFolderCursor: null,
+    };
+  }
   const capped = capOfCaller(c) != null;
   const on = spacesOn(env);
   const db = getDb(env);

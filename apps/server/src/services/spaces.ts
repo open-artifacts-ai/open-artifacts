@@ -355,8 +355,11 @@ function toSpace(c: Caller, r: ViewRow): Space {
       manageMappings:
         shared &&
         (isAdmin(c) ||
-          (myRole === "manager" &&
-            capOfCaller(c) == null &&
+          (u !== null &&
+            orgCan(u, "space.mappings.manage", {
+              spaceRole: myRole,
+              cap: capOfCaller(c),
+            }) &&
             managerMappingsOn(r.smm))),
     },
   };

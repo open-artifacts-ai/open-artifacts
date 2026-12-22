@@ -1333,7 +1333,7 @@ export async function listTrashedFolders(
   const on = spacesOn(env);
   const personalAllowed =
     !isGuestRole(user.role) && (cap === null || cap === "plan");
-  const sharedAllowed = on && cap === null;
+  const sharedAllowed = !isGuestRole(user.role) && on && cap === null;
 
   let personal = personalAllowed;
   let sharedId: string | null = null;

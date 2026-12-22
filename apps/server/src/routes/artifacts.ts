@@ -511,6 +511,7 @@ export function mountArtifacts(app: AppType): void {
   // #4478: the owner's row-menu Always-on toggle (browser session only).
   app.post(`${ARTIFACT}/memory-always-on`, async (c) => {
     const user = requireUser(c);
+    if (isGuestRole(user.role)) throw notFound();
     if (!interactiveSession(c))
       throw new ApiError(
         "human_session_required",

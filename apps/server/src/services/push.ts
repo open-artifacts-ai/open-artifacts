@@ -30,7 +30,7 @@ import {
   capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
-import { can, capsReads } from "../auth/policy.js";
+import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { SystemRow } from "../db/system-asks.js";
 import { orgName } from "../email/templates.js";
@@ -793,7 +793,8 @@ async function stillWanted(
   now: number,
 ): Promise<Pending[]> {
   const user = await getUser(env, userId);
-  if (!user || capsReads(capOfCaller(callerOf(user)))) return [];
+  if (!user || isGuestRole(user.role) || capsReads(capOfCaller(callerOf(user))))
+    return [];
   const caller = callerOf(user);
   const readable = new Set<string>();
   const commentsReadable = new Set<string>();
