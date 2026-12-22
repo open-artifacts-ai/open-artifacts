@@ -12,6 +12,7 @@ import {
   TEST_RUN_HEADER,
   type TestPeoplePurgeInput,
   type TestSessionInput,
+  VIEWER_TOP_NAV_V2_FLAG,
 } from "@oa/shared";
 import {
   type Browser,
@@ -104,6 +105,7 @@ export type Person = {
   email: string;
   cookie: string;
   page: Page;
+  topNavV2: boolean;
   /** Their user id (also their personal space id). */
   id: string;
   /** The display name the UI shows: "T19 <run> <tag>". */
@@ -153,7 +155,12 @@ export async function personAt(
   // Space roles the hook granted: this file's cleanup takes them away again.
   for (const s of spaces ?? [])
     grantedHere().push({ spaceId: s.spaceId, userId: me.user.id });
-  return { ...p, id: me.user.id, page: await ctx.newPage() };
+  return {
+    ...p,
+    id: me.user.id,
+    topNavV2: me.flags[VIEWER_TOP_NAV_V2_FLAG],
+    page: await ctx.newPage(),
+  };
 }
 
 /** The address the OAuth hook signs in as: one fixed member under TEST_DOMAIN (server test-hooks oauthHookEmail). */

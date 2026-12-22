@@ -7,6 +7,7 @@ import {
   type ShareResult,
   TEST_HOOKS,
   type TestOtpOutcome,
+  VIEWER_TOP_NAV_V2_FLAG,
 } from "@oa/shared";
 import type { Browser, Page } from "@playwright/test";
 import { hookFailure } from "../hook-pace";
@@ -28,6 +29,7 @@ import {
   RUN,
   test,
 } from "./fixtures";
+import { expectReadOnlyDetails } from "./viewer";
 
 // T19 step 2: how people join rl-a. rl-a signs its domain in with Google
 // (domainCodes off) and admits guests by emailed code. TEST_DOMAIN is outside
@@ -277,17 +279,24 @@ test("an outside guest logs in by code, sees only Shared with me, and is read-on
   await expect(
     page.getByRole("heading", { level: 1, name: title }),
   ).toBeVisible();
-  // #2932: one access label; a read-only one is the focusable chip that
-  // carries "you can't change its data" (it reads "View only" off a space).
-  await expect(page.locator('[data-access-label][tabindex="0"]')).toBeVisible();
-  await expect(page.getByRole("button", { name: "Share" })).toHaveCount(0);
-
-  // The API agrees: a guest role, and no data writes.
   const req = page.request;
   const me = (await (
     await req.get(`${A.app}${R.me}`, { headers: { "x-oa-request": "1" } })
   ).json()) as Me;
   expect(me.user).toMatchObject({ email: guest, role: "guest" });
+  if (me.flags[VIEWER_TOP_NAV_V2_FLAG]) {
+    await expect(page.locator("[data-guest-bar]")).toBeVisible();
+    await expectReadOnlyDetails(page, true);
+  } else {
+    // #2932: the legacy read-only access label is a focusable chip.
+    await expect(
+      page.locator('[data-access-label][tabindex="0"]'),
+    ).toBeVisible();
+  }
+  await expect(
+    page.getByRole("button", { name: "Share", exact: true }),
+  ).toHaveCount(0);
+
   const write = await req.put(`${A.app}${R.dataDoc(id, "t19", "x")}`, {
     headers: { "x-oa-request": "1" },
     data: { v: 1 },

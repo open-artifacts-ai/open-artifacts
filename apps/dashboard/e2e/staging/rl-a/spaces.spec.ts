@@ -23,6 +23,11 @@ import {
   test,
   transferred,
 } from "./fixtures";
+import {
+  expectReadOnlyDetails,
+  expectViewerShare,
+  openDetails,
+} from "./viewer";
 
 // T19 step 3: spaces on rl-a. People and roles come from the session hook
 // (setup); what the plan names as UI runs in the UI. The spaces are the fixed
@@ -65,12 +70,6 @@ function rail(page: Page) {
     shared: page.getByRole("navigation", { name: "Shared folders" }),
     personal: page.getByRole("navigation", { name: "My Artifacts" }),
   };
-}
-
-/** The side panel on one tab (desktop width). */
-async function panel(page: Page, tab: "Details" | "Share") {
-  await page.getByRole("button", { name: /^Version: / }).click();
-  await page.getByRole("tab", { name: tab }).click();
 }
 
 test("a member sees their spaces in the sidebar", { tag: "@gate" }, async ({
@@ -116,17 +115,18 @@ test("a viewer sees no edit controls, and the API refuses their publish", {
 
   await page.getByRole("link", { name: title }).first().click();
   await expect(page).toHaveURL(new RegExp(`/a/${id}`));
-  // A plain heading, not the editable title; no Share; no Delete or Move.
+  // A plain heading and no access management, Delete or Move.
   await expect(
     page.getByRole("heading", { level: 1, name: title }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Share" })).toHaveCount(0);
+  await expectViewerShare(page, viewer.topNavV2);
   await page.getByRole("button", { name: "More actions" }).click();
-  await expect(page.getByRole("menuitem", { name: "Copy link" })).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: "Copy link", exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Delete" })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await panel(page, "Details");
-  await expect(page.getByRole("button", { name: "Move" })).toHaveCount(0);
+  await expectReadOnlyDetails(page, viewer.topNavV2);
 
   // The API: no new artifact in the space, no new version of this one.
   const create = await api(viewer, R.artifacts, {
@@ -184,14 +184,21 @@ test("an editor publishes into t19-eng; a manager moves it to t19-exec", {
   const made = await json<ArtifactSummary>(await api(editor, R.artifact(id)));
   expect(made).toMatchObject({ title, space: { id: eng.id } });
   // The editor can't move it: Details has no Move.
-  await panel(page, "Details");
-  await expect(page.getByText(eng.name).first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Move" })).toHaveCount(0);
+  const details = await openDetails(page, editor.topNavV2);
+  await expect(
+    details.getByText(eng.name, { exact: true }).first(),
+  ).toBeVisible();
+  await expect(
+    details.getByRole("button", { name: "Move", exact: true }),
+  ).toHaveCount(0);
 
   const m = mover.page;
   await m.goto(`/a/${id}`);
-  await panel(m, "Details");
-  const button = m.getByRole("button", { name: "Move" });
+  const managerDetails = await openDetails(m, mover.topNavV2);
+  const button = managerDetails.getByRole("button", {
+    name: "Move",
+    exact: true,
+  });
   await expect(button).toBeVisible();
   await button.click();
   const move = m.getByRole("dialog", { name: `Move "${title}" to` });
