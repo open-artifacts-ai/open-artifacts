@@ -252,6 +252,47 @@ describe("release alerts by destination", () => {
       ])[0],
     ).toContain("issue close 9");
   });
+  const demo = job(
+    "deploy-demo",
+    "success",
+    "Upgrade the demo",
+    "Check the demo serves the released version",
+  );
+  const landing = job(
+    "deploy-landing",
+    "success",
+    "Deploy landing to production (open-artifacts.com)",
+  );
+  const live = job(
+    "verify-release",
+    "success",
+    "Verify the release is live (with the demo)",
+  );
+  it("#5467: a later release that proves every destination supersedes an old verify-release alert", () => {
+    const writes = run(
+      [issue(5467, "verify-release")],
+      [prod, demo, landing, live],
+    );
+    expect(writes).toEqual([
+      expect.stringMatching(
+        /^issue close 5467 .*verify-release .*v0.431.1 supersedes v0.431.0/,
+      ),
+    ]);
+  });
+  it.each([
+    ["no demo proof", [prod, job("deploy-demo", "skipped"), landing, live]],
+    ["no prod proof", [job("deploy-prod", "skipped"), demo, landing, live]],
+    ["no landing proof", [prod, demo, job("deploy-landing", "skipped"), live]],
+    ["no live check", [prod, demo, landing, job("verify-release")]],
+  ])("a later release with %s leaves verify-release open", (_, jobs) => {
+    expect(run([issue(5467, "verify-release")], jobs)).toEqual([]);
+  });
+  it("an older or diverged release never supersedes verify-release", () => {
+    for (const o of [{ before: "0.432.0" }, { status: "diverged" }])
+      expect(
+        run([issue(5467, "verify-release")], [prod, demo, landing, live], o),
+      ).toEqual([]);
+  });
   it("rejects older tags, diverged history, unrelated job snapshots and human issues", () => {
     const i = issue(4406, "deploy-prod");
     for (const o of [

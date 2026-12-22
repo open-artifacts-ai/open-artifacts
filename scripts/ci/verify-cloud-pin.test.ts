@@ -47,6 +47,9 @@ function world(
     author?: string;
     ahead?: boolean;
     resolved?: string;
+    /** Version of a staged pin-land branch other than the target's. */
+    newerStaged?: string;
+    listed?: unknown;
   } = {},
 ) {
   let now = 0;
@@ -82,6 +85,18 @@ function world(
                 object: { type: "commit", sha: stagedSha },
               })
             : new Response(null, { status: 404 });
+        if (url.endsWith("git/matching-refs/heads/pin-land/v"))
+          return Response.json(
+            o.listed ??
+              (o.newerStaged
+                ? [
+                    {
+                      ref: `refs/heads/pin-land/${newer.tag}`,
+                      object: { type: "commit", sha: stagedSha },
+                    },
+                  ]
+                : []),
+          );
         if (url.endsWith(`commits/${stagedSha}`))
           return Response.json({
             sha: o.head ?? stagedSha,
@@ -90,7 +105,7 @@ function world(
             commit: { verification: { verified: o.verified ?? true } },
           });
         if (url.endsWith(`PUBLIC_PIN?ref=${stagedSha}`))
-          return new Response(o.staged);
+          return new Response(o.newerStaged ?? o.staged);
       } else {
         if (url.endsWith(`commits/${target.tag}`))
           return Response.json({ sha: target.sha });
@@ -151,6 +166,42 @@ describe("cloud dispatch readback", () => {
     await expect(
       observePin(target, world({ main, ahead: true, resolved: target.sha })),
     ).rejects.toThrow(/disagree/);
+  });
+  it("#5490: a newer release staged in place of this one counts, after ancestry proof", async () => {
+    const newerStaged = pin(newer);
+    expect(
+      await observePin(target, world({ newerStaged, ahead: true })),
+    ).toEqual({ status: "staged", ...newer });
+    await expect(
+      observePin(target, world({ newerStaged, ahead: false })),
+    ).rejects.toThrow(/descendant/);
+    await expect(
+      observePin(
+        target,
+        world({ newerStaged, ahead: true, resolved: target.sha }),
+      ),
+    ).rejects.toThrow(/disagree/);
+    for (const bad of [{ verified: false }, { author: "untrusted" }])
+      await expect(
+        observePin(target, world({ newerStaged, ahead: true, ...bad })),
+      ).rejects.toThrow(/unverified/);
+    // The branch name and the pin it holds must agree.
+    await expect(
+      observePin(target, world({ newerStaged: pin(target), ahead: true })),
+    ).rejects.toThrow(/conflicts/);
+  });
+  it("ignores older and unrelated land branches, and holds an unreadable list", async () => {
+    const listed = [
+      "refs/heads/pin-land/v0.415.0",
+      "refs/heads/pin-land/v0.9",
+      "refs/heads/pin-land/vnext",
+    ].map((ref) => ({ ref, object: { type: "commit", sha: stagedSha } }));
+    await expect(observePin(target, world({ listed }))).rejects.toThrow(
+      /no cloud pin progress/,
+    );
+    await expect(
+      observePin(target, world({ listed: { message: "no" } })),
+    ).rejects.toThrow(/invalid cloud pin list/);
   });
   it.each([
     { main: [pin({ ...target, sha: newer.sha })] },

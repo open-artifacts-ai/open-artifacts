@@ -104,9 +104,10 @@ function proven(jobs: Map<string, Job>, name: string, same: boolean): boolean {
         (same || passed(name, "Confirm cloud main pin"))
       );
     case "verify-release":
-      // This legacy aggregate does not say which checks were required.
+      // The aggregate does not say which checks were required, so require
+      // all of them. A successor may supply them: an old release can never be
+      // verified live again once a newer one is serving.
       return (
-        same &&
         live &&
         proven(jobs, "deploy-prod", true) &&
         proven(jobs, "deploy-landing", true) &&

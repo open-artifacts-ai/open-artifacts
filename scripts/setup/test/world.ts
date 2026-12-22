@@ -162,6 +162,8 @@ type World = {
   workerVersion?: string;
   /** `wrangler deploy` fails with this stderr. */
   deployFails?: string;
+  /** The first `wrangler deploy` calls fail with these stderrs, in order. */
+  deployFailsFirst?: string[];
   /** A stable `wrangler deploy --dry-run` build with this content (a different value is a different bundle). Unset: every build differs, so the deploy is never skipped. */
   stableBundle?: string;
   /** Each dry run also writes a varying source map and README (like real wrangler); they must not matter. */
@@ -285,6 +287,7 @@ export function world(w: World = {}) {
   /** Live version ids, newest first; deploys add `ver-<n>`, rollbacks re-promote one. */
   const versions: string[] = w.workerVersion ? [w.workerVersion] : [];
   let deployCount = 0;
+  let deployTries = 0;
   let published = 0;
   let dryRuns = 0;
   /** The content of the last publish (kept when a test clears mcpCalls). */
@@ -661,8 +664,11 @@ export function world(w: World = {}) {
         }
         stdout = `--dry-run: exiting now.\n`;
       } else if (a === "deploy") {
-        if (w.deployFails)
-          return { code: 1, stdout: "", stderr: w.deployFails };
+        const failure = w.deployFailsFirst?.[deployTries++] ?? w.deployFails;
+        if (failure) {
+          ops.push("deploy refused");
+          return { code: 1, stdout: "", stderr: failure };
+        }
         ops.push("deploy");
         versions.unshift(`ver-${++deployCount}`);
         stdout = `Uploaded x\nDeployed x triggers\nCurrent Version ID: ${versions[0]}\n`;
