@@ -64,7 +64,7 @@ function atHome(home: string): string[] {
 const within = (root: string, path: string) =>
   path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 
-export function ruleFiles(home: string, workspace: string): RuleFile[] {
+export function ruleFiles(home: string, workspace?: string): RuleFile[] {
   const seen = new Set<string>();
   const out: RuleFile[] = [];
   const add = (path: string, root: string, fromWorkspace: boolean) => {
@@ -80,8 +80,9 @@ export function ruleFiles(home: string, workspace: string): RuleFile[] {
     seen.add(text);
     out.push({ path, text, inWorkspace: fromWorkspace });
   };
-  const repo = real(workspace);
-  if (repo) for (const path of inWorkspace(workspace)) add(path, repo, true);
+  const repo = workspace ? real(workspace) : undefined;
+  if (workspace && repo)
+    for (const path of inWorkspace(workspace)) add(path, repo, true);
   const own = real(home);
   if (own) for (const path of atHome(home)) add(path, own, false);
   return out;

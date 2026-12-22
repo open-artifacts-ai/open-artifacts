@@ -131,9 +131,20 @@ export function scanArtifacts(options: ArtifactScanOptions): ArtifactScan {
     throw new Error(`${options.root} is not a folder`);
   const repo = findRepo(root);
   const top = repo?.root ?? root;
-  const fingerprint = sha(repo?.project ?? top).slice(0, 12);
   const posix = (path: string) =>
     relative(top, path).split(sep).join("/").normalize("NFC");
+
+  // `local:<project key>/<path in the project>`, the key the served onboarding
+  // skill gives, so either route updates the same page. A folder with no remote
+  // is told apart by a hash of where it is.
+  const project = repo?.project ?? `${basename(top)}-${sha(top).slice(0, 8)}`;
+  const importKey = (path: string) => {
+    const key = `local:${project}/${posix(path) || "."}`;
+    // 200 is the most publish_artifact takes.
+    return key.length <= 200
+      ? key
+      : `${key.slice(0, 183)}~${sha(key).slice(0, 16)}`;
+  };
 
   const candidates: ArtifactCandidate[] = [];
   const reasons: Record<string, number> = {};
@@ -151,12 +162,8 @@ export function scanArtifacts(options: ArtifactScanOptions): ArtifactScan {
     mtimeMs: number,
   ) => {
     if (candidates.length >= maxFiles) return skip("over_file_cap");
-    const key = posix(path) || ".";
     const local = relative(root, path).split(sep).join("/");
     const folder = dirname(local || ".");
-    const slug = basename(path)
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")
-      .slice(0, 80);
     candidates.push({
       path,
       relativePath: local || ".",
@@ -168,7 +175,7 @@ export function scanArtifacts(options: ArtifactScanOptions): ArtifactScan {
         basename(root),
         ...(folder === "." ? [] : folder.split("/").slice(0, 2)),
       ].join("/"),
-      importKey: `scan:${fingerprint}:${slug}:${sha(key).slice(0, 16)}`,
+      importKey: importKey(path),
     });
   };
 

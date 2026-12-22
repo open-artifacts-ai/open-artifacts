@@ -333,6 +333,43 @@ describe("scanMemories", () => {
     expect(all).not.toContain("claude-old");
   });
 
+  it("scans sessions and home rules when no folder is chosen", async () => {
+    const h = tree({
+      ".claude/CLAUDE.md": "- home-rule\n",
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude("Never guess a password is hunterx9."),
+      ),
+      ".opentraces/t.jsonl": jsonl({
+        timestamp_start: at,
+        steps: [{ role: "user", content: "Always lint in traceland." }],
+      }),
+      "AGENTS.md": "folder-rule",
+    });
+    const r = await scanMemories({ home: h, now: NOW, env: {} });
+    const all = r.signals.map((s) => s.text).join("\n");
+    expect(all).toContain("home-rule");
+    expect(all).toContain("traceland");
+    expect(all).not.toContain("folder-rule");
+    expect(r.redaction).toEqual({ applied: true, count: 1 });
+    expect(r.since).toBe("2026-04-01T00:00:00.000Z");
+    expect(r.until).toBe(NOW.toISOString());
+  });
+
+  it("leaves out a project key the server would refuse", async () => {
+    const repo = tree({
+      ".git/config":
+        '[remote "origin"]\n\turl = https://git.example/a/b/c/d/e/f.git\n',
+    });
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude("Never go this deep.", { cwd: repo }),
+      ),
+    });
+    const [signal] = (await scan(h)).signals;
+    expect(signal?.text).toBe("Never go this deep.");
+    expect(signal?.project).toBeUndefined();
+  });
+
   it("names the project by its git remote", async () => {
     const repo = tree({
       ".git/config":

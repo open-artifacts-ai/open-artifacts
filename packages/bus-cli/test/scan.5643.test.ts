@@ -151,6 +151,26 @@ describe("oa-bus scan (#5643)", () => {
     expect(packet.signals[0].text).toBe("Never ship on a Friday.");
   });
 
+  it("takes no rules from a folder that holds the home folder", async () => {
+    const above = tree({
+      "AGENTS.md": "- above-rule",
+      "me/AGENTS.md": "- loose-rule",
+      "me/.claude/CLAUDE.md": "- home-rule",
+    });
+    const userHome = join(above, "me");
+    for (const cwd of [userHome, above]) {
+      const { out } = await run(["--memories", "--json"], cwd, userHome);
+      expect(out).toContain("home-rule");
+      expect(out).not.toMatch(/above-rule|loose-rule/);
+    }
+    const named = await run(
+      ["--memories", "--json", "--workspace", "."],
+      userHome,
+      userHome,
+    );
+    expect(named.out).toContain("loose-rule");
+  });
+
   it("writes the packet to an owner-only file", async () => {
     const userHome = tree({ ".claude/projects/p/a.jsonl": session });
     const cwd = tree({ "packet.json": "old" });

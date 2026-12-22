@@ -34,7 +34,8 @@ export type MemoryPacket = {
 };
 
 export type MemoryScanOptions = {
-  workspace: string;
+  /** Its rule files are read too; left out when no folder is chosen. */
+  workspace?: string;
   home?: string;
   env?: Record<string, string | undefined>;
   sinceDays?: number;
@@ -247,7 +248,7 @@ export async function scanMemories(
   }
 
   // Rules take turns by file, so one long file does not crowd out the rest.
-  const here = findRepo(workspace)?.project;
+  const here = workspace ? findRepo(workspace)?.project : undefined;
   const files = ruleFiles(home, workspace).map((file) => ({
     project: file.inWorkspace ? here : undefined,
     pieces: chunks(redact(file.text)),

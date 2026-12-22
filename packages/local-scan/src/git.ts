@@ -22,9 +22,12 @@ export function projectKey(url: string): string | undefined {
     .toLowerCase()
     .split("/")
     .filter(Boolean);
-  if (parts.length < 2 || !parts.every((p) => /^[a-z0-9._-]+$/.test(p)))
+  // The limits of the server's project keys: one past them is refused there.
+  const fits = (p: string) => /^[a-z0-9._-]+$/.test(p) && !/^\.\.?$/.test(p);
+  if (parts.length < 2 || parts.length > 5 || !parts.every(fits))
     return undefined;
-  return parts.join("/");
+  const key = parts.join("/");
+  return key.length <= 200 ? key : undefined;
 }
 
 function remoteUrl(config: string): string | undefined {

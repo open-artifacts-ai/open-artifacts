@@ -180,35 +180,46 @@ describe("scanArtifacts", () => {
     });
   });
 
-  it("computes safe, stable, distinct import keys", () => {
-    const long = `${"deep folder ünï with a long name/".repeat(10)}a plan.md`;
-    const root = tree({ "a b.md": "# 1", "a-b.md": "# 2", [long]: "# 3" });
-    const first = scanArtifacts({ root }).candidates.map((c) => c.importKey);
-    write(root, { "a b.md": "# changed" });
-    const second = scanArtifacts({ root }).candidates.map((c) => c.importKey);
-    expect(second).toEqual(first);
-    expect(new Set(first).size).toBe(3);
-    for (const key of first) {
-      expect(key).toMatch(/^[a-zA-Z0-9._:-]+$/);
-      expect(key.length).toBeLessThanOrEqual(200);
-    }
+  const keys = (root: string) =>
+    scanArtifacts({ root }).candidates.map((c) => c.importKey);
+  const cloned = (files: Record<string, string>) =>
+    tree({
+      ".git/config":
+        '[remote "origin"]\n\turl = https://user:tok@Example.com/O/r.git\n',
+      ...files,
+    });
+
+  it("keys a repo's files as local:<project>/<path>, as the skill does", () => {
+    const files = { "docs/My plan ü.md": "# a" };
+    const one = cloned(files);
+    const two = cloned(files);
+    expect(keys(one)).toEqual(["local:example.com/o/r/docs/My plan ü.md"]);
+    // Another clone, or a scan of a subfolder, updates the same page.
+    expect(keys(two)).toEqual(keys(one));
+    expect(keys(join(one, "docs"))).toEqual(keys(one));
   });
 
-  it("keys by git remote and repo path, not by where the clone lives", () => {
-    const config =
-      '[remote "origin"]\n\turl = https://user:tok@example.com/o/r.git\n';
-    const files = {
-      ".git/config": config,
-      "docs/a.md": "# a",
-    };
-    const one = tree(files);
-    const two = tree(files);
-    const key = (root: string) =>
-      scanArtifacts({ root }).candidates[0]?.importKey;
-    expect(key(one)).toBe(key(two));
-    expect(key(join(one, "docs"))).toBe(key(one));
-    // Without a remote, two folders stay apart.
-    expect(key(tree({ "a.md": "# a" }))).not.toBe(key(tree({ "a.md": "# a" })));
+  it("keeps folders without a remote apart, naming no path above them", () => {
+    const one = tree({ "a.md": "# a" });
+    const two = tree({ "a.md": "# a" });
+    const name = one.split("/").at(-1);
+    expect(keys(one)[0]).toMatch(
+      new RegExp(`^local:${name}-[0-9a-f]{8}/a\\.md$`),
+    );
+    expect(keys(one)).not.toEqual(keys(two));
+  });
+
+  it("keeps long keys within 200 characters, distinct and stable", () => {
+    const deep = "a folder with a long name/".repeat(9);
+    const root = cloned({ [`${deep}one.md`]: "# 1", [`${deep}two.md`]: "# 2" });
+    const first = keys(root);
+    write(root, { [`${deep}one.md`]: "# changed" });
+    expect(keys(root)).toEqual(first);
+    expect(new Set(first).size).toBe(2);
+    for (const key of first) {
+      expect(key.startsWith("local:example.com/o/r/")).toBe(true);
+      expect(key.length).toBeLessThanOrEqual(200);
+    }
   });
 
   it("refuses a root that is not a folder", () => {

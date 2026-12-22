@@ -8,9 +8,10 @@ import {
   ftruncateSync,
   lstatSync,
   openSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, resolve, sep } from "node:path";
 import { stripTerminalControls } from "@oa/bus-ipc";
 import {
   type ArtifactScan,
@@ -41,7 +42,8 @@ const HELP = (bus: string) => [
   "  --memories         Preferences and rules from your agent sessions and rule files,",
   "                     with secrets, emails and home paths removed",
   "  --since <days>     with --memories, how far back to read, like 30d (default 90d)",
-  "  --workspace <dir>  with --memories, whose rule files to read (default: here)",
+  "  --workspace <dir>  with --memories, whose rule files to read (default: here,",
+  "                     unless here holds your home folder)",
   "  --json             the result as JSON on stdout",
   "  --out <file>       write the JSON to a file only you can read",
 ];
@@ -82,6 +84,26 @@ function memoryLines(packet: MemoryPacket, bus: string): string[] {
   ];
 }
 
+const real = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
+/**
+ * The folder whose rule files join the memories: the one named, else the
+ * current one. The home folder, or one above it, is not a chosen workspace.
+ */
+function workspaceOf(cmd: ScanCommand, ctx: Ctx): string | undefined {
+  if (cmd.workspace !== undefined) return resolve(ctx.cwd, cmd.workspace);
+  const here = real(ctx.cwd);
+  const inside = here.endsWith(sep) ? here : `${here}${sep}`;
+  const home = real(ctx.userHome);
+  return home === here || home.startsWith(inside) ? undefined : ctx.cwd;
+}
+
 /**
  * Writes a file only its owner can read. A link at `file` could point at
  * anything of theirs, so links (soft or hard) are refused untouched.
@@ -118,7 +140,7 @@ export async function scan(cmd: ScanCommand, ctx: Ctx): Promise<number> {
           ...(cmd.maxFiles ? { maxFiles: cmd.maxFiles } : {}),
         })
       : await scanMemories({
-          workspace: resolve(ctx.cwd, cmd.workspace ?? "."),
+          workspace: workspaceOf(cmd, ctx),
           home: ctx.userHome,
           env: ctx.env,
           ...(cmd.sinceDays ? { sinceDays: cmd.sinceDays } : {}),
