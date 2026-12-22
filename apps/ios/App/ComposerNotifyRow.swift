@@ -585,8 +585,8 @@ struct LegacyNotifyRow: View {
 }
 
 /// Shared visual presentation of the "Who is notified" row (`t1ia9hczm6Ud8YjC#notify`):
-/// 13pt semibold capsule (28pt tall inside a 44pt hit target) with `checkmark.circle.fill` / `circle`,
-/// wrapping cleanly at larger text sizes.
+/// 13pt semibold capsule (28pt tall inside a 48pt hit target so `.medium` sheet scaling
+/// still clears 44pt) with `checkmark.circle.fill` / `circle`, wrapping cleanly at larger text sizes.
 private struct NotifyRowContent: View {
   let state: ComposerNotifyState
   let style: NotifyRowStyle
@@ -638,7 +638,7 @@ private struct NotifyRowContent: View {
         labelText
         loadingIndicator
       }
-      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
       .padding(.vertical, 6)
     } else {
       HStack(alignment: .center, spacing: 8) {
@@ -646,7 +646,7 @@ private struct NotifyRowContent: View {
         Spacer(minLength: 4)
         loadingIndicator
       }
-      .frame(minHeight: 44)
+      .frame(minHeight: 48)
     }
   }
 
@@ -660,7 +660,7 @@ private struct NotifyRowContent: View {
         .font(.footnote.weight(.medium))
         .foregroundStyle(OA.text2)
     }
-    .frame(minHeight: 44)
+    .frame(minHeight: 48)
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("notify-recipients-loading")
   }
@@ -675,12 +675,12 @@ private struct NotifyRowContent: View {
           .fixedSize(horizontal: false, vertical: true)
         if let onRetryResolve {
           Button("Retry") { onRetryResolve() }
-            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .buttonStyle(OAButtonStyle(minimumHitSize: 48, minimumHitFrameHeight: 48))
             .disabled(disabled)
             .accessibilityIdentifier("notify-recipients-retry")
         }
       }
-      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
       .padding(.vertical, 6)
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("notify-recipients-unresolved")
@@ -696,13 +696,13 @@ private struct NotifyRowContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         if let onRetryResolve {
           Button("Retry") { onRetryResolve() }
-            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .buttonStyle(OAButtonStyle(minimumHitSize: 48, minimumHitFrameHeight: 48))
             .disabled(disabled)
             .accessibilityIdentifier("notify-recipients-retry")
         }
       }
       .padding(.vertical, 6)
-      .frame(minHeight: 44)
+      .frame(minHeight: 48)
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("notify-recipients-unresolved")
     }
@@ -716,7 +716,7 @@ private struct NotifyRowContent: View {
           trailingControls
         }
       }
-      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
       .padding(.vertical, 4)
     } else {
       ViewThatFits(in: .horizontal) {
@@ -727,7 +727,7 @@ private struct NotifyRowContent: View {
             trailingControls
           }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 48)
 
         VStack(alignment: .leading, spacing: 2) {
           labelText
@@ -735,7 +735,7 @@ private struct NotifyRowContent: View {
             trailingControls
           }
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .padding(.vertical, 4)
       }
     }
@@ -796,7 +796,7 @@ private struct NotifyRowContent: View {
         Capsule()
           .strokeBorder(OA.dividerColor(for: contrast), lineWidth: 1)
       )
-      .frame(minHeight: 44)
+      .frame(minHeight: 48)
       .contentShape(Rectangle())
     }
     .buttonStyle(OAPressStyle())
@@ -823,7 +823,7 @@ private struct NotifyRowContent: View {
         .font(.caption2)
         .foregroundStyle(OA.text2)
     }
-    .frame(minHeight: 44)
+    .frame(minHeight: 48)
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("notify-static-recipient")
   }
@@ -850,7 +850,7 @@ private struct NotifyRowContent: View {
         Capsule()
           .strokeBorder(OA.dividerColor(for: contrast), lineWidth: 1)
       )
-      .frame(minHeight: 44)
+      .frame(minHeight: 48)
       .contentShape(Rectangle())
     }
     .buttonStyle(OAPressStyle())

@@ -241,11 +241,11 @@ struct VoiceComposerSheet: View {
       Button("Stop & edit") {
         Task { if await dictation.stop() { editorFocused = true } }
       }
-      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
+      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
       Button("Send now") {
         Task { if await dictation.stop(requireTranscript: true) { await post() } }
       }
-      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
+      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
       .disabled(!hasPartialSpeech || posting || model.sending || notify.blocksSend)
     }
     .disabled(dictation.isFinishing)
@@ -860,7 +860,7 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
           }
         }
       }
-      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 44))
+      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
       Button("Send now") {
         Task {
           guard await dictation.stop(requireTranscript: true) else { return }
@@ -872,7 +872,7 @@ struct NativeVoiceComposer<Header: View, ErrorBanner: View>: View {
           await session.send()
         }
       }
-      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
+      .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 48, minimumHitFrameHeight: 48))
       .disabled(!hasPartialSpeech || session.isUpdatingRecipients || session.hasUnresolvedReplyTarget || session.reader.sending)
     }
     .disabled(dictation.isFinishing)
