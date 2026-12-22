@@ -46,7 +46,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { closeDb, missingRules, SHAPE, seed } from "./migration-seed.ts";
+import { closeDb, missingRules, RULES, SHAPE, seed } from "./migration-seed.ts";
 
 export const BUDGET_MS = 3_000;
 export const STOP_MS = 30_000;
@@ -109,6 +109,51 @@ function plan() {
 const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} MB`;
 const secs = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 
+// The timing fixture starts at the released schema. Populate retired tables
+// when present so a drop migration also pays the cost of dropping their rows.
+export function seedRelease(db: DatabaseSync, scale = 1) {
+  const watchCount = Math.max(1, Math.round(1_000 * scale));
+  const eventCount = Math.max(1, Math.round(8_000 * scale));
+  return seed(db, {
+    scale,
+    rules: {
+      ...RULES,
+      assistant_watches: {
+        rows: () => watchCount,
+        row(i, c) {
+          const owner = c.users[i % c.users.length];
+          const page = c.artifacts[i % c.artifacts.length];
+          if (!owner || !page) return null;
+          const created = c.time();
+          return {
+            id: `watch-${i}`,
+            owner: owner.id,
+            operation: `op-${i}`,
+            destination: page.id,
+            thread: `thread-${i}`,
+            request: `request-${i}`,
+            source: page.id,
+            event: "version",
+            created,
+            expires: created + 3600000,
+            cap: 100000,
+          };
+        },
+      },
+      assistant_watch_events: {
+        rows: () => eventCount,
+        row(i, c) {
+          return {
+            watch: `watch-${i % watchCount}`,
+            delivery: `event-${i}`,
+            occurred: c.time(),
+          };
+        },
+      },
+    },
+  });
+}
+
 function buildSeed(base: string, released: string[], file: string) {
   const tmp = `${file}.tmp`;
   rmSync(tmp, { force: true });
@@ -119,7 +164,7 @@ function buildSeed(base: string, released: string[], file: string) {
   for (const name of released) {
     applyMigration(db, name, git(["show", `${base}:${MIGRATIONS}/${name}`]));
   }
-  const r = seed(db);
+  const r = seedRelease(db);
   closeDb(db);
   renameSync(tmp, file);
   return r;

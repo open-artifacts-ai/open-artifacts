@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "Runtime reads/writes to assistant_watches and assistant_watch_events were removed in #5622 (v0.615.0) and deployed (v0.616.1). migration-0129.test.ts verifies empty and populated upgrades dropping both tables/indexes and sweeping historical assistant_watch ask_effects while preserving other kinds, FKs, and DB integrity; migration-seed.test.ts and migration-timing verify seed coverage and timing.",
+  "changes": ["add migrations 0129_drop_assistant_watches.sql"]
+}

@@ -1261,7 +1261,6 @@ async function suspendReposForInstallation(
 type WebhookJob =
   | {
       type: "pr_event";
-      occurred?: number;
       kind:
         | "pr_opened"
         | "pr_commits"
@@ -1326,16 +1325,11 @@ function buildWebhookJob(
     const pr = extractPullRequest(payload.pull_request, repoId, repoRow.repo);
     if (!pr) return null;
 
-    const raw = isObj(payload.pull_request) ? payload.pull_request : null;
-    const occurred = action === "opened" ? raw?.created_at : raw?.merged_at;
-    const when =
-      typeof occurred === "string" ? Date.parse(occurred) : undefined;
     if (action === "opened" || action === "synchronize") {
       const kind = action === "opened" ? "pr_opened" : "pr_commits";
       const insider = pr.isSameRepo || pr.authorInsider || senderTrusted;
       return {
         type: "pr_event",
-        occurred: when,
         kind,
         repoRow,
         deliveryId,
@@ -1363,7 +1357,6 @@ function buildWebhookJob(
         closedByMaintainer;
       return {
         type: "pr_event",
-        occurred: when,
         kind,
         repoRow,
         deliveryId,

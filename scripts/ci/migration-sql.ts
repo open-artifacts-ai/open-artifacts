@@ -78,6 +78,7 @@ function holeKind(before: string): "table" | "names" | "value" {
 function inspect(sql: string, line: number, sources: string[]) {
   const ids = new Set<string>();
   const holes: string[] = [];
+  const head: string[] = [];
   let opaqueTable = false;
   let catalogTable = false;
   let opaque = false;
@@ -91,6 +92,7 @@ function inspect(sql: string, line: number, sources: string[]) {
   };
   for (const [t] of sql.matchAll(TOKEN)) {
     const isComment = comment(t);
+    if (!isComment && t.trim() && head.length < 2) head.push(t);
     const value =
       t.startsWith("'") && !TABLE.test(shape) && !shape.trimEnd().endsWith(".");
     if (t.includes(CATALOG) && !isComment && !value && TABLE.test(shape))
@@ -113,6 +115,11 @@ function inspect(sql: string, line: number, sources: string[]) {
   }
   return {
     shape,
+    // SQLite forbids an unquoted reserved keyword as UPDATE's target table, so
+    // prose like "Update from Alice: ..." is never a SQL statement.
+    isSql:
+      STATEMENT.test(shape) &&
+      !(/^update$/i.test(head[0] ?? "") && /^from$/i.test(head[1] ?? "")),
     query: {
       line,
       ids,
@@ -131,8 +138,8 @@ function inspect(sql: string, line: number, sources: string[]) {
 export function queries(sql: string, line: number, sources: string[]): Query[] {
   const out: Query[] = [];
   for (const part of statements(sql)) {
-    const { shape, query } = inspect(part, line, sources);
-    if (STATEMENT.test(shape)) out.push(query);
+    const { isSql, query } = inspect(part, line, sources);
+    if (isSql) out.push(query);
   }
   return out;
 }
