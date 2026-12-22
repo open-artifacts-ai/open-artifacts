@@ -518,6 +518,7 @@ export function SuggestionCard({
         await createThread.mutateAsync({
           anchor: { kind: "note", suggestionId: suggestion.suggestionId },
           body,
+          notifyPageAgent: false,
           ...(api.guest ? { guestName: api.guestName.trim() } : {}),
         });
       }

@@ -27,8 +27,7 @@ export function keyboardInset(): number {
   return Math.max(0, inset > 120 ? inset : 0);
 }
 
-/**
- * How far to lift a fixed bottom sheet so it ends at the visible bottom. When
+/** How far to lift a fixed bottom sheet so it ends at the visible bottom. When
  * iOS pans the visual viewport (offsetTop > 0) that edge is offsetTop + height
  * in layout coordinates, so this is not keyboardInset().
  */
@@ -36,6 +35,35 @@ export function sheetLift(): number {
   const vv = window.visualViewport;
   if (!vv || keyboardInset() === 0) return 0;
   return Math.max(0, window.innerHeight - (vv.offsetTop + vv.height));
+}
+
+export type CollisionPadding = {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+};
+
+/**
+ * Viewport collision padding for portaled Radix/Floating UI popovers and menus
+ * (#5650).
+ *
+ * Floating UI (`@floating-ui/dom` `getViewportRect` with Radix's fixed
+ * strategy and default `"viewport"` root boundary) already bounds collisions to
+ * `window.visualViewport` (`offsetLeft`, `offsetTop`, `width`, `height`) and
+ * listens to `visualViewport` `resize`/`scroll` via `autoUpdate`. Adding
+ * `sheetLift()` or `visualViewport.offsetTop` here would double-count the
+ * keyboard lift and pan, driving `--radix-popper-available-height` negative and
+ * clipping menus above the visible area (notably on WebKit 390px).
+ */
+export function visualCollisionPadding(pad = 8): CollisionPadding {
+  const edge = Math.max(0, pad);
+  return {
+    top: edge,
+    right: edge,
+    bottom: edge,
+    left: edge,
+  };
 }
 
 /** Which edge of the visible area the phone doc toolbar sits on. One switch. */

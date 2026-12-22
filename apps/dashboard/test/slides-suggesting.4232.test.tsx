@@ -334,7 +334,11 @@ function setupDeck(opts: {
   permalinks?: boolean;
   access?: "owner" | "commenter";
   threads?: CommentThread[];
-  onComment?: (body: { body: string; anchor: Record<string, unknown> }) => void;
+  onComment?: (body: {
+    body: string;
+    anchor: Record<string, unknown>;
+    notifyPageAgent?: boolean;
+  }) => void;
   onStatus?: (thread: string, status: string) => void;
 }) {
   const access = opts.access ?? "owner";
@@ -446,6 +450,7 @@ function setupDeck(opts: {
       const body = (await request.json()) as {
         body: string;
         anchor: Record<string, unknown>;
+        notifyPageAgent?: boolean;
       };
       opts.onComment?.(body);
       const t: CommentThread = {
@@ -624,7 +629,11 @@ describe("Viewer Slice 3: Suggesting mode + Comments rail parity (#4232)", () =>
   });
 
   it("commenter in Suggesting: green canvas, Color and Delete only, and a delete posts a tracked suggestion without saving the deck", async () => {
-    const posted: Array<{ body: string; anchor: Record<string, unknown> }> = [];
+    const posted: Array<{
+      body: string;
+      anchor: Record<string, unknown>;
+      notifyPageAgent?: boolean;
+    }> = [];
     const mock = setupDeck({
       access: "commenter",
       onComment: (b) => posted.push(b),
@@ -673,6 +682,7 @@ describe("Viewer Slice 3: Suggesting mode + Comments rail parity (#4232)", () =>
     });
     expect(String(posted[0]?.anchor.suggestionId)).toMatch(/^ss-[0-9a-f]+$/);
     expect(posted[0]?.body).toContain("Suggested edit on Slide 1");
+    expect(posted[0]?.notifyPageAgent).toBe(false);
     expect(mock.saves).toHaveLength(0);
 
     // The commenter's own card offers Withdraw, never Accept / Reject.

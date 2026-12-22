@@ -785,6 +785,13 @@ function CommentComposer({
   const [text, setText] = useState(seed?.text ?? restore ?? initial);
   const [open, setOpen] = useState(alwaysOpen);
   const [grown, setGrown] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const notifyOpenRef = useRef(false);
+  const handleNotifyOpenChange = useCallback((next: boolean) => {
+    notifyOpenRef.current = next;
+    setNotifyOpen(next);
+    if (next) setGrown(true);
+  }, []);
   const [error, setError] = useState<unknown>(seed?.error ?? null);
   const mounted = useRef(true);
   // A seed is used up when a box takes it: at mount it is the starting text; a
@@ -850,6 +857,7 @@ function CommentComposer({
   const [dismissed, setDismissed] = useState<Dismissed[]>([]);
   const [activeOpt, setActiveOpt] = useState(0);
   const menuId = useId();
+  const notifyMenuId = useId();
   const hintId = useId();
   const coarse = isCoarse();
   // The list is fetched lazily: first focus of a composer an owner/editor can
@@ -1476,10 +1484,11 @@ function CommentComposer({
     }
     await submitNow();
   };
-  // Words, an error or a seed keep the box grown.
+  // Words, an error, a seed, or an open notify menu keep the box grown (#5650).
   const shut =
     collapse &&
     !grown &&
+    !notifyOpen &&
     text === "" &&
     error == null &&
     pics.items.length === 0 &&
@@ -1516,9 +1525,21 @@ function CommentComposer({
       }
       onFocus={() => setGrown(true)}
       onBlur={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget)) return;
+        const related = e.relatedTarget;
+        if (e.currentTarget.contains(related)) return;
         // The picker's links and buttons now live in a body portal.
-        if (document.getElementById(menuId)?.contains(e.relatedTarget)) return;
+        if (document.getElementById(menuId)?.contains(related)) return;
+        // #5650: WhoIsNotified renders in a body portal, and on iOS Safari
+        // tapping the trigger or a menu item can blur the field with
+        // relatedTarget === null while the menu is open.
+        if (notifyOpenRef.current) return;
+        const notifyMenu = related?.closest("[data-notify-menu]");
+        if (
+          notifyMenu &&
+          notifyMenu.getAttribute("data-notify-owner") === notifyMenuId
+        ) {
+          return;
+        }
         setGrown(false);
         dismissMention();
       }}
@@ -1676,7 +1697,7 @@ function CommentComposer({
                 return;
               }
             }
-            if (found && e.key === "Escape") {
+            if (found && e.key === "Escape" && !e.defaultPrevented) {
               e.preventDefault();
               e.stopPropagation();
               dismissMention();
@@ -1691,11 +1712,20 @@ function CommentComposer({
               void go();
             }
             // An empty field lets Esc through (the phone sheet closes on it).
-            if (e.key === "Escape" && keepOnEsc && text !== "") {
+            if (
+              e.key === "Escape" &&
+              !e.defaultPrevented &&
+              keepOnEsc &&
+              text !== ""
+            ) {
               e.stopPropagation();
               return;
             }
-            if (e.key === "Escape" && (onCancel || !alwaysOpen)) {
+            if (
+              e.key === "Escape" &&
+              !e.defaultPrevented &&
+              (onCancel || !alwaysOpen)
+            ) {
               e.stopPropagation();
               cancel();
             }
@@ -1914,6 +1944,8 @@ function CommentComposer({
               excluded={notifyExcluded}
               onToggle={toggleNotify}
               onShare={api.canShare ? () => setShareConfirm(true) : undefined}
+              onOpenChange={handleNotifyOpenChange}
+              ownerId={notifyMenuId}
             />
           );
           // Keep the trailing actions together on the right, even when the
