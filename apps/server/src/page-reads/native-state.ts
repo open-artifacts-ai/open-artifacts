@@ -83,6 +83,29 @@ export async function nativePredicate<A extends Action>(
   proof: PageProof<A>,
   action: A,
 ) {
+  return pagePredicate(
+    env,
+    proof,
+    action,
+    action !== "versions" && action !== "copy",
+  );
+}
+
+/** Use the same live policy predicate on ordinary Assistant revisions.
+ * The allocation statement already pins the ordinary format. */
+export function ordinaryPublishPredicate(
+  env: Env,
+  proof: PageProof<"publish">,
+) {
+  return pagePredicate(env, proof, "publish", false);
+}
+
+async function pagePredicate<A extends Action>(
+  env: Env,
+  proof: PageProof<A>,
+  action: A,
+  requireNative: boolean,
+) {
   const id = pageOf(proof, action);
   const fresh = await callerNow(env, callerOfProof(proof, action));
   if (!fresh) throw missing();
@@ -94,9 +117,7 @@ export async function nativePredicate<A extends Action>(
     .where(
       and(
         eq(artifacts.id, id),
-        action === "versions" || action === "copy"
-          ? undefined
-          : eq(artifacts.nativeDesign, 1),
+        requireNative ? eq(artifacts.nativeDesign, 1) : undefined,
         capsActionSql(action, capsStaticOf(fresh), capsInputsSql(fresh)),
         sameUserSql(fresh),
       ),
@@ -453,6 +474,7 @@ export async function commitNativeVersion(
   values: {
     source: DesignSource;
     inverse: string;
+    assistantUndoId?: string;
     /** Content-addressed HTML files written with this commit, by served path. */
     htmlBlobs?: Record<string, string>;
   },
@@ -475,11 +497,22 @@ export async function commitNativeVersion(
   requestCallerOf(who);
   if (who.kind !== "user") throw missing();
   if (create) {
+    // Assistant creates at the personal root. A project link or the
+    // installation's default visibility must never add an audience.
+    if (
+      agent?.hosted &&
+      (create.folderId !== undefined ||
+        create.folderPath !== undefined ||
+        create.spaceId !== undefined ||
+        create.autoFile !== undefined)
+    )
+      throw missing();
     return publishNative(
       env,
       who.user,
       {
         title: create.title,
+        ...(agent?.hosted ? { visibility: "private" as const } : {}),
         spaceId: create.spaceId,
         folderId: create.folderId,
         folderPath: create.folderPath,
@@ -491,6 +524,7 @@ export async function commitNativeVersion(
       ctx,
       "create",
       {
+        assistantCaller: agent?.hosted ? who : undefined,
         design: {
           authority,
           creationId: id,
@@ -532,6 +566,7 @@ export async function commitNativeVersion(
     {
       design: {
         authority,
+        assistantUndoId: values.assistantUndoId,
         plan: await authoredPlan(
           env,
           id,

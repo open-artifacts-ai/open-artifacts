@@ -11,11 +11,17 @@
 //   vouches for anyone.
 import {
   brokerNonce,
+  CONNECTOR_CALLBACK_PATH,
+  CONNECTOR_OAUTH_SPECS,
+  connectorBrokerPaths,
+  connectorBrokerStateDomain,
   flowHash,
   GOOGLE_AUTHORIZE_URL,
   GOOGLE_TOKEN_URL,
   isPlatformPrincipalId,
+  isStaticOAuthConnectorPreset,
   SILENT_TICKET_MAX_LEN,
+  type StaticOAuthConnectorPreset,
   verifyBrokerTicket,
   verifySilentTicket,
 } from "@oa/auth-core";
@@ -33,6 +39,7 @@ import {
   rateKeyOf,
   readState as readSigned,
   refused,
+  s256,
   same,
   signState as signSigned,
   staleAssertion,
@@ -56,6 +63,11 @@ export interface Env {
   /** Per-IP and per-install rate limits; unbound means fail closed (503). */
   RL_BROKER_IP?: RateLimit;
   RL_BROKER_INSTALL?: RateLimit;
+  /** Optional static OAuth app credentials for non-DCR MCP connector presets (#5474). */
+  GITHUB_MCP_CLIENT_ID?: string;
+  GITHUB_MCP_CLIENT_SECRET?: string;
+  SLACK_MCP_CLIENT_ID?: string;
+  SLACK_MCP_CLIENT_SECRET?: string;
 }
 
 // Responses, logging, the signed state, rate limits and the install
@@ -384,6 +396,363 @@ async function redeem(req: Request, env: Env, now: number): Promise<Response> {
   return json({ id_token: out.id_token });
 }
 
+const nonEmpty = (v: string | undefined): v is string =>
+  typeof v === "string" && v.trim() !== "";
+
+function connectorCreds(
+  env: Env,
+  preset: StaticOAuthConnectorPreset,
+): { clientId: string; clientSecret: string } | null {
+  const spec = CONNECTOR_OAUTH_SPECS[preset];
+  const clientId = env[spec.clientIdVar];
+  const clientSecret = env[spec.clientSecretVar];
+  if (!nonEmpty(clientId) || !nonEmpty(clientSecret)) return null;
+  return { clientId: clientId.trim(), clientSecret };
+}
+
+function sanitizeOAuthTokens(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  if (o.ok === false || typeof o.access_token !== "string" || !o.access_token)
+    return null;
+  const out: Record<string, unknown> = {
+    access_token: o.access_token,
+    token_type:
+      typeof o.token_type === "string" && o.token_type
+        ? o.token_type
+        : "bearer",
+  };
+  if (typeof o.expires_in === "number" && Number.isFinite(o.expires_in))
+    out.expires_in = o.expires_in;
+  if (typeof o.refresh_token === "string" && o.refresh_token)
+    out.refresh_token = o.refresh_token;
+  if (typeof o.scope === "string" && o.scope) out.scope = o.scope;
+  return out;
+}
+
+async function connectorAuthorize(
+  req: Request,
+  env: Env,
+  preset: StaticOAuthConnectorPreset,
+  now: number,
+): Promise<Response> {
+  const q = new URL(req.url).searchParams;
+  const install = q.get("install") ?? "";
+  const state = q.get("state") ?? "";
+  const nonce = q.get("nonce") ?? "";
+  const challenge = q.get("code_challenge") ?? "";
+  if (
+    !state ||
+    !nonce ||
+    !CHALLENGE_RE.test(challenge) ||
+    state.length > 512 ||
+    nonce.length > 512 ||
+    isPlatformPrincipalId(install)
+  )
+    return notFound();
+  const origin = fixedOrigin(env);
+  if (!origin)
+    return (
+      log(`connector_${preset}_authorize`, "misconfigured"),
+      json({ error: "server_error" }, 500)
+    );
+  const limited = await ipLimited(env, req);
+  if (limited) return limited;
+  const entry = await lookupInstall(env.BROKER_REGISTRY, install, now);
+  if (!entry)
+    return log(`connector_${preset}_authorize`, "unknown_install"), notFound();
+  const creds = connectorCreds(env, preset);
+  if (!creds) {
+    const to = new URL(CONNECTOR_CALLBACK_PATH, entry.origin);
+    to.searchParams.set("error", "not_configured");
+    to.searchParams.set("state", state);
+    log(`connector_${preset}_authorize`, "not_configured");
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: to.toString(),
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  }
+  const busy = await installLimited(
+    env,
+    install,
+    `connector:${preset}:authorize`,
+  );
+  if (busy) return busy;
+  const spec = CONNECTOR_OAUTH_SPECS[preset];
+  const paths = connectorBrokerPaths(preset);
+  const domain = connectorBrokerStateDomain(preset);
+  const u = new URL(spec.authorizeUrl);
+  u.search = new URLSearchParams({
+    client_id: creds.clientId,
+    redirect_uri: `${origin}${paths.callback}`,
+    response_type: "code",
+    scope: spec.scopes,
+    state: await signSigned(
+      env.BROKER_STATE_KEY,
+      {
+        i: install,
+        s: state,
+        h: await flowHash(nonce, challenge),
+        c: challenge,
+        exp: now + STATE_TTL_MS,
+      },
+      domain,
+    ),
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  }).toString();
+  log(`connector_${preset}_authorize`, "ok");
+  return Response.redirect(u.toString(), 302);
+}
+
+async function connectorCallback(
+  req: Request,
+  env: Env,
+  preset: StaticOAuthConnectorPreset,
+  now: number,
+): Promise<Response> {
+  const q = new URL(req.url).searchParams;
+  const raw = q.get("state") ?? "";
+  const domain = connectorBrokerStateDomain(preset);
+  const st = await readSigned(env.BROKER_STATE_KEY, raw, now, domain);
+  const late = st
+    ? null
+    : await verifySigned(env.BROKER_STATE_KEY, raw, domain);
+  const flow = st ?? late;
+  if (!flow)
+    return log(`connector_${preset}_callback`, "bad_state"), notFound();
+  const entry = await lookupInstall(env.BROKER_REGISTRY, flow.i, now);
+  if (!entry)
+    return log(`connector_${preset}_callback`, "unknown_install"), notFound();
+  const to = new URL(CONNECTOR_CALLBACK_PATH, entry.origin);
+  const code = late ? null : q.get("code");
+  const error = q.get("error");
+  if (late) to.searchParams.set("error", "expired");
+  else if (code) to.searchParams.set("code", code);
+  else
+    to.searchParams.set(
+      "error",
+      error && /^[a-z_]{1,64}$/.test(error) ? error : "access_denied",
+    );
+  to.searchParams.set("state", flow.s);
+  if (!late) to.searchParams.set("bstate", raw);
+  log(
+    `connector_${preset}_callback`,
+    late ? "expired" : code ? "ok" : "idp_error",
+  );
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: to.toString(),
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+    },
+  });
+}
+
+type ConnectorRedeemBody = {
+  install: string;
+  code: string;
+  verifier: string;
+  ts: number;
+  bstate: string;
+  h: string;
+};
+
+async function connectorRedeem(
+  req: Request,
+  env: Env,
+  preset: StaticOAuthConnectorPreset,
+  now: number,
+): Promise<Response> {
+  const kid = req.headers.get("x-oa-kid") ?? "";
+  const sig = req.headers.get("x-oa-sig") ?? "";
+  const text = await req.text();
+  if (text.length > MAX_BODY) return refused();
+  let body: ConnectorRedeemBody;
+  try {
+    body = JSON.parse(text) as ConnectorRedeemBody;
+  } catch {
+    return refused();
+  }
+  if (
+    typeof body?.install !== "string" ||
+    typeof body.code !== "string" ||
+    typeof body.verifier !== "string" ||
+    typeof body.ts !== "number" ||
+    typeof body.bstate !== "string" ||
+    typeof body.h !== "string" ||
+    isPlatformPrincipalId(body.install)
+  )
+    return refused();
+  const origin = fixedOrigin(env);
+  if (!origin)
+    return (
+      log(`connector_${preset}_redeem`, "misconfigured"),
+      json({ error: "server_error" }, 500)
+    );
+  const creds = connectorCreds(env, preset);
+  if (!creds)
+    return (
+      log(`connector_${preset}_redeem`, "not_configured"),
+      json({ error: "not_configured" }, 503)
+    );
+  const limited = await ipLimited(env, req);
+  if (limited) return limited;
+  const entry = await lookupInstall(env.BROKER_REGISTRY, body.install, now);
+  if (!entry)
+    return log(`connector_${preset}_redeem`, "unknown_install"), refused();
+  const paths = connectorBrokerPaths(preset);
+  if (!(await verifyAssertion(entry, paths.redeem, kid, text, sig)))
+    return log(`connector_${preset}_redeem`, "bad_signature"), refused();
+  if (Math.abs(now - body.ts) > ASSERTION_SKEW_MS)
+    return log(`connector_${preset}_redeem`, "stale"), staleAssertion();
+  const domain = connectorBrokerStateDomain(preset);
+  const st = await readSigned(env.BROKER_STATE_KEY, body.bstate, now, domain);
+  if (
+    !st ||
+    st.i !== body.install ||
+    !st.c ||
+    !same(enc.encode(st.h), enc.encode(body.h)) ||
+    !same(enc.encode(st.c), enc.encode(await s256(body.verifier)))
+  )
+    return log(`connector_${preset}_redeem`, "bad_flow"), badFlow();
+  const busy = await installLimited(
+    env,
+    body.install,
+    `connector:${preset}:redeem`,
+  );
+  if (busy) return busy;
+
+  const spec = CONNECTOR_OAUTH_SPECS[preset];
+  const res = await fetch(spec.tokenUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+    },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: body.code,
+      redirect_uri: `${origin}${paths.callback}`,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+      code_verifier: body.verifier,
+    }),
+    redirect: "manual",
+  }).catch(() => null);
+  if (!res?.ok) {
+    await res?.body?.cancel();
+    return (
+      log(`connector_${preset}_redeem`, "exchange_failed"),
+      json({ error: "exchange_failed" }, 400)
+    );
+  }
+  const tokens = sanitizeOAuthTokens(await res.json().catch(() => null));
+  if (!tokens)
+    return (
+      log(`connector_${preset}_redeem`, "no_access_token"),
+      json({ error: "exchange_failed" }, 400)
+    );
+  log(`connector_${preset}_redeem`, "ok");
+  return json(tokens);
+}
+
+type ConnectorRefreshBody = {
+  install: string;
+  refresh_token: string;
+  ts: number;
+};
+
+async function connectorRefresh(
+  req: Request,
+  env: Env,
+  preset: StaticOAuthConnectorPreset,
+  now: number,
+): Promise<Response> {
+  const kid = req.headers.get("x-oa-kid") ?? "";
+  const sig = req.headers.get("x-oa-sig") ?? "";
+  const text = await req.text();
+  if (text.length > MAX_BODY) return refused();
+  let body: ConnectorRefreshBody;
+  try {
+    body = JSON.parse(text) as ConnectorRefreshBody;
+  } catch {
+    return refused();
+  }
+  if (
+    typeof body?.install !== "string" ||
+    typeof body.refresh_token !== "string" ||
+    !body.refresh_token ||
+    typeof body.ts !== "number" ||
+    isPlatformPrincipalId(body.install)
+  )
+    return refused();
+  const origin = fixedOrigin(env);
+  if (!origin)
+    return (
+      log(`connector_${preset}_refresh`, "misconfigured"),
+      json({ error: "server_error" }, 500)
+    );
+  const creds = connectorCreds(env, preset);
+  if (!creds)
+    return (
+      log(`connector_${preset}_refresh`, "not_configured"),
+      json({ error: "not_configured" }, 503)
+    );
+  const limited = await ipLimited(env, req);
+  if (limited) return limited;
+  const entry = await lookupInstall(env.BROKER_REGISTRY, body.install, now);
+  if (!entry)
+    return log(`connector_${preset}_refresh`, "unknown_install"), refused();
+  const paths = connectorBrokerPaths(preset);
+  if (!(await verifyAssertion(entry, paths.refresh, kid, text, sig)))
+    return log(`connector_${preset}_refresh`, "bad_signature"), refused();
+  if (Math.abs(now - body.ts) > ASSERTION_SKEW_MS)
+    return log(`connector_${preset}_refresh`, "stale"), staleAssertion();
+  const busy = await installLimited(
+    env,
+    body.install,
+    `connector:${preset}:refresh`,
+  );
+  if (busy) return busy;
+
+  const spec = CONNECTOR_OAUTH_SPECS[preset];
+  const res = await fetch(spec.tokenUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+    },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: body.refresh_token,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
+    }),
+    redirect: "manual",
+  }).catch(() => null);
+  if (!res?.ok) {
+    await res?.body?.cancel();
+    return (
+      log(`connector_${preset}_refresh`, "exchange_failed"),
+      json({ error: "exchange_failed" }, 400)
+    );
+  }
+  const tokens = sanitizeOAuthTokens(await res.json().catch(() => null));
+  if (!tokens)
+    return (
+      log(`connector_${preset}_refresh`, "no_access_token"),
+      json({ error: "exchange_failed" }, 400)
+    );
+  log(`connector_${preset}_refresh`, "ok");
+  return json(tokens);
+}
+
 export default {
   async fetch(req, env): Promise<Response> {
     const { pathname } = new URL(req.url);
@@ -394,6 +763,22 @@ export default {
       return callback(req, env, now);
     if (req.method === "POST" && pathname === REDEEM_PATH)
       return redeem(req, env, now);
+    const match =
+      /^\/connectors\/([^/]+)\/(authorize|callback|redeem|refresh)$/.exec(
+        pathname,
+      );
+    if (match && isStaticOAuthConnectorPreset(match[1])) {
+      const preset = match[1];
+      const action = match[2];
+      if (req.method === "GET" && action === "authorize")
+        return connectorAuthorize(req, env, preset, now);
+      if (req.method === "GET" && action === "callback")
+        return connectorCallback(req, env, preset, now);
+      if (req.method === "POST" && action === "redeem")
+        return connectorRedeem(req, env, preset, now);
+      if (req.method === "POST" && action === "refresh")
+        return connectorRefresh(req, env, preset, now);
+    }
     return notFound();
   },
 } satisfies ExportedHandler<Env>;

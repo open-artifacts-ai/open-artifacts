@@ -5,6 +5,7 @@ import { expect, test } from "./fixtures";
 import {
   fallbacks,
   filtered,
+  openFilteredInbox,
   resizeComments,
   review,
   reviewQueue,
@@ -30,7 +31,7 @@ async function openQueue(page: Page, member: { pat: string; email: string }) {
   const shot = screenshots(page, "web", resize);
   await resize(1280, "light");
   await trayFlag(page, true);
-  await page.goto(freshSignInUrl(member.email, filtered));
+  await openFilteredInbox(page, member.email);
   return { asks, resize, shot };
 }
 
@@ -137,7 +138,7 @@ test("#4993 answering the first Ask keeps it open and appends the refill", async
   await trayFlag(page, true);
   // The last Ask is beyond the first page until the answer frees a slot.
   const restore = await limitInitialSearch(page, 2);
-  await page.goto(freshSignInUrl(member.email, filtered));
+  await openFilteredInbox(page, member.email);
   await link(first).click();
   const count = tray.locator(".oa-tray-count");
   await expect(count).toHaveText("1 of 2");
@@ -334,7 +335,7 @@ test("#4788 stays at the same queue position for the full five seconds, rolls ba
   const start = Date.now();
   await page.clock.install({ time: new Date(start) });
   await trayFlag(page, true);
-  await page.goto(freshSignInUrl(member.email, filtered));
+  await openFilteredInbox(page, member.email);
   await link(board).click();
   await opened(board, 2);
   await expect(choice).toBeVisible();
@@ -375,7 +376,7 @@ test("#4788 Next, Previous and Close each commit the pending answer exactly once
       posted.push(new URL(r.url()).pathname);
   });
   await trayFlag(page, true);
-  await page.goto(freshSignInUrl(member.email, filtered));
+  await openFilteredInbox(page, member.email);
   const send = async (a: typeof first, leave: () => Promise<unknown>) => {
     const path = R.commentAnswer(a.id, a.threadId, a.commentId);
     await choice.click();
@@ -476,7 +477,7 @@ test("#4788 modified and middle clicks keep the Inbox open and use native full-p
   const { board } = await trayAsks(member.pat);
   const { tray, link } = review(page);
   await trayFlag(page, true);
-  await page.goto(freshSignInUrl(member.email, filtered));
+  await openFilteredInbox(page, member.email);
   for (const action of ["modifier", "middle"]) {
     const next = page.context().waitForEvent("page");
     if (action === "modifier")
@@ -523,7 +524,7 @@ test("#4788 version history stays inside the same review entry and clears on Nex
       await route.continue();
     },
   );
-  await page.goto(freshSignInUrl(member.email, filtered));
+  await openFilteredInbox(page, member.email);
   const { link, tray, title, button, full, opened } = review(page);
   const older = tray.locator('[data-version="1"]');
   try {

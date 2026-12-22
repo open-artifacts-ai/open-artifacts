@@ -51,10 +51,10 @@ async function install(
   const handlers = createHandlers({
     hosted,
     bus,
+    seedFolders: true,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
       "memory.enabled": enabled,
-      "folders.enabled": true,
     },
   });
   const grant = fixtures.oauthClients[0];
@@ -171,6 +171,27 @@ for (const hosted of [false, true]) {
     await expect(toggle).toBeChecked();
     await expect(toggle).toBeFocused();
     await expect(toggle).toBeInViewport({ ratio: 1 });
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      for (const tabName of ["Claude Code", "Codex CLI", "Cursor"]) {
+        const tab = page.getByRole("tab", { name: tabName, exact: true });
+        await tab.scrollIntoViewIfNeeded();
+        const box = await tab.boundingBox();
+        expect(box?.height).toBe(34);
+        const hits = await tab.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const cx = r.x + r.width / 2;
+          const startY = Math.round(r.top + r.height / 2) - 22;
+          let count = 0;
+          for (let dy = 0; dy < 44; dy++) {
+            const hit = document.elementFromPoint(cx, startY + dy);
+            if (hit === el || el.contains(hit)) count++;
+          }
+          return count;
+        });
+        expect(hits, `${mode} ${scheme} ${tabName} vertical hit px`).toBe(44);
+      }
+    }
     const dismiss = page.getByRole("button", {
       name: "Dismiss Memory suggestion",
     });

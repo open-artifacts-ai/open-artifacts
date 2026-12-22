@@ -5,6 +5,7 @@
   flex-wrap: wrap;
   gap: 7px;
   button {
+    position: relative;
     min-height: 26px;
     font-size: 13px;
     text-underline-offset: 2px;
@@ -16,7 +17,13 @@
   @media (max-width: 850px) {
     gap: 5px;
     button {
-      min-height: 40px;
+      height: 28px;
+      min-height: 28px;
+      &::after {
+        content: "";
+        position: absolute;
+        inset: var(--oa-touch-inset-28, -8px) 0;
+      }
     }
   }
 }
@@ -73,8 +80,8 @@
     align-items: center;
     white-space: nowrap;
     gap: 6px;
-    min-height: 30px;
-    padding: 3px 9px;
+    min-height: 28px;
+    padding: 2px 9px;
     border: 1px solid var(--oa-divider);
     border-radius: 30px;
     background: var(--oa-surface);
@@ -120,8 +127,18 @@
   }
   .snack button {
     color: inherit;
-    min-height: 40px;
+    position: relative;
+    min-height: 28px;
+    height: 28px;
+    line-height: 1;
     padding: 0 6px;
+    @media (pointer: coarse), (hover: none), (max-width: 767px) {
+      &::after {
+        content: "";
+        position: absolute;
+        inset: -8px 0;
+      }
+    }
     border: 0;
     border-radius: var(--oa-radius-md);
     background: transparent;
@@ -141,7 +158,7 @@
   .snack:not(.sent) {
     flex-wrap: wrap;
     gap: 4px;
-    min-height: 40px;
+    min-height: 28px;
     line-height: 1.35;
     button:hover {
       background: var(--oa-accent-soft);
@@ -149,15 +166,12 @@
     .recall {
       background: var(--oa-accent-soft);
       border-radius: 22px;
-      min-height: 32px;
       padding: 0 10px;
       font-weight: 600;
     }
-    @media (max-width: 600px), (pointer: coarse) {
-      button,
+    @media (max-width: 480px) {
       .recall {
-        min-height: 44px;
-        padding: 0 5px;
+        padding: 0 8px;
       }
     }
     /* The 350px mock leaves 296px inside the card. */
@@ -184,8 +198,8 @@
   }
   .snack.sent {
     gap: 6px;
-    min-height: 46px;
-    padding: 2px 6px 2px 0;
+    min-height: 28px;
+    padding-right: 6px;
     line-height: 1.4;
     .recall {
       padding: 0 8px;
@@ -202,7 +216,6 @@
       gap: 2px;
       padding-right: 3px;
       .recall {
-        min-height: 44px;
         padding: 0 5px;
       }
     }
@@ -249,15 +262,28 @@
       position: absolute;
       inset-block: 0;
       left: 50%;
+      right: auto;
       width: 60px;
       transform: translateX(-50%);
+    }
+    @media (max-width: 850px) {
+      &::after {
+        inset-block: var(--oa-touch-inset-28, -8px);
+      }
     }
   }
   @container (max-width: 215px) {
     flex-direction: column;
     align-items: flex-start;
+    row-gap: 8px;
     .dot {
       display: none;
+    }
+    @media (max-width: 850px) {
+      button::after,
+      [data-change-answer]::after {
+        inset-block: -4px;
+      }
     }
   }
 }

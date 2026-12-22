@@ -1,5 +1,4 @@
-// #4142 Slice 4: Agent `edit_doc({ suggest: true })` Server & MCP support
-// behind Quonfig feature flag `docs.suggesting_and_ask_bar`.
+// #4142 Slice 4: Agent `edit_doc({ suggest: true })` Server & MCP support.
 
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -13,7 +12,6 @@ import {
 } from "@oa/doc-schema";
 import {
   type CommentList,
-  DOCS_SUGGESTING_FLAG,
   type EditDocResult,
   type Member,
   newId,
@@ -31,6 +29,7 @@ import {
   type DocRoom,
   FORBIDDEN_EDIT_FRAME,
 } from "../../src/docs/room.js";
+import type { Env } from "../../src/env.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
 import { editDoc } from "../../src/services/doc-edit.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
@@ -147,11 +146,22 @@ async function mkDoc(
   return { id, stub };
 }
 
-const postOps = (id: string, body: unknown, auth: string | null = owner.pat) =>
-  api(app, R.docOps(id), auth, {
-    method: "POST",
-    body,
-  });
+const postOps = (
+  id: string,
+  body: unknown,
+  auth: string | null = owner.pat,
+  e: Env = env,
+) =>
+  api(
+    app,
+    R.docOps(id),
+    auth,
+    {
+      method: "POST",
+      body,
+    },
+    e,
+  );
 
 async function loadRoomPM(stub: DurableObjectStub<DocRoom>) {
   const state = await runInDurableObject(stub, async (room: DocRoom) => {
@@ -256,110 +266,9 @@ async function connectRoom(
 
 const REPLACE_OP = [{ op: "replace", quote: "Friday", with: "Monday" }];
 
-describe("flag OFF (docs.suggesting_and_ask_bar = false): fail closed", () => {
-  it("rejects edit_doc({ suggest: true }) over REST, MCP, and DocRoom.applyOps while keeping direct edits unchanged", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}=false`;
-    const { id, stub } = await mkDoc();
-
-    // REST suggest: true fails closed with 403 feature_disabled for Owner, Editor, Commenter.
-    for (const auth of [owner.pat, editor.pat, commenter.pat]) {
-      const r = await postOps(id, { ops: REPLACE_OP, suggest: true }, auth);
-      expect(r.status).toBe(403);
-      const err = await errOf(r);
-      expect(err.code).toBe("forbidden");
-      expect(err.details).toMatchObject({
-        path: "suggest",
-        reason: "feature_disabled",
-      });
-    }
-
-    // Direct DocRoom.applyOps({ suggest: true }) also fails closed.
-    const directRoom = await stub.applyOps({
-      ops: REPLACE_OP,
-      by: {
-        kind: "agent",
-        key: `agent:t:${owner.patId}`,
-        userId: owner.userId,
-        agentName: "Edit Bot",
-      },
-      suggest: true,
-    });
-    expect(directRoom).toMatchObject({
-      ok: false,
-      error: { code: "feature_disabled" },
-    });
-
-    // MCP edit_doc({ suggest: true }) fails closed with clean error.
-    const mc = await mcpConnect(owner.pat);
-    try {
-      const mr = await tool(mc, "edit_doc", {
-        id,
-        ops: REPLACE_OP,
-        suggest: true,
-      });
-      expect(mr.isError).toBe(true);
-      expect(textOf(mr)).toMatch(/forbidden:.*disabled/i);
-    } finally {
-      await mc.close();
-    }
-
-    // Doc unchanged and no comment threads created.
-    expect(await stub.markdown()).toBe("# Plan\n\nShip it on Friday.\n");
-    const commentsRes = await api(app, R.comments(id), owner.cookie);
-    const comments = (await commentsRes.json()) as CommentList;
-    expect(comments.threads).toHaveLength(0);
-
-    // Direct edits (suggest omitted or false) still work 100% unchanged!
-    const directRes = await postOps(
-      id,
-      { ops: REPLACE_OP, suggest: false },
-      owner.pat,
-    );
-    expect(directRes.status).toBe(200);
-    const out = (await directRes.json()) as EditDocResult;
-    expect(out.suggested).toBeUndefined();
-    expect(out.suggestionIds).toBeUndefined();
-    expect(await stub.markdown()).toBe("# Plan\n\nShip it on Monday.\n");
-
-    // Viewer and Commenter still receive 404 for direct edits when flag is OFF.
-    expect((await postOps(id, { ops: REPLACE_OP }, viewer.pat)).status).toBe(
-      404,
-    );
-    expect((await postOps(id, { ops: REPLACE_OP }, commenter.pat)).status).toBe(
-      404,
-    );
-
-    // Flag-off compatibility: malformed bodies from non-editors get 404 (NOT 400),
-    // matching the pre-Slice-4 publish gate.
-    for (const auth of [viewer.pat, viewer.cookie, commenter.pat]) {
-      const badSchema = await postOps(id, { ops: "invalid" }, auth);
-      expect(badSchema.status).toBe(404);
-      const badHeaders: Record<string, string> = {
-        "x-oa-request": "1",
-        "content-type": "application/json",
-      };
-      if (auth.startsWith("oa_pat_"))
-        badHeaders.authorization = `Bearer ${auth}`;
-      else badHeaders.cookie = auth;
-      const badJson = await fetchAndWait(
-        app,
-        new Request(`http://app.localhost${R.docOps(id)}`, {
-          method: "POST",
-          headers: badHeaders,
-          body: "{not-json",
-        }),
-        env,
-      );
-      expect(badJson.status).toBe(404);
-    }
-  });
-});
-
-describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, ledger, paired cards & Accept/Reject", () => {
+describe("tracked suggestions, ledger, paired cards & Accept/Reject", () => {
   it("writes agent-attributed marks, records suggestion_authors ownership, creates paired Comments cards, and supports human Accept & Reject", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const original = "# Plan\n\nShip it on Friday.\n\nKeep this note.\n";
     const { id, stub } = await mkDoc({ content: original });
 
@@ -537,8 +446,7 @@ describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, led
   });
 
   it("human Editor rejecting all agent suggestions restores the original doc verbatim", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const original = "# Plan\n\nShip it on Friday.\n";
     const { id, stub } = await mkDoc({ content: original });
 
@@ -573,8 +481,7 @@ describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, led
 
 describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Unauth)", () => {
   it("allows Owner, Editor, and Commenter with suggest: true, and rejects Viewer, Guest, Unauth, Stranger, and Commenter direct edits", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const { id, stub } = await mkDoc({
       content: "Alpha line.\n\nBeta line.\n\nGamma line.\n\nDelta line.\n",
     });
@@ -644,19 +551,46 @@ describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Una
       expect((await errOf(r)).code).toBe("forbidden");
     }
 
-    // Guest Commenter with suggest: true -> refused (404 at readOnlyCap middleware, 403 forbidden at service layer)
-    const rGuest = await postOps(
+    // Hosted (HOSTED=1): Guest Commenter with suggest: true -> refused (404 at
+    // readOnlyCap middleware, 403 forbidden at service layer).
+    const hostedEnv = { ...env, HOSTED: "1" } as Env;
+    const rGuestHosted = await postOps(
       id,
       { suggest: true, ops: [{ op: "insert", at: "end", markdown: "Nope" }] },
       guestCommenter.cookie,
+      hostedEnv,
     );
-    expect(rGuest.status).toBe(404);
+    expect(rGuestHosted.status).toBe(404);
+    const hostedGuest = await getUser(hostedEnv, guestCommenter.userId);
+    if (!hostedGuest) throw new Error("no hosted guest");
     await expect(
-      editDoc(env, guestCommenter.member, null, id, {
+      editDoc(hostedEnv, hostedGuest, null, id, {
         suggest: true,
         ops: [{ op: "insert", at: "end", markdown: "Nope" }],
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
+
+    // Self-hosted (#5619): Guest Commenter with suggest: true succeeds, while
+    // direct edit (suggest: false) stays 403 forbidden.
+    const rGuestSelfHosted = await postOps(
+      id,
+      {
+        suggest: true,
+        ops: [{ op: "insert", at: "end", markdown: "Guest sug" }],
+      },
+      guestCommenter.cookie,
+    );
+    expect(rGuestSelfHosted.status).toBe(200);
+    const rGuestDirect = await postOps(
+      id,
+      {
+        suggest: false,
+        ops: [{ op: "insert", at: "end", markdown: "Direct" }],
+      },
+      guestCommenter.cookie,
+    );
+    expect(rGuestDirect.status).toBe(403);
+    expect((await errOf(rGuestDirect)).code).toBe("forbidden");
 
     // Unauthenticated caller with suggest: true -> 401 unauthorized
     const rAnon = await postOps(
@@ -709,8 +643,7 @@ describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Una
   });
 
   it("rejects signed-in Viewers (including inherited comment access) on team and public docs with comments enabled", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     for (const visibility of ["team", "public"] as const) {
       const { id } = await mkDoc({
         visibility,
@@ -748,8 +681,7 @@ describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Una
 
 describe("compensating rollback when paired thread creation fails", () => {
   it("rolls back DocRoom suggestions (and partial threads) and fails cleanly with 500 instead of returning ok: true", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const original = "# Plan\n\nShip it on Friday.\n\nKeep this note.\n";
     const { id, stub } = await mkDoc({ content: original });
 
@@ -915,8 +847,7 @@ describe("compensating rollback when paired thread creation fails", () => {
 
 describe("MCP edit_doc({ suggest: true }) end-to-end", () => {
   it("exposes suggest in tools/list and enforces flag + ACL end-to-end over MCP", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const { id, stub } = await mkDoc({
       content: "# Notes\n\nLaunch on Friday. Target Q4.\n",
     });

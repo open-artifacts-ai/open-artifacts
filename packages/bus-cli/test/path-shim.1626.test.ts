@@ -20,6 +20,7 @@ import {
   removeShim,
   SHIM_MARKER,
   shimState,
+  shimText,
 } from "../src/steps/path-shim.ts";
 import { fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
@@ -166,13 +167,14 @@ describe("oa-bus on PATH (#1626)", () => {
     expect(removeShim({ ...w, env })).toBe(join(w.local, "oa-bus"));
   });
 
-  it("Windows: no shim, nothing written", () => {
+  it("Windows: owned batch shim on PATH", () => {
     const w = world({ platform: "win32" });
     const r = installShim({ ...w, env: { PATH: w.local } });
-    expect(r.kind).toBe("skipped");
-    expect(existsSync(w.local)).toBe(false);
-    expect(shimState({ ...w, env: { PATH: w.local } })).toBeUndefined();
-    expect(removeShim(w)).toBeUndefined();
+    const file = join(w.local, "oa-bus.cmd");
+    expect(r).toMatchObject({ kind: "installed", path: file, onPath: true });
+    expect(readFileSync(file, "utf8")).toContain(" %*");
+    expect(shimState({ ...w, env: { PATH: w.local } })?.kind).toBe("ours");
+    expect(removeShim(w)).toBe(file);
   });
 
   it("state: ours on PATH, missing, another oa-bus first, ours off PATH", () => {
@@ -371,4 +373,25 @@ describe("the commands (#1626)", () => {
     );
     expect(existsSync(join(w.local, "oa-bus"))).toBe(false);
   });
+});
+
+it("preserves inherited Windows homes and recognizes quoted mixed-case Path", () => {
+  const w = world({ platform: "win32" });
+  const env = { Path: `"C:\\Other";"${w.local.toUpperCase()}"` };
+  const argv = ["C:\\A & B\\100%\\node.exe", "C:\\Some Files\\index.js"];
+  const opts = { ...w, env, argv };
+  expect(installShim(opts)).toMatchObject({ kind: "installed", onPath: true });
+  const text = readFileSync(join(w.local, "oa-bus.cmd"), "utf8");
+  expect(text).not.toContain('set "OA_BUS_HOME=');
+  expect(text).toContain(
+    '"C:\\A & B\\100%%\\node.exe" "C:\\Some Files\\index.js" %*',
+  );
+  const upper = { ...opts, busHome: w.busHome.toUpperCase() };
+  expect(shimState(upper)?.kind).toBe("ours");
+  expect(installShim(upper).kind).toBe("installed");
+  expect(removeShim(opts)).toBe(join(w.local, "oa-bus.cmd"));
+  expect(
+    shimText({ ...opts, userHome: "C:\\User", busHome: "C:\\Moved & 10%" }),
+  ).toContain('set "OA_BUS_HOME=C:\\Moved & 10%%"');
+  expect(() => shimText({ ...opts, argv: ["bad\0path"] })).toThrow();
 });

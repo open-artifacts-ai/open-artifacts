@@ -1,5 +1,6 @@
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import { processedMutations } from "../multitenant/vector.js";
 import {
   BATCH,
   isAllowanceError,
@@ -205,13 +206,24 @@ async function setSetting(env: Env, key: string, value: string) {
 async function indexLostRecords(
   env: Env,
   index: NonNullable<Env["RECALL_INDEX"]>,
-): Promise<boolean> {
+  now: number,
+) {
   const sample = await env.DB.prepare(
-    `select vector_id from user_word_vectors order by rowid limit ${SAMPLE}`,
-  ).all<{ vector_id: string }>();
+    `select v.vector_id,r.write_mutation,r.write_at from user_word_vectors v
+      join recall_vectors r using(vector_id)
+      where r.lease is null and r.delete_at is null and r.write_mutation is not null
+        and r.write_at < ? order by v.rowid limit ${SAMPLE}`,
+  )
+    .bind(now - 10 * 60_000)
+    .all<{ vector_id: string; write_mutation: string; write_at: number }>();
   if (!sample.results.length) return false;
-  const found = await index.getByIds(sample.results.map((r) => r.vector_id));
-  return found.length === 0;
+  const { done } = await processedMutations(index);
+  const settled = sample.results.filter((r) =>
+    done(r.write_mutation, r.write_at),
+  );
+  if (!settled.length) return false;
+  const found = await index.getByIds(settled.map((r) => r.vector_id));
+  return found.length === 0 ? settled : false;
 }
 
 /**
@@ -220,7 +232,7 @@ async function indexLostRecords(
  * failures (say a day of index errors), or the index was deleted and
  * recreated empty while user_word_vectors still says every entry is embedded.
  * The second is checked on every tick (a sample of known ids, see
- * indexLostRecords), and drops the vector records so every entry re-embeds.
+ * indexLostRecords), and retires only the confirmed missing batch each tick.
  * The first is requeued at most once an hour, walking user_words by id with a
  * cursor so rows that always fail cannot starve the rest, and skipping rows
  * already queued. After a reset the walk takes bigger steps until it wraps.
@@ -234,16 +246,23 @@ export async function reconcileUserWords(
   if (recall.mode === "keyword") return;
   const { index } = recall;
   try {
-    if (await indexLostRecords(env, index)) {
-      const recorded = await env.DB.prepare(
-        "select count(*) as n from user_word_vectors",
-      ).first<{ n: number }>();
-      logWarn("user_words_index_empty", undefined, { recorded: recorded?.n });
+    const lost = await indexLostRecords(env, index, now);
+    if (lost) {
+      // Recheck the sampled receipts in the same transaction. An upsert
+      // during getByIds must not lose its mapping or enter the delete queue.
+      const current = `select r.vector_id from json_each(?1) i
+        join recall_vectors r on r.vector_id=i.value->>'$.vector_id'
+        where r.write_mutation=i.value->>'$.write_mutation'
+          and r.lease is null and r.delete_at is null`;
+      const sample = JSON.stringify(lost);
+      logWarn("user_words_index_empty", undefined, { recorded: lost.length });
       await env.DB.batch([
         env.DB.prepare(
-          "insert or ignore into user_word_vector_deletes(vector_id) select vector_id from user_word_vectors",
-        ),
-        env.DB.prepare("delete from user_word_vectors"),
+          `insert or ignore into user_word_vector_deletes(vector_id) ${current}`,
+        ).bind(sample),
+        env.DB.prepare(
+          `delete from user_word_vectors where vector_id in (${current})`,
+        ).bind(sample),
         env.DB.prepare(
           "insert into settings(key,value) values(?1,'1') on conflict(key) do update set value='1'",
         ).bind(RESET_KEY),

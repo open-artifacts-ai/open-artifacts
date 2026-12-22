@@ -55,110 +55,12 @@ export const CONNECTOR_DOCS_URLS: Readonly<Record<ConnectorDocsId, string>> =
     gemini: "https://open-artifacts.com/docs/connectors/gemini",
   });
 
-export type ConnectorCategory =
-  | "desktop-app"
-  | "editor"
-  | "cli-harness"
-  | "web-app";
-
-export type ConnectorConfigFormat =
-  | "json-mcpServers"
-  | "json-servers"
-  | "json-opencode"
-  | "toml"
-  | "remote-mcp";
-
-export interface ConnectorDefinition {
-  readonly id: ConnectorId;
-  readonly displayName: string;
-  readonly category: ConnectorCategory;
-  readonly configFormat: ConnectorConfigFormat;
-  readonly supportsOneClick: boolean;
-  readonly logoKey: ConnectorId;
-}
-
-export const CONNECTOR_REGISTRY: readonly ConnectorDefinition[] = [
-  {
-    id: "claude-desktop",
-    displayName: "Claude Desktop",
-    category: "desktop-app",
-    configFormat: "json-mcpServers",
-    supportsOneClick: true,
-    logoKey: "claude-desktop",
-  },
-  {
-    id: "claude-code",
-    displayName: "Claude Code",
-    category: "cli-harness",
-    configFormat: "json-mcpServers",
-    supportsOneClick: true,
-    logoKey: "claude-code",
-  },
-  {
-    id: "vscode",
-    displayName: "VS Code",
-    category: "editor",
-    configFormat: "json-servers",
-    supportsOneClick: true,
-    logoKey: "vscode",
-  },
-  {
-    id: "cursor",
-    displayName: "Cursor",
-    category: "editor",
-    configFormat: "json-mcpServers",
-    supportsOneClick: true,
-    logoKey: "cursor",
-  },
-  {
-    id: "codex",
-    displayName: "Codex",
-    category: "cli-harness",
-    configFormat: "toml",
-    supportsOneClick: true,
-    logoKey: "codex",
-  },
-  {
-    id: "antigravity",
-    displayName: "Antigravity",
-    category: "desktop-app",
-    configFormat: "json-mcpServers",
-    supportsOneClick: true,
-    logoKey: "antigravity",
-  },
-  {
-    id: "opencode",
-    displayName: "OpenCode",
-    category: "cli-harness",
-    configFormat: "json-opencode",
-    supportsOneClick: true,
-    logoKey: "opencode",
-  },
-  {
-    id: "windsurf",
-    displayName: "Windsurf",
-    category: "editor",
-    configFormat: "json-mcpServers",
-    supportsOneClick: true,
-    logoKey: "windsurf",
-  },
-  {
-    id: "chatgpt",
-    displayName: "ChatGPT",
-    category: "web-app",
-    configFormat: "remote-mcp",
-    supportsOneClick: false,
-    logoKey: "chatgpt",
-  },
-  {
-    id: "gemini",
-    displayName: "Gemini",
-    category: "web-app",
-    configFormat: "remote-mcp",
-    supportsOneClick: false,
-    logoKey: "gemini",
-  },
-] as const;
+export {
+  CONNECTOR_REGISTRY,
+  type ConnectorCategory,
+  type ConnectorConfigFormat,
+  type ConnectorDefinition,
+} from "./connector-registry.ts";
 
 export class PlaintextSecretError extends Error {
   constructor(message: string) {
@@ -184,6 +86,8 @@ export class SymlinkRefusedError extends Error {
 export interface ConnectorPathEnv {
   homeDir: string;
   appData?: string;
+  localAppData?: string;
+  path?: string;
 }
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects NUL/control characters in paths

@@ -16,8 +16,17 @@ export type AiToolCall = {
   rawArguments?: string;
 };
 
+export type AiUserPart =
+  | { type: "text"; text: string }
+  | {
+      type: "image";
+      mediaType: "image/jpeg" | "image/png" | "image/webp" | "image/gif";
+      image: string;
+    };
+
 export type AiMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | AiUserPart[] }
   | {
       role: "assistant";
       content: string | null;
@@ -56,6 +65,8 @@ export type WorkersAiChatResult = {
   toolCalls: AiToolCall[];
   usage: HostedAiTokenUsage;
   finishReason: string | null;
+  /** Preserve evidence of a call even when its payload cannot be forwarded. */
+  rejectedToolCall?: true;
 };
 
 type WorkersAiRunner = {
@@ -126,8 +137,13 @@ function parseToolArgs(raw: unknown): {
   return { parsed: {} };
 }
 
-function normalizeToolCalls(rawCalls: unknown): AiToolCall[] {
-  if (!Array.isArray(rawCalls)) return [];
+function normalizeToolCalls(
+  rawCalls: unknown,
+): Pick<WorkersAiChatResult, "toolCalls" | "rejectedToolCall"> {
+  if (!Array.isArray(rawCalls))
+    return rawCalls == null
+      ? { toolCalls: [] }
+      : { toolCalls: [], rejectedToolCall: true };
   const out: AiToolCall[] = [];
   for (let i = 0; i < rawCalls.length; i++) {
     const entry = rawCalls[i];
@@ -156,7 +172,9 @@ function normalizeToolCalls(rawCalls: unknown): AiToolCall[] {
       ...(rawStr !== undefined ? { rawArguments: rawStr } : {}),
     });
   }
-  return out;
+  return out.length === rawCalls.length
+    ? { toolCalls: out }
+    : { toolCalls: out, rejectedToolCall: true };
 }
 
 /** Parses both OpenAI chat-completions and Workers AI native response envelopes. */
@@ -180,20 +198,25 @@ export function parseWorkersAiResponse(raw: unknown): WorkersAiChatResult {
         ? (first.message as Record<string, unknown>)
         : undefined;
     const content = typeof msg?.content === "string" ? msg.content : "";
-    const toolCalls = normalizeToolCalls(msg?.tool_calls);
+    const calls = normalizeToolCalls(msg?.tool_calls);
     const finishReason =
       typeof first?.finish_reason === "string" ? first.finish_reason : null;
-    return { content, toolCalls, usage, finishReason };
+    return { content, ...calls, usage, finishReason };
   }
 
   // Native Workers AI envelope: { response, tool_calls, usage }
   const content = typeof obj.response === "string" ? obj.response : "";
-  const toolCalls = normalizeToolCalls(obj.tool_calls);
+  const calls = normalizeToolCalls(obj.tool_calls);
   return {
     content,
-    toolCalls,
+    ...calls,
     usage,
-    finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
+    finishReason:
+      typeof obj.finish_reason === "string"
+        ? obj.finish_reason
+        : calls.toolCalls.length > 0
+          ? "tool_calls"
+          : "stop",
   };
 }
 
@@ -211,7 +234,22 @@ export async function invokeWorkersAiChat(
   }
   const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
   const payload: Record<string, unknown> = {
-    messages: input.messages,
+    messages: input.messages.map((m) => {
+      const { role, content } = m;
+      return role === "user" && Array.isArray(content)
+        ? {
+            role,
+            content: content.map((p) =>
+              p.type === "text"
+                ? p
+                : {
+                    type: "image_url",
+                    image_url: { url: `data:${p.mediaType};base64,${p.image}` },
+                  },
+            ),
+          }
+        : m;
+    }),
     reasoning_effort:
       input.reasoningEffort ?? HOSTED_AI_DEFAULT_REASONING_EFFORT,
     ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),

@@ -25,11 +25,140 @@ struct OAHitArea: Shape {
 
 // MARK: - Hairline
 
-/// A 0.5pt rule in `--ios-sep` (use this, not `Divider`, which tints twice).
+/// A 0.5pt rule in `--ios-sep` (strengthened when Increase Contrast is on).
 struct OAHairline: View {
-  var color: Color = OA.sep
+  var color: Color? = nil
+  @Environment(\.colorSchemeContrast) private var contrast
+
   var body: some View {
-    Rectangle().fill(color).frame(height: OA.hairline)
+    Rectangle()
+      .fill(color ?? OA.dividerColor(for: contrast))
+      .frame(height: OA.dividerWidth(for: contrast))
+  }
+}
+
+// MARK: - Progressive iOS 26 Liquid Glass & Material Helpers
+
+/// System material backing used on iOS 17/18 when Liquid Glass is unavailable.
+enum OAGlassFallbackMaterial: Sendable {
+  case regular
+  case thin
+}
+
+private struct OAGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
+  let shape: S
+  let interactive: Bool
+  let fallbackMaterial: OAGlassFallbackMaterial
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  func body(content: Content) -> some View {
+    if reduceTransparency {
+      content
+        .background(OA.surface, in: shape)
+        .overlay(
+          shape.strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast))
+        )
+    } else if #available(iOS 26, *) {
+      if interactive {
+        content.glassEffect(.regular.interactive(), in: shape)
+      } else {
+        content.glassEffect(.regular, in: shape)
+      }
+    } else {
+      content
+        .background {
+          switch fallbackMaterial {
+          case .regular:
+            shape.fill(.regularMaterial)
+          case .thin:
+            shape.fill(.thinMaterial)
+          }
+        }
+        .overlay(
+          shape.strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast))
+        )
+    }
+  }
+}
+
+/// Wraps adjacent custom Liquid Glass siblings in a `GlassEffectContainer` on
+/// iOS 26+ (when Reduce Transparency and Reduce Motion are off), passing
+/// through directly on iOS 17/18 and accessibility modes.
+struct OAGlassContainer<Content: View>: View {
+  var spacing: CGFloat? = nil
+  @ViewBuilder var content: () -> Content
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    if #available(iOS 26, *), !reduceTransparency, !reduceMotion {
+      GlassEffectContainer(spacing: spacing) {
+        content()
+      }
+    } else {
+      content()
+    }
+  }
+}
+
+private struct OATabBarMinimizeModifier: ViewModifier {
+  let allowMinimize: Bool
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+  func body(content: Content) -> some View {
+    if #available(iOS 26, *) {
+      content.tabBarMinimizeBehavior(
+        allowMinimize && !dynamicTypeSize.isAccessibilitySize ? .onScrollDown : .never
+      )
+    } else {
+      content
+    }
+  }
+}
+
+private struct OAReducedMotionAnimationModifier<V: Equatable>: ViewModifier {
+  let animation: Animation?
+  let value: V
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func body(content: Content) -> some View {
+    content.animation(reduceMotion ? nil : animation, value: value)
+  }
+}
+
+extension View {
+  /// Progressive Liquid Glass surface for custom floating controls:
+  /// - Reduce Transparency: opaque semantic surface with contrast-aware border.
+  /// - iOS 26+: native `.glassEffect(.regular, in:)` (or `.interactive()`).
+  /// - iOS 17/18: `.regularMaterial` or `.thinMaterial` with subtle border.
+  /// Apply AFTER padding so the glass surface wraps the padded control bounds.
+  func oaGlassSurface<S: InsettableShape>(
+    in shape: S,
+    interactive: Bool = false,
+    fallback fallbackMaterial: OAGlassFallbackMaterial = .regular
+  ) -> some View {
+    modifier(OAGlassSurfaceModifier(shape: shape, interactive: interactive, fallbackMaterial: fallbackMaterial))
+  }
+
+  /// Convenience capsule variant of `oaGlassSurface(in:interactive:fallback:)`.
+  func oaGlassCapsule(
+    interactive: Bool = false,
+    fallback fallbackMaterial: OAGlassFallbackMaterial = .regular
+  ) -> some View {
+    oaGlassSurface(in: Capsule(), interactive: interactive, fallback: fallbackMaterial)
+  }
+
+  /// Applies `.tabBarMinimizeBehavior(.onScrollDown)` on iOS 26+ for long lists,
+  /// forcing `.never` when disabled (Settings, active search) or at accessibility
+  /// Dynamic Type sizes. No-op on iOS 17/18.
+  func oaTabBarMinimize(_ allow: Bool) -> some View {
+    modifier(OATabBarMinimizeModifier(allowMinimize: allow))
+  }
+
+  /// Applies an animation only when Reduce Motion is disabled.
+  func oaAnimation<V: Equatable>(_ animation: Animation?, value: V) -> some View {
+    modifier(OAReducedMotionAnimationModifier(animation: animation, value: value))
   }
 }
 
@@ -190,7 +319,7 @@ struct OASwipeRow<Front: View>: View {
             isOpen = end < -width / 2
           }
       )
-      .animation(.snappy(duration: 0.22), value: isOpen)
+      .oaAnimation(.snappy(duration: 0.22), value: isOpen)
       .accessibilityActions {
         ForEach(actions) { action in
           Button(action.label, action: action.action)
@@ -298,6 +427,9 @@ struct OAButtonStyle: ButtonStyle {
   /// CSS horizontal padding when the markup overrides it (reader nav: 4 and 6).
   var hPadding: CGFloat? = nil
   var minimumHitSize: CGFloat = 0
+  /// Optional outer layout height reserved around the visual button chrome (e.g. 48pt
+  /// inside `.medium` sheets so iOS's sheet scaling still yields a >= 44pt hit frame).
+  var minimumHitFrameHeight: CGFloat? = nil
 
   func makeBody(configuration: Configuration) -> some View {
     Chrome(style: self, configuration: configuration)
@@ -325,7 +457,8 @@ struct OAButtonStyle: ButtonStyle {
         .overlay(shape.strokeBorder(style.border, lineWidth: borderWidth))
         // `.ios-btn:disabled`. The pressed look is not drawn by the DoR.
         .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
-        .contentShape(OAHitArea(minimum: style.minimumHitSize))
+        .frame(minHeight: style.minimumHitFrameHeight)
+        .contentShape(OAHitArea(minimum: max(style.minimumHitSize, style.minimumHitFrameHeight ?? 0)))
     }
   }
 
@@ -456,81 +589,47 @@ extension OA {
   }
 }
 
-// MARK: - Segmented control (.ios-seg)
+// MARK: - Workspace toolbar control
 
-struct OASegmented<Tag: Hashable>: View {
-  struct Item {
-    let tag: Tag
-    let title: String
-    var badge: Int? = nil
-  }
-
-  let items: [Item]
-  @Binding var selection: Tag
-  var minimumHitSize: CGFloat = 0
-
-  var body: some View {
-    HStack(spacing: 2) {
-      ForEach(items, id: \.tag) { item in
-        let on = item.tag == selection
-        Button {
-          withAnimation(.snappy(duration: 0.2)) { selection = item.tag }
-        } label: {
-          HStack(spacing: 5) {
-            Text(item.title).lineLimit(1).minimumScaleFactor(0.85)
-              .offset(y: OA.labelShift(12.5))
-            if let badge = item.badge, badge > 0 {
-              OAPill(text: "\(badge)", tone: .amber, compact: true)
-            }
-          }
-          .font(.oa(12.5, on ? .semibold : .medium))
-          .foregroundStyle(on ? OA.text : OA.text2)
-          .frame(maxWidth: .infinity)
-          .frame(height: 28)
-          .background {
-            if on {
-              RoundedRectangle(cornerRadius: 7, style: .circular)
-                .fill(OA.surface)
-                .shadow(OA.segShadow)
-            }
-          }
-          .contentShape(OAHitArea(minimum: minimumHitSize))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-      }
-    }
-    .padding(2)
-    .background(OA.fill, in: RoundedRectangle(cornerRadius: 9, style: .circular))
-  }
-}
-
-// MARK: - Workspace capsule (.ios-ws-btn)
-
-struct WorkspaceCapsule: View {
+/// Leading navigation toolbar button that opens the workspace switcher.
+/// On iOS 26+ the system toolbar supplies the Liquid Glass pill automatically;
+/// on iOS 17/18 it uses a subtle filled capsule.
+struct WorkspaceToolbarButton: View {
   let label: String
   let action: () -> Void
-  var minimumHitSize: CGFloat = 0
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: 6) {
         OAMark(size: 14)
-        Text(label).lineLimit(1).truncationMode(.tail)
-        // The DoR's caret is the text glyph, not a symbol.
-        Text("\u{25BE}")
+        Text(label)
+          .lineLimit(1)
+          .truncationMode(.tail)
+        Image(systemName: "chevron.down")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(OA.muted)
       }
-      .font(.oa(12, .semibold))
+      .font(.subheadline.weight(.semibold))
       .foregroundStyle(OA.text)
-      .padding(.horizontal, 10)
-      .frame(height: 28)
-      .frame(maxWidth: 240, alignment: .leading)
-      .fixedSize(horizontal: true, vertical: false)
-      .background(OA.fill, in: Capsule())
-      .contentShape(OAHitArea(minimum: minimumHitSize))
+      .frame(maxWidth: 148, alignment: .leading)
+      .modifier(LegacyWorkspaceChipModifier())
     }
-    .buttonStyle(.plain)
     .accessibilityLabel("Workspace \(label). Switch workspace")
+    .accessibilityIdentifier("workspace-switcher")
+  }
+}
+
+private struct LegacyWorkspaceChipModifier: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOS 26, *) {
+      content
+    } else {
+      content
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(minHeight: 28)
+        .background(OA.fill, in: Capsule())
+    }
   }
 }
 
@@ -845,9 +944,9 @@ private struct SVGPathScanner {
   }
 }
 
-// MARK: - Tab bar (.ios-tabbar)
+// MARK: - Tabs
 
-enum OATab: Hashable, CaseIterable {
+enum OATab: Hashable, CaseIterable, Sendable {
   case inbox, library, agents, settings
 
   var title: String {
@@ -859,111 +958,13 @@ enum OATab: Hashable, CaseIterable {
     }
   }
 
-  var icon: OAIconKind {
+  var systemImage: String {
     switch self {
-    case .inbox: .inbox
-    case .library: .lib
-    case .agents: .radio
-    case .settings: .gear
+    case .inbox: "tray"
+    case .library: "square.grid.2x2"
+    case .agents: "dot.radiowaves.left.and.right"
+    case .settings: "gearshape"
     }
-  }
-}
-
-/// `.ios-tabbar`: a 54pt band above the home indicator, four equal cells
-/// inside 8pt side padding, 20pt icons over 10pt labels, and the amber Inbox
-/// badge. Nothing scrolls under it in the DoR, so its chrome is flat.
-struct OATabBar: View {
-  let active: OATab
-  var inboxBadge = 0
-  let onSelect: (OATab) -> Void
-
-  var body: some View {
-    HStack(spacing: 0) {
-      ForEach(OATab.allCases, id: \.self) { tab in
-        cell(tab)
-      }
-    }
-    .padding(.horizontal, 8)
-    .padding(.top, 6 + OA.hairline)
-    .frame(height: 54)
-    .background { ZStack { OA.bg; OA.chrome }.ignoresSafeArea(edges: .bottom) }
-    .overlay(alignment: .top) { OAHairline() }
-  }
-
-  private func cell(_ tab: OATab) -> some View {
-    let on = tab == active
-    let badge = tab == .inbox ? inboxBadge : 0
-    return Button {
-      onSelect(tab)
-    } label: {
-      VStack(spacing: 3) {
-        OAIcon(tab.icon, size: 20)
-        Text(tab.title)
-          .font(.oa(10, on ? .semibold : .medium))
-          .lineLimit(1)
-          .fixedSize()
-          // Measured on the DoR render: the 10px label sits a pixel lower.
-          .offset(y: 1.0 / 3)
-          .frame(height: 10)
-      }
-      .foregroundStyle(on ? OA.accent : OA.muted)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .overlay(alignment: .top) {
-        if badge > 0 {
-          // `.tab-badge`: top 1, right edge 19pt right of the cell centre.
-          Text("\(badge)")
-            .font(.oa(10, .bold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 4)
-            .frame(minWidth: 16)
-            .frame(height: 16)
-            .background(OA.amberDot, in: Capsule())
-            .fixedSize()
-            .frame(width: 38, height: 16, alignment: .trailing)
-            .offset(y: 1)
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel(tab.title)
-    .accessibilityValue(badge > 0 ? "\(badge) waiting" : "")
-    .accessibilityAddTraits(on ? .isSelected : [])
-  }
-}
-
-// MARK: - Header (.ios-nav)
-
-/// The DoR's top header: a row (capsule + trailing control), a 28pt large
-/// title, then an optional control (segmented control or search).
-struct StudioHeader<Trailing: View, Bottom: View>: View {
-  let title: String
-  let workspace: String
-  let onWorkspace: () -> Void
-  @ViewBuilder var trailing: Trailing
-  @ViewBuilder var bottom: Bottom
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 8) {
-        WorkspaceCapsule(label: workspace, action: onWorkspace)
-          .layoutPriority(1)
-        Spacer(minLength: 8)
-        trailing
-      }
-      // `.ios-large-title`: 700 28/1.15, letter-spacing -0.025em.
-      Text(title)
-        .oaText(28, 700, lineHeight: 1.15, tracking: -0.7)
-        .lineLimit(1)
-        .foregroundStyle(OA.text)
-        .accessibilityAddTraits(.isHeader)
-      bottom
-    }
-    .padding(.horizontal, 16)
-    .padding(.top, 4)
-    .padding(.bottom, 10)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(OA.bg)
   }
 }
 
@@ -975,54 +976,6 @@ struct SectionLabel: View {
       .oaText(12, 700, tracking: 0.48)
       .lineLimit(1)
       .foregroundStyle(OA.muted)
-  }
-}
-
-// MARK: - Reader top bar (.reader-nav)
-
-/// `.reader-nav`: text back button, title (+ subtitle) between the side
-/// controls, trailing control. The DoR spaces the three with
-/// `justify-content: space-between`, so the title is centred between the
-/// side controls, not on the bar. Voice states use `titleWeight: 700`, no
-/// subtitle and a blank 42pt trailing spacer.
-struct ReaderStyleNav<Trailing: View>: View {
-  let backTitle: String
-  let title: String
-  let subtitle: String?
-  /// CSS weight of the title: 650 in the reader, 700 (`<strong>`) in voice.
-  var titleWeight = 650
-  let onBack: () -> Void
-  @ViewBuilder var trailing: Trailing
-
-  var body: some View {
-    HStack(spacing: 0) {
-      Button("\u{2039} \(backTitle)", action: onBack)
-        .buttonStyle(OAButtonStyle(kind: .text))
-        .accessibilityLabel("Back to \(backTitle)")
-      Spacer(minLength: 8)
-      VStack(spacing: 0) {
-        Text(title)
-          .oaText(13.5, titleWeight)
-          .foregroundStyle(OA.text)
-          .lineLimit(1)
-          .truncationMode(.tail)
-        if let subtitle {
-          Text(subtitle).oaText(10.5).foregroundStyle(OA.muted).lineLimit(1)
-        }
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityAddTraits(.isHeader)
-      Spacer(minLength: 8)
-      trailing
-    }
-    .padding(.horizontal, 12)
-    .frame(height: 44)
-    // Flat chrome on the 44pt bar only: nothing scrolls under it, and the
-    // status strip above it stays `--ios-bg`, as drawn. (A colour background
-    // would otherwise run up under the status bar.)
-    .background(OA.chrome, ignoresSafeAreaEdges: [])
-    .background(OA.bg.ignoresSafeArea(edges: .top))
-    .overlay(alignment: .bottom) { OAHairline() }
   }
 }
 
@@ -1101,7 +1054,7 @@ private struct OASheetPresenter<Sheet: View>: ViewModifier {
       // The v4 triage panel's 30 pt bottom padding already includes the
       // home indicator. Keep respecting the keyboard when editing a filter.
       .ignoresSafeArea(.container, edges: triage ? .bottom : [])
-      .animation(.snappy(duration: 0.25), value: isPresented)
+      .oaAnimation(.snappy(duration: 0.25), value: isPresented)
     }
   }
 }
@@ -1154,54 +1107,6 @@ struct OAFlowLayout: Layout {
       widest = max(widest, x - spacing)
     }
     return (origins, widest, y + rowHeight)
-  }
-}
-
-// MARK: - Browser-wrapped text
-
-/// Wrapped body text that breaks lines the way the browser does (greedy, no
-/// orphan avoidance) in fixed CSS line boxes. Use it where a paragraph must
-/// wrap exactly like the DoR; `Text.oaText` is enough for one-line text.
-struct OAText: UIViewRepresentable {
-  let text: String
-  var size: CGFloat = 13.5
-  var css = 400
-  var lineHeight = OA.lineHeight
-  var color: Color = OA.text
-  var alignment: NSTextAlignment = .natural
-
-  func makeUIView(context: Context) -> UILabel {
-    let label = UILabel()
-    label.numberOfLines = 0
-    label.backgroundColor = .clear
-    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    label.setContentHuggingPriority(.required, for: .vertical)
-    return label
-  }
-
-  func updateUIView(_ label: UILabel, context: Context) {
-    let font = UIFont.oa(size, css: css)
-    let line = size * lineHeight
-    let style = NSMutableParagraphStyle()
-    style.minimumLineHeight = line
-    style.maximumLineHeight = line
-    style.lineBreakMode = .byWordWrapping
-    style.lineBreakStrategy = []
-    style.alignment = alignment
-    label.attributedText = NSAttributedString(string: text, attributes: [
-      .font: font,
-      .foregroundColor: UIColor(color),
-      .paragraphStyle: style,
-      // A fixed line height sets glyphs on the line's bottom; lift them to the centre.
-      .baselineOffset: (line - font.lineHeight) / 2,
-    ])
-  }
-
-  func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
-    let width = proposal.width ?? .greatestFiniteMagnitude
-    let fit = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-    let lines = max(1, (fit.height / (size * lineHeight)).rounded())
-    return CGSize(width: min(fit.width, width), height: lines * size * lineHeight)
   }
 }
 

@@ -144,6 +144,11 @@ import {
   uninstallHermes,
   writeManagedPlugin,
 } from "./hermes.ts";
+import {
+  installKimiHooks,
+  kimiHooksState,
+  uninstallKimiHooks,
+} from "./kimi-hooks.ts";
 import { isProxy, machineProxyOrigin } from "./machine-proxy.ts";
 import {
   installOpenclaw,
@@ -1497,6 +1502,12 @@ const install: Record<Harness, Step> = {
   async "kimi-work"(deps) {
     return installStdio(deps, "kimi-work");
   },
+  // The MCP entry first: a config.toml we cannot edit still leaves the tools.
+  async "kimi-code"(deps) {
+    const result = installStdio(deps, "kimi-code");
+    if (result === "done") installKimiHooks(deps);
+    return result;
+  },
   async "gemini-cli"(deps) {
     return installStdio(deps, "gemini-cli");
   },
@@ -1850,6 +1861,18 @@ const install: Record<Harness, Step> = {
 const uninstall: Record<Harness, Step> = {
   async "kimi-work"(deps) {
     return uninstallStdio(deps, "kimi-work");
+  },
+  async "kimi-code"(deps) {
+    // One file that cannot be edited must not keep our entry in the other.
+    let kept: unknown;
+    try {
+      uninstallKimiHooks(deps);
+    } catch (e) {
+      kept = e;
+    }
+    const result = uninstallStdio(deps, "kimi-code");
+    if (kept) throw kept;
+    return result;
   },
   async "gemini-cli"(deps) {
     return uninstallStdio(deps, "gemini-cli");
@@ -2482,6 +2505,14 @@ export function opencodeV2Configured(
 
 export type AdapterState = "configured" | "missing" | "absent";
 
+/** Wired only with both the MCP server and the hooks that deliver its mail. */
+function kimiCodeState(deps: Parameters<typeof stdioState>[0]): AdapterState {
+  const state = stdioState(deps, "kimi-code");
+  return state === "configured" && kimiHooksState(deps) !== "configured"
+    ? "missing"
+    : state;
+}
+
 /** Read-only: whether each harness on PATH has Open Artifacts bus registered. Never execs. */
 export function checkAdapters(
   deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "which" | "codexApp"> & {
@@ -2637,6 +2668,7 @@ export function checkAdapters(
         }) && t3AgyConfigsConfigured(deps),
     ),
     "kimi-work": stdioState(deps, "kimi-work"),
+    "kimi-code": kimiCodeState(deps),
     "gemini-cli": stdioState(deps, "gemini-cli"),
   };
 }

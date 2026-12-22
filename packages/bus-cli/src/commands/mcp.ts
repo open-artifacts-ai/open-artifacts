@@ -3,7 +3,7 @@ import { type Ctx, say } from "../context.ts";
 import type { Harness } from "../index.ts";
 import { sessionRules } from "../steps/memory.ts";
 
-async function startStdio(kind: "kimi-work" | "gemini-cli") {
+async function startStdio(kind: "kimi-work" | "kimi-code" | "gemini-cli") {
   const { start } = await import("@oa/bus-adapter-claude-code/stdio");
   await start(kind);
 }
@@ -26,6 +26,7 @@ export const MCP_SERVER = {
   freehand: () => import("@oa/bus-adapter-claude-code/freehand"),
   t3code: () => import("@oa/bus-adapter-claude-code/t3code"),
   "kimi-work": () => startStdio("kimi-work"),
+  "kimi-code": () => startStdio("kimi-code"),
   "gemini-cli": () => startStdio("gemini-cli"),
 } as const;
 

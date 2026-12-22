@@ -228,6 +228,7 @@ export interface DesktopRuntimeOptions {
     cookie: DesktopWebSessionCookie,
   ) => Promise<void> | void;
   onClearSessionCookies?: (instanceOrigin: string) => Promise<void> | void;
+  guidedApps?: () => readonly { id: string; detected: boolean }[];
   detectConnectorsFn: (
     refresh?: boolean,
   ) => Promise<readonly DetectedConnector[]>;
@@ -2263,7 +2264,9 @@ export function createDesktopRuntime(
           connectedAppCount = count;
           notifySidebar();
         }
-        return detected;
+        return session && opts.guidedApps
+          ? [...detected, ...opts.guidedApps()]
+          : detected;
       },
       copy: (id) => {
         const origin = signedInOrigin();

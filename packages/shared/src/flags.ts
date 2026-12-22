@@ -21,17 +21,12 @@ import { z } from "zod";
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
- * `folders.enabled`: the Folders surface (#1499) is on.
- * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `bus.send_only`: single-recipient CI alert credentials (#3808).
- * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
- * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
- * cards and the dedicated Decisions sidebar view (#2456).
  * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 redirects (#3997 Slice 2). Slug rule
@@ -40,14 +35,9 @@ import { z } from "zod";
  * later title changes keep it. Only PATCH `{ slug }` moves it, and the old
  * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
- * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
- * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
  * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
- * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
  * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
  * artifacts with session-coalesced versioning (#4143).
- * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
- * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
@@ -83,6 +73,11 @@ import { z } from "zod";
  * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
  * on the empty Library (#4424). Off, the existing empty Library and
  * GetStarted checklist render identically with zero changes.
+ * `onboarding.context_bootstrap`: Day-One Context Bootstrap (#5643): batched
+ * private memory proposals, distillation of a locally redacted scan packet and
+ * the bootstrap steps in the served skill. Needs `memory.enabled` too. Off, the
+ * `/api/v1/memory/proposals` routes 404, the staging tool is not offered and
+ * the skill is unchanged (fail closed).
  *
  * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
  * on the content host, chunked MCP upload, and the import skill v2 runtime
@@ -103,12 +98,6 @@ import { z } from "zod";
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
 export const ESIGNING_FLAG = "artifacts.esigning" as const;
-/** Runtime flag key for server-side PDF export (#3996). */
-export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
-/** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
-export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
-/** Runtime flag key for Inbox search & facets v2 (#4145). */
-export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
 /** Standalone confirmations in Needs you and the interactive system Ask API. */
 export const SYSTEM_ASKS_FLAG = "asks.system" as const;
 export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
@@ -118,11 +107,6 @@ export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
 export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 /** Viewer rosters on the artifact events socket and agent presence. */
 export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
-/** Runtime flag key for Library header & filters simplification v2 (#4163). */
-export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
-/** Runtime flag key for Library drag-and-drop and right-click context menu (#4194). */
-export const LIBRARY_DND_CONTEXT_MENU_FLAG =
-  "library.dnd_context_menu" as const;
 /** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
 export const MEMORY_FLAG = "memory.enabled" as const;
 /** Internal install rollout, independent of the Memory connection. */
@@ -153,6 +137,8 @@ export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 export const DOCS_IMAGES_FLAG = "docs.images" as const;
 /** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
+/** Runtime flag key for Day-One Context Bootstrap (#5643). */
+export const CONTEXT_BOOTSTRAP_FLAG = "onboarding.context_bootstrap" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for APNs push to the member's iPhones (#4453). */
@@ -176,7 +162,7 @@ export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
  * `/api/v1/folder-project-links` routes 404 (fail closed).
  */
 export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
-/** Browser-confirmed bulk MCP filing also requires folders.enabled. */
+/** Browser-confirmed bulk MCP filing. */
 export const BULK_MCP_MOVE_FLAG = "folders.bulk_mcp_move" as const;
 
 /** Web Profile appearance picker and persistent palette action (#4657). */
@@ -191,6 +177,13 @@ export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 /** Runtime flag key for Hosted Built-in Agents via Workers AI and credit metering (#5211, #5212). */
 export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
 export const AI_CONNECTORS_FLAG = "ai.connectors" as const;
+export const AI_ASK_RESUME_FLAG = "ai.ask_resume" as const;
+export const AI_WORKSPACE_READS_FLAG = "ai.workspace_reads" as const;
+export const AI_GUARDED_AUTHORING_FLAG = "ai.guarded_authoring" as const;
+export const AI_TOOL_SEARCH_FLAG = "ai.tool_search" as const;
+export const AI_MEMBER_CREDITS_FLAG = "ai.member_credits" as const;
+/** Runtime flag key for OA Instance Config MCP with default @Assistant access (#5431). */
+export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -199,27 +192,19 @@ export const RUNTIME_FLAGS = [
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   SLIDES_LIVE_PRESENT_FLAG,
-  "folders.enabled",
-  "comments.ask_cards_v2",
   "comments.permalinks",
   "comments.reaction_cards",
   "agents.consolidated_view",
   "auth.readonly_tokens",
   "bus.send_only",
-  PDF_EXPORT_FLAG,
   "artifacts.streams",
-  "asks.phase2",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
-  DOCS_SUGGESTING_FLAG,
-  INBOX_SEARCH_V2_FLAG,
   SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
   AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
-  LIBRARY_HEADER_V2_FLAG,
-  LIBRARY_DND_CONTEXT_MENU_FLAG,
   MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
@@ -251,6 +236,13 @@ export const RUNTIME_FLAGS = [
   SETTINGS_DIRECTORY_FLAG,
   HOSTED_AI_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_ASK_RESUME_FLAG,
+  AI_WORKSPACE_READS_FLAG,
+  AI_GUARDED_AUTHORING_FLAG,
+  AI_TOOL_SEARCH_FLAG,
+  AI_MEMBER_CREDITS_FLAG,
+  MCP_INSTANCE_CONFIG_FLAG,
+  CONTEXT_BOOTSTRAP_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -259,16 +251,7 @@ export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
  * Generally available flags: compiled default `true`, the Quonfig key kept as
  * a kill-switch until its cleanup PR (Leo's pick, 2026-12-11).
  */
-export const GA_RUNTIME_FLAGS = [
-  "folders.enabled",
-  "comments.ask_cards_v2",
-  "asks.phase2",
-  LIBRARY_HEADER_V2_FLAG,
-  INBOX_SEARCH_V2_FLAG,
-  DOCS_SUGGESTING_FLAG,
-  PDF_EXPORT_FLAG,
-  LIBRARY_DND_CONTEXT_MENU_FLAG,
-] as const satisfies readonly RuntimeFlagKey[];
+export const GA_RUNTIME_FLAGS = [] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
 export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
@@ -287,27 +270,19 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   [SLIDES_LIVE_PRESENT_FLAG]: false,
-  "folders.enabled": true,
-  "comments.ask_cards_v2": true,
   "comments.permalinks": false,
   "comments.reaction_cards": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   "bus.send_only": false,
-  "artifacts.pdf_export": true,
   "artifacts.streams": false,
-  "asks.phase2": true,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
-  [DOCS_SUGGESTING_FLAG]: true,
-  [INBOX_SEARCH_V2_FLAG]: true,
   [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
   [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
-  [LIBRARY_HEADER_V2_FLAG]: true,
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
@@ -339,6 +314,13 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SETTINGS_DIRECTORY_FLAG]: false,
   [HOSTED_AI_FLAG]: false,
   [AI_CONNECTORS_FLAG]: false,
+  [AI_ASK_RESUME_FLAG]: false,
+  [AI_WORKSPACE_READS_FLAG]: false,
+  [AI_GUARDED_AUTHORING_FLAG]: false,
+  [AI_TOOL_SEARCH_FLAG]: false,
+  [AI_MEMBER_CREDITS_FLAG]: false,
+  [MCP_INSTANCE_CONFIG_FLAG]: false,
+  [CONTEXT_BOOTSTRAP_FLAG]: false,
 };
 
 /**
@@ -354,27 +336,19 @@ export const RuntimeFlagsSchema = z.object({
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
-  "folders.enabled": z.boolean(),
-  "comments.ask_cards_v2": z.boolean(),
   "comments.permalinks": z.boolean().default(false),
   "comments.reaction_cards": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   "bus.send_only": z.boolean().default(false),
-  "artifacts.pdf_export": z.boolean(),
   "artifacts.streams": z.boolean(),
-  "asks.phase2": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
-  [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
-  [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
   [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
   [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
-  [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
@@ -406,6 +380,13 @@ export const RuntimeFlagsSchema = z.object({
   [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
   [HOSTED_AI_FLAG]: z.boolean().default(false),
   [AI_CONNECTORS_FLAG]: z.boolean().default(false),
+  [AI_ASK_RESUME_FLAG]: z.boolean().default(false),
+  [AI_WORKSPACE_READS_FLAG]: z.boolean().default(false),
+  [AI_GUARDED_AUTHORING_FLAG]: z.boolean().default(false),
+  [AI_TOOL_SEARCH_FLAG]: z.boolean().default(false),
+  [AI_MEMBER_CREDITS_FLAG]: z.boolean().default(false),
+  [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
+  [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -504,26 +485,11 @@ export const RUNTIME_FLAG_CATALOG: {
     requires: ["slides.enabled"],
   },
   [SLIDES_LIVE_PRESENT_FLAG]: { tier: "internal" },
-  "folders.enabled": {
-    tier: "beta",
-    title: "Folders",
-    description:
-      "Organize artifacts into nested folders that share access with everything inside.",
-    stage: "beta",
-  },
-  "comments.ask_cards_v2": { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
   "comments.reaction_cards": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
   "bus.send_only": { tier: "internal" },
-  [PDF_EXPORT_FLAG]: {
-    tier: "beta",
-    title: "PDF export",
-    description:
-      "Download any artifact as a PDF from the viewer menu or through your agent.",
-    stage: "beta",
-  },
   "artifacts.streams": {
     tier: "beta",
     title: "Live streams",
@@ -531,7 +497,6 @@ export const RUNTIME_FLAG_CATALOG: {
       "Let agents push live telemetry into artifacts that update in place as data arrives.",
     stage: "preview",
   },
-  "asks.phase2": { tier: "internal" },
   [FLAG_SLUG_URLS]: {
     tier: "beta",
     title: "Readable links",
@@ -545,22 +510,8 @@ export const RUNTIME_FLAG_CATALOG: {
     description: "Request and collect legally binding signatures on artifacts.",
     stage: "preview",
   },
-  [DOCS_SUGGESTING_FLAG]: {
-    tier: "beta",
-    title: "Suggesting mode and Ask bar",
-    description:
-      "Propose edits in Docs as suggestions, mention people inline, and ask an agent from a bar at the bottom.",
-    stage: "beta",
-  },
   [SYSTEM_ASKS_FLAG]: { tier: "internal" },
   [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
-  [INBOX_SEARCH_V2_FLAG]: {
-    tier: "beta",
-    title: "Inbox search",
-    description:
-      "Search and filter your inbox with GitHub-style queries and saved filters.",
-    stage: "beta",
-  },
   [INLINE_EDIT_FLAG]: {
     tier: "beta",
     title: "Inline text editing",
@@ -570,8 +521,6 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
-  [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: { tier: "internal" },
   [MEMORY_FLAG]: {
     tier: "beta",
     title: "Shared Memory",
@@ -609,6 +558,13 @@ export const RUNTIME_FLAG_CATALOG: {
   [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
   [HOSTED_AI_FLAG]: { tier: "internal" },
   [AI_CONNECTORS_FLAG]: { tier: "internal" },
+  [AI_ASK_RESUME_FLAG]: { tier: "internal" },
+  [AI_WORKSPACE_READS_FLAG]: { tier: "internal" },
+  [AI_GUARDED_AUTHORING_FLAG]: { tier: "internal" },
+  [AI_TOOL_SEARCH_FLAG]: { tier: "internal" },
+  [AI_MEMBER_CREDITS_FLAG]: { tier: "internal" },
+  [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
+  [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
@@ -724,3 +680,24 @@ export const EarlyAccessPatchSchema = z
   })
   .strict();
 export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
+
+/**
+ * Wire-only compatibility shim for recently removed GA flags (#5464), spread
+ * into `GET`/`PATCH /api/v1/me` responses. Pre-change browser/Electron tabs
+ * require removed keys without defaults in older `RuntimeFlagsSchema`
+ * (`artifacts.pdf_export`, `comments.ask_cards_v2`, `asks.phase2`,
+ * `folders.enabled`) as booleans, and shipped iOS builds read legacy GA keys.
+ * Strictly excluded from `RUNTIME_FLAGS`, `DEFAULT_RUNTIME_FLAGS`,
+ * `RuntimeFlagsSchema`, `RUNTIME_FLAG_CATALOG`, and Quonfig evaluation; remove
+ * once old clients have aged out.
+ */
+export const LEGACY_GA_WIRE_FLAGS = {
+  "artifacts.pdf_export": true,
+  "library.dnd_context_menu": true,
+  "comments.ask_cards_v2": true,
+  "asks.phase2": true,
+  "docs.suggesting_and_ask_bar": true,
+  "library.header_v2": true,
+  "inbox.search_v2": true,
+  "folders.enabled": true,
+} as const;

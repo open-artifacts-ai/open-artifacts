@@ -3,13 +3,7 @@ import {
   MAX_PINS_PER_FOLDER,
   viewerPath,
 } from "@oa/shared";
-import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@oa/ui/shadcn";
+import { Button } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import {
   type DragEvent,
@@ -21,7 +15,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useFlag } from "../api/useFlag";
 import {
   artifactPermissions,
   type Hosted,
@@ -54,9 +47,9 @@ import {
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
 import "./libraryHeaderV2.css";
 import { useCanCreate } from "./NewDoc";
-import { PinButton, PinHeading, PinMenuItem, pinMenuAction } from "./Pins";
+import { PinButton, PinHeading, pinMenuAction } from "./Pins";
 import { relativeTime } from "./time";
-import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
+import { GRID, LIST } from "./ui";
 import { useArchive } from "./useArchive";
 import type { LibraryPins } from "./useLibraryPins";
 
@@ -175,7 +168,6 @@ export function LibraryItems({
   currentFolderId,
   currentFolderName,
   folderSealed = false,
-  mobileSingleColumn = false,
   selecting,
   onSelectingChange,
   selectionVariant = "folder",
@@ -190,8 +182,6 @@ export function LibraryItems({
   currentFolderId?: string | null;
   currentFolderName?: string | null;
   folderSealed?: boolean;
-  /** Legacy (library.header_v2 off) FolderView only: one full-width column on phones. */
-  mobileSingleColumn?: boolean;
   /** When provided, selection mode is controlled externally (e.g. LibraryToolbarV2 or FolderView header Select/Done) with zero standalone Select row at rest. */
   selecting?: boolean;
   onSelectingChange?: (next: boolean) => void;
@@ -203,8 +193,6 @@ export function LibraryItems({
   const me = useMe();
   const hosted = useHosted();
   const canCreate = useCanCreate();
-  const foldersEnabled = useFlag("folders.enabled");
-  const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const ctx = useLibraryContextMenu();
   const archive = useArchive(true);
@@ -286,7 +274,7 @@ export function LibraryItems({
   });
 
   const canMoveBatch = (list: ArtifactSummary[]): boolean => {
-    if (!foldersEnabled || list.length === 0) return false;
+    if (list.length === 0) return false;
     const allMovable = list.every((it) =>
       canMoveArtifactToFolder(it, hosted, meId, folderSealed),
     );
@@ -336,8 +324,12 @@ export function LibraryItems({
 
     const isSheet = mode === "sheet" || (mode !== "menu" && isPhoneViewport());
     const can = artifactPermissions(a, hosted);
-    const canMoveFolder =
-      foldersEnabled && canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+    const canMoveFolder = canMoveArtifactToFolder(
+      a,
+      hosted,
+      meId,
+      folderSealed,
+    );
     const canDuplicate = authed && canCreate;
     const built = buildArtifactMenuGroups({
       artifact: a,
@@ -420,13 +412,7 @@ export function LibraryItems({
   ) => (
     <div
       className={
-        (compact
-          ? "pin-cap-grid"
-          : view === "grid"
-            ? mobileSingleColumn
-              ? GRID_MOBILE_SINGLE
-              : GRID
-            : LIST) +
+        (compact ? "pin-cap-grid" : view === "grid" ? GRID : LIST) +
         (selected
           ? controlled
             ? " libv2-folder-sel-pad"
@@ -439,9 +425,12 @@ export function LibraryItems({
       )}
       {group.map((a, index) => {
         const can = artifactPermissions(a, hosted);
-        const canMoveFolder =
-          foldersEnabled &&
-          canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+        const canMoveFolder = canMoveArtifactToFolder(
+          a,
+          hosted,
+          meId,
+          folderSealed,
+        );
         const isSelected = Boolean(
           selected && can.delete && selected.has(a.id),
         );
@@ -477,7 +466,7 @@ export function LibraryItems({
                 : undefined
             }
           />
-        ) : dndMenuEnabled ? (
+        ) : (
           <Button
             key={a.id}
             type="button"
@@ -499,71 +488,6 @@ export function LibraryItems({
           >
             •••
           </Button>
-        ) : (
-          (pin ||
-            can.share ||
-            can.setVisibility ||
-            can.delete ||
-            canMoveFolder) && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="size-8"
-                  aria-label={`Actions for ${a.title}`}
-                >
-                  •••
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {pin && <PinMenuItem pin={pin} />}
-                {(can.share || can.setVisibility) && (
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      void navigate({
-                        to: viewerPath(a.id),
-                        search: { panel: "open", tab: "share" },
-                      } as never)
-                    }
-                  >
-                    Share…
-                  </DropdownMenuItem>
-                )}
-                {canMoveFolder && (
-                  <DropdownMenuItem onSelect={() => setMoving(a)}>
-                    Move to folder…
-                  </DropdownMenuItem>
-                )}
-                {can.delete && (
-                  <DropdownMenuItem
-                    disabled={archive.isPending}
-                    onSelect={() =>
-                      archive.mutate([a], {
-                        onSuccess: (failed) => {
-                          if (!selected || failed.some((f) => f.id === a.id))
-                            return;
-                          setInternalSelected((prev) => {
-                            if (!prev?.has(a.id)) return prev;
-                            const next = new Map(prev);
-                            next.delete(a.id);
-                            return next;
-                          });
-                        },
-                      })
-                    }
-                  >
-                    Archive
-                  </DropdownMenuItem>
-                )}
-                {can.delete && (
-                  <DropdownMenuItem onSelect={() => setTargets([a])}>
-                    Delete
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )
         );
         const controls = pin ? (
           <div key={a.id} className="pin-controls">
@@ -573,151 +497,114 @@ export function LibraryItems({
         ) : (
           menu
         );
-        if (dndMenuEnabled) {
-          const canDrag = dnd.enabled && canMoveFolder && !isPhoneViewport();
-          const isCtxOpen = ctx.openTargetId === `artifact:${a.id}`;
-          const isDraggingThis = draggedIds.has(a.id);
-          return (
-            <InteractiveArtifactItem
-              key={a.id}
-              view={view}
-              artifact={a}
-              showSpace={showSpace}
-              controls={controls}
-              controlsSlot={controlsSlot}
-              pinRank={pinRank}
-              meId={meId}
-              selecting={controlled ? Boolean(selected) : undefined}
-              selected={controlled ? isSelected : undefined}
-              showSelectedCue={
-                controlled ? selectionVariant === "library" : undefined
-              }
-              onToggleSelect={
-                controlled && can.delete
-                  ? (range: boolean) => toggle(a.id, range)
-                  : undefined
-              }
-              draggable={canDrag}
-              dragging={isDraggingThis}
-              contextMenuOpen={isCtxOpen}
-              onDragStart={(e) => {
-                if (!canDrag) return;
-                const multiSource =
-                  isSelected && picked.length > 1
-                    ? picked.filter((it) =>
-                        canMoveArtifactToFolder(it, hosted, meId, folderSealed),
-                      )
-                    : [a];
-                const dragItems = (
-                  multiSource.length > 0 ? multiSource : [a]
-                ).map(toDraggedArtifact);
-                dnd.startDrag(e, {
-                  items: dragItems,
-                  sourceFolderId: currentFolderId ?? null,
-                  onMoved: (movedIds) => {
-                    if (!selected) return;
-                    const next = new Map<string, ArtifactSummary>();
-                    for (const [id, item] of selected) {
-                      if (manageableIds.has(id) && !movedIds.includes(id)) {
-                        next.set(id, item);
-                      }
+        const canDrag = dnd.enabled && canMoveFolder && !isPhoneViewport();
+        const isCtxOpen = ctx.openTargetId === `artifact:${a.id}`;
+        const isDraggingThis = draggedIds.has(a.id);
+        return (
+          <InteractiveArtifactItem
+            key={a.id}
+            view={view}
+            artifact={a}
+            showSpace={showSpace}
+            controls={controls}
+            controlsSlot={controlsSlot}
+            pinRank={pinRank}
+            meId={meId}
+            selecting={controlled ? Boolean(selected) : undefined}
+            selected={controlled ? isSelected : undefined}
+            showSelectedCue={
+              controlled ? selectionVariant === "library" : undefined
+            }
+            onToggleSelect={
+              controlled && can.delete
+                ? (range: boolean) => toggle(a.id, range)
+                : undefined
+            }
+            draggable={canDrag}
+            dragging={isDraggingThis}
+            contextMenuOpen={isCtxOpen}
+            onDragStart={(e) => {
+              if (!canDrag) return;
+              const multiSource =
+                isSelected && picked.length > 1
+                  ? picked.filter((it) =>
+                      canMoveArtifactToFolder(it, hosted, meId, folderSealed),
+                    )
+                  : [a];
+              const dragItems = (
+                multiSource.length > 0 ? multiSource : [a]
+              ).map(toDraggedArtifact);
+              dnd.startDrag(e, {
+                items: dragItems,
+                sourceFolderId: currentFolderId ?? null,
+                onMoved: (movedIds) => {
+                  if (!selected) return;
+                  const next = new Map<string, ArtifactSummary>();
+                  for (const [id, item] of selected) {
+                    if (manageableIds.has(id) && !movedIds.includes(id)) {
+                      next.set(id, item);
                     }
-                    setSelection(next.size ? next : null);
-                  },
-                });
-              }}
-              onDragEnd={() => dnd.endDrag()}
-              onContextMenu={(e) => {
-                if (shouldAllowNativeContextMenu(e)) return;
+                  }
+                  setSelection(next.size ? next : null);
+                },
+              });
+            }}
+            onDragEnd={() => dnd.endDrag()}
+            onContextMenu={(e) => {
+              if (shouldAllowNativeContextMenu(e)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              openArtifactContextMenu(
+                a,
+                isSelected,
+                { x: e.clientX, y: e.clientY },
+                e.currentTarget,
+                isPhoneViewport() ? "sheet" : "menu",
+              );
+            }}
+            onKeyDown={(e) => {
+              if (isEditableOrModalFocus(e.target)) return;
+              if ((e.shiftKey && e.key === "F10") || e.key === "ContextMenu") {
                 e.preventDefault();
                 e.stopPropagation();
                 openArtifactContextMenu(
                   a,
                   isSelected,
-                  { x: e.clientX, y: e.clientY },
+                  anchorFromElement(e.currentTarget),
                   e.currentTarget,
-                  isPhoneViewport() ? "sheet" : "menu",
                 );
-              }}
-              onKeyDown={(e) => {
-                if (isEditableOrModalFocus(e.target)) return;
-                if (
-                  (e.shiftKey && e.key === "F10") ||
-                  e.key === "ContextMenu"
-                ) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  openArtifactContextMenu(
-                    a,
-                    isSelected,
-                    anchorFromElement(e.currentTarget),
-                    e.currentTarget,
-                  );
-                  return;
-                }
-                if (!ctx.shortcutsEnabled || e.metaKey || e.ctrlKey || e.altKey)
-                  return;
-                if (e.key === "m" || e.key === "M") {
-                  if (isSelected && picked.length > 1 && canMoveBatch(picked)) {
-                    e.preventDefault();
-                    setMovingMany(picked);
-                  } else if (canMoveFolder) {
-                    e.preventDefault();
-                    setMoving(a);
-                  }
-                } else if (e.key === "F2" && can.edit) {
-                  e.preventDefault();
-                  setRenaming(a);
-                } else if (
-                  (e.key === "s" || e.key === "S") &&
-                  (can.share || can.setVisibility)
-                ) {
-                  e.preventDefault();
-                  void navigate({
-                    to: viewerPath(a.id),
-                    search: { panel: "open", tab: "share" },
-                  } as never);
-                } else if (e.key === "c" || e.key === "C") {
-                  e.preventDefault();
-                  copyArtifactLink(a.id);
-                }
-              }}
-              onLongPress={(el, pt) =>
-                openArtifactContextMenu(a, isSelected, pt, el, "sheet")
+                return;
               }
-            />
-          );
-        }
-        const props = {
-          artifact: a,
-          showSpace,
-          controls,
-          meId,
-          ...(controlled
-            ? {
-                selecting: Boolean(selected),
-                selected: isSelected,
-                onToggleSelect: can.delete
-                  ? (range: boolean) => toggle(a.id, range)
-                  : undefined,
+              if (!ctx.shortcutsEnabled || e.metaKey || e.ctrlKey || e.altKey)
+                return;
+              if (e.key === "m" || e.key === "M") {
+                if (isSelected && picked.length > 1 && canMoveBatch(picked)) {
+                  e.preventDefault();
+                  setMovingMany(picked);
+                } else if (canMoveFolder) {
+                  e.preventDefault();
+                  setMoving(a);
+                }
+              } else if (e.key === "F2" && can.edit) {
+                e.preventDefault();
+                setRenaming(a);
+              } else if (
+                (e.key === "s" || e.key === "S") &&
+                (can.share || can.setVisibility)
+              ) {
+                e.preventDefault();
+                void navigate({
+                  to: viewerPath(a.id),
+                  search: { panel: "open", tab: "share" },
+                } as never);
+              } else if (e.key === "c" || e.key === "C") {
+                e.preventDefault();
+                copyArtifactLink(a.id);
               }
-            : {}),
-        };
-        return view === "grid" ? (
-          <ArtifactCard
-            key={a.id}
-            {...props}
-            pinRank={pinRank}
-            showSelectedCue={
-              controlled ? selectionVariant === "library" : undefined
+            }}
+            onLongPress={(el, pt) =>
+              openArtifactContextMenu(a, isSelected, pt, el, "sheet")
             }
-          />
-        ) : (
-          <ArtifactRow
-            showSync
-            key={a.id}
-            {...props}
-            controlsSlot={controlsSlot}
           />
         );
       })}
@@ -770,16 +657,14 @@ export function LibraryItems({
                   {picked.length} selected
                 </span>
                 <div className="libv2-lib-sel-actions">
-                  {foldersEnabled && (
-                    <button
-                      type="button"
-                      className="libv2-btn libv2-btn-xs"
-                      disabled={!canMoveBatch(picked) || archive.isPending}
-                      onClick={() => setMovingMany(picked)}
-                    >
-                      Move
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="libv2-btn libv2-btn-xs"
+                    disabled={!canMoveBatch(picked) || archive.isPending}
+                    onClick={() => setMovingMany(picked)}
+                  >
+                    Move
+                  </button>
                   <button
                     type="button"
                     className="libv2-btn libv2-btn-xs"
@@ -937,7 +822,7 @@ export function LibraryItems({
           }}
         />
       )}
-      {foldersEnabled && moving && (
+      {moving && (
         <FolderMoveDialog
           target={{
             kind: "artifact",
@@ -953,7 +838,7 @@ export function LibraryItems({
           onClose={() => setMoving(null)}
         />
       )}
-      {foldersEnabled && movingMany && movingMany.length > 0 && (
+      {movingMany && movingMany.length > 0 && (
         <FolderMoveDialog
           target={{
             kind: "artifacts",
@@ -985,13 +870,13 @@ export function LibraryItems({
           onClose={() => setMovingMany(null)}
         />
       )}
-      {dndMenuEnabled && renaming && (
+      {renaming && (
         <ArtifactRenameDialog
           artifact={renaming}
           onClose={() => setRenaming(null)}
         />
       )}
-      {dndMenuEnabled && copying && (
+      {copying && (
         <CopyDialog
           open
           artifact={copying}

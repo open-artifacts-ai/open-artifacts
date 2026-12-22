@@ -17,7 +17,6 @@ import {
 import { list } from "./artifacts.js";
 import { requireDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, toFolder } from "./folder-access.js";
-import { isFoldersEnabled } from "./folders.js";
 import { spacesOn } from "./spaces.js";
 
 // #1499 slice 1, PR 3: reading folders. Access is the folder level (rule 9),
@@ -300,7 +299,7 @@ export async function listTopFolders(
 
 /**
  * #1499 Slice 2A: attaches rule-10 folder ref and breadcrumb to an artifact
- * summary when `folders.enabled` is on and the caller has folder access.
+ * summary when the caller has folder access.
  */
 export async function attachArtifactFolderRefs(
   env: Env,
@@ -310,7 +309,6 @@ export async function attachArtifactFolderRefs(
   summary: ArtifactSummary,
 ): Promise<ArtifactSummary> {
   if (!page.folderId) return summary;
-  if (!(await isFoldersEnabled(env, caller))) return summary;
   const refs = await pageFolderRefs(env, caller, page);
   if (!refs) return summary;
   summary.folder = refs.ref;

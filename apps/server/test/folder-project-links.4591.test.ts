@@ -141,11 +141,7 @@ it("uses the verified MCP bus project for publishing and suggestions only while 
   } as never);
   await waitFor(d, "link_bound");
   const { token } = await createPat(base, owner.userId, "project-links");
-  const disabled = {
-    ...base,
-    FLAG_OVERRIDES: "folders.enabled=false,folders.project_links=true",
-  };
-  for (const e of [OFF, ON, disabled]) {
+  for (const e of [OFF, ON]) {
     const client = await connect(token, {
       env: e,
       headers: { [LINK_PROOF_HEADER]: proof },
@@ -169,11 +165,6 @@ it("uses the verified MCP bus project for publishing and suggestions only while 
         );
       }
       const result = await tool(client, "suggest_folder", { title: "xyzzy" });
-      if (e === disabled) {
-        expect(result.isError).toBe(true);
-        expect(textOf(result)).toContain("Folders are not enabled");
-        continue;
-      }
       expect(result.isError, textOf(result)).toBeFalsy();
       const suggestions = (result.structuredContent as SuggestFolderResult)
         .suggestions;

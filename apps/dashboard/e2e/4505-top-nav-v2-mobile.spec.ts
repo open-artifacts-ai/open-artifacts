@@ -185,3 +185,41 @@ for (const theme of ["light", "dark"] as const) {
     expect(doc).toBeLessThanOrEqual(390);
   });
 }
+
+test.describe("compact touch controls (#5337)", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`gold Ask and bell, compact toolbar and filters in ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.emulateMedia({ colorScheme: theme });
+      await page
+        .context()
+        .route("**/api/v1/artifacts/*/attachments", (route) =>
+          route.fulfill({ json: { items: [] } }),
+        );
+      await page.goto(url({ asks: true, edit: true, attachments: true }));
+      const bar = page.locator("[data-topnav-mobile]");
+      for (const selector of ["[data-asks-for-you]", "[data-bell-count]"]) {
+        await expect(bar.locator(selector)).toHaveCSS(
+          "background-color",
+          "rgb(234, 179, 8)",
+        );
+      }
+      const buttons = bar.locator(".mob-row.sub .vbtn");
+      await expect(buttons).toHaveCount(5);
+      for (const button of await buttons.all()) {
+        await expect(button).toHaveCSS("height", "28px");
+      }
+      await expectNoOverflow(page);
+      await bar.getByRole("button", { name: /^Comments/ }).click();
+      const filters = page.locator("[data-flat-shelf] .fpill");
+      await expect(filters).toHaveCount(3);
+      for (const filter of await filters.all()) {
+        await expect(filter).toHaveCSS("height", "30px");
+      }
+    });
+  }
+});

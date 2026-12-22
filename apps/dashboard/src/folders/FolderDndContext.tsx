@@ -34,7 +34,6 @@ import {
   useTrashFolder,
 } from "../api/folders";
 import { qk } from "../api/queries";
-import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
@@ -518,7 +517,7 @@ type CommitMoveEntry = {
 };
 
 type FolderDndContextValue = {
-  /** True only when BOTH `library.dnd_context_menu` and `folders.enabled` are ON. */
+  /** True when folder drag-and-drop provider is mounted. */
   enabled: boolean;
   /** Currently active drag payload, if any. */
   dragging: DragPayload | null;
@@ -588,9 +587,7 @@ export function getTransparentDragImage(): HTMLImageElement | null {
 }
 
 export function FolderDndProvider({ children }: { children: ReactNode }) {
-  const dndMenuEnabled = useFlag("library.dnd_context_menu");
-  const foldersEnabled = useFlag("folders.enabled");
-  const enabled = dndMenuEnabled && foldersEnabled;
+  const enabled = true;
 
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -1123,30 +1120,27 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     [commitMoves, invalidateMoveQueries],
   );
 
-  const startDrag = useCallback(
-    (e: DragEvent, payload: DragPayload) => {
-      if (!enabled || payload.items.length === 0) return;
-      setDragging(payload);
-      draggingRef.current = payload;
-      if (e.clientX > 0 || e.clientY > 0) {
-        setGhostPos({ x: e.clientX, y: e.clientY });
-      } else {
-        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        setGhostPos({ x: rect.left + 16, y: rect.top + 16 });
+  const startDrag = useCallback((e: DragEvent, payload: DragPayload) => {
+    if (!enabled || payload.items.length === 0) return;
+    setDragging(payload);
+    draggingRef.current = payload;
+    if (e.clientX > 0 || e.clientY > 0) {
+      setGhostPos({ x: e.clientX, y: e.clientY });
+    } else {
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      setGhostPos({ x: rect.left + 16, y: rect.top + 16 });
+    }
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      const ids = payload.items.map((i) => i.id);
+      e.dataTransfer.setData(OA_ARTIFACTS_MIME, JSON.stringify(ids));
+      e.dataTransfer.setData("text/plain", ids.join(","));
+      const blank = getTransparentDragImage();
+      if (blank && typeof e.dataTransfer.setDragImage === "function") {
+        e.dataTransfer.setDragImage(blank, 0, 0);
       }
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = "move";
-        const ids = payload.items.map((i) => i.id);
-        e.dataTransfer.setData(OA_ARTIFACTS_MIME, JSON.stringify(ids));
-        e.dataTransfer.setData("text/plain", ids.join(","));
-        const blank = getTransparentDragImage();
-        if (blank && typeof e.dataTransfer.setDragImage === "function") {
-          e.dataTransfer.setDragImage(blank, 0, 0);
-        }
-      }
-    },
-    [enabled],
-  );
+    }
+  }, []);
 
   const endDrag = useCallback(() => {
     setDragging(null);
@@ -1154,13 +1148,9 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     setGhostPos(null);
   }, []);
 
-  const validateDrop = useCallback(
-    (target: DropTargetInfo): DropValidation => {
-      if (!enabled) return { valid: false, reason: "Disabled" };
-      return validateDropTarget(draggingRef.current, target);
-    },
-    [enabled],
-  );
+  const validateDrop = useCallback((target: DropTargetInfo): DropValidation => {
+    return validateDropTarget(draggingRef.current, target);
+  }, []);
 
   const dropOnTarget = useCallback(
     async (target: DropTargetInfo) => {
@@ -1168,12 +1158,12 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       setDragging(null);
       draggingRef.current = null;
       setGhostPos(null);
-      if (!enabled || !payload) return;
+      if (!payload) return;
       const check = validateDropTarget(payload, target);
       if (!check.valid) return;
       await previewAndExecuteDrop(payload.items, target, payload.onMoved);
     },
-    [enabled, previewAndExecuteDrop],
+    [previewAndExecuteDrop],
   );
 
   const handleConfirmAccessMove = async () => {
@@ -1316,7 +1306,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<FolderDndContextValue>(
     () => ({
-      enabled,
+      enabled: true,
       dragging,
       isDragging,
       ownsDrag,
@@ -1328,7 +1318,6 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       openRailFolderDialog: setRailDialog,
     }),
     [
-      enabled,
       dragging,
       isDragging,
       ownsDrag,
@@ -1453,7 +1442,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       )}
 
       {/* Rail / Library folder action dialogs */}
-      {foldersEnabled && railDialog?.kind === "new" && (
+      {railDialog?.kind === "new" && (
         <FolderNameDialog
           mode="create"
           parentId={railDialog.parentId}
@@ -1461,14 +1450,14 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           onClose={() => setRailDialog(null)}
         />
       )}
-      {foldersEnabled && railDialog?.kind === "rename" && (
+      {railDialog?.kind === "rename" && (
         <FolderNameDialog
           mode="rename"
           folder={railDialog.folder}
           onClose={() => setRailDialog(null)}
         />
       )}
-      {foldersEnabled && railDialog?.kind === "move" && (
+      {railDialog?.kind === "move" && (
         <FolderMoveDialog
           target={{
             kind: "folder",
@@ -1483,7 +1472,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           onClose={() => setRailDialog(null)}
         />
       )}
-      {foldersEnabled && railDialog?.kind === "merge" && (
+      {railDialog?.kind === "merge" && (
         <FolderMergeDialog
           source={{
             id: railDialog.folder.id,
@@ -1497,13 +1486,13 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           onClose={() => setRailDialog(null)}
         />
       )}
-      {foldersEnabled && railDialog?.kind === "share" && (
+      {railDialog?.kind === "share" && (
         <FolderShareDialog
           folder={railDialog.folder}
           onClose={() => setRailDialog(null)}
         />
       )}
-      {foldersEnabled && railDialog?.kind === "trash" && (
+      {railDialog?.kind === "trash" && (
         <ConfirmDialog
           open
           onClose={() => setRailDialog(null)}

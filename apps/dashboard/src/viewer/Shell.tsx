@@ -5,7 +5,6 @@ import {
   type CommentThread,
   commentHref,
   DESIGN_HTML_ARTBOARDS_FLAG,
-  DOCS_SUGGESTING_FLAG,
   HOSTED_AI_FLAG,
   INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
@@ -37,6 +36,11 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  CommentDenials,
+  emptyDenials,
+  useCommentDenials,
+} from "../ai/CommentCreditNotice";
 import type { AiStatusFrame } from "../api/ai";
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
@@ -76,7 +80,7 @@ import { Crumbs } from "./Crumbs";
 import { AskSlots } from "./comments/AskSlots";
 import { createAskSlotStore } from "./comments/askSlotStore";
 import { isSendingAnswer } from "./comments/askState";
-import { asksForMe, nextAskFor } from "./comments/asks";
+import { asksForMe, nextAskFor, openAsks } from "./comments/asks";
 import {
   CommentsBody,
   CompactComments,
@@ -148,7 +152,9 @@ import { FsTip, FullScreenEscape } from "./FullScreenEscape";
 import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
 import { InlineEditBanner } from "./InlineEditBanner";
+import { LiveAudience } from "./LiveAudience";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
+import { JoinBanner } from "./LiveControls";
 import { ArtifactLoader } from "./Loaders";
 import {
   createLimiter,
@@ -197,6 +203,7 @@ import {
   type Swapped,
   useLiveVersions,
 } from "./useLiveVersions";
+import { type Room, useBroadcast } from "./usePresentation";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
 import { dismissToast, toast } from "../layout/toast";
@@ -374,6 +381,7 @@ function Viewer({
   colState,
   activeState,
   viewState,
+  presentation,
   presence,
   slot,
   swapped = null,
@@ -432,6 +440,7 @@ function Viewer({
   slot?: ReactNode;
   swapped?: Swapped | null;
   onClearSwapped?: (version: number) => void;
+  presentation?: Room;
   presence?: ReactNode;
   newer?: boolean;
   onLatest?: () => void;
@@ -521,7 +530,6 @@ function Viewer({
     bridge.current?.setShortcuts(shortcuts);
   }, [shortcuts]);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
-  const liveAsks = useFlag("asks.phase2");
   const [askSlots] = useState(createAskSlotStore);
   const scrollAskSlot = useCallback(
     (marker: ReportedAskSlot, x: number, y: number, mode: number) =>
@@ -696,6 +704,41 @@ function Viewer({
     },
     [],
   );
+  // Fullscreen is a layout choice. The page owns the live session until
+  // it ends, loses control or loses access.
+  const canBroadcast =
+    slides && presentation && can.edit && authed && role !== "guest";
+  const broadcast = useBroadcast(
+    artifact.id,
+    canBroadcast ? presentation : undefined,
+    slideReport?.state,
+    !!slideBlank,
+  );
+  const broadcastEnabled =
+    canBroadcast &&
+    (!broadcast.active ||
+      presentingSlides ||
+      broadcast.mine ||
+      broadcast.busy === "start");
+  const following =
+    presentingSlides && !broadcast.mine ? broadcast.active : null;
+  const wasLive = useRef(false);
+  useEffect(() => {
+    if (wasLive.current && !broadcast.active) setSlideBlank(null);
+    wasLive.current = !!broadcast.active;
+  }, [broadcast.active]);
+  useEffect(() => {
+    if (!following || !slideReport) return;
+    if (
+      slideReport.state.index !== following.index ||
+      slideReport.state.step !== following.step
+    )
+      sendSlideCommand("goto", {
+        index: following.index,
+        step: following.step,
+      });
+    setSlideBlank(following.blank ? "black" : null);
+  }, [following, slideReport, sendSlideCommand]);
   const slidesRef = useRef(slides);
   slidesRef.current = slides;
   const presentingSlidesRef = useRef(false);
@@ -786,6 +829,11 @@ function Viewer({
           (event.key === " " && /^(BUTTON|A)$/.test(event.target.tagName)))
       )
         return;
+      if (broadcast.mine && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setSlideBlank((value) => (value ? null : "black"));
+        return;
+      }
       const command: SlideCommand | null =
         event.key === "ArrowRight" ||
         event.key === "ArrowDown" ||
@@ -811,7 +859,13 @@ function Viewer({
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [slides, presentingSlides, sendSlideCommand, stopPresentation]);
+  }, [
+    slides,
+    presentingSlides,
+    sendSlideCommand,
+    stopPresentation,
+    broadcast.mine,
+  ]);
 
   const presenterChannelVersion =
     presenterVersion ?? Math.max(version, inlineSessionVer ?? version);
@@ -987,9 +1041,8 @@ function Viewer({
   );
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
-  const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
   const canReadCmt = canReadComments(artifact);
-  const showDocSuggestions = suggestingOn && canReadCmt;
+  const showDocSuggestions = canReadCmt;
   const inlineEditOn = useFlag(INLINE_EDIT_FLAG);
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
@@ -1141,13 +1194,14 @@ function Viewer({
   const showSlideModeSwitcher = slideCanEdit || slideCanComment;
   const slidesEditorEnabled = canSlideModeSurface && showSlideModeSwitcher;
   const [pickedSlideMode, setPickedSlideMode] = useState<DocMode | null>(null);
-  const effectiveSlideMode: DocMode = !showSlideModeSwitcher
-    ? "viewing"
-    : !slideCanEdit
-      ? pickedSlideMode === "viewing"
-        ? "viewing"
-        : "suggesting"
-      : (pickedSlideMode ?? "editing");
+  const effectiveSlideMode: DocMode =
+    broadcast.mine || !showSlideModeSwitcher
+      ? "viewing"
+      : !slideCanEdit
+        ? pickedSlideMode === "viewing"
+          ? "viewing"
+          : "suggesting"
+        : (pickedSlideMode ?? "editing");
   const [slideNotesOpen, setSlideNotesOpen] = useState(false);
   const [slideSourceMode, setSlideSourceMode] = useState(false);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
@@ -2070,11 +2124,7 @@ function Viewer({
   }, []);
   const docCanEdit = can.edit && !readOnly && !mockDocReadOnly();
   const docCanComment =
-    cmt.enabled &&
-    cmt.canComment &&
-    authed &&
-    role !== "guest" &&
-    !mockDocNoComment();
+    cmt.enabled && cmt.canComment && authed && !readOnly && !mockDocNoComment();
   const docCanAcceptReject =
     docCanEdit && docRoomRole !== "read" && docRoomRole !== "suggest";
   const effectiveDocMode: DocMode = !showDocSuggestions
@@ -2607,7 +2657,6 @@ function Viewer({
       cmtRef.current.enabled ? cmtRef.current : undefined;
     const b = createBridge({
       iframe: el,
-      liveAsks,
       url: src,
       ...latest.current,
       ...agentBridge(agentHost, version),
@@ -2694,7 +2743,6 @@ function Viewer({
     markDirty,
     gone,
     noteUse,
-    liveAsks,
     agentHost,
     askSlots,
   ]);
@@ -2843,7 +2891,7 @@ function Viewer({
       pendingThreadLink.current = t.id;
       if (topNavV2) {
         recordUserFilterChange(cmt.artifactId);
-        if (!asksForMe([t]).length) setAsksOnly(false);
+        if (!openAsks([t]).length) setAsksOnly(false);
         cmt.setShowResolved(t.status === "resolved");
       }
       cmt.reveal(t.id, target?.id);
@@ -3581,6 +3629,9 @@ function Viewer({
               gone={gone !== null}
             />
           )}
+          {presentation && !presentingSlides && !broadcastEnabled && (
+            <JoinBanner room={presentation} />
+          )}
           <div
             className="oa-vbody"
             data-oa-ios-version={iosReader ? version : undefined}
@@ -4079,6 +4130,7 @@ function Viewer({
                           );
                         })()}
                       <SlidesControls
+                        live={broadcastEnabled ? broadcast : undefined}
                         key={`slides-${frame.key}`}
                         id={artifact.id}
                         version={effectiveVersion}
@@ -4180,6 +4232,7 @@ function Viewer({
                     )}
                     {slides && !gone && (
                       <SlidesControls
+                        live={broadcastEnabled ? broadcast : undefined}
                         key={`slides-${frame.key}`}
                         id={artifact.id}
                         version={version}
@@ -4216,6 +4269,9 @@ function Viewer({
                 {slides && presentingSlides && slideBlank && (
                   <div
                     className="oa-slide-blank"
+                    data-live={
+                      broadcastEnabled && !presenterConnected ? "" : undefined
+                    }
                     data-color={slideBlank}
                     role="img"
                     aria-label={`${slideBlank} presentation screen`}
@@ -4392,6 +4448,10 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   );
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   const presenceEnabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const liveQuery = useLocation({
+    select: (l) => new URLSearchParams(l.searchStr).get("live") === "1",
+  });
+  const livePresent = useFlag("slides.live_present");
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentHost = useRef<AgentController | null>(null);
   const [aiStatuses, setAiStatuses] =
@@ -4446,7 +4506,13 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     presenceEnabled && !embedded && !embed && me.status === "authed"
       ? `${me.me.user.id}/${me.me.user.role}/${me.me.auth?.cap ?? ""}`
       : undefined;
+  const denials = useCommentDenials(
+    hostedAiOn && !embed && !embedded && me.status === "authed"
+      ? me.me
+      : undefined,
+  );
   const live = useLiveVersions({
+    onCreditDenial: denials.receive,
     id,
     onAgentRun: (run) => agentHost.current?.receive(run),
     onAgentSync: () => {
@@ -4555,6 +4621,22 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     ) : (
       <CheckingSession />
     );
+  // Signed-out viewers have no /me. The server sends live frames only
+  // after evaluating the anonymous flag and checking artifact access.
+  const presentation =
+    !embedded &&
+    !embed &&
+    !live.gone &&
+    data.format === "slides" &&
+    (authed
+      ? livePresent
+      : me.status === "anonymous" && live.presentation?.snapshot)
+      ? live.presentation
+      : undefined;
+  if (presentation && liveQuery)
+    return (
+      <LiveAudience id={id} version={data.currentVersion} room={presentation} />
+    );
   // A doc has no frame to hold on an old version: it follows the latest, so
   // the pill ticks when the room saves one (#1100).
   const version =
@@ -4599,8 +4681,9 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     />
   );
   return (
-    <HostedAiStatusesContext.Provider
-      value={hostedAiOn ? aiStatuses : EMPTY_AI_STATUSES}
+    <LiveAssistantContext
+      statuses={hostedAiOn ? aiStatuses : EMPTY_AI_STATUSES}
+      denials={live.gone || lost ? emptyDenials : denials.events}
     >
       <div
         className="oa-vstack"
@@ -4626,6 +4709,7 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
                 artifact={data}
                 version={n}
                 explicitVersion={v !== undefined}
+                presentation={shown ? presentation : undefined}
                 newest={live.latest}
                 chromeless={chromeless}
                 colState={colState}
@@ -4690,6 +4774,24 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
         })}
         <LiveAnnouncer text={live.announcement} />
       </div>
+    </LiveAssistantContext>
+  );
+}
+
+function LiveAssistantContext({
+  statuses,
+  denials,
+  children,
+}: {
+  statuses: ReadonlyMap<string, AiStatusFrame>;
+  denials: ReturnType<typeof useCommentDenials>["events"];
+  children: ReactNode;
+}) {
+  return (
+    <HostedAiStatusesContext.Provider value={statuses}>
+      <CommentDenials.Provider value={denials}>
+        {children}
+      </CommentDenials.Provider>
     </HostedAiStatusesContext.Provider>
   );
 }

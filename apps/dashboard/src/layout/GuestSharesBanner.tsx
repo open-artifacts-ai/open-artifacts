@@ -7,6 +7,7 @@ import type { GuestOwner, Me, Member } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { hasFeature } from "../api/contract";
 import { qk, useDismissNotice } from "../api/queries";
 import { AppLink } from "../library/AppLink";
 import { TransferDialog } from "../settings/Transfer";
@@ -25,6 +26,7 @@ export function GuestSharesBanner({
   /** The page's content column, so the banner's edges line up with it. */
   className?: string;
 }) {
+  if (!hasFeature(me, "guests_read_only")) return null;
   const shares = me?.notices?.guestShares;
   const summary = me?.notices?.guestSummary;
   if (!shares?.items.length && !summary) return null;

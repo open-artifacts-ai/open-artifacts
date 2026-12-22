@@ -5,6 +5,7 @@ import type {
   Member,
 } from "@oa/shared";
 import { callerOf, capOfCaller } from "../auth/authz.js";
+import { isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { folderTarget } from "./folders-lifecycle.js";
@@ -24,10 +25,11 @@ import { folderTarget } from "./folders-lifecycle.js";
  * folder is not reachable by id.
  */
 
-/** Capped callers (guests, restricted members) hold no folders of their own: 404, as for any folder they cannot open. */
+/** Guests and restricted members hold no folders of their own: 404, as for any folder they cannot open. */
 const requireUncapped = (user: Member): void => {
   const cap = capOfCaller(callerOf(user));
-  if (cap !== null && cap !== "plan") throw notFound();
+  if (isGuestRole(user.role) || (cap !== null && cap !== "plan"))
+    throw notFound();
 };
 
 /** Backfill moves at most this many pages per call; `remaining` says how many are left. */
@@ -83,9 +85,10 @@ export async function listProjectLinks(
   env: Env,
   user: Member,
 ): Promise<FolderProjectLinks> {
-  // Like the personal folder list, a capped caller has nothing to list.
+  // Like the personal folder list, a guest or restricted caller has nothing to list.
   const cap = capOfCaller(callerOf(user));
-  if (cap !== null && cap !== "plan") return { items: [], unfiledCounts: {} };
+  if (isGuestRole(user.role) || (cap !== null && cap !== "plan"))
+    return { items: [], unfiledCounts: {} };
   // page-read-ok: aggregate the owner's unfiled pages once, including previews for projects not yet linked
   const { results: counts } = await env.DB.prepare(
     `select json_extract(v.agent_identity, '$.namespace') as namespace, count(*) as n

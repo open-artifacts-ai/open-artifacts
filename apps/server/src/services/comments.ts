@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import {
   AI_CONNECTORS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
   type Anchor,
   type ArtifactAgent,
   ASK_PASSES_MAX,
@@ -43,13 +44,16 @@ import {
 } from "@oa/shared";
 import * as Y from "yjs";
 import type { Approval } from "../ai/assistant-agent.js";
-import { assistant } from "../ai/assistant-agent.js";
+import { assistant } from "../ai/assistant-stub.js";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   hostedAiAgentAttr,
+  hostedAiParticipantKey,
   hostedAiRosterEntry,
   isHostedAiAgentKey,
   isHostedAiEnabled,
   isHostedAiIdentity,
+  isHostedAiParticipantKey,
 } from "../ai/identity.js";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -69,6 +73,7 @@ import {
   storeCall as call,
   decisionSubscriptionsEnabled,
   designBoardInVersion,
+  editAssistantCommentInStore,
   markThreadInboxItemsDone,
   matchesLiveQuote,
   type PageProof,
@@ -84,6 +89,7 @@ import {
   reserveAskAnswerLock,
   retractAskPick,
   setThreadStatus,
+  withdrawReviewedAsk,
 } from "../page-reads/index.js";
 import {
   askDeleteError,
@@ -685,7 +691,7 @@ const currentName = (
 ): string => {
   if (
     isHostedAiIdentity(p.identity) ||
-    (p.key !== undefined && isHostedAiAgentKey(p.key))
+    (p.key !== undefined && isHostedAiParticipantKey(p.key))
   ) {
     return HOSTED_AI_AGENT_NAME;
   }
@@ -999,38 +1005,58 @@ async function legacyRoleCtx(
 }
 
 /**
- * #5253: canonicalizes `@Assistant` participant rows to `HOSTED_AI_AGENT_KEY`
- * and deduplicates legacy hashed-key rows alongside `"hosted:assistant"`.
+ * #5253, #5586: scopes `@Assistant` thread participants strictly to `viewerId`,
+ * canonicalizes the viewer's own entry to `HOSTED_AI_AGENT_KEY`, and
+ * deduplicates legacy hashed/canonical rows without exposing another member's
+ * `@Assistant` participation.
  */
 function dedupeHostedAiParticipants<
   T extends StoredParticipant & { removed?: boolean },
->(ps: readonly T[]): T[] {
-  const canonical = ps.find((p) => isHostedAiAgentKey(p.key));
-  const anyHostedActive = ps.some(
-    (p) =>
-      (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) &&
-      !p.removed,
-  );
+>(ps: readonly T[], viewerId: string | null): T[] {
+  const viewerHosted =
+    viewerId !== null
+      ? ps.filter(
+          (p) =>
+            p.owner === viewerId &&
+            (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity)),
+        )
+      : [];
+  const scopedKey = viewerId !== null ? hostedAiParticipantKey(viewerId) : null;
+  const authoritative =
+    (scopedKey ? viewerHosted.find((p) => p.key === scopedKey) : undefined) ??
+    viewerHosted.find((p) => isHostedAiAgentKey(p.key));
+  const anyHostedActive = authoritative
+    ? !authoritative.removed
+    : viewerHosted.some((p) => !p.removed);
   let emittedHosted = false;
   const out: T[] = [];
   for (const p of ps) {
     const isHosted =
-      isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity);
+      isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity);
     if (!isHosted) {
       out.push(p);
       continue;
     }
-    if (canonical && p !== canonical) continue;
+    if (viewerId === null || p.owner !== viewerId) continue;
+    if (authoritative && p !== authoritative) continue;
     if (emittedHosted) continue;
     emittedHosted = true;
     const next = isHostedAiAgentKey(p.key)
       ? p
       : { ...p, key: HOSTED_AI_AGENT_KEY };
+    // Never resurrect a removed authoritative row from a stale legacy duplicate (#5415).
     out.push(
-      anyHostedActive && next.removed ? { ...next, removed: false } : next,
+      !authoritative && anyHostedActive && next.removed
+        ? { ...next, removed: false }
+        : next,
     );
   }
   return out;
+}
+
+// Each member may mute only their own participating agents (including their own @Assistant).
+function muteableBy(p: ParticipantRow, userId: string) {
+  return !!p.identity && !roleIdFromKey(p.key) && p.owner === userId;
 }
 
 /** #2035: an agent a thread's replies reach, as a member sees it. */
@@ -1038,7 +1064,7 @@ const threadAgentView = (
   p: ParticipantRow,
   viewer: CommentViewer,
   users: Ctx,
-  /** #2921: the identities the viewer muted, read only when one of their own agents is listed. */
+  /** #2921: the identities the viewer muted, read only for muteable agents. */
   muted: ReadonlySet<string>,
 ): ThreadAgent => {
   const isOwner = viewer.userId !== null && viewer.userId === p.owner;
@@ -1083,9 +1109,10 @@ const threadAgentView = (
     ...(session ? { session } : {}),
     ...(machine ? { machine } : {}),
     canRemove: viewer.owner === true || viewer.userId === p.owner,
-    // #2921: the viewer's own agent, by the identity stored when it joined (a
-    // role's holder changes: none). Never the identity id itself.
-    ...(isOwner && !masked && !roleIdFromKey(p.key) && p.identity
+    ...(!masked &&
+    viewer.userId !== null &&
+    p.identity &&
+    muteableBy(p, viewer.userId)
       ? {
           canMute: true as const,
           ...(muted.has(p.identity.identityId) ? { muted: true as const } : {}),
@@ -1191,8 +1218,16 @@ async function threadViews(
         ),
       )
     : new Map<string, ParticipantRow[]>();
-  // #2174: removed agents are listed too (marked), for members only.
-  const rows = (t: StoredThread) => roster.get(t.id) ?? [];
+  // #2174, #5586: removed agents are listed too (marked), for members only;
+  // hosted @Assistant rows are strictly scoped to the current viewer.
+  const visibleRoster = new Map<string, ParticipantRow[]>();
+  for (const t of threads) {
+    visibleRoster.set(
+      t.id,
+      dedupeHostedAiParticipants(roster.get(t.id) ?? [], viewer.userId),
+    );
+  }
+  const rows = (t: StoredThread) => visibleRoster.get(t.id) ?? [];
   for (const t of threads) for (const p of rows(t)) ids.add(p.owner);
   const users = await ctxFor(
     env,
@@ -1207,32 +1242,36 @@ async function threadViews(
       agents: threads.flatMap(rows),
     },
   );
-  // #2921: the viewer's agent mutes, only when one of their own agents is in a thread.
+  // #2921: the viewer's agent mutes, only for participants they can mute.
   const viewerId = viewer.userId;
   const muted =
     viewerId !== null &&
-    threads.some((t) => rows(t).some((p) => p.owner === viewerId && p.identity))
+    !faceViewer(viewer).outsider &&
+    threads.some((t) => rows(t).some((p) => muteableBy(p, viewerId)))
       ? (await mutedSet(env, viewerId)).agents
       : new Set<string>();
-  const out: Thread[] = threads.map((t) => ({
-    id: t.id,
-    anchor: t.anchor,
-    version: t.version,
-    status: t.status,
-    resolvedBy: t.resolvedBy
-      ? authorView(t.resolvedBy, viewer, users, t.resolvedAt)
-      : null,
-    resolvedAt: t.resolvedAt,
-    createdAt: t.createdAt,
-    comments: t.comments.map((c) => commentOf(c, viewer, users)),
-    ...(rows(t).length
-      ? {
-          agents: dedupeHostedAiParticipants(rows(t))
-            .filter((p) => !shadowedByRole(p, rows(t), users))
-            .map((p) => threadAgentView(p, viewer, users, muted)),
-        }
-      : {}),
-  }));
+  const out: Thread[] = threads.map((t) => {
+    const visible = rows(t);
+    return {
+      id: t.id,
+      anchor: t.anchor,
+      version: t.version,
+      status: t.status,
+      resolvedBy: t.resolvedBy
+        ? authorView(t.resolvedBy, viewer, users, t.resolvedAt)
+        : null,
+      resolvedAt: t.resolvedAt,
+      createdAt: t.createdAt,
+      comments: t.comments.map((c) => commentOf(c, viewer, users)),
+      ...(visible.length
+        ? {
+            agents: visible
+              .filter((p) => !shadowedByRole(p, visible, users))
+              .map((p) => threadAgentView(p, viewer, users, muted)),
+          }
+        : {}),
+    };
+  });
   await withDecisionRouting(
     env,
     viewer,
@@ -1275,6 +1314,11 @@ async function threadViews(
     threads.flatMap((t) => t.comments),
     out.flatMap((t) => t.comments),
   );
+  await withConnectorReviews(
+    env,
+    viewer,
+    out.flatMap((t) => t.comments),
+  );
   await withFolderMovePreview(
     env,
     viewer,
@@ -1282,6 +1326,67 @@ async function threadViews(
     out.flatMap((t) => t.comments),
   );
   return out;
+}
+
+// Only authenticated browser owners can hydrate the frozen call. Do not
+// expose option ids, decision state or outcome even to other page editors.
+function hideConnectorReview(v: Comment) {
+  delete v.ask;
+  v.privateRequest = true;
+  v.body = "Private request";
+  v.can = { edit: false, delete: false };
+}
+
+async function withConnectorReviews(
+  env: Env,
+  viewer: CommentViewer,
+  comments: Comment[],
+) {
+  const cards = comments.flatMap((v) => {
+    const a = v.ask?.connectorApproval;
+    return a?.once ? [{ v, a }] : [];
+  });
+  if (!cards.length) return;
+  const id = viewer.userId;
+  try {
+    if (
+      id &&
+      viewer.interactive &&
+      !viewer.readOnly &&
+      viewer.agent === undefined &&
+      !viewer.guest &&
+      !viewer.capped
+    ) {
+      const user = await getUser(env, id);
+      if (user && canConnect(user)) {
+        const flags = await runtimeFlags(env, user, undefined, {
+          allowStale: false,
+        });
+        if (
+          flags[HOSTED_AI_FLAG] &&
+          flags[AI_CONNECTORS_FLAG] &&
+          flags[AI_TOOL_SEARCH_FLAG]
+        ) {
+          const rows = await assistant(env, id).connectorReviews(
+            id,
+            cards.map(({ a }) => ({
+              approvalId: a.approvalId,
+              connectorId: a.connectorId,
+            })),
+          );
+          for (const { a, v } of cards) {
+            const review = rows[a.approvalId];
+            if (!review) hideConnectorReview(v);
+            else a.review = review;
+          }
+          return;
+        }
+      }
+    }
+  } catch {
+    // Do not fail an entire thread if private state is unavailable.
+  }
+  for (const { v } of cards) hideConnectorReview(v);
 }
 
 const FOLDER_MOVE_CONFIRM_PREFIX = "confirm_folder_move_";
@@ -1717,7 +1822,7 @@ const identityFace = (
       : p.identity;
   const isHosted =
     isHostedAiIdentity(id) ||
-    (p.key !== undefined && isHostedAiAgentKey(p.key));
+    (p.key !== undefined && isHostedAiParticipantKey(p.key));
   if (!id) return isHosted ? { hosted: true as const } : {};
   const f = partyIdentityFace(
     { name: p.name, owner: p.owner, identity: id },
@@ -1957,6 +2062,18 @@ const commentOf = (
   users: Ctx,
 ): Comment => {
   const v = commentOfRaw(c, viewer, users);
+  if (
+    c.ask?.connectorApproval?.once &&
+    (!v.ask?.connectorApproval ||
+      !viewer.interactive ||
+      viewer.agent !== undefined ||
+      maskedFor(c, viewer) ||
+      c.deleted ||
+      c.editedAt)
+  ) {
+    hideConnectorReview(v);
+    return v;
+  }
   return maskedFor(c, viewer) ? maskHeld(v) : v;
 };
 
@@ -1968,7 +2085,7 @@ const commentOfRaw = (
   const author = authorView(c.author, viewer, users, c.createdAt);
   // Older replies can carry a spurious offline notice for Assistant.
   const notified = c.notified?.filter(
-    (m) => !isHostedAiAgentKey(m.key) && !isHostedAiIdentity(m.identity),
+    (m) => !isHostedAiParticipantKey(m.key) && !isHostedAiIdentity(m.identity),
   );
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
@@ -2052,7 +2169,7 @@ const commentOfRaw = (
             ...(c.ask.connectorApproval &&
             viewer.userId === c.author.ref &&
             !viewer.agent
-              ? { connectorApproval: c.ask.connectorApproval }
+              ? { connectorApproval: { ...c.ask.connectorApproval } }
               : {}),
             ...(c.ask.memoryProposal
               ? { memoryProposal: c.ask.memoryProposal }
@@ -2226,6 +2343,7 @@ async function commentView(
   await withWaiting(env, viewer, [c], [out]);
   await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
+  await withConnectorReviews(env, viewer, [out]);
   await withFolderMovePreview(env, viewer, [c], [out]);
   return out;
 }
@@ -2366,6 +2484,8 @@ export async function listThread(
     rawThread?: StoredThread;
     /** Optional callback invoked with the capped raw `StoredThread` after `commentsGet` so request-scoped loaders can reuse only needed comments. */
     onRawThread?: (thread: StoredThread) => void;
+    /** #5455: when a verified linked agent reads a specific thread via MCP `list_comments`, settle its earlier queued/gone targets to `seen`. */
+    settleFor?: CommentWho;
   },
 ): Promise<CommentList & { passMembers?: PassGroup }> {
   // The one thread straight from the store, not the page's capped list, so a
@@ -2381,8 +2501,42 @@ export async function listThread(
   } else {
     try {
       if (opts?.withCursor) {
+        const identityId =
+          opts.settleFor?.kind === "user"
+            ? opts.settleFor.agent?.identity?.identityId
+            : undefined;
+        let settleArg:
+          | {
+              owner: string;
+              identityId: string;
+              keys: string[];
+              commentId?: string;
+            }
+          | undefined;
+        if (
+          opts.settleFor?.kind === "user" &&
+          identityId &&
+          !viewer.guest &&
+          !viewer.capped &&
+          !viewer.readOnly
+        ) {
+          if (viewer.caller) {
+            await recheck(env, artifactId, viewer.caller, "comments.enabled");
+          }
+          const { keys } = await authorParticipantWithKeys(
+            env,
+            artifactId,
+            opts.settleFor,
+          );
+          settleArg = {
+            owner: opts.settleFor.id,
+            identityId,
+            keys,
+            ...(commentId !== undefined ? { commentId } : {}),
+          };
+        }
         const got = await call(() =>
-          stub(env, artifactId).commentsGetWithLatest(threadId),
+          stub(env, artifactId).commentsGetWithLatest(threadId, settleArg),
         );
         full = got.thread;
         latest = got.latest;
@@ -2660,7 +2814,7 @@ const announce = async (
   who: CommentWho,
   after: Announce | undefined,
   /** The comment's mentions and ask: those agents already heard of it. */
-  r?: Resolved,
+  r: Resolved | undefined,
 ) => {
   // #2559: only a person typing tells other people's follower agents (the
   // author's own agents never hear it), not an outside member, and each one
@@ -2668,6 +2822,9 @@ const announce = async (
   if (!after || !typedByPerson(who) || who.kind !== "user") return;
   if (await isOutsideMember(env, who.id)) return;
   const gate = (r && gateOf(env, who, r)) ?? new MentionGate(env, who.id);
+  const permit = async (receiver: string) =>
+    (await decide(env, who.id, receiver, artifactId)) === "deliver" &&
+    (await gate.take(receiver));
   return inBackground(
     after.ctx,
     notifyCommented(
@@ -2677,10 +2834,7 @@ const announce = async (
       who.id,
       Date.now(),
       new Set((r?.agents ?? []).map((x) => addressKey(x.agent.address))),
-      // #2577: a sender not on the receiver's list tells their agents nothing (no hold: it carries no request).
-      async (receiverId) =>
-        (await decide(env, who.id, receiverId, artifactId)) === "deliver" &&
-        (await gate.take(receiverId)),
+      permit,
     ),
   );
 };
@@ -2741,6 +2895,8 @@ export type ExtrasOpts = {
   written?: (c: StoredComment) => void;
   /** #4142: called right after the thread row is persisted in the DO (before view/post-write reads), for caller rollback. */
   onThreadWritten?: (threadId: string, rootCommentId: string) => void;
+  /** #5424: called with the selected page agent when a new thread notifies it. */
+  onPageAgent?: (agent: RosterAgent) => void;
   /** #2511: the request's own caller, for a replacement on another artifact. */
   caller?: Caller;
   /** #3882: reply mirrors an own-words decision already indexed on the ask. */
@@ -2818,58 +2974,87 @@ const participantOf = (a: RosterAgent): StoredParticipant => ({
  * identity (a legacy token, an unlinked grant) cannot be told apart from the
  * member's other agents, so it does not join by commenting.
  */
+async function authorParticipantWithKeys(
+  env: Env,
+  artifactId: string,
+  who: CommentWho,
+): Promise<{ participants: StoredParticipant[]; keys: string[] }> {
+  const id = who.kind === "user" ? who.agent?.identity : undefined;
+  if (who.kind !== "user" || !id) return { participants: [], keys: [] };
+  if (isHostedAiIdentity(id)) {
+    return {
+      participants: [
+        {
+          kind: "agent",
+          key: HOSTED_AI_AGENT_KEY,
+          name: HOSTED_AI_AGENT_NAME,
+          owner: who.id,
+          namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+          identity: {
+            identityId: HOSTED_AI_IDENTITY_ID,
+            kind: HOSTED_AI_IDENTITY_KIND,
+          },
+        },
+      ],
+      keys: [HOSTED_AI_AGENT_KEY],
+    };
+  }
+  const keys = new Set<string>();
+  const address = { namespace: id.namespace, name: id.name };
+  const validSession = BusAddressSchema.safeParse(address).success;
+  const sessionKey = validSession
+    ? await agentKey(artifactId, who.id, address)
+    : undefined;
+  if (sessionKey) keys.add(sessionKey);
+  const face = (await agentFacesOf(env, who.id, [id.identityId])).get(
+    id.identityId,
+  );
+  const held = face?.intervals?.filter((r) => r.until === null) ?? [];
+  for (const r of held) {
+    const rAddr = { namespace: r.namespace, name: r.role };
+    if (BusAddressSchema.safeParse(rAddr).success)
+      keys.add(await roleKey(artifactId, who.id, r.namespace, r.roleId));
+  }
+  const role = held.find((r) => r.namespace === id.namespace) ?? held[0];
+  if (role) {
+    const roleAddress = { namespace: role.namespace, name: role.role };
+    if (!BusAddressSchema.safeParse(roleAddress).success)
+      return { participants: [], keys: [...keys] };
+    return {
+      participants: [
+        {
+          kind: "agent",
+          key: await roleKey(artifactId, who.id, role.namespace, role.roleId),
+          name: role.role,
+          owner: who.id,
+          namespace: role.namespace,
+        },
+      ],
+      keys: [...keys],
+    };
+  }
+  if (!sessionKey) return { participants: [], keys: [...keys] };
+  return {
+    participants: [
+      {
+        kind: "agent",
+        key: sessionKey,
+        name: id.name,
+        owner: who.id,
+        namespace: id.namespace,
+        identity: { identityId: id.identityId, kind: id.kind },
+      },
+    ],
+    keys: [...keys],
+  };
+}
+
 async function authorParticipant(
   env: Env,
   artifactId: string,
   who: CommentWho,
 ): Promise<StoredParticipant[]> {
-  const id = who.kind === "user" ? who.agent?.identity : undefined;
-  if (who.kind !== "user" || !id) return [];
-  if (isHostedAiIdentity(id)) {
-    return [
-      {
-        kind: "agent",
-        key: HOSTED_AI_AGENT_KEY,
-        name: HOSTED_AI_AGENT_NAME,
-        owner: who.id,
-        namespace: HOSTED_AI_IDENTITY_NAMESPACE,
-        identity: {
-          identityId: HOSTED_AI_IDENTITY_ID,
-          kind: HOSTED_AI_IDENTITY_KIND,
-        },
-      },
-    ];
-  }
-  const face = (await agentFacesOf(env, who.id, [id.identityId])).get(
-    id.identityId,
-  );
-  const held = face?.intervals?.filter((r) => r.until === null) ?? [];
-  const role = held.find((r) => r.namespace === id.namespace) ?? held[0];
-  if (role) {
-    const address = { namespace: role.namespace, name: role.role };
-    if (!BusAddressSchema.safeParse(address).success) return [];
-    return [
-      {
-        kind: "agent",
-        key: await roleKey(artifactId, who.id, role.namespace, role.roleId),
-        name: role.role,
-        owner: who.id,
-        namespace: role.namespace,
-      },
-    ];
-  }
-  const address = { namespace: id.namespace, name: id.name };
-  if (!BusAddressSchema.safeParse(address).success) return [];
-  return [
-    {
-      kind: "agent",
-      key: await agentKey(artifactId, who.id, address),
-      name: id.name,
-      owner: who.id,
-      namespace: id.namespace,
-      identity: { identityId: id.identityId, kind: id.kind },
-    },
-  ];
+  return (await authorParticipantWithKeys(env, artifactId, who)).participants;
 }
 
 /**
@@ -2902,6 +3087,7 @@ export async function pageAgentFor(
       name: p.name,
       for: (owner && shownName(owner)) || "Member",
       me: p.userId === viewerId,
+      ...(p.hosted ? { hosted: p.hosted } : {}),
       ...(p.linked !== undefined ? { linked: p.linked } : {}),
       ...(p.product ? { product: p.product } : {}),
       ...(p.appKind ? { appKind: p.appKind } : {}),
@@ -2945,6 +3131,7 @@ export async function linkedAgentOverride(
       name: p.name,
       for: (owner && shownName(owner)) || "Member",
       me: p.userId === viewerId,
+      ...(p.hosted ? { hosted: p.hosted } : {}),
       ...(p.linked !== undefined ? { linked: p.linked } : {}),
       ...(p.product ? { product: p.product } : {}),
       ...(p.appKind ? { appKind: p.appKind } : {}),
@@ -3164,12 +3351,7 @@ async function resolveExtras(
     if (a || !viewerId) return a;
     if (isHostedAiAgentKey(key)) {
       const u = await getUser(env, viewerId);
-      if (
-        !u ||
-        isGuestUser(u) ||
-        isOutsideUser(env, u) ||
-        !(await isHostedAiEnabled(env, u))
-      )
+      if (!isEligibleForHostedAi(env, u) || !(await isHostedAiEnabled(env, u)))
         return;
       return {
         ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
@@ -3777,14 +3959,17 @@ async function addThreadInner(
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
     who.kind === "user" &&
+    // An Assistant-authored note never authorizes a second agent turn.
+    !who.agent?.hosted &&
     !outsider(viewer)
       ? await pagePublisher(env, a, who)
       : null;
   // #2559: an agent's or a token's note never wakes another person's page agent.
   let page: RosterAgent | null = null;
   if (page0 && who.kind === "user") {
-    if (page0.userId === who.id) page = page0;
-    else if (typedByPerson(who)) {
+    if (page0.userId === who.id) {
+      if (!isHostedAiAgentKey(page0.key) || typedByPerson(who)) page = page0;
+    } else if (typedByPerson(who)) {
       // Another person's page agent: not for an outside member, and under the mention limits.
       if (await isOutsideMember(env, who.id)) page = null;
       else {
@@ -3810,7 +3995,11 @@ async function addThreadInner(
     }
   }
   if (page) {
-    r0.extras = { ...r0.extras, mentions: [storedAgent(page)] };
+    r0.extras = {
+      ...r0.extras,
+      mentions: [storedAgent(page)],
+      pageAgentKey: page.key,
+    };
     r0.agents.push({ agent: page, kind: "mention" });
     r0.mentions.push(page.key);
   }
@@ -3909,6 +4098,7 @@ async function addThreadInner(
       else await releasePictures(env, claim.holder);
     }
     if (root) opts.written?.(root);
+    if (root && page) opts.onPageAgent?.(page);
     if (root && who.kind === "user" && r.held?.length)
       await recordHolds(env, who.id, a.id, t.id, root.id, r.held);
     if (root?.ask)
@@ -4106,7 +4296,8 @@ async function threadReply(
     let outside: boolean | undefined;
     for (const p of due) {
       // Older runtimes can still return Assistant. Release any hold below.
-      if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) continue;
+      if (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity))
+        continue;
       if (shadowedByRole(p, roleScope, lctx)) continue;
       if (p.owner !== c.author.ref) {
         if (!typed) continue;
@@ -4309,7 +4500,9 @@ async function addReplyInner(
       "bad_request",
       "A comment that mentions an agent needs text",
     );
-  const [me] = await authorParticipant(env, artifactId, who);
+  const { participants: authorParticipants, keys: settleKeys } =
+    await authorParticipantWithKeys(env, artifactId, who);
+  const [me] = authorParticipants;
   const participants = [...r.participants, ...(me ? [me] : [])];
   // #3335: when a role holder answers an earlier session-keyed request (#2577),
   // carry its session roster key so askedByOf still verifies the original target.
@@ -4350,6 +4543,7 @@ async function addReplyInner(
         ...(claim ? { allowEmpty: true } : {}),
         ...(r.extras ? { extras: r.extras } : {}),
         ...(participants.length ? { participants } : {}),
+        ...(settleKeys.length ? { settleKeys } : {}),
         // #2577: proved in the DO write (askedByOf); a reply with no verified agent carries none.
         ...(me && extras.requestCommentId
           ? {
@@ -4560,6 +4754,7 @@ export async function answerAsk(
       who.id !== author ||
       viewer.userId !== author ||
       viewer.agent ||
+      (approval.once && optionId !== "approve_once" && optionId !== "cancel") ||
       !Object.values(approval.options).includes(optionId)
     )
       throw new ApiError(
@@ -4573,6 +4768,8 @@ export async function answerAsk(
       allowStale: false,
     });
     if (
+      (approval.once && !flags[AI_TOOL_SEARCH_FLAG]) ||
+      (flags[AI_TOOL_SEARCH_FLAG] && optionId === "approve_and_allow") ||
       !flags[AI_CONNECTORS_FLAG] ||
       !flags[HOSTED_AI_FLAG] ||
       !env.ASSISTANT_AGENT
@@ -4732,7 +4929,9 @@ export async function answerAsk(
           () =>
             "Could not confirm the write. Check the connector before retrying.",
         );
-      receipt = { agent, notice };
+      // One-use outcomes are private and read in place. A follow-up comment
+      // would disclose the decision to other readers of the thread.
+      if (!approval.once) receipt = { agent, notice };
     }
   }
   // #2458: a risky decision (a passkey ask, or any option names an action, so
@@ -5136,7 +5335,7 @@ export async function takeBackAsk(
 }
 
 /**
- * #2921: the identity of one of `userId`'s own agents in a thread's agents
+ * #2921: the identity of Assistant or one of `userId`'s own agents in a thread's agents
  * list, by its key, as stored when it joined; null for another member's agent,
  * a role (its holder changes), one with no proven identity, or no such key.
  * The caller checked that `userId` can read the artifact.
@@ -5149,20 +5348,29 @@ export async function ownThreadAgentIdentity(
   userId: string,
 ): Promise<{ identityId: string; name: string } | null> {
   if (roleIdFromKey(key)) return null;
+  if (isHostedAiParticipantKey(key) && !isHostedAiAgentKey(key)) return null;
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
     ),
   );
   const threadRows = rows.get(threadId) ?? [];
-  const p =
-    threadRows.find((x) => x.key === key) ??
-    (isHostedAiAgentKey(key)
-      ? threadRows.find(
-          (x) => x.owner === userId && isHostedAiIdentity(x.identity),
-        )
-      : undefined);
-  if (!p || p.owner !== userId || !p.identity) return null;
+  const isUserHosted = (x: ParticipantRow) =>
+    x.owner === userId &&
+    (isHostedAiParticipantKey(x.key) || isHostedAiIdentity(x.identity));
+  const p = isHostedAiAgentKey(key)
+    ? (threadRows.find(
+        (x) => isUserHosted(x) && x.key === hostedAiParticipantKey(userId),
+      ) ??
+      threadRows.find((x) => isUserHosted(x) && isHostedAiAgentKey(x.key)) ??
+      threadRows.find((x) => isUserHosted(x)))
+    : threadRows.find((x) => x.key === key);
+  if (!p?.identity || !muteableBy(p, userId)) return null;
+  if (isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity)) {
+    if (p.owner !== userId) return null;
+    const member = await getUser(env, userId);
+    if (!isEligibleForHostedAi(env, member)) return null;
+  }
   return { identityId: p.identity.identityId, name: p.name };
 }
 
@@ -5221,7 +5429,13 @@ export async function artifactAgents(
       ...(st ? { askState: st } : {}),
     });
   }
-  if (opts?.includeHostedAi && !masked && viewerId !== null && !outside) {
+  if (
+    opts?.includeHostedAi &&
+    !masked &&
+    viewerId !== null &&
+    !outside &&
+    isEligibleForHostedAi(env, await getUser(env, viewerId))
+  ) {
     out.push(hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"));
   }
   return out;
@@ -5421,6 +5635,20 @@ export async function withdrawAsk<V extends CommentViewer | null>(
   replacedBy?: ReplacesRef,
   preAuth?: typeof CROSS_REPLACE_PREAUTH,
   rollback?: typeof MEMORY_PROPOSAL_ROLLBACK,
+  review?: {
+    withdrawal(
+      id: string,
+      threadId: string,
+      commentId: string,
+    ): Promise<{
+      proof: PageProof<"comments.write">;
+      createdAt: string;
+      question: string;
+      reviewedAt: number;
+      expiresAt: number;
+    }>;
+    committed(): void;
+  },
 ): Promise<V extends null ? boolean : Comment> {
   if (who.kind !== "user") throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
   if (preAuth !== CROSS_REPLACE_PREAUTH) {
@@ -5440,19 +5668,29 @@ export async function withdrawAsk<V extends CommentViewer | null>(
     if (replacedBy)
       await checkCrossReplace(env, who, replacedBy, viewer?.caller, true);
   }
+  const input = { threadId, commentId, by: actorOf(who), rate: rateKeyOf(who) };
+  const checked = review
+    ? await review.withdrawal(artifactId, threadId, commentId)
+    : undefined;
+  if (review && !checked) throw new ApiError("not_found", "Not found");
   const out = await call(() =>
-    stub(env, artifactId).commentsWithdraw({
-      threadId,
-      commentId,
-      by: actorOf(who),
-      rate: rateKeyOf(who),
-      ...(replacedBy ? { replacedBy } : {}),
-      ...(rollback === MEMORY_PROPOSAL_ROLLBACK
-        ? { memoryProposalRollback: true }
-        : {}),
-    }),
+    checked
+      ? withdrawReviewedAsk(env, checked.proof, artifactId, input, {
+          question: checked.question,
+          createdAt: checked.createdAt,
+          reviewedAt: checked.reviewedAt,
+          expiresAt: checked.expiresAt,
+        })
+      : stub(env, artifactId).commentsWithdraw({
+          ...input,
+          ...(replacedBy ? { replacedBy } : {}),
+          ...(rollback === MEMORY_PROPOSAL_ROLLBACK
+            ? { memoryProposalRollback: true }
+            : {}),
+        }),
   );
   if (out.changed) {
+    review?.committed();
     await indexDeleted(env, artifactId, threadId, commentId, false);
     invalidateAskSlotsCache(artifactId, env);
     try {
@@ -5604,37 +5842,49 @@ export async function setThreadAgent(
 ): Promise<void> {
   if (outsider(viewer) || viewer.userId === null)
     throw new ApiError("forbidden", "Only members can change who is notified");
+  // Never accept internal per-user hosted storage keys directly on the wire (#5586).
+  if (isHostedAiParticipantKey(key) && !isHostedAiAgentKey(key))
+    throw new ApiError("not_found", "Not found");
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
     ),
   );
   const threadRows = rows.get(threadId) ?? [];
-  const p =
-    threadRows.find((x) => x.key === key) ??
-    (isHostedAiAgentKey(key)
-      ? threadRows.find((x) => isHostedAiIdentity(x.identity))
-      : undefined);
+  const viewerId = viewer.userId;
+  const isViewerHosted = (x: ParticipantRow) =>
+    x.owner === viewerId &&
+    (isHostedAiParticipantKey(x.key) || isHostedAiIdentity(x.identity));
+  const p = isHostedAiAgentKey(key)
+    ? (threadRows.find(
+        (x) => isViewerHosted(x) && x.key === hostedAiParticipantKey(viewerId),
+      ) ??
+      threadRows.find((x) => isViewerHosted(x) && isHostedAiAgentKey(x.key)) ??
+      threadRows.find((x) => isViewerHosted(x)))
+    : threadRows.find((x) => x.key === key);
   if (!p) throw new ApiError("not_found", "Not found");
-  if (!(viewer.owner === true || viewer.userId === p.owner))
+  const isHosted =
+    isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity);
+  if (isHosted) {
+    // Hosted @Assistant participation is strictly per-user (#5586):
+    // a member (even the artifact owner) may only mutate their own participation,
+    // never expose or mutate another teammate's.
+    if (p.owner !== viewerId) throw new ApiError("not_found", "Not found");
+  } else if (!(viewer.owner === true || viewerId === p.owner)) {
     throw new ApiError(
       "forbidden",
       "Only the person whose agent it is, or the artifact's owner, can change this",
     );
+  }
   const targets = [p];
-  if (removed && roleIdFromKey(p.key)) {
+  if (removed && !isHosted && roleIdFromKey(p.key)) {
     const lctx = await legacyRoleCtx(env, threadRows);
     for (const s of threadRows)
       if (s.key !== p.key && shadowedByRole(s, [p], lctx)) targets.push(s);
   }
-  if (isHostedAiAgentKey(p.key) || isHostedAiIdentity(p.identity)) {
-    for (const s of threadRows)
-      if (
-        s.key !== p.key &&
-        (isHostedAiAgentKey(s.key) || isHostedAiIdentity(s.identity)) &&
-        (viewer.owner === true || viewer.userId === s.owner)
-      )
-        targets.push(s);
+  if (isHosted) {
+    targets.length = 0;
+    targets.push({ ...p, key: HOSTED_AI_AGENT_KEY });
   }
   for (const t of targets)
     await call(() =>
@@ -5642,9 +5892,10 @@ export async function setThreadAgent(
         threadId,
         key: t.key,
         removed,
+        ...(isHosted ? { owner: viewerId } : {}),
       }),
     );
-  if (!removed) return;
+  if (!removed || isHosted) return;
   const w = Promise.all(
     targets.map((t) => withdrawHeldFor(env, artifactId, threadId, t)),
   ).then(() => undefined);
@@ -5790,6 +6041,11 @@ export async function editComment(
   body: unknown,
   /** #2511: edit_comment over MCP: an agent edits only its own comment. REST keeps its rules. */
   ownOnly = false,
+  assistantEdit?: {
+    proof: PageProof<"comments.write">;
+    expected: Pick<Comment, "body" | "createdAt" | "editedAt">;
+    committed?: () => void;
+  },
 ): Promise<Comment> {
   const text = checkBody(body);
   const a = actorOf(who);
@@ -5809,17 +6065,33 @@ export async function editComment(
     )
       throw new ApiError("forbidden", "Only the author can edit a comment");
   }
-  const c = await call(() =>
-    stub(env, artifactId).commentsEdit({
-      threadId,
-      commentId,
-      by: { kind: a.kind, ref: a.ref },
-      body: text,
-      guestShare: !!(viewer.userId && viewer.guest),
-      typed: a.kind === "user" && a.typed === true,
-      rate: rateKeyOf(who),
-    }),
-  );
+  const input = {
+    threadId,
+    commentId,
+    by: { kind: a.kind, ref: a.ref },
+    body: text,
+    guestShare: !!(viewer.userId && viewer.guest),
+    typed: a.kind === "user" && a.typed === true,
+    rate: rateKeyOf(who),
+  };
+  if (assistantEdit) {
+    const { proof } = assistantEdit;
+    if (
+      pageOf(proof, "comments.write") !== artifactId ||
+      proof.caller.kind !== "user" ||
+      proof.caller.user.id !== a.ref
+    )
+      throw new ApiError("not_found", "Not found");
+  }
+  const c = assistantEdit
+    ? await editAssistantCommentInStore(
+        env,
+        assistantEdit.proof,
+        input,
+        assistantEdit.expected,
+        assistantEdit.committed,
+      )
+    : await call(() => stub(env, artifactId).commentsEdit(input));
   await heldAfterEdit(env, artifactId, commentId);
   await refreshCommentItems(env, {
     artifactId,
@@ -5828,7 +6100,15 @@ export async function editComment(
     held: c.held,
   });
   invalidateAskSlotsCache(artifactId, env);
-  return commentView(env, c, viewer);
+  const out = await commentView(env, c, viewer);
+  if (assistantEdit)
+    await recheck(
+      env,
+      artifactId,
+      assistantEdit.proof.caller,
+      "comments.enabled",
+    );
+  return out;
 }
 
 /**

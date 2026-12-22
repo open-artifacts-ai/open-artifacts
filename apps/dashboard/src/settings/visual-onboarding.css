@@ -725,8 +725,7 @@
   }
   .vo-copy-btn {
     width: 100%;
-    height: auto;
-    min-height: 36px;
+    height: 29px;
   }
   .vo-cd-mode-btn {
     width: 24px;
@@ -735,13 +734,6 @@
 }
 
 @media (pointer: coarse), (hover: none), (max-width: 767px) {
-  .vo-app-tab {
-    min-height: 36px;
-  }
-  .vo-copy-btn {
-    height: auto;
-    min-height: 36px;
-  }
   .vo-copy-input {
     font-size: max(16px, 1rem);
   }

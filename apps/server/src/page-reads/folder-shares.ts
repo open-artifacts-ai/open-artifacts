@@ -22,7 +22,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
-import { capOf, isCommenterRole, orgCan } from "../auth/policy.js";
+import { capOf, isCommenterRole, isGuestRole, orgCan } from "../auth/policy.js";
 import { isSealedKind } from "../auth/sealed.js";
 import { isTeammateRow } from "../auth/teammates.js";
 import { featuresOf, scopedPlan } from "../billing/features.js";
@@ -156,11 +156,8 @@ function shareRightFrag(
 ): Frag {
   const r = roleRankQuery(env, who, spaceId);
   const rank: Frag = { sql: r.sql, params: r.params };
-  const guestOk = authConfig(env).guestsReadOnly
-    ? "and au.role <> 'guest'"
-    : "";
   const actor = q`exists (select 1 from users au where au.id = ${userId} and au.status = 'active'
-    and au.restricted_manual = 0 and au.restricted_sync = 0 ${rawFrag(guestOk)})`;
+    and au.restricted_manual = 0 and au.restricted_sync = 0 and au.role <> 'guest')`;
   return q`(${actor} and ((exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'personal' and sp.deleted_at is null) and ${spaceId} = ${userId})
     or (exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'shared' and sp.deleted_at is null) and ${rank} >= 3)))`;
 }
@@ -193,7 +190,8 @@ async function authorizeFolderShare(
   const cap = capOfCaller(who);
   if (access.personal) {
     if (access.folder.spaceId !== user.id) throw ownerOnly();
-    if (cap !== null && cap !== "plan") throw ownerOnly();
+    if (isGuestRole(user.role) || (cap !== null && cap !== "plan"))
+      throw ownerOnly();
   } else {
     const r = roleRankQuery(env, who, access.folder.spaceId);
     const row = await env.DB.prepare(`select ${r.sql} as rank`)

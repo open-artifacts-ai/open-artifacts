@@ -1,0 +1,13 @@
+{
+  "compatibility": "additive",
+  "tests": "Migration 0130 tests upgrade populated SQLite, dedicated and workspace databases and check that nothing else changes. Proposal, distill and tool tests cover flag-off 404 on hosted and self-hosted installs, owner isolation, browser-only review, exactly-once approval, and credit limits.",
+  "changes": [
+    "add migrations 0130_memory_proposals.sql",
+    "add routes GET /api/v1/memory/proposals",
+    "add routes PATCH /api/v1/memory/proposals/:id",
+    "add routes POST /api/v1/memory/proposals",
+    "add routes POST /api/v1/memory/proposals/distill",
+    "add routes POST /api/v1/memory/proposals/review",
+    "add runtimeFlags onboarding.context_bootstrap"
+  ]
+}

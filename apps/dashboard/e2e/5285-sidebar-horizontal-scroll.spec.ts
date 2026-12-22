@@ -211,7 +211,7 @@ for (const { mode, query, width, height, theme } of MATRIX) {
     });
     const page = await ctx.newPage();
     await installDesktopBridge(page);
-    const url = `/?${query}flags=folders.enabled=true,desktop.app=true,desktop.local_sync=true`;
+    const url = `/?${query}folders=1&flags=desktop.app=true,desktop.local_sync=true`;
     await page.goto(url);
     await expect(
       page.getByRole("heading", { level: 1, name: "Library" }),
@@ -328,9 +328,7 @@ for (const width of [1280, 390] as const) {
       };
     });
 
-    await page.goto(
-      "/?hosted=1&flags=folders.enabled=true,library.dnd_context_menu=true",
-    );
+    await page.goto("/?hosted=1&folders=1");
     await expect(
       page.getByRole("heading", { level: 1, name: "Library" }),
     ).toBeVisible();

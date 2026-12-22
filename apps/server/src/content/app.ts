@@ -6,7 +6,6 @@ import {
   imageKind,
   isId,
   normalizePath,
-  PDF_EXPORT_FLAG,
   REACT_RUNTIME_FLAG,
   type Role,
   viewerPath,
@@ -334,18 +333,6 @@ const contentExecCtx = (c: Context<CEnv>) => {
   }
 };
 
-async function isPrintCssEnabled(
-  c: Context<CEnv>,
-  viewer: ContentViewer | null,
-): Promise<boolean> {
-  const flags = await runtimeFlags(
-    c.env,
-    { id: viewer?.uid ?? "anon", role: "guest", email: "" },
-    contentExecCtx(c),
-  );
-  return flags[PDF_EXPORT_FLAG];
-}
-
 /** #4263: `artifacts.react_runtime`, which also lets Markdown show raster data: images. */
 async function isReactRuntimeOn(
   c: Context<CEnv>,
@@ -371,7 +358,6 @@ function renderPage(
   entry: string,
   format: Format,
   language: string | null,
-  printCss = false,
   origin = "",
   dataImages = false,
 ) {
@@ -392,7 +378,7 @@ function renderPage(
 <meta name="oa-entry" content="${esc(entry)}">
 <meta name="oa-format" content="${esc(format)}">
 <meta name="oa-language" content="${esc(language ?? "")}">
-${dataImages ? '<meta name="oa-data-images" content="1">\n' : ""}${imageMeta}${runtimeTag}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
+${dataImages ? '<meta name="oa-data-images" content="1">\n' : ""}${imageMeta}${runtimeTag}${PRINT_STYLE_TAG}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
 </head><body></body></html>
 `;
 }
@@ -476,20 +462,14 @@ async function serveFile(
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
     let oa: Oa;
-    let printCss: boolean;
     try {
-      [oa, printCss] = await Promise.all([
-        loadOa(c.env),
-        isPrintCssEnabled(c, viewer),
-      ]);
+      oa = await loadOa(c.env);
     } catch (err) {
       await obj.body?.cancel().catch(() => {});
       throw err;
     }
     const runtimeTag = runtimeTagFor(oa, appOrigin(c.env));
-    const headTag = printCss
-      ? `${runtimeTag ?? ""}${PRINT_STYLE_TAG}`
-      : runtimeTag;
+    const headTag = `${runtimeTag ?? ""}${PRINT_STYLE_TAG}`;
     return injectRuntime(new Response(obj.body, { headers }), headTag);
   }
   headers.set("Accept-Ranges", "bytes");
@@ -667,9 +647,8 @@ async function serve(
     return serveFile(c, e, cache, e.contentType, mode === "dl", false, viewer);
   }
   if (format !== "html" && format !== "design" && format !== "slides") {
-    const [oa, printCss, dataImages] = await Promise.all([
+    const [oa, dataImages] = await Promise.all([
       loadOa(c.env),
-      isPrintCssEnabled(c, viewer),
       isReactRuntimeOn(c, viewer),
     ]);
     const page = renderPage(
@@ -677,7 +656,6 @@ async function serve(
       data.entry,
       format,
       data.language,
-      printCss,
       appOrigin(c.env),
       format === "markdown" && dataImages,
     );

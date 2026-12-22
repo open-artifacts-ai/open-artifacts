@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Older snapshots default ai.member_credits to false. Billing and hosted turn tests cover pooled and personal limits, consented shares, unassigned funds, concurrent holds, expiry, flag outages, plan changes and self-hosted bypass.",
+  "changes": ["add runtimeFlags ai.member_credits"]
+}

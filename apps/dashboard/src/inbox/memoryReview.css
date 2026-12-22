@@ -1,0 +1,72 @@
+.oa-memory-review {
+  max-width: 356px;
+  border-radius: 9px;
+}
+.oa-memory-review .target {
+  background: var(--tint);
+}
+
+@media (max-width: 700px) {
+  .oa-memory-review {
+    padding: 13px;
+    max-width: 362px;
+  }
+}
+.oa-memory-review footer button::after {
+  border-radius: 6px;
+}
+.oa-memory-review .label {
+  overflow-wrap: anywhere;
+}
+.oa-memory-review .change small {
+  display: block;
+  color: var(--muted);
+  margin: 5px 0 1px;
+}
+.oa-memory-review .change code {
+  color: var(--oa-text);
+  display: block;
+  font:
+    12px / 1.45 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.oa-memory-review .change .word {
+  padding: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: block;
+}
+.oa-memory-review .change > div {
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.oa-memory-review .change .word:last-child {
+  border-inline-start: 2px solid var(--oa-text-muted);
+  padding-inline-start: 8px;
+}
+.oa-memory-review .summary .record code {
+  display: block;
+  font:
+    12px / 1.48 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  unicode-bidi: isolate;
+}
+.oa-memory-review .summary .record pre {
+  overflow: visible;
+  max-height: none;
+}
+
+.oa-memory-review .linkValue :is(b, em) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+.oa-memory-review .linkValue em {
+  font-style: normal;
+  color: var(--oa-text-muted);
+}

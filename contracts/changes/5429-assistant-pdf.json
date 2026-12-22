@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Assistant PDF export tests cover signed-in delivery, other readers, receipt scope, revocation and each disabled flag. The authorization matrix distinguishes a missing receipt from a policy refusal.",
+  "changes": ["add routes GET /api/v1/ai/pdf/:id"]
+}

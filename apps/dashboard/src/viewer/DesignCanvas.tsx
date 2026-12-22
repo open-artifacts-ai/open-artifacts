@@ -82,6 +82,7 @@ import { apiFetch } from "../api/dashboardBuild";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
+import { useAskAgentChoice } from "./askAgentSelection";
 import { type FramePosition, pinNumberOf } from "./comments/model";
 import type { CommentsApi } from "./comments/useComments";
 import {
@@ -541,6 +542,10 @@ export function DesignCanvas({
     )?.id;
   const askBoard =
     artboards.find(({ id }) => id === selectedArtboard) ?? artboards[0];
+  const askSelection = useAskAgentChoice(
+    artifactId,
+    comments.canMention && !comments.guest,
+  );
   const askAllowed =
     htmlEnabled &&
     editable &&
@@ -3469,7 +3474,7 @@ export function DesignCanvas({
                       </label>
                       <select
                         id={`${propertyIds}-align`}
-                        className="h-[30px] rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)] max-[767px]:min-h-11 [@media(pointer:coarse)]:min-h-11"
+                        className="h-[30px] rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]"
                         value=""
                         onChange={(event) => {
                           const [axis, edge] = event.currentTarget.value.split(
@@ -4184,6 +4189,7 @@ export function DesignCanvas({
         )}
         {askAllowed && askAnchor && (
           <DesignAskComposer
+            selection={askSelection}
             artifactId={artifactId}
             guest={comments.guest}
             canMention={comments.canMention}

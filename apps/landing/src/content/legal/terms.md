@@ -57,7 +57,7 @@ We may remove content or suspend access that breaks these rules, or that puts th
 
 ## Plans and payment
 
-- **Solo:** free for 30 days with no card needed, then $1 a month or $10 a year.
+- **Solo:** free for 30 days with no card needed, then $5 a month or $50 a year.
 - **Team:** $10 per creator per month, or $100 per creator per year, with a 30-day free trial that starts the first time you invite someone.
 - **Business:** $25 per creator per month, or $250 per creator per year. Contact us to start.
 
@@ -81,7 +81,7 @@ On monthly Team, each renewal charges for the number of creators you had the mon
 
 ## Privacy
 
-Our [Privacy Policy](/privacy/) explains what data we collect and how we use it, including data from Google.
+Our [Privacy Policy](/privacy/) explains what data we collect and how we use it, including data from Google. For paid hosted plans (Solo, Team, and Business), our [Data Processing Addendum](/dpa/) forms part of these terms.
 
 ## Ending your use
 

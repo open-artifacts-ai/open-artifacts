@@ -381,6 +381,39 @@ describe("StreamHub (#1315 tag v6, shipped unbound in 0.372.3)", () => {
   }
 });
 
+describe("AssistantAgent (#1315 tag v7, step 2)", () => {
+  const read = (f: string) =>
+    JSON.parse(strip(readFileSync(join(root, "apps/server", f), "utf8")));
+  for (const [name, c] of [
+    ["staging", env],
+    ["template", read("wrangler.template.jsonc")],
+    ["test", read("wrangler.test.jsonc")],
+  ] as const) {
+    it(`${name}: migrates AssistantAgent after v6 and binds it`, () => {
+      expect(c.migrations[5].tag).toBe("v6");
+      expect(c.migrations[6]).toEqual({
+        tag: "v7",
+        new_sqlite_classes: ["AssistantAgent"],
+      });
+      expect(c.durable_objects.bindings).toContainEqual({
+        name: "ASSISTANT_AGENT",
+        class_name: "AssistantAgent",
+      });
+    });
+    it(`${name}: no migration deletes, renames or transfers AssistantAgent`, () => {
+      for (const m of c.migrations as Record<string, unknown>[])
+        for (const k of [
+          "deleted_classes",
+          "renamed_classes",
+          "transferred_classes",
+        ])
+          expect(JSON.stringify(m[k] ?? []), `${m.tag} ${k}`).not.toContain(
+            "AssistantAgent",
+          );
+    });
+  }
+});
+
 describe("DOCS_PREVIEW is an unsupported preview", () => {
   // A plain runtime var that opens doc creation (docCreationOpen), also in a
   // release bundle. This repo's public configs and setup steps must not set it

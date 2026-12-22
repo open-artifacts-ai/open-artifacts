@@ -1,7 +1,15 @@
-import type { Member, SystemAskAnswerBody } from "@oa/shared";
+import {
+  AI_CONNECTORS_FLAG,
+  type Member,
+  type SystemAskAnswerBody,
+} from "@oa/shared";
 import type { z } from "zod";
-import { type SystemRow, systemRef } from "../db/system-asks.js";
+import { assistant } from "../ai/assistant-stub.js";
+import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
+import { type SystemRow, systemRef, systemRows } from "../db/system-asks.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { readHeldAskStates } from "../page-reads/index.js";
 import { allow, notNow } from "./agent-requests.js";
@@ -15,22 +23,33 @@ import {
   viewBusLinkProposal,
   viewBusReachProposal,
 } from "./bus.js";
+import { applyInstanceConfigOperation } from "./instance-config-apply.js";
 import {
   decideStreamKeyRequest,
   REQUEST_TTL_MS,
   streamRequests,
 } from "./stream-key-approval.js";
 import {
+  accessPayload,
+  askChangePayload,
+  attachmentPayload,
   busBinding,
+  configChangePayload,
   heldBinding,
   heldPayload,
+  memoryForgetPayload,
   reachLinkPayload,
+  recordPayload,
+  restorePayload,
   roleBinding,
   rolePayload,
   sameCard,
+  signaturePayload,
   streamBinding,
   streamPayload,
   systemId,
+  trashPayload,
+  undoPayload,
 } from "./system-ask-bindings.js";
 
 // Original browser pages need the hub's detailed refusal or success copy.
@@ -178,6 +197,158 @@ const held: Handler<z.infer<typeof heldPayload>, SystemContext> = async (
   return result;
 };
 
+const configChange: Handler<
+  z.infer<typeof configChangePayload>,
+  SystemContext
+> = async (env, c, e, pick) => {
+  if (pick === e.cancelOptionId) {
+    return { rejected: true, operation: e.payload.operation };
+  }
+  if (e.payload.connectorOp) {
+    const op = e.payload.connectorOp;
+    const flags = await runtimeFlags(env, c.user, undefined, {
+      allowStale: false,
+    });
+    if (!flags[AI_CONNECTORS_FLAG]) {
+      throw new ApiError(
+        "not_found",
+        "Connectors are not enabled on this instance.",
+      );
+    }
+    const caller = callerOf(c.user);
+    if (
+      !orgCan(c.user, "mcp.connect", {
+        cap: capOfCaller(caller),
+        suspended: suspendedMember(c.user),
+      })
+    ) {
+      throw new ApiError(
+        "forbidden",
+        "You do not have permission to manage connectors.",
+      );
+    }
+    if (!env.ASSISTANT_AGENT) {
+      throw new ApiError(
+        "ai_unavailable",
+        "Connectors are currently unavailable.",
+      );
+    }
+    const stub = assistant(env, c.user.id);
+    if (op.action === "start_oauth") {
+      const res = await stub.manage({
+        op: "start",
+        input: {
+          ...(op.presetId ? { presetId: op.presetId } : {}),
+          ...(op.connectorId ? { connectorId: op.connectorId } : {}),
+          ...(op.serverUrl ? { serverUrl: op.serverUrl } : {}),
+          ...(op.name ? { name: op.name } : {}),
+          ...(op.returnTo ? { returnTo: op.returnTo } : {}),
+        },
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      const flow = (res.data ?? {}) as { authorizeUrl?: string };
+      return {
+        applied: true,
+        status: "awaiting_browser_oauth",
+        authorizeUrl: flow.authorizeUrl ?? null,
+      };
+    }
+    if (!op.connectorId) conflict();
+    if (op.action === "disconnect") {
+      const res = await stub.manage({ op: "delete", id: op.connectorId });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    if (op.assistantKey !== undefined && op.enabled !== undefined) {
+      const res = await stub.manage({
+        op: "attach",
+        id: op.connectorId,
+        key: op.assistantKey,
+        enabled: op.enabled,
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    if (op.writePolicy !== undefined) {
+      const res = await stub.manage({
+        op: "patch",
+        id: op.connectorId,
+        input: { writePolicy: op.writePolicy },
+      });
+      if (res.error) throw new ApiError(res.error.code, res.error.message);
+      return { applied: true, connector: res.data };
+    }
+    conflict();
+  }
+  const applied = await applyInstanceConfigOperation(
+    env,
+    c.user,
+    e.payload.operation,
+    e.payload.targetId,
+    e.payload.patch,
+  );
+  return { applied: true, operation: e.payload.operation, result: applied };
+};
+
+function privatePageEffect<
+  P extends
+    | z.infer<typeof restorePayload>
+    | z.infer<typeof undoPayload>
+    | z.infer<typeof signaturePayload>
+    | z.infer<typeof accessPayload>
+    | z.infer<typeof trashPayload>
+    | z.infer<typeof attachmentPayload>
+    | z.infer<typeof askChangePayload>
+    | z.infer<typeof recordPayload>,
+>(schema: z.ZodType<P>) {
+  return systemEffect(
+    schema,
+    async (env, actor, p) => {
+      const id = systemId(p);
+      const row = (await systemRows(env, actor, [id])).get(id);
+      if (row) return { card: row };
+    },
+    async (env, c, e, pick) => {
+      if (pick === e.cancelOptionId) return { state: "cancelled" };
+      const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
+      if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
+        conflict();
+      if (row.kind === "assistant_access") {
+        const { executeApprovedAccess } = await import("../ai/access.js");
+        return executeApprovedAccess(env, c.user, row);
+      }
+      if (row.kind === "assistant_trash") {
+        const { executeApprovedTrash } = await import("../ai/trash.js");
+        return executeApprovedTrash(env, c.user, row);
+      }
+      if (row.kind === "assistant_signature") {
+        const { executeApprovedSignature } = await import("../ai/signature.js");
+        return executeApprovedSignature(env, c.user, row);
+      }
+      if (row.kind === "assistant_attachment") {
+        const { executeApprovedAttachment } = await import(
+          "../ai/attachment.js"
+        );
+        return executeApprovedAttachment(env, c.user, row);
+      }
+      if (row.kind === "assistant_ask_change") {
+        const { executeApprovedAskChange } = await import(
+          "../ai/ask-change.js"
+        );
+        return executeApprovedAskChange(env, c.user, row);
+      }
+      if (row.kind === "assistant_record_delete") {
+        const { executeApprovedRemoval } = await import(
+          "../ai/record-delete.js"
+        );
+        return executeApprovedRemoval(env, c.user, row);
+      }
+      const { executeApprovedRestore } = await import("../ai/restore.js");
+      return executeApprovedRestore(env, c.user, row);
+    },
+  );
+}
+
 export const systemEffects = {
   stream_key_mint: systemEffect(
     streamPayload,
@@ -253,5 +424,38 @@ export const systemEffects = {
       if (r) return { card: await heldBinding(actor, r) };
     },
     held,
+  ),
+  assistant_version_restore: privatePageEffect(restorePayload),
+  assistant_design_undo: privatePageEffect(undoPayload),
+  assistant_record_delete: privatePageEffect(recordPayload),
+  assistant_signature: privatePageEffect(signaturePayload),
+  assistant_access: privatePageEffect(accessPayload),
+  assistant_trash: privatePageEffect(trashPayload),
+  assistant_attachment: privatePageEffect(attachmentPayload),
+  assistant_ask_change: privatePageEffect(askChangePayload),
+  assistant_memory_forget: systemEffect(
+    memoryForgetPayload,
+    async (env, actor, p) => {
+      const id = systemId(p);
+      const row = (await systemRows(env, actor, [id])).get(id);
+      if (row) return { card: row };
+    },
+    async (env, c, e, pick) => {
+      if (pick === e.cancelOptionId) return { state: "cancelled" };
+      const row = (await systemRows(env, c.user.id, [e.id])).get(e.id);
+      if (row?.status !== "committed" || row.payloadJson !== e.payloadJson)
+        conflict();
+      const { executeApprovedForget } = await import("../ai/memory-forget.js");
+      return { state: await executeApprovedForget(env, c.user, row) };
+    },
+  ),
+  instance_config_change: systemEffect(
+    configChangePayload,
+    async (env, actor, p) => {
+      const id = systemId(p);
+      const row = (await systemRows(env, actor, [id])).get(id);
+      if (row) return { card: row };
+    },
+    configChange,
   ),
 };

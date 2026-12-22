@@ -1,4 +1,5 @@
 import {
+  MCP_INSTANCE_CONFIG_FLAG,
   type Member,
   RATE_PREFIX,
   STREAMS_FLAG,
@@ -12,6 +13,7 @@ import { freshReauth, requireFreshReauth } from "../auth/reauth.js";
 import { busConfigCap } from "../bus/cap.js";
 import { overLimit } from "../bus/rate-limit.js";
 import {
+  beginPrivateEffect,
   finishSystemAnswer,
   insertSystemAsks,
   reserveSystemAnswer,
@@ -27,6 +29,7 @@ import { receiverCanOpen } from "./agent-requests.js";
 import { checkEffectExpiry, conflict, replay } from "./ask-effect-registry.js";
 import { AskEffectRegistry } from "./ask-effects.js";
 import { busOn } from "./bus.js";
+import { systemAskChallenge, verifySystemAskPick } from "./passkeys.js";
 import {
   payloadOf,
   sameCard,
@@ -84,6 +87,40 @@ async function authorize(
   const p = payloadOf(row);
   if (p.source === "held") {
     if (!(await receiverCanOpen(c.env, user.id, p.artifactId))) missing();
+  } else if (p.source === "access") {
+    const { canReviewAccess } = await import("../ai/access.js");
+    if (!(await canReviewAccess(c.env, user, p))) missing();
+  } else if (p.source === "trash") {
+    const { canReviewTrash } = await import("../ai/trash.js");
+    if (!(await canReviewTrash(c.env, user, p))) missing();
+  } else if (p.source === "signature") {
+    const { canReviewSignature } = await import("../ai/signature.js");
+    if (!(await canReviewSignature(c.env, user, p))) missing();
+  } else if (p.source === "attachment") {
+    const { canReviewAttachment } = await import("../ai/attachment.js");
+    if (!(await canReviewAttachment(c.env, user, p))) missing();
+  } else if (p.source === "ask_change") {
+    const { canReviewAskChange } = await import("../ai/ask-change.js");
+    if (!(await canReviewAskChange(c.env, user, p))) missing();
+  } else if (p.source === "record") {
+    const { canReviewRecord } = await import("../ai/record-delete.js");
+    if (!(await canReviewRecord(c.env, user, p))) missing();
+  } else if (p.source === "restore" || p.source === "undo") {
+    const { canReviewRestore } = await import("../ai/restore.js");
+    if (!(await canReviewRestore(c.env, user, p))) missing();
+  } else if (p.source === "forget") {
+    const { forgetAvailable } = await import("../ai/memory-forget.js");
+    if (
+      !forgetAvailable(
+        await runtimeFlags(c.env, user, undefined, { allowStale: false }),
+      )
+    )
+      missing();
+  } else if (p.source === "config") {
+    const flags = await runtimeFlags(c.env, user, undefined, {
+      allowStale: false,
+    });
+    if (!flags[MCP_INSTANCE_CONFIG_FLAG]) missing();
   } else {
     if (!busOn(c.env)) missing();
     if (write) busConfigCap(user);
@@ -107,6 +144,18 @@ export async function getSystemAsk(c: RequestContext, id: string) {
   const row = await current(c, user, id);
   await authorize(c, user, row, false);
   const card = systemCard(row, user);
+  if (
+    card.memoryReview?.state === "expired" ||
+    card.restoreReview?.state === "expired" ||
+    card.undoReview?.state === "expired" ||
+    card.accessReview?.state === "expired" ||
+    card.trashReview?.state === "expired" ||
+    card.signatureReview?.state === "expired" ||
+    card.attachmentReview?.state === "expired" ||
+    card.askReview?.state === "expired" ||
+    card.recordReview?.state === "expired"
+  )
+    return card;
   if (row.status === "expired") missing();
   if (row.status === "pending") {
     if (row.expiresAt <= Date.now()) missing();
@@ -114,6 +163,36 @@ export async function getSystemAsk(c: RequestContext, id: string) {
     if (!source || source.decided) missing();
   }
   return card;
+}
+
+export async function challengeSystemAsk(
+  c: RequestContext,
+  id: string,
+  optionId: string,
+) {
+  const user = await systemActor(c);
+  const row = await current(c, user, id);
+  await authorize(c, user, row, true);
+  const card = systemCard(row, user);
+  if (card.ask.confirm !== "passkey") {
+    throw new ApiError(
+      "bad_request",
+      "This confirmation does not require a passkey.",
+    );
+  }
+  if (optionId !== row.confirmOptionId) {
+    throw new ApiError(
+      "bad_request",
+      "Passkey verification is only required for the approval option.",
+    );
+  }
+  if (row.status !== "pending" || row.expiresAt <= Date.now()) {
+    throw new ApiError(
+      "preview_stale",
+      "This confirmation has expired. Request a fresh proposal.",
+    );
+  }
+  return systemAskChallenge(c.env, user.id, id, optionId);
 }
 
 /** Shared interactive answer for the API, legacy browser forms and Inbox
@@ -137,7 +216,19 @@ export async function answerSystemAsk(
   const p = legacy ? payloadOf(row) : await authorize(c, user, row, true);
   // Keep the original routes' own checks. An API answer must not give
   // the same person another key or bus write budget.
-  if (!legacy && p.source !== "held") {
+  if (
+    !legacy &&
+    p.source !== "held" &&
+    p.source !== "forget" &&
+    p.source !== "restore" &&
+    p.source !== "undo" &&
+    p.source !== "record" &&
+    p.source !== "access" &&
+    p.source !== "trash" &&
+    p.source !== "signature" &&
+    p.source !== "attachment" &&
+    p.source !== "ask_change"
+  ) {
     const key =
       p.source === "stream"
         ? RATE_PREFIX.busStreamApprove
@@ -156,9 +247,22 @@ export async function answerSystemAsk(
     (body.label !== undefined && (p.source !== "stream" || bound.cancelling))
   )
     throw new ApiError("bad_request", "Invalid input for this option.");
+  // Strictly enforce real WebAuthn passkey verification before executing any
+  // confirm: "passkey" SystemAsk approval (#5431). Plain answers fail closed.
+  const requiresPasskey = card.ask.confirm === "passkey" && !bound.cancelling;
+  if (
+    requiresPasskey &&
+    (body.assertion === undefined || body.assertion === null)
+  ) {
+    throw new ApiError(
+      "passkey_required",
+      "Passkey verification is required to confirm this change.",
+    );
+  }
   // A changed selection, scope, expiry or label is not an identical retry.
   // Never cache hashes of the comments themselves or a passkey assertion.
-  const intent = await sha256Hex(JSON.stringify(body));
+  const { assertion, ...intentBody } = body;
+  const intent = await sha256Hex(JSON.stringify(intentBody));
   const cached = (r: SystemRow) => {
     if (
       !sameCard(row, r) ||
@@ -186,6 +290,78 @@ export async function answerSystemAsk(
     const source = legacy ? undefined : await entry.source(c.env, row, body);
     if (!legacy && !source) conflict();
     if (source?.decided && source.decided.optionId !== pick) conflict();
+    if (!source?.decided && requiresPasskey) {
+      await verifySystemAskPick(c.env, user.id, id, pick, assertion, now);
+    }
+    if (
+      (p.source === "forget" ||
+        p.source === "restore" ||
+        p.source === "undo" ||
+        p.source === "access" ||
+        p.source === "trash" ||
+        p.source === "signature" ||
+        p.source === "attachment" ||
+        p.source === "record" ||
+        p.source === "ask_change") &&
+      !bound.cancelling
+    ) {
+      if (legacy || source?.decided) conflict();
+      if (!p.passkey) {
+        const check =
+          p.source === "access"
+            ? (await import("../ai/access.js")).verifyAccess
+            : p.source === "restore" ||
+                p.source === "undo" ||
+                p.source === "trash" ||
+                p.source === "signature" ||
+                p.source === "attachment" ||
+                p.source === "record" ||
+                p.source === "ask_change"
+              ? (await import("../ai/restore.js")).verifyRestore
+              : (await import("../ai/memory-forget.js")).needsVerification;
+        if (await check(c.env, user)) conflict();
+      }
+      await checkEffectExpiry(c.env, row, Date.now());
+      const finish = await beginPrivateEffect(c.env, row, token, intent);
+      if (!finish) conflict();
+      // The answer is final before dispatch. If execution loses its reply,
+      // return an uncertain receipt and never issue the operation again.
+      const result: Record<string, unknown> = await bound
+        .run(c.env, ctx)
+        .catch(() => ({ state: "unknown" }));
+      const state =
+        result.state === "completed" || result.state === "changed"
+          ? result.state
+          : "unknown";
+      const version =
+        (p.source === "restore" || p.source === "undo") &&
+        state === "completed" &&
+        typeof result.version === "number"
+          ? result.version
+          : undefined;
+      await finish(
+        state,
+        version,
+        p.source === "trash" &&
+          state === "completed" &&
+          typeof result.purgeAt === "string"
+          ? result.purgeAt
+          : undefined,
+      );
+      const updated = await current(c, user, id);
+      if (
+        p.source === "restore" ||
+        p.source === "undo" ||
+        p.source === "access" ||
+        p.source === "trash" ||
+        p.source === "signature" ||
+        p.source === "attachment" ||
+        p.source === "record" ||
+        p.source === "ask_change"
+      )
+        await authorize(c, user, updated, false);
+      return cached(updated);
+    }
     const result = source?.decided?.result ?? (await bound.run(c.env, ctx));
     if (ctx.deferred) {
       await finishSystemAnswer(c.env, row, token);

@@ -99,7 +99,7 @@ describe("follow frames (BUS_CAPS.follow)", () => {
     expect(s.ok.caps).toContain("follow");
   });
 
-  it.each(["kimi-work", "gemini-cli"] as const)(
+  it.each(["kimi-work", "kimi-code", "gemini-cli"] as const)(
     "delivers another member's comment notice to the registered %s process (#4186)",
     async (kind) => {
       const s = await setup(

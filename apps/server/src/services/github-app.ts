@@ -805,7 +805,7 @@ async function persistGithubAppPermissions(
       }
     } finally {
       // Preserve suspensions discovered before an error or permission refusal.
-      // The full installation window costs the same two writes as one repo.
+      // The full installation window costs the same three writes as one repo.
       if (suspended.size > 0) {
         const snapshot = JSON.stringify(
           repos.filter(({ installationId }) => suspended.has(installationId)),

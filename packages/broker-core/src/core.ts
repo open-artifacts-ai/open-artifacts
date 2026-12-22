@@ -87,6 +87,11 @@ export type BrokerState = {
    * differs. It lives in the MACed state, so the broker stays stateless.
    */
   u?: string;
+  /**
+   * Connector OAuth relay (#5474): the S256 PKCE code challenge from authorize,
+   * verified directly against s256(verifier) at redeem.
+   */
+  c?: string;
 };
 
 const macInput = (domain: string | undefined, p: string) =>
@@ -144,6 +149,7 @@ export async function verifyState(
     )
       return null;
     if (st.u !== undefined && typeof st.u !== "string") return null;
+    if (st.c !== undefined && typeof st.c !== "string") return null;
     return typeof st.exp === "number" ? st : null;
   } catch {
     return null;

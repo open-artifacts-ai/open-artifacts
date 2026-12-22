@@ -85,8 +85,8 @@ function Marked({ text, q }: { text: string; q: string }) {
   return out;
 }
 
-/** Row actions: 44px tall on phones. */
-const ACTION = `${LINK_BTN} max-[600px]:h-11`;
+/** Row actions: 28px faces on phones with 44px transparent vertical touch targets. */
+const ACTION = `${LINK_BTN} oa-touch-hit max-[600px]:h-7 [--oa-touch-inset-y:-9px]`;
 
 export function Versions({
   artifact,
@@ -397,7 +397,7 @@ export function Versions({
                     </button>
                     {/* Viewing Current: nothing to do from its row. */}
                     {viewed && !current && (
-                      <div className="flex flex-wrap gap-1.5 px-2.5 pb-2">
+                      <div className="flex flex-wrap gap-1.5 px-2.5 pb-2 max-[600px]:gap-y-4 max-[600px]:pb-2.5">
                         <ShButton
                           asChild
                           variant="outline"
@@ -424,7 +424,7 @@ export function Versions({
                           <ShButton
                             variant="outline"
                             size="xs"
-                            className={`${SM} max-[600px]:h-11`}
+                            className={`${SM} oa-touch-hit max-[600px]:h-7 [--oa-touch-inset-y:-9px]`}
                             disabled={isDoc && docRestore.pending}
                             onClick={() =>
                               isDoc
@@ -460,7 +460,7 @@ export function Versions({
             <ShButton
               variant="ghost"
               size="xs"
-              className={`${SM} text-[var(--oa-accent-fg)] max-[600px]:h-11`}
+              className={`${SM} oa-touch-hit text-[var(--oa-accent-fg)] max-[600px]:h-7 [--oa-touch-inset-y:-8px]`}
               disabled={q.isFetchingNextPage}
               onClick={() => void q.fetchNextPage()}
             >

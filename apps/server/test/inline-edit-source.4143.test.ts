@@ -225,13 +225,14 @@ describe("inline edit source escape hatch (#4143 slice 4)", () => {
     );
     expect(commenterRes.status).toBe(403);
 
-    const guestRes = await sendReq(
-      ON_ENV,
+    // Hosted (HOSTED=1): guest with editor share stays read-only (403/404).
+    const hostedGuestRes = await sendReq(
+      { ...ON_ENV, HOSTED: "1" },
       R.inlineEditSource(id),
       guest.cookie,
       { method: "POST", body },
     );
-    expect([403, 404]).toContain(guestRes.status);
+    expect([403, 404]).toContain(hostedGuestRes.status);
 
     const roPatRes = await sendReq(
       ON_ENV,
@@ -261,6 +262,22 @@ describe("inline edit source escape hatch (#4143 slice 4)", () => {
       { method: "POST", body },
     );
     expect(editorRes.status).toBe(201);
+
+    // Self-hosted (#5619): guest with explicit Editor share succeeds (201).
+    const selfHostedGuestRes = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      guest.cookie,
+      {
+        method: "POST",
+        body: {
+          ...body,
+          editSessionId: "ies-acl-guest-1",
+          expectedVersion: 2,
+        },
+      },
+    );
+    expect(selfHostedGuestRes.status).toBe(201);
   });
 
   it("saves multi-file HTML bundle edits, preserves untouched files, and coalesces within a session", async () => {

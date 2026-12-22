@@ -48,6 +48,7 @@ import {
   spaceExpected,
   TRAITS,
   type Traits,
+  traitsFor,
 } from "./authz/expect.ts";
 import {
   BASE,
@@ -207,7 +208,7 @@ it("presenter notes read the private version payload only for an editor", async 
     notes: { cover: "Private authz presenter note" },
   });
   expect((await read("spaceViewer")).status).toBe(404);
-  expect((await read("guestMappedEditor")).status).toBe(404);
+  expect((await read("guestMappedEditor")).status).toBe(HOSTED_RUN ? 404 : 200);
   expect((await read("restrictedContractor")).status).toBe(404);
   expect((await read("anonymous")).status).toBe(404);
   expect((await read("spaceEditor", 99)).status).toBe(404);
@@ -271,7 +272,11 @@ describe("coverage (derived from the router and the registries)", () => {
   ] as const)(
     "CAPPED_WRITES matches readOnlyCap for %s",
     async (who, writes) => {
-      const member = await getUser(env as never, w.users[who] as string);
+      const capEnv =
+        who === "guestShared"
+          ? ({ ...env, HOSTED: "1" } as never)
+          : (env as never);
+      const member = await getUser(capEnv, w.users[who] as string);
       if (!member) throw new Error("missing matrix caller");
       const app = new Hono<AppEnv>();
       app.use(async (c, next) => {
@@ -539,10 +544,23 @@ const STREAM_SURFACES = new Set([
 /** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
 const MEMORY_OFF = true;
 const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
-/** #4478: with memory.enabled off, the Always-on toggle route answers 404 to everyone. */
+/**
+ * With memory.enabled off these answer 404 to everyone: the Always-on toggle
+ * (#4478) and memory proposals (#5643; memory-proposals.5643.test.ts proves
+ * who may call them with memory on, hosted and self-hosted).
+ */
 const MEMORY_OFF_ROUTES = new Set([
+  "GET /api/v1/memory/proposals",
+  "POST /api/v1/memory/proposals",
+  "PATCH /api/v1/memory/proposals/:id",
+  "POST /api/v1/memory/proposals/review",
+  "POST /api/v1/memory/proposals/distill",
   "POST /api/v1/artifacts/:id/memory-always-on",
 ]);
+const MEMORY_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},memory.enabled=true`,
+};
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "PUT /api/v1/bus/send-keys/:name",
@@ -605,7 +623,9 @@ const want = (who: CallerName, s: Surface) => (art: ArtifactName) => {
     art,
     s.action,
     s.via,
-    bug?.via === s.via ? bug.traits : TRAITS[who],
+    bug?.via === s.via ? bug.traits : traitsFor(who, HOSTED_RUN),
+    "viewers",
+    HOSTED_RUN,
   );
 };
 
@@ -734,7 +754,16 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
         const { got, exp } = await row(
           s,
           w.creds[who],
-          (art) => expected(who, art, s.action, s.via, TRAITS[who], "editors"),
+          (art) =>
+            expected(
+              who,
+              art,
+              s.action,
+              s.via,
+              traitsFor(who, HOSTED_RUN),
+              "editors",
+              HOSTED_RUN,
+            ),
           w.editorsOnly,
           true,
         );
@@ -752,6 +781,8 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
  * route while the bus is off (BUS_OFF_ROUTES).
  */
 const switchedOff = (route: string) => {
+  // GitHub Apps are self-hosted only. Exercise the deny for every hosted caller.
+  if (HOSTED_RUN && route.endsWith(" /api/v1/ai/github-reads")) return true;
   if (!HAS_SHARING_GATE && route.includes(" /api/v1/xshare/")) return true;
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
   if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
@@ -857,14 +888,17 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
   });
 });
 
-describe("personal connectors require a browser session", () => {
-  const routes = Object.keys(ROUTE_POLICY).filter((route) =>
-    route.includes(" /api/v1/ai/connectors"),
+describe("personal connectors and PDF receipts require a browser session", () => {
+  const routes = Object.keys(ROUTE_POLICY).filter(
+    (route) =>
+      route.includes(" /api/v1/ai/connectors") ||
+      route.includes(" /api/v1/ai/github-reads") ||
+      route.includes(" /api/v1/ai/pdf/"),
   );
   it.each(["PAT", "MCP OAuth"] as const)(
-    "refuses %s on every connector route",
+    "refuses %s on every connector, GitHub grant and private PDF route",
     async (kind) => {
-      expect(routes).toHaveLength(9);
+      expect(routes).toHaveLength(15);
       const email =
         kind === "PAT"
           ? "connectorpat@example.com"
@@ -885,6 +919,7 @@ describe("personal connectors require a browser session", () => {
               BASE +
                 path
                   .replace(":id", "test")
+                  .replace(":token", "probe_token_1234567890123456")
                   .replace(":assistantKey", "hosted%3Aassistant"),
               {
                 method,
@@ -1091,7 +1126,7 @@ describe("space writes (the service rules behind { user })", () => {
             got[who] = await s
               .probe(BASE, w.creds[who], t, io)
               .catch((e: Error) => `error: ${e.message}`);
-            exp[who] = spaceExpected(who, s.rule);
+            exp[who] = spaceExpected(who, s.rule, HOSTED_RUN);
           }),
         );
         expect(got).toEqual(exp);
@@ -1170,6 +1205,7 @@ async function probeCell(name: string) {
           org: target,
           space,
           contentBase: io.contentBase,
+          guestsReadOnly: HOSTED_RUN,
         }),
     },
   );
@@ -1577,16 +1613,18 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
   it.concurrent.each(routes.map((r) => [r]))("%s", async (route) => {
     const { who, path } = admitted(route);
     const [method] = route.split(" ");
-    const r = await io.fetch?.(
-      new Request(`${BASE}${path}`, {
-        method,
-        headers: {
-          cookie: w.creds[who].cookie as string,
-          "content-type": "application/json",
-        },
-        body: "{}",
-      }),
-    );
+    const req = new Request(`${BASE}${path}`, {
+      method,
+      headers: {
+        cookie: w.creds[who].cookie as string,
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    // Off, a policy-gated route answers 404 before it reads the header.
+    const r = MEMORY_OFF_ROUTES.has(route)
+      ? await fetchAndWait(worker as never, req, MEMORY_ON)
+      : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

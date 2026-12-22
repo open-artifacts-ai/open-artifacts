@@ -96,7 +96,7 @@ describe("share panel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add" }));
       await screen.findByRole("alert");
     }
-    // folders.enabled (GA) also GETs the inherited shares (?inherited=1).
+    // Folders also GET the inherited shares (?inherited=1).
     const puts = seen.filter(
       (u) => u.pathname === R.shares(OWNED) && !u.searchParams.has("inherited"),
     );
@@ -153,16 +153,36 @@ describe("share panel", () => {
       );
     const NOW = "Can only view for now";
 
+    const withGuestsReadOnly = () =>
+      server.use(
+        http.get("*/api/v1/me", () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            instance: {
+              ...fixtures.me.instance,
+              features: ["guests_read_only"],
+            },
+          }),
+        ),
+      );
+
     it.each([
       {
         email: "gus@elsewhere.test",
         guest: true,
+        guestsReadOnly: true,
         caption: "Editor once they join the team",
       },
-      { email: "dan@example.com", viewOnly: true, caption: NOW },
+      {
+        email: "dan@example.com",
+        viewOnly: true,
+        guestsReadOnly: false,
+        caption: NOW,
+      },
     ])(
       "keeps the full address, stored role and caption together for $email",
-      async ({ caption, ...share }) => {
+      async ({ caption, guestsReadOnly, ...share }) => {
+        if (guestsReadOnly) withGuestsReadOnly();
         rows([{ ...share, role: "editor" }]);
         mount(panel(OWNED));
         const address = await screen.findByTitle(share.email);
@@ -178,6 +198,14 @@ describe("share panel", () => {
       },
     );
 
+    it("self-hosted (no guests_read_only): a guest editor shows no view-only caption", async () => {
+      rows([{ email: "gus@elsewhere.test", role: "editor", guest: true }]);
+      mount(panel(OWNED));
+      await screen.findByTitle("gus@elsewhere.test");
+      expect(screen.queryByText("Editor once they join the team")).toBeNull();
+      expect(screen.queryByText(NOW)).toBeNull();
+    });
+
     it("a viewer share: no line", async () => {
       rows([{ email: "dan@example.com", role: "viewer", viewOnly: true }]);
       mount(panel(OWNED));
@@ -185,7 +213,8 @@ describe("share panel", () => {
       expect(screen.queryByText(NOW)).toBeNull();
     });
 
-    it("a guest stays a guest when both are set", async () => {
+    it("a guest stays a guest when both are set (when guests_read_only is active)", async () => {
+      withGuestsReadOnly();
       rows([
         {
           email: "gus@elsewhere.test",

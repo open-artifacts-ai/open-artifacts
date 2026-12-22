@@ -63,7 +63,7 @@ it("spaces on: a guest with no artifacts has the menu, without the item", async 
 });
 
 it("the item stays after the notice is dismissed", async () => {
-  mountHosted("/settings/members", { selfHosted: true, guestOwners: 1 });
+  mountHosted("/settings/members", { guestOwners: 1, spaces: false });
   fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Got it" })).toBeNull(),
@@ -73,7 +73,7 @@ it("the item stays after the notice is dismissed", async () => {
 });
 
 it("no warning on Got it", async () => {
-  mountHosted("/settings/members", { selfHosted: true, guestOwners: 1 });
+  mountHosted("/settings/members", { guestOwners: 1, spaces: false });
   fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Got it" })).toBeNull(),

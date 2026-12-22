@@ -1,8 +1,11 @@
 // #2239: the keyboard and the action row, as helpers.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   focusField,
   growField,
+  KEYBOARD_ACCESSORY_CLEARANCE,
   keepCardClear,
   watchComposer,
 } from "../src/viewer/comments/CommentsBody";
@@ -12,6 +15,7 @@ import {
   onViewport,
   onViewportResize,
   sheetLift,
+  syncViewportVar,
   trackViewportVar,
   viewBottom,
   viewHeight,
@@ -237,6 +241,209 @@ describe("keeping the focused composer clear of the keyboard (#5016)", () => {
     const lift = document.documentElement.style.getPropertyValue("--oa-kb");
     stop();
     expect(lift).toBe(`${window.innerHeight - 410}px`);
+  });
+});
+
+describe("silent iOS viewport snap-back and single-thread keyboard clearance (#5658)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+  });
+
+  it("recovers --oa-kb, --oa-vv-top, and composer position when offsetTop pans then snaps back silently over 300ms", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("ResizeObserver", undefined);
+    vi.stubGlobal("innerHeight", 932);
+    const viewport = vv(932, 0);
+
+    const sheet = document.createElement("aside");
+    sheet.dataset.sheetHeight = "full";
+    sheet.dataset.shelfKeyboard = "open";
+    sheet.innerHTML = `<div class="shelf-comments" style="overflow-y:auto">
+      <div data-thread><div data-oa-composer><textarea></textarea><div data-oa-actions><button>Reply</button></div></div></div>
+    </div>`;
+    document.body.append(sheet);
+    const box = sheet.querySelector(".shelf-comments") as HTMLElement;
+    const field = sheet.querySelector("textarea") as HTMLTextAreaElement;
+    const composer = sheet.querySelector("[data-oa-composer]") as HTMLElement;
+
+    // Sheet top tracks --oa-vv-top + 16 (handle 20 + tabs 45 = 65 -> scroller top = vvTop + 81).
+    const vvTop = () =>
+      Number.parseFloat(
+        document.documentElement.style.getPropertyValue("--oa-vv-top") || "0",
+      );
+    const boxTop = () => vvTop() + 81;
+    box.getBoundingClientRect = () => new DOMRect(0, boxTop(), 430, 349);
+    const composerTop = () => boxTop() + 260 - box.scrollTop;
+    composer.getBoundingClientRect = () =>
+      new DOMRect(0, composerTop(), 380, 104);
+    field.getBoundingClientRect = () => new DOMRect(0, composerTop(), 380, 66);
+
+    const stopTrack = trackViewportVar();
+    field.focus();
+    const stopWatch = watchComposer(field);
+    const synced = vi.fn();
+    const offSync = onViewport(synced);
+
+    // 1) iOS opens keyboard and transiently pans offsetTop down by 210px.
+    viewport.height = 430;
+    viewport.offsetTop = 210;
+    viewport.dispatchEvent(new Event("resize"));
+    viewport.dispatchEvent(new Event("scroll"));
+    expect(document.documentElement.style.getPropertyValue("--oa-kb")).toBe(
+      "292px",
+    );
+    expect(document.documentElement.style.getPropertyValue("--oa-vv-top")).toBe(
+      "210px",
+    );
+    expect(document.documentElement.dataset.oaVvPanned).toBe("");
+
+    // Advance past the first rAF and 50ms tick while still panned.
+    vi.advanceTimersByTime(100);
+    expect(document.documentElement.style.getPropertyValue("--oa-kb")).toBe(
+      "292px",
+    );
+
+    // 2) iOS snaps offsetTop back to 0 at ~300ms WITHOUT firing a visualViewport event.
+    synced.mockClear();
+    viewport.offsetTop = 0;
+    vi.advanceTimersByTime(260);
+    vi.advanceTimersToNextFrame();
+
+    expect(document.documentElement.style.getPropertyValue("--oa-kb")).toBe(
+      "502px",
+    );
+    expect(document.documentElement.style.getPropertyValue("--oa-vv-top")).toBe(
+      "0px",
+    );
+    expect(document.documentElement.dataset.oaVvPanned).toBeUndefined();
+    expect(synced).toHaveBeenCalledTimes(1);
+
+    // Composer and its action row sit clear of the keyboard and iOS 26 accessory bar.
+    const rect = composer.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(81);
+    expect(rect.bottom).toBeLessThanOrEqual(430 - KEYBOARD_ACCESSORY_CLEARANCE);
+
+    offSync();
+    stopWatch?.();
+    stopTrack();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("re-syncs stale --oa-kb on composer input and selectionchange even after the settle window ends", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("ResizeObserver", undefined);
+    vi.stubGlobal("innerHeight", 932);
+    const viewport = vv(932, 0);
+
+    const sheet = document.createElement("aside");
+    sheet.dataset.sheetHeight = "full";
+    sheet.dataset.shelfKeyboard = "open";
+    sheet.innerHTML = `<div class="shelf-comments" style="overflow-y:auto">
+      <div data-thread><div data-oa-composer><textarea></textarea><div data-oa-actions><button>Reply</button></div></div></div>
+    </div>`;
+    document.body.append(sheet);
+    const box = sheet.querySelector(".shelf-comments") as HTMLElement;
+    const field = sheet.querySelector("textarea") as HTMLTextAreaElement;
+    const composer = sheet.querySelector("[data-oa-composer]") as HTMLElement;
+
+    box.getBoundingClientRect = () => new DOMRect(0, 81, 430, 349);
+    composer.getBoundingClientRect = () =>
+      new DOMRect(0, 340 - box.scrollTop, 380, 104);
+    field.getBoundingClientRect = () =>
+      new DOMRect(0, 340 - box.scrollTop, 380, 66);
+
+    const stopTrack = trackViewportVar();
+    field.focus();
+    const stopWatch = watchComposer(field);
+
+    viewport.height = 430;
+    viewport.offsetTop = 210;
+    viewport.dispatchEvent(new Event("resize"));
+    // Exhaust the entire 650ms settle window while still panned.
+    vi.advanceTimersByTime(1000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(document.documentElement.style.getPropertyValue("--oa-kb")).toBe(
+      "292px",
+    );
+
+    // Silent late snap-back to offsetTop = 0, then user types.
+    viewport.offsetTop = 0;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersToNextFrame();
+
+    expect(document.documentElement.style.getPropertyValue("--oa-kb")).toBe(
+      "502px",
+    );
+    expect(document.documentElement.style.getPropertyValue("--oa-vv-top")).toBe(
+      "0px",
+    );
+    expect(composer.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      430 - KEYBOARD_ACCESSORY_CLEARANCE,
+    );
+
+    // Silent late height change, then caret moves (selectionchange).
+    viewport.height = 380;
+    document.dispatchEvent(new Event("selectionchange"));
+    vi.advanceTimersToNextFrame();
+    expect(document.documentElement.style.getPropertyValue("--oa-kb")).toBe(
+      "552px",
+    );
+    expect(document.documentElement.style.getPropertyValue("--oa-vvh")).toBe(
+      "3.8px",
+    );
+
+    stopWatch?.();
+    stopTrack();
+    expect(syncViewportVar()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("clears a single-thread reply composer above iOS 26 floating accessory bar clearance in [data-shelf-keyboard]", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("innerHeight", 932);
+    vv(430, 0);
+
+    const sheet = document.createElement("aside");
+    sheet.dataset.sheetHeight = "full";
+    sheet.dataset.shelfKeyboard = "open";
+    sheet.innerHTML = `<div class="shelf-comments" style="overflow-y:auto">
+      <div data-thread><div data-oa-composer><textarea></textarea><div data-oa-actions><button>Reply</button></div></div></div>
+    </div>`;
+    document.body.append(sheet);
+    const box = sheet.querySelector(".shelf-comments") as HTMLElement;
+    const field = sheet.querySelector("textarea") as HTMLTextAreaElement;
+    const composer = sheet.querySelector("[data-oa-composer]") as HTMLElement;
+
+    // Single thread composer sits right at the bottom edge (310..414 in 81..430):
+    // technically <= 430, but buried behind iOS 26's ~54px floating accessory pill.
+    box.getBoundingClientRect = () => new DOMRect(0, 81, 430, 349);
+    composer.getBoundingClientRect = () =>
+      new DOMRect(0, 310 - box.scrollTop, 380, 104);
+    field.getBoundingClientRect = () =>
+      new DOMRect(0, 310 - box.scrollTop, 380, 66);
+
+    field.focus();
+    keepCardClear(field);
+
+    const rect = composer.getBoundingClientRect();
+    expect(box.scrollTop).toBeGreaterThan(0);
+    expect(rect.top).toBeGreaterThanOrEqual(81);
+    expect(rect.bottom).toBeLessThanOrEqual(430 - KEYBOARD_ACCESSORY_CLEARANCE);
+  });
+
+  it("anchors [data-shelf-keyboard] to visualViewport top and reserves bottom scroll slack in topNavV2.css", () => {
+    const css = readFileSync(
+      resolve(__dirname, "../src/viewer/topNavV2.css"),
+      "utf8",
+    );
+    const block = css.slice(
+      css.indexOf("&[data-sheet-height][data-shelf-keyboard]"),
+    );
+    expect(block).toContain("var(--oa-vv-top, 0px)");
+    expect(block).toContain("bottom: auto;");
+    expect(block).toContain(".shelf-comments");
+    expect(block).toContain("padding-bottom:");
   });
 });
 

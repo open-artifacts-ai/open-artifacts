@@ -433,7 +433,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await env.DB.prepare(
-    "delete from counters where key in ('browser_stop', 'browser_slot', 'design_preview_stop', 'design_preview_slot', 'design_preview_total') or key like 'design_preview:%'",
+    "delete from counters where key in ('browser_stop','browser_cooldown','design_preview_cooldown', 'browser_slot', 'design_preview_stop', 'design_preview_slot', 'design_preview_total') or key like 'design_preview:%'",
   ).run();
 });
 
@@ -874,20 +874,27 @@ describe("captureThumbnail", () => {
     expect(slow.idled).toBe(1);
   });
 
-  it("stops the day on each quota signal: 429 status, 429 text, time limit exceeded", async () => {
+  it("cools down transient 429s and latches only explicit daily quota signals", async () => {
     for (const err of [
       { status: 429, text: "Too Many Requests" },
       new Error("code: 429: Too Many Requests"),
       new Error("Browser time limit exceeded for today"),
     ]) {
       await env.DB.prepare(
-        "delete from counters where key = 'browser_stop'",
+        "delete from counters where key in ('browser_stop','browser_cooldown')",
       ).run();
       const id = await pub();
-      expect(await capture(id, 1, fake({ launchError: err }))).toBe("stopped");
+      const result = String(err).includes("time limit")
+        ? "stopped"
+        : "cooldown";
+      expect(await capture(id, 1, fake({ launchError: err }))).toBe(result);
       const g = fake();
-      expect(await capture(id, 1, g)).toBe("stopped");
+      expect(await capture(id, 1, g)).toBe(result);
       expect(g.launched).toBe(0);
+      clock += 60_000;
+      expect(await capture(id, 1, g)).toBe(
+        String(err).includes("time limit") ? "stopped" : "stored",
+      );
     }
   });
 
@@ -1633,40 +1640,44 @@ describe("thumbnail job on the artifact DO", () => {
     err.mockRestore();
   });
 
-  it("a non-quota launch error backs off an hour, retries once, then gives up", async () => {
-    const id = await pub();
-    await inDo(
-      id,
-      async (i) => {
-        await i.scheduleIndex(id, 1, true);
-        advanceToJob(i);
-        i.indexer = async () => {};
-        await i.alarm();
-        let calls = 0;
-        i.thumbnailer = async () => {
-          calls++;
-          return "launch_failed";
-        };
-        const t = i.now();
-        await i.alarm();
-        const job = i.pendingThumbnail();
-        expect(job).toMatchObject({ attempts: 1 });
-        expect(job?.due ?? 0).toBeGreaterThanOrEqual(
-          t + THUMB_LAUNCH_BACKOFF_MS,
-        );
-        await i.alarm(); // not due yet
-        expect(calls).toBe(1);
-        advanceToJob(i);
-        await i.alarm();
-        expect(calls).toBe(2);
-        expect(i.thumbnailJob()).toMatchObject({
-          state: "no_thumb",
-          attempts: 2,
-        });
-      },
-      withBrowser,
-    );
-  });
+  it.each([
+    ["launch_failed", THUMB_LAUNCH_BACKOFF_MS],
+    ["cooldown", THUMB.cooldownMs],
+  ] as const)(
+    "%s backs off, retries once, then gives up",
+    async (failure, delay) => {
+      const id = await pub();
+      await inDo(
+        id,
+        async (i) => {
+          await i.scheduleIndex(id, 1, true);
+          advanceToJob(i);
+          i.indexer = async () => {};
+          await i.alarm();
+          let calls = 0;
+          i.thumbnailer = async () => {
+            calls++;
+            return failure;
+          };
+          const t = i.now();
+          await i.alarm();
+          const job = i.pendingThumbnail();
+          expect(job).toMatchObject({ attempts: 1 });
+          expect(job?.due ?? 0).toBeGreaterThanOrEqual(t + delay);
+          await i.alarm(); // not due yet
+          expect(calls).toBe(1);
+          advanceToJob(i);
+          await i.alarm();
+          expect(calls).toBe(2);
+          expect(i.thumbnailJob()).toMatchObject({
+            state: "no_thumb",
+            attempts: 2,
+          });
+        },
+        withBrowser,
+      );
+    },
+  );
 });
 
 // #4263: an SVG artifact gets a real thumbnail from the browser (the renderer

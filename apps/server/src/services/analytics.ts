@@ -40,7 +40,11 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { logInfo, logWarn } from "../log.js";
-import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../mcp/tool-defs.js";
+import {
+  MEMORY_TOOL_NAMES,
+  STAGE_MEMORY_PROPOSALS_TOOL,
+  TOOL_DEFS,
+} from "../mcp/tool-defs.js";
 import { notSealedRaw } from "../page-reads/index.js";
 import { VERSION } from "../version.gen.js";
 import {
@@ -637,7 +641,10 @@ const MCP_CLIENT_PRODUCT_SET: ReadonlySet<string> = new Set(
 const MAIN_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(
   TOOL_DEFS.map((t) => t.name),
 );
-const MEMORY_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(MEMORY_TOOL_NAMES);
+const MEMORY_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...MEMORY_TOOL_NAMES,
+  STAGE_MEMORY_PROPOSALS_TOOL,
+]);
 const ALL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...MAIN_MCP_TOOL_NAMES,
   ...MEMORY_MCP_TOOL_NAMES,

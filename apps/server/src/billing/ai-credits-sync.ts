@@ -19,7 +19,8 @@ import {
   type AiCreditsSyncResponse,
   type BillingConfirmedAiTopup,
   BillingConfirmedAiTopupsResponseSchema,
-  MICRO_USD_PER_USD,
+  expectedCreditMicroUsdForPackUsd,
+  isAiCreditPackUsd,
 } from "@oa/shared";
 import { z } from "zod";
 import {
@@ -56,7 +57,7 @@ const billingUnavailable = () =>
   new ApiError("billing_unavailable", "Billing is unavailable; try again");
 
 /**
- * Request a Stripe Checkout URL for a `$5` or `$20` hosted AI prepaid credit
+ * Request a Stripe Checkout URL for a `$10` or `$24` hosted AI prepaid credit
  * pack through `BillingGate` (`POST /ai/topup-checkout`).
  * Fails closed (`503 billing_unavailable`) when BillingGate is unbound,
  * returns 404/error, or returns an unexpected URL.
@@ -124,6 +125,13 @@ export async function syncAutoReloadToBilling(
   },
   now = Date.now(),
 ): Promise<void> {
+  if (!isAiCreditPackUsd(config.packUsd)) {
+    throw new ApiError(
+      "bad_request",
+      "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+      { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+    );
+  }
   if (!billingActive(env)) {
     throw billingUnavailable();
   }
@@ -179,7 +187,7 @@ export async function ingestConfirmedAiTopups(
   let creditedMicroUsd = 0;
 
   for (const grant of grants) {
-    const expectedMicroUsd = grant.packUsd * MICRO_USD_PER_USD;
+    const expectedMicroUsd = expectedCreditMicroUsdForPackUsd(grant.packUsd);
     const creditMicroUsd = grant.creditMicroUsd ?? expectedMicroUsd;
     if (creditMicroUsd !== expectedMicroUsd) {
       logWarn("billing_ai_topup_grant_mismatch", undefined, {
@@ -204,6 +212,7 @@ export async function ingestConfirmedAiTopups(
         ...(grant.eventId ? { eventId: grant.eventId } : {}),
       },
       now: grant.createdAt ?? now,
+      reconcileNow: now,
     });
     if (res.credited) {
       appliedCount++;

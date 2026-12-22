@@ -25,6 +25,7 @@ env:
 jobs:
   install:
     if: github.ref == 'refs/heads/main'
+    environment: staging
     runs-on: ubuntu-latest
     steps:
       # #1084: refuse first. Setup prints the address normalized, and only the

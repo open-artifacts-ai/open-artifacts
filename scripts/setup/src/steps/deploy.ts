@@ -486,6 +486,31 @@ async function checkNoTestHooks(ctx: Ctx): Promise<void> {
   }
 }
 
+const STARTUP_REFUSED = /startup exceeded CPU time limit[\s\S]*\[code: 10021\]/;
+const UPLOAD_TRIES = 3;
+
+/**
+ * Cloudflare can refuse a Worker's startup CPU time on one upload and accept
+ * the same release on the next (v0.573.0: prod took it, the demo was
+ * refused). A refused upload creates no version, so uploading again is safe.
+ * Nothing else is repeated.
+ */
+async function upload(ctx: Ctx): Promise<string> {
+  for (let refused = 0; ; ) {
+    try {
+      const out = await ctx.wrangler(["deploy"]);
+      if (refused)
+        ctx.notes.push(
+          `warning: Cloudflare's startup CPU limit (10021) refused ${refused} upload${refused > 1 ? "s" : ""} before this one`,
+        );
+      return out;
+    } catch (e) {
+      if (!STARTUP_REFUSED.test(String(e)) || ++refused === UPLOAD_TRIES)
+        throw e;
+    }
+  }
+}
+
 export const deploy: Step = {
   name: "deploy",
   always: true,
@@ -607,7 +632,7 @@ export const deploy: Step = {
       live,
       vars.OAUTH_STORE,
     );
-    const out = await ctx.wrangler(["deploy"]);
+    const out = await upload(ctx);
     state.previousWorkerVersion = replaced;
     state.workerVersion = out.match(/Current Version ID:\s*(\S+)/)?.[1];
     if (!state.workerVersion)

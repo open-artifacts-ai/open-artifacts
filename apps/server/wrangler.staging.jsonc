@@ -46,11 +46,11 @@
           { "name": "DIRECTORY_SYNC", "class_name": "DirectorySync" },
           // #1315: bound one release after its v4 tag (0.109.0); /bus serves.
           { "name": "BUS_HUB", "class_name": "BusHub" },
-          { "name": "ASSISTANT_AGENT", "class_name": "AssistantAgent" },
           // #1100: bound one release after the class shipped unbound (tag v5).
           { "name": "DOC_ROOM", "class_name": "DocRoom" },
           // #3998: live telemetry streams DO, gated behind Quonfig artifacts.streams (tag v6).
-          { "name": "STREAM_HUB", "class_name": "StreamHub" }
+          { "name": "STREAM_HUB", "class_name": "StreamHub" },
+          { "name": "ASSISTANT_AGENT", "class_name": "AssistantAgent" }
         ]
       },
       "migrations": [
@@ -65,6 +65,7 @@
         { "tag": "v5", "new_sqlite_classes": ["DocRoom"] },
         // #1315: v0.372.3 shipped StreamHub unbound before STREAM_HUB was restored.
         { "tag": "v6", "new_sqlite_classes": ["StreamHub"] },
+        // #1315: v7 shipped unbound before restoring ASSISTANT_AGENT.
         { "tag": "v7", "new_sqlite_classes": ["AssistantAgent"] }
       ],
       // Browser Run (server-side thumbnails). Workers edit suffices to deploy.
@@ -114,6 +115,16 @@
           "name": "RL_HOOKS",
           "namespace_id": "1005",
           "simple": { "limit": 600, "period": 60 }
+        },
+        {
+          "name": "RL_GITHUB_WEBHOOK",
+          "namespace_id": "1006",
+          "simple": { "limit": 120, "period": 60 }
+        },
+        {
+          "name": "RL_GITHUB_READ",
+          "namespace_id": "1007",
+          "simple": { "limit": 60, "period": 60 }
         }
       ],
       // O1 / #3885: self-host 2-min recovery cron drains user_words_embed_queue
@@ -127,9 +138,13 @@
         "head_sampling_rate": 1,
         "logs": { "enabled": true, "invocation_logs": false }
       },
-      // Secrets are NOT configured here. Deploys overwrite vars, so
-      // ACCESS_CLIENT_ID lives here. It is a public OIDC client id (not a
-      // secret), set by the ops-staging-access workflow on 2026-10-18.
+      // Secrets are NOT configured here (set via wrangler secret put / CI):
+      // optional SIGNING_KEYS_JSON (legal e-signing), APNS_KEY_P8, APNS_KEY_ID,
+      // APNS_TEAM_ID, APNS_BUNDLE_ID (iOS push), and IOS_APP_ID (AASA var).
+      // Optional AI_GATEWAY_ID enables Cloudflare AI Gateway routing (required
+      // for multi-provider Unified Billing and ZDR; omit for default Workers AI).
+      // Deploys overwrite vars, so ACCESS_CLIENT_ID lives here. It is a public
+      // OIDC client id (not a secret), set by ops-staging-access on 2026-10-18.
       "vars": {
         "ENVIRONMENT": "production",
         "APP_HOST": "staging.open-artifacts.com",

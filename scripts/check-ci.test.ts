@@ -838,6 +838,7 @@ describe("ci.yml", () => {
         "released-migrations-frozen",
         "migrations-additive",
         "pack-bus",
+        "hosted-contract-gate",
       ]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job.if).toBe("${{ always() }}");
@@ -857,8 +858,11 @@ describe("ci.yml", () => {
       expect(gate.env.ADDITIVE).toBe("${{ needs.migrations-additive.result }}");
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.PACKED).toBe("${{ needs.pack-bus.result }}");
+      // The contract gate blocks through `test` once it enforces.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.GATE).toBe("${{ needs.hosted-contract-gate.result }}");
       expect(gate.run).toMatch(
-        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \]$/m,
+        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \] && \[ "\$GATE" = success \]$/m,
       );
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
@@ -1175,9 +1179,9 @@ describe("deploy-staging.yml", () => {
     const all = runs("smoke").join("\n");
     expect(all).toContain("robots https://staging-content.open-artifacts.com");
   });
-  it("migrate, deploy and smoke are never skippable or tolerated", () => {
+  it("migrate, deploy and smoke are mandatory on main", () => {
     for (const id of ["deploy", "smoke"]) {
-      expect(w.jobs[id].if).toBeUndefined();
+      expect(w.jobs[id].if).toBe("github.ref == 'refs/heads/main'");
       expect(w.jobs[id]["continue-on-error"]).toBeUndefined();
       for (const st of w.jobs[id].steps) {
         expect(st.if).toBeUndefined();
@@ -2123,7 +2127,7 @@ describe("prod and staging tokens never cross", () => {
     it("has an always() revoke step using only the PROD token", () => {
       const r = steps.find((s) => s.run?.includes("--revoke-ci-tokens")) as any;
       expect(r).toBeDefined();
-      expect(r.if).toBe("always()");
+      expect(r.if).toBe("always() && steps.release.outcome == 'success'");
       expect(r["continue-on-error"]).toBe(false);
       expect(r["timeout-minutes"]).toBe(3);
       expect(r.env.CLOUDFLARE_API_TOKEN).toBe(
@@ -2218,6 +2222,7 @@ describe("prod and staging tokens never cross", () => {
       // publish-npm (#2543): the build pins the published bus release.
       expect(job.needs).toEqual([
         "release-please",
+        "bus-scope",
         "publish-npm",
         "recover-npm",
       ]);
@@ -2887,6 +2892,7 @@ describe("demo instance workflows", () => {
     it("runs in parallel with deploy-prod, only on a release and only when DEMO_ENABLED", () => {
       expect([job.needs].flat()).toEqual([
         "release-please",
+        "bus-scope",
         "publish-npm",
         "recover-npm",
       ]);

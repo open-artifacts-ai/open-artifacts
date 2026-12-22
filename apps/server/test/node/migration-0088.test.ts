@@ -188,7 +188,7 @@ it.each(["fresh install", "upgrade from 0087"])(
           rows.map(({ results }) =>
             results.map(
               ({
-                // 0124 removes these columns from pre-upgrade artifact rows.
+                // 0131 removes these columns from pre-upgrade artifact rows.
                 chat: _chat,
                 chat_agent: _agent,
                 chat_agent_name: _agentName,

@@ -55,6 +55,8 @@ export const ConnectorCatalogItemSchema = z.object({
   authType: z.literal("oauth"),
   defaultWritePolicy: z.literal("ask_to_write"),
   featuredOnEmpty: z.boolean(),
+  available: z.boolean().optional(),
+  unavailableReason: z.string().optional(),
 });
 export type ConnectorCatalogItem = z.infer<typeof ConnectorCatalogItemSchema>;
 export const ConnectorsListResponseSchema = z.object({

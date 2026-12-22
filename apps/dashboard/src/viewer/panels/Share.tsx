@@ -31,7 +31,7 @@ import { useId, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { useAuthProviders } from "../../api/auth";
 import { ApiClientError } from "../../api/client";
-import type { ShareRecipient } from "../../api/contract";
+import { hasFeature, type ShareRecipient } from "../../api/contract";
 import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
 import {
@@ -338,7 +338,6 @@ function ShareV1({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
-  const foldersEnabled = useFlag("folders.enabled");
   const slugEnabled = useFlag("artifacts.slug_urls");
   const memoryEnabled = useFlag("memory.enabled");
   const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
@@ -347,10 +346,9 @@ function ShareV1({
     id,
     people && !memoryLocked,
   );
-  const inheritedRows =
-    foldersEnabled && people
-      ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
-      : [];
+  const inheritedRows = people
+    ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
+    : [];
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
@@ -960,21 +958,24 @@ function ShareV1({
                 {shareRoleLabel(s.role)}
               </span>
             );
-            // Guests first; then a member who can only view (never why),
-            // flagged only where the stored role says more than they get.
-            const caption = s.guest
-              ? s.role === "editor"
-                ? "Editor once they join the team"
-                : null
-              : s.viewOnly && s.role === "editor"
-                ? "Can only view for now"
-                : null;
+            const guestsReadOnly = hasFeature(me, "guests_read_only");
+            // Guests first (when guests_read_only is active on hosted); then a
+            // member who can only view (never why), flagged only where the
+            // stored role says more than they get.
+            const caption =
+              s.guest && guestsReadOnly
+                ? s.role === "editor"
+                  ? "Editor once they join the team"
+                  : null
+                : s.viewOnly && s.role === "editor"
+                  ? "Can only view for now"
+                  : null;
             const justShared =
               shared?.email === s.email && shared.role === "editor";
             // The guest note adds what happens next; a viewOnly member's
             // caption already says all there is.
             const note =
-              justShared && s.guest
+              justShared && s.guest && guestsReadOnly
                 ? "Guests can only view. If they become a member, they'll be able to edit."
                 : null;
             return (
@@ -1028,7 +1029,7 @@ function ShareV1({
             </li>
           ))}
         </ul>
-        {foldersEnabled && people && inheritedShares.hasNextPage && (
+        {people && inheritedShares.hasNextPage && (
           <Button
             type="button"
             variant="outline"
@@ -1042,7 +1043,7 @@ function ShareV1({
               : "Load more folder access"}
           </Button>
         )}
-        {foldersEnabled && people && inheritedShares.isError && (
+        {people && inheritedShares.isError && (
           <div
             role="alert"
             className="flex items-center justify-between gap-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"

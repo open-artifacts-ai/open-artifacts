@@ -1,13 +1,28 @@
 import {
   ASK_QUESTION_MAX,
   type AskAction,
+  AskChangeSchema,
   type BusRoleProposal,
+  IdSchema,
+  INSTANCE_CONFIG_ASK_TTL_MS,
+  type InstanceConfigDiff,
+  InstanceConfigDiffSchema,
+  InstanceConfigPatchSchema,
+  LIMITS,
   type Member,
+  MemoryReviewStateSchema,
+  newId,
+  RecordRemovalSchema,
   type RoleCard,
   SYSTEM_ASKS_FLAG,
   type SystemAsk,
+  UndoLabelSchema,
 } from "@oa/shared";
 import { z } from "zod";
+import { accessTarget } from "../ai/access-target.js";
+import { attachmentTarget } from "../ai/attachment-target.js";
+import { signatureTarget } from "../ai/signature-target.js";
+import { trashTarget } from "../ai/trash-target.js";
 import type { LinkProposalView } from "../bus/link-proposals.js";
 import type { ReachProposalView } from "../bus/reach-proposals.js";
 import {
@@ -55,11 +70,146 @@ export const heldPayload = base.extend({
   artifactId: ref,
   revision: z.string().regex(/^[a-f0-9]{32}$/),
 });
+export const configChangePayload = base.extend({
+  source: z.literal("config"),
+  section: z.string().min(1).max(40),
+  operation: z.string().min(1).max(80),
+  targetId: z.string().nullable(),
+  patch: InstanceConfigPatchSchema,
+  diff: InstanceConfigDiffSchema,
+  connectorOp: z
+    .strictObject({
+      action: z.enum(["toggle", "disconnect", "start_oauth"]),
+      connectorId: z.string().min(1).max(80).optional(),
+      assistantKey: z.string().min(1).max(128).optional(),
+      enabled: z.boolean().optional(),
+      writePolicy: z
+        .enum(["read_only", "ask_to_write", "allow_writes"])
+        .optional(),
+      presetId: z.string().min(1).max(80).optional(),
+      name: z.string().min(1).max(80).optional(),
+      serverUrl: z.string().min(1).max(2048).optional(),
+      returnTo: z.string().max(2048).optional(),
+    })
+    .optional(),
+});
+export const memoryForgetPayload = base.extend({
+  source: z.literal("forget"),
+  noteId: IdSchema,
+  version: z.int().positive(),
+  folderId: IdSchema,
+  title: z.string().min(1).max(500),
+  scope: z.string().min(1).max(512),
+  epoch: z.int().nonnegative(),
+  passkey: z.boolean(),
+});
+export const restorePayload = base.extend({
+  source: z.literal("restore"),
+  pageId: IdSchema,
+  currentVersion: z.int().positive(),
+  sourceVersion: z.int().positive(),
+  sourceAt: z.iso.datetime(),
+  descriptionHash: z.string().regex(/^[a-f0-9]{64}$/),
+  title: z.string().min(1).max(500),
+  workspace: z.string().min(1).max(512),
+  epoch: z.int().nonnegative(),
+  passkey: z.boolean(),
+});
+export const accessPayload = base
+  .extend({
+    source: z.literal("access"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: accessTarget,
+  })
+  .refine((p) => p.pageId !== p.target.page.id);
+export const trashPayload = base
+  .extend({
+    source: z.literal("trash"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: trashTarget,
+  })
+  .refine((p) => p.pageId !== p.target.id);
+export const signaturePayload = base
+  .extend({
+    source: z.literal("signature"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: signatureTarget,
+    requestId: IdSchema,
+  })
+  .refine(
+    (p) =>
+      p.pageId === p.target.page.id &&
+      p.id !== p.requestId &&
+      (p.target.operation.name === "request_signatures" ||
+        p.requestId === p.target.operation.requestId),
+  );
+export const attachmentPayload = base
+  .extend({
+    source: z.literal("attachment"),
+    pageId: IdSchema,
+    workspace: z.string().min(1).max(512),
+    epoch: z.int().nonnegative(),
+    passkey: z.boolean(),
+    target: attachmentTarget,
+  })
+  .refine((p) => p.pageId === p.target.parent.id);
+export const askChangePayload = restorePayload
+  .omit({ sourceVersion: true, sourceAt: true })
+  .extend({
+    source: z.literal("ask_change"),
+    target: AskChangeSchema,
+    postedAt: z.iso.datetime(),
+    placementHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable(),
+  })
+  .refine(
+    (p) =>
+      (p.target.operation.name === "withdraw_ask") ===
+      (p.placementHash === null),
+  );
+export const recordPayload = restorePayload
+  .omit({ sourceVersion: true, sourceAt: true })
+  .extend({
+    source: z.literal("record"),
+    record: RecordRemovalSchema,
+  });
+export const undoPayload = restorePayload
+  .omit({ sourceVersion: true, sourceAt: true })
+  .extend({
+    source: z.literal("undo"),
+    requestId: z.uuid(),
+    changeVersion: z.int().min(2),
+    fields: z
+      .array(UndoLabelSchema.extend({ revision: z.uuid() }))
+      .min(1)
+      .max(8),
+  });
 const payloadSchema = z.discriminatedUnion("source", [
   streamPayload,
   rolePayload,
   reachLinkPayload,
   heldPayload,
+  memoryForgetPayload,
+  restorePayload,
+  undoPayload,
+  recordPayload,
+  signaturePayload,
+  accessPayload,
+  trashPayload,
+  attachmentPayload,
+  askChangePayload,
+  configChangePayload,
 ]);
 type Payload = z.infer<typeof payloadSchema>;
 
@@ -92,6 +242,76 @@ const options = {
     cancel: "not_now",
     cancelLabel: "Not now",
   },
+  access: {
+    kind: "assistant_access",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  trash: {
+    kind: "assistant_trash",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  signature: {
+    kind: "assistant_signature",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  attachment: {
+    kind: "assistant_attachment",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  ask_change: {
+    kind: "assistant_ask_change",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  record: {
+    kind: "assistant_record_delete",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  undo: {
+    kind: "assistant_design_undo",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  restore: {
+    kind: "assistant_version_restore",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  forget: {
+    kind: "assistant_memory_forget",
+    confirm: "approve_once",
+    label: "Approve once",
+    cancel: "cancel",
+    cancelLabel: "Cancel",
+  },
+  config: {
+    kind: "instance_config_change",
+    confirm: "approve",
+    label: "Approve with passkey",
+    cancel: "reject",
+    cancelLabel: "Reject",
+  },
 } as const;
 
 function binding(
@@ -112,7 +332,21 @@ function binding(
     kind,
     actorId,
     askArtifactId: null,
-    targetArtifactId: payload.source === "held" ? payload.artifactId : null,
+    targetArtifactId:
+      payload.source === "restore" ||
+      payload.source === "undo" ||
+      payload.source === "record" ||
+      payload.source === "access" ||
+      payload.source === "trash" ||
+      payload.source === "signature" ||
+      payload.source === "attachment" ||
+      payload.source === "ask_change"
+        ? payload.pageId
+        : payload.source === "held"
+          ? payload.artifactId
+          : payload.source === "forget"
+            ? payload.noteId
+            : null,
     confirmOptionId,
     cancelOptionId,
     requireUnedited: 1,
@@ -150,17 +384,23 @@ export function roleBinding(
   createdAt: string,
 ) {
   const who = p.agentName ?? "the new session";
+  const displaced =
+    p.action === "set" && p.priorHolderName
+      ? ` from offline session ${p.priorHolderName}${p.priorMachine ? ` on ${p.priorMachine}` : ""}`
+      : "";
   const question =
     p.action === "clear"
       ? `Remove role “${p.name}” in ${p.namespace}?`
       : p.action === "repoint"
         ? `Hand over “${p.name}” in ${p.namespace} from ${p.priorHolderName ?? "the current session"} to ${who}?`
-        : `Give ${who} the role “${p.name}” in ${p.namespace}?`;
+        : displaced
+          ? `Give ${who} the role “${p.name}” in ${p.namespace}${displaced}?`
+          : `Give ${who} the role “${p.name}” in ${p.namespace}?`;
   return binding(actorId, Date.parse(createdAt), Date.parse(p.expiresAt), {
     source: "role",
     id: "proposalId" in p ? p.proposalId : p.id,
     action: p.action,
-    question,
+    question: question.slice(0, ASK_QUESTION_MAX),
   });
 }
 
@@ -205,16 +445,220 @@ export async function heldBinding(
   });
 }
 
+export function configChangeBinding(
+  actorId: string,
+  input: {
+    requestId: string;
+    question: string;
+    section: string;
+    operation: string;
+    targetId: string | null;
+    patch: z.infer<typeof InstanceConfigPatchSchema>;
+    diff: InstanceConfigDiff;
+    connectorOp?: z.infer<typeof configChangePayload>["connectorOp"];
+  },
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + INSTANCE_CONFIG_ASK_TTL_MS, {
+    source: "config",
+    id: input.requestId,
+    question: input.question.slice(0, ASK_QUESTION_MAX),
+    section: input.section,
+    operation: input.operation,
+    targetId: input.targetId,
+    patch: input.patch,
+    diff: input.diff,
+    ...(input.connectorOp ? { connectorOp: input.connectorOp } : {}),
+  });
+}
+
+export function memoryForgetBinding(
+  actorId: string,
+  input: Omit<
+    z.infer<typeof memoryForgetPayload>,
+    "id" | "source" | "question"
+  >,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "forget",
+    id: newId(),
+    question: "Forget this memory?",
+  });
+}
+
+export function purgeTime(deletedAt: number) {
+  const at = deletedAt + LIMITS.softDeleteDays * 86400000;
+  if (!Number.isFinite(new Date(at).getTime()))
+    throw new ApiError("conflict", "Invalid restore deadline.");
+  return at;
+}
+export function accessBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof accessPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  const { target: t } = input;
+  const question =
+    t.operation === "set_visibility"
+      ? t.after === "public"
+        ? "Make this page public?"
+        : t.after === "team"
+          ? "Set visibility to team?"
+          : "Restrict this page?"
+      : t.after === null
+        ? "Remove direct access?"
+        : t.before
+          ? "Change this member’s role?"
+          : "Give this member access?";
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "access",
+    id: newId(),
+    question,
+  });
+}
+export function trashBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof trashPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  const { target } = input;
+  const deadline =
+    target.deletedAt === null ? Infinity : purgeTime(target.deletedAt);
+  if (deadline <= now) throw new ApiError("conflict", "Restore window closed.");
+  return binding(actorId, now, Math.min(now + 15 * 60000, deadline), {
+    ...input,
+    source: "trash",
+    id: newId(),
+    question:
+      target.deletedAt === null
+        ? `Move this ${target.kind} to Trash?`
+        : `Restore this ${target.kind}?`,
+  });
+}
+export function signatureBinding(
+  actorId: string,
+  input: Omit<
+    z.infer<typeof signaturePayload>,
+    "id" | "source" | "question" | "requestId"
+  >,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "signature",
+    id: newId(),
+    requestId:
+      input.target.operation.name === "request_signatures"
+        ? newId()
+        : input.target.operation.requestId,
+    question:
+      input.target.operation.name === "request_signatures"
+        ? "Create this signature request?"
+        : "Withdraw this pending request?",
+  });
+}
+export function attachmentBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof attachmentPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "attachment",
+    id: newId(),
+    question: !input.target.before
+      ? "Link this existing page?"
+      : input.target.after
+        ? input.target.after.label === null
+          ? "Clear this link’s label?"
+          : "Change this link’s label?"
+        : "Remove this link?",
+  });
+}
+export function askChangeBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof askChangePayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "ask_change",
+    id: newId(),
+    question:
+      input.target.operation.name === "withdraw_ask"
+        ? "Withdraw this Ask?"
+        : "Remove this placement?",
+  });
+}
+export function recordBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof recordPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "record",
+    id: newId(),
+    question: "Delete this record?",
+  });
+}
+export function undoBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof undoPayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  const count = input.fields.length;
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "undo",
+    id: newId(),
+    question: `Undo ${count === 1 ? "the label change" : count + " label changes"} from v${input.changeVersion}?`,
+  });
+}
+
+export function restoreBinding(
+  actorId: string,
+  input: Omit<z.infer<typeof restorePayload>, "id" | "source" | "question">,
+  now = Date.now(),
+) {
+  return binding(actorId, now, now + 15 * 60_000, {
+    ...input,
+    source: "restore",
+    id: newId(),
+    question: `Restore version ${input.sourceVersion}?`,
+  });
+}
+
 export function payloadOf(row: SystemRow): Payload {
   const parsed = payloadSchema.safeParse(JSON.parse(row.payloadJson));
   if (!parsed.success) throw new ApiError("conflict", "Invalid system Ask.");
   const p = parsed.data;
   const { kind, confirm, cancel } = options[p.source];
   if (
+    (p.source === "trash" &&
+      p.target.deletedAt !== null &&
+      row.expiresAt > purgeTime(p.target.deletedAt)) ||
     row.id !== systemId(p) ||
     row.askRef !== systemRef(row.id) ||
     row.askArtifactId !== null ||
-    row.targetArtifactId !== (p.source === "held" ? p.artifactId : null) ||
+    row.targetArtifactId !==
+      (p.source === "restore" ||
+      p.source === "undo" ||
+      p.source === "record" ||
+      p.source === "access" ||
+      p.source === "trash" ||
+      p.source === "signature" ||
+      p.source === "attachment" ||
+      p.source === "ask_change"
+        ? p.pageId
+        : p.source === "held"
+          ? p.artifactId
+          : p.source === "forget"
+            ? p.noteId
+            : null) ||
     row.kind !== kind ||
     row.confirmOptionId !== confirm ||
     row.cancelOptionId !== cancel ||
@@ -224,6 +668,131 @@ export function payloadOf(row: SystemRow): Payload {
   return p;
 }
 
+function receiptResult(row: SystemRow) {
+  try {
+    return JSON.parse(row.resultJson ?? "null")?.result;
+  } catch {
+    return undefined;
+  }
+}
+function reviewState(
+  row: SystemRow,
+): NonNullable<SystemAsk["memoryReview"]>["state"] {
+  if (row.status === "cancelled") return "cancelled";
+  if (
+    row.status === "expired" ||
+    (row.status === "pending" && row.expiresAt <= Date.now())
+  )
+    return "expired";
+  if (row.status === "pending") return "proposal";
+  if (row.status !== "committed" || !row.resultJson || !row.decidedAt)
+    return "unknown";
+  const parsed = MemoryReviewStateSchema.safeParse(receiptResult(row)?.state);
+  if (!parsed.success) return "unknown";
+  switch (parsed.data) {
+    case "applying":
+      // A worker that lost the final receipt must never encourage a retry.
+      return Date.now() >= Math.min(row.expiresAt, row.decidedAt + 120_000)
+        ? "unknown"
+        : "applying";
+    case "changed":
+    case "failed":
+    case "completed":
+      return parsed.data;
+    default:
+      return "unknown";
+  }
+}
+
+function restoreReview(
+  p: z.infer<typeof restorePayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["restoreReview"]> {
+  const { pageId, title, workspace, currentVersion, sourceVersion, sourceAt } =
+    p;
+  const fields = {
+    pageId,
+    title,
+    workspace,
+    currentVersion,
+    sourceVersion,
+    sourceAt,
+  };
+  return { ...fields, ...versionOutcome(row, currentVersion) };
+}
+
+function versionOutcome(row: SystemRow, currentVersion: number) {
+  const state = reviewState(row);
+  if (state !== "completed") return { state };
+  const resultVersion = receiptResult(row)?.version;
+  return Number.isSafeInteger(resultVersion) &&
+    resultVersion === currentVersion + 1
+    ? { state, resultVersion }
+    : { state: "unknown" as const };
+}
+
+function undoReview(
+  p: z.infer<typeof undoPayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["undoReview"]> {
+  const { pageId, title, workspace, currentVersion, changeVersion } = p;
+  return {
+    pageId,
+    title,
+    workspace,
+    currentVersion,
+    changeVersion,
+    fields: p.fields.map(({ revision: _, ...field }) => field),
+    ...versionOutcome(row, currentVersion),
+  };
+}
+
+function accessReview(
+  p: z.infer<typeof accessPayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["accessReview"]> {
+  const { target: t } = p;
+  const { id, title, version } = t.page;
+  return {
+    page: { id, title, version },
+    workspace: p.workspace,
+    state: reviewState(row),
+    change:
+      t.operation === "set_visibility"
+        ? { kind: "visibility", before: t.before, after: t.after }
+        : {
+            kind: "member",
+            email: t.recipient.email,
+            before: t.before?.grantRole ?? null,
+            after: t.after,
+          },
+  };
+}
+function trashReview(
+  p: z.infer<typeof trashPayload>,
+  row: SystemRow,
+): NonNullable<SystemAsk["trashReview"]> {
+  const { target: t } = p;
+  const state = reviewState(row);
+  const receipt =
+    state === "completed"
+      ? z.iso.datetime().safeParse(receiptResult(row)?.purgeAt)
+      : null;
+  const purgeAt =
+    t.deletedAt === null
+      ? (receipt?.data ?? null)
+      : new Date(purgeTime(t.deletedAt)).toISOString();
+  return {
+    operation: t.operation,
+    id: t.id,
+    title: t.title,
+    version: t.kind === "page" ? t.version : null,
+    workspace: p.workspace,
+    retentionDays: LIMITS.softDeleteDays,
+    purgeAt,
+    state: state === "completed" && !purgeAt ? "unknown" : state,
+  };
+}
 export function systemCard(row: SystemRow, actor: Member): SystemAsk {
   if (row.actorId !== actor.id) throw new ApiError("not_found", "Not found");
   const p = payloadOf(row);
@@ -235,9 +804,29 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     me: true,
   };
   const action: AskAction =
-    "action" in p && (p.action === "clear" || p.action === "unlink")
-      ? "delete"
-      : "share";
+    p.source === "trash"
+      ? p.target.deletedAt === null
+        ? "delete"
+        : "command"
+      : p.source === "signature"
+        ? p.target.operation.name === "request_signatures"
+          ? "command"
+          : "delete"
+        : p.source === "attachment"
+          ? p.target.after
+            ? "command"
+            : "delete"
+          : p.source === "forget" ||
+              p.source === "record" ||
+              p.source === "ask_change"
+            ? "delete"
+            : p.source === "config" ||
+                p.source === "restore" ||
+                p.source === "undo"
+              ? "command"
+              : "action" in p && (p.action === "clear" || p.action === "unlink")
+                ? "delete"
+                : "share";
   const answered = row.status === "committed" || row.status === "cancelled";
   const pick =
     answered && row.decidedAt !== null
@@ -253,6 +842,78 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
     kind,
     artifactId: null,
     createdAt: new Date(row.createdAt).toISOString(),
+    ...(p.source === "config" ? { diff: p.diff } : {}),
+    ...(p.source === "restore" ? { restoreReview: restoreReview(p, row) } : {}),
+    ...(p.source === "access" ? { accessReview: accessReview(p, row) } : {}),
+    ...(p.source === "trash" ? { trashReview: trashReview(p, row) } : {}),
+    ...(p.source === "signature"
+      ? {
+          signatureReview: {
+            page: {
+              id: p.pageId,
+              title: p.target.page.title,
+              version: p.target.page.version,
+            },
+            requestId:
+              p.target.operation.name === "withdraw_signature_request"
+                ? p.target.operation.requestId
+                : null,
+            title: p.target.title,
+            message: p.target.message,
+            parties: p.target.parties,
+            workspace: p.workspace,
+            state: reviewState(row),
+          },
+        }
+      : {}),
+    ...(p.source === "attachment"
+      ? {
+          attachmentReview: {
+            parent: p.target.parent,
+            child: p.target.child,
+            before: p.target.before ? { label: p.target.before.label } : null,
+            after: p.target.after,
+            workspace: p.workspace,
+            state: reviewState(row),
+          },
+        }
+      : {}),
+    ...(p.source === "ask_change"
+      ? {
+          askReview: {
+            ...p.target,
+            pageId: p.pageId,
+            title: p.title,
+            workspace: p.workspace,
+            currentVersion: p.currentVersion,
+            state: reviewState(row),
+          },
+        }
+      : {}),
+    ...(p.source === "record"
+      ? {
+          recordReview: {
+            ...p.record,
+            pageId: p.pageId,
+            title: p.title,
+            workspace: p.workspace,
+            currentVersion: p.currentVersion,
+            state: reviewState(row),
+          },
+        }
+      : {}),
+    ...(p.source === "undo" ? { undoReview: undoReview(p, row) } : {}),
+    ...(p.source === "forget"
+      ? {
+          memoryReview: {
+            noteId: p.noteId,
+            version: p.version,
+            title: p.title,
+            scope: p.scope,
+            state: reviewState(row),
+          },
+        }
+      : {}),
     ask: {
       question: p.question,
       irreversible: true,
@@ -260,11 +921,35 @@ export function systemCard(row: SystemRow, actor: Member): SystemAsk {
       role: "decide",
       to: [decider],
       expiresAt: new Date(row.expiresAt).toISOString(),
+      ...(p.source === "config" ||
+      ((p.source === "forget" ||
+        p.source === "restore" ||
+        p.source === "undo" ||
+        p.source === "record" ||
+        p.source === "access" ||
+        p.source === "trash" ||
+        p.source === "signature" ||
+        p.source === "attachment" ||
+        p.source === "ask_change") &&
+        p.passkey)
+        ? { confirm: "passkey" as const }
+        : {}),
       options: [
         { id: confirm, label, action },
         { id: cancel, label: cancelLabel },
       ],
-      closed: row.status !== "pending",
+      closed:
+        row.status !== "pending" ||
+        ((p.source === "forget" ||
+          p.source === "restore" ||
+          p.source === "undo" ||
+          p.source === "record" ||
+          p.source === "access" ||
+          p.source === "trash" ||
+          p.source === "signature" ||
+          p.source === "attachment" ||
+          p.source === "ask_change") &&
+          row.expiresAt <= Date.now()),
       ...(pick
         ? {
             picks: [pick],

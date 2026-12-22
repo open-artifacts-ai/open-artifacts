@@ -65,6 +65,22 @@ public actor APIClient {
     )
   }
 
+  /// Mark all unread Updates read (never affects Needs you asks, requests, or role handovers).
+  public func markAllUpdatesRead() async throws {
+    _ = try await authenticatedRequest(
+      path: "/api/v1/me/inbox/read-all", method: "POST"
+    )
+  }
+
+  /// Caller's pinned pages at the Library root (404 while `library.pins` is off).
+  public func pinnedArtifacts() async throws -> [ArtifactSummary] {
+    let page: ArtifactListPage = try await get(
+      "/api/v1/artifacts",
+      queryItems: [URLQueryItem(name: "pinned", value: "true")]
+    )
+    return page.items.filter { $0.pinned != false && $0.deletedAt == nil && $0.archived != true }
+  }
+
   public func artifacts(
     cursor: String? = nil,
     limit: Int = 25,
@@ -154,9 +170,18 @@ public actor APIClient {
   public func answerAsk(
     artifactId: String, threadId: String, commentId: String, optionId: String
   ) async throws {
+    try await answerAsk(
+      artifactId: artifactId, threadId: threadId, commentId: commentId, optionId: optionId, requestID: nil
+    )
+  }
+
+  /// Answer an ask with an explicit mobile deduplication request ID.
+  public func answerAsk(
+    artifactId: String, threadId: String, commentId: String, optionId: String, requestID: UUID?
+  ) async throws {
     let path = try Self.answerPath(artifactId, threadId, commentId)
     _ = try await authenticatedRequest(
-      path: path, method: "POST", body: try Self.json(["optionId": optionId])
+      path: path, method: "POST", body: try Self.json(["optionId": optionId]), mobileRequest: requestID
     )
   }
 
@@ -209,8 +234,14 @@ public actor APIClient {
 
   /// Start a page-level note thread.
   public func addNote(artifactId: String, body: String) async throws {
+    try await addNote(artifactId: artifactId, body: body, notifyPageAgent: nil)
+  }
+
+  /// Start a page-level note thread, optionally opting out of notifying the page agent (`notifyPageAgent: false`).
+  public func addNote(artifactId: String, body: String, notifyPageAgent: Bool?) async throws {
     let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments"
-    let payload: [String: Any] = ["anchor": ["kind": "note"], "body": body]
+    var payload: [String: Any] = ["anchor": ["kind": "note"], "body": body]
+    if notifyPageAgent == false { payload["notifyPageAgent"] = false }
     _ = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(payload))
   }
 

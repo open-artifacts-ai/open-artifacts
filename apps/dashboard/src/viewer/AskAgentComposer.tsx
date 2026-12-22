@@ -1,4 +1,4 @@
-import { type ArtifactAgent, COMMENT_BODY_MAX } from "@oa/shared";
+import { COMMENT_BODY_MAX, HOSTED_AI_FLAG } from "@oa/shared";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,21 +8,22 @@ import {
   DropdownMenuTrigger,
 } from "@oa/ui/shadcn";
 import { Check, ChevronDown, Users } from "lucide-react";
-import { type RefObject, useMemo, useState } from "react";
+import { type RefObject, useMemo, useRef, useState } from "react";
 import { useArtifactAgents, useCreateThread } from "../api/comments";
 import { errorCopy } from "../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
 import {
-  askSubmitNotice,
+  type AskSelection,
   liveAgentsOf,
-  pickDefaultAgent,
-} from "./doc/DocBottomBar";
+  resolveAskTarget,
+} from "./askAgentSelection";
+import { visualCollisionPadding } from "./comments/viewport";
 
-export type AskAgentChoice =
-  | { kind: "default" }
-  | { kind: "agent"; key: string; name: string }
-  | { kind: "teammates" };
+const TARGET_COLLISION_PADDING = visualCollisionPadding(8);
+
+import { askSubmitNotice } from "./doc/DocBottomBar";
 
 type NewThreadAnchor = Parameters<
   ReturnType<typeof useCreateThread>["mutateAsync"]
@@ -39,14 +40,18 @@ export function useAskAgentDraft(
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
     livePollMs: BUS_POLL_MS,
     refetchOnMountAlways: true,
   });
   const agentsError = mentionAllowed && agentsQ.isError;
   const liveAgents = useMemo(
-    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
-    [mentionAllowed, agentsError, agentsQ.data],
+    () =>
+      mentionAllowed && !agentsError
+        ? liveAgentsOf(agentsQ.data, hostedAiOn)
+        : [],
+    [mentionAllowed, agentsError, agentsQ.data, hostedAiOn],
   );
   const settled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
@@ -69,6 +74,7 @@ export function useAskAgentDraft(
  * post. The caller owns the anchor, the body format and the thread anchor.
  */
 export function useAskAgent({
+  selection,
   artifactId,
   guest,
   canMention,
@@ -77,6 +83,7 @@ export function useAskAgent({
   threadAnchor,
   onAskPosted,
 }: {
+  selection: AskSelection;
   artifactId: string;
   guest: boolean;
   canMention: boolean;
@@ -87,7 +94,7 @@ export function useAskAgent({
   onAskPosted?: (threadId: string) => void;
 }) {
   const mentionAllowed = canMention && !guest && open;
-  const [choice, setChoice] = useState<AskAgentChoice>({ kind: "default" });
+  const { choice, setChoice } = selection;
   const artifactQ = useArtifact(artifactId);
   const pageAgent = mentionAllowed ? (artifactQ.data?.pageAgent ?? null) : null;
   const {
@@ -102,34 +109,13 @@ export function useAskAgent({
     setNotice,
   } = useAskAgentDraft(artifactId, mentionAllowed);
 
-  const { targetAgent, pickedOffline } = useMemo(() => {
-    if (!mentionAllowed || choice.kind === "teammates" || agentsError) {
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: false,
-      };
-    }
-    if (choice.kind === "agent") {
-      const picked = liveAgents.find((a) => a.key === choice.key);
-      if (picked) return { targetAgent: picked, pickedOffline: false };
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: settled,
-      };
-    }
-    return {
-      targetAgent: pickDefaultAgent(liveAgents, pageAgent?.key ?? null),
-      pickedOffline: false,
-    };
-  }, [
-    mentionAllowed,
-    choice,
-    agentsError,
+  const { targetAgent, pickedOffline } = resolveAskTarget(
+    selection,
     liveAgents,
-    settled,
     pageAgent?.key,
-  ]);
-
+    settled,
+    !mentionAllowed || agentsError,
+  );
   const createThread = useCreateThread(artifactId, guest);
   const showTarget =
     mentionAllowed &&
@@ -241,6 +227,7 @@ export function AskAgentComposer({
     sendDisabled,
     submit,
   } = ask;
+  const targetOpenedByTouchRef = useRef(false);
   const attr = (name: string) => `data-${hook}-ask-${name}`;
   const hooks = (name: string) => ({ [attr(name)]: "" });
   const anchorAttrs = Object.fromEntries(
@@ -253,7 +240,7 @@ export function AskAgentComposer({
       {...hooks("composer")}
       aria-label="Ask Agent"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.defaultPrevented) {
           e.preventDefault();
           e.stopPropagation();
           onClose();
@@ -282,6 +269,14 @@ export function AskAgentComposer({
                     ? `Target agent: ${targetAgent.name}`
                     : "Target: Teammates"
                 }
+                onPointerDown={(e) => {
+                  targetOpenedByTouchRef.current =
+                    e.pointerType === "touch" || e.pointerType === "pen";
+                }}
+                onKeyDown={() => {
+                  targetOpenedByTouchRef.current = false;
+                }}
+                onMouseDown={(e) => e.preventDefault()}
               >
                 {targetAgent ? (
                   <AppMark
@@ -312,7 +307,14 @@ export function AskAgentComposer({
               side="top"
               align="start"
               sideOffset={8}
-              className="oa-fb-menu min-w-[216px]"
+              collisionPadding={TARGET_COLLISION_PADDING}
+              className="oa-fb-menu min-w-[216px] max-w-[calc(100vw-16px)]"
+              onOpenAutoFocus={(e) => {
+                if (targetOpenedByTouchRef.current) e.preventDefault();
+              }}
+              onCloseAutoFocus={(e) => {
+                if (targetOpenedByTouchRef.current) e.preventDefault();
+              }}
             >
               <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Live oa-bus agents
@@ -321,13 +323,8 @@ export function AskAgentComposer({
                 <DropdownMenuItem
                   key={agent.key}
                   className="oa-fb-menu-item"
-                  onSelect={() =>
-                    setChoice({
-                      kind: "agent",
-                      key: agent.key,
-                      name: agent.name,
-                    })
-                  }
+                  onMouseDown={(e) => e.preventDefault()}
+                  onSelect={() => setChoice({ kind: "agent", agent })}
                 >
                   <AppMark
                     product={agent.product}
@@ -346,6 +343,7 @@ export function AskAgentComposer({
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 className="oa-fb-menu-item"
+                onMouseDown={(e) => e.preventDefault()}
                 onSelect={() => setChoice({ kind: "teammates" })}
               >
                 <Users className="size-3.5 shrink-0" aria-hidden="true" />

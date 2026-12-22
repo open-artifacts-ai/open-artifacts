@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
-const flags =
-  "?mock=bus&flags=app.command_palette,library.dnd_context_menu,folders.enabled";
+const flags = "?mock=bus&folders=1&flags=app.command_palette";
 const toggle = (page: Page) =>
   page.getByRole("switch", { name: "Keyboard shortcuts" });
 const palette = (page: Page) =>
@@ -63,7 +62,7 @@ test("expiry, inputs, open popovers, palette and unavailable destinations", asyn
 }) => {
   await page.addInitScript(() => localStorage.setItem("oa:shortcuts", "on"));
   await page.clock.install();
-  await page.goto("/inbox?flags=app.command_palette,asks.phase2=false");
+  await page.goto("/inbox?flags=app.command_palette");
   const help = page.locator("[data-inbox-shortcuts-trigger]");
   await expect(help).toBeVisible();
   const start = page.url();
@@ -71,7 +70,6 @@ test("expiry, inputs, open popovers, palette and unavailable destinations", asyn
   await page.clock.fastForward(800);
   await page.keyboard.press("s");
   await chord(page, "a");
-  await chord(page, "d");
   await expect(page).toHaveURL(start);
   await help.click();
   const popover = page.locator("[data-inbox-shortcuts-popover]");
@@ -87,6 +85,8 @@ test("expiry, inputs, open popovers, palette and unavailable destinations", asyn
     "L",
     "G",
     "I",
+    "G",
+    "D",
     "G",
     "S",
   ]);

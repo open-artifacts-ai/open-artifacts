@@ -88,7 +88,12 @@ import {
   deliverSharedMentions,
   deliverSpaceMentions,
 } from "./inbox-items.js";
-import { getSettings, statusOf } from "./members.js";
+import {
+  getSettings,
+  RELEASE_CREDITS,
+  RELEASE_RESTRICTED_CREDITS,
+  statusOf,
+} from "./members.js";
 import {
   identitiesOf,
   MEMBER_EXTRAS_COLS,
@@ -350,8 +355,11 @@ function toSpace(c: Caller, r: ViewRow): Space {
       manageMappings:
         shared &&
         (isAdmin(c) ||
-          (myRole === "manager" &&
-            capOfCaller(c) == null &&
+          (u !== null &&
+            orgCan(u, "space.mappings.manage", {
+              spaceRole: myRole,
+              cap: capOfCaller(c),
+            }) &&
             managerMappingsOn(r.smm))),
     },
   };
@@ -1780,6 +1788,7 @@ export async function putRestrictedGroup(
     stmt(env.DB, RESTRICTED_SYNC_FOR_GROUP).bind(groupId),
     stmt(env.DB, RESTRICTABLE_MEMBERS).bind(groupId, revokeFanoutCap(env) + 1),
     stmt(env.DB, RESTRICTED_LIST).bind(groupId),
+    stmt(env.DB, RELEASE_RESTRICTED_CREDITS),
   ]);
   await revokeUsersLive(env, idsOf(out[3]), "restricted", ctx);
   // Only a newly restricted group needs its members read now.
@@ -1863,6 +1872,7 @@ export async function setMemberRestricted(
       { when: { sql: "changes() > 0", args: [] } },
     ),
     stmt(env.DB, MEMBER_WITH_RESTRICTION).bind(userId),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([userId])),
   ]);
   if (on) await revokeUserLive(env, userId, "restricted", ctx);
   const row = out[2]?.results[0] as

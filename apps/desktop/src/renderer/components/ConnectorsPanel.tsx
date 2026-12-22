@@ -22,9 +22,6 @@ export function ConnectorsPanel({
   const host = mcpUrl
     ? (URL.parse(mcpUrl)?.host ?? "your workspace")
     : "your workspace";
-  const detected = connectors.filter(
-    (c) => c.detected && c.status !== "remote_only",
-  );
   const remote = connectors.filter((c) => c.status === "remote_only");
   async function copy(id: ConnectorId) {
     try {
@@ -35,20 +32,17 @@ export function ConnectorsPanel({
     }
   }
   return (
-    <div className="dsetup">
+    <div className="dsetup oa-connectors">
       <ConnectorSetup
         heading="h3"
         host={host}
-        detected={detected}
+        connectors={connectors}
         {...props}
         empty={
           <div className="chunk">
             <div className="grow">
               <strong>No desktop AI apps found</strong>
-              <div className="sub">
-                Install a supported app, then select Re-check. You can connect a
-                web app below.
-              </div>
+              <div className="sub">You can connect a web app below.</div>
               {onDownload && (
                 <div className="actions">
                   {connectors.map(

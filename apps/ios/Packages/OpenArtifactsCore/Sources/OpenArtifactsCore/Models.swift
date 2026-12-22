@@ -263,7 +263,8 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hasha
   public init(
     id: String, title: String, description: String? = nil, format: String, visibility: String = "private",
     owner: ArtifactOwner, currentVersion: Int, createdAt: String, updatedAt: String,
-    deletedAt: String? = nil, thumbnailUrl: String? = nil, pinned: Bool? = nil, asksForYou: Int? = nil
+    deletedAt: String? = nil, thumbnailUrl: String? = nil, pinned: Bool? = nil, asksForYou: Int? = nil,
+    pageAgent: MentionTarget? = nil
   ) {
     self.id = id
     self.title = title
@@ -278,6 +279,7 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hasha
     self.thumbnailUrl = thumbnailUrl
     self.pinned = pinned
     self.asksForYou = asksForYou
+    self.pageAgent = pageAgent
   }
 
   public static func == (a: Self, b: Self) -> Bool {
@@ -415,6 +417,8 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   public private(set) var confirm: String?
   public private(set) var shape: String?
   public private(set) var irreversible: Bool?
+  public private(set) var hasConnectorApproval: Bool = false
+  public private(set) var hasMemoryProposal: Bool = false
 
   public init(
     question: String, options: [AskOption], recommended: AskRecommendation? = nil, role: String? = nil,
@@ -432,6 +436,24 @@ public struct CommentAsk: Sendable, Codable, Equatable {
     answer == nil && withdrawn == nil && closed != true && replacedBy == nil && signoffState != "ready"
   }
 
+  private static let reservedImmediateOptionPrefixes = [
+    "send_signing_invites_",
+    "confirm_folder_move_",
+    "confirm_memory_always_on_",
+  ]
+
+  /// True when an open Ask can be answered inline in Inbox using the 5-second grace period.
+  /// Passkey confirmations, one-use/irreversible actions, server-executed shapes/options,
+  /// connector/memory proposals, and non-decider asks must open in full page context.
+  public var isEligibleForInlineChoice: Bool {
+    guard role == "decide", isOpen, !options.isEmpty else { return false }
+    guard confirm == nil, shape == nil, irreversible != true,
+          !hasConnectorApproval, !hasMemoryProposal else { return false }
+    return !options.contains { option in
+      option.action != nil || Self.reservedImmediateOptionPrefixes.contains { option.id.hasPrefix($0) }
+    }
+  }
+
   /// When another member decides, the server also includes the asker in
   /// "to" so they can take the decision back. Don't list them as waiting.
   public var waitingFor: [String] {
@@ -440,14 +462,23 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState, confirm, shape, irreversible
+    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState, confirm, shape, irreversible, hasConnectorApproval, hasMemoryProposal
+  }
+
+  private enum WireOnlyKeys: String, CodingKey {
+    case connectorApproval, memoryProposal
   }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    let wire = try decoder.container(keyedBy: WireOnlyKeys.self)
     confirm = try c.decodeIfPresent(String.self, forKey: .confirm)
     shape = try c.decodeIfPresent(String.self, forKey: .shape)
     irreversible = try c.decodeIfPresent(Bool.self, forKey: .irreversible)
+    hasConnectorApproval = (try c.decodeIfPresent(Bool.self, forKey: .hasConnectorApproval) ?? false)
+      || (wire.contains(.connectorApproval) && (try? wire.decodeNil(forKey: .connectorApproval)) != true)
+    hasMemoryProposal = (try c.decodeIfPresent(Bool.self, forKey: .hasMemoryProposal) ?? false)
+      || (wire.contains(.memoryProposal) && (try? wire.decodeNil(forKey: .memoryProposal)) != true)
     question = try c.decode(String.self, forKey: .question)
     options = try c.decodeIfPresent([AskOption].self, forKey: .options) ?? []
     recommended = try? c.decodeIfPresent(AskRecommendation.self, forKey: .recommended)
@@ -479,6 +510,55 @@ public struct Comment: Sendable, Codable, Equatable, Identifiable {
   }
 }
 
+public struct ThreadAgent: Sendable, Codable, Equatable, Identifiable {
+  public let key: String
+  public let name: String
+  public let hosted: Bool?
+  public let linked: Bool?
+  public let product: String?
+  public let appKind: String?
+  public let animal: MentionTarget.Animal?
+  public let owner: String?
+  public let session: String?
+  public let machine: String?
+  public let canRemove: Bool
+  public let canMute: Bool?
+  public let muted: Bool?
+  public internal(set) var removed: Bool?
+
+  public var id: String { key }
+  public var isHostedAssistant: Bool { hosted == true || key == MentionTarget.hostedAssistantKey }
+  public var isNotified: Bool { removed != true }
+
+  enum CodingKeys: String, CodingKey {
+    case key, name, hosted, linked, product, appKind, animal
+    case owner = "for"
+    case session, machine, canRemove, canMute, muted, removed
+  }
+
+  public init(
+    key: String, name: String, hosted: Bool? = nil, linked: Bool? = nil,
+    product: String? = nil, appKind: String? = nil, animal: MentionTarget.Animal? = nil,
+    owner: String? = nil, session: String? = nil, machine: String? = nil,
+    canRemove: Bool = false, canMute: Bool? = nil, muted: Bool? = nil, removed: Bool? = nil
+  ) {
+    self.key = key
+    self.name = name
+    self.hosted = hosted
+    self.linked = linked
+    self.product = product
+    self.appKind = appKind
+    self.animal = animal
+    self.owner = owner
+    self.session = session
+    self.machine = machine
+    self.canRemove = canRemove
+    self.canMute = canMute
+    self.muted = muted
+    self.removed = removed
+  }
+}
+
 public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
   public let id: String
   public let status: String
@@ -488,9 +568,12 @@ public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
   public let resolvedAt: String?
   /** The first comment is the root. */
   public internal(set) var comments: [Comment]
+  /** #2035: participating agents that replies in this thread reach. */
+  public internal(set) var agents: [ThreadAgent]?
 
   public init(id: String, status: String = "open", createdAt: String, comments: [Comment],
-              quote: ReaderQuote? = nil, resolvedBy: Author? = nil, resolvedAt: String? = nil) {
+              quote: ReaderQuote? = nil, resolvedBy: Author? = nil, resolvedAt: String? = nil,
+              agents: [ThreadAgent]? = nil) {
     anchor = quote.map(ThreadAnchor.init)
     self.resolvedBy = resolvedBy
     self.resolvedAt = resolvedAt
@@ -498,6 +581,7 @@ public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
     self.status = status
     self.createdAt = createdAt
     self.comments = comments
+    self.agents = agents
   }
 }
 

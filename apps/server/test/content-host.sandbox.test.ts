@@ -2,6 +2,7 @@
 import { env } from "cloudflare:workers";
 import { ARTIFACT_SANDBOX, type Member, newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
+import { PRINT_STYLE_TAG } from "../src/content/inject.js";
 import { publicPrefix, signContentPrefix } from "../src/content/signing.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
@@ -17,18 +18,14 @@ const CSP =
   "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads; frame-ancestors http://app.localhost";
 let owner: Member;
 
-// These byte-exact runtime-injection checks pin the artifacts.pdf_export
-// kill-switch off: the GA print CSS it adds is covered by pdf-export.test.ts.
+const HEAD = `${RUNTIME}${PRINT_STYLE_TAG}`;
+
 const call = (
   path: string,
   init?: RequestInit,
   assets?: Parameters<typeof contentCall>[2],
   over: object = {},
-) =>
-  contentCall(path, init, assets, {
-    FLAG_OVERRIDES: "artifacts.pdf_export=false",
-    ...over,
-  });
+) => contentCall(path, init, assets, over);
 
 async function pub(input: Record<string, unknown>): Promise<string> {
   return (
@@ -135,21 +132,19 @@ describe("content host sandbox (Review Focus #1)", () => {
       format: "html",
       content: "<html><body><p>hi</p></body></html>",
     });
-    expect(a).toBe(
-      `<html><head>${RUNTIME}</head><body><p>hi</p></body></html>`,
-    );
+    expect(a).toBe(`<html><head>${HEAD}</head><body><p>hi</p></body></html>`);
     const b = await view({ format: "html", content: "<p>bare</p>" });
-    expect(b).toBe(`<head>${RUNTIME}</head><p>bare</p>`);
+    expect(b).toBe(`<head>${HEAD}</head><p>bare</p>`);
     const c = await view({ format: "html", content: "just text" });
-    expect(c).toBe(`<head>${RUNTIME}</head>just text`);
+    expect(c).toBe(`<head>${HEAD}</head>just text`);
     const d = await view({ format: "html", content: "<!doctype html>" });
-    expect(d).toBe(`<!doctype html><head>${RUNTIME}</head>`);
+    expect(d).toBe(`<!doctype html><head>${HEAD}</head>`);
     const e = await view({
       format: "html",
       content: "<!doctype html><title>x</title><p>y</p>",
     });
     expect(e).toBe(
-      `<!doctype html><head>${RUNTIME}</head><title>x</title><p>y</p>`,
+      `<!doctype html><head>${HEAD}</head><title>x</title><p>y</p>`,
     );
   });
 
@@ -158,7 +153,7 @@ describe("content host sandbox (Review Focus #1)", () => {
       '<!DOCTYPE html><html lang="en"><head><script>window.x=1</script><title>T</title></head><body><head></head></body></html>';
     const out = await view({ format: "html", content: html });
     expect(out).toBe(
-      `<!DOCTYPE html><html lang="en"><head>${RUNTIME}<script>window.x=1</script><title>T</title></head><body><head></head></body></html>`,
+      `<!DOCTYPE html><html lang="en"><head>${HEAD}<script>window.x=1</script><title>T</title></head><body><head></head></body></html>`,
     );
     expect(out.split(RUNTIME).length).toBe(2);
   });
@@ -197,10 +192,10 @@ describe("content host sandbox (Review Focus #1)", () => {
     });
     const prefix = await signContentPrefix(env, id, 1);
     expect(await (await call(`${prefix}about.html`)).text()).toBe(
-      `<html><head>${RUNTIME}<title>a</title></head></html>`,
+      `<html><head>${HEAD}<title>a</title></head></html>`,
     );
     expect(await (await call(`${prefix}index.html`)).text()).toBe(
-      `<head>${RUNTIME}</head><p>i</p>`,
+      `<head>${HEAD}</head><p>i</p>`,
     );
     expect(await (await call(`${prefix}data.txt`)).text()).toBe(
       "<head>not html</head>",
@@ -216,7 +211,7 @@ describe("content host sandbox (Review Focus #1)", () => {
       undefined,
       fakeAssets(rest).fetcher,
     );
-    expect(await r.text()).toBe("<p>x</p>");
+    expect(await r.text()).toBe(`<head>${PRINT_STYLE_TAG}</head><p>x</p>`);
   });
 
   it("markdown __view without a render manifest → 503 page with CSP", async () => {

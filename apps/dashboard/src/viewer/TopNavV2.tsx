@@ -194,13 +194,11 @@ export function TopNavV2({
   const [editingTitle, setEditingTitle] = useState(freshTitle);
   const hosted = useHosted();
   const navigateInTray = useContext(NavigateInTray);
-  const foldersEnabled = useFlag("folders.enabled");
   const pin = useViewerPin(
     artifact,
     authed && !gone ? (meId ?? undefined) : undefined,
   );
   const canMoveFolder =
-    foldersEnabled &&
     authed &&
     !outsider &&
     canMoveArtifactToFolder(
@@ -317,7 +315,7 @@ export function TopNavV2({
   const files = useAttachments(artifact.id, !!onAttachments).data?.items.length;
   const waiting = comments && asks && asks.count > 0;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
-  const canRename = authed && !outsider && can.edit && !gone && !titleReadOnly;
+  const canRename = authed && can.edit && !gone && !titleReadOnly;
 
   const v1 = useVersionInfo(
     artifact.id,
@@ -351,8 +349,7 @@ export function TopNavV2({
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
     artifact.title,
   );
-  const pdfExportEnabled =
-    useFlag("artifacts.pdf_export") && artifact.format !== "design";
+  const pdfExportEnabled = artifact.format !== "design";
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const downloadPdf = async () => {
     if (downloadingPdf) return;
@@ -559,7 +556,7 @@ export function TopNavV2({
       New version
     </button>
   );
-  const canOpenVersions = authed && !outsider;
+  const canOpenVersions = authed && (!outsider || can.edit);
   const versionChipClass = `vchip${older ? " older" : updatedCue ? " updated" : ""}`;
   const versionChipBody = older ? (
     <>
@@ -832,7 +829,7 @@ export function TopNavV2({
     <>
       {/* Bar 1: 36px navigation/mode bar */}
       <div
-        className="flex h-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:h-auto items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 [@media(max-width:600px)]:hidden"
+        className="flex h-9 items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 [@media(max-width:600px)]:hidden"
         data-topnav-bar1=""
       >
         <nav
@@ -1093,7 +1090,7 @@ export function TopNavV2({
               org={org}
               open={sheet}
               onOpenChange={setSheet}
-              canSeeVersions={authed && !outsider}
+              canSeeVersions={authed && (!outsider || can.edit)}
               canRelink={canRelink}
               onVersions={() => {
                 if (!versionsOpen) onVersions();

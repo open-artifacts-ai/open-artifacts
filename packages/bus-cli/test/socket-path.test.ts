@@ -91,6 +91,8 @@ describe("a long OA_BUS_HOME", () => {
     chmodSync(dir, 0o700);
     await listen(join(dir, "daemon.sock"));
     await listen(join(dir, "claude-return", "ab12cd34.sock"));
+    // A killed kimi leaves its pickup socket (#5636).
+    await listen(join(dir, "kimi-4321.sock"));
     const out = purge(home, { isDefault: false });
     expect(out).toMatchObject({ leftDir: false });
     expect(existsSync(dir)).toBe(false);

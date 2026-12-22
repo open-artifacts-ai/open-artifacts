@@ -21,7 +21,11 @@ import {
   turnMeter,
   untrusted,
 } from "../src/ai/connector-tools.js";
-import { DEFAULT_MAX_STEPS, runHostedAiTurn } from "../src/ai/loop.js";
+import {
+  DEFAULT_MAX_STEPS,
+  runHostedAiTurn,
+  SYNC_HTTP_MAX_STEPS,
+} from "../src/ai/loop.js";
 import { RemoteClient } from "../src/ai/remote.js";
 import { connectorUrl, guardedFetch } from "../src/ai/ssrf.js";
 import { app } from "../src/app.js";
@@ -31,12 +35,13 @@ import { ApiError } from "../src/http/errors.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { authorizePage, readLiveDocText } from "../src/page-reads/index.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, deferred, login } from "./helpers.js";
 
 const on = {
   ...env,
   FLAG_OVERRIDES: "ai.connectors=true,agents.hosted_ai=true",
 };
+const unbound = { ...on, ASSISTANT_AGENT: undefined };
 const base = R.aiConnectors;
 const input = {
   name: "Tasks",
@@ -140,6 +145,36 @@ describe("personal connectors", () => {
         ).toBe(404);
     }
     expect(connectorTools([]).tools).toEqual([]);
+  });
+  it("refuses connector reads and writes but allows member erasure while unbound", async () => {
+    for (const [method, path, body] of [
+      ["GET", base, undefined],
+      ["POST", base, input],
+      ["GET", R.aiConnectorsOAuthCallback, undefined],
+    ] as const) {
+      const res = await request(path, method, body, alice.cookie, unbound);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({
+        error: { code: "ai_unavailable" },
+      });
+    }
+    const { userId } = await login("unbound5304@example.com", "member");
+    const removed = await request(
+      R.member(userId),
+      "DELETE",
+      undefined,
+      alice.cookie,
+      unbound,
+    );
+    expect(removed.ok).toBe(true);
+    const erased = await request(
+      R.memberErase(userId),
+      "POST",
+      undefined,
+      alice.cookie,
+      unbound,
+    );
+    expect(erased.status, await erased.text()).toBe(204);
   });
   it("refuses guests, anonymous and embedded callers", async () => {
     expect((await request(base, "GET", undefined, null)).status).toBe(401);
@@ -317,11 +352,22 @@ describe("personal connectors", () => {
   });
 });
 
-it.each(["approve_once", "approve_and_allow", "cancel"])(
-  "resumes only a confirmed in-thread %s pick",
-  async (optionId) => {
+it.each([
+  ...["approve_once", "approve_and_allow", "cancel"].map((optionId) => ({
+    optionId,
+    unified: false,
+  })),
+  { optionId: "approve_once", unified: true },
+  { optionId: "cancel", unified: true },
+])(
+  "resumes only a confirmed in-thread $optionId pick (unified=$unified)",
+  async ({ optionId, unified }) => {
+    const pair = unified ? ["search_tools", "call_tool"] : [LIST, CALL];
     const { calls } = mockServer();
-    const c = await create(`Tasks ${newId()}`);
+    const c = await create(
+      `Tasks ${newId()}`,
+      unified ? "allow_writes" : "ask_to_write",
+    );
     const steps: import("../src/ai/workers-ai.js").WorkersAiChatInput[] = [];
     vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
       async (input) => {
@@ -332,10 +378,18 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
           toolCalls: [
             {
               id: newId(),
-              name: list ? LIST : CALL,
-              arguments: list
-                ? { connector: c.slug }
-                : { connector: c.slug, tool: "send", args: { title: "Hello" } },
+              name: list ? pair[0] : pair[1],
+              arguments: unified
+                ? list
+                  ? { query: "send", source: c.slug }
+                  : { source: c.slug, name: "send", args: { title: "Hello" } }
+                : list
+                  ? { connector: c.slug }
+                  : {
+                      connector: c.slug,
+                      tool: "send",
+                      args: { title: "Hello" },
+                    },
             },
           ],
           usage: { inputTokens: 123, cachedInputTokens: 20, outputTokens: 20 },
@@ -370,37 +424,80 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
       "POST",
       { prompt: "Send Hello" },
       alice.cookie,
-      { ...on, AI: { run: vi.fn() } },
+      {
+        ...on,
+        FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=${unified}`,
+        AI: { run: vi.fn() },
+      },
     );
     const data = await r.json<HostedAiAskResult>();
     expect(r.status, JSON.stringify(data)).toBe(200);
-    expect(data.toolCalls).toEqual([LIST, CALL]);
-    expect(steps[0].tools?.map((t) => t.function.name).slice(-2)).toEqual([
-      LIST,
-      CALL,
-    ]);
+    expect(data.toolCalls).toEqual(pair);
+    expect(steps[0].tools?.map((t) => t.function.name).slice(-2)).toEqual(pair);
     expect(steps[0].messages[0].content).toContain(c.slug);
     expect(steps[0].messages[0].content).not.toContain("inputSchema");
     expect(steps[1].messages.at(-1)?.content).toContain("inputSchema");
     expect(steps[1].messages.at(-1)?.content).toContain(
-      `[turn meter: step 1/${DEFAULT_MAX_STEPS} | tools 1`,
+      `[turn meter: step 1/${SYNC_HTTP_MAX_STEPS} | tools 1`,
     );
     expect(calls).toEqual([]);
-    const comments = await (await request(R.comments(id))).text();
+    const routing = {
+      ...on,
+      FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=${unified}`,
+    };
+    const readComments = async (cookie: string) =>
+      (await request(R.comments(id), "GET", undefined, cookie, routing)).text();
+    const comments = await readComments(alice.cookie);
     expect(comments).toContain('"irreversible":true');
     expect(comments).toContain('"connectorApproval"');
     const cid = data.commentId ?? "";
     const answer = R.commentAnswer(id, data.threadId, cid);
     expect(comments).not.toContain('"canPass":true');
-    expect(
-      await (
-        await request(R.comments(id), "GET", undefined, bob.cookie)
-      ).text(),
-    ).not.toContain('"connectorApproval"');
+    const other = await readComments(bob.cookie);
+    expect(other).not.toContain('"connectorApproval"');
+    if (unified) {
+      expect(comments).toContain('"once":true');
+      expect(comments).toContain('"host":"tasks.example.org"');
+      expect(comments).toContain('"state":"proposal"');
+      expect(comments).not.toContain("approve_and_allow");
+      expect(other).toContain('"privateRequest":true');
+      expect(other).not.toContain("approve_once");
+      expect(
+        (
+          await request(
+            answer,
+            "POST",
+            { optionId: "approve_and_allow" },
+            alice.cookie,
+            routing,
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (await request(answer, "POST", { optionId }, alice.cookie, on)).status,
+      ).toBe(404);
+    }
     expect(
       (await request(answer, "POST", { optionId }, bob.cookie)).status,
     ).toBe(403);
     if (!shared) {
+      // A pre-rollout request may still include the old permission option.
+      // Refuse the stale grant without spending the original request.
+      expect(
+        (
+          await request(
+            answer,
+            "POST",
+            { optionId: "approve_and_allow" },
+            alice.cookie,
+            {
+              ...on,
+              FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true`,
+            },
+          )
+        ).status,
+      ).toBe(404);
+      expect(calls).toEqual([]);
       expect(isImmediateAsk({ connectorApproval: {}, options: [] })).toBe(true);
       for (const [path, method, body] of [
         [R.comment(id, data.threadId, cid), "PATCH", { body: "Edited" }],
@@ -423,8 +520,18 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
         })
       ).status,
     ).toBe(404);
+    expect(
+      (await request(answer, "POST", { optionId }, alice.cookie, unbound))
+        .status,
+    ).toBe(404);
     expect(calls).toEqual([]);
-    const picked = await request(answer, "POST", { optionId });
+    const picked = await request(
+      answer,
+      "POST",
+      { optionId },
+      alice.cookie,
+      routing,
+    );
     const decision = await picked.json();
     expect(picked.status, JSON.stringify(decision)).toBe(200);
     expect(decision).toMatchObject({
@@ -435,16 +542,35 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
       FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},asks.undo_send=true`,
     });
     expect(retract.status, await retract.text()).toBe(409);
-    await request(answer, "POST", { optionId });
+    await request(answer, "POST", { optionId }, alice.cookie, routing);
     expect(calls).toEqual(optionId === "cancel" ? [] : ["send"]);
-    expect(await (await request(R.comments(id))).text()).toContain(
-      optionId === "cancel" ? "Write cancelled." : "Write completed.",
-    );
+    if (unified) {
+      expect(decision).toMatchObject({
+        ask: {
+          connectorApproval: {
+            review: {
+              state: optionId === "cancel" ? "cancelled" : "completed",
+              input: JSON.stringify({ title: "Hello" }, null, 2),
+            },
+          },
+        },
+      });
+      const reread = await readComments(bob.cookie);
+      expect(reread).not.toContain("approve_once");
+      expect(reread).not.toContain("Write completed.");
+      expect(reread).not.toContain("Write cancelled.");
+      expect(reread).not.toContain("tasks.example.org");
+    } else
+      expect(await (await request(R.comments(id))).text()).toContain(
+        optionId === "cancel" ? "Write cancelled." : "Write completed.",
+      );
     const current = ConnectorsListResponseSchema.parse(
       await (await request(base)).json(),
     ).connectors.find((x) => x.id === c.id);
     expect(current?.writePolicy).toBe(
-      optionId === "approve_and_allow" ? "allow_writes" : "ask_to_write",
+      unified || optionId === "approve_and_allow"
+        ? "allow_writes"
+        : "ask_to_write",
     );
     expect(
       await env.BUS_HUB?.getByName(
@@ -453,6 +579,58 @@ it.each(["approve_once", "approve_and_allow", "cancel"])(
     ).toMatchObject({ phase: "done", active: false });
   },
 );
+
+it("runs a bound Assistant turn with the real provider adapter and one trusted instruction", async () => {
+  const { generateStep } = await import("../src/ai/provider.js");
+  const run = vi.fn(async () => ({
+    response: "Ready",
+    usage: { prompt_tokens: 120, completion_tokens: 10 },
+  }));
+  const e = { ...on, AI: { run } as unknown as Ai } as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  // Only substitute the transport binding across the object boundary.
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation((input) =>
+    generateStep(e, input),
+  );
+  const result = await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Untrusted user text",
+    entryPoint: "comment_mention",
+    skipRateLimit: true,
+  });
+  expect(result.reply).toBe("Ready");
+  expect(run).toHaveBeenCalledOnce();
+  const wire = JSON.stringify(run.mock.calls);
+  expect(wire.match(/You are @Assistant/g)).toHaveLength(1);
+  expect(run).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      messages: [
+        expect.objectContaining({
+          role: "system",
+          content: expect.stringContaining("You are @Assistant"),
+        }),
+        expect.objectContaining({
+          role: "user",
+          content: "Untrusted user text",
+        }),
+      ],
+    }),
+    expect.anything(),
+  );
+  await expect(
+    generateStep(e, {
+      messages: [
+        { role: "user", content: "Question" },
+        { role: "system", content: "Late" },
+      ],
+    }),
+  ).rejects.toThrow("Unexpected system message");
+  expect(run).toHaveBeenCalledOnce();
+});
 
 it("routes native model steps through the adapter and preserves integer usage", async () => {
   const { generateStep, repairInput } = await import("../src/ai/provider.js");
@@ -683,7 +861,13 @@ it.each([
         AI: { gateway } as unknown as Ai,
         AI_GATEWAY_ID: "  billing  ",
       } as Env,
-      { model, messages: [{ role: "user", content: "Hello" }] },
+      {
+        model,
+        messages: [
+          { role: "system", content: "Trusted gateway instruction" },
+          { role: "user", content: "Hello" },
+        ],
+      },
     );
     expect(gateway).toHaveBeenCalledWith("billing");
     expect(run).toHaveBeenCalledWith(
@@ -695,6 +879,9 @@ it.each([
       ],
       expect.anything(),
     );
+    expect(
+      JSON.stringify(run.mock.calls).match(/Trusted gateway instruction/g),
+    ).toHaveLength(1);
     expect(JSON.stringify(run.mock.calls)).not.toContain("unified");
     expect(result.content).toBe("Ready");
     expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 10 });
@@ -737,6 +924,191 @@ it("requires a fresh personal decision after external output or a settings chang
   expect(calls).toEqual(["send"]);
 });
 
+it("never writes in a read-only Library turn, whatever the connector allows (#5425)", async () => {
+  const { calls } = mockServer();
+  const c = await create("Library outbox", "allow_writes");
+  const result = await assistant(env, alice.userId).invoke(c.slug, {
+    tool: "send",
+    args: { title: "Hello" },
+    afterRead: false,
+    readOnly: true,
+  });
+  expect(result).toEqual({ error: "Writes are disabled." });
+  expect(calls).toEqual([]);
+  // Connector slots are limited and this file shares one member.
+  const removed = await request(R.aiConnector(c.id), "DELETE");
+  expect(removed.ok).toBe(true);
+});
+
+it("keeps the original call private, never clips input and never replays an uncertain write", async () => {
+  const { calls, fetch: send } = mockServer();
+  const c = await create("Private reviews");
+  const agent = assistant(env, alice.userId);
+  const target = await agent.resolveConnector("send", c.slug);
+  if (!target || target === "ambiguous") throw Error("Missing tool");
+  const thread = { artifactId: newId(), threadId: newId() };
+  const propose = (args: Record<string, unknown>) =>
+    agent.invoke(c.slug, {
+      thread,
+      args,
+      tool: "send",
+      revision: target.revision,
+      afterRead: false,
+    });
+  for (const args of [
+    { title: "z".repeat(8193) },
+    { headers: { authorization: "hidden" } },
+    { access_token: "private" },
+    { text: "X\u202e" },
+  ]) {
+    expect((await propose(args)).approval).toBeUndefined();
+  }
+  const args = {
+    target: "board",
+    fields: [{ value: null, notify: false, order: 1 }],
+    body: "x".repeat(530),
+  };
+  const { approval } = await propose(args);
+  if (!approval) throw Error("Missing approval");
+  const ref = { approvalId: approval.approvalId, connectorId: c.id };
+  expect(approval.options.approveAndAllow).toBeUndefined();
+  expect(approval.argsSummary).toEqual({});
+  const review = async () =>
+    (await agent.connectorReviews(alice.userId, [ref]))[ref.approvalId];
+  expect(await agent.connectorReviews(bob.userId, [ref])).toEqual({});
+  expect(
+    await assistant(env, bob.userId).connectorReviews(bob.userId, [ref]),
+  ).toEqual({});
+  expect(await review()).toMatchObject({
+    state: "proposal",
+    input: JSON.stringify(args, null, 2),
+  });
+  const pick = { ...ref, ...thread, optionId: "approve_once", yes: true };
+  expect(
+    await agent.decide({ ...pick, optionId: "approve_and_allow" }),
+  ).toContain("unavailable");
+  expect(calls).toEqual([]);
+  vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    const response = await send(url, init);
+    if (
+      init.method === "POST" &&
+      JSON.parse(String(init.body)).method === "tools/call"
+    )
+      throw Error("Response lost");
+    return response;
+  });
+  const results = await Promise.all([agent.decide(pick), agent.decide(pick)]);
+  expect(results).toContain("Approval unavailable.");
+  expect((await review())?.state).toBe("unknown");
+  expect((await review())?.state).toBe("unknown");
+  expect(await agent.decide(pick)).toContain("unavailable");
+  expect(calls).toEqual(["send"]);
+  expect(
+    (await agent.servers()).find((x) => x.slug === c.slug)?.writePolicy,
+  ).toBe("ask_to_write");
+});
+
+it("invalidates both search and approval when discovery refreshes the same tool", async () => {
+  const { calls } = mockServer();
+  const c = await create("Reconnected");
+  const agent = assistant(env, alice.userId);
+  const thread = { artifactId: newId(), threadId: newId() };
+  const target = await agent.resolveConnector("send", c.slug);
+  if (!target || target === "ambiguous") throw Error("Tool missing");
+  const write = {
+    tool: "send",
+    args: { title: "Hello" },
+    thread,
+    afterRead: false,
+    revision: target.revision,
+  };
+  const { approval } = await agent.invoke(c.slug, write);
+  expect(approval).toBeDefined();
+  const refresh = await request(R.aiConnectorRefresh(c.id), "POST", {});
+  expect(refresh.ok, await refresh.text()).toBe(true);
+  expect((await agent.invoke(c.slug, write)).error).toContain("changed");
+  const pick = {
+    ...thread,
+    connectorId: c.id,
+    approvalId: approval?.approvalId ?? "",
+    optionId: "approve_once",
+    yes: true,
+  };
+  expect(await agent.decide(pick)).toContain("expired");
+  expect(await agent.decide(pick)).toContain("unavailable");
+  expect(calls).toEqual([]);
+});
+
+it.each(["schema", "expiry", "busy"] as const)(
+  "checks %s after a connector approval before granting future permission",
+  async (reason) => {
+    const { calls, fetch: send } = mockServer();
+    const c = await create(`Approval ${reason}`);
+    const agent = assistant(env, alice.userId);
+    const thread = { artifactId: newId(), threadId: newId() };
+    const { approval } = await agent.invoke(c.slug, {
+      tool: "send",
+      args: { title: "Hello" },
+      thread,
+      afterRead: false,
+    });
+    const pick = {
+      ...thread,
+      connectorId: c.id,
+      approvalId: approval?.approvalId ?? "",
+      optionId: "approve_and_allow",
+      yes: true,
+    };
+    await runInDurableObject(agent, async (instance) => {
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const time = Date.now();
+      vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+        const response = await send(url, init);
+        if (
+          init.method === "POST" &&
+          JSON.parse(String(init.body)).method === "tools/list"
+        ) {
+          if (reason === "schema") {
+            const body = await response.json<{
+              result: { tools: { inputSchema: object }[] };
+            }>();
+            body.result.tools[1].inputSchema = {
+              type: "object",
+              required: ["recipient"],
+            };
+            return Response.json(body);
+          }
+          if (reason === "expiry")
+            vi.spyOn(Date, "now").mockReturnValue(time + 2 * 86400000);
+          if (reason === "busy") {
+            started.resolve();
+            await release.promise;
+          }
+        }
+        return response;
+      });
+      const refresh =
+        reason === "busy"
+          ? instance.manage({ op: "refresh", id: c.id })
+          : undefined;
+      if (refresh) await started.promise;
+      try {
+        expect(await instance.decide(pick)).not.toContain("completed");
+        expect(
+          (await instance.servers()).find((x) => x.slug === c.slug)
+            ?.writePolicy,
+        ).toBe("ask_to_write");
+      } finally {
+        release.resolve();
+        await refresh;
+      }
+      expect(await instance.decide(pick)).toContain("unavailable");
+    });
+    expect(calls).toEqual([]);
+  },
+);
+
 it("checks OAuth probe redirects and redacts failed remote responses", async () => {
   const send = vi.fn(
     async () =>
@@ -760,6 +1132,157 @@ it("checks OAuth probe redirects and redacts failed remote responses", async () 
   expect(json).toMatchObject({ error: { code: "connector_unreachable" } });
   expect(JSON.stringify(json)).not.toContain("private-error");
 });
+
+it.each([
+  { bound: false, binding: unbound },
+  { bound: true, binding: on },
+])(
+  "answers @Assistant with ai.connectors enabled and AssistantAgent bound=$bound",
+  async ({ bound, binding }) => {
+    const run = vi.fn(async () => ({
+      choices: [{ message: { content: "Direct reply" } }],
+      usage: { prompt_tokens: 100, completion_tokens: 10 },
+    }));
+    const servers = vi.spyOn(AssistantAgent.prototype, "servers");
+    const step = vi.spyOn(AssistantAgent.prototype, "step").mockResolvedValue({
+      content: "Agent reply",
+      toolCalls: [],
+      usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 10 },
+      finishReason: "stop",
+    });
+    const e = { ...binding, AI: { run } as unknown as Ai } as Env;
+    const user = await getUser(e, alice.userId);
+    if (!user) throw new Error("Missing member");
+    const turn = await runHostedAiTurn({
+      env: e,
+      user,
+      caller: mintRequestCaller(callerOf(user)),
+      prompt: "@Assistant hello",
+      entryPoint: "comment_mention",
+      skipRateLimit: true,
+    });
+    expect(turn.reply).toBe(bound ? "Agent reply" : "Direct reply");
+    expect(servers).toHaveBeenCalledTimes(bound ? 1 : 0);
+    expect(step).toHaveBeenCalledTimes(bound ? 1 : 0);
+    expect(run).toHaveBeenCalledTimes(bound ? 0 : 1);
+  },
+);
+
+it("preserves an invalid provider call even with a stop reason and nonempty preamble", async () => {
+  const { generateStep } = await import("../src/ai/provider.js");
+  const run = vi.fn(async () =>
+    Response.json({
+      id: "test",
+      object: "chat.completion",
+      created: 123,
+      model: "gpt-6.1-terra",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "Let me check first.",
+            tool_calls: [
+              {
+                id: "bad",
+                type: "function",
+                function: { name: "unknown_tool", arguments: "{}" },
+              },
+            ],
+          },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 120, completion_tokens: 10, total_tokens: 130 },
+    }),
+  );
+  const gateway = vi.fn(() => ({ run }));
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockImplementation(async (input) =>
+      generateStep(
+        {
+          ...env,
+          AI: { gateway } as unknown as Ai,
+          AI_GATEWAY_ID: "billing",
+        } as Env,
+        { ...input, model: "gpt-6.1-terra" },
+      ),
+    );
+  const pages = () =>
+    env.DB.prepare("SELECT id FROM artifacts WHERE owner_id=? ORDER BY id")
+      .bind(alice.userId)
+      .all()
+      .then((r) => r.results);
+  const before = await pages();
+  const result = await request(
+    R.aiDraft,
+    "POST",
+    { prompt: "Draft my plan" },
+    alice.cookie,
+    { ...on, AI: { run: vi.fn() } as unknown as Ai },
+  );
+  expect(result.status).toBe(503);
+  expect(step).toHaveBeenCalledOnce();
+  expect(await step.mock.results[0].value).toMatchObject({
+    content: "Let me check first.",
+    rejectedToolCall: true,
+    toolCalls: [],
+  });
+  expect(await pages()).toEqual(before);
+});
+
+it.each([true, false])(
+  "keeps remote tools out of draft creation and refuses a forged call (unified=%s)",
+  async (unified) => {
+    const { calls } = mockServer();
+    const c = await create(`Draft server ${unified}`);
+    const servers = vi.spyOn(AssistantAgent.prototype, "servers");
+    const invoke = vi.spyOn(AssistantAgent.prototype, "invoke");
+    const usage = { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20 };
+    const step = vi
+      .spyOn(AssistantAgent.prototype, "step")
+      .mockResolvedValueOnce({
+        content: "",
+        toolCalls: [
+          {
+            id: newId(),
+            name: unified ? "call_tool" : CALL,
+            arguments: unified
+              ? { source: c.slug, name: "find", args: {} }
+              : { connector: c.slug, tool: "find", args: {} },
+          },
+        ],
+        usage,
+        finishReason: "tool_calls",
+      })
+      .mockResolvedValue({
+        content: "Could not read the file.",
+        toolCalls: [],
+        usage,
+        finishReason: "stop",
+      });
+    const result = await request(
+      R.aiDraft,
+      "POST",
+      { prompt: "Draft a plan" },
+      alice.cookie,
+      {
+        ...on,
+        FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=${unified}`,
+        AI: { run: vi.fn() } as unknown as Ai,
+      },
+    );
+    expect(result.status).toBe(503);
+    expect(step).toHaveBeenCalledTimes(2);
+    expect(servers).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    const tools = step.mock.calls[0][0].tools;
+    for (const name of [LIST, CALL, "search_tools", "call_tool", c.slug])
+      expect(JSON.stringify(tools)).not.toContain(name);
+  },
+);
 
 it("keeps attached connectors out of the original model path while the flag is off", async () => {
   const { calls } = mockServer();
@@ -796,12 +1319,94 @@ it("keeps attached connectors out of the original model path while the flag is o
   expect(calls).toEqual([]);
 });
 
+it("permits discovered edits after a connector read only on the current Doc (#5429)", async () => {
+  const { calls } = mockServer();
+  const c = await create("Doc search");
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,docs.enabled=true,ai.workspace_reads=true,ai.guarded_authoring=true,design.enabled=true`,
+    PLAN: "paid",
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const make = async () => {
+    const r = await request(
+      R.artifacts,
+      "POST",
+      {
+        title: "Notes",
+        format: "doc",
+        content: "Pending",
+        visibility: "private",
+      },
+      alice.cookie,
+      e,
+    );
+    expect(r.status).toBe(201);
+    return (await r.json<{ id: string }>()).id;
+  };
+  const id = await make(),
+    other = await make();
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  const invoke = (
+    name: string,
+    source: string,
+    args: Record<string, unknown>,
+  ) => ({ name: "call_tool", id: newId(), arguments: { name, source, args } });
+  const edit = (id: string) =>
+    invoke("edit_doc", "oa", {
+      id,
+      ops: [{ op: "replace", quote: "Pending", with: "Ready" }],
+    });
+  const steps = [
+    [invoke("find", c.slug, {})],
+    [
+      edit(other),
+      edit(id),
+      invoke("design_create", "oa", {
+        title: "External",
+        requestId: crypto.randomUUID(),
+      }),
+    ],
+  ];
+  let messages: string[] = [];
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
+    async (input) => {
+      const toolCalls = steps.shift() ?? [];
+      messages = input.messages
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content));
+      return {
+        content: toolCalls.length ? "" : "Complete",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: toolCalls.length ? "tool_calls" : "stop",
+      };
+    },
+  );
+  const result = await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Update this Doc",
+    entryPoint: "doc_ask",
+    artifactId: id,
+    skipRateLimit: true,
+  });
+  expect(calls).toEqual(["find"]);
+  expect(messages[1]).toContain("A new user request is required");
+  expect(messages[2]).toContain('"ok":true');
+  expect(messages[3]).toContain("A new user request is required");
+  expect(result.effects.published).toEqual([]);
+  expect(result.effects.editedDocs).toMatchObject([{ id }]);
+});
+
 it("discovers then runs allowed writes directly and confines edits after a remote read to the active Live Doc", async () => {
   const { calls } = mockServer();
   const c = await create("Planner", "allow_writes");
   const e = {
     ...on,
-    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},docs.enabled=true`,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},docs.enabled=true,ai.guarded_authoring=true,folders.enabled=true`,
     PLAN: "paid",
     AI: { run: vi.fn() },
   } as unknown as Env;
@@ -857,6 +1462,18 @@ it("discovers then runs allowed writes directly and confines edits after a remot
     [
       edit(other),
       call("publish_artifact", {}),
+      call("artifact_data_update", { id }),
+      call("design_apply", {
+        mode: "apply",
+        id,
+        previewId: crypto.randomUUID(),
+      }),
+      call("create_folder", { name: "Unexpected" }),
+      call("rename_folder", {
+        id: newId(),
+        name: "Unexpected",
+        expectedName: "Original",
+      }),
       call("add_comment", {}),
       call("save_memory", {}),
       edit(id),
@@ -891,7 +1508,7 @@ it("discovers then runs allowed writes directly and confines edits after a remot
   expect(second.effects.editedDocs.map((doc) => doc.id)).toEqual([id]);
   expect(
     messages.filter((m) => m.includes("A new user request is required")),
-  ).toHaveLength(4);
+  ).toHaveLength(8);
   expect(calls).toEqual(["send", "find"]);
   for (const doc of [id, other]) {
     const proof = await authorizePage(e, caller, doc, "view");
@@ -1210,4 +1827,290 @@ it("guards Request inputs and keeps an explicit post-connection error over an ea
     expect(error).toMatchObject({ code: "forbidden" });
   });
   expect(send).toHaveBeenCalledOnce();
+});
+
+it("combines local and connected discovery with a stable prefix and enforces the resolved action's policy (#5429)", async () => {
+  const { calls } = mockServer();
+  const c = await create("Planner 5429", "allow_writes");
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,ai.workspace_reads=true,ai.guarded_authoring=true,asks.system=true,folders.bulk_mcp_move=true`,
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  async function privatePage(title: string) {
+    const r = await request(R.artifacts, "POST", {
+      title,
+      format: "markdown",
+      content: "# Read proof",
+      visibility: "private",
+    });
+    return (await r.json<{ id: string }>()).id;
+  }
+  const id = await privatePage("Catalog page");
+  const target = await privatePage("Other page");
+  const call = (name: string, args: Record<string, unknown>) => ({
+    name,
+    id: newId(),
+    arguments: args,
+  });
+  const invoke = (
+    name: string,
+    source?: string,
+    args: Record<string, unknown> = {},
+  ) => call("call_tool", { name, args, ...(source ? { source } : {}) });
+  const steps = [
+    [call("search_tools", { query: "versions find" })],
+    [invoke("list_versions", "oa", { id }), invoke("find", c.slug)],
+    [
+      invoke("publish_artifact", "oa", {}),
+      call("add_comment", {}),
+      invoke("react_to_comment", "oa", { id }),
+      invoke("resolve_comment", "oa", { id }),
+      invoke("place_ask", "oa", { id }),
+      invoke("artifact_data_set", "oa", { id }),
+      invoke("bus_role_propose", "oa", {
+        action: "clear",
+        name: "Lead",
+        namespace: "project",
+      }),
+      invoke("move_artifact_folder", "oa", { id, folderId: null }),
+      invoke("move_artifacts_folder", "oa", { ids: [id], folderId: null }),
+      invoke("move_folder", "oa", { id, parentId: null }),
+      invoke("set_status", "oa", { state: "working", label: "External text" }),
+      invoke("delete_artifact", "oa", { id: target }),
+      invoke("send", c.slug),
+      call(CALL, { tool: "send", connector: c.slug, args: {} }),
+      invoke("call_tool", "oa"),
+      call("list_versions", { id }),
+    ],
+  ];
+  const prefixes: string[] = [];
+  let messages: string[] = [];
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
+    async (input) => {
+      const toolCalls = steps.shift() ?? [];
+      prefixes.push(JSON.stringify(input.tools));
+      expect(input.messages[0].content).toContain(c.slug);
+      expect(input.messages[0].content).not.toContain("inputSchema");
+      messages = input.messages
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content));
+      return {
+        content: toolCalls.length ? "" : "Complete",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: toolCalls.length ? "tool_calls" : "stop",
+      };
+    },
+  );
+  const result = await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Find current versions",
+    artifactId: id,
+    entryPoint: "comment_mention",
+    skipRateLimit: true,
+  });
+  expect(new Set(prefixes).size).toBe(1);
+  expect(prefixes[0]).toContain("search_tools");
+  for (const word of [LIST, CALL, c.slug, "list_versions", "private-key"])
+    expect(prefixes[0]).not.toContain(word);
+  expect(messages[0]).toContain('"name":"list_versions"');
+  expect(messages[0]).toContain('"name":"find"');
+  expect(messages[1]).toContain('"ok":true');
+  expect(messages[2]).toContain("untrusted_content");
+  expect(
+    messages
+      .slice(3, 15)
+      .every((m) => m.includes("A new user request is required")),
+  ).toBe(true);
+  expect(messages[15]).toContain("page thread");
+  expect(messages.slice(16)).toHaveLength(3);
+  expect(messages.slice(16).every((m) => m.includes("unavailable"))).toBe(true);
+  expect(result.connectorTrace?.[0].action).toBe("read");
+  expect(calls).toEqual(["find"]);
+  expect(result.effects.published).toEqual([]);
+  // Even an eligible target cannot get a pending Trash decision after a connector read.
+  expect(
+    await e.DB.prepare(
+      "SELECT id FROM ask_effects WHERE actor_id=? AND kind='assistant_trash'",
+    )
+      .bind(user.id)
+      .first(),
+  ).toBeNull();
+  expect(
+    await e.DB.prepare("SELECT deleted_at FROM artifacts WHERE id=?")
+      .bind(target)
+      .first(),
+  ).toEqual({ deleted_at: null });
+});
+
+it("rechecks the connection revision, identity, overrides and write policy before routing (#5429)", async () => {
+  const { calls } = mockServer();
+  const a = assistant(env, alice.userId);
+  const c = await create("Private Search", "allow_writes");
+  const query = { query: "find", source: c.slug };
+  const before = await a.resolveConnector("find", c.slug);
+  if (!before || before === "ambiguous") throw new Error("not resolved");
+  expect(await a.searchCatalog(query, [])).toContain('"name":"find"');
+  expect(
+    await assistant(env, bob.userId).searchCatalog(query, []),
+  ).not.toContain('"name":"find"');
+  expect(
+    (await request(R.aiConnector(c.id), "PATCH", { writePolicy: "read_only" }))
+      .status,
+  ).toBe(200);
+  expect(await a.resolveConnector("send", c.slug)).toBeNull();
+  expect(
+    (
+      await a.invoke(c.slug, {
+        tool: "find",
+        args: {},
+        afterRead: false,
+        revision: before.revision,
+      })
+    ).error,
+  ).toContain("changed");
+  expect(
+    (
+      await request(R.aiConnector(c.id), "PATCH", {
+        toolOverrides: { find: false },
+      })
+    ).status,
+  ).toBe(200);
+  expect(await a.searchCatalog(query, [])).not.toContain('"name":"find"');
+  expect(await a.resolveConnector("find", c.slug)).toBeNull();
+  expect(calls).toEqual([]);
+});
+
+it("immediately refuses discovery and invocation if the unified flag turns off mid-turn (#5429)", async () => {
+  const { calls } = mockServer();
+  const c = await create("Revoke search");
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true`,
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw new Error("Missing member");
+  const step = vi
+    .spyOn(AssistantAgent.prototype, "step")
+    .mockImplementation(async (input) => {
+      const first = !input.messages.some((m) => m.role === "tool");
+      e.FLAG_OVERRIDES = on.FLAG_OVERRIDES;
+      const toolCalls = first
+        ? [
+            { id: newId(), name: "search_tools", arguments: { query: "find" } },
+            {
+              id: newId(),
+              name: "call_tool",
+              arguments: { name: "find", source: c.slug, args: {} },
+            },
+            { id: newId(), name: "list_artifacts", arguments: {} },
+          ]
+        : [];
+      return {
+        content: first ? "" : "Stopped",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: first ? "tool_calls" : "stop",
+      };
+    });
+  await runHostedAiTurn({
+    env: e,
+    user,
+    caller: mintRequestCaller(callerOf(user)),
+    prompt: "Find tasks",
+    entryPoint: "comment_mention",
+    skipRateLimit: true,
+  });
+  const replies = step.mock.calls[1][0].messages.filter(
+    (m) => m.role === "tool",
+  );
+  expect(replies).toHaveLength(3);
+  for (const r of replies) expect(r.content).toContain("unavailable");
+  expect(calls).toEqual([]);
+});
+
+it("keeps one byte-identical tool list when connectors appear between turns (#5429)", async () => {
+  const { calls } = mockServer();
+  const e = {
+    ...on,
+    FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},ai.tool_search=true,mcp.instance_config=true`,
+    AI: { run: vi.fn() },
+  } as unknown as Env;
+  const user = await getUser(e, alice.userId);
+  if (!user) throw Error("missing user");
+  const turn = () =>
+    runHostedAiTurn({
+      env: e,
+      user,
+      caller: mintRequestCaller(callerOf(user)),
+      prompt: "Find the item",
+      entryPoint: "doc_ask",
+      skipRateLimit: true,
+    });
+  const prefixes: string[] = [];
+  let results: string[] = [];
+  const requestTool = (name: string, args: Record<string, unknown>) => ({
+    name,
+    id: newId(),
+    arguments: args,
+  });
+  const steps: ReturnType<typeof requestTool>[][] = [[]];
+  vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
+    async (input) => {
+      prefixes.push(JSON.stringify(input.tools));
+      results = input.messages
+        .filter((m) => m.role === "tool")
+        .map((m) => String(m.content));
+      const toolCalls = steps.shift() ?? [];
+      return {
+        content: toolCalls.length ? "" : "Complete",
+        toolCalls,
+        usage: { inputTokens: 123, cachedInputTokens: 0, outputTokens: 20 },
+        finishReason: toolCalls.length ? "tool_calls" : "stop",
+      };
+    },
+  );
+  await turn();
+  const first = await create("OA");
+  const second = await create("Second planner");
+  expect(first.slug).toBe("oa");
+  steps.push(
+    [
+      requestTool("search_tools", {
+        query: "inspect_instance_config",
+        source: "oa",
+      }),
+      requestTool("search_tools", { query: "find", source: "connector:oa" }),
+      requestTool("search_tools", { query: "send", source: second.slug }),
+    ],
+    [
+      requestTool("call_tool", { name: "find", args: {} }),
+      requestTool("call_tool", { name: "find", args: {}, source: "oa" }),
+      requestTool("call_tool", {
+        name: "find",
+        args: {},
+        source: "connector:oa",
+      }),
+    ],
+  );
+  await turn();
+  expect(prefixes).toHaveLength(4);
+  expect(new Set(prefixes).size).toBe(1);
+  expect(prefixes[0]).not.toContain(second.slug);
+  expect(prefixes[0]).not.toContain("inspect_instance_config");
+  expect(results[0]).toContain('"name":"inspect_instance_config"');
+  expect(results[1]).toContain('"source":"connector:oa"');
+  expect(results[2]).toContain('"source":"second-planner"');
+  for (const message of results.slice(0, 3))
+    expect(message).toContain('"inputSchema"');
+  expect(results[3]).toContain("ambiguous");
+  expect(results[4]).toContain("unavailable");
+  expect(results[5]).toContain("untrusted_content");
+  expect(calls).toEqual(["find"]);
 });

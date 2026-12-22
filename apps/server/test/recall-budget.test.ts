@@ -47,7 +47,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
   resetFlagsMemoryCache();
   await env.DB.batch([
-    env.DB.prepare("delete from counters where key='recall:embeddings'"),
+    env.DB.prepare(
+      "delete from counters where key like 'recall:embeddings%' or key like '%:recall:%'",
+    ),
     env.DB.prepare("delete from settings where key=?").bind(RECALL_PAUSE_KEY),
   ]);
 });
@@ -147,7 +149,7 @@ it.each([
   const { e, ai, index } = setup({
     HOSTED: hosted,
     FLAG_OVERRIDES: flags,
-    RECALL_DAILY_LIMIT: hosted ? "2" : "0",
+    RECALL_DAILY_LIMIT: hosted ? "2" : undefined,
   });
   const { userId } = await login(`recall-${newId()}@example.org`, "owner");
   const { token } = await createPat(env, userId, "recall");
@@ -167,7 +169,7 @@ it.each([
   const counter = await e.DB.prepare(
     "select n from counters where key='recall:embeddings'",
   ).first();
-  expect(counter).toEqual(hosted && mode === "hybrid" ? { n: 2 } : null);
+  expect(counter).toEqual(mode === "hybrid" ? { n: 2 } : null);
 });
 
 it("limits hosted overrides, counts each input before AI and never rolls the counter backwards", async () => {
@@ -379,3 +381,61 @@ it.each(["1", undefined])(
     }
   },
 );
+
+it("caps self-hosted inputs by default and rejects malformed overrides", async () => {
+  const { e } = setup({ HOSTED: undefined });
+  expect((await open(e)).remaining).toBe(512);
+  expect((await open({ ...e, RECALL_DAILY_LIMIT: "900" })).remaining).toBe(900);
+  for (const value of ["oops", "-1", "1.2", "0", "999999999999999999999999"])
+    expect(await recallMode({ ...e, RECALL_DAILY_LIMIT: value })).toBe(
+      "keyword",
+    );
+});
+
+it("limits a member across both MCP tools before dispatch, leaving teammates and indexing capacity", async () => {
+  const { e, ai } = setup({
+    FLAG_OVERRIDES: "memory.enabled,memory.semantic_recall",
+  });
+  const { userId } = await login(`query-${newId()}@example.org`, "owner");
+  const { token } = await createPat(env, userId, "recall");
+  const client = await connect(token, { env: e });
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const stamp = new Date(now).toISOString();
+  const seed = async (key: string, n: number, period: string) =>
+    e.DB.prepare("insert or replace into counters(key,n,day) values(?,?,?)")
+      .bind(key, n, period)
+      .run();
+  try {
+    await seed(
+      `${e.INSTALL_ID ?? e.APP_HOST}:recall:${userId}`,
+      10,
+      stamp.slice(0, 16),
+    );
+    expect(
+      (await tool(client, "memory_search", { q: "saffron" })).structuredContent,
+    ).toMatchObject({ recall: "keyword" });
+    await seed(
+      `${e.INSTALL_ID ?? e.APP_HOST}:recall:${userId}`,
+      0,
+      stamp.slice(0, 16),
+    );
+    await seed(`recall:embeddings:u:${userId}`, 64, stamp.slice(0, 10));
+    expect(
+      (await tool(client, "list_user_decisions", { q: "saffron" }))
+        .structuredContent,
+    ).toMatchObject({ recall: "keyword" });
+    expect(ai.calls).toHaveLength(0);
+    const access = await open(e, now);
+    await access.reserveQuery("teammate");
+    await embedQuery(access, "saffron");
+    await seed("recall:embeddings:queries", 384, stamp.slice(0, 10));
+    await expect(access.reserveQuery("another")).rejects.toBeInstanceOf(
+      RecallPaused,
+    );
+    await access.embed(["background"]);
+    expect(ai.calls).toHaveLength(2);
+  } finally {
+    await close(client);
+  }
+});

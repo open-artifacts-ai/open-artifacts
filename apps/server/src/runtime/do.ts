@@ -5,6 +5,7 @@ import {
   ASK_PASSES_MAX,
   ASK_RETRACT_MS,
   ASK_TO_MAX,
+  type AssistantCreditDenial,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
   COMMENT_DELETED_BODY,
@@ -28,6 +29,7 @@ import {
   ERROR_CODES,
   type ErrorCode,
   HELD_LAPSE_MS,
+  HOSTED_AI_IDENTITY_ID,
   isImmediateAsk,
   LIMITS,
   type LivePresentationAction,
@@ -91,6 +93,11 @@ import {
   type AgentRunInput,
   AgentRuns,
 } from "./agent-runs.js";
+import {
+  type AnswerTask,
+  answerContext,
+  withdrawableAssistantAsk,
+} from "./assistant-answer.js";
 import {
   ANSWER_LOCK_TTL_MS,
   acquireAnswerLock,
@@ -162,6 +169,7 @@ import {
   setParticipantRemoved,
   setTargetState,
   settleTarget,
+  settleThreadTargetsForAgent,
   spendAsker,
   takeThreadReply,
   threadExists,
@@ -580,8 +588,8 @@ ${COMMENTS_SCHEMA}`;
 
 /** presence_unbound is logged once per isolate on the accept path. */
 let unboundLogged = false;
-/** Lease duration for an in-flight hosted AI job before marking it interrupted (3 min). */
-const HOSTED_AI_JOB_LEASE_MS = 180_000;
+/** Lease duration for an in-flight hosted AI job before marking it interrupted (11 min, exceeding the 10 min DO turn budget). */
+const HOSTED_AI_JOB_LEASE_MS = 660_000;
 
 type SqlParam = string | number | null;
 
@@ -606,8 +614,63 @@ const DATA_IP_TAG = "~d:ip";
 export const EVENTS_VERSION_HEADER = "X-OA-Version";
 export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
+export const EVENTS_CREDIT_HEADER = "X-OA-Credit-Member";
+
 export const EVENTS_AGENT_HEADER = "X-OA-Agent-Runs";
 const agentTag = (actor: string) => `~ev:agent:${actor}`;
+
+// Private and live only. Never use the page-wide comments or status channel.
+export function sendCreditDenial(
+  ctx: DurableObjectState,
+  event: AssistantCreditDenial,
+) {
+  const message = JSON.stringify(event);
+  for (const ws of ctx.getWebSockets(`ea:u:${event.recipientId}`)) {
+    try {
+      const meta = ws.deserializeAttachment() as SocketMeta | null;
+      if (
+        meta?.creditMember === event.recipientId &&
+        ws.readyState === WebSocket.OPEN
+      )
+        ws.send(message);
+    } catch {
+      /* Already disconnected. */
+    }
+  }
+}
+
+type WithdrawalReview = {
+  question: string;
+  createdAt: string;
+  reviewedAt: number;
+  expiresAt: number;
+};
+type CommentWithdrawal = {
+  threadId: string;
+  commentId: string;
+  by: StoredActor;
+  rate: string;
+  replacedBy?: { artifactId: string; threadId: string; commentId: string };
+  /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
+  memoryProposalRollback?: boolean;
+};
+type CommentRevision = Pick<StoredComment, "body" | "createdAt" | "editedAt">;
+type CommentEdit = {
+  threadId: string;
+  commentId: string;
+  by: { kind: "user" | "guest"; ref: string };
+  body: string;
+  /**
+   * #1797: the edit came from a browser session. A comment stays typed only
+   * when its last editor was typed too: a token edit of a typed comment
+   * makes it not typed.
+   */
+  typed?: boolean;
+  /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
+  rate?: string;
+  guestShare?: boolean;
+};
+
 /** An opaque, account-scoped request identifier plus a hash of the intended write. */
 export type MobileRequest = { key: string; digest: string };
 
@@ -1365,6 +1428,37 @@ export class ArtifactRuntime extends DurableObject<Env> {
     q: DataQueryInput,
     touch?: AgentTouch,
   ): Page<DataDoc> {
+    return this.queryPage(collection, q, touch);
+  }
+
+  /** Bound the page inside the object. Preserve query ordering and keyset
+   * cursors even when a large record has to be summarized. */
+  queryBudgeted(
+    collection: string,
+    q: DataQueryInput,
+    maxBytes: number,
+    touch?: AgentTouch,
+  ): Page<DataDoc | OversizedDataDocSummary> {
+    return this.queryPage(collection, q, touch, maxBytes);
+  }
+
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch: AgentTouch | undefined,
+  ): Page<DataDoc>;
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch: AgentTouch | undefined,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary>;
+  private queryPage(
+    collection: string,
+    q: DataQueryInput,
+    touch?: AgentTouch,
+    maxBytes?: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
     const c = dataName(collection, "collection");
     const parsed = DataQuerySchema.safeParse(q ?? {});
     if (!parsed.success) fail("bad_request", "invalid query");
@@ -1464,19 +1558,38 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
     }
     const dir = desc ? "desc" : "asc";
-    const rows = this.sql
-      .exec<DocRow & { sv: SqlStorageValue }>(
-        `select id, data, updated_at, updated_by, outsider, ${sv} as sv from docs
+    const rows = this.sql.exec<DocRow & { sv: SqlStorageValue }>(
+      `select id, data, updated_at, updated_by, outsider, ${sv} as sv from docs
          where ${conds.join(" and ")} order by sv ${dir}, id ${dir} limit ?`,
-        ...svp,
-        ...params,
-        limit + 1,
-      )
-      .toArray();
-    const items = rows.slice(0, limit);
-    const last = items[items.length - 1];
+      ...svp,
+      ...params,
+      limit + 1,
+    );
+    let last: (DocRow & { sv: SqlStorageValue }) | undefined;
+    let more = false;
+    const items: (DataDoc | OversizedDataDocSummary)[] = [];
+    // Leave room for the wrapper and a full encoded ordering cursor.
+    let used = 160 + MAX_CURSOR;
+    for (const row of rows) {
+      if (items.length === limit) {
+        more = true;
+        break;
+      }
+      const doc = toDoc(row);
+      if (maxBytes === undefined) items.push(doc);
+      else {
+        const bytes = enc.encode(JSON.stringify(doc)).length;
+        if (items.length && used + bytes > maxBytes) {
+          more = true;
+          break;
+        }
+        items.push(used + bytes > maxBytes ? summarizeOversizedDoc(doc) : doc);
+        used += bytes + 1;
+      }
+      last = row;
+    }
     let nextCursor: string | null = null;
-    if (rows.length > limit && last) {
+    if (more && last) {
       const lv = last.sv;
       if (lv !== null && typeof lv !== "number" && typeof lv !== "string")
         fail("internal", "unexpected sort value");
@@ -1494,7 +1607,21 @@ export class ArtifactRuntime extends DurableObject<Env> {
           : encodeCursor({ ...base, u: last.updated_at, h: sortHash(lv) });
     }
     this.touchWith(touch);
-    return { items: items.map(toDoc), nextCursor };
+    return { items, nextCursor };
+  }
+
+  // Separate RPC so an older runtime cannot interpret a new create-only
+  // request as an unconditional set. No await between the check and write.
+  createMissingRecord(
+    collection: string,
+    id: string,
+    data: unknown,
+    actor: string,
+  ): DataDoc {
+    const c = dataName(collection, "collection");
+    const i = dataName(id, "id");
+    if (this.readDoc(c, i)) fail("conflict", "This record already exists.");
+    return this.writeDoc(c, i, data, actorOf(actor)).doc;
   }
 
   set(
@@ -1546,7 +1673,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     actor: string,
     outsider = false,
     touch?: AgentTouch,
+    expected?: DataDoc,
   ): DataDoc {
+    // Compare and merge synchronously within this actor. A missing row
+    // cannot become an upsert, even if a delete raced the Assistant.
+    if (expected !== undefined) {
+      const current = this.get(collection, id);
+      if (!current || JSON.stringify(current) !== JSON.stringify(expected))
+        fail("conflict", "The record changed. Read it again.");
+    }
     const result = this.merge(collection, id, patch, actor, outsider).doc;
     this.touchWith(touch);
     return result;
@@ -1592,6 +1727,66 @@ export class ArtifactRuntime extends DurableObject<Env> {
         ? (old as Record<string, unknown>)
         : {};
     return this.writeDoc(c, i, { ...base, ...p.data }, a, outsider, false);
+  }
+
+  // Use the same byte-for-byte comparison before showing a preview and
+  // immediately before deletion. Never return the stored body here.
+  matchesReviewedRecord(
+    collection: string,
+    id: string,
+    actor: string,
+    expected: DataDoc & { collection: string },
+  ): boolean {
+    const c = dataName(collection, "collection");
+    const i = dataName(id, "id");
+    const by = actorOf(actor);
+    const row = this.readDoc(c, i);
+    return !!(
+      row &&
+      row.outsider === 0 &&
+      by.startsWith("u:") &&
+      row.updated_by === by &&
+      expected &&
+      !expected.outsider &&
+      expected.collection === c &&
+      expected.id === i &&
+      expected.updatedBy === by &&
+      expected.updatedAt === row.updated_at &&
+      row.data === JSON.stringify(expected.data)
+    );
+  }
+
+  // Separate RPC: an old runtime must not interpret a reviewed removal as
+  // an unconditional delete. The caller verifies the owner decision and
+  // supplies the original snapshot. No await between comparison and removal.
+  deleteReviewedRecord(
+    collection: string,
+    id: string,
+    actor: string,
+    expected: DataDoc & { collection: string },
+    reviewedAt: number,
+    expiresAt: number,
+  ): boolean {
+    const c = dataName(collection, "collection");
+    const i = dataName(id, "id");
+    const by = actorOf(actor);
+    const now = this.now();
+    if (
+      !this.matchesReviewedRecord(c, i, by, expected) ||
+      !Number.isSafeInteger(reviewedAt) ||
+      !Number.isSafeInteger(expiresAt) ||
+      !(
+        Date.parse(expected.updatedAt) < reviewedAt &&
+        reviewedAt <= now &&
+        now < expiresAt
+      )
+    )
+      fail(
+        "conflict",
+        "This record can no longer be removed under this review.",
+      );
+    this.delete(c, i, by);
+    return true;
   }
 
   delete(
@@ -1866,6 +2061,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
     let tags: string[];
     let hello: string | null = null;
+    let creditMember: string | undefined;
     let named: boolean | undefined;
     let livePresent = false;
     let livePresentUser: ReturnType<typeof parseLivePresentFlagMeta> = null;
@@ -1889,8 +2085,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
         return new Response("Too many subscribers", { status: 429 });
       named = req.headers.get(EVENTS_NAMED_HEADER) === "1";
       tags = [EVENTS_TAG, pool, named ? EVENTS_NAMED_TAG : EVENTS_ANON_TAG];
-      if (req.headers.get(EVENTS_COMMENTS_HEADER) === "1")
+      if (req.headers.get(EVENTS_COMMENTS_HEADER) === "1") {
         tags.push(EVENTS_COMMENTS_TAG);
+        if (userId && req.headers.get(EVENTS_CREDIT_HEADER) === "1")
+          creditMember = userId;
+      }
       if (req.headers.get(EVENTS_LIVE_PRESENT_HEADER) === "1") {
         livePresent = true;
         livePresentUser = parseLivePresentFlagMeta(
@@ -1997,6 +2196,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (pair[1].readyState !== WebSocket.OPEN)
       return new Response(null, { status: 101, webSocket: pair[0] });
     if (hello) pair[1].send(hello);
+    // Attach only after the access-change and per-actor revocation checks.
+    if (creditMember)
+      pair[1].serializeAttachment({
+        ...(pair[1].deserializeAttachment() as SocketMeta),
+        creditMember,
+      } satisfies SocketMeta);
     if (livePresent) await this.livePresent().onConnect(pair[1]);
     if (viewer)
       await this.viewers.join(
@@ -2661,9 +2866,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const retryIn =
       result === "deferred"
         ? THUMB.launchGapMs
-        : result === "launch_failed"
-          ? THUMB_LAUNCH_BACKOFF_MS
-          : null;
+        : result === "cooldown"
+          ? THUMB.cooldownMs
+          : result === "launch_failed"
+            ? THUMB_LAUNCH_BACKOFF_MS
+            : null;
     if (retryIn !== null && job.attempts + 1 < THUMB_MAX_ATTEMPTS)
       this.sql.exec(
         `update thumb_job set due = ? ${same}`,
@@ -3230,6 +3437,59 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
   }
 
+  // Persist only the IDs, model and remaining limits. The row lives with its
+  // Ask so a late answer can get an expiry notice without keeping an alarm.
+  async pauseHostedAi(task: AnswerTask, prompt: string): Promise<void> {
+    this.ensureSchema();
+    const context = answerContext(this.sql, task);
+    if (!context || task.requestId || context.prompt.trim() !== prompt.trim())
+      return;
+    const queued = this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        "insert or ignore into assistant_asks(comment_id,task) values (?,?)",
+        task.commentId,
+        JSON.stringify({ ...task, requestId: context.requestId }),
+      );
+      // An answer can arrive before the first turn finishes settling.
+      return (
+        !!context.answer && this.queueAnswer(task.commentId, context.answer.at)
+      );
+    });
+    if (queued) await this.armAnswer();
+  }
+
+  private armAnswer() {
+    const now = this.now();
+    return this.armAt(
+      this.hostedAiDraining ? now + HOSTED_AI_JOB_LEASE_MS : now,
+    );
+  }
+
+  /** Called inside the pick transaction. Never store a second copy of the
+   * answer or send its text to the general-purpose mention job runner. */
+  private queueAnswer(commentId: string, at: string) {
+    const row = this.sql
+      .exec<{ task: string }>(
+        "update assistant_asks set consumed=1 where comment_id=? and consumed=0 returning task",
+        commentId,
+      )
+      .toArray()[0];
+    if (!row) return false;
+    const task = JSON.parse(row.task) as AnswerTask;
+    const now = this.now();
+    this.sql.exec(
+      "insert into hosted_ai_jobs (id,artifact_id,thread_id,user_id,prompt,created_at,state,due) values (?,?,?,?,?,?,'answer_ready',?)",
+      `answer:${commentId}`,
+      this.artifactId(),
+      task.threadId,
+      task.userId,
+      JSON.stringify({ task, at }),
+      now,
+      now,
+    );
+    return true;
+  }
+
   private hostedAiDraining = false;
 
   /**
@@ -3241,6 +3501,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     job: {
       artifactId: string;
       threadId: string;
+      commentId?: string;
       userId: string;
       prompt: string;
     },
@@ -3261,10 +3522,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
       env,
       artifactId: job.artifactId,
       threadId: job.threadId,
+      commentId: job.commentId,
       userId: job.userId,
       prompt: job.prompt,
       exec,
       onStatus,
+      onCreditDenial: (event) => sendCreditDenial(this.ctx, event),
     });
   };
 
@@ -3287,7 +3550,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.ensureSchema();
     const pendingRow = this.sql
       .exec<{ due: number | null }>(
-        "select min(due) as due from hosted_ai_jobs where state = 'pending'",
+        "select min(due) as due from hosted_ai_jobs where state in ('pending','answer_ready')",
       )
       .toArray()[0];
     const runningRow = this.sql
@@ -3318,7 +3581,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.ensureSchema();
     const row = this.sql
       .exec<{ n: number }>(
-        "select count(*) as n from hosted_ai_jobs where (state = 'pending' and due <= ?) or (state = 'running' and due <= ?)",
+        "select count(*) as n from hosted_ai_jobs where (state in ('pending','answer_ready') and due <= ?) or (state = 'running' and due <= ?)",
         now,
         now,
       )
@@ -3347,7 +3610,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         user_id: string;
         prompt: string;
       }>(
-        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where state = 'pending' and due <= ? order by created_at asc limit 1",
+        "select id, artifact_id, thread_id, user_id, prompt from hosted_ai_jobs where state in ('pending','answer_ready') and due <= ? order by created_at asc limit 1",
         now,
       )
       .toArray()[0];
@@ -3374,17 +3637,40 @@ export class ArtifactRuntime extends DurableObject<Env> {
         }
         if (!job) break;
         try {
-          await this.hostedAiJobRunner(
-            this.env,
-            {
-              artifactId: job.artifact_id,
-              threadId: job.thread_id,
-              userId: job.user_id,
-              prompt: job.prompt,
-            },
-            (status) => this.broadcastAiStatus(status),
-            this.ctx,
-          );
+          if (job.id.startsWith("answer:")) {
+            const { executeAnswer } = await import("../ai/answer.js");
+            const { task, at } = JSON.parse(job.prompt) as {
+              task: AnswerTask;
+              at: string;
+            };
+            const live = () => {
+              const context = answerContext(this.sql, task);
+              return context?.answer && context.answer.at === at
+                ? context
+                : null;
+            };
+            await executeAnswer(
+              this.env,
+              job.artifact_id,
+              task,
+              live,
+              this.ctx,
+            );
+          } else
+            await this.hostedAiJobRunner(
+              this.env,
+              {
+                artifactId: job.artifact_id,
+                threadId: job.thread_id,
+                commentId: job.id.startsWith("comment:")
+                  ? job.id.slice("comment:".length)
+                  : undefined,
+                userId: job.user_id,
+                prompt: job.prompt,
+              },
+              (status) => this.broadcastAiStatus(status),
+              this.ctx,
+            );
         } catch (err) {
           logWarn("hosted_ai_do_job_failed", err, {
             artifactId: job.artifact_id,
@@ -3435,6 +3721,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   async enqueueHostedAiCommentReply(input: {
     artifactId: string;
     threadId: string;
+    commentId?: string;
     userId: string;
     prompt: string;
   }): Promise<{ queued: true; jobId: string }> {
@@ -3452,7 +3739,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
       fail("bad_request", "invalid hosted AI comment job");
     }
     this.ensureSchema();
-    const jobId = newId();
+    // Tie new turns to the exact trigger, even when two pending replies have
+    // identical text. Jobs queued by earlier versions have opaque random IDs.
+    const jobId = input.commentId ? `comment:${input.commentId}` : newId();
     const now = this.now();
     this.sql.exec(
       "insert into hosted_ai_jobs (id, artifact_id, thread_id, user_id, prompt, created_at, state, due, last_error) values (?, ?, ?, ?, ?, ?, 'pending', ?, null)",
@@ -3553,13 +3842,49 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** #3168: one thread plus the artifact's latest activity instant (for list_comments cursor). */
-  commentsGetWithLatest(threadId: string): {
+  commentsGetWithLatest(
+    threadId: string,
+    settleFor?: {
+      owner: string;
+      identityId: string;
+      keys: string[];
+      commentId?: string;
+    },
+  ): {
     thread: StoredThread;
     latest: LatestActivity;
   } {
     this.ensureSchema();
-    const thread = getThread(this.sql, threadId);
+    let thread = getThread(this.sql, threadId);
     if (!thread) fail("not_found", "Not found");
+    if (settleFor?.owner && settleFor.identityId) {
+      let commentIds: string[] | undefined;
+      if (settleFor.commentId !== undefined) {
+        const at = thread.comments.findIndex(
+          (c) => c.id === settleFor.commentId,
+        );
+        if (at !== -1) {
+          const keep = new Set([0, Math.max(0, at - 1), at]);
+          commentIds = thread.comments
+            .filter((_, n) => keep.has(n))
+            .map((c) => c.id);
+        } else {
+          commentIds = [];
+        }
+      }
+      const settled = this.ctx.storage.transactionSync(() =>
+        settleThreadTargetsForAgent(this.sql, threadId, {
+          owner: settleFor.owner,
+          identityId: settleFor.identityId,
+          keys: settleFor.keys,
+          commentIds,
+        }),
+      );
+      if (settled.length > 0) {
+        thread = getThread(this.sql, threadId) ?? thread;
+        this.broadcastComments();
+      }
+    }
     return { thread, latest: latestActivity(this.sql) };
   }
 
@@ -3660,6 +3985,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     extras?: NewExtras;
     /** #1900: the agents this comment brings into the thread. */
     participants?: StoredParticipant[];
+    /** #5455: roster/role keys representing this linked agent, to settle earlier queued/gone targets. */
+    settleKeys?: string[];
     /** #2577: the comment this agent reply answers, and the agent's roster key (the service's verified author participant). */
     request?: { commentId: string; key: string; sessionKey?: string };
   }): Promise<Replayable<StoredComment>> {
@@ -3715,6 +4042,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
           )
         : undefined;
       if (askedBy) extras = { ...extras, askedBy };
+      // #5455: settle earlier queued/gone targets for this exact linked agent
+      // BEFORE inserting the reply, so the reply never settles its own mentions.
+      if (a.actor.kind === "user" && a.actor.agent?.identity?.identityId) {
+        settleThreadTargetsForAgent(this.sql, a.threadId, {
+          owner: a.actor.ref,
+          identityId: a.actor.agent.identity.identityId,
+          keys: a.settleKeys ?? [],
+        });
+      }
       const c = insertComment(this.sql, now, a.threadId, a.actor, a.body);
       if (extras) insertExtras(this.sql, a.threadId, c.id, extras);
       if (a.participants) addParticipants(this.sql, a.threadId, a.participants);
@@ -3910,6 +4246,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     unchanged: boolean;
     decided: boolean;
   }> {
+    let queued = false;
     const out = await this.wordMutation(() => {
       if (!a.counted) this.countComment(a.rate, false);
       const nowMs = this.now();
@@ -4159,6 +4496,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         });
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
+            ...(a.notificationApproval
+              ? { notificationApproval: true as const }
+              : {}),
             ...(startedFromOptionId ? { startedFromOptionId } : {}),
             optionId: a.optionId,
             ...(words !== undefined ? { ownWords: words } : {}),
@@ -4175,13 +4515,33 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       if (a.lockId && !lockExpired)
         releaseAnswerLock(this.sql, a.commentId, a.lockId);
-      return {
-        comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
-        unchanged,
-        decided: isDecider && !keepTyped,
-      };
+      const comment = getComment(
+        this.sql,
+        a.threadId,
+        a.commentId,
+      ) as StoredComment;
+      const decided = isDecider && !keepTyped;
+      if (
+        decided &&
+        !unchanged &&
+        typedNow &&
+        !a.guest &&
+        !a.notificationApproval &&
+        !a.lockId &&
+        !a.addToAnswer &&
+        comment.author.agent?.hosted &&
+        comment.author.ref === a.by.ref &&
+        comment.ask?.answer &&
+        !r.ask.answer
+      )
+        queued = this.queueAnswer(a.commentId, comment.ask.answer.at);
+      return { comment, unchanged, decided };
     });
     if (!a.mobile || !out.unchanged) this.broadcastComments();
+    if (queued)
+      await this.armAnswer().catch(() =>
+        logWarn("hosted_ai_resume_failed", "queue"),
+      );
     return this.indexedWords(out);
   }
 
@@ -4381,19 +4741,62 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * once it has a decision; idempotent; `replacedBy` names the card on another
    * artifact that replaces it. Returns the comment as then stored and whether it changed.
    */
-  async commentsWithdraw(a: {
-    threadId: string;
-    commentId: string;
-    by: StoredActor;
-    rate: string;
-    replacedBy?: { artifactId: string; threadId: string; commentId: string };
-    /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
-    memoryProposalRollback?: boolean;
-  }): Promise<{ comment: StoredComment; changed: boolean }> {
+  async commentsWithdraw(a: CommentWithdrawal) {
+    return this.withdrawCommentAsk(a);
+  }
+
+  // Older runtimes must reject the new RPC instead of ignoring its precondition.
+  commentsWithdrawAssistant(
+    a: Pick<CommentWithdrawal, "threadId" | "commentId" | "by" | "rate">,
+    expected: WithdrawalReview,
+  ) {
+    if (
+      !expected ||
+      a?.by?.kind !== "user" ||
+      a.by.origin === "copy" ||
+      !a.by.agent?.hosted ||
+      a.by.agent.identity?.identityId !== HOSTED_AI_IDENTITY_ID
+    )
+      fail("forbidden", "Invalid withdrawal.");
+    const { threadId, commentId, by, rate } = a;
+    const input = { threadId, commentId, by, rate };
+    // Reject stale reviews before arming word-index recovery. Preparing a
+    // write yields, so check the same snapshot again inside the transaction.
+    this.ensureSchema();
+    this.checkWithdrawal(input, expected);
+    return this.withdrawCommentAsk(input, expected);
+  }
+
+  private checkWithdrawal(a: CommentWithdrawal, expected?: WithdrawalReview) {
+    const now = this.now();
+    if (isAnswerLocked(this.sql, a.commentId, now))
+      fail("conflict", "This card is currently being confirmed.");
+    if (!expected) return;
+    const { reviewedAt, expiresAt } = expected;
+    const c = getComment(this.sql, a.threadId, a.commentId);
+    if (
+      !Number.isSafeInteger(reviewedAt) ||
+      !Number.isSafeInteger(expiresAt) ||
+      !c ||
+      !(
+        Date.parse(c.createdAt) < reviewedAt &&
+        reviewedAt <= now &&
+        now < expiresAt
+      ) ||
+      !withdrawableAssistantAsk(c, a.by.ref) ||
+      c.createdAt !== expected.createdAt ||
+      c.ask?.question !== expected.question
+    )
+      fail("conflict", "The Ask changed.");
+  }
+
+  private async withdrawCommentAsk(
+    a: CommentWithdrawal,
+    expected?: WithdrawalReview,
+  ): Promise<{ comment: StoredComment; changed: boolean }> {
     const out = await this.wordMutation(() => {
+      this.checkWithdrawal(a, expected);
       this.countComment(a.rate, false);
-      if (isAnswerLocked(this.sql, a.commentId, this.now()))
-        fail("conflict", "This card is currently being confirmed.");
       let changed: boolean;
       try {
         changed = withdrawAsk(
@@ -4586,20 +4989,22 @@ export class ArtifactRuntime extends DurableObject<Env> {
   /** #2035: the participant agents of `threadIds`, removed ones included (the service decides what shows). */
   commentsParticipants(a: {
     threadIds: string[];
+    openOnly?: boolean;
   }): [string, ParticipantRow[]][] {
     this.ensureSchema();
-    return [...participantsOf(this.sql, a.threadIds)];
+    return [...participantsOf(this.sql, a.threadIds, a.openOnly)];
   }
 
-  /** #2035: removes or puts back one participant. False when the thread has no such agent. */
+  /** #2035, #5586: removes or puts back one participant. False when the thread has no such agent. */
   commentsParticipantSet(a: {
     threadId: string;
     key: string;
     removed: boolean;
+    owner?: string;
   }): boolean {
     this.ensureSchema();
     const ok = this.ctx.storage.transactionSync(() =>
-      setParticipantRemoved(this.sql, a.threadId, a.key, a.removed),
+      setParticipantRemoved(this.sql, a.threadId, a.key, a.removed, a.owner),
     );
     if (ok) this.broadcastComments();
     return ok;
@@ -4896,21 +5301,23 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** Edits a comment: its author only (forbidden otherwise). Sets editedAt. */
-  async commentsEdit(a: {
-    threadId: string;
-    commentId: string;
-    by: { kind: "user" | "guest"; ref: string };
-    body: string;
-    /**
-     * #1797: the edit came from a browser session. A comment stays typed only
-     * when its last editor was typed too: a token edit of a typed comment
-     * makes it not typed.
-     */
-    typed?: boolean;
-    /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
-    rate?: string;
-    guestShare?: boolean;
-  }): Promise<StoredComment> {
+  async commentsEdit(a: CommentEdit): Promise<StoredComment> {
+    return this.editCommentText(a);
+  }
+
+  // A separate RPC fails closed on older runtimes during a rolling release.
+  async commentsEditAssistant(
+    a: CommentEdit,
+    expected: CommentRevision,
+  ): Promise<StoredComment> {
+    if (!expected) fail("forbidden", "Read this comment before editing it.");
+    return this.editCommentText(a, expected);
+  }
+
+  private async editCommentText(
+    a: CommentEdit,
+    expected?: CommentRevision,
+  ): Promise<StoredComment> {
     this.checkBody(a.body);
     const out = await this.wordMutation(() => {
       if (a.rate) this.countComment(a.rate, false);
@@ -4940,6 +5347,25 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "forbidden",
           "Comments can be edited for 15 minutes after posting",
         );
+      if (expected) {
+        const c = getComment(this.sql, a.threadId, a.commentId);
+        if (
+          !c ||
+          who.kind !== "user" ||
+          !who.agent?.hosted ||
+          who.agent.identity?.identityId !== HOSTED_AI_IDENTITY_ID ||
+          who.origin === "copy" ||
+          c.ask ||
+          c.mentions?.length ||
+          c.people?.length ||
+          c.held?.length ||
+          c.createdAt !== expected.createdAt ||
+          c.editedAt !== expected.editedAt ||
+          c.body !== expected.body ||
+          c.body === a.body.trim()
+        )
+          fail("conflict", "Read the current comment before editing it.");
+      }
       // #2511: people may have read, or picked on, an ask: its comment is not
       // edited once anyone has picked, nor from the start when it names an
       // action or needs a passkey. Withdraw it and post a new card.
@@ -5238,12 +5664,16 @@ type RpcMethods =
   | "count"
   | "capUsage"
   | "query"
+  | "queryBudgeted"
   | "set"
   | "update"
   | "delete"
   | "storageGet"
   | "storageEntry"
   | "storageSet"
+  | "createMissingRecord"
+  | "matchesReviewedRecord"
+  | "deleteReviewedRecord"
   | "setRaw"
   | "updateRaw"
   | "storageSetRaw"
@@ -5273,6 +5703,7 @@ type RpcMethods =
   | "commentsPass"
   | "commentsTakeBack"
   | "commentsWithdraw"
+  | "commentsWithdrawAssistant"
   | "commentsTargetStates"
   | "commentsTargetSettle"
   | "commentsAnswerNotice"
@@ -5295,6 +5726,7 @@ type RpcMethods =
   | "commentsFinishHeld"
   | "commentsStatus"
   | "commentsEdit"
+  | "commentsEditAssistant"
   | "commentsDelete"
   | "toggleReaction"
   | "setReaction"
@@ -5304,6 +5736,7 @@ type RpcMethods =
   | "commentsImport"
   | "broadcastAiStatus"
   | "livePresentationAction"
+  | "pauseHostedAi"
   | "enqueueHostedAiCommentReply"
   | "destroy";
 

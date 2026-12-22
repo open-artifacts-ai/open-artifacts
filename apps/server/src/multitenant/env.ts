@@ -20,6 +20,8 @@ type Variables = {
   [K in keyof Env as Env[K] extends string | undefined ? K : never]: Env[K];
 };
 export type TenantConfig = {
+  serving?: boolean;
+  configVersion?: string | number;
   installId: string;
   vars: Omit<
     Variables,
@@ -28,6 +30,10 @@ export type TenantConfig = {
     | "ENVIRONMENT"
     | "OAUTH_STORE"
     | "ANALYTICS_TOKEN"
+    | "GITHUB_MCP_CLIENT_ID"
+    | "GITHUB_MCP_CLIENT_SECRET"
+    | "SLACK_MCP_CLIENT_ID"
+    | "SLACK_MCP_CLIENT_SECRET"
     | (typeof apnsBindings)[number]
   >;
 };
@@ -68,7 +74,7 @@ const MAX_WORKSPACES = 64;
 
 export function withTenantEnv(
   base: SharedEnv,
-  { installId, vars: input }: TenantConfig,
+  { installId, vars: input, configVersion }: TenantConfig,
 ): Env {
   // Dispatch may leave optional variables explicitly undefined. Omit them
   // from both the runtime env and the cache key.
@@ -94,9 +100,10 @@ export function withTenantEnv(
   )
     throw new Error("Invalid workspace configuration");
   const entries = Object.entries(vars);
-  const key = JSON.stringify(
+  const key = JSON.stringify([
+    configVersion,
     entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-  );
+  ]);
   let cache = memo.get(base);
   if (!cache) {
     cache = new Map();
@@ -122,6 +129,10 @@ export function withTenantEnv(
     OAUTH_STORE: "d1",
     OAUTH_KV: undefined,
     ANALYTICS_TOKEN: undefined,
+    GITHUB_MCP_CLIENT_ID: undefined,
+    GITHUB_MCP_CLIENT_SECRET: undefined,
+    SLACK_MCP_CLIENT_ID: undefined,
+    SLACK_MCP_CLIENT_SECRET: undefined,
     ASSETS: base.ASSETS,
     AI: base.AI,
     ...((vars.AI_GATEWAY_ID ?? base.AI_GATEWAY_ID)

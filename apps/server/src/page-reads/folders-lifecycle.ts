@@ -28,7 +28,6 @@ import {
   roleRankQuery,
   roleRankSql,
 } from "../auth/authz.js";
-import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import {
   type FolderKind,
@@ -53,6 +52,7 @@ import { type AuditActor, audit, userActor } from "../services/audit.js";
 import { pageDb } from "./db.js";
 import { type FolderAccess, folderLevel } from "./folders.js";
 import { holdsLiveGrantRaw } from "./grants.js";
+import { type TrashDecision, trashBatch } from "./trash-review.js";
 
 const spacesOn = (env: Env): boolean => featuresOf(env).includes("spaces");
 
@@ -201,8 +201,6 @@ function q(strings: TemplateStringsArray, ...vals: unknown[]): Frag {
   });
   return { sql, params };
 }
-/** SQL text with no parameters. */
-const rawFrag = (sql: string): Frag => ({ sql, params: [] });
 const prep = (env: Env, f: Frag): D1PreparedStatement =>
   env.DB.prepare(f.sql).bind(...f.params);
 
@@ -227,11 +225,8 @@ function rightFrag(
 ): Frag {
   const r = roleRankQuery(env, who, spaceId);
   const rank: Frag = { sql: r.sql, params: r.params };
-  const guestOk = authConfig(env).guestsReadOnly
-    ? "and au.role <> 'guest'"
-    : "";
   const actor = q`exists (select 1 from users au where au.id = ${userId} and au.status = 'active'
-    and au.restricted_manual = 0 and au.restricted_sync = 0 ${rawFrag(guestOk)})`;
+    and au.restricted_manual = 0 and au.restricted_sync = 0 and au.role <> 'guest')`;
   return q`(${actor} and ((exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'personal' and sp.deleted_at is null) and ${spaceId} = ${userId})
     or (exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'shared' and sp.deleted_at is null) and ${rank} >= ${need})))`;
 }
@@ -327,8 +322,9 @@ async function requireRight(
   if (sp.kind === "personal") {
     if (spaceId !== user.id) throw opened ? ownerOnly() : notFound();
     // The owner of My Artifacts. A plan lock treats a folder write like the
-    // owner's own page edit; guests and restricted members are capped.
-    if (cap !== null && cap !== "plan") throw ownerOnly();
+    // owner's own page edit; guests and restricted members cannot manage personal folders.
+    if (isGuestRole(user.role) || (cap !== null && cap !== "plan"))
+      throw ownerOnly();
     return;
   }
   if (!spacesOn(env)) throw notFound();
@@ -590,9 +586,12 @@ export async function renameFolder(
   user: Member,
   id: string,
   rawName: string,
+  expectedName?: string,
 ): Promise<FolderRow> {
   const name = folderName(rawName);
   const { who, folder } = await authorizeFolder(env, user, id, "rename");
+  if (expectedName !== undefined && expectedName !== folder.name)
+    throw conflict();
   if (folder.name === name) return folder;
   const now = Date.now();
   let out: D1Result[];
@@ -602,6 +601,7 @@ export async function renameFolder(
         env,
         q`update folders set name = ${name}, updated_at = ${now}
           where id = ${id} and deleted_at is null and kind = 'normal'
+            and ${expectedName === undefined ? q`1` : q`name = ${expectedName} collate binary`}
             and ${rightFrag(env, who, user.id, folder.spaceId, 2)}`,
       ),
       audit(env, "folder.rename", { type: "folder", id }, userActor(user.id), {
@@ -638,6 +638,7 @@ export async function trashFolder(
   user: Member,
   id: string,
   ctx?: Ctx,
+  decision?: TrashDecision,
 ): Promise<{ pages: number }> {
   const { who, folder } = await authorizeFolder(env, user, id, "trash");
   const S = folder.spaceId;
@@ -713,12 +714,18 @@ export async function trashFolder(
       env.DB.prepare(sql).bind(id, T, T, user.id, 0),
     ),
   ];
-  const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
+  const out = await withRevokeDrain(env, ctx, () =>
+    trashBatch(env, user.id, id, "trash_folder", decision, (guard) =>
+      env.DB.batch([...guard, ...stmts]),
+    ),
+  );
   if (!out[6]?.meta.changes) {
+    if (out[6]?.meta.changes === 0) decision?.onDispatch?.(false);
     const now2 = await readFolder(env, id);
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();
   }
+  decision?.onTrash?.(T);
   invalidateAskSlotsCacheAll(env);
   // The outbox captures exactly one row per live page. D1 counts trigger
   // writes too, so the page update also counts queued vector deletions.
@@ -822,8 +829,10 @@ export async function restoreFolder(
   user: Member,
   id: string,
   ctx?: Ctx,
+  decision?: TrashDecision,
 ): Promise<FolderRow> {
   const { who, folder } = await authorizeFolder(env, user, id, "restore");
+  if (decision && folder.deletedAt === null) throw notFound();
   if (folder.deletedAt === null) return folder;
   const S = folder.spaceId;
   const T = folder.deletedAt;
@@ -861,10 +870,18 @@ export async function restoreFolder(
   let out: D1Result[];
   try {
     // page-read-ok: writer the folder restore batch: brings back the rows trashed with this folder after the right check inside the batch
-    out = await env.DB.batch([
-      prep(
-        env,
-        q`update artifacts set
+    out = await trashBatch(
+      env,
+      user.id,
+      id,
+      "restore_folder",
+      decision,
+      (guard) =>
+        env.DB.batch([
+          ...guard,
+          prep(
+            env,
+            q`update artifacts set
             deleted_at = null,
             deleted_via = null,
             updated_at = ${now},
@@ -879,44 +896,54 @@ export async function restoreFolder(
               else slug
             end
           where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S} and ${eligible}`,
-      ),
-      prep(
-        env,
-        q`update versions set text_indexed = 0, index_failed = 0
+          ),
+          prep(
+            env,
+            q`update versions set text_indexed = 0, index_failed = 0
           where (artifact_id, version) in (select a.id, a.current_version from artifacts a where ${mine})`,
-      ),
-      env.DB.prepare(seedSearchWhereSql(mine.sql)).bind(...mine.params),
-      // The folders: the same decision, so a descendant never outlives a
-      // refused root. Evaluated once, before this statement changes a row.
-      prep(
-        env,
-        q`update folders set deleted_at = null, deleted_via = null, updated_at = ${now}
+          ),
+          env.DB.prepare(seedSearchWhereSql(mine.sql)).bind(...mine.params),
+          // The folders: the same decision, so a descendant never outlives a
+          // refused root. Evaluated once, before this statement changes a row.
+          prep(
+            env,
+            q`update folders set deleted_at = null, deleted_via = null, updated_at = ${now}
           where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S} and ${eligible}
           returning id`,
-      ),
-      audit(env, "folder.restore", { type: "folder", id }, userActor(user.id), {
-        spaceId: S,
-        detailSql: {
-          sql: "json_object('pages', (select count(*) from artifacts a where a.folder_id in (select folder_id from folder_paths where ancestor_id = ?) and a.updated_at = ? and a.deleted_at is null))",
-          args: [id, now],
-        },
-        when: { sql: "changes() > 0", args: [] },
-      }),
-      // After the audit (it reads changes() of the folders update): the
-      // guests the trash lapsed whose address holds a live grant again.
-      env.DB.prepare(
-        `insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
+          ),
+          audit(
+            env,
+            "folder.restore",
+            { type: "folder", id },
+            userActor(user.id),
+            {
+              spaceId: S,
+              detailSql: {
+                sql: "json_object('pages', (select count(*) from artifacts a where a.folder_id in (select folder_id from folder_paths where ancestor_id = ?) and a.updated_at = ? and a.deleted_at is null))",
+                args: [id, now],
+              },
+              when: { sql: "changes() > 0", args: [] },
+            },
+          ),
+          // After the audit (it reads changes() of the folders update): the
+          // guests the trash lapsed whose address holds a live grant again.
+          env.DB.prepare(
+            `insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
          select lower(hex(randomblob(16))), ?2, 'user', ?3, 'user.status', 'user', id, null,
            '{"status":"active","cause":"share"}'
          from users where ${LAPSED_GUESTS}`,
-      ).bind(id, now, user.id),
-      env.DB.prepare(
-        `update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2
+          ).bind(id, now, user.id),
+          env.DB.prepare(
+            `update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2
          where ${LAPSED_GUESTS}`,
-      ).bind(id, now),
-    ]);
+          ).bind(id, now),
+        ]),
+    );
   } catch (e) {
-    if (isUnique(e)) throw nameTaken();
+    if (isUnique(e)) {
+      decision?.onDispatch?.(false);
+      throw nameTaken();
+    }
     throw e;
   }
   // Success is the root's own change, never any folder's.
@@ -924,8 +951,9 @@ export async function restoreFolder(
     (r) => r.id === id,
   );
   if (!rootBack) {
+    if (out[3]?.meta.changes === 0) decision?.onDispatch?.(false);
     const now2 = await readFolder(env, id);
-    if (now2 && now2.deletedAt === null) return now2;
+    if (!decision && now2 && now2.deletedAt === null) return now2;
     if (now2?.parentId) {
       const p = await readFolder(env, now2.parentId);
       if (!p || p.deletedAt !== null) throw parentInTrash();
@@ -1303,8 +1331,9 @@ export async function listTrashedFolders(
   const { user } = c;
   const cap = capOfCaller(c);
   const on = spacesOn(env);
-  const personalAllowed = cap === null || cap === "plan";
-  const sharedAllowed = on && cap === null;
+  const personalAllowed =
+    !isGuestRole(user.role) && (cap === null || cap === "plan");
+  const sharedAllowed = !isGuestRole(user.role) && on && cap === null;
 
   let personal = personalAllowed;
   let sharedId: string | null = null;

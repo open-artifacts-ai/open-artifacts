@@ -44,8 +44,8 @@ const NAME: Record<BillingTier, string> = {
   business: "Business",
 };
 const PRICE: Record<BillingTier, string> = {
-  free: "$1 a month or $10 a year",
-  solo: "$1 a month or $10 a year",
+  free: "$5 a month or $50 a year",
+  solo: "$5 a month or $50 a year",
   trial: "Free for 30 days",
   team: "$10 per creator per month",
   business: "$25 per creator per month",
@@ -74,7 +74,7 @@ const PRICE_BY_INTERVAL: Record<
   "solo" | "team" | "business",
   Record<"month" | "year", string>
 > = {
-  solo: { month: "$1 a month", year: "$10 a year" },
+  solo: { month: "$5 a month", year: "$50 a year" },
   team: {
     month: "$10 per creator per month",
     year: "$100 per creator per year",
@@ -151,7 +151,7 @@ export const planStatus = (
         // With a card on file the charge line under it names the first charge.
         text: b.soloCheckedOut
           ? `Your free month ends ${date(b.soloTrialEndsAt)}.`
-          : `Your free month ends ${date(b.soloTrialEndsAt)}. Then $1/month or $10/year.`,
+          : `Your free month ends ${date(b.soloTrialEndsAt)}. Then $5/month or $50/year.`,
       },
     };
   return { pill: { label: "Active", tone: "ok" } };
@@ -341,7 +341,7 @@ export function Plan() {
                       go.mutate({ tier: "solo", interval: "month" })
                     }
                   >
-                    Pay $1/month
+                    Pay $5/month
                   </Button>
                   <Button
                     size="sm"
@@ -351,7 +351,7 @@ export function Plan() {
                       go.mutate({ tier: "solo", interval: "year" })
                     }
                   >
-                    Pay $10/year
+                    Pay $50/year
                   </Button>
                 </>
               )}

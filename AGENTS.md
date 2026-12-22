@@ -129,17 +129,12 @@ A builder's PR for UI names the design of record for what it changes and lists e
   ship tests covering both flag-off and flag-on behavior. Staging/dev flag
   toggles are autonomous; production flag flips require Leo's explicit pick on
   an ask card (Leo's directive of 2026-12-05).
-- **Feature Flag Runbook (standing rule, 2026-12-11; dogfood host updated to `hq.open-artifacts.app` 2026-12-14).** Whenever any new
-  feature ships behind a Quonfig flag, immediately: (1) create the flag in
-  Quonfig (default `false`), (2) enable it on `hq.open-artifacts.app` and
-  `artifacts.leourbina.com` (`install.host` in `["hq.open-artifacts.app", "artifacts.leourbina.com"]` -> `true`), and (3) add it
-  to the Flagged Features tracker on `hq.open-artifacts.app` (`9sjRjcLewkcsCsnD`) with an Ask card for
-  testing and rollout sign-off.
+- **Feature Flag Runbook.**
+  1. Create the flag in Quonfig (`default: false`), enable on `development` + `staging` only while proving, and do NOT close feature issues requiring live/cloud infra until live staging proof passes at the released version (including companion `open-artifacts-cloud` bindings/migrations).
+  2. Only AFTER live staging proof passes, enable the flag on `hq.open-artifacts.app` and `artifacts.leourbina.com` and add it to the Flagged Features tracker (`9sjRjcLewkcsCsnD`) with an Ask card for global prod rollout sign-off.
+  3. On global prod flip (explicit Leo pick), immediately file a cleanup issue due `flip_date + 7 days`.
 - **Publish Open Artifacts work to `hq.open-artifacts.app` (repo override, 2026-12-14).** For all work in `open-artifacts` and `open-artifacts-cloud` (specs, plans, proofs, reviews, Ask cards, trackers, and OA project memories), publish to `hq.open-artifacts.app` (this repo is mapped to `hq` via `oa-bus use hq`) so we dogfood our hosted product daily. Global `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` remain pointed at `artifacts.leourbina.com` for personal/non-OA projects.
-- **Verify UI changes in both hosted (`HOSTED=1`) and self-hosted modes.** Whenever a PR changes dashboard/desktop UI or server flags/capabilities that affect UI, test and compare both hosted (`HOSTED=1`) and self-hosted modes so hosted workspaces never drift from self-hosted. (4) Whenever any flag flips ON globally in
-  production, immediately file a cleanup issue due seven days after the flip
-  (`flip_date + 7 days`) to remove the flag guard from the code and retire
-  the flag in Quonfig.
+- **Verify UI changes in both hosted (`HOSTED=1`) and self-hosted modes.** Whenever a PR changes dashboard/desktop UI or server flags/capabilities that affect UI, test and compare both hosted (`HOSTED=1`) and self-hosted modes so hosted workspaces never drift from self-hosted.
 - **Prefer optimistic updates in the frontend.** Interactive frontend mutations (such as Ask card picks, triage actions, toggles, and renames) should update the UI optimistically on click, reconcile directly from the mutation response in `onSuccess`, and roll back cleanly with visible error feedback on server refusal or network error; never spoof server-verified security/action confirmations (Leo's directive of 2026-12-09).
 - **Clean up git worktrees when done.** Every agent that creates a git worktree
   (feature, review, proof, or overlay) must remove it as soon as the work is

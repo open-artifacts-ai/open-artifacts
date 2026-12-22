@@ -291,7 +291,7 @@ Owners and editors can add an `ask` to `add_comment` on a new thread or a reply.
 
 `place_ask` takes the destination `id` and `key` for a `data-oa-ask` slot, plus the original `homeArtifactId`, `threadId` and `commentId`. You need edit access at the destination. Only people who can read the original page see the Ask. Up to 20 slots fit on one page. Reusing the key updates that slot. `remove_ask_slot` takes `id` and `key` to remove the placement and leaves the original Ask intact.
 
-With `asks.phase2` enabled, a page can refer to an Ask inline. Register a key with `place_ask`, then write `[an ask](#oa-ask-release)` in Markdown or `<span data-oa-ask-ref="release"></span>` in HTML, using your registered key in place of `release`. Selecting the reference opens the card in the viewer.
+A page can refer to an Ask inline. Register a key with `place_ask`, then write `[an ask](#oa-ask-release)` in Markdown or `<span data-oa-ask-ref="release"></span>` in HTML, using your registered key in place of `release`. Selecting the reference opens the card in the viewer.
 
 To list open Asks, add `<div data-oa-ask-list="team"></div>` or the Markdown link `[Open asks](#oa-list-team)`. The default list shows Asks for the signed-in viewer. In HTML, set `data-oa-person` to a user ID or `*` for everyone, `data-oa-agent` to an asking agent's name, or `data-oa-page` to a home page ID. To pin matching Asks, register them with `place_ask` and set `data-oa-pins="first-key,next-key"`. Each viewer sees rows only from homes they can open.
 
@@ -368,6 +368,14 @@ The workspace connection at `/mcp` also offers `memory_search` and `memory_read`
 ## Live streams
 
 - `stream_health`: inspects a named live telemetry stream you own (`stream`), returning producer connection status, last frame timestamp, accepted/refused frame counts, active viewers, buffered frames, and allowlisted action IDs. Offered only when live streams are enabled.
+
+## Instance configuration
+
+When instance configuration tools are enabled, these tools inspect settings, manage personal connectors, and propose configuration changes scoped to your role.
+
+- `inspect_instance_config`: reads current settings and patchable keys for one configuration `section` (`profile`, `assistant`, `connectors`, `spaces`, `members`, `sharing`, `billing`, or `audit`) with an optional `filter`, scoped to your role. Guests are refused, and members cannot read admin sections.
+- `manage_connectors`: manages personal connectors with `action` (list, start a browser OAuth flow, stage a custom connector for browser secret entry, toggle attachments or write policy, or disconnect). Never accepts API keys, bearer tokens, or custom headers.
+- `propose_instance_change`: applies reversible personal preference changes (`profile`, `notifications`, or `assistant`) when untainted, or stages a passkey-confirmed Ask card with an exact diff for workspace admin and billing changes or any write after reading untrusted content. Takes `section`, `operation`, `patch`, `reason`, `requestId`, and optional `targetId`.
 
 ## REST API
 

@@ -126,6 +126,9 @@ jobs:
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - run: pnpm typecheck
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
+      - name: Import hosted contracts in native Node
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
+        run: node scripts/ci/node-contracts.mjs
   # Six server shards, two dashboard shards and one for the root suite and
   # every other workspace package (including new ones). CPU budgets keep a
   # runner to themselves. The required `test` job gates on the whole matrix.
@@ -252,23 +255,32 @@ jobs:
   # passes only when every shard passed: a skipped, cancelled or failed shard
   # fails it.
   test:
-    needs: [test-shard, released-migrations-frozen, migrations-additive, pack-bus]
+    needs:
+      [
+        test-shard,
+        released-migrations-frozen,
+        migrations-additive,
+        pack-bus,
+        hosted-contract-gate,
+      ]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every shard passed, no shipped migration changed, migrations are additive, and the bus packs
+      - name: Every shard passed, no shipped migration changed, migrations are additive, the bus packs, and the contract gate ran
         env:
           SHARDS: ${{ needs.test-shard.result }}
           FROZEN: ${{ needs.released-migrations-frozen.result }}
           ADDITIVE: ${{ needs.migrations-additive.result }}
           PACKED: ${{ needs.pack-bus.result }}
+          GATE: ${{ needs.hosted-contract-gate.result }}
         run: |
           echo "test-shard: $SHARDS"
           echo "released-migrations-frozen: $FROZEN"
           echo "migrations-additive: $ADDITIVE"
           echo "pack-bus: $PACKED"
-          [ "$SHARDS" = success ] && [ "$FROZEN" = success ] && [ "$ADDITIVE" = success ] && [ "$PACKED" = success ]
+          echo "hosted-contract-gate: $GATE"
+          [ "$SHARDS" = success ] && [ "$FROZEN" = success ] && [ "$ADDITIVE" = success ] && [ "$PACKED" = success ] && [ "$GATE" = success ]
   # #2568: every other job runs .nvmrc ("22", the newest 22.x), so the lowest
   # Node the bus allows is never exercised. This runs the updater's tests on
   # the floor of @sigstore/verify's range (SIGSTORE_NODE_RANGE, 22.22.2;
@@ -411,7 +423,7 @@ jobs:
             # packages/shared is here too: the bus bundles its secrets and
             # harness-skills sources, so a shared change can break the tarball.
             if [ -z "${BASE_SHA:-}" ] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)" \
-              || grep -qE '^(packages/bus-|packages/shared/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/check-bus-bundle\.ts$)' <<< "$files"; then
+              || grep -qE '^(packages/bus-|packages/shared/|packages/local-scan/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/check-bus-bundle\.ts$)' <<< "$files"; then
               run=true
             fi
           fi
@@ -633,7 +645,7 @@ jobs:
   # live test hooks. Same release-only fast path as the other jobs: never skipped
   # via needs/if, so it can be a required check.
   # #2258: a migration that shipped in a release never changes (an edit, even a
-  # comment, never reaches a deployed database). Always runs; git only, no install.
+  # comment, never reaches a deployed database). Always runs without a package install.
   released-migrations-frozen:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -642,7 +654,39 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
       - run: bash scripts/ci/released-migrations-frozen.sh
+  # A contract change needs a trusted cloud verdict about this exact tree, on
+  # pull requests and again in the merge queue. It only observes until a
+  # trusted source exists. No install, secret or token. Part of `test`.
+  hosted-contract-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      # The script comes from the BASE commit, never from the code under test.
+      # Only the change that first adds it has no base copy to run.
+      - name: Contract verdict
+        env:
+          HOSTED_CONTRACT_GATE_MODE: observe
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          gate=scripts/ci/hosted-contract-gate.ts
+          if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA:$gate" 2> /dev/null; then
+            git show "$BASE_SHA:$gate" > "$RUNNER_TEMP/hosted-contract-gate.ts"
+            gate="$RUNNER_TEMP/hosted-contract-gate.ts"
+          fi
+          node --experimental-strip-types --no-warnings "$gate"
   # #3711: a migration may remove or rename a column or table only when neither
   # this code nor the newest release names it (the two-release pattern), so no
   # person has to approve it. Always runs; it is part of the required check.

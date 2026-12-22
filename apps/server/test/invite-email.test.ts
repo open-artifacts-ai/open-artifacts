@@ -333,9 +333,41 @@ describe("share email", () => {
     expect(m.sent).toHaveLength(0);
   });
 
-  it("share_artifact says a guest can only view; a member keeps their role", async () => {
+  it("share_artifact says a guest can only view on hosted; self-hosted and members keep their role", async () => {
     const { o, id } = await setup();
     const pat = (await createPat(env, o.userId, "agent")).token;
+    const url = `http://app.localhost/a/${id}`;
+
+    // Hosted (HOSTED=1): guests stay view-only and the copy says so.
+    const hostedClient = await connect(pat, { env: E({ HOSTED: "1" }) });
+    const hostedEditor = fresh();
+    const rh = await tool(hostedClient, "share_artifact", {
+      id,
+      email: hostedEditor,
+      role: "editor",
+    });
+    expect(textOf(rh)).toBe(
+      `Shared ${id} with ${hostedEditor}. Editor once they join the team. Until then, they can only view. ${url}. No email sent.`,
+    );
+    expect(rh.structuredContent).toMatchObject({
+      role: "editor",
+      guest: true,
+    });
+    const hostedViewer = fresh();
+    expect(
+      textOf(
+        await tool(hostedClient, "share_artifact", {
+          id,
+          email: hostedViewer,
+          role: "viewer",
+        }),
+      ),
+    ).toBe(
+      `Shared ${id} with ${hostedViewer}. They're a guest, so they can only view. ${url}. No email sent.`,
+    );
+    await hostedClient.close();
+
+    // Self-hosted (#5619): guests with Editor access can edit directly, so copy names the granted role.
     const client = await connect(pat, { env: E({}) });
     const email = fresh();
     const r = await tool(client, "share_artifact", {
@@ -343,26 +375,13 @@ describe("share email", () => {
       email,
       role: "editor",
     });
-    const url = `http://app.localhost/a/${id}`;
     expect(textOf(r)).toBe(
-      `Shared ${id} with ${email}. Editor once they join the team. Until then, they can only view. ${url}. No email sent.`,
+      `Shared ${id} with ${email} as editor: ${url}. No email sent.`,
     );
     expect(r.structuredContent).toMatchObject({
       role: "editor",
       guest: true,
     });
-    const viewer = fresh();
-    expect(
-      textOf(
-        await tool(client, "share_artifact", {
-          id,
-          email: viewer,
-          role: "viewer",
-        }),
-      ),
-    ).toBe(
-      `Shared ${id} with ${viewer}. They're a guest, so they can only view. ${url}. No email sent.`,
-    );
     const m = await login(fresh(), "member");
     const memberEmail = (await getUser(env, m.userId))?.email;
     const r2 = await tool(client, "share_artifact", {

@@ -95,9 +95,9 @@ export type DirectoryMode = z.infer<typeof DirectoryModeSchema>;
  *
  * All but guests_read_only come from the FEATURES env (comma list, set per
  * tier by provisioning; self-hosted default empty = today's behaviour).
- * guests_read_only has ONE source, authConfig.guestsReadOnly: true on every
- * install (parity 2: Access-only installs too), not configurable. FEATURES
- * can't set it.
+ * guests_read_only has ONE source, authConfig.guestsReadOnly: true on hosted
+ * installs (HOSTED=1), false on self-hosted installs (where guests granted
+ * Editor can edit). FEATURES can't set it.
  */
 export const FEATURE_FLAGS = [
   "spaces",

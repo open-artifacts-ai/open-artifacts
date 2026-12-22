@@ -9,7 +9,13 @@ const index = read("llms.txt");
 const full = read("llms-full.txt");
 
 describe("Feature guides", () => {
-  const guides = ["asks-and-comments", "formats", "memory", "sharing"];
+  const guides = [
+    "asks-and-comments",
+    "formats",
+    "memory",
+    "sharing",
+    "assistant",
+  ];
 
   it("keeps T3 Code pairing consistent in the bus guide and agent docs", () => {
     const md = read("docs/agent-bus.md");
@@ -71,6 +77,13 @@ describe("Manual agent connections (#4186)", () => {
       "runtime/kimi-code/home/mcp.json",
       "~/Library/Application Support/kimi-desktop/daimon-share/daimon/skills/<name>/SKILL.md",
       { url: "https://artifacts.example.com/mcp", auth: "oauth" },
+    ],
+    [
+      "kimi-code",
+      "Kimi Code",
+      "~/.kimi-code/mcp.json",
+      "~/.kimi-code/skills/<name>/SKILL.md",
+      { url: "https://artifacts.example.com/mcp" },
     ],
     [
       "gemini-cli",

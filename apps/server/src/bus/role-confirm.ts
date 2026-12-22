@@ -416,6 +416,7 @@ export function mountRoleConfirm(app: AppType): void {
           namespace: p.namespace,
           name: p.name,
           priorHolderName: p.priorHolderName,
+          priorMachine: p.priorMachine ?? null,
           priorHolderGone:
             p.priorAgentId !== null && p.priorHolderName === null,
           agentName: p.agentName,

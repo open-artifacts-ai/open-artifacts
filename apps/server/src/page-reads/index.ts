@@ -236,6 +236,7 @@ export {
   currentDecisionAudience,
   recordDecisionRecipients,
   retractAskPick,
+  editAssistantCommentInStore,
   setCommentReactionInStore,
   setThreadStatus,
   toggleCommentReactionInStore,
@@ -260,6 +261,11 @@ export {
   saveDocSnapshot,
 } from "./version-api.js";
 export { seedPageSearch, syncPageTitle } from "./version-statement-api.js";
+export {
+  libraryDestination,
+  libraryPageMade,
+  reserveLibraryPage,
+} from "./library-assistant.js";
 // biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
 export {
   createSealedFolder,
@@ -364,8 +370,12 @@ export {
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
   alwaysOnSessionCharsFor,
+  liveMemoryMemberGuard,
+  mayCreate as mayCreateMemory,
+  memoryCloseMatches,
   memoryConsentSummary,
   memoryFolderMeta,
+  memoryForgetTarget,
   demoteMemoryAlwaysOn,
   memoryItemForAlwaysOnToggle,
   parseStoredSources,
@@ -460,9 +470,14 @@ export { matchesLiveQuote, readDocState } from "./doc-state.js";
 export { applyLivePresentationAction } from "./live-presentation.js";
 export {
   broadcastAiStatus,
+  assistantFollowsThread,
+  assistantPrivateRecordPage,
+  assistantRestoreTarget,
   enqueueHostedAiCommentReply,
+  pauseHostedAi,
   type HostedAiStatusFrame,
   mintHostedAiJobCaller,
+  sameConfigActor,
   readLiveDocText,
 } from "./hosted-ai.js";
 export {
@@ -470,3 +485,28 @@ export {
   transferDoSnapshot,
   type PageStores,
 } from "./tenant-stores.js";
+
+// Hosted access depends on grants.js and sealed.js.
+export {
+  reviewedAskTarget,
+  reviewedPlacementGuard,
+  withdrawReviewedAsk,
+} from "./ask-change.js";
+export {
+  reviewedAttachment,
+  applyReviewedAttachment,
+} from "./attachment-change.js";
+
+export {
+  reviewedAccess,
+  accessBatch,
+  type AccessDecision,
+} from "./access-review.js";
+export {
+  reviewedTrashTarget,
+  trashBatch,
+  type TrashDecision,
+} from "./trash-review.js";
+export { signatureCommitGuard } from "./signature-review.js";
+
+export { readContinuationUpdates } from "./inbox-continuations.js";

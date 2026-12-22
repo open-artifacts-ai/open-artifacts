@@ -200,3 +200,59 @@ it("keeps General access, comments and live data responsive while the first PATC
   expect(comments).toHaveValue("nobody");
   expect(data).not.toBeChecked();
 });
+
+describe("ShareV2 guest read-only notices (#5619)", () => {
+  const guestShare = {
+    email: "gus@elsewhere.test",
+    role: "editor",
+    guest: true,
+    createdAt: "2026-10-01T00:00:00.000Z",
+  };
+
+  it("shows view-only guest tooltip and label when guests_read_only is on (hosted)", async () => {
+    const hostedMe = structuredClone(fixtures.me);
+    hostedMe.flags["share.panel_v2"] = true;
+    hostedMe.instance.features = ["guests_read_only"];
+    server.use(
+      http.get(`*${R.me}`, () => HttpResponse.json(hostedMe)),
+      http.get(`*${R.shares(OWNED)}`, () => HttpResponse.json([guestShare])),
+    );
+    mount(panel(OWNED));
+    expect(
+      await screen.findByText("Guest · views until they join"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", {
+        name: "Why guests are view-only until they join",
+      }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Teammates get instant access; outside emails join as view-only guests.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("hides view-only guest tooltip and guidance on self-hosted (no guests_read_only)", async () => {
+    const selfHostedMe = structuredClone(fixtures.me);
+    selfHostedMe.flags["share.panel_v2"] = true;
+    selfHostedMe.instance.features = [];
+    server.use(
+      http.get(`*${R.me}`, () => HttpResponse.json(selfHostedMe)),
+      http.get(`*${R.shares(OWNED)}`, () => HttpResponse.json([guestShare])),
+    );
+    mount(panel(OWNED));
+    expect(await screen.findByText("Guest")).toBeVisible();
+    expect(screen.queryByText("Guest · views until they join")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "Why guests are view-only until they join",
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByText(
+        "Teammates get instant access; outside emails join as view-only guests.",
+      ),
+    ).toBeNull();
+  });
+});

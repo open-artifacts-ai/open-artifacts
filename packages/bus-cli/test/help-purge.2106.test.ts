@@ -89,6 +89,15 @@ describe("uninstall --purge removes what install made", () => {
     expect(t.dirs.length).toBeGreaterThan(5);
   });
 
+  it("deletes the empty Kimi Code folders install made (#5636)", () => {
+    const { home, deps } = setup();
+    noteMade(deps);
+    const dir = join(home, ".kimi-code");
+    mkdirSync(join(dir, "skills"), { recursive: true });
+    removeMade(readMade(join(deps.busHome, "install.json")));
+    expect(existsSync(dir)).toBe(false);
+  });
+
   it("keeps anything with the user's content, and anything that was there before install", () => {
     const { home, deps } = setup();
     const before = join(home, ".codex/config.toml");

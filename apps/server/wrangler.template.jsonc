@@ -37,9 +37,9 @@
       { "name": "USER_PRESENCE", "class_name": "UserPresence" },
       { "name": "DIRECTORY_SYNC", "class_name": "DirectorySync" },
       { "name": "BUS_HUB", "class_name": "BusHub" },
-      { "name": "ASSISTANT_AGENT", "class_name": "AssistantAgent" },
       { "name": "DOC_ROOM", "class_name": "DocRoom" },
-      { "name": "STREAM_HUB", "class_name": "StreamHub" }
+      { "name": "STREAM_HUB", "class_name": "StreamHub" },
+      { "name": "ASSISTANT_AGENT", "class_name": "AssistantAgent" }
     ]
   },
   "migrations": [
@@ -76,6 +76,16 @@
       "name": "RL_HOOKS",
       "namespace_id": "1005",
       "simple": { "limit": 600, "period": 60 }
+    },
+    {
+      "name": "RL_GITHUB_WEBHOOK",
+      "namespace_id": "1006",
+      "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      "name": "RL_GITHUB_READ",
+      "namespace_id": "1007",
+      "simple": { "limit": 60, "period": 60 }
     }
   ],
   "triggers": { "crons": ["*/2 * * * *"] },
@@ -95,6 +105,7 @@
     "EMBED_ORIGINS": "",
     "EMBED_ALLOW_SAME_SITE": "",
     "FLAG_OVERRIDES": "",
+    "AI_GATEWAY_ID": "",
     "ACCESS_TEAM_DOMAIN": "{{ACCESS_TEAM_DOMAIN}}",
     "ACCESS_CLIENT_ID": "{{ACCESS_CLIENT_ID}}",
     "CF_ACCOUNT_ID": "{{CF_ACCOUNT_ID}}",

@@ -528,13 +528,11 @@ export function TitleBar({
   const [movingFolder, setMovingFolder] = useState(false);
   // Passive /me read via useHosted: never refetch a failed (anonymous) /me.
   const hosted = useHosted();
-  const foldersEnabled = useFlag("folders.enabled");
   const pin = useViewerPin(
     artifact,
     authed && !gone ? (meId ?? undefined) : undefined,
   );
   const canMoveFolder =
-    foldersEnabled &&
     authed &&
     !outsider &&
     canMoveArtifactToFolder(
@@ -611,7 +609,7 @@ export function TitleBar({
     pictureOnly,
     [
       artifact.title,
-      foldersEnabled ? (artifact.folder?.name ?? "") : "",
+      artifact.folder?.name ?? "",
       artifact.visibility,
       pin?.pinned,
       org,
@@ -639,7 +637,7 @@ export function TitleBar({
     barStageActive,
     [
       artifact.title,
-      foldersEnabled ? (artifact.folder?.name ?? "") : "",
+      artifact.folder?.name ?? "",
       artifact.visibility,
       pin?.pinned,
       org,
@@ -706,9 +704,8 @@ export function TitleBar({
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
     artifact.title,
   );
-  // #3996: server-side PDF export, gated behind Quonfig flag `artifacts.pdf_export`.
-  const pdfExportEnabled =
-    useFlag("artifacts.pdf_export") && artifact.format !== "design";
+  // #3996: server-side PDF export (not supported on design artifacts).
+  const pdfExportEnabled = artifact.format !== "design";
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const downloadPdf = async () => {
     if (downloadingPdf) return;
@@ -917,7 +914,6 @@ export function TitleBar({
         )}
         {!phone && !titleEditing && docSync}
         {!hideCompactPills &&
-          foldersEnabled &&
           authed &&
           artifact.folder &&
           (() => {
@@ -1047,7 +1043,7 @@ export function TitleBar({
             org={org}
             open={sheet}
             onOpenChange={setSheet}
-            canSeeVersions={authed && !outsider}
+            canSeeVersions={authed && (!outsider || can.edit)}
             canRelink={canRelink}
             onVersions={() => {
               if (!versionsOpen) onVersions();

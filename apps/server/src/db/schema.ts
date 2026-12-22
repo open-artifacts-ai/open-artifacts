@@ -1005,7 +1005,7 @@ export const inboxMutes = sqliteTable(
   ],
 );
 
-// #4145 Slice 2: per-user saved inbox filter queries (gated behind inbox.search_v2).
+// #4145 Slice 2: per-user saved inbox filter queries.
 // Strictly user-owned (no page links): ordered by (position, created_at, id).
 export const inboxSavedFilters = sqliteTable(
   "inbox_saved_filters",
@@ -2609,10 +2609,10 @@ export const aiCreditAccounts = sqliteTable(
     autoReloadThresholdMicroUsd: integer("auto_reload_threshold_micro_usd")
       .notNull()
       .default(1_000_000),
-    autoReloadPackUsd: integer("auto_reload_pack_usd").notNull().default(5),
+    autoReloadPackUsd: integer("auto_reload_pack_usd").notNull().default(10),
     autoReloadMonthlyCapMicroUsd: integer("auto_reload_monthly_cap_micro_usd")
       .notNull()
-      .default(20_000_000),
+      .default(24_000_000),
     autoReloadMonth: text("auto_reload_month"),
     autoReloadMonthSpentMicroUsd: integer("auto_reload_month_spent_micro_usd")
       .notNull()
@@ -2634,7 +2634,7 @@ export const aiCreditAccounts = sqliteTable(
     ),
     check(
       "ai_credit_accounts_pack_check",
-      sql`${t.autoReloadPackUsd} in (5, 20)`,
+      sql`${t.autoReloadPackUsd} in (5, 10, 20, 24)`,
     ),
     check(
       "ai_credit_accounts_cap_check",
@@ -2643,6 +2643,30 @@ export const aiCreditAccounts = sqliteTable(
     check(
       "ai_credit_accounts_month_spent_check",
       sql`${t.autoReloadMonthSpentMicroUsd} >= 0`,
+    ),
+  ],
+);
+
+// #5579: Spending limits against the existing prepaid account. Assigning a
+// share neither transfers money nor creates another balance.
+export const aiCreditAllocations = sqliteTable(
+  "ai_credit_allocations",
+  {
+    scopeId: text("scope_id")
+      .notNull()
+      .references(() => aiCreditAccounts.scopeId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    remainingMicroUsd: integer("remaining_micro_usd").notNull(),
+    revision: text("revision").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scopeId, t.userId] }),
+    check(
+      "ai_credit_allocations_remaining_check",
+      sql`${t.remainingMicroUsd} >= 0`,
     ),
   ],
 );
@@ -2682,12 +2706,23 @@ export const aiCreditReservations = sqliteTable(
     periodKey: text("period_key").notNull(),
     model: text("model").notNull(),
     reservedMicroUsd: integer("reserved_micro_usd").notNull(),
+    memberLimitMicroUsd: integer("member_limit_micro_usd"),
+    heldPrepaidMicroUsd: integer("held_prepaid_micro_usd"),
     state: text("state").notNull().default("active"),
     createdAt: integer("created_at").notNull(),
     expiresAt: integer("expires_at").notNull(),
     settledAt: integer("settled_at"),
   },
   (t) => [
+    check(
+      "ai_credit_reservations_member_limit_check",
+      sql`${t.memberLimitMicroUsd} >= 0`,
+    ),
+    check(
+      "ai_credit_reservations_member_hold_check",
+      sql`(${t.memberLimitMicroUsd} IS NULL AND ${t.heldPrepaidMicroUsd} IS NULL) OR
+      (${t.memberLimitMicroUsd} IS NOT NULL AND ${t.heldPrepaidMicroUsd} IS NOT NULL AND ${t.heldPrepaidMicroUsd} BETWEEN 0 AND ${t.reservedMicroUsd})`,
+    ),
     index("idx_ai_credit_reservations_scope_active").on(
       t.scopeId,
       t.state,
@@ -2744,6 +2779,12 @@ export const aiCreditLedger = sqliteTable(
       t.createdAt,
       t.id,
     ),
+    index("idx_ai_credit_ledger_member_period").on(
+      t.scopeId,
+      t.userId,
+      t.periodKey,
+      t.kind,
+    ),
     index("idx_ai_credit_ledger_user_created")
       .on(t.userId, t.createdAt)
       .where(sql`${t.userId} is not null`),
@@ -2760,6 +2801,92 @@ export const aiCreditLedger = sqliteTable(
     check(
       "ai_credit_ledger_metadata_json_check",
       sql`json_valid(${t.metadataJson})`,
+    ),
+  ],
+);
+
+// #5643: one open batch of memory proposals per member. Private to owner_id.
+export const memoryProposalBatches = sqliteTable(
+  "memory_proposal_batches",
+  {
+    id: text("id").primaryKey().notNull(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("pending"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    resolvedAt: integer("resolved_at"),
+  },
+  (t) => [
+    index("memory_proposal_batches_owner").on(t.ownerId),
+    uniqueIndex("memory_proposal_batches_open")
+      .on(t.ownerId)
+      .where(sql`${t.status} = 'pending'`),
+    check(
+      "memory_proposal_batches_status_check",
+      inList("status", ["pending", "resolved"]),
+    ),
+  ],
+);
+
+// #5643: a decided row keeps its title and outcome; its text is emptied.
+export const memoryProposals = sqliteTable(
+  "memory_proposals",
+  {
+    id: text("id").primaryKey().notNull(),
+    batchId: text("batch_id")
+      .notNull()
+      .references(() => memoryProposalBatches.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    source: text("source").notNull(),
+    title: text("title").notNull(),
+    summary: text("summary").notNull(),
+    body: text("body").notNull(),
+    scope: text("scope").notNull(),
+    projectKey: text("project_key"),
+    cadence: text("cadence").notNull(),
+    provenanceJson: text("provenance_json").notNull().default("{}"),
+    redactionCount: integer("redaction_count").notNull().default(0),
+    status: text("status").notNull().default("pending"),
+    approvedArtifactId: text("approved_artifact_id"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    resolvedAt: integer("resolved_at"),
+  },
+  (t) => [
+    index("memory_proposals_owner").on(t.ownerId, t.status),
+    index("memory_proposals_batch").on(t.batchId),
+    check(
+      "memory_proposals_source_check",
+      inList("source", ["agent", "distill"]),
+    ),
+    check(
+      "memory_proposals_scope_check",
+      inList("scope", ["global", "project"]),
+    ),
+    check(
+      "memory_proposals_cadence_check",
+      inList("cadence", ["alwaysOn", "onDemand"]),
+    ),
+    check(
+      "memory_proposals_status_check",
+      inList("status", ["pending", "approved", "dismissed"]),
+    ),
+    check(
+      "memory_proposals_provenance_check",
+      sql`json_valid(${t.provenanceJson})`,
+    ),
+    check("memory_proposals_redaction_check", sql`${t.redactionCount} >= 0`),
+    check(
+      "memory_proposals_project_check",
+      sql`(${t.scope} = 'project') = (${t.projectKey} is not null)`,
+    ),
+    check(
+      "memory_proposals_approved_check",
+      sql`(${t.status} = 'approved') = (${t.approvedArtifactId} is not null)`,
     ),
   ],
 );

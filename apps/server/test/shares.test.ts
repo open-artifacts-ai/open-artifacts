@@ -70,20 +70,43 @@ describe("GET R.shares marks guests, who can only view", () => {
 
 describe("GET R.shares: viewOnly from the access cap, never why", () => {
   it.each([
-    ["a manually restricted member", "member", "restricted_manual", true],
-    ["a member in a restricted group", "member", "restricted_sync", true],
-    ["a guest", "guest", null, true],
-    ["an uncapped member", "member", null, false],
-  ] as const)("%s", async (_who, role, flag, viewOnly) => {
+    [
+      "a manually restricted member",
+      "member",
+      "restricted_manual",
+      false,
+      true,
+    ],
+    [
+      "a member in a restricted group",
+      "member",
+      "restricted_sync",
+      false,
+      true,
+    ],
+    ["a self-hosted guest", "guest", null, false, false],
+    ["a hosted guest", "guest", null, true, true],
+    ["an uncapped member", "member", null, false, false],
+  ] as const)("%s", async (_who, role, flag, hosted, viewOnly) => {
     const id = await pub();
     // The address mustn't contain the word the API never says.
-    const u = await mk(`sh-vo-${role}-${flag ? flag.length : 0}`, role);
+    const u = await mk(
+      `sh-vo-${role}-${hosted ? "h" : "s"}-${flag ? flag.length : 0}`,
+      role,
+    );
     if (flag)
       await env.DB.prepare(`update users set ${flag} = 1 where id = ?`)
         .bind(u.userId)
         .run();
     expect((await put(id, owner, u.email, "editor")).status).toBe(200);
-    const res = await api(app, R.shares(id), owner.cookie);
+    const res = hosted
+      ? await app.fetch(
+          new Request(`http://app.localhost${R.shares(id)}`, {
+            headers: { cookie: owner.cookie, "x-oa-request": "1" },
+          }),
+          { ...env, HOSTED: "1" },
+        )
+      : await api(app, R.shares(id), owner.cookie);
     const raw = await res.text();
     const row = ShareSchema.array()
       .parse(JSON.parse(raw))
@@ -106,7 +129,7 @@ describe("GET R.shares: viewOnly from the access cap, never why", () => {
 });
 
 describe("shares", () => {
-  it("viewer share lets a guest read; an editor share stays view-only (parity 2); delete revokes at once", async () => {
+  it("viewer share lets a guest read; editor share edits on self-hosted and stays view-only on hosted; delete revokes at once", async () => {
     const id = await pub();
     expect((await api(app, R.artifact(id), guest.cookie)).status).toBe(404);
     const r = await put(id, owner, guest.email, "viewer");
@@ -127,12 +150,26 @@ describe("shares", () => {
       await api(app, R.shares(id), owner.cookie)
     ).json()) as unknown[];
     expect(list).toHaveLength(1);
+    // Hosted: guests remain view-only even with an editor share.
+    const hostedDenied = await app.fetch(
+      new Request(`http://app.localhost${R.versions(id)}`, {
+        method: "POST",
+        headers: {
+          cookie: guest.cookie,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+      { ...env, HOSTED: "1" },
+    );
+    expect(hostedDenied.status).toBe(404);
+    // Self-hosted: an editor share lets a guest publish a new version.
     const pr = await api(app, R.versions(id), guest.cookie, {
       method: "POST",
       body,
     });
-    // Guests are view-only on every install: the editor row reads as viewer.
-    expect(pr.status).toBe(404);
+    expect(pr.status).toBe(201);
     // revoke
     expect((await del(id, owner, guest.email)).status).toBe(204);
     expect((await api(app, R.artifact(id), guest.cookie)).status).toBe(404);

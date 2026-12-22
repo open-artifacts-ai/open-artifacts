@@ -159,7 +159,7 @@ export interface Env {
    * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.
    */
   RECALL_INDEX?: Vectorize;
-  /** Hosted only. Embedding inputs per install per UTC day (0–512, default 512). */
+  /** Embedding inputs per install per UTC day (default 512, hosted maximum 512). */
   RECALL_DAILY_LIMIT?: string;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;
@@ -368,6 +368,15 @@ export interface Env {
    */
   GOOGLE_DIRECTORY_CLIENT_ID?: string;
   GOOGLE_DIRECTORY_CLIENT_SECRET?: string;
+  /**
+   * Self-host direct mode only: static OAuth app credentials for non-DCR MCP
+   * connector presets (#5474). HOSTED=1 never reads these and uses the auth
+   * broker relay instead.
+   */
+  GITHUB_MCP_CLIENT_ID?: string;
+  GITHUB_MCP_CLIENT_SECRET?: string;
+  SLACK_MCP_CLIENT_ID?: string;
+  SLACK_MCP_CLIENT_SECRET?: string;
   TURNSTILE_SECRET?: string;
   /** Bearer key for /__test/* (32+ chars). */
   TEST_HOOK_KEY?: string;

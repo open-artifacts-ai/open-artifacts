@@ -23,7 +23,7 @@ export function isDefaultAgentName(
     (k === "claude-code" && /^claude-\d+$/.test(l)) ||
     ((k === "pi" || k === "omp") && /^(pi|omp)(-\d+)*$/.test(l)) ||
     (k === "codex" && /^codex(-\d+)*$/.test(l)) ||
-    ((k === "kimi-work" || k === "gemini-cli") &&
+    ((k === "kimi-work" || k === "kimi-code" || k === "gemini-cli") &&
       l.startsWith(k) &&
       /^(-\d+)+$/.test(l.slice(k.length))) ||
     /^agent(-\d+)*$/.test(l) ||

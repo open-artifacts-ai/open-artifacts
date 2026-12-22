@@ -106,6 +106,23 @@ export type PutRoleOptions = {
     global: boolean,
     selfId: string,
   ) => boolean;
+  /**
+   * #5662: true when `machineId` currently holds an open daemon socket.
+   * When omitted, every `live = 1` session is treated as connected (fail closed).
+   */
+  isMachineOnline?: (machineId: string) => boolean;
+  /**
+   * #5662: allows creating a new role (`existing === null`) by displacing a
+   * single offline (`queued`) named session of the same org. Must only be set
+   * on user-confirmed takeover paths, with `isMachineOnline` verifying the
+   * machine is disconnected.
+   */
+  allowOfflineTakeover?: boolean;
+  /**
+   * #5662: binds an offline takeover to the exact agent id shown to the user
+   * when the proposal was created, so a different session can never be displaced.
+   */
+  displaceOfflineAgentId?: string | null;
 };
 
 export type PutRoleResult =
@@ -436,6 +453,7 @@ type RoleAgentRow = {
   kind: string;
   machineId: string;
   nativeRef: string;
+  identityId: string | null;
   global: number;
   live: number;
   sessionName: string | null;
@@ -446,11 +464,23 @@ const roleAgentRow = (sql: SqlStorage, orgId: string, id: string) =>
   one<RoleAgentRow>(
     sql,
     `select id, namespace, name, kind, machine_id as machineId, native_ref as nativeRef,
-            global, live, case when takeover_route = name then null else session_name end as sessionName, takeover_route as takeoverRoute
+            identity_id as identityId, global, live,
+            case when takeover_route = name then null else session_name end as sessionName,
+            takeover_route as takeoverRoute
        from agents where org_id = ? and id = ?`,
     orgId,
     id,
   );
+
+/** #5662: an offline (`queued`) named session eligible for user-confirmed displacement. */
+export type OfflineNameHolder = {
+  id: string;
+  name: string;
+  machineId: string;
+  machineLabel: string | null;
+  namespace: string;
+  global: number;
+};
 
 /**
  * putRole's checks, writing nothing: ok with the role as stored (null: it
@@ -466,7 +496,13 @@ export function checkRole(
   agentId: string | null,
   now: number,
   max: number = BUS_ROLE_MAX,
-  opts?: Pick<PutRoleOptions, "replace">,
+  opts?: Pick<
+    PutRoleOptions,
+    | "replace"
+    | "isMachineOnline"
+    | "allowOfflineTakeover"
+    | "displaceOfflineAgentId"
+  >,
 ):
   | {
       ok: true;
@@ -479,6 +515,8 @@ export function checkRole(
         heldSince: number | null;
       } | null;
       heldByTarget: HeldRoleRow[];
+      /** #5662: set only when `existing === null` and `allowOfflineTakeover` matched a sole offline holder. */
+      offlineHolder: OfflineNameHolder | null;
     }
   | RoleRefusal {
   if (!WireNamespaceSchema.safeParse(namespace).success)
@@ -501,23 +539,72 @@ export function checkRole(
   // #3132: a role that exists already owns its name, even when a session
   // (its holder, now named after it) wears it: a repoint is no new claim.
   const former = formerReservedSql(orgId, lname, now, namespace, false, null);
-  const taken =
+  const nonAgentTaken =
     existing !== null
       ? null
       : one<{ x: number }>(
           sql,
-          `select (exists (select 1 from agents where org_id = ? and lower(name) = ? and live = 1 and (namespace = ? or global = 1))
-         or ${former.sql}
+          `select (${former.sql}
          or exists (select 1 from minted_names where org_id = ? and lname = ? and agent_id is not ?)) as x`,
-          orgId,
-          lname,
-          namespace,
           ...former.binds,
           orgId,
           lname,
           agentId,
         );
-  if (taken?.x === 1) return { ok: false, reason: "name_taken" };
+  if (nonAgentTaken?.x === 1) return { ok: false, reason: "name_taken" };
+  let offlineHolder: OfflineNameHolder | null = null;
+  if (existing === null) {
+    const holders = all<{
+      id: string;
+      name: string;
+      machineId: string;
+      machineLabel: string | null;
+      namespace: string;
+      global: number;
+      revokedAt: number | null;
+      holdsRole: number;
+    }>(
+      sql,
+      `select a.id, a.name, a.machine_id as machineId, m.label as machineLabel,
+              a.namespace, a.global, m.revoked_at as revokedAt,
+              exists (select 1 from roles r where r.org_id = a.org_id and r.agent_id = a.id) as holdsRole
+         from agents a
+         left join machines m on m.id = a.machine_id and m.org_id = a.org_id
+        where a.org_id = ? and lower(a.name) = ? and a.live = 1
+          and (a.namespace = ? or a.global = 1)
+        limit 2`,
+      orgId,
+      lname,
+      namespace,
+    );
+    if (holders.length > 0) {
+      const soleHolder = holders.length === 1 ? holders[0] : null;
+      // #5662: fail closed unless explicitly allowed for a single disconnected
+      // session in this same org that is not the target itself, not on a
+      // revoked machine, does not hold another namespace's role, and matches
+      // the bound proposal target (if provided).
+      const canDisplace =
+        opts?.allowOfflineTakeover === true &&
+        agentId !== null &&
+        soleHolder !== null &&
+        soleHolder.id !== agentId &&
+        soleHolder.revokedAt === null &&
+        soleHolder.holdsRole === 0 &&
+        opts.isMachineOnline !== undefined &&
+        !opts.isMachineOnline(soleHolder.machineId) &&
+        (opts.displaceOfflineAgentId === undefined ||
+          opts.displaceOfflineAgentId === soleHolder.id);
+      if (!canDisplace) return { ok: false, reason: "name_taken" };
+      offlineHolder = {
+        id: soleHolder.id,
+        name: soleHolder.name,
+        machineId: soleHolder.machineId,
+        machineLabel: soleHolder.machineLabel,
+        namespace: soleHolder.namespace,
+        global: soleHolder.global,
+      };
+    }
+  }
   const sole = heldByTarget.length === 1 ? heldByTarget[0] : null;
   // Renaming a sole auto name-role (without explicit reach) in place adds no row.
   const renamesInPlace =
@@ -540,7 +627,7 @@ export function checkRole(
   // session that already holds one never refuses `holds_role`. The old role
   // is freed (made vacant) atomically by putRole; checkRole only reports it
   // back in `heldByTarget` so the caller can show what will become vacant.
-  return { ok: true, existing, heldByTarget };
+  return { ok: true, existing, heldByTarget, offlineHolder };
 }
 
 /** Leaves `oldName` as a chosen former name on `agent` during grace (capped, never fails a role write). */
@@ -965,6 +1052,43 @@ export function putRole(
 
   const targetAgent = roleAgentRow(sql, orgId, agentId);
   if (targetAgent === null) return { ok: false, reason: "agent_not_open" };
+
+  // #5662: when creating a new role by displacing an offline (`queued`) named
+  // session, move the offline session onto a fresh minted personal route
+  // before renaming `targetAgent` (covers both Case 3 and Case 4 cleanly).
+  // Keep unbound mentions at `(namespace, lname)` so the new live holder
+  // receives them immediately, while retargeting any identity-pinned notices
+  // that belong strictly to the displaced session.
+  if (c.existing === null && c.offlineHolder !== null) {
+    if (!opts?.mintRoute) return { ok: false, reason: "name_taken" };
+    const offlineAgent = roleAgentRow(sql, orgId, c.offlineHolder.id);
+    if (offlineAgent === null) return { ok: false, reason: "name_taken" };
+    const displacedOffline = moveAgentOffRoleName(
+      sql,
+      orgId,
+      offlineAgent,
+      lname,
+      now,
+      opts.mintRoute,
+    );
+    if (displacedOffline === null) return { ok: false, reason: "name_taken" };
+    if (offlineAgent.identityId !== null) {
+      sql.exec(
+        "update or ignore notices set to_ns = ?, to_lname = ? where to_identity = ? and to_ns = ? and to_lname = ?",
+        displacedOffline.namespace,
+        displacedOffline.toName.toLowerCase(),
+        offlineAgent.identityId,
+        displacedOffline.namespace,
+        displacedOffline.fromName.toLowerCase(),
+      );
+    }
+    effects.renames.push({
+      ...displacedOffline,
+      // Keep same-namespace follows on the role name for the new holder;
+      // only rekey follows when displacing a global agent from another namespace.
+      rekeyFollows: displacedOffline.namespace !== namespace,
+    });
+  }
 
   // Case 2: Target already holds this exact role (e.g. case update or plain
   // re-save). Preserve `auto_name` so a plain re-save does not turn an auto

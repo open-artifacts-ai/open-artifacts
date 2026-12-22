@@ -33,10 +33,8 @@ function repo() {
     script("prod-migration-guard.sh"),
     join(dir, "scripts/ci/prod-migration-guard.sh"),
   );
-  copyFileSync(
-    script("check-migration-marker.py"),
-    join(dir, "scripts/ci/check-migration-marker.py"),
-  );
+  for (const file of ["check-migration-marker.ts", "additive-sql.ts"])
+    copyFileSync(script(file), join(dir, "scripts/ci", file));
   const write = (p: string, s: string) => writeFileSync(join(dir, p), s);
   write("apps/server/migrations/0001_init.sql", "create table a (x);\n");
   git("add", "-A");
@@ -113,7 +111,8 @@ describe("prod-migration-guard.sh detect", () => {
   it("an additive release deploys as usual", () => {
     const r = repo();
     r.release("v1.1.0", {
-      "apps/server/migrations/0002_add.sql": "alter table a add y;\n",
+      "apps/server/migrations/0002_add.sql":
+        "alter table a add y;\nINSERT INTO a VALUES (1, 2);\n",
     });
     const d = r.run("detect", {
       TAG: "v1.1.0",
@@ -126,7 +125,7 @@ describe("prod-migration-guard.sh detect", () => {
   it("a reviewed destructive migration deploys guarded on push and manual dispatch", () => {
     const r = repo();
     r.release("v1.1.0", {
-      "apps/server/migrations/0002_rebuild.sql": `${MARK}\n-- oa:verify Compare surviving records.\nDELETE FROM a;\n`,
+      "apps/server/migrations/0002_rebuild.sql": `${MARK}  \r\n-- oa:verify Compare surviving records.\nDELETE FROM a;\n`,
     });
     const auto = r.run("detect", {
       TAG: "v1.1.0",

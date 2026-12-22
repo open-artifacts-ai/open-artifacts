@@ -306,10 +306,95 @@ describe("composed SQL", () => {
             "db.prepare(`insert into widgets (id, keep) values (${newId()}, '${label}')`);",
             "const q = sql`select id from widgets where keep = ${input.keep} and id <> ${Date.now()}`;",
             "const note = `Read ${count} widgets from ${host}, then select one.`;",
+            "const reply = `Update from ${sender}: ${body}`;",
           ].join("\n"),
         ),
       ]),
     ).toEqual([]);
+    // Prose starting with "Update from ..." is not SQL, even when dropping a
+    // table, whereas dynamic UPDATE / quoted table names / DELETE FROM still fail.
+    expect(
+      runW(
+        [
+          c(
+            "w.ts",
+            "const reply = `Update from ${message.from}: ${turn.reply}`;",
+          ),
+        ],
+        [...W, m("0002_d.sql", "drop table widgets;")],
+      ),
+    ).toEqual([]);
+    expect(
+      runW(
+        [
+          c(
+            "w.ts",
+            "export const u = (db, t: string) => db.exec(`update ${t} set keep = 'x'`);",
+          ),
+        ],
+        [...W, m("0002_d.sql", "drop table widgets;")],
+      ),
+    ).toHaveLength(1);
+    expect(
+      runW(
+        [
+          c(
+            "w.ts",
+            "export const u = (db, suffix: string) => db.exec(`UPDATE from${suffix} SET keep = 1 FROM widgets`);",
+          ),
+        ],
+        [...W, m("0002_d.sql", "drop table widgets;")],
+      ),
+    ).toHaveLength(1);
+    expect(
+      runW(
+        [
+          c(
+            "w.ts",
+            "export const u = (db, suffix: string) => db.exec(`UPDATE from${suffix} SET keep = 1 WHERE id IN (SELECT id FROM widgets)`);",
+          ),
+        ],
+        [...W, m("0002_d.sql", "drop table widgets;")],
+      ),
+    ).toHaveLength(1);
+    expect(
+      check({
+        tag: "v1.0.0",
+        target: "HEAD",
+        tagMigrations: [
+          ...W,
+          m("0001_t.sql", "create table t (id text primary key, keep text);"),
+        ],
+        targetMigrations: [
+          ...W,
+          m("0001_t.sql", "create table t (id text primary key, keep text);"),
+          m("0002_d.sql", "drop table widgets;"),
+        ],
+        tagCode: [c("w.ts", 'db.exec("UPDATE t SET keep = 1 FROM widgets");')],
+        targetCode: [],
+      }),
+    ).toHaveLength(1);
+    expect(
+      check({
+        tag: "v1.0.0",
+        target: "HEAD",
+        tagMigrations: [
+          m(
+            "0001_f.sql",
+            'create table "from" (id text primary key, keep text);',
+          ),
+        ],
+        targetMigrations: [
+          m(
+            "0001_f.sql",
+            'create table "from" (id text primary key, keep text);',
+          ),
+          m("0002_d.sql", 'drop table "from";'),
+        ],
+        tagCode: [c("w.ts", "db.exec(`update \"from\" set keep = 'x'`);")],
+        targetCode: [],
+      }),
+    ).toHaveLength(1);
   });
 
   // Review on 7bbe2a05.

@@ -482,7 +482,7 @@ function Compare({
               </label>
               <select
                 id="oa-design-preview-board"
-                className="h-[30px] min-w-0 max-w-full flex-1 truncate rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)] max-[767px]:min-h-11 [@media(pointer:coarse)]:min-h-11"
+                className="h-[30px] min-w-0 max-w-full flex-1 truncate rounded-md border border-[var(--oa-border-strong)] bg-[var(--oa-surface)] px-2 text-[length:var(--oa-text-sm)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-focus)]"
                 value={board ?? ""}
                 disabled={!board}
                 onChange={(event) => setBoard(event.target.value)}
@@ -501,7 +501,7 @@ function Compare({
             >
               <Button
                 variant={side === "before" ? "secondary" : "outline"}
-                className="h-11"
+                className="oa-touch-hit h-7 [--oa-touch-inset-y:-9px]"
                 aria-pressed={side === "before"}
                 type="button"
                 onClick={() => setSide("before")}
@@ -510,7 +510,7 @@ function Compare({
               </Button>
               <Button
                 variant={side === "after" ? "secondary" : "outline"}
-                className="h-11"
+                className="oa-touch-hit h-7 [--oa-touch-inset-y:-9px]"
                 aria-pressed={side === "after"}
                 type="button"
                 onClick={() => setSide("after")}

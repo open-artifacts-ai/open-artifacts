@@ -3,6 +3,8 @@ import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
+import { formCsrf } from "../src/http/pages.js";
+import { oauthApi } from "../src/mcp/oauth-api.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { removeMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { login } from "./helpers.js";
@@ -10,6 +12,7 @@ import {
   APP,
   callWorker,
   connect,
+  decide,
   E,
   limiter,
   nextIp,
@@ -740,3 +743,64 @@ describe("M2 whole-track adversarial", () => {
     });
   });
 });
+
+it.each(["missing", "plain"])(
+  "requires S256 for confidential clients at GET and approval (%s)",
+  async (method) => {
+    const e = E();
+    const { m, clientId, code } = await authorize(
+      `pkce-${method}-${tag}@x.com`,
+      e,
+      true,
+    );
+    expect(code).toBeTruthy();
+    const url = new URL(`${APP}/oauth/authorize`);
+    url.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      state: "s",
+      resource: `${APP}/mcp`,
+      code_challenge: "a".repeat(43),
+      code_challenge_method: "S256",
+    }).toString();
+    const api = oauthApi(e);
+    const valid = await api.parseAuthRequest(new Request(url));
+    const challenge = method === "plain" ? "a".repeat(43) : undefined;
+    if (challenge) url.searchParams.set("code_challenge_method", "plain");
+    else {
+      url.searchParams.delete("code_challenge");
+      url.searchParams.delete("code_challenge_method");
+    }
+    const get = await w(new Request(url, { headers: { cookie: m.cookie } }), e);
+    if (get.status === 302) {
+      const redirect = new URL(get.headers.get("location") ?? "");
+      expect(redirect.searchParams.get("error")).toBe("invalid_request");
+      expect(redirect.searchParams.get("error_description")).toMatch(
+        /PKCE|S256/i,
+      );
+    } else {
+      expect(get.status).toBe(400);
+      expect(await get.text()).toContain("PKCE");
+    }
+    // Pending consent issued before the rollout must be revalidated too.
+    const { handle, headers } = await api.beginConsent({
+      ...valid,
+      codeChallenge: challenge,
+      codeChallengeMethod: challenge ? "plain" : undefined,
+    });
+    const csrf = await formCsrf(e, "oauth-consent", m.userId, handle);
+    const cookie = [
+      m.cookie,
+      ...headers.getSetCookie().map((c) => c.split(";")[0]),
+    ].join("; ");
+    const post = await decide(
+      cookie,
+      { csrf, request: handle, decision: "approve" },
+      {},
+      e,
+    );
+    expect(post.status).toBe(400);
+    expect(await post.text()).toContain("PKCE");
+  },
+);

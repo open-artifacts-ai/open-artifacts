@@ -1,6 +1,5 @@
 import {
   APP_COMMAND_PALETTE_FLAG,
-  INBOX_SEARCH_V2_FLAG,
   listenForChords,
   shortcutsBlocked,
 } from "@oa/shared";
@@ -73,12 +72,10 @@ export function frameChord(frame: HTMLIFrameElement, key: string) {
 export function listenForNavigation(
   go: (href: string) => void,
   canUseBus: boolean,
-  decisionsEnabled: boolean,
 ) {
   const destinations = navItems({
     guest: false,
     canUseBus,
-    decisionsEnabled,
     memoryEnabled: false,
   });
   const follow = (key: string) => {
@@ -102,14 +99,8 @@ export function useNavigationShortcuts(
   navigate: (options: { href: string }) => void,
 ) {
   const enabled = usePaletteEnabled();
-  const decisions = useFlag("asks.phase2");
-  const search = useFlag(INBOX_SEARCH_V2_FLAG);
   useEffect(() => {
     if (member && enabled)
-      return listenForNavigation(
-        (href) => navigate({ href }),
-        bus,
-        decisions && search,
-      );
-  }, [member, enabled, bus, decisions, search, navigate]);
+      return listenForNavigation((href) => navigate({ href }), bus);
+  }, [member, enabled, bus, navigate]);
 }

@@ -549,6 +549,13 @@ async function startMocks() {
       http.post("*/api/v1/artifacts/:id/move", conflict),
     );
   }
+  // ?mock=empty-library (#5425): a Library with no pages yet.
+  if (params.get("mock") === "empty-library")
+    extra.push(
+      http.get("*/api/v1/artifacts", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
   // ?mock=create-503: creating an artifact answers 503 temporarily_unavailable (the upload itself works).
   if (params.get("mock") === "create-503")
     extra.push(
@@ -1067,8 +1074,10 @@ async function startMocks() {
       params.get("signoff") === "viewers",
     // &signoff=viewers (#3798 audit): the sign-off card as each viewer sees it.
     commentSignoffViewers: params.get("signoff") === "viewers",
-    // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
+    // &flags=design.enabled (#3947): runtime feature flags in Me.flags.
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
+    // &folders=1 (#1499): seed demo folders in mock mode (demo data stays opt-in).
+    seedFolders: params.get("folders") === "1",
     // &flags=labs.early_access=1,memory.enabled=1 (#4336): Settings >
     // Experimental's Always-on limit; &memlimit=10000 a stored override,
     // &memusage=14200 the usage, &memceiling=150000 the install ceiling,

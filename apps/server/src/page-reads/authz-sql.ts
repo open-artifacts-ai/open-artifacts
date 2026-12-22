@@ -116,7 +116,7 @@ export function levelSql(
     when ${artifacts.visibility} = 'public' then 'viewer'
     end end`;
   const trash =
-    opts.allowDeleted && user && !capped
+    opts.allowDeleted && user && member && !capped
       ? sql`case when ${shared} then (case when ${role} = 3 then 'manager' end)
           when ${artifacts.spaceId} = ${user.id} then 'owner' end`
       : sql`null`;
@@ -124,10 +124,10 @@ export function levelSql(
   return sql<AccessLevel | null>`(case
     when ${sealedSql()} and ${notOwner} then null
     when ${artifacts.deletedAt} is not null then ${trash}
-    when ${shared} then (case ${role} when 3 then ${lv("manager")} when 2 then ${lv("editor")}
+    when ${shared} then (case ${role} when 3 then ${lv(member ? "manager" : "editor")} when 2 then ${lv("editor")}
       when 1 then (case when ${share} = 2 then ${lv("editor")} else ${lv("viewer")} end)
       else ${rest} end)
-    ${user ? sql`when ${artifacts.spaceId} = ${user.id} then ${lv("owner")}` : sql``}
+    ${user ? sql`when ${artifacts.spaceId} = ${user.id} then ${lv(member ? "owner" : "viewer")}` : sql``}
     else ${rest} end)`;
 }
 
@@ -204,7 +204,7 @@ export function listFilterSql(
     .map((p) => (p === mine ? p : (and(p, notSealed) as SQL)));
   if (!present.length) return sql`0`;
   const branches = present.map((p) => and(isNull(artifacts.deletedAt), p));
-  if (includeDeleted && !capped)
+  if (includeDeleted && TEAM_ROLES.includes(user.role) && !capped)
     branches.push(
       and(
         isNotNull(artifacts.deletedAt),

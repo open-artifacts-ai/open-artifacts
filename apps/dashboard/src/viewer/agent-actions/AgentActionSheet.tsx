@@ -7,6 +7,7 @@ import {
   type AnimalId,
   type ArtifactSummary,
   cleanAgentDraft,
+  HOSTED_AI_AGENT_KEY,
   newId,
   type PageAgent,
   R,
@@ -110,9 +111,14 @@ export function AgentDialog({
 
 export function linkedRecipient(artifact: ArtifactSummary) {
   // null means the owner deliberately unlinked the publisher.
-  return artifact.linkedAgent === undefined
-    ? artifact.pageAgent
-    : (artifact.linkedAgent ?? undefined);
+  const target =
+    artifact.linkedAgent === undefined
+      ? artifact.pageAgent
+      : (artifact.linkedAgent ?? undefined);
+  // #5424: hosted @Assistant is never a bus target for HTML agent actions.
+  if (!target || target.hosted === true || target.key === HOSTED_AI_AGENT_KEY)
+    return undefined;
+  return target;
 }
 
 function Warning({

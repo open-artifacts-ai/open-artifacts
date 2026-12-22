@@ -2,8 +2,10 @@ import {
   AGENT_ACTIONS_FLAG,
   AI_CONNECTORS_FLAG,
   AnswerBodySchema,
+  CONTEXT_BOOTSTRAP_FLAG,
   HOSTED_AI_FLAG,
   isId,
+  R,
   type RuntimeFlagKey,
 } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
@@ -41,7 +43,7 @@ import {
   suspendedMember,
   withAccessCache,
 } from "./authz.js";
-import { orgCan } from "./policy.js";
+import { isGuestRole, orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
   type Policy,
@@ -148,6 +150,7 @@ export async function enforce(
     const flags = await runtimeFlags(env, flagUserOf(who), ctx, {
       allowStale:
         !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+        !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(HOSTED_AI_FLAG),
     });
@@ -249,9 +252,12 @@ export async function enforce(
     const lock =
       who.cap === "plan" && write ? planOfMember(who.user)?.lock : null;
     if (lock && orgCan(who.user, p.org, { cap: null })) throw planError(lock);
-    // #359: any create by a capped caller (guests under direct sign-in, P3's
+    // #359: any create by a guest or capped caller (guests, P3's
     // restricted members) is 403 space_forbidden, never 404.
-    if (p.org === "artifact.create" && capOfCaller(who))
+    if (
+      p.org === "artifact.create" &&
+      (capOfCaller(who) || isGuestRole(who.user.role))
+    )
       throw new ApiError("space_forbidden", "Guests can't publish here");
     // #2632: the checklist is a member's own: a guest is told, not hidden from.
     if (p.org === "onboarding.own")
@@ -304,6 +310,7 @@ export const enforcePolicy = (
       const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
         allowStale:
           !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+          !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(HOSTED_AI_FLAG),
       });
@@ -311,8 +318,10 @@ export const enforcePolicy = (
         if (flags[flagKey] !== true) throw notFound();
       }
     }
+    const githubGrant = t.path === R.aiGithubReads;
+    const assistantPdf = t.path === "/api/v1/ai/pdf/:id";
     if (
-      reqFlags.includes(AI_CONNECTORS_FLAG) &&
+      (reqFlags.includes(AI_CONNECTORS_FLAG) || githubGrant || assistantPdf) &&
       (isEmbedRequest(c.req.raw) ||
         c.req.header("x-oa-embed") === "1" ||
         c.var.user?.role === "guest" ||
@@ -323,7 +332,11 @@ export const enforcePolicy = (
     ) {
       throw new ApiError(
         "members_only",
-        "Sign in as a workspace member to manage personal connectors.",
+        assistantPdf
+          ? "Sign in as a workspace member to download this PDF."
+          : githubGrant
+            ? "Sign in as a workspace member to manage GitHub repo reads for Assistant."
+            : "Sign in as a workspace member to manage personal connectors.",
       );
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.

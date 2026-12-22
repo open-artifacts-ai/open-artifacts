@@ -81,8 +81,10 @@ async function sessionFor(
   return `${SESSION}=${await signSession(env, userId, Date.now(), { provider, tenant, epoch: 0 })}`;
 }
 
-/** An Access-only install (no google, no email). */
-const ACCESS_ONLY = { ...env, AUTH_PROVIDERS: "access" } as Env;
+/** A hosted Access-only install (HOSTED=1; guestsReadOnly applies on hosted, #5619). */
+const ACCESS_ONLY = { ...env, HOSTED: "1", AUTH_PROVIDERS: "access" } as Env;
+const hostedDirect = (over: Partial<Env> = {}) =>
+  direct({ HOSTED: "1", ...over });
 
 const WRITES = (id: string) =>
   [
@@ -101,7 +103,7 @@ describe("guest read cap (direct login)", () => {
     const email = uniq("g", "x.com");
     const id = await sharedArtifact(email);
     const g = await sessionFor(email, "guest");
-    const e = direct();
+    const e = hostedDirect();
     expect((await call(e, R.artifact(id), g)).status).toBe(200);
     for (const [method, path, body] of WRITES(id)) {
       const r = await call(e, path, g, { method, body });
@@ -145,7 +147,7 @@ describe("guest read cap (direct login)", () => {
     const g = await sessionFor(uniq("g", "x.com"), "guest");
     expect(
       (
-        await call(direct(), R.me, g, {
+        await call(hostedDirect(), R.me, g, {
           method: "PATCH",
           body: { displayName: "Gee" },
         })
@@ -157,7 +159,7 @@ describe("guest read cap (direct login)", () => {
     const email = uniq("g", "x.com");
     const id = await sharedArtifact(email);
     const g = await sessionFor(email, "guest");
-    const e = { ...env, AUTH_PROVIDERS: "access,email" } as Env;
+    const e = { ...env, HOSTED: "1", AUTH_PROVIDERS: "access,email" } as Env;
     expect(
       (
         await call(e, R.artifact(id), g, {
@@ -206,7 +208,7 @@ describe("guest read cap (direct login)", () => {
     const email = uniq("g", "x.com");
     const id = await sharedArtifact(email);
     const g = await sessionFor(email, "guest");
-    const e = direct();
+    const e = hostedDirect();
     const r = await call(e, R.dataSubscribe(id, "c"), g, {
       headers: { upgrade: "websocket" },
     });
@@ -227,7 +229,7 @@ describe("guest read cap (direct login)", () => {
     const email = uniq("g", "x.com");
     const id = await sharedArtifact(email);
     const g = await sessionFor(email, "guest");
-    const e = direct();
+    const e = hostedDirect();
     const q = await call(e, R.dataQuery(id, "c"), g, {
       method: "POST",
       body: {},
@@ -274,7 +276,7 @@ describe("guest read cap (direct login)", () => {
     const own = await createPat(env, userId, "mine");
     const other = await login(uniq("o"));
     const theirs = await createPat(env, other.userId, "theirs");
-    const e = direct();
+    const e = hostedDirect();
     expect(
       (await call(e, R.token(theirs.id), g, { method: "DELETE" })).status,
     ).toBe(404);
@@ -293,7 +295,7 @@ describe("guest read cap (direct login)", () => {
     const m = await sessionFor(email, "member", "access");
     expect(
       (
-        await call(direct(), R.artifact(id), m, {
+        await call(hostedDirect(), R.artifact(id), m, {
           method: "PATCH",
           body: { title: "x" },
         })

@@ -159,6 +159,14 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   bus_role_propose: {
     exempt: "proposes a bus role for the caller's own hub; names no artifact",
   },
+  manage_connectors: {
+    exempt:
+      "manages personal connectors or zero-secret browser handoffs; names no artifact",
+  },
+  propose_instance_change: {
+    exempt:
+      "updates personal prefs or stages a passkey SystemAsk for workspace config; names no artifact",
+  },
 };
 
 const ID = ["param.id"] as const;
@@ -205,6 +213,23 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     folderPaths: ["body.folderPath"],
     spaceField: "body.spaceId",
   },
+  // #5643: a proposal is not an artifact. Approving one needs the owner's browser.
+  "POST /api/v1/memory/proposals": {
+    exempt: "Stages text for the owner's review, never an artifact",
+  },
+  "POST /api/v1/memory/proposals/distill": {
+    exempt: "Stages text for the owner's review, never an artifact",
+  },
+  "POST /api/v1/memory/proposals/review": {
+    exempt: "The owner's browser session only; :id fields are proposals",
+  },
+  "PATCH /api/v1/memory/proposals/:id": {
+    exempt: "The owner's browser session only; :id is a proposal",
+  },
+  "PATCH /api/v1/ai/github-reads": {
+    exempt:
+      "Only changes the signed-in member’s personal Assistant GitHub grant",
+  },
   "POST /api/v1/ai/connectors": { exempt: "Personal connector settings only" },
   "POST /api/v1/ai/connectors/test": {
     exempt: "Personal connector settings only",
@@ -223,6 +248,12 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   },
   "DELETE /api/v1/ai/connectors/:id": {
     exempt: "Personal connector settings only",
+  },
+  "POST /api/v1/ai/connectors/handoffs/:token/complete": {
+    exempt: "Zero-secret browser handoff for personal connector setup only",
+  },
+  "DELETE /api/v1/ai/connectors/handoffs/:token": {
+    exempt: "Cancels the caller's own staged connector handoff only",
   },
   // #5211: Hosted AI "Draft with AI" may target a folderId/spaceId in the body;
   // never allow drafting directly into a sealed Memory folder.

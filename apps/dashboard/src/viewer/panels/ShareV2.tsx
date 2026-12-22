@@ -27,7 +27,7 @@ import { Check, ChevronDown, ChevronRight, Lock } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { ApiClientError } from "../../api/client";
-import type { ShareRecipient } from "../../api/contract";
+import { hasFeature, type ShareRecipient } from "../../api/contract";
 import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
 import {
@@ -434,7 +434,6 @@ export function ShareV2({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
-  const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
   const slugEnabled = useFlag("artifacts.slug_urls");
   const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
@@ -443,10 +442,9 @@ export function ShareV2({
     id,
     people && !memoryLocked,
   );
-  const inheritedRows =
-    foldersEnabled && people
-      ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
-      : [];
+  const inheritedRows = people
+    ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
+    : [];
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
@@ -491,6 +489,7 @@ export function ShareV2({
     });
   };
   const install = me?.instance.name ?? "";
+  const guestsReadOnly = hasFeature(me, "guests_read_only");
   const domainList = useSignInDomainList();
   const { typed, memberList, handles, checkingHandle } = useInviteRecipient(
     email,
@@ -780,16 +779,18 @@ export function ShareV2({
                 />
               </div>
             )}
-            <p
-              hidden={compact && !email}
-              className="m-0 text-[11.5px] text-muted-foreground"
-            >
-              {crossInstance
-                ? sharingGuidance(outsideOff)
-                : typedOutside
-                  ? "Outside guests get view-only access until they join your team."
-                  : "Teammates get instant access; outside emails join as view-only guests."}
-            </p>
+            {(crossInstance || guestsReadOnly) && (
+              <p
+                hidden={compact && !email}
+                className="m-0 text-[11.5px] text-muted-foreground"
+              >
+                {crossInstance
+                  ? sharingGuidance(outsideOff)
+                  : typedOutside
+                    ? "Outside guests get view-only access until they join your team."
+                    : "Teammates get instant access; outside emails join as view-only guests."}
+              </p>
+            )}
           </section>
         )}
 
@@ -881,13 +882,16 @@ export function ShareV2({
               {(people ? (shares.data ?? []) : []).map((s) => {
                 const isGuest = s.guest === true;
                 const storedEditor = s.role === "editor";
-                const guestLine = isGuest
+                const guestReadOnly = isGuest && guestsReadOnly;
+                const guestLine = guestReadOnly
                   ? storedEditor
                     ? "Guest · views until they join"
                     : "Guest · view-only"
-                  : s.name
-                    ? s.email
-                    : null;
+                  : isGuest
+                    ? "Guest"
+                    : s.name
+                      ? s.email
+                      : null;
 
                 return (
                   <PersonRow
@@ -908,7 +912,7 @@ export function ShareV2({
                         <Delivery row={s} />
                       ) : undefined
                     }
-                    showGuestTooltip={isGuest && storedEditor}
+                    showGuestTooltip={guestReadOnly && storedEditor}
                     right={
                       people ? (
                         <CompactRoleSelect
@@ -974,7 +978,7 @@ export function ShareV2({
               ))}
             </div>
 
-            {foldersEnabled && people && inheritedShares.hasNextPage && (
+            {people && inheritedShares.hasNextPage && (
               <Button
                 type="button"
                 variant="outline"

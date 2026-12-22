@@ -11,4 +11,4 @@ You got this because you joined {{instanceName}} as {{recipientEmail}} and no ag
 Don't remind me:
 {{offUrl}}
 
-Sent by Open Artifacts, self-hosted at {{appHost}}.
+{{senderFooter}}

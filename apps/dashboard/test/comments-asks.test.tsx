@@ -196,20 +196,6 @@ beforeEach(() => {
   viewport(1280);
 });
 
-/**
- * Kill-switch: comments.ask_cards_v2 is GA (on by default). Tests of the
- * legacy card pin it off; `me` merges extra /me fields (e.g. a guest role).
- */
-const askCardsV2Off = (me: object = {}) =>
-  server.use(
-    http.get("*/api/v1/me", () =>
-      HttpResponse.json({
-        ...fixtures.me,
-        ...me,
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "comments.ask_cards_v2": false },
-      }),
-    ),
-  );
 afterEach(() => vi.restoreAllMocks());
 
 installClock();
@@ -340,7 +326,6 @@ describe("asks on the comments column", () => {
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
   });
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
-    askCardsV2Off();
     let answered: unknown = null;
     serveThreads(() => [
       askThread(
@@ -379,7 +364,11 @@ describe("asks on the comments column", () => {
     expect(within(c).getByText(/1 ask for you/)).toBeInTheDocument();
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
-    expect(await within(c).findByText(/You picked A/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        c.querySelector('[data-option="a"] [data-decided-tag]'),
+      ).toHaveTextContent("✓ You decided"),
+    );
   });
 
   it("an agent asks once in the dated comment header", async () => {
@@ -503,39 +492,7 @@ describe("asks on the comments column", () => {
     expect(c.querySelectorAll("[data-option-key]")).toHaveLength(2);
   });
 
-  it("omits the letter from the decided line when it equals the label", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
-      askThread(
-        { status: "resolved" },
-        {
-          options: [
-            { id: "yes", label: "Yes" },
-            { id: "no", label: "No" },
-          ],
-          recommended: undefined,
-          closed: true,
-          answer: {
-            optionId: "yes",
-            by: { kind: "user", id: "me", name: "Me", me: true },
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: true,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    fireEvent.click(
-      await within(c).findByRole("button", { name: /Show resolved/ }),
-    );
-    const line = await within(c).findByRole("button", { name: /Show$/ });
-    expect(line.textContent).toMatch(/^Which layout\? Yes · you, /);
-  });
-
   it("drops the amber once you have picked", async () => {
-    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -552,12 +509,15 @@ describe("asks on the comments column", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
-    await within(c).findByText(/You picked B/);
+    await waitFor(() =>
+      expect(
+        c.querySelector('[data-option="b"] [data-decided-tag]'),
+      ).toHaveTextContent("✓ You decided"),
+    );
     expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
   });
 
-  it("shows 'You picked B · time · Change' and Change reopens the options", async () => {
-    askCardsV2Off();
+  it("shows the decided tag and Change reopens the options", async () => {
     serveThreads(() => [
       askThread(
         {},
@@ -576,14 +536,15 @@ describe("asks on the comments column", () => {
     const c = await col();
     const side = await within(c).findByRole("button", { name: /Side by side/ });
     expect(side).toHaveAttribute("aria-pressed", "true");
-    expect(within(c).getByText(/You picked B/)).toBeInTheDocument();
+    expect(
+      c.querySelector('[data-option="b"] [data-decided-tag]'),
+    ).toHaveTextContent("✓ You decided");
     expect(within(c).getByRole("button", { name: /List only/ })).toBeDisabled();
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     expect(within(c).getByRole("button", { name: /List only/ })).toBeEnabled();
   });
 
   it("Change, then another option, sends the new answer and locks again once it lands", async () => {
-    askCardsV2Off();
     let picked = "b";
     let sent: unknown;
     serveThreads(() => [
@@ -612,11 +573,19 @@ describe("asks on the comments column", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    await within(c).findByText(/You picked B/);
+    await waitFor(() =>
+      expect(
+        c.querySelector('[data-option="b"] [data-decided-tag]'),
+      ).toHaveTextContent("✓ You decided"),
+    );
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
     await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
-    expect(await within(c).findByText(/You picked A/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        c.querySelector('[data-option="a"] [data-decided-tag]'),
+      ).toHaveTextContent("✓ You decided"),
+    );
     // The new answer ends Change mode: the others lock again.
     await waitFor(() =>
       expect(
@@ -629,7 +598,6 @@ describe("asks on the comments column", () => {
   });
 
   it("clears an answer error once the ask shows as answered from elsewhere", async () => {
-    askCardsV2Off();
     let answered = false;
     serveThreads(() => [
       askThread(
@@ -671,7 +639,9 @@ describe("asks on the comments column", () => {
       await within(c).findByRole("button", { name: /Side by side/ }),
     );
     await waitFor(() =>
-      expect(within(c).getByText(/You picked A/)).toBeInTheDocument(),
+      expect(
+        c.querySelector('[data-option="a"] [data-decided-tag]'),
+      ).toHaveTextContent("✓ You decided"),
     );
     await waitFor(() => expect(within(c).queryByRole("alert")).toBeNull());
   });
@@ -760,81 +730,6 @@ describe("asks on the comments column", () => {
       await within(c).findByRole("button", { name: /Side by side/ }),
     );
     expect(await within(c).findByRole("alert")).toHaveTextContent(copy);
-  });
-
-  it("collapses a decided, closed ask to one line that toggles, with a reply link", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
-      askThread(
-        { status: "resolved" },
-        {
-          closed: true,
-          answer: {
-            optionId: "b",
-            by: { kind: "user", id: "me", name: "Me", me: true },
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: true,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    fireEvent.click(
-      await within(c).findByRole("button", { name: /Show resolved/ }),
-    );
-    const line = await within(c).findByRole("button", { name: /Show$/ });
-    // The triangle is decoration: the name ends in "Show", not the glyph.
-    expect(line).toHaveTextContent(/Which layout\? B, Side by side · you, .+/);
-    // versionDate, not a 24-hour HH:MM.
-    expect(line.textContent).not.toMatch(/\d\d:\d\d/);
-    expect(line).toHaveAttribute("aria-expanded", "false");
-    expect(within(c).queryByRole("button", { name: /List only/ })).toBeNull();
-    fireEvent.click(line);
-    expect(within(c).getByRole("button", { name: /List only/ })).toBeDisabled();
-    expect(line).toHaveTextContent("Hide ▴");
-    fireEvent.click(line);
-    expect(within(c).queryByRole("button", { name: /List only/ })).toBeNull();
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Reply to ask for a change" }),
-    );
-    expect(
-      await within(c).findByRole("textbox", { name: "Reply" }),
-    ).toBeInTheDocument();
-  });
-
-  it("a second Reply on the open thread moves the caret back into the box (#3042 review)", async () => {
-    askCardsV2Off();
-    // A decided ask keeps its "Reply to ask for a change" link, which opens the
-    // reply box of a thread that is already open: the caret has to come back.
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          closed: true,
-          answer: {
-            optionId: "b",
-            by: { kind: "user", id: "me", name: "Me", me: true },
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: true,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    fireEvent.click(await within(c).findByRole("button", { name: "Reply" }));
-    const box = await within(c).findByRole("textbox", { name: "Reply" });
-    await waitFor(() => expect(document.activeElement).toBe(box));
-    // The reader clicked away and asks again.
-    box.blur();
-    expect(document.activeElement).not.toBe(box);
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Reply to ask for a change" }),
-    );
-    await waitFor(() => expect(document.activeElement).toBe(box));
   });
 
   it("Next ask goes to the following ask in page order, wrapping around", async () => {
@@ -961,7 +856,6 @@ describe("#2381 deciders on the card", () => {
   }
 
   it("someone weighing in sees 'who decides', names inside options, and posts a weigh-in", async () => {
-    askCardsV2Off();
     let answered: unknown = null;
     serveThreads(() => [
       askThread(
@@ -985,9 +879,14 @@ describe("#2381 deciders on the card", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    expect(
-      await within(c).findByText("Maya decides; you can weigh in"),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-decider]")).toHaveTextContent(
+        /Maya decides/,
+      ),
+    );
+    expect(c.querySelector("[data-ask-weighers]")).toHaveTextContent(
+      /You and Priya weigh in/,
+    );
     // #3794: Priya's view sits inside option B's own box, as a name.
     const viewB = c.querySelector('[data-option="b"] [data-weigh-ins]');
     expect(viewB).toHaveTextContent(/^PPriya$/);
@@ -999,7 +898,6 @@ describe("#2381 deciders on the card", () => {
   });
 
   it("#3796: people weighing in get no Something else row, before or after weighing in", async () => {
-    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -1013,7 +911,11 @@ describe("#2381 deciders on the card", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
-    await within(c).findByText("Maya decides; you can weigh in");
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-decider]")).toHaveTextContent(
+        /Maya decides/,
+      ),
+    );
     expect(within(c).queryByText(/Something else/)).toBeNull();
     expect(c.querySelector("[data-own-words]")).toBeNull();
   });
@@ -1064,72 +966,9 @@ describe("#2381 deciders on the card", () => {
     ).toBeTruthy();
   });
 
-  const enableAskCardsV2 = () => {
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            "comments.ask_cards_v2": true,
-          },
-        }),
-      ),
-    );
-  };
+  const enableAskCardsV2 = () => {};
 
-  it("#3795: kill-switch: flag off keeps legacy after-weigh-in line and Send button", async () => {
-    askCardsV2Off();
-    const weighed = () =>
-      serveThreads(() => [
-        askThread(
-          {},
-          {
-            to: [maya, priya, me],
-            decider: maya,
-            role: "weigh",
-            picks: [pick(me, "b")],
-          },
-        ),
-      ]);
-    weighed();
-    mount(viewerPath(OWNED));
-    let c = await col();
-    const line = () => c.querySelector("[data-ask-answer]")?.textContent ?? "";
-    await waitFor(() => expect(line()).toBe("Your view is in. · Change"));
-    expect(line()).not.toContain("Maya");
-    expect(line()).not.toContain("guest");
-    const changeBtn = within(c).getByRole("button", { name: "Change" });
-    expect(changeBtn.classList.contains("underline")).toBe(false);
-    cleanup();
-
-    // Named guest with flag OFF also sees legacy line (no guest clause).
-    askCardsV2Off({ user: { ...fixtures.me.user, role: "guest" } });
-    weighed();
-    mount(viewerPath(OWNED));
-    c = await col();
-    await waitFor(() => expect(line()).toBe("Your view is in. · Change"));
-    expect(line()).not.toContain("guest");
-    cleanup();
-
-    // Decider with flag OFF sees legacy "Send" button on own-words form.
-    serveThreads(() => [
-      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
-    ]);
-    mount(viewerPath(OWNED));
-    c = await col();
-    fireEvent.click(
-      await within(c).findByRole("button", { name: /Something else/ }),
-    );
-    expect(
-      await within(c).findByRole("button", { name: "Send" }),
-    ).toBeDisabled();
-    expect(
-      within(c).queryByRole("button", { name: "Decide: my own answer" }),
-    ).toBeNull();
-  });
-
-  it("#3795: behind comments.ask_cards_v2, after-weigh-in line names decider, underlines Change, and adds guest clause only for named guests", async () => {
+  it("#3795: after-weigh-in line names decider, underlines Change, and adds guest clause only for named guests", async () => {
     const weighed = () =>
       serveThreads(() => [
         askThread(
@@ -1160,10 +999,7 @@ describe("#2381 deciders on the card", () => {
         HttpResponse.json({
           ...fixtures.me,
           user: { ...fixtures.me.user, role: "guest" },
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            "comments.ask_cards_v2": true,
-          },
+          flags: { ...DEFAULT_RUNTIME_FLAGS },
         }),
       ),
     );
@@ -1177,7 +1013,7 @@ describe("#2381 deciders on the card", () => {
     );
   });
 
-  it("#3795: behind comments.ask_cards_v2, decider own-words submit sits inside the opened box, reads 'Decide: my own answer', and submits trimmed text", async () => {
+  it("#3795: decider own-words submit sits inside the opened box, reads 'Decide: my own answer', and submits trimmed text", async () => {
     let sent: unknown = null;
     enableAskCardsV2();
     serveThreads(() => [
@@ -1222,38 +1058,8 @@ describe("#2381 deciders on the card", () => {
     );
   });
 
-  it("keeps 'Something else' open on failed preset submit with ask_cards_v2 off, and closes it on 1-click preset submit with ask_cards_v2 on", async () => {
-    askCardsV2Off();
-    // Flag off: failing preset submit leaves the open own-words editor and its draft visible.
-    serveThreads(() => [
-      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
-    ]);
-    server.use(
-      http.post(
-        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
-        () => new HttpResponse(null, { status: 500 }),
-      ),
-    );
-    mount(viewerPath(OWNED));
-    let c = await col();
-    fireEvent.click(
-      await within(c).findByRole("button", { name: /Something else/ }),
-    );
-    const draftOff = within(c).getByPlaceholderText(
-      "Say what you'd like instead",
-    );
-    fireEvent.change(draftOff, { target: { value: "Keep this draft" } });
-    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
-    expect(await within(c).findByRole("alert")).toBeInTheDocument();
-    expect(c.querySelector("[data-own-words-box]")).not.toBeNull();
-    expect(
-      within(c).getByPlaceholderText("Say what you'd like instead"),
-    ).toHaveValue("Keep this draft");
-    cleanup();
-
-    // Flag on: 1-click preset submit closes the own-words editor immediately.
+  it("closes 'Something else' on 1-click preset submit", async () => {
     let sent: unknown = null;
-    enableAskCardsV2();
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
     ]);
@@ -1267,7 +1073,7 @@ describe("#2381 deciders on the card", () => {
       ),
     );
     mount(viewerPath(OWNED));
-    c = await col();
+    const c = await col();
     fireEvent.click(
       await within(c).findByRole("button", { name: /Something else/ }),
     );
@@ -1281,7 +1087,7 @@ describe("#2381 deciders on the card", () => {
     await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
   });
 
-  it("#3795: behind comments.ask_cards_v2, a person weighing in commits in one click with no standalone Weigh in button and never sees the decision action", async () => {
+  it("#3795: a person weighing in commits in one click with no standalone Weigh in button and never sees the decision action", async () => {
     enableAskCardsV2();
     let picks = [pick(priya, "b")];
     let sent: unknown = null;
@@ -1389,7 +1195,7 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
   });
 
-  it("#3795 + #3803: behind comments.ask_cards_v2, decider commits in one click (no standalone Decide button), unselected recommended uses neutral border (no green outline), and Something else is a clean solid row (no dashed border)", async () => {
+  it("#3795 + #3803: decider commits in one click (no standalone Decide button), unselected recommended uses neutral border (no green outline), and Something else is a clean solid row (no dashed border)", async () => {
     enableAskCardsV2();
     let sent: unknown = null;
     serveThreads(() => [
@@ -1608,63 +1414,7 @@ describe("#2381 deciders on the card", () => {
     expect(picRecBox.className).not.toContain("border-[var(--oa-success-fg)]");
   });
 
-  it("kill-switch: flag off (comments.ask_cards_v2: false): unselected recommended option has no green highlight, while decided option does", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
-      askThread(
-        { id: "t-legacy-open" },
-        {
-          question: "Legacy open ask?",
-          to: [me, sam],
-          decider: me,
-          role: "decide",
-        },
-      ),
-      askThread(
-        { id: "t-legacy-decided" },
-        {
-          question: "Legacy decided ask?",
-          to: [me, sam],
-          decider: me,
-          role: "decide",
-          closed: false,
-          answer: {
-            optionId: "b",
-            by: me,
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: false,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    const cardOf = (q: string) => {
-      const el = Array.from(c.querySelectorAll("[data-comment]")).find((n) =>
-        n.textContent?.includes(q),
-      ) as HTMLElement | undefined;
-      if (!el) throw new Error(`missing card ${q}`);
-      return el;
-    };
-
-    await waitFor(() => cardOf("Legacy open ask?"));
-    const openRec = cardOf("Legacy open ask?").querySelector(
-      '[data-option="b"]',
-    ) as HTMLElement;
-    expect(openRec.className).not.toContain("oa-success-fg");
-    expect(openRec.className).not.toContain("oa-success-soft");
-    expect(openRec).toHaveTextContent("Recommended");
-    expect(openRec).toHaveTextContent("Why: Both stay in view.");
-
-    const decidedWin = cardOf("Legacy decided ask?").querySelector(
-      '[data-option="b"]',
-    ) as HTMLElement;
-    expect(decidedWin.className).toContain("ring-[var(--oa-success-fg)]");
-    expect(decidedWin.className).toContain("bg-[var(--oa-success-soft)]");
-  });
-
-  it("#3795: behind comments.ask_cards_v2, a former weigher on a decided ask sees only the Decided footer, never 'Your view is in.'", async () => {
+  it("#3795: a former weigher on a decided ask sees only the Decided footer, never 'Your view is in.'", async () => {
     enableAskCardsV2();
     serveThreads(() => [
       askThread(
@@ -1697,7 +1447,7 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText(/Your view is in/)).toBeNull();
   });
 
-  it("#3795: behind comments.ask_cards_v2, an unaddressed reader never sees the decision action", async () => {
+  it("#3795: an unaddressed reader never sees the decision action", async () => {
     enableAskCardsV2();
     serveThreads(() => [
       askThread({}, { to: [maya, priya], decider: maya, picks: [] }),
@@ -1711,52 +1461,7 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-own-words-box]")).toBeNull();
   });
 
-  it("names the other decider and keeps the weighers on your own ask (kill-switch: flag off)", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
-      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
-      {
-        ...askThread(
-          {},
-          {
-            to: [sam, me],
-            decider: sam,
-            chosenBy: me,
-            chosenReason: "Sam owns pricing.",
-            role: "weigh",
-            canTakeBack: true,
-            picks: [],
-          },
-        ),
-        id: "t-two",
-      },
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    // Kill-switch: flag off (comments.ask_cards_v2: false) preserves pre-v2 rendering.
-    expect(
-      await within(c).findByText("Sam decides; you can weigh in"),
-    ).toBeInTheDocument();
-    expect(within(c).getByText("Sam weighs in")).toBeInTheDocument();
-    expect(c.querySelector("[data-ask-chosen]")).toBeNull();
-    expect(c.querySelector("[data-ask-chosen-reason]")).toBeNull();
-    expect(within(c).queryByText("Sam owns pricing.")).toBeNull();
-    // Pre-v2: "I'll decide this" sits before the options list.
-    const takeBackBtn = within(c).getByRole("button", {
-      name: "I'll decide this",
-    });
-    const twoCard = takeBackBtn.closest("[data-ask]");
-    const optsList = twoCard?.querySelector("ul");
-    expect(optsList).toBeTruthy();
-    expect(
-      takeBackBtn.compareDocumentPosition(optsList as Node) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(within(c).queryByText("You decide")).toBeNull();
-    expect(within(c).queryByText("Pick an option to decide.")).toBeNull();
-  });
-
-  it("#3801: comments.ask_cards_v2 renders single-row attribution, chosenReason beneath who-decides box, and take-back after options", async () => {
+  it("#3801: renders single-row attribution, chosenReason beneath who-decides box, and take-back after options", async () => {
     enableAskCardsV2();
     serveThreads(() => [
       askThread(
@@ -1802,7 +1507,7 @@ describe("#2381 deciders on the card", () => {
     ).toBeTruthy();
   });
 
-  it("#3801: comments.ask_cards_v2 omits chosenReason cleanly when absent, null, or blank", async () => {
+  it("#3801: omits chosenReason cleanly when absent, null, or blank", async () => {
     const mayaClaude = {
       kind: "agent" as const,
       id: "maya-claude",
@@ -1977,7 +1682,6 @@ describe("#2381 deciders on the card", () => {
   });
 
   it("hides 'can weigh in' in the post-pass decider bar once the ask is closed", async () => {
-    askCardsV2Off();
     const t = askThread(
       {},
       {
@@ -2013,7 +1717,6 @@ describe("#2381 deciders on the card", () => {
     serveThreads(() => [t]);
     mount(viewerPath(OWNED));
     const c = await col();
-    fireEvent.click(await within(c).findByRole("button", { name: /Show$/ }));
     await waitFor(() => expect(c.querySelector("[data-ask]")).not.toBeNull());
     expect(within(c).queryByText(/can weigh in/)).toBeNull();
     expect(c.querySelector(".pass-who")).toBeNull();
@@ -2292,43 +1995,7 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText(/Maya weighed in/)).toBeNull();
   });
 
-  // #3800: kill-switch: flag off (comments.ask_cards_v2: false) renders bars only — no faces-under-bar row.
-  it("#3800: kill-switch: flag off (comments.ask_cards_v2: false) omits faces under bars", async () => {
-    askCardsV2Off();
-    const lee = person("lee", "Lee");
-    const dana = person("dana", "Dana");
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          options: [
-            { id: "a", label: "The Changelog" },
-            { id: "b", label: "Shipped" },
-            { id: "c", label: "What's new" },
-          ],
-          to: [me, maya, sam, priya, lee, dana],
-          decider: me,
-          role: "decide",
-          canPass: true,
-          picks: [
-            pick(maya, "a"),
-            pick(sam, "a"),
-            pick(priya, "a"),
-            pick(lee, "a"),
-            { ...pick(dana, "b"), guest: true },
-          ],
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    expect(await within(c).findByText(/5 of 5 weighed in/)).toBeInTheDocument();
-    expect(c.querySelectorAll("[data-option-bar]").length).toBe(3);
-    expect(c.querySelectorAll("[data-option-faces]").length).toBe(0);
-    expect(within(c).queryByText(/Picked by/)).toBeNull();
-  });
-
-  // #3800: behind comments.ask_cards_v2, the mock's faces under a bar: fixed colour per person, a guest grey, as every viewer.
+  // #3800: the mock's faces under a bar: fixed colour per person, a guest grey, as every viewer.
   const zed = person("zed", "Zed");
   const VIEWER_CASES: [string, object][] = [
     ["decider", { role: "decide", decider: me, canPass: true }],
@@ -2338,7 +2005,7 @@ describe("#2381 deciders on the card", () => {
   ];
   for (const decided of [false, true])
     for (const [viewer, extra] of VIEWER_CASES)
-      it(`#3800: faces under a bar behind comments.ask_cards_v2: fixed colours, guest grey, empty option omitted (${viewer}, ${decided ? "decided" : "open"})`, async () => {
+      it(`#3800: faces under a bar: fixed colours, guest grey, empty option omitted (${viewer}, ${decided ? "decided" : "open"})`, async () => {
         enableAskCardsV2();
         const lee = person("lee", "Lee");
         const dana = person("dana", "Dana");
@@ -2412,7 +2079,7 @@ describe("#2381 deciders on the card", () => {
         expect(names("b")).toBe("Picked by Dana (guest)");
       });
 
-  it("#3800: clicking an empty bar row as a weigher behind comments.ask_cards_v2 commits immediately and adds picker face and accessible name", async () => {
+  it("#3800: clicking an empty bar row as a weigher commits immediately and adds picker face and accessible name", async () => {
     enableAskCardsV2();
     const lee = person("lee", "Lee");
     const dana = person("dana", "Dana");
@@ -2568,7 +2235,7 @@ describe("#2381 deciders on the card", () => {
     );
   });
 
-  it("#3797: behind comments.ask_cards_v2, a decided ask stays a card with header 'asked', chosen tag, no Recommended chip, and no Reply link", async () => {
+  it("#3797: a decided ask stays a card with header 'asked', chosen tag, no Recommended chip, and no Reply link", async () => {
     enableAskCardsV2();
     serveThreads(() => [
       askThread(
@@ -2612,7 +2279,7 @@ describe("#2381 deciders on the card", () => {
     expect(foot.textContent).toMatch(/^Decided \d{2}:\d{2}\.$/);
   });
 
-  it("#3797: behind comments.ask_cards_v2, team ask decided in own words lists options above green box with underlined Change link; personal ask keeps fold", async () => {
+  it("#3797: team ask decided in own words lists options above green box with underlined Change link; personal ask keeps fold", async () => {
     enableAskCardsV2();
     serveThreads(() => [
       askThread(
@@ -2655,7 +2322,7 @@ describe("#2381 deciders on the card", () => {
     expect(changeBtn.className).toContain("text-[var(--oa-accent-fg)]");
   });
 
-  it("#3797: behind comments.ask_cards_v2, personal ask decided in own words keeps 'N options not picked' fold", async () => {
+  it("#3797: personal ask decided in own words keeps 'N options not picked' fold", async () => {
     enableAskCardsV2();
     serveThreads(() => [
       askThread(
@@ -2684,7 +2351,7 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).getByText("2 options not picked")).toBeInTheDocument();
   });
 
-  it("#3797: behind comments.ask_cards_v2, team ask decided in own words with zero weigh-ins lists options above the green box", async () => {
+  it("#3797: team ask decided in own words with zero weigh-ins lists options above the green box", async () => {
     enableAskCardsV2();
     serveThreads(() => [
       askThread(
@@ -2793,7 +2460,7 @@ describe("#2381 deciders on the card", () => {
       `Decided ${decidedClock}.`,
     ],
   ] as const) {
-    it(`#3797: behind comments.ask_cards_v2, footer (${label})`, async () => {
+    it(`#3797: footer (${label})`, async () => {
       enableAskCardsV2();
       serveThreads(() => {
         const t = askThread(
@@ -2828,7 +2495,7 @@ describe("#2381 deciders on the card", () => {
     });
   }
 
-  it("#3797: behind comments.ask_cards_v2, own-words delivered footer says the agent was told and reads the text", async () => {
+  it("#3797: own-words delivered footer says the agent was told and reads the text", async () => {
     enableAskCardsV2();
     serveThreads(() => {
       const t = askThread(
@@ -2911,47 +2578,6 @@ describe("#2381 deciders on the card", () => {
     expect(detailSpan.className).not.toContain("line-clamp");
   });
 
-  it("#3797: kill-switch: flag off preserves legacy decided-ask fold bar and Reply link", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          to: [maya, me],
-          decider: maya,
-          role: "weigh",
-          closed: true,
-          recommended: { optionId: "a", why: "Cleaner layout" },
-          picks: [pick(me, "a"), pick(maya, "b")],
-          answer: {
-            optionId: "b",
-            by: maya,
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: false,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    const foldBar = await waitFor(() => {
-      const el = c.querySelector("[data-ask-decided]");
-      if (!el) throw new Error("missing legacy decided fold bar");
-      return el as HTMLElement;
-    });
-    expect(
-      within(c).getByRole("button", { name: "Reply to ask for a change" }),
-    ).toBeInTheDocument();
-    expect(c.querySelector("[data-ask-decided-foot]")).toBeNull();
-    fireEvent.click(foldBar);
-    await waitFor(() =>
-      expect(c.querySelector("[data-ask-from]")).toHaveTextContent(/\basks\b/),
-    );
-    expect(within(c).getByText("Recommended")).toBeInTheDocument();
-    expect(c.querySelector("[data-ask-decided-foot]")).toBeNull();
-  });
-
   describe("a stored sign-off, read-only (#4510)", () => {
     const at = "2026-11-05T10:00:00Z";
     const stored = (over: Record<string, unknown> = {}) =>
@@ -2981,32 +2607,29 @@ describe("#2381 deciders on the card", () => {
           ...over,
         },
       );
-    for (const v2 of [true, false])
-      it(`renders the question, a retired line and every recorded vote, with no controls (cards v2 ${v2 ? "on" : "off"})`, async () => {
-        if (v2) enableAskCardsV2();
-        else askCardsV2Off();
-        serveThreads(() => [stored()]);
-        mount(viewerPath(OWNED));
-        const c = await col();
-        const card = await waitFor(() => {
-          const el = c.querySelector("[data-signoff-retired]");
-          expect(el).not.toBeNull();
-          return el as HTMLElement;
-        });
-        expect(within(c).getByText("Sign-off (retired)")).toBeInTheDocument();
-        const rows = [...card.querySelectorAll("[data-signoff-row]")];
-        expect(
-          rows.map((r) => r.querySelector("[data-signoff-vote]")?.textContent),
-        ).toEqual(["No vote", "Ready", "Not yet"]);
-        expect(rows[0]?.textContent).toContain("Me (you)");
-        expect(rows[2]?.textContent).toContain("Sam");
-        expect(rows[2]?.textContent).toContain("Review the email");
-        // No buttons, no inputs, no reask, no footnote.
-        expect(c.querySelector("[data-ask] button")).toBeNull();
-        expect(c.querySelector("[data-ask] input")).toBeNull();
-        expect(within(c).queryByText("Close and ask one person")).toBeNull();
-        expect(c.textContent).not.toContain("Sign-off records readiness");
+    it("renders the question, a retired line and every recorded vote, with no controls", async () => {
+      serveThreads(() => [stored()]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      const card = await waitFor(() => {
+        const el = c.querySelector("[data-signoff-retired]");
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
       });
+      expect(within(c).getByText("Sign-off (retired)")).toBeInTheDocument();
+      const rows = [...card.querySelectorAll("[data-signoff-row]")];
+      expect(
+        rows.map((r) => r.querySelector("[data-signoff-vote]")?.textContent),
+      ).toEqual(["No vote", "Ready", "Not yet"]);
+      expect(rows[0]?.textContent).toContain("Me (you)");
+      expect(rows[2]?.textContent).toContain("Sam");
+      expect(rows[2]?.textContent).toContain("Review the email");
+      // No buttons, no inputs, no reask, no footnote.
+      expect(c.querySelector("[data-ask] button")).toBeNull();
+      expect(c.querySelector("[data-ask] input")).toBeNull();
+      expect(within(c).queryByText("Close and ask one person")).toBeNull();
+      expect(c.textContent).not.toContain("Sign-off records readiness");
+    });
   });
 
   // #3794, mock 72J9 ".faces": everyone on one option shares one row, faces
@@ -3126,8 +2749,6 @@ describe("#2381 deciders on the card", () => {
   // #3794: the decision tick sits inside the chosen option beside its title, with
   // that option's weigh-ins in the same box, whoever is looking (mock 72J9 "decided").
   describe("the decision tick is inside the chosen option, for every viewer", () => {
-    // The legacy decided card folds to its decision line: kill-switch path.
-    beforeEach(() => askCardsV2Off());
     const answer = (by: ReturnType<typeof person>) => ({
       optionId: "b",
       by,
@@ -3190,11 +2811,9 @@ describe("#2381 deciders on the card", () => {
         ]);
         mount(viewerPath(OWNED));
         const c = await col();
-        // A decided card folds to its decision line; open it.
         await waitFor(() =>
-          expect(c.querySelector("[data-ask-decided]")).not.toBeNull(),
+          expect(c.querySelectorAll("[data-decided-tag]")).toHaveLength(1),
         );
-        fireEvent.click(c.querySelector("[data-ask-decided]") as Element);
         const tags = c.querySelectorAll("[data-decided-tag]");
         expect(tags).toHaveLength(1);
         expect(tags[0]).toHaveTextContent(v.tick);
@@ -4091,46 +3710,14 @@ describe("#2344 the comment body on an ask", () => {
     for (const b of within(c).getAllByRole("button"))
       expect(b.querySelector("a")).toBeNull();
   });
-  it("hides the body when it only repeats the question", async () => {
-    askCardsV2Off();
-    serveThreads(() => [withBody("Decision: **WHICH** layout!")]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    await within(c).findByText("Which layout?");
-    expect(c.querySelector("[data-ask-body]")).toBeNull();
-  });
-  it("#3777: flag OFF preserves exact origin/main behavior by hiding body and More when body repeats the question and appends extra text", async () => {
-    askCardsV2Off();
-    serveThreads(() => [withBody("Which layout? Check mobile widths first.")]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    await within(c).findByText("Which layout?");
-    expect(c.querySelector("[data-ask-body]")).toBeNull();
-    expect(within(c).queryByRole("button", { name: "More" })).toBeNull();
-  });
-  const enableV2 = () => {
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            "comments.ask_cards_v2": true,
-          },
-        }),
-      ),
-    );
-  };
-  it("#3777: behind comments.ask_cards_v2, hides body when it only repeats the question", async () => {
-    enableV2();
+  it("#3777: hides body when it only repeats the question", async () => {
     serveThreads(() => [withBody("**WHICH** layout!")]);
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Which layout?");
     expect(c.querySelector("[data-ask-body]")).toBeNull();
   });
-  it("#3777: behind comments.ask_cards_v2, shows comment body text that adds words to the question", async () => {
-    enableV2();
+  it("#3777: shows comment body text that adds words to the question", async () => {
     serveThreads(() => [withBody("Which layout? Check mobile widths first.")]);
     mount(viewerPath(OWNED));
     const c = await col();
@@ -4142,8 +3729,7 @@ describe("#2344 the comment body on an ask", () => {
     });
     expect(body.textContent).toBe("Which layout? Check mobile widths first.");
   });
-  it("#3777: behind comments.ask_cards_v2, shows edited ask body when revision appends words after the question", async () => {
-    enableV2();
+  it("#3777: shows edited ask body when revision appends words after the question", async () => {
     serveThreads(() => [
       withBody(
         "Use the new opening runbook? (revised)",
@@ -4167,34 +3753,6 @@ describe("#2344 the comment body on an ask", () => {
     const c = await col();
     await within(c).findByText("Which layout?");
     expect(c.querySelector("[data-ask-body]")).toBeNull();
-  });
-  it("a collapsed decided ask hides the body, expanding shows it", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
-      withBody(
-        STEPS,
-        { status: "resolved" },
-        {
-          closed: true,
-          answer: {
-            optionId: "b",
-            by: { kind: "user", id: "me", name: "Me", me: true },
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: true,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    fireEvent.click(
-      await within(c).findByRole("button", { name: /Show resolved/ }),
-    );
-    const line = await within(c).findByRole("button", { name: /Show$/ });
-    expect(c.querySelector("[data-ask-body]")).toBeNull();
-    fireEvent.click(line);
-    expect(c.querySelector("[data-ask-body]")).not.toBeNull();
   });
 });
 
@@ -5320,37 +4878,6 @@ describe("@ picker details", () => {
     expect(design.textContent).toContain("@OA Design");
     expect(design.querySelector("[data-presence]")).toBeNull();
   });
-
-  it("does not resend the answer already picked", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          answer: {
-            optionId: "a",
-            by: { kind: "user", id: "me", name: "Me", me: true },
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: true,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    expect(
-      await within(c).findByRole("button", { name: /List only/ }),
-    ).toBeDisabled();
-    expect(
-      within(c).getByRole("button", { name: /Side by side/ }),
-    ).toBeDisabled();
-    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
-    expect(
-      within(c).getByRole("button", { name: /Side by side/ }),
-    ).toBeEnabled();
-    expect(within(c).getByRole("button", { name: /List only/ })).toBeDisabled();
-  });
 });
 
 describe("round 2", () => {
@@ -6469,8 +5996,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(ids).toEqual(["a", "o", "__own"]);
   });
 
-  it("sends { ownWords: { text } } with no optionId, the words trimmed; Send waits for words", async () => {
-    askCardsV2Off();
+  it("sends { ownWords: { text } } with no optionId, the words trimmed; submit waits for words", async () => {
     let sent: unknown = null;
     serveThreads(() => [askThread({}, OWN)]);
     server.use(
@@ -6485,15 +6011,19 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     const c = await open();
     fireEvent.click(await something(c));
     expect(
-      await within(c).findByRole("button", { name: "Send" }),
+      await within(c).findByRole("button", { name: "Decide: my own answer" }),
     ).toBeDisabled();
     const box = await within(c).findByPlaceholderText(
       "Say what you'd like instead",
     );
     fireEvent.change(box, { target: { value: "   " } });
-    expect(within(c).getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(
+      within(c).getByRole("button", { name: "Decide: my own answer" }),
+    ).toBeDisabled();
     fireEvent.change(box, { target: { value: "  1 + 3 + 5  " } });
-    fireEvent.click(within(c).getByRole("button", { name: "Send" }));
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Decide: my own answer" }),
+    );
     await waitFor(() =>
       expect(sent).toEqual({ ownWords: { text: "1 + 3 + 5" } }),
     );
@@ -6515,7 +6045,6 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   ])(
     "says %s in plain words and keeps the box and the words",
     async (reason, copy) => {
-      askCardsV2Off();
       serveThreads(() => [askThread({}, OWN)]);
       server.use(
         http.post(`*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`, () =>
@@ -6533,7 +6062,9 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       );
       const c = await open();
       const box = await typeOwn(c, "my words");
-      fireEvent.click(within(c).getByRole("button", { name: "Send" }));
+      fireEvent.click(
+        within(c).getByRole("button", { name: "Decide: my own answer" }),
+      );
       expect(await within(c).findByRole("alert")).toHaveTextContent(copy);
       expect(box).toHaveValue("my words");
     },
@@ -6556,8 +6087,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
   });
 
-  it("after sending: 'You answered in your own words' and the text", async () => {
-    askCardsV2Off();
+  it("after sending: shows the green own-words box with the text and 'Your own words'", async () => {
     serveThreads(() => [
       askThread(
         {},
@@ -6574,9 +6104,13 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       ),
     ]);
     const c = await open();
-    expect(
-      await within(c).findByText(/You answered in your own words/),
-    ).toBeInTheDocument();
+    const box = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      if (!el) throw new Error("missing own decided box");
+      return el as HTMLElement;
+    });
+    expect(box).toHaveTextContent("✓ You decided");
+    expect(box).toHaveTextContent("Your own words, not one of the options.");
     expect(within(c).getByText("Ideas 1 + 3 + 5")).toBeInTheDocument();
   });
 
@@ -6630,7 +6164,6 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   });
 
   it("Change reopens the box with the earlier words, and sending again posts the new ones", async () => {
-    askCardsV2Off();
     let sent: unknown = null;
     serveThreads(() => [
       askThread(
@@ -6656,7 +6189,11 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       ),
     );
     const c = await open();
-    await within(c).findByText(/You answered in your own words/);
+    await waitFor(() =>
+      expect(c.querySelector("[data-own-decided]")).toHaveTextContent(
+        "first words",
+      ),
+    );
     // The words are the green box; the fold lists only the original options.
     expect(
       within(c).queryByRole("button", { name: /Something else/ }),
@@ -6668,7 +6205,9 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
     expect(box).toHaveValue("first words");
     fireEvent.change(box, { target: { value: "second words" } });
-    fireEvent.click(within(c).getByRole("button", { name: "Send" }));
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Decide: my own answer" }),
+    );
     await waitFor(() =>
       expect(sent).toEqual({ ownWords: { text: "second words" } }),
     );
@@ -6745,7 +6284,6 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     ["a reader", undefined, false, false],
   ] as const) {
     it(`#3796: a stored written weigh-in stays beside a written decision for ${who}`, async () => {
-      askCardsV2Off();
       const priya = {
         kind: "user",
         id: "priya",
@@ -6791,19 +6329,15 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       expect(rows).toHaveLength(1);
       expect(rows[0]).toHaveTextContent(/Priya Nair/);
       expect(rows[0]).toHaveTextContent("Keep the monthly price.");
-      // Outside the fold, which lists exactly A and B and no Something else.
-      const fold = c.querySelector("[data-unpicked]") as HTMLElement;
-      expect(fold.contains(rows[0] as Node)).toBe(false);
-      expect(fold.querySelectorAll("li")).toHaveLength(2);
-      expect(fold.querySelector("summary")).toHaveTextContent(
-        "2 options not picked",
-      );
+      // Team own-words decision lists options directly (A and B, no Something else).
+      const list = c.querySelector("[data-ask] ul") as HTMLElement;
+      expect(list.contains(rows[0] as Node)).toBe(false);
+      expect(list.querySelectorAll("li")).toHaveLength(2);
       expect(within(c).queryByText(/Something else/)).toBeNull();
     });
   }
 
   it("wraps a long unbroken written weigh-in inside its row", async () => {
-    askCardsV2Off();
     const priya = {
       kind: "user",
       id: "priya",
@@ -6850,8 +6384,8 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(
       c.querySelector("[data-own-decided] [data-own-words-text]")?.className,
     ).toContain("[overflow-wrap:anywhere]");
-    const fold = c.querySelector("[data-unpicked]") as HTMLElement;
-    expect(fold.querySelectorAll("li")).toHaveLength(2);
+    const list = c.querySelector("[data-ask] ul") as HTMLElement;
+    expect(list.querySelectorAll("li")).toHaveLength(2);
     // A long display name wraps too: the author may shrink and breaks anywhere.
     const author = c.querySelector(
       "[data-own-words-row] [data-weigh-names]",
@@ -6862,7 +6396,6 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   });
 
   it("others see it with the person's name", async () => {
-    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -6879,9 +6412,13 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       ),
     ]);
     const c = await open();
-    expect(
-      await within(c).findByText(/Sam answered in their own words/),
-    ).toBeInTheDocument();
+    const box = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      if (!el) throw new Error("missing own decided box");
+      return el as HTMLElement;
+    });
+    expect(box).toHaveTextContent("✓ Sam decided");
+    expect(box).toHaveTextContent("Sam's own words, not one of the options.");
     expect(within(c).getByText("Something custom")).toBeInTheDocument();
   });
 
@@ -7721,22 +7258,18 @@ describe("withdraw ask button (#4401)", () => {
     return within(c);
   };
 
-  it.each([true, false])(
-    "allows withdrawal, but no pick, on an older resolved ask (v2=%s, #4936)",
-    async (v2) => {
-      if (!v2) askCardsV2Off();
-      serveThreads(() => [resolved()]);
-      const view = await showResolved();
-      const link = await view.findByRole("button", { name: "Withdraw ask" });
-      expect(view.getByRole("button", { name: /List only/ })).toBeDisabled();
-      expect(view.getByRole("button", { name: "Reopen" })).toBeInTheDocument();
-      fireEvent.click(link);
-      fireEvent.click(view.getByRole("button", { name: "Cancel" }));
-      expect(
-        view.getByRole("button", { name: "Withdraw ask" }),
-      ).toBeInTheDocument();
-    },
-  );
+  it("allows withdrawal, but no pick, on an older resolved ask (#4936)", async () => {
+    serveThreads(() => [resolved()]);
+    const view = await showResolved();
+    const link = await view.findByRole("button", { name: "Withdraw ask" });
+    expect(view.getByRole("button", { name: /List only/ })).toBeDisabled();
+    expect(view.getByRole("button", { name: "Reopen" })).toBeInTheDocument();
+    fireEvent.click(link);
+    fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    expect(
+      view.getByRole("button", { name: "Withdraw ask" }),
+    ).toBeInTheDocument();
+  });
 
   it("hides withdrawal from a read-only session even for the resolved Ask's author (#4936)", async () => {
     serveThreads(() => [resolved()]);

@@ -68,24 +68,38 @@ import {
   HostedAiModelPicker,
   HostedAiStreamLine,
 } from "../../ai/HostedAiBits";
+import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
 import {
   isCreditsExhaustedError,
   isHostedAiAgent,
   isSelfHostedAiLimitError,
   modelWeightOf,
   parseCreditsExhaustedError,
-  useAiCredits,
   useHostedAiAsk,
 } from "../../api/ai";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
+import { useTurnCredits, useTurnRefusal } from "../../api/personalCredits";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
 import { usePaletteEnabled } from "../../layout/shortcuts";
 import { editorKeepsLinkKey } from "../../palette/shortcut";
+import {
+  type AskSelection,
+  liveAgentsOf,
+  resolveAskTarget,
+  useAskAgentChoice,
+} from "../askAgentSelection";
 import { HostedAiStatusesContext } from "../comments/CommentsBody";
-import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
+import {
+  trackViewportVar,
+  useKeyboardOpen,
+  visualCollisionPadding,
+} from "../comments/viewport";
+
+const TARGET_COLLISION_PADDING = visualCollisionPadding(8);
+
 import {
   DOC_ASK_AGENT_EVENT,
   docImageSource,
@@ -259,43 +273,7 @@ export function extractAskAnchor(
   return { kind: "whole", label: "Whole doc" };
 }
 
-/** Filter artifact agents down to live, reachable oa-bus targets. */
-export function liveAgentsOf(
-  agents: readonly ArtifactAgent[] | undefined,
-): ArtifactAgent[] {
-  if (!agents?.length) return [];
-  return agents.filter(
-    (a) =>
-      a.online &&
-      a.state !== "away" &&
-      a.vacant !== true &&
-      a.askState !== "off",
-  );
-}
-
-/**
- * Pick the default Ask Agent target:
- * 1. The doc's listening `pageAgent` if it is live
- * 2. The first live agent with `askState === "listening"` or own agent (`askState === undefined`)
- * 3. Otherwise the first live agent
- */
-export function pickDefaultAgent(
-  liveAgents: readonly ArtifactAgent[],
-  pageAgentKey?: string | null,
-): ArtifactAgent | null {
-  if (liveAgents.length === 0) return null;
-  if (pageAgentKey) {
-    const match = liveAgents.find((a) => a.key === pageAgentKey);
-    if (match) return match;
-  }
-  const localAgents = liveAgents.filter((a) => !isHostedAiAgent(a));
-  const pool = localAgents.length > 0 ? localAgents : liveAgents;
-  const listening = pool.find(
-    (a) => a.askState === undefined || a.askState === "listening",
-  );
-  return listening ?? pool[0] ?? null;
-}
-
+export { liveAgentsOf, pickDefaultAgent } from "../askAgentSelection";
 /** Q1 framing suffix appended to agent-targeted Ask Agent comments. */
 export function askFramingFor(isEmptyDoc: boolean): string {
   return isEmptyDoc
@@ -526,13 +504,9 @@ function BottomLinkForm({
   );
 }
 
-type AgentChoice =
-  | { kind: "default" }
-  | { kind: "agent"; key: string; name: string }
-  | { kind: "teammates" };
-
 /** Comment-backed Ask Agent composer card mounted above the floating pill when open. */
 export function AskAgentComposer({
+  selection,
   artifactId,
   title,
   version,
@@ -551,6 +525,7 @@ export function AskAgentComposer({
   title: string;
   version?: number;
   isEmptyDoc: boolean;
+  selection: AskSelection;
   capturedAnchor: AskAnchorContext;
   canMention: boolean;
   synced: boolean;
@@ -562,9 +537,7 @@ export function AskAgentComposer({
   onAskPosted?: (threadId: string) => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [agentChoice, setAgentChoice] = useState<AgentChoice>({
-    kind: "default",
-  });
+  const { choice: agentChoice, setChoice: setAgentChoice } = selection;
   const [submitError, setSubmitError] = useState<{
     text: string;
     mayMentionAgent: boolean;
@@ -579,6 +552,7 @@ export function AskAgentComposer({
   const mentionAllowed = canMention && !guest;
   const mentionAllowedRef = useRef(mentionAllowed);
   mentionAllowedRef.current = mentionAllowed;
+  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
     livePollMs: BUS_POLL_MS,
     refetchOnMountAlways: true,
@@ -591,48 +565,29 @@ export function AskAgentComposer({
   const agentsError = mentionAllowed && agentsQ.isError;
   // Never expose cached agents once canMention is revoked or the latest roster fetch failed.
   const liveAgents = useMemo(
-    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
-    [mentionAllowed, agentsError, agentsQ.data],
+    () =>
+      mentionAllowed && !agentsError
+        ? liveAgentsOf(agentsQ.data, hostedAiOn)
+        : [],
+    [mentionAllowed, agentsError, agentsQ.data, hostedAiOn],
   );
   const agentsSettled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
-  // Clear any selected target, agent-bearing notice, and submit error immediately when mention access is revoked.
+  // useAskAgentChoice resets the target on revocation. Clear the notice and error here.
   useEffect(() => {
     if (!mentionAllowed) {
-      setAgentChoice({ kind: "default" });
       setSubmitNotice((prev) => (prev?.mentionsAgent ? null : prev));
       setSubmitError(null);
     }
   }, [mentionAllowed]);
 
-  const { targetAgent, pickedOffline } = useMemo(() => {
-    if (!mentionAllowed || agentChoice.kind === "teammates" || agentsError) {
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: false,
-      };
-    }
-    if (agentChoice.kind === "agent") {
-      const picked = liveAgents.find((a) => a.key === agentChoice.key);
-      if (picked) return { targetAgent: picked, pickedOffline: false };
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: agentsSettled,
-      };
-    }
-    return {
-      targetAgent: pickDefaultAgent(liveAgents, pageAgent?.key ?? null),
-      pickedOffline: false,
-    };
-  }, [
-    mentionAllowed,
-    agentChoice,
-    agentsError,
+  const { targetAgent, pickedOffline } = resolveAskTarget(
+    selection,
     liveAgents,
-    agentsSettled,
     pageAgent?.key,
-  ]);
-
+    agentsSettled,
+    !mentionAllowed || agentsError,
+  );
   const rosterUnavailable = agentsError && agentChoice.kind !== "teammates";
   const rosterLoading =
     mentionAllowed &&
@@ -658,7 +613,6 @@ export function AskAgentComposer({
   const showCharCount =
     promptTooLong || trimmedPrompt.length >= Math.max(0, maxPromptLen - 200);
 
-  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
   const meQ = useMePassiveQuery();
   const me = meQ.data ?? null;
   const isHostedInstance = me?.instance.hosted === true;
@@ -669,7 +623,6 @@ export function AskAgentComposer({
   const planTier = me?.instance.billing?.tier ?? "free";
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
-  const assistantCreditsQ = useAiCredits(canManageAiBilling);
   const hostedAsk = useHostedAiAsk(artifactId);
   const askAbortRef = useRef<AbortController | null>(null);
   const aiStatuses = useContext(HostedAiStatusesContext);
@@ -695,8 +648,16 @@ export function AskAgentComposer({
     canUpgrade: boolean;
   } | null>(null);
 
+  const targetOpenedByTouchRef = useRef(false);
   const createThread = useCreateThread(artifactId, guest);
   const isHostedTarget = hostedAiOn && isHostedAiAgent(targetAgent);
+  const assistantCreditsQ = useTurnCredits(
+    me,
+    canManageAiBilling,
+    isHostedTarget,
+  );
+  const turnRefused = useTurnRefusal(assistantCreditsQ, hostedAsk, prompt);
+  const creditBlocked = isHostedTarget && assistantCreditsQ.blocked;
   const isAskPending = createThread.isPending || hostedAsk.isPending;
   const effectiveModel = "deepseek" as const;
   const effectiveWeight = modelWeightOf(
@@ -714,6 +675,7 @@ export function AskAgentComposer({
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (
+      creditBlocked ||
       !trimmedPrompt ||
       isAskPending ||
       !synced ||
@@ -774,6 +736,7 @@ export function AskAgentComposer({
         }
         if (askAbortRef.current === ctrl) askAbortRef.current = null;
         if (isCreditsExhaustedError(err)) {
+          if (assistantCreditsQ.personal.scoped) return;
           const d = parseCreditsExhaustedError(err);
           setHostedExhausted({
             planTier: d?.planTier ?? planTier,
@@ -861,7 +824,7 @@ export function AskAgentComposer({
       data-ask-composer=""
       aria-label="Ask Agent"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.defaultPrevented) {
           e.preventDefault();
           e.stopPropagation();
           onClose();
@@ -887,6 +850,14 @@ export function AskAgentComposer({
                   data-ask-target=""
                   aria-label={`Target agent: ${targetAgent.name}`}
                   title="Switch target agent"
+                  onPointerDown={(e) => {
+                    targetOpenedByTouchRef.current =
+                      e.pointerType === "touch" || e.pointerType === "pen";
+                  }}
+                  onKeyDown={() => {
+                    targetOpenedByTouchRef.current = false;
+                  }}
+                  onMouseDown={(e) => e.preventDefault()}
                 >
                   {isHostedTarget ? (
                     <HostedAiMark size="xs" />
@@ -915,11 +886,19 @@ export function AskAgentComposer({
                   type="button"
                   className="oa-ask-target oa-ask-target-offline"
                   data-ask-target=""
-                  aria-label={`Selected agent ${agentChoice.name} is offline`}
+                  aria-label={`Selected agent ${agentChoice.agent.name} is offline`}
                   title="Selected agent went offline — switch agent or send to teammates"
+                  onPointerDown={(e) => {
+                    targetOpenedByTouchRef.current =
+                      e.pointerType === "touch" || e.pointerType === "pen";
+                  }}
+                  onKeyDown={() => {
+                    targetOpenedByTouchRef.current = false;
+                  }}
+                  onMouseDown={(e) => e.preventDefault()}
                 >
                   <span className="oa-ask-target-name">
-                    @{agentChoice.name} (offline)
+                    @{agentChoice.agent.name} (offline)
                   </span>
                   <ChevronDown
                     className="size-3 shrink-0 opacity-75"
@@ -933,6 +912,14 @@ export function AskAgentComposer({
                   data-ask-target=""
                   aria-label="Target: Teammates"
                   title="Switch target to a live agent"
+                  onPointerDown={(e) => {
+                    targetOpenedByTouchRef.current =
+                      e.pointerType === "touch" || e.pointerType === "pen";
+                  }}
+                  onKeyDown={() => {
+                    targetOpenedByTouchRef.current = false;
+                  }}
+                  onMouseDown={(e) => e.preventDefault()}
                 >
                   <Users className="size-3 shrink-0" aria-hidden="true" />
                   <span className="oa-ask-target-name">Teammates</span>
@@ -947,9 +934,15 @@ export function AskAgentComposer({
               side="top"
               align="start"
               sideOffset={8}
-              collisionPadding={8}
-              className="oa-fb-menu min-w-[216px] max-w-(--radix-dropdown-menu-content-available-width)"
+              collisionPadding={TARGET_COLLISION_PADDING}
+              className="oa-fb-menu min-w-[216px] max-w-[calc(100vw-16px)]"
               data-ask-target-menu=""
+              onOpenAutoFocus={(e) => {
+                if (targetOpenedByTouchRef.current) e.preventDefault();
+              }}
+              onCloseAutoFocus={(e) => {
+                if (targetOpenedByTouchRef.current) e.preventDefault();
+              }}
             >
               <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Agents
@@ -969,12 +962,9 @@ export function AskAgentComposer({
                     key={agent.key}
                     data-ask-agent-opt={agent.key}
                     className="oa-fb-menu-item"
+                    onMouseDown={(e) => e.preventDefault()}
                     onSelect={() => {
-                      setAgentChoice({
-                        kind: "agent",
-                        key: agent.key,
-                        name: agent.name,
-                      });
+                      setAgentChoice({ kind: "agent", agent });
                       setSubmitError(null);
                     }}
                   >
@@ -1008,6 +998,7 @@ export function AskAgentComposer({
               <DropdownMenuItem
                 data-ask-agent-opt="__teammates__"
                 className="oa-fb-menu-item"
+                onMouseDown={(e) => e.preventDefault()}
                 onSelect={() => {
                   setAgentChoice({ kind: "teammates" });
                   setSubmitError(null);
@@ -1050,7 +1041,7 @@ export function AskAgentComposer({
             className="oa-ask-pill oa-ask-pill-warn"
             data-ask-target-offline-pill=""
           >
-            @{agentChoice.name} offline
+            @{agentChoice.agent.name} offline
           </span>
         ) : (
           <span className="oa-ask-pill oa-ask-pill-warn" data-ask-no-target="">
@@ -1065,6 +1056,7 @@ export function AskAgentComposer({
               onChange={() => {}}
               isPaidPlan={isPaidPlan}
               canManageBilling={canManageAiBilling}
+              turnCredits={assistantCreditsQ}
               creditsRemaining={assistantCreditsQ.data?.totalRemainingCredits}
               weights={assistantCreditsQ.data?.modelCreditWeights}
               ariaLabel="Choose model for this reply"
@@ -1138,8 +1130,8 @@ export function AskAgentComposer({
 
       {pickedOffline && agentChoice.kind === "agent" && (
         <div className="oa-noagent-bar" data-ask-target-offline="" role="alert">
-          Selected agent <strong>@{agentChoice.name}</strong> went offline —
-          pick another agent or{" "}
+          Selected agent <strong>@{agentChoice.agent.name}</strong> went offline
+          — pick another agent or{" "}
           <button
             type="button"
             className="oa-noagent-btn"
@@ -1212,6 +1204,7 @@ export function AskAgentComposer({
           className="oa-ask-send"
           data-ask-send=""
           disabled={
+            creditBlocked ||
             !trimmedPrompt ||
             isAskPending ||
             !synced ||
@@ -1275,21 +1268,28 @@ export function AskAgentComposer({
           </button>
         </div>
       )}
-      {isHostedTarget && hostedExhausted && (
-        <HostedAiCreditsExhaustedCard
-          hosted={isHostedInstance}
-          compact
-          planTier={hostedExhausted.planTier}
-          canTopUp={hostedExhausted.canTopUp}
-          canUpgrade={hostedExhausted.canUpgrade}
-          onRetry={() => {
-            setHostedExhausted(null);
-            void handleSubmit();
-          }}
-        />
+      {isHostedTarget && !hostedAsk.isPending && (
+        <TurnCreditNotice credits={assistantCreditsQ} refused={turnRefused} />
       )}
       {isHostedTarget &&
+        !assistantCreditsQ.personal.scoped &&
+        hostedExhausted && (
+          <HostedAiCreditsExhaustedCard
+            hosted={isHostedInstance}
+            compact
+            planTier={hostedExhausted.planTier}
+            canTopUp={hostedExhausted.canTopUp}
+            canUpgrade={hostedExhausted.canUpgrade}
+            onRetry={() => {
+              setHostedExhausted(null);
+              void handleSubmit();
+            }}
+          />
+        )}
+      {isHostedTarget &&
         !hostedAsk.isPending &&
+        !creditBlocked &&
+        !turnRefused &&
         !hostedExhausted &&
         !visibleSubmitError &&
         !submitNotice && (
@@ -1332,6 +1332,7 @@ export function DocBottomBar({
   onAskPosted,
 }: DocBottomBarProps) {
   const mac = useMemo(() => isMac(), []);
+  const selection = useAskAgentChoice(artifactId, canMention && !guest);
   const [askOpen, setAskOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [headingsOpen, setHeadingsOpen] = useState(false);
@@ -1559,6 +1560,7 @@ export function DocBottomBar({
         />
         {canAsk && askOpen && (
           <AskAgentComposer
+            selection={selection}
             artifactId={artifactId}
             title={title}
             version={version}

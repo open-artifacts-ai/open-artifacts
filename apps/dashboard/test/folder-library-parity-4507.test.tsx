@@ -11,11 +11,9 @@ const enable = () =>
   server.use(
     ...createHandlers({
       hosted: false,
+      seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": true,
-        "library.header_v2": true,
-        "library.dnd_context_menu": true,
       },
     }),
   );

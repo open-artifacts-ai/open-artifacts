@@ -22,7 +22,11 @@ import {
   procStartOf,
   resolveT3CodeHome,
 } from "@oa/bus-adapter-claude-code";
-import { systemTool, T3CODE_TOKEN_BINDING_ERRORS } from "@oa/bus-ipc";
+import {
+  systemTool,
+  T3CODE_REFUSALS,
+  T3CODE_TOKEN_BINDING_ERRORS,
+} from "@oa/bus-ipc";
 import { parseProcNetTcp } from "../presence/attached.ts";
 import { lstartEpoch } from "../presence/opencode.ts";
 import { isRunning } from "./claude.ts";
@@ -579,6 +583,7 @@ export function defaultListeningFamilies(
     });
   }
 
+  if (platform === "win32") return null;
   const r = spawnSync(
     systemTool("lsof"),
     ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fptn"],
@@ -924,7 +929,10 @@ export function inspectT3CodeRuntime(
     if (families === null) {
       return {
         state: "invalid",
-        reason: `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
+        reason:
+          platform === "win32"
+            ? T3CODE_REFUSALS.t3code_windows_listener
+            : `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
         path: runtimeFile,
       };
     }

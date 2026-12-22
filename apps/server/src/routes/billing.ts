@@ -1,13 +1,23 @@
 import {
+  AI_CREDIT_AUTO_RELOAD_DEFAULTS,
   AiCreditsAutoReloadPatchSchema,
   AiCreditsCheckoutInputSchema,
   BillingCheckoutInputSchema,
   type BillingUrl,
   type BillingUsage,
+  isAiCreditPackUsd,
   R,
 } from "@oa/shared";
 import { z } from "zod";
+import {
+  AssignCredits,
+  allocationAccess,
+  allocationPage,
+  assignCredits,
+  assignmentStatus,
+} from "../ai/credit-allocations.js";
 import { getAiCreditsView, updateAutoReloadConfig } from "../ai/credits.js";
+import { personalAiCredits } from "../ai/personal-credits.js";
 import {
   caller,
   capOfCaller,
@@ -155,6 +165,42 @@ async function stripeUrl(
 }
 
 export function mountBilling(app: AppType): void {
+  app.get(R.myAiCredits, async (c) => {
+    const user = requireUser(c);
+    const epoch = c.var.sessionEpoch;
+    if (epoch == null || !interactiveSession(c))
+      throw new ApiError("not_found", "Not found");
+    c.header("cache-control", "private, no-store");
+    return c.json(await personalAiCredits(c.env, user, epoch));
+  });
+
+  function allocationOwner(c: Parameters<typeof requireUser>[0]) {
+    const user = requireHostedAiBillingManager(c);
+    const epoch = c.var.sessionEpoch;
+    if (
+      epoch == null ||
+      !orgCan(user, "billing.allocate", { cap: capOfCaller(caller(c)) })
+    )
+      throw new ApiError("not_found", "Not found");
+    c.header("cache-control", "private, no-store");
+    return { user, epoch };
+  }
+  app.get(R.billingAiAllocations, async (c) => {
+    const actor = allocationOwner(c);
+    const { after, requestId } = c.req.query();
+    if (requestId !== undefined)
+      return c.json({
+        receipt: await assignmentStatus(c.env, actor, requestId),
+      });
+    return c.json(await allocationPage(c.env, actor, after));
+  });
+  app.post(R.billingAiAllocations, async (c) => {
+    const actor = allocationOwner(c);
+    await allocationAccess(c.env, actor);
+    const input = await jsonBody(c, AssignCredits);
+    return c.json({ receipt: await assignCredits(c.env, actor, input) });
+  });
+
   app.post(R.billingCheckout, async (c) => {
     const user = requireBillingManager(c);
     const { tier, interval, seats } = await jsonBody(
@@ -273,7 +319,19 @@ export function mountBilling(app: AppType): void {
     const user = requireHostedAiBillingManager(c);
     const patch = await jsonBody(c, AiCreditsAutoReloadPatchSchema);
     const current = await getAiCreditsView(c.env);
-    const nextPackUsd = patch.packUsd ?? current.autoReload.packUsd;
+    const currentPackUsd = current.autoReload.packUsd;
+    if (
+      patch.enabled &&
+      patch.packUsd === undefined &&
+      !isAiCreditPackUsd(currentPackUsd)
+    ) {
+      throw new ApiError(
+        "bad_request",
+        "Your previous auto-reload pack is retired. Select a current credit pack ($10 or $24) to enable auto-reload.",
+        { path: "packUsd", reason: "legacy_pack_requires_reconsent" },
+      );
+    }
+    const nextPackUsd = patch.packUsd ?? currentPackUsd;
     const nextThreshold =
       patch.thresholdMicroUsd ?? current.autoReload.thresholdMicroUsd;
     const nextMonthlyCap =
@@ -285,10 +343,16 @@ export function mountBilling(app: AppType): void {
         { path: "monthlyCapMicroUsd" },
       );
     }
+    // oa-<p>-billing rejects retired packUsd (5 | 20) with 400 bad_pack even when
+    // enabled === false. Pass wire-valid default packUsd (10) on disable while
+    // keeping tenant D1 auto_reload_pack_usd untouched at the stored legacy value.
+    const wirePackUsd = isAiCreditPackUsd(nextPackUsd)
+      ? nextPackUsd
+      : AI_CREDIT_AUTO_RELOAD_DEFAULTS.packUsd;
     await syncAutoReloadToBilling(c.env, {
       enabled: patch.enabled,
       thresholdMicroUsd: nextThreshold,
-      packUsd: nextPackUsd,
+      packUsd: wirePackUsd,
       monthlyCapMicroUsd: nextMonthlyCap,
       userId: user.id,
     });
@@ -296,7 +360,7 @@ export function mountBilling(app: AppType): void {
       await updateAutoReloadConfig(c.env, {
         enabled: patch.enabled,
         thresholdMicroUsd: nextThreshold,
-        packUsd: nextPackUsd,
+        ...(patch.packUsd !== undefined ? { packUsd: patch.packUsd } : {}),
         monthlyCapMicroUsd: nextMonthlyCap,
       }),
     );

@@ -68,7 +68,8 @@ function message(m: AiMessage): ModelMessage {
         })),
       ],
     };
-  return { role: m.role, content: m.content };
+  // User image parts use the SDK shape with inline base64 data.
+  return m;
 }
 
 // @harness-crutch Fast models sometimes fence or double-encode a JSON object.
@@ -104,9 +105,19 @@ export async function generateStep(
       }),
     ]),
   );
+  // Only the loop's leading system message is trusted. The SDK rejects
+  // system entries in history. Never promote a later message to instructions.
+  const first = input.messages[0];
+  const role = first?.role;
+  const instructions = role === "system" ? first.content : undefined;
+  const history =
+    instructions === undefined ? input.messages : input.messages.slice(1);
+  if (history.some(({ role }) => role === "system"))
+    throw new Error("Unexpected system message");
   const result = await generateText({
     model: modelFor(env, input.model ?? HOSTED_AI_DEFAULT_MODEL),
-    messages: input.messages.map(message),
+    instructions,
+    messages: history.map(message),
     tools,
     maxRetries: 0,
     providerOptions: {
@@ -118,6 +129,21 @@ export async function generateStep(
       return repaired ? { ...toolCall, input: repaired } : null;
     },
   });
+  const toolCalls = result.toolCalls.flatMap((c) =>
+    c.invalid ||
+    !Object.hasOwn(tools, c.toolName) ||
+    !c.input ||
+    typeof c.input !== "object" ||
+    Array.isArray(c.input)
+      ? []
+      : [
+          {
+            id: c.toolCallId,
+            name: c.toolName,
+            arguments: c.input as Record<string, unknown>,
+          },
+        ],
+  );
   const usage = result.totalUsage;
   return {
     content: result.text,
@@ -127,20 +153,9 @@ export async function generateStep(
       outputTokens: usage.outputTokens,
       cachedInputTokens: usage.inputTokenDetails.cacheReadTokens,
     }),
-    toolCalls: result.toolCalls.flatMap((c) =>
-      c.invalid ||
-      !Object.hasOwn(tools, c.toolName) ||
-      !c.input ||
-      typeof c.input !== "object" ||
-      Array.isArray(c.input)
-        ? []
-        : [
-            {
-              id: c.toolCallId,
-              name: c.toolName,
-              arguments: c.input as Record<string, unknown>,
-            },
-          ],
-    ),
+    toolCalls,
+    ...(toolCalls.length !== result.toolCalls.length
+      ? { rejectedToolCall: true as const }
+      : {}),
   };
 }

@@ -25,7 +25,7 @@ public struct StudioFeatures: Equatable, Sendable {
     folders = flags?["folders.enabled"] == true
     pins = readerActions && flags?["library.pins"] == true
     relink = readerActions && flags?["artifacts.relink_agent"] == true
-    pdfExport = readerActions && flags?["artifacts.pdf_export"] == true
+    pdfExport = readerActions
     folderLinks = nativeTriage && flags?["folders.enabled"] == true && flags?["folders.project_links"] == true
     // Both list endpoints 404 for these two filters while their format
     // is disabled. Offer the same choices as the dashboard.
@@ -137,6 +137,22 @@ extension APIClient {
     let (data, _) = try await authenticatedRequest(path: "/api/v1/me/inbox/filters", method: "POST",
                                                    body: Self.json(["name": name, "query": query]))
     return try Self.decode(SavedSearch.self, data)
+  }
+
+  func renameSearch(id: String, name: String) async throws -> SavedSearch {
+    let (data, _) = try await authenticatedRequest(
+      path: "/api/v1/me/inbox/filters/\(try Self.pathSegment(id))",
+      method: "PATCH",
+      body: Self.json(["name": name])
+    )
+    return try Self.decode(SavedSearch.self, data)
+  }
+
+  func deleteSearch(id: String) async throws {
+    _ = try await authenticatedRequest(
+      path: "/api/v1/me/inbox/filters/\(try Self.pathSegment(id))",
+      method: "DELETE"
+    )
   }
 
   /// Never trust a stale row or a truncated search excerpt for confirmation.

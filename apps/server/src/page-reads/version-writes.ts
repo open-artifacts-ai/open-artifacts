@@ -116,6 +116,7 @@ import {
   nativeAuthorityOf,
   nativePredicate,
   nativeSnapshot,
+  ordinaryPublishPredicate,
 } from "./native-state.js";
 import { authorizePage, type PageProof } from "./proof.js";
 import { clearPreviousSlidesBodyStmt } from "./slide-writes.js";
@@ -422,6 +423,7 @@ export type DesignReceipt = {
 type DesignWrite = {
   plan: Plan;
   authority?: NativeAuthority;
+  assistantUndoId?: string;
   restoreProof?: PageProof<"restore">;
 } & (
   | { creationId?: string; receipt: DesignReceipt; restoredFrom?: never }
@@ -464,6 +466,7 @@ export async function publishNative(
   opts: {
     noCreator?: boolean;
     viewerAgent?: ViewerAgent;
+    assistantCaller?: RequestCaller;
     sealedFolderId?: string;
     design?: DesignWrite;
     /**
@@ -490,7 +493,19 @@ export async function publishNative(
     onBeforeResults?: (results: D1Result<unknown>[]) => void;
   } = {},
 ): Promise<PublishResult> {
-  const { design } = opts;
+  const { design, assistantCaller } = opts;
+  if (assistantCaller) {
+    requestCallerOf(assistantCaller);
+    if (
+      !agent?.hosted ||
+      assistantCaller.kind !== "user" ||
+      assistantCaller.user.id !== user.id ||
+      (input.id && !input.expectedVersion) ||
+      (input.spaceId && input.spaceId !== user.id) ||
+      (input.id === undefined && input.visibility !== "private")
+    )
+      throw new ApiError("not_found", "Not found");
+  }
   if (design) {
     const request = design.authority
       ? nativeAuthorityOf(design.authority).who
@@ -505,15 +520,6 @@ export async function publishNative(
       "../services/design-enabled.js"
     );
     await requireDesignEnabled(env, request, ctx);
-  }
-  if (
-    input.folderId !== undefined ||
-    input.folderPath !== undefined ||
-    input.autoFile !== undefined
-  ) {
-    const { isFoldersEnabled } = await import("../services/folders.js");
-    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-      throw new ApiError("not_found", "Not found");
   }
   if (input.folderId !== undefined && input.folderPath !== undefined)
     throw new ApiError(
@@ -587,18 +593,20 @@ export async function publishNative(
   let prevOwnerId = user.id;
   let prevTitle: string | null = null;
   let prevSlug: string | null = null;
-  const newComments = commentsSettingOf(input.comments);
-  // #4263 importKey: refused while artifacts.react_runtime is off; a key this
+  // #4263 importKey: refused while its flags are off; a key this
   // owner already bound publishes a new version of that artifact.
   const importKey = input.importKey;
   let importHit: string | null = null;
+  let localImport = false;
   if (importKey !== undefined) {
     if (design)
       throw new ApiError("bad_request", "importKey is not for Design.", {
         path: "importKey",
         reason: "not_for_design",
       });
-    const { requireImportKeys } = await import("../services/import-keys.js");
+    const { isLocalImportKey, requireImportKeys } = await import(
+      "../services/import-keys.js"
+    );
     await requireImportKeys(env, callerOf(user), ctx);
     const hit = await artifactByImportKey(env, user.id, importKey);
     if (hit?.trashed)
@@ -636,8 +644,25 @@ export async function publishNative(
       importHit = hit.id;
       input = { ...input, id: hit.id };
       mode = "any";
+      // #5643: an import says "private" and names a folder every time. Run
+      // again, it must not undo sharing or a move the owner made since.
+      localImport = isLocalImportKey(importKey);
+      if (localImport)
+        input = {
+          ...input,
+          visibility: undefined,
+          capabilities: undefined,
+          dataWriters: undefined,
+          allowAnonymousWrites: undefined,
+          comments: undefined,
+          spaceId: undefined,
+          folderId: undefined,
+          folderPath: undefined,
+          autoFile: undefined,
+        };
     }
   }
+  const newComments = commentsSettingOf(input.comments);
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = design?.creationId ?? newId();
@@ -831,6 +856,7 @@ export async function publishNative(
     );
   const expected = input.expectedVersion ?? (input.edits ? seen : undefined);
   if (expected !== undefined && expected !== seen) throw versionConflict(seen);
+  let patchManifest: string | undefined;
   if (!plan && input.edits) {
     // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
     const cur = await db
@@ -848,6 +874,7 @@ export async function publishNative(
         } & VersionFormatStorage
       >();
     if (!cur) throw notFound();
+    if (assistantCaller) patchManifest = cur.manifest;
     plan = await planEdits(env, input.edits, {
       ...cur,
       format: decodeVersionFormat(cur),
@@ -867,6 +894,42 @@ export async function publishNative(
       paths: plan.files.map((f) => f.path),
     });
     refuseMemoryCaps({ ...capabilities, ...input.capabilities });
+  }
+  if (design?.authority) {
+    const state = nativeAuthorityOf(design.authority);
+    const command = state.command;
+    if (state.agent?.hosted && command && "version" in command) {
+      if (
+        !design.assistantUndoId ||
+        !state.proof ||
+        !agent?.hosted ||
+        state.agent.via ||
+        !expected
+      )
+        throw notFound();
+      const { approvedRestore } = await import("./restore-review.js");
+      const approved = await approvedRestore(
+        env,
+        state.proof,
+        command.version,
+        design.assistantUndoId,
+        command.requestId,
+      );
+      if (
+        !approved ||
+        approved.version !== expected ||
+        state.id !== id ||
+        state.requestId !== command.requestId
+      )
+        throw notFound();
+      cas = {
+        before: [
+          (cas?.before[0] ?? "") + approved.guard[0],
+          [...(cas?.before[1] ?? []), ...approved.guard[1]],
+        ],
+        after: cas?.after ?? ["", []],
+      };
+    } else if (design.assistantUndoId) throw notFound();
   }
   if (design?.creationId)
     cas = {
@@ -943,6 +1006,7 @@ export async function publishNative(
     !opts.sealedFolderId &&
     spaceId === user.id &&
     !attachIntent &&
+    !assistantCaller &&
     agent?.identity?.namespace
   ) {
     const { isProjectLinksEnabled, linkedFolderFor } = await import(
@@ -1038,8 +1102,15 @@ export async function publishNative(
   mark();
   // #4263: an importKey re-publish of byte-identical content (same entry,
   // format and per-file digests, no title or visibility change) writes no
-  // version: the existing one is the answer, so a rerun adds none.
-  if (importHit !== null && !create && !design && uploadIds.length === 0) {
+  // version: the existing one is the answer, so a rerun adds none. A local
+  // import (#5643) also skips an unchanged upload (left unconsumed, so the
+  // sweep removes it) and a page the owner renamed.
+  if (
+    importHit !== null &&
+    !create &&
+    !design &&
+    (localImport || uploadIds.length === 0)
+  ) {
     const cur = await db
       .prepare(
         `select v.entry, v.manifest, ${VERSION_FORMAT_STORAGE}
@@ -1050,7 +1121,7 @@ export async function publishNative(
       .first<{ entry: string; manifest: string } & VersionFormatStorage>();
     const same =
       cur !== null &&
-      (input.title === undefined || input.title === prevTitle) &&
+      (localImport || input.title === undefined || input.title === prevTitle) &&
       (input.visibility === undefined ||
         input.visibility === prior.visibility) &&
       cur.entry === plan.entry &&
@@ -1080,15 +1151,20 @@ export async function publishNative(
   let writeGuard: { sql: string; params: unknown[] } | null = null;
   try {
     writeGuard =
-      design && !create
-        ? design.restoreProof
-          ? await nativePredicate(env, design.restoreProof, "restore")
-          : await nativePredicate(
-              env,
-              nativeAuthorityOf(design.authority!).proof!,
-              "publish",
-            )
-        : null;
+      assistantCaller && !create
+        ? await ordinaryPublishPredicate(
+            env,
+            await authorizePage(env, assistantCaller, id, "publish"),
+          )
+        : design && !create
+          ? design.restoreProof
+            ? await nativePredicate(env, design.restoreProof, "restore")
+            : await nativePredicate(
+                env,
+                nativeAuthorityOf(design.authority!).proof!,
+                "publish",
+              )
+          : null;
   } catch (error) {
     // No batch has been submitted: these are only this attempt's fresh keys.
     if (written.length)
@@ -1098,18 +1174,32 @@ export async function publishNative(
     throw error;
   }
   const createUserGuard =
-    design && create
+    (design || assistantCaller) && create
       ? new SQLiteSyncDialect().sqlToQuery(sameUserSql(callerOf(user)))
       : null;
   const uploadsGuard = n
     ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
     : "";
+  // A human editing session can change a bundle without advancing the
+  // version. Pin the exact source of a surgical patch. A full replacement
+  // has no trusted source manifest, so refuse it on a coalescing head.
+  // A private create must not silently inherit an audience from a folder.
+  const assistantGuard = !assistantCaller
+    ? ""
+    : !create
+      ? ` and exists (select 1 from versions v where v.artifact_id = artifacts.id and v.version = artifacts.current_version and ${patchManifest === undefined ? "v.edit_session_id is null" : "v.manifest = ?"})`
+      : inFolder
+        ? " and not exists (select 1 from folder_paths fp join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id where fp.folder_id = ?)"
+        : "";
   const guard =
+    assistantGuard +
     uploadsGuard +
     (writeGuard ? ` and ${writeGuard.sql}` : "") +
     (createUserGuard ? ` and ${createUserGuard.sql}` : "") +
     (memWg ? ` and (${memWg.sql})` : "");
   const guardArgs = [
+    ...(patchManifest === undefined ? [] : [patchManifest]),
+    ...(assistantCaller && create && inFolder ? [inFolder] : []),
     ...(n ? [ids, n] : []),
     ...(writeGuard?.params ?? []),
     ...(createUserGuard?.params ?? []),
@@ -1522,6 +1612,10 @@ export async function publishNative(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    // A non-version predicate (ownership, expiry, metadata) can also
+    // refuse this exact undo. No version was committed.
+    if (live && design?.assistantUndoId) throw notFound();
+    if (live && assistantCaller) throw changed();
     if (live && sealedPage) throw memoryShapeRefusal();
     if (live)
       throw visCas
@@ -1623,6 +1717,7 @@ export async function publishNative(
 
 export type RestoreVersionOpts = {
   viewerAgent?: ViewerAgent;
+  assistantRestoreId?: string;
   expectedVersion?: number;
   expectedTitle?: string;
   expectedDescription?: string | null;
@@ -1646,9 +1741,11 @@ export async function restoreVersion(
   agent: AgentAttr | null,
   ctx?: Ctx,
   viewerAgent?: ViewerAgent,
+  assistantRestoreId?: string,
 ): Promise<PublishResult> {
   return await restoreVersionWithOpts(env, who, id, v, agent, ctx, {
     viewerAgent,
+    assistantRestoreId,
   });
 }
 
@@ -1667,6 +1764,25 @@ export async function restoreVersionWithOpts(
   const user = who.user;
   const restoreProof = await authorizePage(env, who, id, "restore");
   const { artifact, sealed } = restoreProof;
+  let approval: Guard | undefined;
+  if (agent?.hosted || opts?.assistantRestoreId) {
+    if (!agent?.hosted || !opts?.assistantRestoreId) throw notFound();
+    const { approvedRestore } = await import("./restore-review.js");
+    const approved = await approvedRestore(
+      env,
+      restoreProof,
+      v,
+      opts.assistantRestoreId,
+    );
+    if (!approved) throw notFound();
+    approval = approved.guard;
+    opts = {
+      ...opts,
+      expectedVersion: approved.version,
+      expectedTitle: approved.title,
+      expectedDescription: approved.description,
+    };
+  }
   if (
     opts?.expectedVersion !== undefined &&
     artifact.currentVersion !== opts.expectedVersion
@@ -1719,6 +1835,7 @@ export async function restoreVersionWithOpts(
     >();
   if (!stored) throw notFound();
   const src = { ...stored, format: decodeVersionFormat(stored) };
+  if (approval && src.format !== artifact.format) throw notFound();
   if (
     (src.format === "slides" || artifact.slides === 1) &&
     !(await isSlidesEnabled(env, who, ctx))
@@ -1878,6 +1995,12 @@ export async function restoreVersionWithOpts(
   const beforeArgs: unknown[] = [];
   const afterParts: string[] = [];
   const afterArgs: unknown[] = [];
+  // Check the time-bound credential on the CAS update. The version insert
+  // follows only a winning update in this batch, even at the expiry boundary.
+  if (approval) {
+    beforeParts.push(approval[0]);
+    beforeArgs.push(...approval[1]);
+  }
   if (opts?.expectedVersion !== undefined) {
     beforeParts.push(" and current_version = ?");
     beforeArgs.push(opts.expectedVersion);
@@ -2004,6 +2127,9 @@ export async function publishOrdinary(
     noCreator?: boolean;
     sealedFolderId?: string;
     viewerAgent?: ViewerAgent;
+    assistantCaller?: RequestCaller;
+    /** #5425: a predicate the write holds to, or writes nothing. */
+    writeGuard?: { sql: string; params: unknown[] };
   } = {},
 ): Promise<PublishResult> {
   return await publishNative(env, user, input, agent, ctx, mode, opts);

@@ -317,17 +317,40 @@ describe("who may reserve", () => {
   it("members and agents; not a guest, not signed out; no access is 404", async () => {
     const id = await pub({ visibility: "public" });
     const body = { type: "image/png", bytes: 100 };
+    const hosted = { ...env, HOSTED: "1" };
     expect((await reserve(owner, id, body)).status).toBe(201);
-    // A guest is a capped caller: the API is read-only for them, so the
-    // reservation is refused before the handler, as any write is (404), even
-    // with a "Can comment" share (which lets them post comments, not pictures).
-    expect((await reserve(guest, id, body)).status).toBe(404);
+    // Guests can never reserve comment pictures: self-hosted reaches the
+    // handler's member-only 403, while HOSTED=1 is refused before the handler
+    // by readOnlyCap (404), even with a "Can comment" share.
+    expect((await reserve(guest, id, body)).status).toBe(403);
+    expect(
+      (
+        await api(
+          app,
+          R.commentPictures(id),
+          guest.cookie,
+          { method: "POST", body },
+          hosted,
+        )
+      ).status,
+    ).toBe(404);
     const sh = await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
       body: { email: guest.email, role: "commenter" },
     });
     expect(sh.status).toBe(200);
-    expect((await reserve(guest, id, body)).status).toBe(404);
+    expect((await reserve(guest, id, body)).status).toBe(403);
+    expect(
+      (
+        await api(
+          app,
+          R.commentPictures(id),
+          guest.cookie,
+          { method: "POST", body },
+          hosted,
+        )
+      ).status,
+    ).toBe(404);
     expect((await reserve(null, id, body)).status).toBe(403);
     const priv = await pub({ visibility: "private" });
     expect((await reserve(stranger, priv, body)).status).toBe(404);

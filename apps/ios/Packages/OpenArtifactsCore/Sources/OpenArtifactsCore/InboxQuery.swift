@@ -127,8 +127,12 @@ public enum InboxChip: String, Sendable, Codable, CaseIterable {
 }
 
 public struct InboxFilters: Codable, Equatable, Sendable {
-  public enum Order: String, Codable, CaseIterable, Sendable { case newest = "Newest", oldest = "Oldest" }
-  public enum Group: String, Codable, CaseIterable, Sendable { case none = "None", project = "Project", agent = "Agent" }
+  public enum Order: String, Codable, CaseIterable, Sendable {
+    case newest = "Newest", oldest = "Oldest", priority = "Priority", unread = "Unread"
+  }
+  public enum Group: String, Codable, CaseIterable, Sendable {
+    case none = "None", project = "Project", agent = "Agent", page = "Page"
+  }
 
   public private(set) var segment: InboxModel.Segment = .needsYou
   public private(set) var text = ""

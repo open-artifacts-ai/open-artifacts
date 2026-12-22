@@ -244,19 +244,38 @@ describe("a commenter share", () => {
     expect((await del()).status).toBe(204);
   });
 
-  it("a guest with a commenter share still writes nothing else", async () => {
+  it("a guest with a commenter share still cannot publish, edit metadata, restore, or share (and on hosted cannot resolve threads)", async () => {
     const id = await page();
     await share(id, guest.email, "commenter");
     const t = (await (await comment(id, guest)).json()) as {
       id: string;
       comments: { id: string }[];
     };
-    // Resolving a thread, a version, a share and live data stay refused.
-    const patch = await api(app, `${R.comments(id)}/${t.id}`, guest.cookie, {
-      method: "PATCH",
-      body: { status: "resolved" },
+    // Hosted: resolving any thread stays refused by readOnlyCap.
+    const hostedPatch = await app.fetch(
+      new Request(`${APP}${R.comments(id)}/${t.id}`, {
+        method: "PATCH",
+        headers: {
+          cookie: guest.cookie,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ status: "resolved" }),
+      }),
+      { ...E, HOSTED: "1" },
+    );
+    expect(hostedPatch.status).toBeGreaterThanOrEqual(400);
+    // Self-hosted: publishing a version, editing metadata, restoring, and sharing stay refused.
+    const ver = await api(app, R.versions(id), guest.cookie, {
+      method: "POST",
+      body: { title: "v2", format: "html", content: "<p>v2</p>" },
     });
-    expect(patch.status).toBeGreaterThanOrEqual(400);
+    expect(ver.status).toBeGreaterThanOrEqual(400);
+    const meta = await api(app, R.artifact(id), guest.cookie, {
+      method: "PATCH",
+      body: { title: "Renamed" },
+    });
+    expect(meta.status).toBeGreaterThanOrEqual(400);
     expect((await share(id, member.email, "viewer")).status).toBe(200);
     const put = await api(app, R.shares(id), guest.cookie, {
       method: "PUT",
@@ -312,14 +331,27 @@ describe("a commenter share", () => {
     expect((await replyTo(id, t.id, guest)).status).toBe(404);
   });
 
-  it("a guest with a stored editor share (an old row) is still read-only", async () => {
+  it("a guest with a stored editor share is read-only on hosted and can comment on self-hosted", async () => {
     const id = await page();
     await E.DB.prepare(
       "insert into shares (artifact_id, email, role, created_by, created_at) values (?, ?, 'editor', ?, ?)",
     )
       .bind(id, guest.email, owner.userId, Date.now())
       .run();
-    expect((await comment(id, guest)).status).toBe(404);
+    const hostedComment = await app.fetch(
+      new Request(`${APP}${R.comments(id)}`, {
+        method: "POST",
+        headers: {
+          cookie: guest.cookie,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ anchor: { kind: "note" }, body: "hi" }),
+      }),
+      { ...E, HOSTED: "1" },
+    );
+    expect(hostedComment.status).toBe(404);
+    expect((await comment(id, guest)).status).toBe(201);
   });
 
   it("a guest without a share cannot comment on a public page either", async () => {
@@ -349,7 +381,20 @@ describe("an outside Editor share", () => {
       .bind(id, guest.email)
       .first<{ role: string; c: number }>();
     expect(row).toEqual({ role: "editor", c: 0 });
-    expect((await comment(id, guest)).status).toBe(404);
+    const hostedComment = await app.fetch(
+      new Request(`${APP}${R.comments(id)}`, {
+        method: "POST",
+        headers: {
+          cookie: guest.cookie,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ anchor: { kind: "note" }, body: "hi" }),
+      }),
+      { ...E, HOSTED: "1" },
+    );
+    expect(hostedComment.status).toBe(404);
+    expect((await comment(id, guest)).status).toBe(201);
   });
 });
 
@@ -391,13 +436,28 @@ describe("a guest's live-data writes (#2590)", () => {
     expect((await put(id, guest)).status).toBeGreaterThanOrEqual(400);
   });
 
-  it("a viewer is refused even where the page admits viewers", async () => {
+  it("a viewer is refused on hosted even where the page admits viewers, and on self-hosted when editors-only", async () => {
     const id = await page({
       dataWriters: "viewers",
       allowAnonymousWrites: true,
     });
     await share(id, guest.email, "viewer");
-    expect((await put(id, guest)).status).toBeGreaterThanOrEqual(400);
+    const hostedPut = await app.fetch(
+      new Request(`${APP}${R.dataDoc(id, "c", "d")}`, {
+        method: "PUT",
+        headers: {
+          cookie: guest.cookie,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ n: 1 }),
+      }),
+      { ...E, HOSTED: "1" },
+    );
+    expect(hostedPut.status).toBeGreaterThanOrEqual(400);
+    const editorsOnly = await page({ dataWriters: "editors" });
+    await share(editorsOnly, guest.email, "viewer");
+    expect((await put(editorsOnly, guest)).status).toBe(403);
   });
 });
 
@@ -573,7 +633,23 @@ describe("can.comment on the artifact summary (#2590)", () => {
       expect(await can(id, member)).toEqual([true, true]);
       expect((await comment(id, member)).status).toBe(201);
       await share(id, guest.email, "viewer");
-      expect((await comment(id, guest)).status).toBe(404);
+      const hostedGuest = await app.fetch(
+        new Request(`${APP}${R.comments(id)}`, {
+          method: "POST",
+          headers: {
+            cookie: guest.cookie,
+            "x-oa-request": "1",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ anchor: { kind: "note" }, body: "hi" }),
+        }),
+        { ...E, HOSTED: "1" },
+      );
+      expect(hostedGuest.status).toBe(404);
+      // Self-hosted: team visibility never grants guests inherited access; public does.
+      expect((await comment(id, guest)).status).toBe(
+        visibility === "public" ? 201 : 404,
+      );
     },
   );
 
@@ -603,9 +679,9 @@ describe("can.comment on the artifact summary (#2590)", () => {
     ["member", "editor", true, true],
     ["guest", "viewer", false, false],
     ["guest", "commenter", true, false],
-    ["guest", "editor", false, false],
+    ["guest", "editor", true, true],
   ] as const)(
-    "enforces %s %s for comments and publishing",
+    "enforces %s %s for comments and publishing on self-hosted",
     async (kind, role, mayComment, mayPublish) => {
       const id = await page();
       const user = kind === "guest" ? guest : member;
@@ -620,4 +696,37 @@ describe("can.comment on the artifact summary (#2590)", () => {
       expect(version.status).toBe(mayPublish ? 201 : 404);
     },
   );
+
+  it("caps guest editor on hosted (HOSTED=1) for comments and publishing", async () => {
+    const id = await page();
+    await share(id, guest.email, "editor");
+    const hostedEnv = { ...E, HOSTED: "1" } as Env;
+    const summary = (await (
+      await app.fetch(
+        new Request(`${APP}${R.artifact(id)}`, {
+          headers: { cookie: guest.cookie, "x-oa-request": "1" },
+        }),
+        hostedEnv,
+      )
+    ).json()) as { can?: { edit?: boolean; comment?: boolean } };
+    expect(summary.can?.edit).toBe(false);
+    expect(summary.can?.comment).toBe(false);
+    const version = await app.fetch(
+      new Request(`${APP}${R.versions(id)}`, {
+        method: "POST",
+        headers: {
+          cookie: guest.cookie,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Updated",
+          format: "html",
+          content: "<p>Revision</p>",
+        }),
+      }),
+      hostedEnv,
+    );
+    expect(version.status).toBe(404);
+  });
 });

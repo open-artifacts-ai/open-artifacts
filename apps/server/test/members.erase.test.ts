@@ -238,6 +238,18 @@ async function fullyLoaded() {
       "insert into listed_deliveries (id, receiver_id, sender_id, artifact_id, comment_id, agent_key, created_at) values (?, ?, ?, ?, ?, 'k', ?)",
     ).bind(newId(), owner.userId, id, other, `c-${newId()}`, now),
   ]);
+  await env.DB.batch([
+    env.DB.prepare(
+      "insert into assistant_github_grants(owner,revision,app_id,updated_at) values(?1,?2,'100',1)",
+    ).bind(id, newId()),
+    // #5643: a proposal nobody decided.
+    env.DB.prepare(
+      "insert into memory_proposal_batches(id,owner_id,created_at,updated_at) values(?1,?2,1,1)",
+    ).bind(`mpb-${id}`, id),
+    env.DB.prepare(
+      "insert into memory_proposals(id,batch_id,owner_id,source,title,summary,body,scope,cadence,created_at,updated_at) values(?1,?2,?3,'agent','t','s','b','global','onDemand',1,1)",
+    ).bind(`mp-${id}`, `mpb-${id}`, id),
+  ]);
   await createPat(env, id, "work laptop");
   expect((await remove(id, admin.cookie)).status).toBe(204);
   return { ...u, email, sub, space, group, mine, theirs, other };
@@ -245,6 +257,14 @@ async function fullyLoaded() {
 
 /** Per-table counts of everything that points at `id` (or its old address). */
 const leftovers = async (id: string, email: string) => ({
+  githubGrants: await count(
+    "select count(*) n from assistant_github_grants where owner=?",
+    id,
+  ),
+  memoryProposals: await count(
+    "select (select count(*) from memory_proposals where owner_id = ?1) + (select count(*) from memory_proposal_batches where owner_id = ?1) n",
+    id,
+  ),
   sharesTo: await count("select count(*) n from shares where email = ?", email),
   spaceMembers: await count(
     "select count(*) n from space_members where user_id = ?",
@@ -293,6 +313,8 @@ const leftovers = async (id: string, email: string) => ({
   ),
 });
 const NONE = {
+  githubGrants: 0,
+  memoryProposals: 0,
   sharesTo: 0,
   spaceMembers: 0,
   frozenEdits: 0,
@@ -308,6 +330,8 @@ const NONE = {
   googleIdentity: 1,
 };
 const ALL = {
+  githubGrants: 1,
+  memoryProposals: 2,
   sharesTo: 1,
   spaceMembers: 2,
   frozenEdits: 1,
@@ -1074,4 +1098,36 @@ describe("Google login after erase, and the way back (reset the Google link)", (
       google_relink: 0,
     });
   });
+});
+
+it("reclaims a member's assigned share without reducing purchased credits (#5579)", async () => {
+  const { userId } = await removed();
+  const scope = newId();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO ai_credit_accounts(scope_id, prepaid_balance_micro_usd, updated_at) VALUES (?, 7500000, ?)",
+    ).bind(scope, Date.now()),
+    ...[userId, owner.userId].map((id) =>
+      env.DB.prepare(
+        "INSERT INTO ai_credit_allocations(scope_id, user_id, remaining_micro_usd, revision, updated_at) VALUES (?, ?, 500000, ?, ?)",
+      ).bind(scope, id, newId(), Date.now()),
+    ),
+  ]);
+  expect((await erase(userId, admin.cookie)).status).toBe(204);
+  expect(
+    (
+      await env.DB.prepare(
+        "SELECT user_id, remaining_micro_usd FROM ai_credit_allocations WHERE scope_id = ?",
+      )
+        .bind(scope)
+        .all()
+    ).results,
+  ).toEqual([{ user_id: owner.userId, remaining_micro_usd: 500000 }]);
+  expect(
+    await env.DB.prepare(
+      "SELECT prepaid_balance_micro_usd FROM ai_credit_accounts WHERE scope_id = ?",
+    )
+      .bind(scope)
+      .first("prepaid_balance_micro_usd"),
+  ).toBe(7500000);
 });

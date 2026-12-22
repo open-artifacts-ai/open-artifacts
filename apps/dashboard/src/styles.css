@@ -13,8 +13,21 @@ body {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
-#oa-main:not(.oa-bare) {
+#oa-main:not(.oa-bare):not([data-shell-main]) {
   padding-top: env(safe-area-inset-top, 0px);
+}
+/* #5480: inside AppLayout, the opaque header owns safe-area-inset-top (matching
+   #3442 for the viewer) so controls stay below the iOS status bar / Dynamic
+   Island instead of hiding behind it while #oa-main double-pads below. */
+.oa-shell-header {
+  box-sizing: border-box;
+  height: calc(3rem + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+}
+@media (width < 48rem) {
+  .oa-shell-header {
+    top: var(--oa-shell-vv-top, 0px);
+  }
 }
 body {
   margin: 0;
@@ -47,6 +60,33 @@ body {
     [contenteditable]:not([contenteditable="false"])
   ) {
     font-size: max(16px, 1rem);
+  }
+}
+/* #5589: compact 28px/24px visual faces with transparent 44px vertical touch
+   hit-target expansion on coarse/mobile viewports (Styleguide v2 hqQvmLykmok5K41f).
+   ::after is positioned against the padding box (inside any 1px border), so a
+   1px-bordered 28px control uses -9px (26 + 18 = 44px) and a borderless 28px
+   control uses -8px (28 + 16 = 44px). */
+:root {
+  --oa-touch-inset-28: -8px;
+  --oa-touch-inset-28-bordered: -9px;
+  --oa-touch-inset-26: -9px;
+  --oa-touch-inset-26-bordered: -10px;
+  --oa-touch-inset-24: -10px;
+  --oa-touch-inset-24-bordered: -11px;
+}
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-touch-hit:not(.absolute, .fixed, .sticky) {
+    position: relative;
+  }
+  .oa-touch-hit::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-y, var(--oa-touch-inset-28-bordered))
+      var(--oa-touch-inset-x, 0px);
+  }
+  .oa-touch-hit:is(:disabled, [aria-disabled="true"])::after {
+    pointer-events: none;
   }
 }
 /* The one page gutter in the shell; pages add no side padding of their own. */

@@ -289,7 +289,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   );
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
-      const { viewer, proof } = await open(i.id, "comments.read");
+      const { viewer, proof, who } = await open(i.id, "comments.read");
       if (i.notifyTargets) {
         if (
           viewer.guest ||
@@ -356,7 +356,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           viewer,
           i.threadId,
           i.commentId,
-          { withCursor: true },
+          {
+            withCursor: true,
+            ...(t.tokenScope !== "read" ? { settleFor: who } : {}),
+          },
         );
         const n = one.threads[0]?.comments.length ?? 0;
         return threadListResult(
@@ -506,7 +509,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         throw new ApiError("not_found", "Not found");
       if (!canMention && i.mentions?.length)
         throw new ApiError("forbidden", "Only team members can mention here.");
-      const tokens = canMention ? mentionTokens(i.body) : [];
+      // A model-generated @name cannot authorize a notification. Assistant can
+      // only pass a roster key verified against the user's live typed request.
+      const tokens =
+        canMention && !t.agent?.hosted ? mentionTokens(i.body) : [];
       const labels = tokens.length
         ? await mentionedHandles(env, tokens, i.id)
         : {};
@@ -564,6 +570,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             opts,
           ),
         );
+        t.onAssistantPost?.(i.threadId, comment);
         // #3163: ids and status by default; verbose: true keeps the full comment.
         return ok(
           `Replied in thread ${i.threadId} on ${i.id}.`,
@@ -587,11 +594,14 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         viewer,
         {
           anchor: i.anchor ?? { kind: "note" },
+          ...(t.agent?.hosted ? { notifyPageAgent: false } : {}),
           body: i.body,
           ...extras,
         },
         opts,
       );
+      if (thread.comments[0])
+        t.onAssistantPost?.(thread.id, thread.comments[0]);
       // #3163: ids and status by default; verbose: true keeps the full thread.
       return ok(
         `Started thread ${thread.id} on ${i.id}.`,
@@ -604,6 +614,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("withdraw_ask", toolConfig("withdraw_ask"), (i) =>
     guard(async () => {
+      const hosted = t.agent?.hosted || t.agentNow()?.hosted;
+      const decision = hosted ? t.assistantAskChange : undefined;
+      if (hosted && (!decision || i.replacedBy))
+        throw new ApiError("not_found", "Not found");
       const { viewer, who } = await open(i.id, "comments.write");
       const comment = await threadOf(
         withdrawAsk(
@@ -614,6 +628,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           who,
           viewer,
           i.replacedBy,
+          undefined,
+          undefined,
+          decision,
         ),
       );
       // #3163: ids and status by default; verbose: true keeps the full comment.
@@ -633,6 +650,8 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("edit_comment", toolConfig("edit_comment"), (i) =>
     guard(async () => {
       const { viewer, who } = await open(i.id, "comments.write");
+      if (t.agent?.hosted && !t.assistantEdit)
+        throw new ApiError("forbidden", "Read this comment before editing it.");
       const comment = await threadOf(
         editComment(
           env,
@@ -643,6 +662,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           viewer,
           i.body,
           true,
+          t.agent?.hosted && t.assistantEdit
+            ? {
+                ...(await t.assistantEdit(i)),
+                committed: t.onCollaborationChange,
+              }
+            : undefined,
         ),
       );
       return ok(`Edited comment ${i.commentId} on ${i.id}.`, {
@@ -672,6 +697,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           active,
         ),
       );
+      if (result.changed) t.onCollaborationChange?.();
       return ok(
         result.reacted
           ? `Reacted with ${i.emoji} to comment ${i.commentId} on ${i.id}.`
@@ -699,6 +725,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           who,
           viewer,
           resolved ? "resolved" : "open",
+          (changed) => {
+            if (changed) t.onCollaborationChange?.();
+          },
         ),
       );
       // #3163: ids and status by default; verbose: true keeps the full thread.
@@ -720,9 +749,11 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("place_ask", toolConfig("place_ask"), (i) =>
     guard(async () => {
       const slot = await placeAskSlot(env, caller, i, {
+        createOnly: !!(t.agent?.hosted || t.agentNow()?.hosted),
         userId: t.user.id,
         agent: t.agentNow()?.name ?? null,
       });
+      t.onCollaborationChange?.();
       return ok(
         `Placed ask ${slot.commentId} (from ${slot.homeArtifactId}) in slot "${slot.key}" on ${slot.id}.`,
         slot,
@@ -732,7 +763,13 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("remove_ask_slot", toolConfig("remove_ask_slot"), (i) =>
     guard(async () => {
-      const out = await removeAskSlot(env, caller, i.id, i.key);
+      const hosted = t.agent?.hosted || t.agentNow()?.hosted;
+      const decision = hosted ? t.assistantAskChange : undefined;
+      if (hosted && !decision) throw new ApiError("not_found", "Not found");
+      const out = await removeAskSlot(env, caller, i.id, i.key, decision);
+      if (decision && !out.removed)
+        throw new ApiError("conflict", "The placement changed.");
+      if (out.removed) decision?.committed();
       return ok(
         out.removed
           ? `Removed ask slot "${out.key}" from ${out.id}.`

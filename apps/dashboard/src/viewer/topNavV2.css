@@ -12,7 +12,7 @@
   &[data-topnav-bar1] {
     background-color: var(--oa-chrome);
   }
-  --oa-warning-bg: var(--oa-amber);
+  --oa-warning-bg: #eab308;
   --oa-warning-ink: light-dark(#15181c, #131518);
   --oa-warning-border: color-mix(in srgb, var(--oa-warning) 34%, transparent);
   & .vsep {
@@ -553,34 +553,6 @@
   background: var(--oa-text-2);
 }
 
-/* Larger coarse-pointer devices keep 44px hit areas above the 600px mobile bar.
-   Allow bars and action groups to wrap cleanly so targets never overlap the
-   identity group or visibility badge on constrained 601px+ viewports. */
-@media (pointer: coarse) {
-  :is([data-topnav-bar1], [data-topnav-bar2]) {
-    flex-wrap: wrap;
-  }
-  [data-topnav-bar2] > div:first-child {
-    min-width: min(200px, 100%);
-  }
-  [data-topnav-bar2] [data-topnav-actions] {
-    flex-wrap: wrap;
-    max-width: 100%;
-  }
-  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn.icon,
-  :is([data-topnav-bar1], [data-topnav-bar2]) .vbtn.share-calm {
-    width: 44px;
-    height: 44px;
-  }
-  :is([data-topnav-bar1], [data-topnav-bar2]) .bell-pill {
-    min-height: 44px;
-  }
-}
-
 [data-topnav-mobile] {
   .mob-row {
     min-height: 36px;
@@ -628,26 +600,6 @@
   }
   & .mob-row.sub .vbtn.share-calm {
     width: 28px;
-  }
-  @media (max-width: 600px), (pointer: coarse) {
-    & .mob-row.sub {
-      flex-wrap: wrap;
-    }
-    & .mob-row .vbtn.icon {
-      min-width: 44px;
-      width: 44px;
-      height: 44px;
-    }
-    & .mob-row.sub .vbtn {
-      min-width: 44px;
-      min-height: 44px;
-    }
-    & .mob-row.sub .vbtn.icon,
-    & .mob-row.sub .vbtn.share-calm {
-      min-width: 44px;
-      width: 44px;
-      height: 44px;
-    }
   }
   & .vbtn.newVersion {
     height: 26px;
@@ -778,12 +730,6 @@
     color: var(--oa-text);
     font-weight: 600;
   }
-  @media (pointer: coarse) {
-    .fpill {
-      min-height: 44px;
-      font-size: var(--oa-text-xs);
-    }
-  }
   &:has(.filter-pills) .shelf-tabs-row {
     height: 35px;
     flex: none;
@@ -841,6 +787,7 @@
       .shelf-tabs-row {
         flex: none;
         height: 45px;
+        gap: 9px;
         padding: 0 10px;
         background: var(--oa-surface-2);
         .shelf-tabs {
@@ -862,10 +809,16 @@
           }
         }
         > button.vbtn {
+          position: relative;
           flex: none;
-          width: 44px;
-          height: 44px;
+          width: 28px;
+          height: 28px;
           margin: 0;
+          &::after {
+            content: "";
+            position: absolute;
+            inset: var(--oa-touch-inset-28-bordered, -9px);
+          }
         }
       }
       .shelf-comments {
@@ -893,14 +846,26 @@
         padding: 0 0 12px;
       }
       .fpill {
-        min-height: 44px;
-        font-size: var(--oa-text-xs);
+        height: 30px;
+        font-size: 12px;
       }
     }
     &[data-sheet-height][data-shelf-keyboard] {
-      height: calc(var(--oa-vvh) * 100 - 16px);
+      top: calc(
+        var(--oa-vv-top, 0px) +
+        max(16px, env(safe-area-inset-top, 0px))
+      );
+      bottom: auto;
+      height: calc(
+        var(--oa-vvh, 1svh) *
+        100 -
+        max(16px, env(safe-area-inset-top, 0px))
+      );
       border: 0;
       transition: none;
+      .shelf-comments {
+        padding-bottom: max(96px, calc(var(--oa-vvh, 1svh) * 30));
+      }
       &:not([data-shelf-keyboard="open"]) .filter-pills,
       &[data-shelf-keyboard="tiny"] .shelf-tabs-row {
         display: none;

@@ -3,6 +3,7 @@ import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessLevel,
   ARTIFACT_ATTACHMENTS_FLAG,
+  CapabilitiesSchema,
   type CapReason,
   DATA_EDITORS_ONLY_MESSAGE,
   type Member,
@@ -222,6 +223,58 @@ export async function accessLevel(
     return hit;
   }
   return loadAccess(env, c, artifactId, opts);
+}
+
+/** Also covers audience changes whose original or final state can be public. */
+export function ownedUnfiledPage(user: Member, access: Access) {
+  const a = access.artifact;
+  return (
+    !access.sealed &&
+    a.archived === 0 &&
+    a.attachmentOnly === 0 &&
+    a.ownerId === user.id &&
+    a.spaceId === user.id &&
+    a.folderId === null
+  );
+}
+
+/** Owner-only scope for private reviews. Recheck grants and revision at write time. */
+export function privateUnfiledPage(user: Member, access: Access) {
+  return (
+    ownedUnfiledPage(user, access) && access.artifact.visibility === "private"
+  );
+}
+
+/** A page whose prior revision can be reviewed privately. Check grants
+ * separately with a live summary and repeat the predicate at mutation time. */
+export function privateRevisionTarget(
+  user: Member,
+  access: Access,
+  native: boolean,
+) {
+  const a = access.artifact;
+  if (
+    !privateUnfiledPage(user, access) ||
+    a.doc !== 0 ||
+    a.nativeDesign !== (native ? 1 : 0) ||
+    a.slides !== 0
+  )
+    return false;
+  try {
+    const caps = CapabilitiesSchema.strict().safeParse(
+      JSON.parse(a.capabilities),
+    ).data;
+    return (
+      !!caps &&
+      !caps.agent &&
+      !caps.viewer &&
+      !caps.storage &&
+      !caps.db &&
+      !caps.streams?.length
+    );
+  } catch {
+    return false;
+  }
 }
 
 export type Access = {
@@ -902,3 +955,17 @@ export const isAdminRow = (role: string): boolean => role === "admin";
 
 /** True for a guest invite: restoring that address brings them back as a guest only (#2520). */
 export const isGuestInvite = (role: string): boolean => role === "guest";
+
+// Even a publisher who can manage a page cannot delegate the withdrawal
+// of a different sender's signature request to Assistant.
+export function canReviewSignatureWithdrawal(
+  caller: Caller,
+  request: { ownerId: string; status: string },
+) {
+  return (
+    caller.kind === "user" &&
+    capOfCaller(caller) === null &&
+    caller.user.id === request.ownerId &&
+    request.status === "pending"
+  );
+}

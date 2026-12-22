@@ -1,7 +1,10 @@
 import {
+  AI_CREDIT_PACK_USD_VALUES,
   type AiCreditPackUsd,
   type AiCreditsLedgerEntry,
   type BillingTier,
+  getAiCreditPack,
+  isAiCreditPackUsd,
   MICRO_USD_PER_AI_CREDIT,
   MICRO_USD_PER_USD,
   microUsdToCredits,
@@ -18,10 +21,12 @@ import {
   useAiCreditsSync,
 } from "../api/ai";
 import { errorCopy } from "../api/errorCopy";
+import { useFlag } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
 import { SettingsCard } from "../settings/ui";
+import { CreditAssignments } from "./CreditAssignments";
 import { HostedAiModelBadge } from "./HostedAiBits";
 import "./hostedAi.css";
 
@@ -30,6 +35,7 @@ const PLAN_TILES: readonly {
   name: string;
   price: string;
   allowance: string;
+  includedNote?: string;
 }[] = [
   {
     tier: "free",
@@ -40,27 +46,30 @@ const PLAN_TILES: readonly {
   {
     tier: "solo",
     name: "Solo",
-    price: "$1 / mo",
-    allowance: "40 credits / mo",
+    price: "$5 / mo",
+    allowance: "200 credits / mo",
+    includedNote: "GDPR DPA · $0 overage cap",
   },
   {
     tier: "team",
     name: "Team",
-    price: "$10 / member / mo",
-    allowance: "400 credits / mo",
+    price: "$10 / creator / mo",
+    allowance: "400 credits / creator / mo",
+    includedNote: "GDPR DPA · $0 overage cap",
   },
   {
     tier: "business",
     name: "Business",
-    price: "$25 / member / mo",
-    allowance: "1,000 credits / mo",
+    price: "$25 / creator / mo",
+    allowance: "1,000 credits / creator / mo",
+    includedNote: "GDPR DPA · $0 overage cap",
   },
 ] as const;
 
 const CAP_OPTIONS: readonly { microUsd: number; label: string }[] = [
-  { microUsd: 20 * MICRO_USD_PER_USD, label: "4,000 credits ($20/mo)" },
-  { microUsd: 50 * MICRO_USD_PER_USD, label: "10,000 credits ($50/mo)" },
-  { microUsd: 100 * MICRO_USD_PER_USD, label: "20,000 credits ($100/mo)" },
+  { microUsd: 24 * MICRO_USD_PER_USD, label: "$24/mo" },
+  { microUsd: 48 * MICRO_USD_PER_USD, label: "$48/mo" },
+  { microUsd: 100 * MICRO_USD_PER_USD, label: "$100/mo" },
 ] as const;
 
 const PLAN_DISPLAY_NAME: Record<BillingTier, string> = {
@@ -134,6 +143,8 @@ export function AiCreditsCard() {
     hosted && (me?.user.role === "owner" || me?.user.role === "admin");
   const redirect = useRedirect();
 
+  const hostedAi = useFlag("agents.hosted_ai");
+  const memberCredits = useFlag("ai.member_credits");
   const creditsQ = useAiCredits(canManageBilling);
   const checkout = useAiCreditsCheckout();
   const syncCredits = useAiCreditsSync();
@@ -204,7 +215,19 @@ export function AiCreditsCard() {
     );
   };
 
-  const data = creditsQ.data;
+  const data =
+    canManageBilling && !creditsQ.isError ? creditsQ.data : undefined;
+  const tier = me.instance.billing?.tier;
+  const scoped =
+    hostedAi &&
+    memberCredits &&
+    (tier === "team" || tier === "business") &&
+    tier === data?.planTier;
+  const owner =
+    scoped && !me.instance.billing?.readOnly && me.user.role === "owner";
+  const isLegacyAutoReloadPack = data
+    ? !isAiCreditPackUsd(data.autoReload.packUsd)
+    : false;
   const includedPct =
     data && data.includedCredits > 0
       ? Math.min(
@@ -219,7 +242,7 @@ export function AiCreditsCard() {
       : 0;
 
   const toggleAutoReload = () => {
-    if (!data) return;
+    if (!data || !isAiCreditPackUsd(data.autoReload.packUsd)) return;
     const nextEnabled = !data.autoReload.enabled;
     const monthlyCapMicroUsd = Math.max(
       data.autoReload.monthlyCapMicroUsd,
@@ -241,7 +264,7 @@ export function AiCreditsCard() {
   };
 
   const changeMonthlyCap = (monthlyCapMicroUsd: number) => {
-    if (!data) return;
+    if (!data || !isAiCreditPackUsd(data.autoReload.packUsd)) return;
     autoReload.mutate(
       {
         enabled: data.autoReload.enabled,
@@ -258,15 +281,27 @@ export function AiCreditsCard() {
   };
 
   return (
-    <SettingsCard id="ai-credits-card" title="AI credits">
+    <SettingsCard
+      id="ai-credits-card"
+      title="AI credits"
+      action={
+        owner ? (
+          <span className="oa-assign-tag">Workspace totals</span>
+        ) : undefined
+      }
+    >
       <div className="grid min-w-0 gap-4" data-ai-credits-card="hosted">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-            1 credit = 1 DeepSeek v4.1 Flash response. Frontier models use more
-            credits per response. Connected local harnesses are always free.
-          </p>
-          <HostedAiModelBadge hosted model="deepseek" />
-        </div>
+        {!owner && (
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <p className="m-0 text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+              1 credit = 1 DeepSeek v4.1 Flash response. Frontier models use
+              more credits per response. All paid plans include a Standard GDPR
+              DPA and a default $0-overage hard spend cap. Connected local
+              harnesses are always free.
+            </p>
+            <HostedAiModelBadge hosted model="deepseek" />
+          </div>
+        )}
 
         {creditsQ.isPending && (
           <div className="oa-ai-meters" aria-busy="true">
@@ -295,55 +330,66 @@ export function AiCreditsCard() {
 
         {data && (
           <>
-            <div className="oa-ai-meters">
-              <div className="oa-ai-meter-box">
-                <div className="oa-ai-meter-top">
-                  <span className="oa-ai-meter-lbl">
-                    Monthly included ({PLAN_DISPLAY_NAME[data.planTier]})
-                  </span>
-                  <span
-                    className={`oa-ai-meter-val${data.includedRemainingCredits === 0 ? " zero" : ""}`}
-                    data-ai-credits-included=""
-                  >
-                    {data.includedRemainingCredits.toLocaleString("en-US")} /{" "}
-                    {data.includedCredits.toLocaleString("en-US")} credits
-                  </span>
+            {owner ? (
+              <CreditAssignments
+                key={me.user.id}
+                owner={me.user.id}
+                view={data}
+                reset={nextResetDateLabel(data.periodKey)}
+              />
+            ) : (
+              <div className="oa-ai-meters">
+                <div className="oa-ai-meter-box">
+                  <div className="oa-ai-meter-top">
+                    <span className="oa-ai-meter-lbl">
+                      Monthly included ({PLAN_DISPLAY_NAME[data.planTier]})
+                    </span>
+                    <span
+                      className={`oa-ai-meter-val${data.includedRemainingCredits === 0 ? " zero" : ""}`}
+                      data-ai-credits-included=""
+                    >
+                      {data.includedRemainingCredits.toLocaleString("en-US")} /{" "}
+                      {data.includedCredits.toLocaleString("en-US")} credits
+                    </span>
+                  </div>
+                  <div className="oa-ai-bar-track">
+                    <div
+                      className={`oa-ai-bar-fill${data.includedRemainingCredits === 0 ? " zero" : ""}`}
+                      style={{ width: `${includedPct}%` }}
+                    />
+                  </div>
+                  <div className="oa-ai-meter-sub">
+                    {formatCreditCount(data.includedRemainingCredits)} remaining
+                    · Resets {nextResetDateLabel(data.periodKey)}
+                  </div>
                 </div>
-                <div className="oa-ai-bar-track">
-                  <div
-                    className={`oa-ai-bar-fill${data.includedRemainingCredits === 0 ? " zero" : ""}`}
-                    style={{ width: `${includedPct}%` }}
-                  />
-                </div>
-                <div className="oa-ai-meter-sub">
-                  {formatCreditCount(data.includedRemainingCredits)} remaining ·
-                  Resets {nextResetDateLabel(data.periodKey)}
-                </div>
-              </div>
 
-              <div className="oa-ai-meter-box">
-                <div className="oa-ai-meter-top">
-                  <span className="oa-ai-meter-lbl">
-                    Prepaid credit balance
-                  </span>
-                  <span
-                    className={`oa-ai-meter-val${data.prepaidCredits === 0 ? " zero" : ""}`}
-                    data-ai-credits-prepaid=""
-                  >
-                    {formatCreditCount(data.prepaidCredits)}
-                  </span>
-                </div>
-                <div className="oa-ai-bar-track">
-                  <div
-                    className={`oa-ai-bar-fill${data.prepaidCredits === 0 ? " zero" : " ok"}`}
-                    style={{ width: data.prepaidCredits > 0 ? "100%" : "0%" }}
-                  />
-                </div>
-                <div className="oa-ai-meter-sub">
-                  Never expires · Used automatically after monthly credits
+                <div className="oa-ai-meter-box">
+                  <div className="oa-ai-meter-top">
+                    <span className="oa-ai-meter-lbl">
+                      Prepaid credit balance
+                    </span>
+                    <span
+                      className={`oa-ai-meter-val${data.prepaidCredits === 0 ? " zero" : ""}`}
+                      data-ai-credits-prepaid=""
+                    >
+                      {formatCreditCount(data.prepaidCredits)}
+                    </span>
+                  </div>
+                  <div className="oa-ai-bar-track">
+                    <div
+                      className={`oa-ai-bar-fill${data.prepaidCredits === 0 ? " zero" : " ok"}`}
+                      style={{ width: data.prepaidCredits > 0 ? "100%" : "0%" }}
+                    />
+                  </div>
+                  <div className="oa-ai-meter-sub">
+                    {scoped
+                      ? "Workspace total · Never expires"
+                      : "Never expires · Used automatically after monthly credits"}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             <div>
               <div className="mb-1.5 text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
@@ -365,6 +411,7 @@ export function AiCreditsCard() {
                         {isCurrent ? " · Current" : ""}
                       </span>
                       <strong>{tile.allowance}</strong>
+                      {tile.includedNote && <span>{tile.includedNote}</span>}
                     </div>
                   );
                 })}
@@ -385,7 +432,11 @@ export function AiCreditsCard() {
                   <Button
                     key={pack.packUsd}
                     size="sm"
-                    variant={pack.packUsd === 5 ? "default" : "outline"}
+                    variant={
+                      pack.packUsd === AI_CREDIT_PACK_USD_VALUES[0]
+                        ? "default"
+                        : "outline"
+                    }
                     disabled={checkout.isPending}
                     onClick={() => buyPack(pack.packUsd)}
                   >
@@ -403,9 +454,11 @@ export function AiCreditsCard() {
                   type="button"
                   className="oa-ai-switch"
                   role="switch"
-                  aria-checked={data.autoReload.enabled}
+                  aria-checked={
+                    isLegacyAutoReloadPack ? false : data.autoReload.enabled
+                  }
                   aria-label="Enable auto-reload"
-                  disabled={autoReload.isPending}
+                  disabled={isLegacyAutoReloadPack || autoReload.isPending}
                   onClick={toggleAutoReload}
                 >
                   <span className="oa-ai-switch-track" aria-hidden="true" />
@@ -413,30 +466,33 @@ export function AiCreditsCard() {
                 <div className="min-w-0">
                   <label
                     htmlFor="oa-ai-autoreload-switch"
-                    className={`block text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)] ${autoReload.isPending ? "cursor-default" : "cursor-pointer"}`}
+                    className={`block text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)] ${isLegacyAutoReloadPack || autoReload.isPending ? "cursor-default" : "cursor-pointer"}`}
                   >
-                    Auto-reload{" "}
-                    {data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits
-                    (${data.autoReload.packUsd}) below{" "}
-                    {microUsdToCredits(
-                      data.autoReload.thresholdMicroUsd,
-                    ).toLocaleString("en-US")}{" "}
-                    credits
+                    {isAiCreditPackUsd(data.autoReload.packUsd)
+                      ? `Auto-reload ${getAiCreditPack(data.autoReload.packUsd).packCredits.toLocaleString("en-US")} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits`
+                      : `Auto-reload paused (previous $${data.autoReload.packUsd} pack retired)`}
                   </label>
                   <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                    {data.autoReload.enabled
-                      ? `On. Automatically adds ${data.autoReload.packUsd === 20 ? "4,000" : "1,000"} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to ${microUsdToCredits(data.autoReload.monthlyCapMicroUsd).toLocaleString("en-US")} credits / $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo).`
-                      : "Off. You will see an inline prompt if credits run out."}
+                    {data.autoReload.enabled &&
+                    isAiCreditPackUsd(data.autoReload.packUsd)
+                      ? `On. Automatically adds ${getAiCreditPack(data.autoReload.packUsd).packCredits.toLocaleString("en-US")} credits ($${data.autoReload.packUsd}) below ${microUsdToCredits(data.autoReload.thresholdMicroUsd).toLocaleString("en-US")} credits (up to $${Math.round(data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD)}/mo purchase cap).`
+                      : isLegacyAutoReloadPack
+                        ? "A new pack selection is required. Auto-reload is unavailable here. One-time purchases won’t restart it."
+                        : "Off ($0 overage cap by default). You will only spend included credits and purchased packs unless you turn this on."}
                   </div>
                 </div>
               </div>
               <label className="oa-ai-cap-label text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
-                <span>Monthly cap</span>
+                <span>Monthly purchase cap</span>
                 <select
                   className="oa-ai-cap-select"
                   aria-label="Monthly auto-reload cap"
                   value={String(data.autoReload.monthlyCapMicroUsd)}
-                  disabled={!data.autoReload.enabled || autoReload.isPending}
+                  disabled={
+                    isLegacyAutoReloadPack ||
+                    !data.autoReload.enabled ||
+                    autoReload.isPending
+                  }
                   onChange={(e) => changeMonthlyCap(Number(e.target.value))}
                 >
                   {CAP_OPTIONS.map((opt) => (
@@ -448,14 +504,11 @@ export function AiCreditsCard() {
                     (o) => o.microUsd === data.autoReload.monthlyCapMicroUsd,
                   ) && (
                     <option value={String(data.autoReload.monthlyCapMicroUsd)}>
-                      {microUsdToCredits(
-                        data.autoReload.monthlyCapMicroUsd,
-                      ).toLocaleString("en-US")}{" "}
-                      credits ($
+                      $
                       {Math.round(
                         data.autoReload.monthlyCapMicroUsd / MICRO_USD_PER_USD,
                       )}
-                      /mo)
+                      /mo
                     </option>
                   )}
                 </select>

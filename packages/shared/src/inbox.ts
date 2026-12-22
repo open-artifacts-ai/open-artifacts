@@ -1,15 +1,26 @@
 import { z } from "zod";
 import { AllowBodySchema } from "./agent-asks.js";
+import { AskSlotKeySchema } from "./ask-slots.js";
 import {
   type RoleTransferCounts,
   RoleTransferCountsSchema,
 } from "./bus-notices.js";
 import {
   AnswerBodySchema,
+  ASK_QUESTION_MAX,
   CommentAskSchema,
   CommentAuthorSchema,
 } from "./comments.js";
-import { TokenLabelSchema } from "./schemas.js";
+import { DesignElementKindSchema, DesignLabelSchema } from "./design.js";
+import {
+  DataNameSchema,
+  DataPatchBodySchema,
+  IdSchema,
+  ShareRoleSchema,
+  SignaturePartyInputSchema,
+  TokenLabelSchema,
+  VisibilitySchema,
+} from "./schemas.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
 const SameOriginPath = z
@@ -91,7 +102,15 @@ export function roleCardText(c: RoleCard, now = Date.now()): string {
   if (c.action === "clear")
     return `An agent asks to remove the role ${c.name}.`;
   const who = c.agentName ?? "An agent";
-  if (c.action === "set") return `${who} asks for the role ${c.name}.`;
+  if (c.action === "set") {
+    if (c.priorHolderName) {
+      const prior = c.priorMachine
+        ? `offline session ${c.priorHolderName} on ${c.priorMachine}`
+        : `offline session ${c.priorHolderName}`;
+      return `${who} asks to take over ${c.name} from ${prior}.`;
+    }
+    return `${who} asks for the role ${c.name}.`;
+  }
   const state =
     c.holder === null
       ? ""
@@ -135,6 +154,56 @@ export const isShownInboxKind = (kind: string): boolean =>
 
 /** #4730. System cards have the page Ask contract, without invented page,
  * thread or comment coordinates. The server alone creates and binds them. */
+export const MemoryReviewStateSchema = z.enum([
+  "proposal",
+  "expired",
+  "cancelled",
+  "applying",
+  "completed",
+  "changed",
+  "unknown",
+  "failed",
+]);
+export const AskChangeSchema = z.strictObject({
+  threadId: IdSchema,
+  commentId: IdSchema,
+  question: z.string().min(1).max(ASK_QUESTION_MAX),
+  operation: z.discriminatedUnion("name", [
+    z.strictObject({ name: z.literal("withdraw_ask") }),
+    z.strictObject({
+      name: z.literal("remove_ask_slot"),
+      key: AskSlotKeySchema,
+    }),
+  ]),
+});
+export const RecordRemovalSchema = z.strictObject({
+  collection: DataNameSchema,
+  docId: DataNameSchema,
+  updatedAt: z.iso.datetime({ precision: 3 }),
+  // Check raw keys first. z.record alone drops a JSON "__proto__" key.
+  data: DataPatchBodySchema.pipe(
+    z.record(
+      z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+      z.union([z.string().max(1024), z.number(), z.boolean()]),
+    ),
+  ).refine((x) => Object.keys(x).length > 0 && Object.keys(x).length <= 8),
+});
+export const UndoLabelSchema = z.strictObject({
+  boardId: z.uuid(),
+  boardName: DesignLabelSchema,
+  layerId: z.uuid(),
+  kind: DesignElementKindSchema,
+  before: DesignLabelSchema,
+  after: DesignLabelSchema,
+});
+const attachmentPage = z.strictObject({
+  id: IdSchema,
+  title: z.string(),
+  version: z.int().positive(),
+});
+const attachmentLink = z
+  .strictObject({ label: z.string().nullable() })
+  .nullable();
 export const SystemAskSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   artifactId: z.null(),
@@ -143,8 +212,140 @@ export const SystemAskSchema = z.object({
     "bus_role_handover",
     "bus_reach_link",
     "held_agent_request",
+    "instance_config_change",
+    "assistant_memory_forget",
+    "assistant_version_restore",
+    "assistant_design_undo",
+    "assistant_record_delete",
+    "assistant_ask_change",
+    "assistant_signature",
+    "assistant_access",
+    "assistant_trash",
+    "assistant_attachment",
   ]),
   createdAt: Iso,
+  accessReview: z
+    .strictObject({
+      page: attachmentPage,
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+      change: z.discriminatedUnion("kind", [
+        z.strictObject({
+          kind: z.literal("visibility"),
+          before: VisibilitySchema,
+          after: VisibilitySchema,
+        }),
+        z.strictObject({
+          kind: z.literal("member"),
+          email: z.string(),
+          before: ShareRoleSchema.nullable(),
+          after: ShareRoleSchema.nullable(),
+        }),
+      ]),
+    })
+    .optional(),
+  trashReview: z
+    .strictObject({
+      operation: z.enum([
+        "delete_artifact",
+        "undelete_artifact",
+        "trash_folder",
+        "restore_folder",
+      ]),
+      id: IdSchema,
+      title: z.string(),
+      version: z.int().positive().nullable(),
+      workspace: z.string(),
+      purgeAt: Iso.nullable(),
+      retentionDays: z.int().positive(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
+  signatureReview: z
+    .strictObject({
+      page: attachmentPage,
+      requestId: IdSchema.nullable(),
+      title: z.string().nullable(),
+      message: z.string().nullable(),
+      parties: z
+        .array(
+          SignaturePartyInputSchema.strict().extend({
+            org: z.string().nullable(),
+          }),
+        )
+        .min(1)
+        .max(25),
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
+  attachmentReview: z
+    .strictObject({
+      parent: attachmentPage,
+      child: attachmentPage,
+      before: attachmentLink,
+      after: attachmentLink,
+      workspace: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
+  askReview: AskChangeSchema.extend({
+    pageId: IdSchema,
+    title: z.string(),
+    workspace: z.string(),
+    currentVersion: z.int().positive(),
+    state: MemoryReviewStateSchema,
+  }).optional(),
+  recordReview: RecordRemovalSchema.extend({
+    pageId: z.string(),
+    title: z.string(),
+    workspace: z.string(),
+    currentVersion: z.int().positive(),
+    state: MemoryReviewStateSchema,
+  }).optional(),
+  undoReview: z
+    .strictObject({
+      pageId: z.string(),
+      title: z.string(),
+      workspace: z.string(),
+      currentVersion: z.int().positive(),
+      changeVersion: z.int().min(2),
+      fields: z.array(UndoLabelSchema).min(1).max(8),
+      state: MemoryReviewStateSchema,
+      resultVersion: z.int().positive().optional(),
+    })
+    .optional(),
+  restoreReview: z
+    .strictObject({
+      pageId: z.string(),
+      title: z.string(),
+      workspace: z.string(),
+      currentVersion: z.int().positive(),
+      sourceVersion: z.int().positive(),
+      sourceAt: Iso,
+      state: MemoryReviewStateSchema,
+      resultVersion: z.int().positive().optional(),
+    })
+    .optional(),
+  memoryReview: z
+    .strictObject({
+      noteId: z.string(),
+      version: z.int().positive(),
+      title: z.string(),
+      scope: z.string(),
+      state: MemoryReviewStateSchema,
+    })
+    .optional(),
+  diff: z
+    .object({
+      section: z.string(),
+      operation: z.string(),
+      targetId: z.string().nullable(),
+      before: z.record(z.string(), z.unknown()),
+      after: z.record(z.string(), z.unknown()),
+      reason: z.string(),
+    })
+    .optional(),
   ask: CommentAskSchema.safeExtend({
     irreversible: z.literal(true),
     decider: CommentAuthorSchema,
@@ -154,11 +355,13 @@ export const SystemAskSchema = z.object({
 export type SystemAsk = z.infer<typeof SystemAskSchema>;
 
 /** The effect and its target are always server-owned. The selected words
- * for held requests and optional stream key label are the only extra input. */
+ * for held requests and stream key label are the only extra input. */
 export const SystemAskAnswerBodySchema = z.strictObject({
   optionId: AnswerBodySchema.shape.optionId.unwrap(),
   allow: AllowBodySchema.optional(),
   label: TokenLabelSchema.optional(),
+  /** WebAuthn assertion (PublicKeyCredential.toJSON()), required when confirm === "passkey". */
+  assertion: AnswerBodySchema.shape.assertion,
 });
 export type SystemAskAnswerBody = z.infer<typeof SystemAskAnswerBodySchema>;
 
@@ -184,6 +387,16 @@ export const InboxItemSchema = z
     waitingSince: Iso.optional(),
     /** Optional on existing role and held-request rows during the transition. */
     systemAsk: SystemAskSchema.optional(),
+    /** Historical, recipient-only. Absent on previews and non-interactive reads. */
+    assistantLimit: z
+      .strictObject({
+        recipientId: IdSchema,
+        source: z.literal("answer"),
+        reason: z
+          .enum(["workspace", "reserved", "partial", "empty", "prepaid"])
+          .optional(),
+      })
+      .optional(),
     /** A standalone Ask, role, away summary or machine update has no page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),

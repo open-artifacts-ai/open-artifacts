@@ -1,10 +1,10 @@
-// #1188: the mock-parity cases (mock-parity.ts) against the provisioning MSW
+// #1188: the mock-parity cases (src/mock-parity.ts) against the provisioning MSW
 // mock. apps/provisioning/test/mock-parity.test.ts runs them on the worker.
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { mockParity, type ParityDriver } from "../src/mock-parity.js";
 import { createProvisioningMock } from "../src/mocks.js";
 import { ROUTES } from "../src/routes.js";
-import { mockParity, type ParityDriver } from "./mock-parity.js";
 
 const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
@@ -36,4 +36,4 @@ const msw: ParityDriver = {
   },
 };
 
-mockParity(msw);
+mockParity(msw, { describe, expect, it });

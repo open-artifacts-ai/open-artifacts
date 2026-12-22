@@ -14,6 +14,7 @@ import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { audit } from "../services/audit.js";
 import {
   auditDirectoryOwnerDemotion,
+  RELEASE_CREDITS,
   SYSTEM_ACTOR,
   setUserStatus,
 } from "../services/members.js";
@@ -366,6 +367,7 @@ export async function retireTenant(
         }),
       ]),
       stmt(env.DB, RETIRE_PATS).bind(ids, now),
+      stmt(env.DB, RELEASE_CREDITS).bind(ids),
       stmt(env.DB, RECORD_RETIRED).bind(
         K.retired,
         JSON.stringify(active.map((r) => r.id)),

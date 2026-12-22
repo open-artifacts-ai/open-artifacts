@@ -154,12 +154,17 @@ for (const scheme of ["light"] as const)
       test("upload buttons and the Create artifact dialog", async ({
         page,
       }, info) => {
-        // The legacy header's two upload buttons (library.header_v2 pinned off).
-        await page.goto("/?flags=library.header_v2=false");
-        const files = page.getByRole("button", { name: "Upload files" });
-        await expect(files).toBeVisible();
+        await page.goto("/");
+        const uploadTrigger = page.getByRole("button", {
+          name: "Upload files or folder",
+        });
+        await expect(uploadTrigger).toBeVisible();
+        await uploadTrigger.click();
         await expect(
-          page.getByRole("button", { name: "Upload folder" }),
+          page.getByRole("button", { name: "Choose files" }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "Choose folder" }),
         ).toBeVisible();
         await shot(page, "upload-buttons", (n) => info.outputPath(n));
         await page.getByTestId("upload-files").setInputFiles([

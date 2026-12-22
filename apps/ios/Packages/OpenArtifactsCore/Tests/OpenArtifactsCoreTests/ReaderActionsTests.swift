@@ -11,7 +11,7 @@ final class ActionFixture: HTTPTransport {
   let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   lazy var storage = ReaderStorage(directory: directory)
   let flags = ["mobile.native_actions": true, "mobile.native_comments": true, "mobile.native_triage": true,
-               "inbox.search_v2": true, "library.pins": true, "artifacts.pdf_export": true,
+               "inbox.search_v2": true, "library.pins": true,
                "folders.enabled": true, "artifacts.relink_agent": true]
   var me: [String: Any] {
     var profile = APIClientTests().meJSON

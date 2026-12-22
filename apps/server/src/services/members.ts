@@ -28,7 +28,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
-import { assistant } from "../ai/assistant-agent.js";
+import { assistant } from "../ai/assistant-stub.js";
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
@@ -516,6 +516,7 @@ async function invited(
       email,
       () =>
         inviteEmail({
+          hosted: env.HOSTED === "1",
           inviter: senderName(inviter),
           instance,
           recipient: email,
@@ -686,6 +687,21 @@ const REVOKE_PATS = `update tokens set revoked_at = ?2
   and exists (select 1 from users where id = ?1 and status = ?3
     and (role <> 'admin' or ?4 = 1))`;
 const STATUS_OF = "select status from users where id = ?1";
+// Append to each membership batch after its guarded update and audit.
+// Recheck the resulting row, including when a protected owner stayed active.
+// #5579. Only release earmarks when the guarded membership change
+// actually leaves this member ineligible. Pending prepaid holds remain
+// backed until they settle, expire or are cancelled.
+export const RELEASE_CREDITS = `update ai_credit_allocations
+  set remaining_micro_usd=0, revision='released'
+  where user_id in (select value from json_each(?1)) and revision != 'released'
+    and exists (select 1 from users u where u.id=ai_credit_allocations.user_id
+      and (u.status != 'active' or u.role = 'guest' or u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
+export const RELEASE_RESTRICTED_CREDITS = `update ai_credit_allocations
+  set remaining_micro_usd=0, revision='released'
+  where revision != 'released' and exists (select 1 from users u where u.id=ai_credit_allocations.user_id
+    and (u.restricted_manual <> 0 or u.restricted_sync <> 0))`;
+
 // #1291: the same rule for bus machines, in the same batch (their tokens stop
 // at the next connect; the open sockets close through revokeUserLive).
 const REVOKE_MACHINES = `update bus_machines set revoked_at = ?2
@@ -774,6 +790,7 @@ export async function setUserStatus(
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),
     stmt(env.DB, STATUS_OF).bind(userId),
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([userId])),
     ...(recycled ? blockRecycledOwnerEmail(env, userId, recycled) : []),
   ]);
   const out = batch.slice(roleAudit.length);
@@ -908,6 +925,7 @@ export async function patchMember(
     // a demoted admin in a restricted group is capped now, a promoted
     // member no longer is (P3 T9).
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   const out = results[pin.length + 2]?.results[0] as
     | Parameters<typeof toMember>[0]
@@ -1111,6 +1129,7 @@ export async function restoreMember(
     }),
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
     stmt(env.DB, RESTORED).bind(id),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   const r = out[3]?.results[0] as
     | (Parameters<typeof toMember>[0] & { status: string } & MemberExtrasRow)
@@ -1164,6 +1183,7 @@ export async function reviveFromSync(
       when: { sql: "changes() > 0", args: [] },
     }),
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
+    stmt(env.DB, RELEASE_CREDITS).bind(JSON.stringify([id])),
   ]);
   if (!out[0]?.meta.changes) return false;
   // Belt and braces: nothing they held before survives the epoch bump.
@@ -1247,12 +1267,19 @@ const ERASE_WIPES = [
   `delete from ask_effects where actor_id = ?1`,
   `delete from memory_always_on_proposals where user_id = ?1`,
   `delete from memory_meta where user_id = ?1`,
+  // #5643: proposals nobody decided, and the titles of decided ones.
+  `delete from memory_proposals where owner_id = ?1`,
+  `delete from memory_proposal_batches where owner_id = ?1`,
   ERASE_USER_WORDS_SQL,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
   `delete from follows where user_id = ?1`,
   `delete from github_follows where user_id = ?1`,
   ERASE_ASK_FOLLOWS_SQL,
+  `delete from assistant_github_grants where owner = ?1`,
+  `delete from ai_credit_allocations where user_id = ?1`,
+  `delete from connector_handoffs where user_id = ?1`,
+  `delete from assistant_prefs where user_id = ?1`,
   `delete from github_repo_access where user_id = ?1`,
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.

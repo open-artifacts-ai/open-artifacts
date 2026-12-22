@@ -177,6 +177,7 @@ describe("installAdapters", () => {
       "freehand",
       "t3code",
       "kimi-work",
+      "kimi-code",
       "gemini-cli",
     ]);
     expect(calls).toEqual([]);

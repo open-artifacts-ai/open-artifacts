@@ -49,24 +49,11 @@ function enableFolders(
 ) {
   const handlers = createHandlers({
     hosted: Boolean(opts.hosted),
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true, ...opts.flags },
+    seedFolders: true,
+    flags: { ...DEFAULT_RUNTIME_FLAGS, ...opts.flags },
   });
   server.use(...handlers);
 }
-
-/** Kill-switch: folders.enabled is GA (on by default); pin it off. */
-const foldersOff = <M extends { flags: typeof DEFAULT_RUNTIME_FLAGS }>(
-  m: M,
-) => ({
-  ...m,
-  flags: { ...m.flags, "folders.enabled": false },
-});
-
-/** Serves /me with folders.enabled pinned off (kill-switch). */
-const pinFoldersOff = () =>
-  server.use(
-    http.get("*/api/v1/me", () => HttpResponse.json(foldersOff(fixtures.me))),
-  );
 
 it("moveArtifactFolderRequest sends separate preview and commit POSTs, including moves back to root", async () => {
   enableFolders();
@@ -93,7 +80,7 @@ it("moveArtifactFolderRequest sends separate preview and commit POSTs, including
 });
 
 describe("Folders UI (#1499 Slice 1 PR 5)", () => {
-  it("folders.enabled on by default (GA): the first folder request waits for /me", async () => {
+  it("the first folder request waits for /me", async () => {
     const order: string[] = [];
     server.events.on("response:mocked", ({ request }) => {
       if (new URL(request.url).pathname === R.me) order.push("me:done");
@@ -107,58 +94,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     expect(order.indexOf("me:done")).toBeLessThan(order.indexOf("folders"));
   });
 
-  describe("when folders.enabled is false (kill-switch)", () => {
-    beforeEach(pinFoldersOff);
-
-    it("renders zero folder UI on Library and fires zero /api/v1/folders calls", async () => {
-      mount("/");
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      expect(
-        screen.queryByRole("button", { name: /new folder/i }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("navigation", { name: "My Artifacts" }),
-      ).not.toBeInTheDocument();
-      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
-    });
-
-    it("fails closed on /f/:folderId with Not Found and zero folder API calls", async () => {
-      mount("/f/FldQ4Launch00001");
-      await screen.findByRole("heading", { level: 1, name: /not found/i });
-      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
-    });
-
-    it("does not request ?inherited=1 on artifact Share panel", async () => {
-      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
-      await screen.findByRole("heading", { name: "People" });
-      expect(
-        seen.filter((u) => u.searchParams.get("inherited") === "1"),
-      ).toEqual([]);
-    });
-
-    it("keeps loose shared files reachable and renders no transition banner on hosted installs", async () => {
-      mountHosted("/", true, foldersOff);
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      const spacesNav = await screen.findByRole("navigation", {
-        name: "Shared folders",
-      });
-      expect(
-        within(spacesNav).getByRole("link", { name: "Engineering" }),
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByRole("navigation", { name: "Team folders" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("navigation", { name: "My Artifacts" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByText("Spaces are now team folders"),
-      ).not.toBeInTheDocument();
-      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
-    });
-  });
-
-  describe("when folders.enabled is true", () => {
+  describe("folders workspace", () => {
     it("renders rail folder tree, expands chevrons, and auto-expands along the active path", async () => {
       enableFolders();
       mount("/");
@@ -197,21 +133,24 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("creates and renames a folder via single-field dialogs and opens the New menu", async () => {
-      // The legacy FolderView New dropdown; v2's CreateArtifactMenu is covered elsewhere.
-      enableFolders({ flags: { "library.header_v2": false } });
+      enableFolders();
       mount("/f/FldQ4Launch00001");
 
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
 
-      // New menu (Gap 1): New folder, New page, Upload a file
-      openDropdown(screen.getByRole("button", { name: /^New$/i }));
+      // Shared + New menu (CreateArtifactMenu): New folder, Upload files
+      const newBtn = document.querySelector(
+        '[data-create-artifact-trigger="header"]',
+      ) as HTMLElement;
+      expect(newBtn).not.toBeNull();
+      fireEvent.click(newBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
       expect(
-        await screen.findByRole("menuitem", { name: /New page/i }),
+        within(menu).getByRole("menuitem", { name: /Upload files/i }),
       ).toBeInTheDocument();
-      expect(
-        screen.getByRole("menuitem", { name: /Upload a file/i }),
-      ).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("menuitem", { name: /New folder/i }));
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /New folder/i }),
+      );
 
       const createDialog = await screen.findByRole("dialog", {
         name: "New folder",
@@ -440,7 +379,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("row-only Editor on another person's My Artifacts folder sees NO Rename/Move/Share/Trash/New/Move-to-folder controls", async () => {
-      enableFolders({ flags: { "library.dnd_context_menu": false } });
+      enableFolders();
       const sharedFolderId = "FldSharedRowOnly1";
       server.use(
         http.get(`*${R.folder(sharedFolderId)}`, () =>
@@ -521,53 +460,29 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(
         screen.queryByRole("button", { name: /^New$/i }),
       ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "Actions for Nested Notes" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "Actions for Shared Doc" }),
-      ).not.toBeInTheDocument();
-    });
-
-    it("immediately unmounts open FolderNameDialog and hides Share inherited rows on live folders.enabled true -> false transition", async () => {
-      enableFolders();
-      mount("/");
-
-      await screen.findByRole("heading", { level: 1, name: "Library" });
+      // FolderChip and LibraryItems always mount the GA Actions trigger (Open / Copy link),
+      // so verify that no privileged management items are offered.
       fireEvent.click(
-        await screen.findByRole("button", { name: /New folder/i }),
+        screen.getByRole("button", { name: "Actions for Nested Notes" }),
       );
-      await screen.findByRole("dialog", { name: "New folder" });
-
-      // Flip folders.enabled -> false mid-session.
-      server.use(
-        ...createHandlers({
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
-        }),
+      await screen.findByRole("menu");
+      for (const name of [
+        /New subfolder/i,
+        /Rename/i,
+        /Move/i,
+        /Merge/i,
+        /Share/i,
+        /Move to trash/i,
+      ]) {
+        expect(screen.queryByRole("menuitem", { name })).toBeNull();
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: "Actions for Shared Doc" }),
       );
-      await lastClient.invalidateQueries({ queryKey: ["me"] });
-
-      await waitFor(() => {
-        expect(
-          screen.queryByRole("dialog", { name: "New folder" }),
-        ).not.toBeInTheDocument();
-      });
-
-      // Now test Share panel inherited rows disappearing on true -> false flip.
-      enableFolders();
-      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
-      await screen.findByText("from Q4 Launch");
-
-      server.use(
-        ...createHandlers({
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
-        }),
-      );
-      await lastClient.invalidateQueries({ queryKey: ["me"] });
-
-      await waitFor(() => {
-        expect(screen.queryByText("from Q4 Launch")).not.toBeInTheDocument();
-      });
+      await screen.findByRole("menu");
+      for (const name of [/Move to folder/i, /Share/i, /Archive/i, /Delete/i]) {
+        expect(screen.queryByRole("menuitem", { name })).toBeNull();
+      }
     });
 
     it("shows explicit error with Retry in FolderShareDialog and Share panel when inherited shares fail, and paginates with Load more", async () => {
@@ -738,7 +653,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).toBeEnabled();
     });
 
-    it("cancels scheduled folder query retries when folders.enabled flips false mid-session", async () => {
+    it("cancels scheduled folder query retries when /me loses authentication mid-session", async () => {
       vi.useFakeTimers();
       try {
         let fetches = 0;
@@ -780,7 +695,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         };
         qc.setQueryData(qk.me, {
           ...baseMe,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+          flags: { ...DEFAULT_RUNTIME_FLAGS },
         });
 
         function Probe() {
@@ -797,12 +712,9 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         await firstFetch;
         expect(fetches).toBe(1);
 
-        // Flip folders.enabled off before the retry timer fires.
+        // Clear /me session (sign-out / 401) before the retry timer fires.
         act(() => {
-          qc.setQueryData(qk.me, {
-            ...baseMe,
-            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
-          });
+          qc.setQueryData(qk.me, null);
         });
 
         // Advance well past retryDelay; zero additional /api/v1/folders fetches may occur.
@@ -816,10 +728,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("shows Move to folder and New folder for plan-capped personal owner, hides Move to folder on sealed pages", async () => {
-      enableFolders({
-        hosted: true,
-        flags: { "library.dnd_context_menu": false },
-      });
+      enableFolders({ hosted: true });
       const sealedArt = {
         ...arts[0],
         id: "ArtSealed0000001",
@@ -871,7 +780,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         ),
       );
       mount("/");
-      openDropdown(
+      fireEvent.click(
         await screen.findByRole("button", { name: "Actions for Memory Note" }),
       );
       await screen.findByRole("menuitem", { name: "Delete" });
@@ -880,6 +789,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).not.toBeInTheDocument();
 
       // Case 2: plan-capped personal owner -> New folder at personal root AND Move to folder are shown.
+      cleanup();
       const planMe = (
         m: Parameters<NonNullable<Parameters<typeof mountHosted>[2]>>[0],
       ) => ({
@@ -887,11 +797,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         auth: m.auth
           ? { ...m.auth, readOnly: true, cap: "plan" as const }
           : m.auth,
-        flags: {
-          ...m.flags,
-          "folders.enabled": true,
-          "library.dnd_context_menu": false,
-        },
       });
       const cappedPersonalForMe = (userId: string) => ({
         ...cappedPersonalArt,
@@ -925,11 +830,12 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         name: "Actions for Plan Capped Personal Page",
       });
       await screen.findByRole("button", { name: /New folder/i });
-      openDropdown(cappedActions);
+      fireEvent.click(cappedActions);
       await screen.findByRole("menuitem", { name: "Move to folder…" });
 
       // Plan-capped manager in a shared space -> New folder is hidden.
       expect(sharedSpaceId).toBeTruthy();
+      cleanup();
       mountHosted(`/?space=${sharedSpaceId}`, true, planMe, [
         http.get(`*${R.artifacts}`, () =>
           HttpResponse.json({ items: [], nextCursor: null }),
@@ -1273,7 +1179,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         auth: { readOnly: false, cap: null },
         personalSpaceId: "usr_demo",
         spaces: [],
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        flags: { ...DEFAULT_RUNTIME_FLAGS },
       });
 
       function DualObservers({
@@ -1395,17 +1301,14 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(firstAttempts).toBe(1);
     });
 
-    it("hides the empty-space banner when folders.enabled is true and the space has top-level folders", async () => {
+    it("hides the empty-space banner when the space has top-level folders", async () => {
       let personalId = "";
       mountHosted(
         "/",
         true,
         (m) => {
           personalId = m.personalSpaceId ?? m.user.id;
-          return {
-            ...m,
-            flags: { ...m.flags, "folders.enabled": true },
-          };
+          return m;
         },
         [
           http.get(`*${R.artifacts}`, () =>
@@ -1434,37 +1337,29 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
 
       // Navigate into Personal space explicitly where "Only you can see what's here" would appear if empty.
       await waitFor(() => expect(personalId).toBeTruthy());
-      mountHosted(
-        `/?space=${personalId}`,
-        true,
-        (m) => ({
-          ...m,
-          flags: { ...m.flags, "folders.enabled": true },
-        }),
-        [
-          http.get(`*${R.artifacts}`, () =>
-            HttpResponse.json({ items: [], nextCursor: null }),
-          ),
-          http.get(`*${R.folders}`, () =>
-            HttpResponse.json({
-              items: [
-                {
-                  id: "FldSharedTop0001",
-                  spaceId: personalId,
-                  parentId: null,
-                  name: "Shared Folder",
-                  kind: "normal",
-                  depth: 1,
-                  createdAt: new Date().toISOString(),
-                  updatedAt: new Date().toISOString(),
-                  deletedAt: null,
-                },
-              ],
-              nextCursor: null,
-            }),
-          ),
-        ],
-      );
+      mountHosted(`/?space=${personalId}`, true, undefined, [
+        http.get(`*${R.artifacts}`, () =>
+          HttpResponse.json({ items: [], nextCursor: null }),
+        ),
+        http.get(`*${R.folders}`, () =>
+          HttpResponse.json({
+            items: [
+              {
+                id: "FldSharedTop0001",
+                spaceId: personalId,
+                parentId: null,
+                name: "Shared Folder",
+                kind: "normal",
+                depth: 1,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            nextCursor: null,
+          }),
+        ),
+      ]);
 
       const main = await screen.findByRole("main");
       await within(main).findByRole("link", { name: "Shared Folder" });
@@ -1629,16 +1524,12 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       localStorage.removeItem(LIBRARY_VIEW_KEY);
     });
 
-    it("honors ?view=list query param over default grid and works when library.header_v2 is ON", async () => {
+    it("honors ?view=list query param over default grid", async () => {
       localStorage.removeItem(LIBRARY_VIEW_KEY);
       server.use(
         ...createHandlers({
           hosted: false,
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            "folders.enabled": true,
-            "library.header_v2": true,
-          },
+          seedFolders: true,
         }),
       );
       mount("/f/FldQ4Launch00001?view=list");
@@ -1708,7 +1599,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("#4193: renders compact 38px subfolder chips with size-6 overflow menu and long-name truncation matching Library", async () => {
-      enableFolders({ flags: { "library.dnd_context_menu": false } });
+      enableFolders();
       server.use(
         http.get(`*${R.folderChildren("FldQ4Launch00001")}`, () =>
           HttpResponse.json({
@@ -1776,19 +1667,16 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       });
       expect(longLink.querySelector("span")?.className).toContain("truncate");
 
-      // Editable subfolder chip keeps compact size-6 ghost overflow menu; sealed omits it.
+      // Editable subfolder chip keeps compact size-6 ghost overflow menu; sealed offers no management actions.
       const menuBtn = within(chip).getByRole("button", {
         name: "Actions for M3 Specs",
       });
       expect(menuBtn.className).toContain("size-6");
-      expect(
-        within(list).queryByRole("button", { name: "Actions for Memory" }),
-      ).not.toBeInTheDocument();
 
       // Clicking overflow menu opens Rename/Move/Merge/Share/Trash actions.
-      openDropdown(menuBtn);
+      fireEvent.click(menuBtn);
       expect(
-        await screen.findByRole("menuitem", { name: "Rename" }),
+        await screen.findByRole("menuitem", { name: "Rename…" }),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("menuitem", { name: "Move…" }),
@@ -1802,6 +1690,11 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(
         screen.getByRole("menuitem", { name: "Move to trash" }),
       ).toBeInTheDocument();
+
+      // Sealed subfolder omits overflow button.
+      expect(
+        within(list).queryByRole("button", { name: "Actions for Memory" }),
+      ).not.toBeInTheDocument();
     });
 
     it("#4193: folds Select inline into FolderView header with zero extra row at rest and toggles Done + Selection actions bar", async () => {
@@ -1986,22 +1879,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       fireEvent.keyDown(rowCheckbox, { key: "Enter" });
       expect(within(bar).getByText("0 selected")).toBeInTheDocument();
       expect(firstRow).not.toHaveAttribute("data-selected");
-    });
-
-    it("#4193: root Library selection bar remains untouched (no Folder View bar class, ml-auto Cancel, or outlined Delete)", async () => {
-      // The legacy root bar; v2's outlined Delete is #4252 P3 in library-header-v2.test.tsx.
-      enableFolders({ flags: { "library.header_v2": false } });
-      mount("/");
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
-      const bar = screen.getByRole("group", { name: "Selection actions" });
-      expect(bar.className).not.toContain("libv2-folder-sel-bar");
-      expect(
-        within(bar).getByRole("button", { name: "Delete" }).className,
-      ).not.toContain("libv2-btn-danger-outline");
-      expect(
-        within(bar).getByRole("button", { name: "Cancel" }).className,
-      ).not.toContain("ml-auto");
     });
 
     it("#4193: hides inline Select button when folder has no manageable pages", async () => {
@@ -2303,7 +2180,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).toBeInTheDocument();
     });
 
-    it("#4198 / #4223: /search?q=...&folderId=... supports folder scope chip when folders.enabled is on and ignores folderId when off", async () => {
+    it("#4198 / #4223: /search?q=...&folderId=... supports folder scope chip and removes it on click", async () => {
       enableFolders();
       const router = mount("/search?q=Meeting&folderId=FldQ4Launch00001");
       expect(
@@ -2329,40 +2206,6 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(document.querySelector("[data-scope-chip]")).toBeNull();
     });
 
-    it("#4198 / #4223: /search?q=...&folderId=... and /f/:folderId fail closed with zero folder chip or folder requests when folders.enabled is off", async () => {
-      pinFoldersOff();
-      const folderCalls: string[] = [];
-      const searchCalls: string[] = [];
-      server.events.on("request:start", ({ request }) => {
-        if (request.url.includes("/api/v1/folders"))
-          folderCalls.push(request.url);
-        if (request.url.includes("/api/v1/search"))
-          searchCalls.push(request.url);
-      });
-      mount("/search?q=Meeting&folderId=FldQ4Launch00001");
-      expect(
-        await screen.findByRole("heading", {
-          level: 1,
-          name: "Page not found",
-        }),
-      ).toBeInTheDocument();
-      expect(document.querySelector("[data-folder-scope-chip]")).toBeNull();
-      expect(document.querySelector("[data-scope-chip]")).toBeNull();
-      expect(folderCalls).toEqual([]);
-      expect(searchCalls).toEqual([]);
-
-      cleanup();
-      mount("/f/FldQ4Launch00001");
-      expect(
-        await screen.findByRole("heading", {
-          level: 1,
-          name: "Page not found",
-        }),
-      ).toBeInTheDocument();
-      expect(document.querySelector("[data-scope-chip]")).toBeNull();
-      expect(folderCalls).toEqual([]);
-    });
-
     it("#4223: Backspace in an empty folder-scoped /search box returns to Library unscoped and focused", async () => {
       enableFolders();
       const router = mount("/search?folderId=FldQ4Launch00001");
@@ -2382,41 +2225,3 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
   });
 });
-
-it.each([false, true])(
-  "legacy folder New page respects docs.enabled=%s even when server Docs capability is on",
-  async (enabled) => {
-    server.use(
-      ...createHandlers({
-        docs: "on",
-        flags: {
-          ...DEFAULT_RUNTIME_FLAGS,
-          "folders.enabled": true,
-          "library.header_v2": false,
-          "docs.enabled": enabled,
-        },
-      }),
-    );
-    const postCalls = calls("POST");
-    const pick = vi.spyOn(HTMLInputElement.prototype, "click");
-    try {
-      mount("/f/FldQ4Launch00001");
-      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
-      openDropdown(screen.getByRole("button", { name: /^New$/i }));
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: /New page/i }),
-      );
-      if (enabled) {
-        await waitFor(() =>
-          expect(postCalls.some((c) => c.path === R.artifacts)).toBe(true),
-        );
-        expect(pick).not.toHaveBeenCalled();
-      } else {
-        expect(pick).toHaveBeenCalledOnce();
-        expect(postCalls.some((c) => c.path === R.artifacts)).toBe(false);
-      }
-    } finally {
-      pick.mockRestore();
-    }
-  },
-);

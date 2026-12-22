@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { BUS_CMD } from "@oa/bus-protocol";
+import type { ScanCommand } from "./commands/scan.ts";
 import { parseSshTargets } from "./commands/ssh-install.ts";
 
 export type Harness =
@@ -11,6 +12,7 @@ export type Harness =
   | "freehand"
   | "t3code"
   | "kimi-work"
+  | "kimi-code"
   | "gemini-cli";
 export type Command = (
   | {
@@ -48,6 +50,7 @@ export type Command = (
   | { cmd: "freehand-hello" }
   | { cmd: "agy-watch" }
   | { cmd: "waiting-hook" }
+  | { cmd: "hook"; harness: "kimi-code" }
   | {
       cmd: "mcp-proxy";
       hub: string;
@@ -111,6 +114,7 @@ export type Command = (
       label?: string;
       keyFile?: string;
     }
+  | ScanCommand
   | { cmd: "version" }
   | { cmd: "help" }
 ) & {
@@ -136,6 +140,7 @@ const COMMANDS = new Set([
   "freehand-hello",
   "agy-watch",
   "waiting-hook",
+  "hook",
   "mcp-proxy",
   "status",
   "logs",
@@ -154,6 +159,7 @@ const COMMANDS = new Set([
   "menubar",
   "stream",
   "keys",
+  "scan",
   "version",
 ]);
 const HARNESSES = [
@@ -165,6 +171,7 @@ const HARNESSES = [
   "freehand",
   "t3code",
   "kimi-work",
+  "kimi-code",
   "gemini-cli",
 ];
 const GLOBAL_USAGE = `usage: ${BUS_CMD} global <add|rm> <dir>, or global list`;
@@ -174,6 +181,7 @@ const RULES_USAGE = `usage: ${BUS_CMD} rules codex-hook`;
 const AUTO_UPDATE_USAGE = `usage: ${BUS_CMD} auto-update <off|on|status>`;
 const KEYS_USAGE = `usage: ${BUS_CMD} keys create --scope stream --name <stream> [--label <text>] [--key-file <file>]`;
 const STREAM_USAGE = `usage: ${BUS_CMD} stream <name> --run "<command>" [--allow-action <id>=<command>]... [--allow-config <file>] [--key-file <file>] [--instance <url>]`;
+const SCAN_USAGE = `usage: ${BUS_CMD} scan --artifacts [dir] or ${BUS_CMD} scan --memories [--since 90d]`;
 const MENUBAR_USAGE = `usage: ${BUS_CMD} menubar <on|off|status|run>`;
 const NAMESPACE_USAGE = `usage: ${BUS_CMD} namespace approve [dir], namespace revoke <dir>, or namespace list`;
 /** Flags every command takes. */
@@ -215,6 +223,15 @@ const FLAGS: Record<string, string[]> = {
   menubar: [],
   stream: ["run", "allow-action", "allow-config", "key-file", "instance"],
   keys: ["scope", "name", "label", "key-file"],
+  scan: [
+    "artifacts",
+    "memories",
+    "since",
+    "workspace",
+    "out",
+    "max-files",
+    "json",
+  ],
 };
 
 export { main } from "./main.ts";
@@ -223,8 +240,12 @@ export function parse(argv: string[]): Command {
   // Help wins over everything else on the line, even a flag parseArgs would refuse.
   const end = argv.indexOf("--");
   const own = end === -1 ? argv : argv.slice(0, end);
-  if (own.includes("--help") || own.includes("-h") || argv[0] === "help")
-    return { cmd: "help", noColor: own.includes("--no-color") };
+  const help =
+    own.includes("--help") || own.includes("-h") || argv[0] === "help";
+  // scan explains its own flags (#5643).
+  if (help && (own[0] === "scan" || (own[0] === "help" && own[1] === "scan")))
+    return { cmd: "scan", mode: "help", noColor: own.includes("--no-color") };
+  if (help) return { cmd: "help", noColor: own.includes("--no-color") };
   // Flags may come before or after the subcommand: it is the first positional.
   const { values, positionals, tokens } = parseArgs({
     args: argv,
@@ -246,6 +267,12 @@ export function parse(argv: string[]): Command {
       "key-file": { type: "string" },
       scope: { type: "string" },
       label: { type: "string" },
+      artifacts: { type: "boolean", default: false },
+      memories: { type: "boolean", default: false },
+      since: { type: "string" },
+      workspace: { type: "string" },
+      out: { type: "string" },
+      "max-files": { type: "string" },
       "allow-config": { type: "string" },
       "allow-action": { type: "string", multiple: true },
       "no-open": { type: "boolean", default: false },
@@ -294,7 +321,7 @@ export function parse(argv: string[]): Command {
         : 0;
   if (cmd === "mcp" && rest.length === 0)
     throw new Error(
-      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|gemini-cli|open-artifacts>`,
+      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|kimi-code|gemini-cli|open-artifacts>`,
     );
   if (cmd === "add" && rest.length === 0)
     throw new Error(`usage: ${BUS_CMD} add <address> [--name <name>]`);
@@ -346,6 +373,11 @@ export function parse(argv: string[]): Command {
     if (rest[1] !== undefined)
       throw new Error(`unexpected argument: ${rest[1]}`);
   }
+  if (cmd === "scan") {
+    const max = values.artifacts ? 1 : 0;
+    if (rest[max] !== undefined)
+      throw new Error(`unexpected argument: ${rest[max]}`);
+  }
   if (cmd === "keys") {
     if (rest[0] !== "create" || values.scope === undefined || !values.name)
       throw new Error(KEYS_USAGE);
@@ -368,7 +400,9 @@ export function parse(argv: string[]): Command {
     cmd === "auto-update" ||
     cmd === "stream" ||
     cmd === "keys" ||
-    cmd === "menubar"
+    cmd === "scan" ||
+    cmd === "menubar" ||
+    cmd === "hook"
       ? undefined
       : rest[takes];
   if (extra !== undefined) throw new Error(`unexpected argument: ${extra}`);
@@ -480,6 +514,12 @@ type Values = {
   json: boolean;
   purge: boolean;
   "allow-failed": boolean;
+  artifacts: boolean;
+  memories: boolean;
+  since?: string;
+  workspace?: string;
+  out?: string;
+  "max-files"?: string;
 };
 
 function route(cmd: string, values: Values, positionals: string[]) {
@@ -521,6 +561,10 @@ function route(cmd: string, values: Values, positionals: string[]) {
         cmd,
         ...(values.instance ? { hub: values.instance } : {}),
       };
+    case "hook":
+      if (positionals.length !== 1 || positionals[0] !== "kimi-code")
+        throw new Error(`usage: ${BUS_CMD} hook kimi-code`);
+      return { cmd, harness: "kimi-code" };
     case "mcp": {
       const harness = positionals[0] ?? "";
       if (harness === "open-artifacts") {
@@ -541,7 +585,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
         );
       if (!HARNESSES.includes(harness))
         throw new Error(
-          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|gemini-cli|open-artifacts|open-artifacts-memory>`,
+          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|kimi-code|gemini-cli|open-artifacts|open-artifacts-memory>`,
         );
       return { cmd, harness: harness as Harness };
     }
@@ -593,6 +637,8 @@ function route(cmd: string, values: Values, positionals: string[]) {
         dirs: [a, b],
       };
     }
+    case "scan":
+      return scanCommand(values, positionals[0]);
     case "keys":
       return {
         cmd,
@@ -664,6 +710,35 @@ function route(cmd: string, values: Values, positionals: string[]) {
     default:
       throw new Error(`unknown command: ${cmd}`);
   }
+}
+
+/** A whole number from 1 to `most`; the flag's usage when it is not. */
+function whole(value: string, most: number): number {
+  const n = /^[1-9]\d{0,5}$/.test(value) ? Number(value) : 0;
+  if (!n || n > most) throw new Error(SCAN_USAGE);
+  return n;
+}
+
+/** Exactly one of --artifacts and --memories, each with its own flags. */
+function scanCommand(v: Values, dir: string | undefined) {
+  const memoryOnly = v.since !== undefined || v.workspace !== undefined;
+  if (v.artifacts === v.memories) throw new Error(SCAN_USAGE);
+  if (v.artifacts ? memoryOnly : v["max-files"] !== undefined)
+    throw new Error(SCAN_USAGE);
+  return {
+    cmd: "scan" as const,
+    mode: v.artifacts ? ("artifacts" as const) : ("memories" as const),
+    ...(dir !== undefined ? { dir } : {}),
+    ...(v.workspace ? { workspace: v.workspace } : {}),
+    ...(v.since !== undefined
+      ? { sinceDays: whole(v.since.replace(/d$/, ""), 365) }
+      : {}),
+    ...(v["max-files"] !== undefined
+      ? { maxFiles: whole(v["max-files"], 5000) }
+      : {}),
+    ...(v.out ? { out: v.out } : {}),
+    ...(v.json ? { json: true } : {}),
+  };
 }
 
 /** At most one of --habits, --no-habits, --show-habits. */

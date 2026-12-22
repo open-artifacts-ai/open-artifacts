@@ -9,7 +9,7 @@ import {
   type Caller,
   planRefusal,
 } from "../auth/authz.js";
-import { can } from "../auth/policy.js";
+import { can, isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
@@ -47,7 +47,7 @@ export async function applyLivePresentationAction(
   const r = await accessLevel(env, who, artifactId);
   if (!r) throw new ApiError("not_found", "Not found");
   const canCtx = accessCtx(who, r);
-  if (!can(r.level, "publish", canCtx)) {
+  if (isGuestRole(who.user.role) || !can(r.level, "publish", canCtx)) {
     const refusal = planRefusal(who, r.level, "publish", canCtx);
     if (refusal) throw refusal;
     throw new ApiError(

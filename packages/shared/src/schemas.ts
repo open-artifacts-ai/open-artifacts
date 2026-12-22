@@ -212,8 +212,9 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
     /**
      * #4263: optional idempotency key for imports, unique per owner. A publish
      * with a key the owner already used publishes a new version of that
-     * artifact instead of creating another. While `artifacts.react_runtime`
-     * is off it is refused with a clean error.
+     * artifact instead of creating another. Refused with a clean error unless
+     * `artifacts.react_runtime` or `onboarding.context_bootstrap` is on. A
+     * `local:` key (#5643) never changes an existing page's settings or place.
      */
     importKey: z.string().min(1).max(200).optional(),
     title: z.string().trim().min(1).max(200).optional(),
@@ -253,15 +254,13 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
     folderId: z.string().optional(),
     /**
      * #1499 Slice 2A: slash-separated path of an existing non-sealed folder
-     * (e.g. "Engineering/RFCs") in the target space. Create only; ignored/404
-     * when `folders.enabled` is off. Never resolves sealed folders.
+     * (e.g. "Engineering/RFCs") in the target space. Create only. Never resolves sealed folders.
      */
     folderPath: z.string().max(500).optional(),
     /**
-     * #1499 Slice 2A: when true on create (without folderId/folderPath) and
-     * `folders.enabled` is on, automatically file into the best-matching
-     * non-sealed folder in the target space when confidence is sufficient.
-     * Strictly never files into sealed folders.
+     * #1499 Slice 2A: when true on create (without folderId/folderPath),
+     * automatically file into the best-matching non-sealed folder in the target
+     * space when confidence is sufficient. Strictly never files into sealed folders.
      */
     autoFile: z.boolean().optional(),
     /**
@@ -438,6 +437,8 @@ export const PageAgentSchema = z.object({
   for: z.string(),
   /** The caller's own agent. */
   me: z.boolean(),
+  /** #5424: true for the built-in hosted @Assistant agent. */
+  hosted: z.literal(true).optional(),
   /** #3452: live holder's bus-link face (absent on older servers; false when vacant or unlinked). */
   linked: z.boolean().optional(),
   /** #3452: live holder's product ("Claude Code", "Codex"...); absent when unknown or unlinked. */
@@ -531,7 +532,7 @@ export const ArtifactSummarySchema = z.object({
   slug: z.string().optional(),
   /** #3997: slugged artifact path `/@<handle>/<slug>` when owner has a handle and artifacts.slug_urls is on. */
   slugUrl: z.string().optional(),
-  /** #1499 Slice 2A: the page's live folder (rule 10: only when folders.enabled is on and caller has folder access). */
+  /** #1499 Slice 2A: the page's live folder (rule 10: only when caller has folder access). */
   folder: FolderSummarySchema.optional(),
   /** #1499 Slice 2A: visible folder breadcrumb from the highest folder the caller can open down to `folder`. */
   folderBreadcrumb: z.array(FolderSummarySchema).optional(),
@@ -2255,7 +2256,7 @@ export const UploadCreateInputSchema = z.strictObject({
   label: z.string().trim().min(1).max(200).optional(),
   path: z.string(),
   /** Exact byte size the PUT must match. Omit it and the server measures the bytes at PUT (up to 25 MB). */
-  size: z.number().int().positive().optional(),
+  size: z.number().int().min(1).optional(),
   contentType: z.string().optional(),
   sha256: z
     .string()
@@ -2483,7 +2484,18 @@ export type ArtifactEventBy = z.infer<typeof ArtifactEventBySchema>;
  *   first: a sooner reconnect is refused the same way.
  * Sockets also close with 4408 near the signed-URL TTL: reconnect.
  */
+// Ephemeral, private to the summoner. Never persist as part of a comment.
+export const AssistantCreditDenialSchema = z.strictObject({
+  type: z.literal("assistant_credit_denial"),
+  recipientId: IdSchema,
+  threadId: IdSchema,
+  triggerId: IdSchema,
+  replyId: IdSchema,
+});
+export type AssistantCreditDenial = z.infer<typeof AssistantCreditDenialSchema>;
+
 export const ArtifactEventSchema = z.discriminatedUnion("type", [
+  AssistantCreditDenialSchema,
   z.strictObject({ type: z.literal("agent_run"), run: AgentReceiptSchema }),
   z.object({
     type: z.literal("hello"),
@@ -2749,9 +2761,9 @@ export const EditDocBodySchema = z.strictObject({
   ops: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
   expectedVersion: z.number().int().min(1).optional(),
   /**
-   * #4142: when true (gated behind Quonfig `docs.suggesting_and_ask_bar`),
-   * writes tracked `suggestionInsert` / `suggestionDelete` marks instead of
-   * direct edits and creates paired Comments sidebar cards for Accept / Reject.
+   * #4142: when true, writes tracked `suggestionInsert` / `suggestionDelete`
+   * marks instead of direct edits and creates paired Comments sidebar cards
+   * for Accept / Reject.
    */
   suggest: z.boolean().optional(),
 });

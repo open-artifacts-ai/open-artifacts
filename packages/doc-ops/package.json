@@ -8,6 +8,7 @@
     "node": ">=22"
   },
   "exports": {
+    "./constants": "./src/constants.ts",
     ".": {
       "types": "./src/index.ts",
       "workerd": "./src/index.ts",

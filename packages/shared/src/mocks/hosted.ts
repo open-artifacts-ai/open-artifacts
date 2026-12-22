@@ -192,12 +192,13 @@ export type HostedMockOptions = {
   heldUnreadable?: boolean;
   /**
    * Parity 2: seed this many guests, each holding an editor share on the
-   * caller's "Landing page" (default 0). With selfHosted on an Access-only
-   * install (`mode` defaults to "access" when this or guestOwners is set),
-   * the caller (any non-guest) sees Me.notices.guestShares for artifacts they
-   * own (at most 50 items, `more` past that) until POST
-   * R.noticeDismiss("guest_shares") (per user), and the uncapped owner sees
-   * Me.notices.guestSummary (counts only) until R.noticeDismiss("guest_summary").
+   * caller's "Landing page" (default 0). On an Access-only install where
+   * guestsReadOnly is on (`mode` defaults to "access" when this or guestOwners
+   * is set; omitted when `selfHosted` is true), the caller (any non-guest)
+   * sees Me.notices.guestShares for artifacts they own (at most 50 items,
+   * `more` past that) until POST R.noticeDismiss("guest_shares") (per user),
+   * and the uncapped owner sees Me.notices.guestSummary (counts only) until
+   * R.noticeDismiss("guest_summary").
    */
   guestShares?: number;
   /**
@@ -228,7 +229,7 @@ export type HostedMockOptions = {
    * does (the highest word wins; a commenter reads as a viewer for the level).
    */
   folderShares?: Record<string, Share[]>;
-  /** Extra FEATURES flags beyond the defaults (spaces, content_revocation, usage_off, plus the sync flag). guests_read_only is ignored: it is reported from the sign-in config (on for every install). */
+  /** Extra FEATURES flags beyond the defaults (spaces, content_revocation, usage_off, plus the sync flag). guests_read_only is ignored: it is reported from the sign-in config (hosted installs only). */
   features?: FeatureFlag[];
 };
 
@@ -859,8 +860,8 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     (me.user.role !== "owner" || cap() !== null);
   const findSpace = (id: unknown) => spaces.find((s) => s.id === id);
   const memberOf = (id: string) => members.find((m) => m.id === id);
-  /** guests_read_only: authConfig.guestsReadOnly, true on every install (parity 2). */
-  const guestsReadOnly = () => true;
+  /** guests_read_only: authConfig.guestsReadOnly, true on hosted installs only (false self-hosted). */
+  const guestsReadOnly = () => !o.selfHosted;
   const restrictionOf = (userId: string) => {
     const gs = restricted
       .filter((g) => groupMembers.get(g.groupId)?.includes(userId))
@@ -1228,8 +1229,10 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
       cap: myCap,
       expiresAt: me.auth?.expiresAt ?? "2026-12-31T00:00:00.000Z",
     };
-    // Parity 2: guest notices, Access-only self-host installs, computed live.
-    const accessOnly = !!o.selfHosted && mode === "access";
+    // Parity 2: guest notices only emit when guests are read-only on an
+    // Access-only install (never on self-hosted installs, where guests with
+    // Editor access can edit directly).
+    const accessOnly = guestsReadOnly() && mode === "access";
     const guestShares =
       accessOnly && me.user.role !== "guest" && !sharesDismissed.has(me.user.id)
         ? guestSharesNotice()

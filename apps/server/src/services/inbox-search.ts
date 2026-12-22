@@ -56,7 +56,6 @@ import {
   DECISION_HISTORY_LIMIT,
   listMyDecisionsWithLegacy,
 } from "./decisions.js";
-import { isFoldersEnabled } from "./folders.js";
 import { inboxOf, machineFailures } from "./inbox.js";
 import {
   runBounded,
@@ -72,7 +71,6 @@ type SearchOpts = {
   systemAsks?: SystemInboxAccess;
   excludeMemory?: boolean;
   permalinks?: boolean;
-  foldersEnabled?: boolean;
   /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
   onThreadLoader?: (
     phase: "after_phase1" | "after_phase2",
@@ -1145,7 +1143,6 @@ async function gatherInboxCandidates(
   scope: InboxSearchScope,
   opts: SearchOpts & { includeSnoozed?: boolean },
   nowMs: number,
-  foldersEnabled: boolean,
   outsider: boolean,
   filterBatch: (
     batch: CandidateItem[],
@@ -1312,7 +1309,6 @@ async function gatherInboxCandidates(
       caller,
       raw,
       opts,
-      foldersEnabled,
       outsider,
       resolveAgentState,
     );
@@ -1345,12 +1341,10 @@ async function enrichInboxCandidates(
   caller: MeCaller,
   raw: RawCandidate[],
   opts: SearchOpts,
-  foldersEnabled: boolean,
   outsider: boolean,
   resolveAgentState: boolean,
 ): Promise<CandidateItem[]> {
-  // Batch ACL-checked visible folder resolution (only when folders.enabled is on)
-  // and caller-own live-agent lookup.
+  // Batch ACL-checked visible folder resolution and caller-own live-agent lookup.
   const artifactIds: string[] = [];
   const targets: PresenceTarget[] = [];
   const targetIndex = new Map<InboxItem, number>();
@@ -1368,7 +1362,7 @@ async function enrichInboxCandidates(
   }
 
   const [folderMap, presence, projectMap] = await Promise.all([
-    foldersEnabled && artifactIds.length > 0
+    artifactIds.length > 0
       ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
       : Promise.resolve(new Map<string, FolderRefs>()),
     agentPresenceOf(env, caller.user.id, targets),
@@ -1940,8 +1934,6 @@ export async function searchInbox(
   nowMs = Date.now(),
 ): Promise<InboxSearchResponse> {
   const parsed = parseInboxQuery(query.q);
-  const foldersEnabled =
-    opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const outsider = isOutsiderViewer(caller);
   const preFiltered = await gatherInboxCandidates(
     env,
@@ -1952,7 +1944,6 @@ export async function searchInbox(
       includeSnoozed: parsed.filters.is.includes("snoozed"),
     },
     nowMs,
-    foldersEnabled,
     outsider,
     (batch) =>
       batch.filter((c) =>
@@ -2374,15 +2365,6 @@ export async function inboxFacets(
   opts: SearchOpts = {},
   nowMs = Date.now(),
 ): Promise<InboxFacetsResponse> {
-  const foldersEnabled =
-    opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
-  if (query.kind === "folder" && !foldersEnabled) {
-    return {
-      kind: query.kind,
-      q: query.q,
-      facets: [],
-    };
-  }
   const outsider = isOutsiderViewer(caller);
   const needle = query.q.trim().toLowerCase();
 
@@ -2393,7 +2375,6 @@ export async function inboxFacets(
     query.scope,
     opts,
     nowMs,
-    foldersEnabled,
     outsider,
     (rawCandidates) => {
       if (query.kind === "page") {

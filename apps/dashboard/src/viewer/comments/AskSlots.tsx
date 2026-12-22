@@ -16,7 +16,6 @@ import {
   useAnswerAsk,
   useCommentErrorCtx,
 } from "../../api/comments";
-import { useFlag } from "../../api/useFlag";
 import type { AskSlotRect, ReportedAskSlot } from "../bridge";
 import { TXT } from "../ui";
 import { AuthorFace } from "./AuthorFace";
@@ -243,10 +242,10 @@ function askThread(s: AskSlot): { id: string; author: string } {
   return { id: s.threadId, author: s.author?.name ?? "An agent" };
 }
 
-function decisionText(s: AskSlot, includeOpenAnswer = false): string | null {
+function decisionText(s: AskSlot): string | null {
   const a = s.ask;
   if (a.signoffState === "ready") return "Everyone is Ready";
-  if ((!includeOpenAnswer && !a.closed) || !a.answer) return null;
+  if (!a.answer) return null;
   const words = textOf(a.answer);
   if (words) return words;
   const id = optionIdOf(a.answer);
@@ -263,7 +262,6 @@ function AskSlotCard({
   placement,
   frame,
   here,
-  phase2,
   inline = false,
   onOpenThread,
   onSize,
@@ -273,8 +271,6 @@ function AskSlotCard({
   frame: HTMLElement;
   /** True when the ask lives on this page. */
   here: boolean;
-  /** True when `asks.phase2` is enabled (answer-in-place on placed cards). */
-  phase2: boolean;
   inline?: boolean;
   /** Called before opening a same-page thread (e.g. to close a reference popup and return its trigger for dialog focus return). */
   onOpenThread?: () => HTMLElement | null | undefined;
@@ -315,7 +311,7 @@ function AskSlotCard({
     if (api.openThread) api.openThread(thread.id, { returnFocusTo });
     else api.onOpen(thread.id);
   };
-  const decided = decisionText(slot, phase2);
+  const decided = decisionText(slot);
   const home = slot.home;
   const who = slot.ask.to.some((a) => a.me) || slot.ask.role !== undefined;
   const from = `${thread.author} asks${askedWho(slot.ask.to, who)}`;
@@ -356,96 +352,6 @@ function AskSlotCard({
           ?.focus({ preventScroll: true }),
     );
   };
-
-  if (!phase2) {
-    // #3048 (flag off): an ask opens its thread in the comments; the card in
-    // the page is a summary that says one is there. Answering happens in the thread.
-    const body = (
-      <>
-        <span className={`block ${TXT} ${MUTED}`}>
-          {from}
-          {!here && (
-            <>
-              {" · from "}
-              <a
-                href={viewerPath(home.artifactId)}
-                target="_blank"
-                rel="noopener"
-                className="underline underline-offset-2"
-              >
-                {home.title} ↗
-              </a>
-            </>
-          )}
-        </span>
-        <span className={`block ${TXT} font-medium break-words`}>
-          {slot.ask.question}
-        </span>
-        {decided !== null && (
-          <span
-            data-ask-slot-decided=""
-            className={`block ${TXT} font-medium text-[var(--oa-success-fg)]`}
-          >
-            ✓ Decided: {decided}
-          </span>
-        )}
-        {here && decided === null && (
-          <span className={`block ${TXT} ${MUTED}`}>
-            Open the thread to answer.
-          </span>
-        )}
-      </>
-    );
-    return (
-      <div
-        ref={attach}
-        data-ask-slot={key}
-        data-oa-keep-selection=""
-        style={{
-          ...overlayStyle,
-          maxHeight: ASK_SLOT_H_MAX,
-        }}
-        className="absolute flex flex-col gap-1.5 overflow-y-auto"
-      >
-        <section
-          aria-label="Ask"
-          className="rounded-xl border border-border bg-card p-3 shadow-sm"
-        >
-          {here ? (
-            <button
-              type="button"
-              data-ask-slot-open=""
-              onClick={openInThread}
-              className="block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
-            >
-              {body}
-            </button>
-          ) : (
-            <>
-              {body}
-              <p className={`mb-0 ${TXT}`}>
-                <a
-                  href={`${viewerPath(home.artifactId)}?thread=${encodeURIComponent(slot.threadId)}`}
-                  target="_blank"
-                  rel="noopener"
-                  data-ask-slot-context=""
-                  className="underline underline-offset-2"
-                >
-                  See it in context
-                </a>
-              </p>
-            </>
-          )}
-        </section>
-        {slot.note && (
-          <p data-ask-slot-note="" className={`m-0 px-1 ${TXT} ${MUTED}`}>
-            Note from {slot.placer?.name ?? "someone"}, who put this here:{" "}
-            {slot.note}
-          </p>
-        )}
-      </div>
-    );
-  }
 
   // #2456 Phase 2 Slice A: answer-in-place on placed ask cards.
   const risky = requiresContextToAnswer(slot.ask);
@@ -771,7 +677,6 @@ function LiveAskSurface({
       slot={slot}
       frame={frame}
       here={slot.home.artifactId === artifactId}
-      phase2
       inline
       onOpenThread={
         list
@@ -823,7 +728,7 @@ function LiveAskSurface({
         <ol className="m-0 list-none p-0">
           {sorted.map((s, i) => {
             const id = identityOf(s);
-            const decision = decisionText(s, true);
+            const decision = decisionText(s);
             const mine = s.ask.to.some((a) => a.me) || !!s.ask.role;
             return (
               <li
@@ -910,7 +815,7 @@ function LiveAskSurface({
     );
   }
   const slot = rows.find((s) => s.key === marker.key);
-  const decided = slot && decisionText(slot, true);
+  const decided = slot && decisionText(slot);
   const withdrawn = !!slot?.ask.withdrawn;
   const disabled = !slot || withdrawn;
   const label = !slot
@@ -996,10 +901,10 @@ function LiveAskSurface({
  * #2426 B / #2456 Phase 2: the cards for the page's `[data-oa-ask]` slots,
  * drawn here over the frame, never inside the sandbox. A card exists only for a
  * key the frame reported and the server has an ask for; every other reported
- * key is told h 0 and closes up. Under `asks.phase2`, authorized addressees can
- * answer directly in place (respecting action-ask and passkey safeguards),
- * updating the single canonical ask on its home thread while keeping a context
- * link to the home page.
+ * key is told h 0 and closes up. Authorized addressees can answer directly in
+ * place (respecting action-ask and passkey safeguards), updating the single
+ * canonical ask on its home thread while keeping a context link to the home
+ * page.
  */
 export function AskSlots({
   frame,
@@ -1017,7 +922,6 @@ export function AskSlots({
   enabled?: boolean;
 }) {
   const reported = useSyncExternalStore(store.subscribe, store.snapshot);
-  const phase2 = useFlag("asks.phase2");
   const q = useAskSlots(artifactId, enabled && reported.some((r) => !r.kind));
   const settled = q.isSuccess || q.isError;
   const known = new Map(
@@ -1043,7 +947,7 @@ export function AskSlots({
       if (!r.kind && (!enabled || settled) && !known.has(r.key))
         sendRef.current(r.key, 0);
     }
-  }, [keys, knownKeys, settled, phase2, enabled]);
+  }, [keys, knownKeys, settled, enabled]);
   // A slot that is no longer known must be sendable again if it comes back.
   const stable = useRef(sendRef);
   stable.current = sendRef;
@@ -1078,7 +982,7 @@ export function AskSlots({
     >
       {reported.map((r) => {
         if (r.kind)
-          return enabled && phase2 ? (
+          return enabled ? (
             <LiveAskSurface
               key={JSON.stringify([
                 artifactId,
@@ -1107,7 +1011,6 @@ export function AskSlots({
             placement={{ marker: r, frame, store, onWheel }}
             frame={frame}
             here={s.home.artifactId === artifactId}
-            phase2={phase2}
             onSize={onSize}
           />
         ) : null;

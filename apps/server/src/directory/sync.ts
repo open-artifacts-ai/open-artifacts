@@ -20,7 +20,10 @@ import type { Env } from "../env.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
-import { setUserStatus } from "../services/members.js";
+import {
+  RELEASE_RESTRICTED_CREDITS,
+  setUserStatus,
+} from "../services/members.js";
 import { RESTRICTED_SYNC_CASE } from "../services/restriction.js";
 import { directoryMode } from "../services/spaces.js";
 import { testHold as testHoldImpl } from "../test-hooks/held.js";
@@ -1114,6 +1117,15 @@ export class SyncEngine {
     await this.storage.setAlarm(now);
   }
 
+  // Only an in-flight alarm needs this fence. Advancing the persistent
+  // reset epoch would discard holds and cursors when a tenant resumes.
+  private stopped = false;
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.dropToken();
+    await this.storage.deleteAlarm();
+  }
+
   /** Applies a reset(): clears runs, seen, holds, cursors and health. */
   private async applyReset(ep: number): Promise<void> {
     this.storage.transactionSync(() => {
@@ -1144,7 +1156,7 @@ export class SyncEngine {
   private ep = 0;
   /** No reset() ran since this alarm started. */
   private fresh(): boolean {
-    return (this.get<number>("epoch") ?? 0) === this.ep;
+    return !this.stopped && (this.get<number>("epoch") ?? 0) === this.ep;
   }
   /** This alarm's clock. */
   private now = 0;
@@ -1179,7 +1191,7 @@ export class SyncEngine {
       } catch (e) {
         logError("directory_thaw_revoke", e);
       }
-      if (next !== null)
+      if (next !== null && this.fresh())
         await this.storage
           .setAlarm(next)
           .catch((e) => logError("directory_sync_rearm", e));
@@ -1188,6 +1200,7 @@ export class SyncEngine {
 
   /** The alarm's work; resolves to when the next alarm is due (null: none). */
   private async tick(now: number): Promise<number | null> {
+    this.stopped = false;
     this.ep = this.get<number>("epoch") ?? 0;
     this.now = now;
     if (this.ep > (this.get<number>("epoch.applied") ?? 0)) {
@@ -1397,6 +1410,7 @@ export class SyncEngine {
     if (!selfMints(this.env, client))
       throw new TransportError("broker_unavailable");
     const token = await client.accessToken(sealed);
+    this.guard();
     this.box.tok = { token, exp: now + TOKEN_TTL_MS, for: tokenFor(b) };
     return token;
   }
@@ -2200,13 +2214,14 @@ export class SyncEngine {
   private async recomputeRestricted(run: Run, now: number) {
     this.guard();
     await this.liftsPaused(run, now);
-    const { results } = await stmt(this.env.DB, RESTRICTED_ALL)
-      .bind(
+    const [{ results }] = await this.env.DB.batch<{ id: string; r: number }>([
+      stmt(this.env.DB, RESTRICTED_ALL).bind(
         JSON.stringify(run.read ?? []),
         Number.MAX_SAFE_INTEGER,
         CREATED_SKEW_MS,
-      )
-      .all<{ id: string; r: number }>();
+      ),
+      stmt(this.env.DB, RELEASE_RESTRICTED_CREDITS),
+    ]);
     const capped = results.filter((x) => x.r === 1).map((x) => x.id);
     if (results.length)
       logInfo("directory_restricted_recomputed", {

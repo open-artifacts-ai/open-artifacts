@@ -498,27 +498,5 @@
     .field input {
       font-size: 16px;
     }
-    button,
-    .field.flex,
-    nav a,
-    .link,
-    .section a,
-    .pop select {
-      min-height: 44px;
-    }
-    .icon,
-    .field .icon {
-      min-height: 44px;
-      width: 44px;
-    }
-    .field .icon {
-      margin-block: -5px;
-    }
-    .more {
-      right: 0;
-    }
-    .section a {
-      align-content: center;
-    }
   }
 }

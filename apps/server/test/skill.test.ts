@@ -15,7 +15,6 @@ import { type FlagCache, resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
   coreFormatHabits,
   docFormatLine,
-  foldersPublishingLine,
   INSTRUCTIONS,
   INSTRUCTIONS_MAX_CHARS,
   LINK_RULE,
@@ -65,14 +64,14 @@ import {
   skillOrigin,
 } from "../src/mcp/skill-common.js";
 import {
-  FOLDER_DISABLED_NOTE,
-  FOLDER_GATED_TOOLS,
+  INSTANCE_CONFIG_GATED_TOOLS,
   renderSkillPartTemplate,
   renderSkillTemplate,
   SKILL_PARTS,
   type SkillPart,
 } from "../src/mcp/skill-template.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
+import { FLAG_LISTED_TOOLS } from "../src/mcp/tool-list.js";
 import { busOn } from "../src/services/bus.js";
 import { DOC_GATED_TOOLS, DOC_SWITCH } from "../src/services/doc-switch.js";
 import { docsAvailable } from "../src/services/docs-available.js";
@@ -135,16 +134,20 @@ function toolSections(md: string): Map<string, string> {
   return out;
 }
 
-// GA flags that change what the skill advertises default on; "all off" must
-// set their kill-switch explicitly.
-const GA_SKILL_OFF = "folders.enabled=false,docs.suggesting_and_ask_bar=false";
+const GA_SKILL_OFF = "";
+
+/** The skill's tool headings that tools/list offers with the flags off. */
+const flagOnNames = (sections: Map<string, unknown>) =>
+  [...sections.keys()]
+    .filter((n) => !Object.hasOwn(FLAG_LISTED_TOOLS, n))
+    .sort();
 
 describe("skill.md drift", () => {
-  it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", async () => {
+  it("guides concise chat without internal staging or style rules", async () => {
     const core = await skill();
     expect(core).toContain("Keep chat terse even in direct replies");
     expect(core).toContain("publish and link an Open Artifacts page");
-    expect(core).toContain("one line of at most 140 characters");
+    expect(core).not.toMatch(/140 char|t-\*|em dashes/i);
     expect(core).not.toContain("under 140");
 
     const agents = await skillPart("agents");
@@ -153,8 +156,7 @@ describe("skill.md drift", () => {
     expect(agents).toContain(
       "publish an Open Artifacts page and link it in chat",
     );
-    expect(agents).toContain("one line of at most 140 characters");
-    expect(agents).toContain("No em dashes in copy people read.");
+    expect(agents).not.toMatch(/140 char|t-\*|em dashes/i);
     expect(agents).not.toMatch(/answer fully/i);
   });
 
@@ -249,11 +251,9 @@ describe("skill.md drift", () => {
         formatHabits: coreFormatHabits(features),
         docFormat: docFormatLine(
           Boolean(features.docs),
-          Boolean(features.docSuggest),
           features.docCreation !== false,
         ),
         slidesFormat: slidesFormatLine(Boolean(features.slides)),
-        foldersLine: foldersPublishingLine(Boolean(features.folders)),
       };
       const fresh = applyFeatureGates(renderSkillTemplate(spaces), {
         ...features,
@@ -288,32 +288,28 @@ describe("skill.md drift", () => {
     ["spaces off", ""],
     ["spaces on", "spaces"],
   ])(
-    "%s: tool headings equal tools/list with folders.enabled=false and folders.enabled=true; every input property is in its section",
+    "%s: tool headings equal tools/list; every input property is in its section",
     async (_, FEATURES) => {
       const u = await login(`skill-${newId().slice(0, 6).toLowerCase()}@x.com`);
       const pat = (await createPat(env, u.userId, "s")).token;
-      // The skill documents the exact tool set tools/list offers in both
-      // folders.enabled=false and folders.enabled=true so clients never hit a
-      // tools/list vs /skill/tools.md refetch loop.
       const offEnv = E({ FEATURES, FLAG_OVERRIDES: GA_SKILL_OFF });
       const cOff = await connect(pat, { env: offEnv });
       const { tools: offTools } = await cOff.listTools();
       await cOff.close();
       const offSections = toolSections(await skillPart("tools", offEnv));
-      expect([...offSections.keys()].sort()).toEqual(
+      expect(flagOnNames(offSections)).toEqual(
         offTools.map((t) => t.name).sort(),
       );
 
       const onEnv = E({
         FEATURES,
-        FLAG_OVERRIDES:
-          "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+        FLAG_OVERRIDES: "docs.enabled,slides.enabled",
       });
       const cOn = await connect(pat, { env: onEnv });
       const { tools: onTools } = await cOn.listTools();
       await cOn.close();
       const onSections = toolSections(await skillPart("tools", onEnv));
-      expect([...onSections.keys()].sort()).toEqual(
+      expect(flagOnNames(onSections)).toEqual(
         onTools.map((t) => t.name).sort(),
       );
       expect(offTools.map((t) => t.name).sort()).toEqual(
@@ -353,14 +349,17 @@ describe("skill.md drift", () => {
     const docs = docsAvailable(env as never, { "docs.enabled": true })
       ? 0
       : DOC_GATED_TOOLS.length;
-    const n = TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - docs;
+    const n =
+      TOOL_DEFS.length -
+      GITHUB_TOOLS.length -
+      INSTANCE_CONFIG_GATED_TOOLS.length -
+      1 -
+      docs;
     const setupMd = await skillPart("setup");
     // Count declarations, so an unrelated limit such as "25 MB" is ignored.
-    expect(setupMd.match(/tools\/list shows the \d+ tools/g)).toEqual([
-      `tools/list shows the ${n} tools`,
-    ]);
+    expect(setupMd.match(/up to \d+ tools/g)).toEqual([`up to ${n} tools`]);
     expect(await skillPart("setup", E({ FEATURES: "spaces" }))).toContain(
-      `tools/list shows the ${TOOL_DEFS.length - GITHUB_TOOLS.length - docs} tools`,
+      `up to ${TOOL_DEFS.length - GITHUB_TOOLS.length - INSTANCE_CONFIG_GATED_TOOLS.length - docs} tools`,
     );
   });
 
@@ -387,7 +386,7 @@ describe("skill.md drift", () => {
         [...sections.keys()].filter((k) => k.startsWith("github_")).sort(),
       ).toEqual(instance === on ? [...GITHUB_TOOLS].sort() : []);
       expect(await skillPart("setup", instance)).toContain(
-        `tools/list shows the ${sections.size} tools`,
+        `up to ${sections.size} tools`,
       );
     }
   });
@@ -427,7 +426,7 @@ describe("skill.md drift", () => {
       expect(setupMd, label).not.toContain("<!--if:");
       expect(setupMd, label).not.toContain("@@tools:");
       expect(setupMd, label).not.toContain("claude mcp login");
-      expect([...sections.keys()].sort(), label).toEqual(
+      expect(flagOnNames(sections), label).toEqual(
         tools.map((t) => t.name).sort(),
       );
       expect(sections.has("bus_role_propose"), label).toBe(expectBus);
@@ -453,9 +452,7 @@ describe("skill.md drift", () => {
           );
         }
       }
-      expect(setupMd, label).toContain(
-        `tools/list shows the ${tools.length} tools`,
-      );
+      expect(setupMd, label).toContain(`up to ${sections.size} tools`);
     }
     expect(skillPartEtag("tools", E())).not.toBe(
       skillPartEtag("tools", E({ BUS_HUB: undefined })),
@@ -545,8 +542,6 @@ describe("skill.md drift", () => {
         ["asks", await skillPart("asks", e)],
         ["agents", await skillPart("agents", e)],
         ["files", await skillPart("files", e)],
-        ["instructions", INSTRUCTIONS("paid")],
-        ["runtime", RUNTIME_DOC("paid")],
       ] as const) {
         expect(text, source).toContain(
           "Never ask via ask_question, AskUserQuestion or any local harness prompt.",
@@ -559,6 +554,9 @@ describe("skill.md drift", () => {
         );
         expect(text, source).toContain("Continue unblocked work.");
       }
+      // #5661: connector directories reject host-tool overrides.
+      for (const text of [INSTRUCTIONS("paid"), RUNTIME_DOC("paid")])
+        expect(text).not.toContain("harness");
     },
   );
 
@@ -629,7 +627,7 @@ describe("skill.md drift", () => {
       "Two kinds of chat output:",
       "no narration of reasoning or work in progress",
       "publish an Open Artifacts page and link it in chat instead of writing a long reply in the terminal",
-      "one line of at most 140 characters",
+      "briefly state what changed",
       "the first element inside `<body>` is that link",
       '<p><a href="PARENT_URL" target="_blank" rel="noopener">← PARENT_TITLE</a></p>',
       "PARENT_URL is the parent artifact's /a/<id> view URL and PARENT_TITLE its title",
@@ -933,6 +931,7 @@ describe("skill.md drift", () => {
 
   it.each([
     ["kimi-work", "mcp__oa_bus__"],
+    ["kimi-code", "mcp__oa_bus__"],
     ["gemini-cli", "mcp_oa_bus_"],
   ])(
     "gives %s the right bus tools and notices on the next call",
@@ -941,7 +940,11 @@ describe("skill.md drift", () => {
       const enabled = await (await get(url)).text();
       for (const tool of ["self", "follow", "list_agents", "send_message"])
         expect(enabled).toContain(`${prefix}${tool}`);
-      expect(enabled).toContain("each turn for messages");
+      expect(enabled).toContain(
+        kind === "kimi-code"
+          ? "arrive with your next prompt or when a turn ends"
+          : "each turn for messages",
+      );
       expect(enabled.includes("share an address")).toBe(kind === "kimi-work");
       expect(enabled).toContain(`/skill.md?harness=${kind}`);
       const off = E({ BUS_HUB: undefined });
@@ -1041,12 +1044,11 @@ describe("skill.md drift", () => {
     });
     const core = await skill(env);
     const agents = await skillPart("agents", env);
+    const sections = toolSections(await skillPart("tools", env));
     for (const text of [
       core,
       agents,
-      ...TOOL_DEFS.filter(
-        (t) => t.name === "add_comment" || t.name === "list_user_decisions",
-      ).map((t) => t.description),
+      ...["add_comment", "list_user_decisions"].map((n) => sections.get(n)),
     ]) {
       for (const token of [
         "list_user_decisions",
@@ -1081,11 +1083,11 @@ describe("skill.md drift", () => {
     expect(agents).toContain("artifact:<id>");
   });
 
-  it("teaches the signed upload before attaching comment and ask pictures", () => {
+  it("teaches the signed upload before attaching comment and ask pictures", async () => {
     for (const doc of [
       SKILL_PART_TEMPLATES.files,
       SKILL_PART_TEMPLATES_NO_SPACES.files,
-      TOOL_DEFS.find((t) => t.name === "add_comment")?.description,
+      toolSections(await skillPart("tools")).get("add_comment"),
     ]) {
       expect(doc).toMatch(
         /create_comment_picture.*curl .*?-X PUT.*HTTP 200.*pictures: .*picture: \{ pictureId \}/,
@@ -1102,14 +1104,19 @@ describe("skill.md drift", () => {
 
   it("says how to publish a file, and which tool family to use", async () => {
     const md = await skillPart("files");
+    for (const phrase of [
+      "Use only these tools:",
+      "publish this instance's pages with publish_artifact and the other tools here",
+      "If your harness has its own artifact or page tool, it publishes somewhere else",
+    ]) {
+      expect(md, phrase).toContain(phrase);
+      expect(RUNTIME_DOC("free"), phrase).not.toContain(phrase);
+    }
     for (const [doc, label] of [
       [md, "files part"],
       [RUNTIME_DOC("free"), "runtime doc"],
     ] as const) {
       for (const phrase of [
-        "Use only these tools:",
-        "publish this instance's pages with publish_artifact and the other tools here",
-        "If your harness has its own artifact or page tool, it publishes somewhere else",
         "A file already on disk",
         "publish it by upload, so its text never passes through you",
         "Do not read or print the file, and skip extra checks (ls, wc, get_artifact): run only the three steps below. Never paste it as content.",
@@ -1453,7 +1460,7 @@ describe("GET /skill.md", () => {
     const u = await login(`skres-${newId().slice(0, 6).toLowerCase()}@x.com`);
     const c = await connect((await createPat(env, u.userId, "s")).token);
     expect(c.getInstructions()).toContain(
-      "Read http://app.localhost/skill.md before your first publish; it links the rest.",
+      "Usage guide: http://app.localhost/skill.md.",
     );
     const r = await c.readResource({ uri: SKILL_DOC_URI });
     const body = (r.contents[0] as { text?: string }).text;
@@ -1513,8 +1520,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       DOC_SWITCH.creation = prev;
     }
   };
-  const count = (md: string) =>
-    /tools\/list shows the (\d+) tools/.exec(md)?.[1] ?? "";
+  const count = (md: string) => /up to (\d+) tools/.exec(md)?.[1] ?? "";
 
   it("when the doc switch is off, edit_doc stays out of the tools/setup parts, count and ETag", async () => {
     await withSwitch(false, async () => {
@@ -1533,7 +1539,11 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       );
       expect(setupMd).not.toContain("@@tools");
       expect(Number(count(setupMd))).toBe(
-        TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - 1,
+        TOOL_DEFS.length -
+          GITHUB_TOOLS.length -
+          INSTANCE_CONFIG_GATED_TOOLS.length -
+          1 -
+          1,
       );
       expect(skillPartEtag("tools", free)).not.toContain("-docs");
     });
@@ -1562,6 +1572,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         expect(Number(count(setupMd))).toBe(
           TOOL_DEFS.length -
             GITHUB_TOOLS.length -
+            INSTANCE_CONFIG_GATED_TOOLS.length -
             1 -
             (busOn(e) ? 0 : BUS_TOOLS.length),
         );
@@ -1583,7 +1594,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       await c.close();
       expect(tools.map((t) => t.name)).toContain("edit_doc");
       expect(
-        [...toolSections(await skillPart("tools", E(over))).keys()].sort(),
+        flagOnNames(toolSections(await skillPart("tools", E(over)))),
       ).toEqual(tools.map((t) => t.name).sort());
     });
   });
@@ -1989,7 +2000,7 @@ describe("import skill part and MCP resource (#1627)", () => {
     }
   });
 
-  it("core /skill.md, its frontmatter description, and MCP instructions keep the disk-upload rule (#3167)", async () => {
+  it("core /skill.md and its frontmatter description keep the disk-upload rule; MCP instructions name the path (#3167)", async () => {
     const md = await skill();
     const fm = frontmatter(md);
     // Lazy-skill harnesses see only frontmatter description on turn 1.
@@ -2005,7 +2016,6 @@ describe("import skill part and MCP resource (#1627)", () => {
     // Short MCP instructions sent at session start carry the same rule.
     const ins = INSTRUCTIONS("paid", `${APP}/skill.md`);
     expect(ins).toContain("create_upload");
-    expect(ins).toMatch(/never read/i);
   });
 });
 
@@ -2017,7 +2027,7 @@ describe("flag-aware format selection & collaboration habits", () => {
   afterEach(() => {
     DOC_SWITCH.creation = priorSwitch;
   });
-  it("all optional flags OFF: includes HTML and Ask cards, omits Docs, Slides, and Folders", async () => {
+  it("all optional flags OFF: includes HTML, Ask cards, and GA Folders; omits Docs and Slides", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2038,23 +2048,21 @@ describe("flag-aware format selection & collaboration habits", () => {
       expect(text, `${label}: html prototypes`).toContain("prototypes");
       expect(text, `${label}: html status pages`).toContain("status pages");
       expect(text, `${label}: ask cards`).toContain("place_ask");
+      expect(text, `${label}: GA folders`).toContain("suggest_folder");
+      expect(text, `${label}: GA folderId`).toContain("folderId");
       expect(text, `${label}: no em dash`).not.toContain("\u2014");
       expect(text, `${label}: no raw tokens`).not.toContain("{{");
-      // Disabled formats & folders must not be advertised when their flag is OFF.
+      // Disabled formats must not be advertised when their flag is OFF.
       expect(text, `${label}: omits slides`).not.toContain("presenterNotes");
       expect(text, `${label}: omits slides.json`).not.toContain("slides.json");
       expect(text, `${label}: omits raw HTML decks`).not.toContain(
         "HTML decks",
       );
       expect(text, `${label}: omits edit_doc`).not.toContain("edit_doc");
-      expect(text, `${label}: omits suggest_folder`).not.toContain(
-        "suggest_folder",
-      );
-      expect(text, `${label}: omits folderId`).not.toContain("folderId");
     }
   });
 
-  it("slides.enabled ON: advertises Native Slides without advertising disabled Docs or Folders, with distinct ETag", async () => {
+  it("slides.enabled ON: advertises Native Slides without advertising disabled Docs, with distinct ETag", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2063,7 +2071,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const slidesEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
+      FLAG_OVERRIDES: "slides.enabled",
     });
     const core = await skill(slidesEnv);
     const files = await skillPart("files", slidesEnv);
@@ -2072,7 +2080,6 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(core).toContain("presenterNotes");
     expect(core).toContain("instead of raw HTML decks");
     expect(core).not.toContain("edit_doc");
-    expect(core).not.toContain("suggest_folder");
 
     expect(files).toContain("native presentation decks");
     expect(files).toContain("progressive builds");
@@ -2080,7 +2087,6 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(files).toContain("slides.json");
     expect(files).toContain("instead of hand-rolling raw HTML decks");
     expect(files).not.toContain("edit_doc");
-    expect(files).not.toContain("suggest_folder");
 
     const offEtag = skillEtag(offEnv);
     const slidesEtag = skillEtag(slidesEnv);
@@ -2123,19 +2129,14 @@ describe("flag-aware format selection & collaboration habits", () => {
     );
   });
 
-  it("folders.enabled ON: advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
-    const offEnv = E({
+  it("Folders (GA): always advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
+    const baseEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
-    const foldersEnv = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
-    });
-    const core = await skill(foldersEnv);
-    const files = await skillPart("files", foldersEnv);
+    const core = await skill(baseEnv);
+    const files = await skillPart("files", baseEnv);
 
     expect(core).toContain("folderId");
     expect(core).toContain("suggest_folder");
@@ -2147,33 +2148,22 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(files).toContain("folderId");
     expect(files).not.toContain("presenterNotes");
     expect(files).not.toContain("edit_doc");
-
-    expect(skillEtag(foldersEnv)).not.toBe(skillEtag(offEnv));
   });
 
-  it("Collaborative Docs ON: advertises format doc + edit_doc, and adds suggest: true only when docs.suggesting_and_ask_bar is ON", async () => {
-    const docsOnlyEnv = E({
+  it("Collaborative Docs ON: advertises format doc + edit_doc with suggest: true, and stays fail-closed when docs are OFF", async () => {
+    const docsOffEnv = E({
+      PLAN: "free",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
+    const docsOnEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled`,
     });
-    const docsSuggestEnv = E({
-      PLAN: "paid",
-      DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled,docs.suggesting_and_ask_bar`,
-    });
 
-    const coreNoSuggest = await skill(docsOnlyEnv);
-    const filesNoSuggest = await skillPart("files", docsOnlyEnv);
-    expect(coreNoSuggest).toContain("`doc`");
-    expect(coreNoSuggest).toContain("`edit_doc`");
-    expect(coreNoSuggest).not.toContain("suggest: true");
-    expect(filesNoSuggest).toContain("- doc: a collaborative document");
-    expect(filesNoSuggest).toContain("Prefer edit_doc");
-    expect(filesNoSuggest).not.toContain("suggest: true");
-
-    const coreSuggest = await skill(docsSuggestEnv);
-    const filesSuggest = await skillPart("files", docsSuggestEnv);
+    const coreSuggest = await skill(docsOnEnv);
+    const filesSuggest = await skillPart("files", docsOnEnv);
     expect(coreSuggest).toContain("`doc`");
     expect(coreSuggest).toContain("`edit_doc`");
     expect(coreSuggest).toContain("`suggest: true`");
@@ -2182,17 +2172,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(filesSuggest).toContain("suggest: true");
     expect(filesSuggest).toContain("silently overwriting");
 
-    expect(skillEtag(docsSuggestEnv)).not.toBe(skillEtag(docsOnlyEnv));
-    expect(skillEtag(docsSuggestEnv)).not.toMatch(/-f[a-z]+-/);
+    expect(skillEtag(docsOnEnv)).not.toBe(skillEtag(docsOffEnv));
+    expect(skillEtag(docsOnEnv)).not.toMatch(/-f[a-z]+-/);
 
-    // Fail-closed: docs.suggesting_and_ask_bar alone without docsAvailable advertises neither doc nor suggest mode.
-    const suggestWithoutDocs = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.suggesting_and_ask_bar`,
-    });
-    const coreClosed = await skill(suggestWithoutDocs);
-    const filesClosed = await skillPart("files", suggestWithoutDocs);
+    // Fail-closed: without docsAvailable, advertises neither doc nor suggest mode.
+    const coreClosed = await skill(docsOffEnv);
+    const filesClosed = await skillPart("files", docsOffEnv);
     expect(coreClosed).not.toContain("edit_doc");
     expect(coreClosed).not.toContain("suggest: true");
     expect(filesClosed).not.toContain("edit_doc");
@@ -2215,8 +2200,8 @@ describe("flag-aware format selection & collaboration habits", () => {
       const insOff = cOff.getInstructions() ?? "";
       expect(insOff).toContain('"html"');
       expect(insOff).toContain("place_ask");
+      expect(insOff).toContain("suggest_folder");
       expect(insOff).not.toContain("presenterNotes");
-      expect(insOff).not.toContain("suggest_folder");
       expect(insOff).not.toContain("edit_doc");
       const rtOff = (
         (await cOff.readResource({ uri: RUNTIME_DOC_URI })).contents[0] as {
@@ -2224,7 +2209,7 @@ describe("flag-aware format selection & collaboration habits", () => {
         }
       )?.text;
       expect(rtOff).not.toContain("slides.json");
-      expect(rtOff).not.toContain("suggest_folder");
+      expect(rtOff).toContain("suggest_folder");
       expect(rtOff).not.toContain("- doc:");
     } finally {
       await cOff.close();
@@ -2233,8 +2218,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const onEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES:
-        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: "docs.enabled,slides.enabled",
     });
     const cOn = await connect(pat, { env: onEnv });
     try {
@@ -2272,7 +2256,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     }
   });
 
-  it("/skill/tools.md gates slides docs, folder tools, and edit_doc suggest: true strictly on their flags", async () => {
+  it("/skill/tools.md gates slides docs and edit_doc on their flags while always advertising GA folder tools and params", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2285,19 +2269,11 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(toolsOff).not.toContain("<!--if:");
     expect(toolsOff).not.toContain("<!--/if:");
 
-    // All 8 folder tools stay listed 1:1 with tools/list when folders.enabled is
-    // OFF, carrying a clear disabled note; folder params on non-folder tools stay omitted.
-    for (const name of FOLDER_GATED_TOOLS) {
-      expect(offMap.has(name), `off keeps ${name}`).toBe(true);
-      expect(offMap.get(name), `off notes disabled on ${name}`).toContain(
-        FOLDER_DISABLED_NOTE,
-      );
-    }
-    expect(offMap.get("publish_artifact")).not.toContain("folderId");
-    expect(offMap.get("publish_artifact")).not.toContain("folderPath");
-    expect(offMap.get("publish_artifact")).not.toContain("autoFile");
-    expect(offMap.get("list_artifacts")).not.toContain("folderId");
-    expect(offMap.get("search_artifacts")).not.toContain("folderId");
+    // Folder tools and folder params are GA (always advertised).
+    expect(offMap.get("publish_artifact")).toContain("`folderId?`");
+    expect(offMap.get("publish_artifact")).toContain("`autoFile?`");
+    expect(offMap.get("list_artifacts")).toContain("Pass folderId");
+    expect(offMap.get("search_artifacts")).toContain("folderId");
 
     // Slides docs and params are omitted when slides.enabled is OFF.
     expect(toolsOff).not.toContain("slides.json");
@@ -2310,11 +2286,11 @@ describe("flag-aware format selection & collaboration habits", () => {
       "Otherwise the entry decides",
     );
 
-    // slides.enabled ON: adds Slides docs/params without enabling folders or edit_doc.
+    // slides.enabled ON: adds Slides docs/params without enabling edit_doc.
     const slidesEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
+      FLAG_OVERRIDES: "slides.enabled",
     });
     const toolsSlides = await skillPart("tools", slidesEnv);
     const slidesMap = toolSections(toolsSlides);
@@ -2324,74 +2300,25 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(slidesMap.get("list_artifacts")).toContain('"slides"');
     expect(slidesMap.get("search_artifacts")).toContain('"slides"');
     expect(slidesMap.get("suggest_folder")).toContain('"slides"');
-    for (const name of FOLDER_GATED_TOOLS) {
-      expect(slidesMap.has(name), `slides-only keeps ${name}`).toBe(true);
-      expect(
-        slidesMap.get(name),
-        `slides-only notes disabled on ${name}`,
-      ).toContain(FOLDER_DISABLED_NOTE);
-    }
     expect(slidesMap.has("edit_doc")).toBe(false);
     expect(skillPartEtag("tools", slidesEnv)).not.toBe(
       skillPartEtag("tools", offEnv),
     );
 
-    // folders.enabled ON: drops disabled note on all 8 folder tools + adds folder params without exposing Slides.
-    const foldersEnv = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
-    });
-    const toolsFolders = await skillPart("tools", foldersEnv);
-    const foldersMap = toolSections(toolsFolders);
-    for (const name of FOLDER_GATED_TOOLS) {
-      expect(foldersMap.has(name), `folders-on includes ${name}`).toBe(true);
-      expect(
-        foldersMap.get(name),
-        `folders-on omits disabled note on ${name}`,
-      ).not.toContain(FOLDER_DISABLED_NOTE);
-    }
-    expect(foldersMap.get("publish_artifact")).toContain("`folderId?`");
-    expect(foldersMap.get("publish_artifact")).toContain("`autoFile?`");
-    expect(foldersMap.get("list_artifacts")).toContain("Pass folderId");
-    expect(foldersMap.get("search_artifacts")).toContain("folderId");
-    expect(toolsFolders).not.toContain("slides.json");
-    expect(toolsFolders).not.toContain("presenterNotes");
-    expect(toolsFolders).not.toContain('"slides"');
-    expect(skillPartEtag("tools", foldersEnv)).not.toBe(
-      skillPartEtag("tools", offEnv),
-    );
-
-    // Docs ON with docs.suggesting_and_ask_bar OFF vs ON: gates edit_doc suggest: true.
-    const docsOnlyEnv = E({
+    // Docs ON advertises edit_doc with suggest: true.
+    const docsOnEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled`,
     });
-    const docsSuggestEnv = E({
-      PLAN: "paid",
-      DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled,docs.suggesting_and_ask_bar`,
-    });
-    const editOff = toolSections(await skillPart("tools", docsOnlyEnv)).get(
+    const editOn = toolSections(await skillPart("tools", docsOnEnv)).get(
       "edit_doc",
     );
-    const editOn = toolSections(await skillPart("tools", docsSuggestEnv)).get(
-      "edit_doc",
-    );
-    expect(editOff).toBeDefined();
-    expect(editOff).not.toContain("suggest: true");
-    expect(editOff).not.toContain("`suggest?`");
-    expect(editOff).not.toContain("tracked suggestions");
-    expect(editOff).not.toContain("suggestionIds");
     expect(editOn).toBeDefined();
     expect(editOn).toContain("suggest: true");
     expect(editOn).toContain("`suggest?` boolean");
     expect(editOn).toContain("tracked suggestions");
     expect(editOn).toContain("suggestionIds");
-    expect(skillPartEtag("tools", docsSuggestEnv)).not.toBe(
-      skillPartEtag("tools", docsOnlyEnv),
-    );
 
     // Install values containing inline flag markers are never stripped.
     const hostWithMarkers =
@@ -2407,13 +2334,9 @@ describe("flag-aware format selection & collaboration habits", () => {
   it("ask-card guidance preserves the no-recommendation exception on shares, deletes, and access/visibility changes", async () => {
     const ins = INSTRUCTIONS("paid", `${APP}/skill.md`, undefined, true, {
       docs: true,
-      docSuggest: true,
       slides: true,
-      folders: true,
     });
-    expect(ins).toContain(
-      "recommend one except on shares, deletes or access/visibility changes",
-    );
+    expect(ins).toContain("add_comment with ask, or place_ask");
     const rt = RUNTIME_DOC("paid", `${APP}/skill.md`, undefined, true, {});
     expect(rt).toContain(
       "never recommend on shares, deletes or access/visibility changes",
@@ -2502,36 +2425,30 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        `${GA_SKILL_OFF},memory.enabled=false`,
+        "memory.enabled=false",
         {
           docs: false,
-          docSuggest: false,
           slides: false,
-          folders: false,
           memory: false,
         },
       ],
       [
         "all-on-except-memory",
         "1",
-        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled=false",
+        "docs.enabled,slides.enabled,memory.enabled=false",
         {
           docs: true,
-          docSuggest: true,
           slides: true,
-          folders: true,
           memory: false,
         },
       ],
       [
         "all-on",
         "1",
-        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled",
+        "docs.enabled,slides.enabled,memory.enabled",
         {
           docs: true,
-          docSuggest: true,
           slides: true,
-          folders: true,
           memory: true,
         },
       ],
@@ -2587,7 +2504,10 @@ describe("flag-aware format selection & collaboration habits", () => {
           ]) {
             const ins = INSTRUCTIONS(plan, url, undefined, spaces, features);
             if (features.memory && url.includes(maxHost)) {
-              expect(ins).toContain(SKILL_DOC_URI);
+              // Over the client cap the long URL gives way to the resource.
+              expect(ins.includes(url) || ins.includes(SKILL_DOC_URI)).toBe(
+                true,
+              );
               expect(ins).toContain("memory_search");
             }
             expect(

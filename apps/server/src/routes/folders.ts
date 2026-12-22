@@ -17,6 +17,7 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
+import { isGuestRole } from "../auth/policy.js";
 import { isSealedKind } from "../auth/sealed.js";
 import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { jsonBody } from "../http/body.js";
@@ -33,7 +34,6 @@ import {
   backfillProjectLink,
   deleteFolderShare,
   deleteProjectLink,
-  isFoldersEnabled,
   isProjectLinksEnabled,
   listFolderInheritedShares,
   listFolderShares,
@@ -95,14 +95,15 @@ function query<T>(
 }
 
 /**
- * #4591: the owner-scoped link routes. Off (`folders.project_links` or
- * `folders.enabled`) they 404; a PAT or OAuth token cannot write (a cookie
- * session only), as with the folder sharing writes.
+ * #4591: the owner-scoped link routes. Off (`folders.project_links`) they 404;
+ * a PAT or OAuth token cannot write (a cookie session only), as with the folder
+ * sharing writes.
  */
 async function projectLinksUser(c: Context<AppEnv>, write: boolean) {
   const user = requireUser(c);
   if (!(await isProjectLinksEnabled(c.env, callerOf(user), execCtx(c))))
     throw notFound();
+  if (write && isGuestRole(user.role)) throw notFound();
   if (write && !interactiveSession(c))
     throw new ApiError(
       "human_session_required",
@@ -145,8 +146,6 @@ export function mountFolders(app: AppType): void {
 
   app.get(R.folders, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
     const q = query(c, TopFoldersQuerySchema);
     return c.json(
       await listTopFolders(
@@ -164,24 +163,20 @@ export function mountFolders(app: AppType): void {
 
   app.post(R.folders, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     const body = await jsonBody(c, MakeFolderInputSchema);
     return c.json(toFolder(await makeFolder(c.env, user, body)), 201);
   });
 
   app.post(R.suggestFolder, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
     const body = await jsonBody(c, SuggestFolderInputSchema);
     return c.json(await suggestFolders(c.env, callerOf(user), body));
   });
 
   app.post(R.undoMergeFolder, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     const body = await jsonBody(c, UndoMergeFolderInputSchema);
     const res = await undoMergeFolder(
       c.env,
@@ -199,8 +194,6 @@ export function mountFolders(app: AppType): void {
 
   app.get(FOLDER, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
     const detail = await getFolder(c.env, callerOf(user), idParam(c), {
       excludeMemory: await excludeMemory(c, user),
     });
@@ -219,8 +212,7 @@ export function mountFolders(app: AppType): void {
 
   app.patch(FOLDER, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     const id = idParam(c);
     const body = await jsonBody(c, RenameFolderInputSchema);
     return c.json(toFolder(await renameFolder(c.env, user, id, body.name)));
@@ -228,8 +220,6 @@ export function mountFolders(app: AppType): void {
 
   app.get(`${FOLDER}/children`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
     const q = query(c, FolderChildrenQuerySchema);
     const children = await listFolderChildren(
       c.env,
@@ -245,15 +235,13 @@ export function mountFolders(app: AppType): void {
 
   app.post(`${FOLDER}/trash`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     return c.json(await trashFolder(c.env, user, idParam(c), execCtx(c)));
   });
 
   app.post(`${FOLDER}/restore`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     return c.json(
       toFolder(await restoreFolder(c.env, user, idParam(c), execCtx(c))),
     );
@@ -261,8 +249,7 @@ export function mountFolders(app: AppType): void {
 
   app.post(`${FOLDER}/move`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     const id = idParam(c);
     const body = await jsonBody(c, MoveFolderInputSchema);
     const out = await moveFolder(
@@ -278,8 +265,7 @@ export function mountFolders(app: AppType): void {
 
   app.post(`${FOLDER}/merge`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     const id = idParam(c);
     const body = await jsonBody(c, MergeFolderInputSchema);
     const out = await mergeFolder(
@@ -306,8 +292,6 @@ export function mountFolders(app: AppType): void {
 
   app.get(`${FOLDER}/shares`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
     const opts = { excludeMemory: await excludeMemory(c, user) };
     if (c.req.query("inherited") === "1") {
       return c.json(
@@ -325,8 +309,7 @@ export function mountFolders(app: AppType): void {
 
   app.put(`${FOLDER}/shares`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     const id = idParam(c);
     const body = await jsonBody(c, FolderShareInputSchema);
     return c.json(
@@ -343,8 +326,7 @@ export function mountFolders(app: AppType): void {
 
   app.delete(`${FOLDER}/shares/:email`, async (c) => {
     const user = requireUser(c);
-    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
-      throw notFound();
+    if (isGuestRole(user.role)) throw notFound();
     await deleteFolderShare(
       c.env,
       user,

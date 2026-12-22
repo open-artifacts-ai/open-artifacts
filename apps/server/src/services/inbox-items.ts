@@ -19,7 +19,7 @@ import {
   capOfCaller,
   listFilterSql,
 } from "../auth/authz.js";
-import { can, capsReads } from "../auth/policy.js";
+import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, inboxItems } from "../db/schema.js";
@@ -103,7 +103,9 @@ const canDeliverPersonalMention = (author: StoredActor, userId: string) =>
  * a share. The account's level decides when it is queued and again at send.
  */
 const pushable = (item: NewItem): boolean =>
-  isPersonalMention(item) || item.kind === "reply" || item.kind === "share";
+  isPersonalMention(item) ||
+  (item.kind === "reply" && !item.key.startsWith("assistant-limit:")) ||
+  item.kind === "share";
 
 /**
  * Writes the items whose person can still read the artifact now (a member,
@@ -140,7 +142,9 @@ export async function writeInboxItems(
     for (const [artifactId, ids] of byArtifact) {
       const list = [...ids].filter((id) => {
         const u = users.get(id);
-        return u ? !capsReads(capOfCaller(callerOf(u))) : false;
+        return u
+          ? !isGuestRole(u.role) && !capsReads(capOfCaller(callerOf(u)))
+          : false;
       });
       const callers = list.map((id) => callerOf(users.get(id) as Member));
       const levels = await accessLevels(env, callers, artifactId);

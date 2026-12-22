@@ -5,8 +5,11 @@ import {
   type TokenScope,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
+import { capOfCaller } from "../auth/authz.js";
+import { billingCreateEntitlementSql } from "../billing/memory.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { mintHostedAiJobCaller } from "../page-reads/index.js";
 import { getUserWithEpoch } from "../services/users.js";
 import {
   DESKTOP_ACTIVE,
@@ -27,6 +30,33 @@ import { type McpEndpoint, mcpResource } from "./server.js";
  * and are unconditionally refused on `/memory/mcp`.
  */
 export type MemoryCredential =
+  // In-process only. Never parsed from a request, never valid for writes.
+  | { kind: "assistant_read"; userId: string; sessionEpoch: number }
+  | {
+      kind: "assistant_forget";
+      userId: string;
+      sessionEpoch: number;
+      reviewId: string;
+      noteId: string;
+      version: number;
+      folderId: string;
+      title: string;
+      payload: string;
+    }
+  // In-process review queue only, bound to the exact validated batch.
+  | {
+      kind: "assistant_stage";
+      userId: string;
+      sessionEpoch: number;
+      payloadHash: string;
+    }
+  // Internal save only. Null binds a create. An update pins one existing note.
+  | {
+      kind: "assistant_save";
+      userId: string;
+      sessionEpoch: number;
+      target: string | null;
+    }
   | {
       kind: "oauth_grant";
       grantId: string | null;
@@ -187,14 +217,36 @@ export type MemoryReadCredentialOptions = {
   allowWorkspace?: boolean;
 };
 
+type MemoryIntent =
+  | { operation: "stage_memory_proposals"; payloadHash: string }
+  | { operation: "save_memory"; target: string | null }
+  | { operation: "forget_memory"; target: string; version: number };
+
 function buildCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
-  allowReadOnlyPat: boolean,
+  readOnlyOperation: boolean,
   opts?: MemoryReadCredentialOptions,
 ): MemoryWriteGuard {
   const allowWorkspace = opts?.allowWorkspace === true;
+  if (
+    cred.kind === "assistant_read" ||
+    cred.kind === "assistant_stage" ||
+    cred.kind === "assistant_save" ||
+    cred.kind === "assistant_forget"
+  ) {
+    if (
+      !readOnlyOperation ||
+      cred.kind !== "assistant_read" ||
+      userId !== cred.userId
+    )
+      return { sql: "0", params: [] };
+    return {
+      sql: "exists (select 1 from users ar where ar.id = ? and ar.status = 'active' and ar.session_epoch = ?)",
+      params: [userId, cred.sessionEpoch],
+    };
+  }
   if (cred.kind === "machine") {
     if (!allowWorkspace) return { sql: "0", params: [] };
     return {
@@ -211,10 +263,10 @@ function buildCredentialGuardSql(
     };
   }
   if (cred.kind === "pat") {
-    if (!allowReadOnlyPat && cred.scope === "read") {
+    if (!readOnlyOperation && cred.scope === "read") {
       return { sql: "0", params: [] };
     }
-    const scopeClause = allowReadOnlyPat ? "" : " and tok.scope <> 'read'";
+    const scopeClause = readOnlyOperation ? "" : " and tok.scope <> 'read'";
     return {
       sql: `exists (select 1 from tokens tok where tok.id = ? and tok.user_id = ? and tok.revoked_at is null${scopeClause})`,
       params: [cred.tokenId, userId],
@@ -269,7 +321,58 @@ export function memoryCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
+  intent?: MemoryIntent,
 ): MemoryWriteGuard {
+  if (cred.kind === "assistant_forget") {
+    if (
+      cred.userId !== userId ||
+      intent?.operation !== "forget_memory" ||
+      intent.target !== cred.noteId ||
+      intent.version !== cred.version
+    )
+      return { sql: "0", params: [] };
+    // A one-use decision must already be consumed for this exact revision.
+    // Apply the same guard before dispatch and in the note's mutation.
+    const now = "cast(unixepoch('subsec') * 1000 as integer)";
+    const plan = billingCreateEntitlementSql(env, true);
+    return {
+      sql: `exists (select 1 from users mu where mu.id=? and mu.status='active' and mu.session_epoch=?${plan.sql})
+          and exists (select 1 from ask_effects ae where ae.id=? and ae.kind='assistant_memory_forget'
+            and ae.actor_id=? and ae.ask_artifact_id is null and ae.target_artifact_id=?
+            and ae.status='committed' and ae.expires_at>${now} and ae.decided_at+120000>${now}
+            and ae.payload_json=? and json_extract(ae.payload_json,'$.noteId')=ae.target_artifact_id
+            and json_extract(ae.payload_json,'$.epoch')=? and json_extract(ae.payload_json,'$.version')=?
+            and json_extract(ae.payload_json,'$.folderId')=? and json_extract(ae.payload_json,'$.title')=?
+            and json_extract(ae.result_json,'$.optionId')='approve_once'
+            and json_extract(ae.result_json,'$.result.state')='applying')`,
+      params: [
+        userId,
+        cred.sessionEpoch,
+        ...plan.params,
+        cred.reviewId,
+        userId,
+        cred.noteId,
+        cred.payload,
+        cred.sessionEpoch,
+        cred.version,
+        cred.folderId,
+        cred.title,
+      ],
+    };
+  }
+  if (cred.kind === "assistant_save" || cred.kind === "assistant_stage") {
+    const matches =
+      cred.kind === "assistant_save"
+        ? intent?.operation === "save_memory" && intent.target === cred.target
+        : intent?.operation === "stage_memory_proposals" &&
+          intent.payloadHash === cred.payloadHash;
+    if (cred.userId !== userId || !matches) return { sql: "0", params: [] };
+    const plan = billingCreateEntitlementSql(env, true);
+    return {
+      sql: `exists (select 1 from users mu where mu.id=? and mu.status='active' and mu.session_epoch=?${plan.sql})`,
+      params: [userId, cred.sessionEpoch, ...plan.params],
+    };
+  }
   return buildCredentialGuardSql(env, userId, cred, false);
 }
 
@@ -292,7 +395,7 @@ async function verifyMemoryCredential(
   env: Env,
   userId: string,
   cred: MemoryCredential,
-  allowReadOnlyPat: boolean,
+  readOnlyOperation: boolean,
   opts?: MemoryReadCredentialOptions,
 ): Promise<Member> {
   const allowWorkspace = opts?.allowWorkspace === true;
@@ -317,6 +420,24 @@ async function verifyMemoryCredential(
     );
   }
 
+  if (
+    cred.kind === "assistant_read" ||
+    cred.kind === "assistant_stage" ||
+    cred.kind === "assistant_save" ||
+    cred.kind === "assistant_forget"
+  ) {
+    if (
+      !readOnlyOperation ||
+      cred.kind !== "assistant_read" ||
+      cred.userId !== userId ||
+      row.sessionEpoch !== cred.sessionEpoch
+    )
+      throw new ApiError(
+        "unauthorized",
+        "This assistant operation is unavailable.",
+      );
+    return row.user;
+  }
   if (cred.kind === "machine") {
     const live = await env.DB.prepare(
       `select 1 as ok from bus_machines
@@ -359,13 +480,13 @@ async function verifyMemoryCredential(
   }
 
   // cred.kind === "pat"
-  if (!allowReadOnlyPat && cred.scope === "read") {
+  if (!readOnlyOperation && cred.scope === "read") {
     throw new ApiError(
       "insufficient_scope",
       "This API key is read-only and does not allow changing memory.",
     );
   }
-  const scopeClause = allowReadOnlyPat ? "" : " and scope <> 'read'";
+  const scopeClause = readOnlyOperation ? "" : " and scope <> 'read'";
   const live = await env.DB.prepare(
     `select 1 as ok from tokens
       where id = ?1 and user_id = ?2 and revoked_at is null${scopeClause}`,
@@ -397,7 +518,32 @@ export async function verifyMemoryWriteCredential(
   env: Env,
   userId: string,
   cred: MemoryCredential,
+  intent?: MemoryIntent,
 ): Promise<Member> {
+  if (
+    cred.kind === "assistant_stage" ||
+    cred.kind === "assistant_save" ||
+    cred.kind === "assistant_forget"
+  ) {
+    const live = await mintHostedAiJobCaller(env, userId);
+    const guard = memoryCredentialGuardSql(env, userId, cred, intent);
+    if (
+      !live ||
+      !canConnect(live.user) ||
+      capOfCaller(live.caller) !== null ||
+      live.sessionEpoch !== cred.sessionEpoch ||
+      guard.sql === "0" ||
+      (cred.kind === "assistant_forget" &&
+        !(await env.DB.prepare(`select 1 where ${guard.sql}`)
+          .bind(...guard.params)
+          .first()))
+    )
+      throw new ApiError(
+        "unauthorized",
+        "This assistant operation is unavailable.",
+      );
+    return live.user;
+  }
   return await verifyMemoryCredential(env, userId, cred, false);
 }
 

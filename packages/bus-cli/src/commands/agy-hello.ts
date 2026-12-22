@@ -307,7 +307,9 @@ export async function agyHello(
             writeAgyConversation(ctx.home, conv);
             // agy S3: no watcher yet for this agy process: the session starts one.
             if (!deps.watcherLive(agy, procStart)) {
-              watchLine = deps.watchLine();
+              watchLine = ctx.platform.startsWith("win32")
+                ? undefined
+                : deps.watchLine();
               // `code`: one of the event log's allow-listed fields.
               watchCode =
                 watchLine === undefined ? "watch_no_line" : "watch_asked";

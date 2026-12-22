@@ -5,31 +5,9 @@ import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { sharedSpaceName } from "../src/spaces/label";
 import { visibilityHint } from "../src/spaces/SpaceMarker";
-import {
-  calls,
-  installHarness,
-  mount,
-  mountHosted as mountHostedBase,
-} from "./harness";
+import { calls, installHarness, mount, mountHosted } from "./harness";
 
 installHarness();
-
-// Even with the folder kill switch, shared root links still open loose files.
-const mountHosted = (
-  path: string,
-  opts: Parameters<typeof mountHostedBase>[1] = true,
-  me: (m: Me) => Me = (m) => m,
-  overrides?: Parameters<typeof mountHostedBase>[3],
-) =>
-  mountHostedBase(
-    path,
-    opts,
-    (m) => {
-      const out = me(m);
-      return { ...out, flags: { ...out.flags, "folders.enabled": false } };
-    },
-    overrides,
-  );
 
 // Radix tooltips measure their content; jsdom has no ResizeObserver.
 globalThis.ResizeObserver ??= class {
@@ -133,17 +111,15 @@ it("across spaces, only shared cards show a folder marker", async () => {
   expect(within(await card("Landing page")).queryByText("Personal")).toBeNull();
 });
 
-it("inside a space: its name and your role; tabs and format filter stay; no chip; Upload where you can publish", async () => {
+it("inside a shared space root: breadcrumb, name, no card marker; Upload where you can publish", async () => {
   mountHosted(`/?space=${ENG}`);
   expect(
     await screen.findByRole("heading", { level: 1, name: "Engineering" }),
   ).toBeVisible();
-  expect(screen.getByText("You're a manager")).toBeVisible();
-  expect(screen.getByRole("tab", { name: "Shared with me" })).toBeVisible();
+  expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toBeVisible();
   const c = await card("Meeting notes");
   expect(within(c).queryByText("Engineering")).toBeNull();
-  // Task 7: a manager can publish here, so Upload shows (library.header_v2's
-  // compact Upload files or folder button).
+  // Task 7: a manager can publish here, so Upload shows (compact trigger).
   expect(
     await screen.findByRole("button", { name: "Upload files or folder" }),
   ).toBeVisible();
@@ -280,9 +256,10 @@ it("#2509 / #3292: a team card's badge reads the team Who can see label; hoverin
   );
 });
 
-it("inside a space, the tabs keep the space; there is no Team tab", async () => {
-  const router = mountHosted(`/?space=${ENG}`);
+it("inside a space's scoped tabs, the tabs keep the space; there is no Team tab", async () => {
+  const router = mountHosted(`/mine?space=${ENG}`);
   await screen.findByRole("heading", { level: 1, name: "Engineering" });
+  expect(screen.getByText("You're a manager")).toBeVisible();
   expect(screen.queryByRole("tab", { name: "Team" })).toBeNull();
   const tab = screen.getByRole("tab", { name: "Shared with me" });
   fireEvent.mouseDown(tab);
@@ -298,7 +275,7 @@ it("inside a space, the tabs keep the space; there is no Team tab", async () => 
 // shared space is scope=space&spaceId=<id>&owner=me (P3).
 it("a shared space's Mine tab lists the caller's artifacts there (scope=space, owner=me)", async () => {
   const list = calls("GET");
-  mountHosted(`/?space=${ENG}`);
+  mountHosted(`/shared?space=${ENG}`);
   await screen.findByRole("heading", { level: 1, name: "Engineering" });
   const tab = screen.getByRole("tab", { name: "Mine" });
   fireEvent.mouseDown(tab);
@@ -335,7 +312,7 @@ it("Mine in Engineering lists only the caller's artifacts there", async () => {
     };
     return body.items;
   };
-  const router = mountHosted(`/?space=${ENG}`);
+  const router = mountHosted(`/shared?space=${ENG}`);
   await screen.findByRole("heading", { level: 1, name: "Engineering" });
   const all = await titles(`scope=space&spaceId=${ENG}`);
   const mine = await titles(`scope=space&spaceId=${ENG}&owner=me`);

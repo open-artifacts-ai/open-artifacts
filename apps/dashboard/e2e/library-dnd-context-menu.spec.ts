@@ -1,13 +1,12 @@
 // #4194: Library & Folders Drag-and-Drop Move + Custom Right-Click Context Menu
-// (Quonfig `library.dnd_context_menu`, Design of Record: Z4Z5MDxWdZvv5kLc v1).
+// (Design of Record: Z4Z5MDxWdZvv5kLc v1).
 // Zero sleeps (`pnpm check-no-sleeps` clean).
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
-const FLAGS_ON = "flags=folders.enabled,library.dnd_context_menu";
-const FLAGS_OFF = "flags=folders.enabled,library.dnd_context_menu=false";
+const FLAGS_ON = "folders=1";
 const SHOTS_DIR = process.env.OA_4194_SHOTS_DIR;
 const MOCK_HTML = "/tmp/mock-4194-dnd-menu.html";
 
@@ -152,36 +151,7 @@ test.describe("Design of Record mock reference shots (#4194)", () => {
   }
 });
 
-test.describe("library.dnd_context_menu OFF (zero regressions)", () => {
-  for (const scheme of ["light", "dark"] as const) {
-    test(`desktop 1280px & phone 390px (${scheme}): no drag hijacking, native right-click preserved`, async ({
-      page,
-    }) => {
-      const errs = trackErrors(page);
-      await page.emulateMedia({ colorScheme: scheme });
-      await page.setViewportSize({ width: 1280, height: 900 });
-      await page.goto(`/?${FLAGS_OFF}`);
-      await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-
-      const firstCard = page.locator("article.lib-card").first();
-      await expect(firstCard).toBeVisible();
-      await expect(firstCard).not.toHaveAttribute("draggable", "true");
-
-      // Right-clicking does not open our custom context menu.
-      await firstCard.click({ button: "right" });
-      await expect(page.locator("[data-ctx-menu]")).toHaveCount(0);
-      await assertNoOverflow(page);
-
-      // Phone 390px check
-      await page.setViewportSize({ width: 390, height: 844 });
-      await expect(firstCard).toBeVisible();
-      await assertNoOverflow(page);
-      expect(errs).toEqual([]);
-    });
-  }
-});
-
-test.describe("library.dnd_context_menu ON: Desktop 1280px", () => {
+test.describe("Desktop 1280px", () => {
   for (const scheme of ["light", "dark"] as const) {
     test(`DnD over chip, optimistic move + Undo, shared AccessPreviewBox modal, right-click menus (${scheme})`, async ({
       page,
@@ -302,7 +272,7 @@ test.describe("library.dnd_context_menu ON: Desktop 1280px", () => {
   }
 });
 
-test.describe("library.dnd_context_menu ON: Phone 390px", () => {
+test.describe("Phone 390px", () => {
   for (const scheme of ["light", "dark"] as const) {
     test(`mobile bottom action sheet, Move to folder, and zero overflow (${scheme})`, async ({
       page,

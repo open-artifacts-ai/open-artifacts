@@ -1203,10 +1203,8 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     const featureSets: [string, FormatFeatures][] = [
       ["none", {}],
       ["docs", { docs: true }],
-      ["docs+suggest", { docs: true, docSuggest: true }],
       ["slides", { slides: true }],
-      ["folders", { folders: true }],
-      ["all", { docs: true, docSuggest: true, slides: true, folders: true }],
+      ["all", { docs: true, slides: true }],
     ];
     for (const plan of ["free", "paid"] as const) {
       for (const spaces of [false, true]) {
@@ -1223,9 +1221,6 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
             ).toBeLessThan(2048);
             expect(ins).not.toContain("{{");
             expect(ins).not.toContain("\u2014");
-            expect(ins).toContain(
-              "recommend one except on shares, deletes or access/visibility changes",
-            );
           }
         }
       }

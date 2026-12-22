@@ -134,6 +134,8 @@ export type GrantProps = {
   issuedAt?: number;
   /** A combined Desktop consent ends when that sign-in is revoked. */
   desktopTokenId?: string;
+  /** Granted OAuth scopes for this client (#5431). */
+  scope?: string[];
 };
 
 const MAX_CLIENT_NAME = 64;
@@ -317,6 +319,9 @@ async function apiFetch(
                   linkKind: link.linkKind,
                   flags,
                   analyticsState,
+                  ...(props?.scope !== undefined
+                    ? { oauthScopes: props.scope }
+                    : {}),
                 });
           return server;
         },
@@ -771,6 +776,16 @@ const memoryNotOpen = (
     issuer: issuerOrigin(env),
   });
 
+function requirePkce(request: {
+  codeChallenge?: string;
+  codeChallengeMethod?: string;
+}) {
+  if (!request.codeChallenge || request.codeChallengeMethod !== "S256")
+    throw new AuthorizationError("invalid_request", {
+      description: "PKCE with code_challenge_method=S256 is required",
+    });
+}
+
 async function showConsent(c: Context<AppEnv>): Promise<Response> {
   const url = new URL(c.req.url);
   const here = `${url.pathname}${url.search}`;
@@ -796,6 +811,7 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     const request = await oauth.parseAuthRequest(
       asIssuerRequest(c.req.raw, c.env),
     );
+    requirePkce(request);
     const isMemoryTarget =
       request.resource === mcpResource(c.env, MEMORY_MCP_PATH);
     if (isMemoryTarget && !memoryOn) throw memoryNotOpen(c.env, request);
@@ -889,6 +905,7 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       return new Response(null, { status: 302, headers: denied.headers });
     }
     const approved = await oauth.approveConsent(raw, handle);
+    requirePkce(approved.request);
     if (
       approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH) &&
       !memoryOn
@@ -899,6 +916,10 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       userId: user.id,
       clientName: clientNameOf(client?.clientName, approved.request.clientId),
       issuedAt: Date.now(),
+      ...(Array.isArray(approved.request.scope) &&
+      approved.request.scope.length > 0
+        ? { scope: approved.request.scope }
+        : {}),
     };
     // Still active right before the grant is written. A status change that
     // commits after this read is later than issuedAt, so the grant is

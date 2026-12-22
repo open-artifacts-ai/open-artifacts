@@ -27,6 +27,8 @@ const READS: Record<string, string> = {
     "fail closed: hosted Google login requires the broker transport",
   "auth/config.ts: directProviderConfig":
     "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
+  "auth/config.ts: connectorOAuthConfig":
+    "fail closed: hosted non-DCR MCP connector OAuth requires the broker transport and never reads tenant-supplied secrets (#5474)",
   "auth/config.ts: appleConfig":
     "fail closed: hosted Apple login requires the broker transport (#3087)",
   "index.ts: fetch":
@@ -43,12 +45,18 @@ const READS: Record<string, string> = {
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
   "services/user-word-recall.ts: recallEnabled":
     "fail closed (#4992): hosted installs also require the semantic recall rollout flag before using either binding",
-  "services/user-word-recall.ts: recallAccess":
-    "tightens (#4992): hosted installs also reserve a daily embedding budget in their own database",
+  "services/user-word-recall.ts: dailyLimit":
+    "tightens (#5311): hosted installs cannot raise the daily embedding budget above 512",
   "auth/config.ts: codesAvailable":
     "fail closed: hosted code login requires Turnstile, so email sign-in is not usable without it (#3087)",
   "services/login.ts: loginEditable":
     "tightens (#2520, #2802): only a hosted install whose invocation carries the platform's LOGIN gate and LOGIN_EDITABLE prop may change its login domains; self-host sets them in setup, hosted without the gate (prod, until it is bound) changes nothing",
+  "services/comment-email.ts: (anonymous)":
+    "reports the installation mode in the invited comment email footer",
+  "services/members.ts: (anonymous)":
+    "reports the installation mode in the invitation email footer",
+  "services/setup-reminder.ts: (anonymous)":
+    "reports the installation mode in the setup reminder email footer",
   "services/shares.ts: emailShare":
     "tightens (#2590): hosted sends from our own domain, so outside share emails have daily limits (per member, per instance, lower in a trial); self-host sends as before, without them",
   "routes/codes.ts: (anonymous)":
@@ -112,6 +120,8 @@ const READS: Record<string, string> = {
     "reports (#5246): selects Hosted vs Self-hosted display label on @Assistant comment author subtitles",
   "services/comments.ts: find":
     "reports (#5246): selects Hosted vs Self-hosted display label when resolving @Assistant mentions",
+  "page-reads/page-publisher.ts: hostedAiPageAgent":
+    "reports (#5424): selects Hosted vs Self-hosted display label when resolving @Assistant as linked or default page agent",
 };
 
 function files(dir: string): string[] {

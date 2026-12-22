@@ -72,7 +72,7 @@ describe("GET /api/v1/me", () => {
       hosted: false,
       tier: null,
       signIn: { mode: "access", providers: ["access"] },
-      features: ["guests_read_only"],
+      features: [],
     });
     expect(me.auth).toEqual({
       method: expect.any(String),

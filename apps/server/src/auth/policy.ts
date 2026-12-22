@@ -121,6 +121,8 @@ export type OrgAction =
   | "usage.read"
   /** Hosted billing: Checkout, Portal, the usage report and Me's billing details. Uncapped org owner or admin. */
   | "billing.manage"
+  /** Assign existing prepaid credits from the workspace. Uncapped owner only. */
+  | "billing.allocate"
   /** The owner's referral invites (R.referrals, cloud#862): the uncapped org owner, in a cookie session (the handler refuses bearer auth). */
   | "referrals.manage"
   | "tokens.create"
@@ -347,18 +349,20 @@ export const commenterPathOf = (
 ): boolean => ctx.commenterPath ?? ctx.shareRole === "commenter";
 
 /**
- * #4142: Whether a signed-in non-guest caller holds an explicit Commenter grant
+ * #4142: Whether a signed-in uncapped caller holds an explicit Commenter grant
  * (direct or folder `role: "commenter"`, never inherited public/team/space
  * viewer comment access) that may submit tracked doc suggestions when comments
  * are enabled on the doc and the suggesting flag is ON.
  * `canCommentWrite` must be the result of `can(level, "comments.write", ctx)`.
+ * Hosted guests stay capped (`ctx.cap === "guest"`), so they return false;
+ * self-hosted guests (`ctx.cap === null`) with Commenter access may suggest.
  */
 export function canSuggestAsCommenter(
-  user: Pick<Member, "role">,
-  ctx: Pick<CanCtx, "plan" | "shareRole" | "commenterPath">,
+  _user: Pick<Member, "role">,
+  ctx: Pick<CanCtx, "cap" | "plan" | "shareRole" | "commenterPath">,
   canCommentWrite: boolean,
 ): boolean {
-  if (isGuestRole(user.role)) return false;
+  if (ctx.cap != null) return false;
   if (!canCommentWrite) return false;
   if (ctx.plan === "viewOnly") return false;
   return commenterPathOf(ctx);
@@ -368,7 +372,11 @@ export function canSuggestAsCommenter(
 export const isCommenterRole = (role: string): boolean => role === "commenter";
 
 /** The guest role, for the few data decisions that key on it. */
-export const isGuestRole = (role: Role): boolean => role === "guest";
+export const isGuestRole = (role: Role): role is "guest" => role === "guest";
+export const isOwnerRole = (role: Role): role is "owner" => role === "owner";
+export const isAdminRole = (role: Role): role is "admin" => role === "admin";
+export const isAdminOrOwnerRole = (role: Role): role is "admin" | "owner" =>
+  role === "admin" || role === "owner";
 
 const SPACE_RANK: Record<SpaceRole, number> = {
   viewer: 1,
@@ -387,7 +395,7 @@ const maxRole = (
 
 /**
  * The caller's cap: restricted (manual flag or a restricted group) or a guest
- * (authConfig.guestsReadOnly, on for every install since parity 2). Null when
+ * (authConfig.guestsReadOnly, enabled on hosted installs only). Null when
  * uncapped.
  */
 export function capOf(
@@ -451,14 +459,14 @@ function uncapped(i: DecisionInput): AccessLevel | null {
   // A commenter reads and opens like a viewer; comments.write tells them apart.
   const shareRole = stored === "commenter" ? "viewer" : stored;
   if (deleted) {
-    // Trash is for those who can undelete: never capped callers.
-    if (i.allowDeleted !== true || capped) return null;
+    // Trash is for those who can undelete: never capped callers or guests.
+    if (i.allowDeleted !== true || capped || !member) return null;
     if (ownPersonal) return "owner";
     if (spaceRole === "manager") return "manager";
     return null;
   }
-  if (ownPersonal) return "owner";
-  if (spaceRole === "manager") return "manager";
+  if (ownPersonal) return member ? "owner" : "viewer";
+  if (spaceRole === "manager") return member ? "manager" : "editor";
   const best = maxRole(spaceRole, shareRole);
   if (best === "editor") return "editor";
   if (best === "viewer") return "viewer";
@@ -678,7 +686,11 @@ export function orgCan(
     case "space.rename":
     case "space.publicLinks":
     case "space.mappings.manage":
-      return !capped && (admin || opts.spaceRole === "manager");
+      return (
+        !capped &&
+        TEAM_ROLES.includes(m.role) &&
+        (admin || opts.spaceRole === "manager")
+      );
     case "space.publish":
       return (
         !capped &&
@@ -686,7 +698,7 @@ export function orgCan(
         (opts.spaceRole === "editor" || opts.spaceRole === "manager")
       );
     case "artifact.create":
-      return !capped;
+      return !capped && TEAM_ROLES.includes(m.role);
     case "settings.read":
     // One's own guest-share notice (parity 2): a restricted member still
     // owns the artifacts it lists.
@@ -725,6 +737,7 @@ export function orgCan(
     // link reset): owner only (#475).
     case "members.manageAdmins":
     // The six referral invites are the owner's own (cloud#862).
+    case "billing.allocate":
     case "referrals.manage":
       return m.role === "owner" && !capped;
     // Guests and restricted members never connect agents (fail closed).

@@ -7,10 +7,12 @@ import {
   type CommentReactionEmoji,
   type Comment as CommentT,
   type CommentThread,
+  HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
   HOSTED_AI_FLAG,
   MENTIONS_MAX,
   type MentionCandidate,
+  type ReplyBody,
   viewerPath,
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
@@ -28,6 +30,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { CommentCreditNotice } from "../../ai/CommentCreditNotice";
 import {
   HostedAiCreditsExhaustedCard,
   HostedAiModelBadge,
@@ -39,7 +42,6 @@ import {
   isHostedAiAgent,
   isHostedAiAuthor,
   modelWeightOf,
-  useAiCredits,
 } from "../../api/ai";
 import { ApiClientError } from "../../api/client";
 import {
@@ -56,8 +58,14 @@ import {
   useThreadStatusErrors,
   useToggleReaction,
 } from "../../api/comments";
+import {
+  mentionCreditLabel,
+  personalCreditScope,
+  useTurnCredits,
+} from "../../api/personalCredits";
 import { useBusAgents } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
+import { PrivateRequest } from "../../connectors/ConnectorWriteReview";
 import { ConnectorActivity } from "../../connectors/Thread";
 import { isEmbed } from "../../embed";
 import { firstName } from "../../foryou/held";
@@ -84,7 +92,9 @@ import {
   mentionToken,
   newProblems,
   nextAskFor,
+  openAsks,
   removeMention,
+  settleCommentForDisplay,
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
@@ -174,6 +184,7 @@ import {
   keyboardInset,
   onViewport,
   onViewportResize,
+  syncViewportVar,
   trackViewportVar,
   viewBottom,
 } from "./viewport";
@@ -451,6 +462,12 @@ export function focusField(el: HTMLElement | null) {
 }
 
 /**
+ * Bottom clearance (px) inside the mobile keyboard sheet so the focused
+ * composer and its action row stay above iOS 26's ~54px floating accessory bar (#5658).
+ */
+export const KEYBOARD_ACCESSORY_CLEARANCE = 64;
+
+/**
  * Center a clipped composer in the visible part of its own scroller. A tall
  * Ask can span several screens, so measure just the field and its actions.
  */
@@ -466,9 +483,20 @@ export function keepCardClear(el: HTMLElement | null) {
     bounds.top + head,
     window.visualViewport?.offsetTop ?? 0,
   );
-  const bottom = Math.min(bounds.bottom, viewBottom());
+  const rawBottom = Math.min(bounds.bottom, viewBottom());
   const rect = composer.getBoundingClientRect();
-  if (bottom <= top || (rect.top >= top && rect.bottom <= bottom)) return;
+  if (rawBottom <= top) return;
+  // #5658: inside the mobile keyboard sheet, keep the active composer and its
+  // action row clear of iOS 26's floating accessory pill when room allows.
+  const inKeyboardSheet = Boolean(box.closest("[data-shelf-keyboard]"));
+  const clearance = inKeyboardSheet
+    ? Math.min(
+        KEYBOARD_ACCESSORY_CLEARANCE,
+        Math.max(0, rawBottom - top - rect.height),
+      )
+    : 0;
+  const bottom = rawBottom - clearance;
+  if (rect.top >= top && rect.bottom <= bottom) return;
   if (rect.height <= bottom - top) {
     box.scrollTop += rect.top - top - (bottom - top - rect.height) / 2;
     return;
@@ -480,7 +508,7 @@ export function keepCardClear(el: HTMLElement | null) {
     box.scrollTop += Math.min(rect.bottom - bottom, room);
 }
 
-/** #5016: the keyboard can open and pan after focus without resizing the field. */
+/** #5016, #5658: the keyboard can open, pan, and silently snap back after focus without resizing the field. */
 export function watchComposer(el: HTMLElement) {
   const box = scrollerOf(el);
   const composer = el.closest("[data-oa-composer]");
@@ -494,10 +522,21 @@ export function watchComposer(el: HTMLElement) {
       keepCardClear(el);
     });
   };
+  const refreshAndSchedule = () => {
+    syncViewportVar();
+    schedule();
+  };
+  const onSelectionChange = () => {
+    if (document.activeElement !== el || keyboardInset() === 0) return;
+    refreshAndSchedule();
+  };
   const settled = (event: TransitionEvent) => {
-    if (event.target === sheet && event.propertyName === "height") schedule();
+    if (event.target === sheet && event.propertyName === "height")
+      refreshAndSchedule();
   };
   const off = onViewport(schedule);
+  el.addEventListener("input", refreshAndSchedule);
+  document.addEventListener("selectionchange", onSelectionChange);
   sheet?.addEventListener("transitionend", settled);
   // Opening the keyboard can cancel the half-to-full height transition.
   sheet?.addEventListener("transitioncancel", settled);
@@ -508,9 +547,11 @@ export function watchComposer(el: HTMLElement) {
   // A short viewport can hide the filters without resizing the scroller.
   const filters = sheet?.querySelector(".filter-pills");
   if (filters) observer?.observe(filters);
-  schedule();
+  refreshAndSchedule();
   return () => {
     off();
+    el.removeEventListener("input", refreshAndSchedule);
+    document.removeEventListener("selectionchange", onSelectionChange);
     sheet?.removeEventListener("transitionend", settled);
     sheet?.removeEventListener("transitioncancel", settled);
     observer?.disconnect();
@@ -691,6 +732,7 @@ function CommentComposer({
   notifyBase?: {
     recipients: readonly NotifyRecipient[];
     excluded: ReadonlySet<string>;
+    cannotRemove?: ReadonlySet<string>;
     onToggle: (key: string) => void;
   };
   /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
@@ -744,7 +786,10 @@ function CommentComposer({
   label: string;
   submit: string;
   extra?: React.ReactNode;
-  onSubmit: (body: string, extras: Extras) => Promise<unknown>;
+  onSubmit: (
+    body: string,
+    extras: Extras & Pick<ReplyBody, "notify">,
+  ) => Promise<unknown>;
   onCancel?: () => void;
   initial?: string;
   /** Text kept by the owner of the draft across the box unmounting, and where to keep it. */
@@ -771,6 +816,13 @@ function CommentComposer({
   const [text, setText] = useState(seed?.text ?? restore ?? initial);
   const [open, setOpen] = useState(alwaysOpen);
   const [grown, setGrown] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const notifyOpenRef = useRef(false);
+  const handleNotifyOpenChange = useCallback((next: boolean) => {
+    notifyOpenRef.current = next;
+    setNotifyOpen(next);
+    if (next) setGrown(true);
+  }, []);
   const [error, setError] = useState<unknown>(seed?.error ?? null);
   const mounted = useRef(true);
   // A seed is used up when a box takes it: at mount it is the starting text; a
@@ -832,11 +884,11 @@ function CommentComposer({
     hostedAiOn &&
     isHostedInstance &&
     (meQ.data?.user.role === "owner" || meQ.data?.user.role === "admin");
-  const assistantCreditsQ = useAiCredits(canManageAiBilling);
   const [caret, setCaret] = useState(0);
   const [dismissed, setDismissed] = useState<Dismissed[]>([]);
   const [activeOpt, setActiveOpt] = useState(0);
   const menuId = useId();
+  const notifyMenuId = useId();
   const hintId = useId();
   const coarse = isCoarse();
   // The list is fetched lazily: first focus of a composer an owner/editor can
@@ -956,8 +1008,11 @@ function CommentComposer({
   );
   // An explicit mention can also be the page agent or a thread follower.
   // Its checkbox and the submitted request must use the same opt-out.
+  // A fresh explicit @Assistant mention overrides a prior follower removal (#5415).
   const notifyExcluded = new Set([
-    ...(notifyBase?.excluded ?? []),
+    ...[...(notifyBase?.excluded ?? [])].filter(
+      (k) => !(k === HOSTED_AI_AGENT_KEY && mentionedNow.includes(k)),
+    ),
     ...mentionExcluded,
   ]);
   const unreadablePicked = picked.filter(
@@ -1022,6 +1077,8 @@ function CommentComposer({
     return out;
   })();
   const baseRecipients = (notifyBase?.recipients ?? []).filter((r) => {
+    if (r.key === HOSTED_AI_AGENT_KEY && mentionedNow.includes(r.key))
+      return false;
     if (r.key !== pageAgentKey) return true;
     // The server adds the page agent only when there are words and no agent
     // @mention, so the dropdown omits it for a picture-only note or an agent mention.
@@ -1038,7 +1095,34 @@ function CommentComposer({
     ),
   ];
   const toggleNotify = (key: string) => {
-    if (notifyBase?.recipients.some((r) => r.key === key)) {
+    const isEphemeralHostedMention =
+      key === HOSTED_AI_AGENT_KEY && mentionedNow.includes(key);
+    const isHostedPageAgent =
+      key === HOSTED_AI_AGENT_KEY && key === pageAgentKey;
+    if (mentionExcluded.has(key)) {
+      setMentionExcluded((cur) => {
+        const next = new Set(cur);
+        next.delete(key);
+        return next;
+      });
+      if (
+        (!isEphemeralHostedMention || isHostedPageAgent) &&
+        notifyBase?.excluded.has(key)
+      )
+        notifyBase.onToggle(key);
+      return;
+    }
+    const ephemeralHosted =
+      isEphemeralHostedMention ||
+      (key === HOSTED_AI_AGENT_KEY && notifyBase?.cannotRemove?.has(key));
+    if (isHostedPageAgent && isEphemeralHostedMention) {
+      // New-thread @Assistant page agent: propagate untick to usePageAgentChip
+      // so notifyPageAgent: false sticks even after deleting @Assistant (#5424).
+      if (!notifyBase?.excluded.has(key)) notifyBase?.onToggle(key);
+    } else if (
+      !ephemeralHosted &&
+      notifyBase?.recipients.some((r) => r.key === key)
+    ) {
       notifyBase.onToggle(key);
       return;
     }
@@ -1107,6 +1191,11 @@ function CommentComposer({
     return null;
   })();
   const matches = found?.items ?? [];
+  const assistantCreditsQ = useTurnCredits(
+    meQ.data,
+    canManageAiBilling,
+    hostedAiOn && matches.some(isHostedAiAgent),
+  );
   const recentCount = found?.recentCount ?? 0;
   const menuOpen = matches.length > 0;
   // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
@@ -1170,7 +1259,13 @@ function CommentComposer({
     if (atCap) return;
     const person = candidates.find((p) => personKey(p) === a.key);
     if (isPersonKey(a.key) && !person) return;
-    if (mentionExcluded.has(a.key)) toggleNotify(a.key);
+    if (mentionExcluded.has(a.key)) {
+      setMentionExcluded((cur) => {
+        const next = new Set(cur);
+        next.delete(a.key);
+        return next;
+      });
+    }
     recordRecentMentions(api.artifactId, api.viewerId, [a.key]);
     setRecencyTick((n) => n + 1);
     insertMention(a.name, true, person);
@@ -1243,6 +1338,7 @@ function CommentComposer({
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: text is what changes the height.
   useLayoutEffect(() => {
+    syncViewportVar();
     growField(ref.current);
     keepCardClear(ref.current);
   }, [text]);
@@ -1340,6 +1436,8 @@ function CommentComposer({
         setText((cur) => (cur === rawAtSubmit ? "" : cur));
         setDismissed([]);
         setListFailed(false);
+        const submittedExclusions = mentionExcluded;
+        setMentionExcluded(new Set());
         handedOff = true;
         setTimeout(() => {
           once.current = false;
@@ -1348,15 +1446,32 @@ function CommentComposer({
         try {
           await onSubmit(body, {
             mentions,
+            ...(hostedAiOn
+              ? {
+                  notify: [
+                    ...mentions,
+                    ...baseRecipients
+                      .filter(
+                        (r) =>
+                          mentionOk &&
+                          r.canTick &&
+                          !notifyExcluded.has(r.key) &&
+                          !keys.includes(r.key),
+                      )
+                      .map(({ key }) => ({ key })),
+                  ],
+                }
+              : {}),
             ...(people.length ? { people } : {}),
             ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
-          // #3942: a fresh comment starts with no one unticked.
-          setMentionExcluded(new Set());
         } catch (e) {
           // Never lose typed text: it goes back in front of anything typed since.
           if (mounted.current) {
+            setMentionExcluded(
+              (cur) => new Set([...submittedExclusions, ...cur]),
+            );
             setText((cur) => (cur.trim() ? `${body}\n${cur}` : body));
             const trim = rawAtSubmit.length - rawAtSubmit.trimStart().length;
             setDismissed((cur) => [
@@ -1401,10 +1516,11 @@ function CommentComposer({
     }
     await submitNow();
   };
-  // Words, an error or a seed keep the box grown.
+  // Words, an error, a seed, or an open notify menu keep the box grown (#5650).
   const shut =
     collapse &&
     !grown &&
+    !notifyOpen &&
     text === "" &&
     error == null &&
     pics.items.length === 0 &&
@@ -1441,9 +1557,21 @@ function CommentComposer({
       }
       onFocus={() => setGrown(true)}
       onBlur={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget)) return;
+        const related = e.relatedTarget;
+        if (e.currentTarget.contains(related)) return;
         // The picker's links and buttons now live in a body portal.
-        if (document.getElementById(menuId)?.contains(e.relatedTarget)) return;
+        if (document.getElementById(menuId)?.contains(related)) return;
+        // #5650: WhoIsNotified renders in a body portal, and on iOS Safari
+        // tapping the trigger or a menu item can blur the field with
+        // relatedTarget === null while the menu is open.
+        if (notifyOpenRef.current) return;
+        const notifyMenu = related?.closest("[data-notify-menu]");
+        if (
+          notifyMenu &&
+          notifyMenu.getAttribute("data-notify-owner") === notifyMenuId
+        ) {
+          return;
+        }
         setGrown(false);
         dismissMention();
       }}
@@ -1601,7 +1729,7 @@ function CommentComposer({
                 return;
               }
             }
-            if (found && e.key === "Escape") {
+            if (found && e.key === "Escape" && !e.defaultPrevented) {
               e.preventDefault();
               e.stopPropagation();
               dismissMention();
@@ -1616,11 +1744,20 @@ function CommentComposer({
               void go();
             }
             // An empty field lets Esc through (the phone sheet closes on it).
-            if (e.key === "Escape" && keepOnEsc && text !== "") {
+            if (
+              e.key === "Escape" &&
+              !e.defaultPrevented &&
+              keepOnEsc &&
+              text !== ""
+            ) {
               e.stopPropagation();
               return;
             }
-            if (e.key === "Escape" && (onCancel || !alwaysOpen)) {
+            if (
+              e.key === "Escape" &&
+              !e.defaultPrevented &&
+              (onCancel || !alwaysOpen)
+            ) {
               e.stopPropagation();
               cancel();
             }
@@ -1672,6 +1809,7 @@ function CommentComposer({
           hostedAi={hostedAiOn}
           hosted={isHostedInstance}
           assistantHandle={HOSTED_AI_AGENT_NAME}
+          personalCreditsLabel={mentionCreditLabel(assistantCreditsQ)}
           assistantCreditsRemaining={
             assistantCreditsQ.data?.totalRemainingCredits
           }
@@ -1838,6 +1976,8 @@ function CommentComposer({
               excluded={notifyExcluded}
               onToggle={toggleNotify}
               onShare={api.canShare ? () => setShareConfirm(true) : undefined}
+              onOpenChange={handleNotifyOpenChange}
+              ownerId={notifyMenuId}
             />
           );
           // Keep the trailing actions together on the right, even when the
@@ -2065,21 +2205,20 @@ function CommentRowContent({
   thread,
   c,
   root,
+  firstVisibleReply,
   toggleReaction,
   reactionError,
   allProblems,
-  replyHere,
 }: {
   api: CommentsApi;
   thread: CommentThread;
   c: CommentT;
   root: boolean;
+  firstVisibleReply?: string;
   toggleReaction: ReturnType<typeof useToggleReaction>["mutate"];
   reactionError?: React.ReactNode;
   /** The thread's new delivery problems per comment, computed once in ThreadCard. */
   allProblems: ReturnType<typeof newProblems>;
-  /** #3042: open this thread's reply box (the card focuses it, not its own top). */
-  replyHere: () => void;
 }) {
   const nextAsk = nextAskFor(api, thread.id);
   const storedNotice = useCommentNotice(c.id);
@@ -2121,12 +2260,18 @@ function CommentRowContent({
   const problems = allProblems.get(c.id);
   // #3939: a comment that mentions the viewer gets the yellow row.
   const mentionsMe = c.people?.some((p) => p.me);
+  // #5455: suppress stale queued/gone delivery UI when the same linked agent
+  // already replied later in this thread (historical threads).
+  const displayComment = useMemo(
+    () => settleCommentForDisplay(c, thread.comments),
+    [c, thread.comments],
+  );
   // The mentions (each with its delivery) and the thread agents told by a reply, together.
-  const mentioned = (c.mentions ?? []).filter(
+  const mentioned = (displayComment.mentions ?? []).filter(
     (m): m is typeof m & { delivery: NonNullable<typeof m.delivery> } =>
       !!m.delivery,
   );
-  const told = c.notified ?? [];
+  const told = displayComment.notified ?? [];
   const tight = useTightHeader(
     marks && (mentioned.length > 0 || told.length > 0),
   );
@@ -2157,7 +2302,6 @@ function CommentRowContent({
         thread={thread}
         c={c}
         next={nextAsk ? () => api.reveal(nextAsk) : undefined}
-        reply={api.canComment ? replyHere : undefined}
         openCard={(id) => {
           const to = api.threads.find((x) =>
             x.comments.some((k) => k.id === id),
@@ -2172,8 +2316,8 @@ function CommentRowContent({
           <div className="break-words" {...roving}>
             <MentionedText
               body={c.body}
-              mentions={mentionsWithPeople(c)}
-              requestFacts={c.requestFacts}
+              mentions={mentionsWithPeople(displayComment)}
+              requestFacts={displayComment.requestFacts}
               guest={api.guest}
               marks={marks}
               createdAt={c.createdAt}
@@ -2187,8 +2331,8 @@ function CommentRowContent({
           <div className={`break-words ${CTXT}`} {...roving}>
             <MentionedText
               body={c.body}
-              mentions={mentionsWithPeople(c)}
-              requestFacts={c.requestFacts}
+              mentions={mentionsWithPeople(displayComment)}
+              requestFacts={displayComment.requestFacts}
               guest={api.guest}
               marks={marks}
               createdAt={c.createdAt}
@@ -2201,6 +2345,14 @@ function CommentRowContent({
           who={{ name: c.author.name, when: versionDate(c.createdAt) }}
         />
       </>
+    );
+  // Private proposals carry their own header. Keep the comment anchor
+  // without drawing a second author line or exposing generic Ask controls.
+  if (c.privateRequest || c.ask?.connectorApproval?.once)
+    return (
+      <li data-comment={c.id} data-comment-id={c.id}>
+        {c.privateRequest ? <PrivateRequest /> : commentBody}
+      </li>
     );
   return (
     <li
@@ -2240,7 +2392,7 @@ function CommentRowContent({
             <DeliveryFaces
               mentions={mentioned}
               told={told}
-              requestFacts={c.requestFacts}
+              requestFacts={displayComment.requestFacts}
               createdAt={c.createdAt}
               compact={tight.stage >= 2}
             />
@@ -2350,6 +2502,18 @@ function CommentRowContent({
         ) : (
           commentBody
         )}
+        {!root &&
+          !api.guest &&
+          !api.outsider &&
+          !api.capped &&
+          isHostedAiAuthor(c.author) && (
+            <CommentCreditNotice
+              thread={thread}
+              reply={c}
+              viewerId={api.viewerId}
+              firstVisibleReply={firstVisibleReply}
+            />
+          )}
         <ReactionPills
           reactions={c.reactions}
           canReact={canReact}
@@ -2478,8 +2642,14 @@ function ThreadCard({
   const aiStatuses = useContext(HostedAiStatusesContext);
   const activeAiStatus = hostedAiOn ? aiStatuses.get(t.id) : undefined;
   const lastReply = t.comments[t.comments.length - 1];
+  // An old shared-balance message is not evidence about this reader.
+  const personalScope = personalCreditScope(
+    meQ.data,
+    useFlag("ai.member_credits"),
+  );
   const threadCreditsExhausted =
     hostedAiOn &&
+    !personalScope &&
     lastReply !== undefined &&
     isHostedAiAuthor(lastReply.author) &&
     isCreditsExhaustedMessage(lastReply.body);
@@ -2520,8 +2690,14 @@ function ThreadCard({
   const allProblems = useMemo(() => newProblems(t.comments), [t.comments]);
   // Thread followers share the notification menu with explicit mentions.
   const rm = useAgentRemoval(t, api);
-  // Assistant belongs only in the draft's explicit mention recipients.
-  const followers = (t.agents ?? []).filter((a) => !isHostedAiAgent(a));
+  const followers = (t.agents ?? []).filter(
+    (a) =>
+      !isHostedAiAgent(a) ||
+      (hostedAiOn &&
+        !resolved &&
+        !a.muted &&
+        (!a.removed || a.key === rm.gone?.key)),
+  );
   const notifyBase =
     !api.guest && !api.capped
       ? {
@@ -2546,6 +2722,11 @@ function ThreadCard({
           excluded: new Set<string>(
             followers
               .filter((a) => a.removed === true || a.key === rm.gone?.key)
+              .map((a) => a.key),
+          ),
+          cannotRemove: new Set<string>(
+            followers
+              .filter((a) => isHostedAiAgent(a) && a.canRemove === false)
               .map((a) => a.key),
           ),
           onToggle: (key: string) => {
@@ -2774,7 +2955,6 @@ function ThreadCard({
               reactionError={reactionError(first.id)}
               allProblems={allProblems}
               root
-              replyHere={replyHere}
             />
           </ul>
           {hidden > 0 && (
@@ -2806,7 +2986,7 @@ function ThreadCard({
                   reactionError={reactionError(c.id)}
                   allProblems={allProblems}
                   root={false}
-                  replyHere={replyHere}
+                  firstVisibleReply={shown[0]?.id}
                 />
               ))}
             </ul>
@@ -2868,6 +3048,7 @@ function ThreadCard({
                   thread: t.id,
                   body,
                   ...extrasBody(x),
+                  notify: x.notify,
                   ...(api.guest ? { guestName: api.guestName.trim() } : {}),
                 });
               }}
@@ -3256,9 +3437,20 @@ export function CommentsBody({
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
   // Standalone comments exclude only threads actually paired onto a suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
-  const askIds = useMemo(
-    () => new Set(asksForMe([...api.ordered, ...api.orphans])),
+  const forMe = useMemo(
+    () => asksForMe([...api.ordered, ...api.orphans]),
     [api.ordered, api.orphans],
+  );
+  const askIds = useMemo(
+    () =>
+      new Set(
+        openAsks(
+          [...api.ordered, ...api.orphans].filter(
+            (t) => !pairedThreadIds.has(t.id),
+          ),
+        ),
+      ),
+    [api.ordered, api.orphans, pairedThreadIds],
   );
   const filter =
     flat && api.showResolved ? "resolved" : asksOnly ? "asks" : "all";
@@ -3504,7 +3696,6 @@ export function CommentsBody({
     return () => observer.disconnect();
   }, [box, onDisplayedThreads, displayedThreads]);
   useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
-  const forMe = [...askIds];
   const stickyRow =
     compact && !decisions && (forMe.length > 0 || resolvedCount > 0);
   // #2118: one composer at a time: a quote open hides the whole-page box
@@ -3643,7 +3834,7 @@ export function CommentsBody({
           !orphans.length &&
           !(showSuggestions && suggestionCards.length) ? (
           <p className={`${TXT} ${MUTED}`}>
-            {filter === "asks" ? "No asks for you." : "No resolved comments."}
+            {filter === "asks" ? "No open asks." : "No resolved comments."}
           </p>
         ) : none ? (
           flat && api.canComment && !draftOpen ? (

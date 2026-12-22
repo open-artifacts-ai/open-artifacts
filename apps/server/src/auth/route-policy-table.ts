@@ -1,7 +1,11 @@
 import {
   AGENT_ACTIONS_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_MEMBER_CREDITS_FLAG,
+  AI_TOOL_SEARCH_FLAG,
+  AI_WORKSPACE_READS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
+  CONTEXT_BOOTSTRAP_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
   DOCS_IMAGES_FLAG,
@@ -11,6 +15,8 @@ import {
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
+  MCP_INSTANCE_CONFIG_FLAG,
+  MEMORY_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
@@ -224,37 +230,16 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
-  // #4145: ACL-scoped GitHub-style inbox search & facets (gated behind inbox.search_v2).
-  "GET /api/v1/inbox/search": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "GET /api/v1/inbox/facets": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  // #4145 Slice 2: per-user saved inbox filters and bulk triage (gated behind inbox.search_v2; mutations require browser session).
-  "GET /api/v1/me/inbox/filters": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "POST /api/v1/me/inbox/filters": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "PATCH /api/v1/me/inbox/filters/:id": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "DELETE /api/v1/me/inbox/filters/:id": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  "POST /api/v1/me/inbox/bulk": {
-    user: "the caller",
-    runtimeFlag: "inbox.search_v2",
-  },
-  // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
+  // #4145: ACL-scoped GitHub-style inbox search & facets.
+  "GET /api/v1/inbox/search": { user: "the caller" },
+  "GET /api/v1/inbox/facets": { user: "the caller" },
+  // #4145 Slice 2: per-user saved inbox filters and bulk triage (mutations require browser session).
+  "GET /api/v1/me/inbox/filters": { user: "the caller" },
+  "POST /api/v1/me/inbox/filters": { user: "the caller" },
+  "PATCH /api/v1/me/inbox/filters/:id": { user: "the caller" },
+  "DELETE /api/v1/me/inbox/filters/:id": { user: "the caller" },
+  "POST /api/v1/me/inbox/bulk": { user: "the caller" },
+  // #2456 Phase 2: the caller's own decisions and open asks across pages.
   "GET /api/v1/me/decisions": { user: "the caller" },
   // #4270: the desktop app's feed: the caller's own open asks and unread agent replies and mentions (desktop.app gated).
   "POST /api/v1/desktop/enroll-machine": {
@@ -527,6 +512,18 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/artifacts": {
     org: "artifact.create",
   },
+  "GET /api/v1/ai/github-reads": {
+    org: "github.read",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
+  },
+  "PATCH /api/v1/ai/github-reads": {
+    org: "github.read",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
+  },
+  "GET /api/v1/ai/pdf/:id": {
+    org: "mcp.connect",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
+  },
   "GET /api/v1/ai/connectors": {
     org: "mcp.connect",
     runtimeFlag: AI_CONNECTORS_FLAG,
@@ -563,8 +560,58 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: AI_CONNECTORS_FLAG,
   },
+  // #5431: zero-secret browser handoffs for staged custom connectors.
+  "GET /api/v1/ai/connectors/handoffs/:token": {
+    org: "mcp.connect",
+    runtimeFlag: [MCP_INSTANCE_CONFIG_FLAG, AI_CONNECTORS_FLAG],
+  },
+  "POST /api/v1/ai/connectors/handoffs/:token/complete": {
+    org: "mcp.connect",
+    runtimeFlag: [MCP_INSTANCE_CONFIG_FLAG, AI_CONNECTORS_FLAG],
+  },
+  "DELETE /api/v1/ai/connectors/handoffs/:token": {
+    org: "mcp.connect",
+    runtimeFlag: [MCP_INSTANCE_CONFIG_FLAG, AI_CONNECTORS_FLAG],
+  },
   // #5211: Hosted built-in agent "Draft with AI" (fail-closed 404 when agents.hosted_ai is off).
   "POST /api/v1/ai/draft": {
+    org: "artifact.create",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  // #5643: private memory proposals (fail-closed 404 while either flag is off).
+  // A token may stage; reading and deciding need the owner's browser (INTERACTIVE_ROUTES).
+  "GET /api/v1/memory/proposals": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+  },
+  "POST /api/v1/memory/proposals": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+  },
+  "POST /api/v1/memory/proposals/review": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+  },
+  "POST /api/v1/memory/proposals/distill": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG, HOSTED_AI_FLAG],
+  },
+  "PATCH /api/v1/memory/proposals/:id": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+  },
+  // #5425: the Library Assistant. Reading is open to any member who may
+  // connect (guests never); only Create needs the right to make pages.
+  "GET /api/v1/ai/library": { org: "mcp.connect", runtimeFlag: HOSTED_AI_FLAG },
+  "POST /api/v1/ai/library": {
+    org: "mcp.connect",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  "GET /api/v1/ai/library/audience": {
+    org: "mcp.connect",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  "POST /api/v1/ai/library/create": {
     org: "artifact.create",
     runtimeFlag: HOSTED_AI_FLAG,
   },
@@ -657,7 +704,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),
   [`GET ${ARTS}/content-url`]: art("content.mint"),
-  // #3996: server-side PDF export (gated by `artifacts.pdf_export` runtime flag).
+  // #3996: server-side PDF export.
   [`POST ${ARTS}/pdf`]: art("view"),
   [`GET ${ARTS}/pdf/download`]: { signed: "PDF export capability token" },
   [`GET ${ARTS}/versions`]: art("versions"),
@@ -762,7 +809,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     runtimeFlag: DESKTOP_LOCAL_SYNC_FLAG,
   }),
   // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
-  // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
+  // Commenters can reach suggest: true.
   // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
   // publish for direct edits and publish or explicit Commenter for suggest.
   [`POST ${ARTS}/doc/ops`]: art("view", signedIn),
@@ -889,6 +936,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: SYSTEM_ASKS_FLAG,
   },
+  "POST /api/v1/me/system-asks/:id/challenge": {
+    org: "mcp.connect",
+    // Each card checks its domain flags in authorize() before a challenge.
+    runtimeFlag: SYSTEM_ASKS_FLAG,
+  },
   // #2577: the receiver's side of asking someone else's agent; the handlers refuse anything but a browser session.
   "GET /api/v1/me/agent-asks/held": { user: "the caller's held requests" },
   "POST /api/v1/me/agent-asks/held/:id/allow": {
@@ -925,6 +977,18 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/billing/usage": { org: "billing.manage" },
   // #5212: Hosted AI credit ledger, balance, Stripe prepaid top-ups ($5/$20),
   // and auto-reload preferences (404 while agents.hosted_ai is off or off hosted).
+  "GET /api/v1/me/ai-credits": {
+    org: "mcp.connect",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_MEMBER_CREDITS_FLAG],
+  },
+  "GET /api/v1/billing/ai-credits/allocations": {
+    org: "billing.allocate",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_MEMBER_CREDITS_FLAG],
+  },
+  "POST /api/v1/billing/ai-credits/allocations": {
+    org: "billing.allocate",
+    runtimeFlag: [HOSTED_AI_FLAG, AI_MEMBER_CREDITS_FLAG],
+  },
   "GET /api/v1/billing/ai-credits": {
     org: "billing.manage",
     runtimeFlag: HOSTED_AI_FLAG,
@@ -1166,6 +1230,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
  * that compare the route gate's exact fields.
  */
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "GET /api/v1/ai/github-reads",
+  "PATCH /api/v1/ai/github-reads",
+  "GET /api/v1/ai/pdf/:id",
   "GET /api/v1/ai/connectors",
   "POST /api/v1/ai/connectors",
   "POST /api/v1/ai/connectors/test",
@@ -1175,6 +1242,12 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey",
   "POST /api/v1/ai/connectors/:id/refresh",
   "DELETE /api/v1/ai/connectors/:id",
+  "GET /api/v1/ai/connectors/handoffs/:token",
+  "POST /api/v1/ai/connectors/handoffs/:token/complete",
+  "DELETE /api/v1/ai/connectors/handoffs/:token",
+  "GET /api/v1/memory/proposals",
+  "PATCH /api/v1/memory/proposals/:id",
+  "POST /api/v1/memory/proposals/review",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",
@@ -1240,6 +1313,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/passkeys/settings/challenge",
   "GET /api/v1/me/system-asks/:id",
   "POST /api/v1/me/system-asks/:id/answer",
+  "POST /api/v1/me/system-asks/:id/challenge",
   "GET /api/v1/me/agent-asks/held",
   "POST /api/v1/me/agent-asks/held/:id/allow",
   "POST /api/v1/me/agent-asks/held/:id/allow/challenge",
@@ -1254,6 +1328,9 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/billing/portal",
   "POST /api/v1/billing/usage",
   "GET /api/v1/billing/ai-credits",
+  "GET /api/v1/me/ai-credits",
+  "GET /api/v1/billing/ai-credits/allocations",
+  "POST /api/v1/billing/ai-credits/allocations",
   "POST /api/v1/billing/ai-credits/checkout",
   "POST /api/v1/billing/ai-credits/sync",
   "PATCH /api/v1/billing/ai-credits/auto-reload",
@@ -1446,7 +1523,7 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   list_versions: art("versions"),
   restore_version: art("restore"),
   // #1100, #4142: offered only while docs are available; floor is view so
-  // Commenters can submit suggest: true (behind docs.suggesting_and_ask_bar),
+  // Commenters can submit suggest: true,
   // while editDoc enforces publish for direct edits.
   edit_doc: art("view"),
   share_artifact: art("share"),
@@ -1494,5 +1571,18 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   // #3998: live telemetry stream health for the caller's own named stream.
   stream_health: {
     user: "stream health for the caller's own named stream (#3998)",
+  },
+  // #5431: OA Instance Config MCP (gated behind mcp.instance_config; fail closed).
+  inspect_instance_config: {
+    user: "caller's own orgCan-scoped instance configuration (#5431)",
+    runtimeFlag: MCP_INSTANCE_CONFIG_FLAG,
+  },
+  manage_connectors: {
+    org: "mcp.connect",
+    runtimeFlag: MCP_INSTANCE_CONFIG_FLAG,
+  },
+  propose_instance_change: {
+    user: "caller's own prefs or passkey-confirmed SystemAsk for workspace config (#5431)",
+    runtimeFlag: MCP_INSTANCE_CONFIG_FLAG,
   },
 };

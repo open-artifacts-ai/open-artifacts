@@ -27,6 +27,7 @@ import {
 import type { Context } from "hono";
 import { z } from "zod";
 import { scheduleHostedAiCommentReply } from "../ai/dispatch.js";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   bodyMentionsHostedAi,
   isHostedAiAgentKey,
@@ -58,6 +59,7 @@ import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import {
+  assistantFollowsThread,
   authorizePage,
   findMemoryAlwaysOnProposalByCard,
   isDiscardedV1ProposalOption,
@@ -560,7 +562,7 @@ export function mountComments(app: AppType): void {
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
     if (viewer.guest && viewer.userId)
-      viewer.readOnly = !proof.commenterPath || capOfCaller(cw) !== "guest";
+      viewer.readOnly = !can(level, "comments.write", accessCtx(cw, proof));
     const v = { ...viewer, owner: level === "owner" };
     // A reply or decision can outlive the 500-thread page window. Verify
     // its actual thread, with the same access checks as a full read.
@@ -594,11 +596,7 @@ export function mountComments(app: AppType): void {
     const live = view === "list" || view === "references";
     if (live) {
       c.header("Cache-Control", "private, no-store");
-      if (
-        !c.var.user ||
-        !(await runtimeFlags(c.env, c.var.user, execCtx(c)))["asks.phase2"]
-      )
-        throw new ApiError("not_found", "Not found");
+      if (!c.var.user) throw new ApiError("not_found", "Not found");
     }
     if (!c.var.user) return c.json([]);
     // #2536: bound fan-out reads per viewer (up to ASK_SLOT_HOMES_MAX DO reads).
@@ -870,15 +868,14 @@ export function mountComments(app: AppType): void {
         : who;
     const user = c.var.user;
     const eligibleForHostedAi =
-      Boolean(user) &&
-      !c.var.tokenId &&
-      Boolean(user && !isGuestUser(user) && !isOutsideUser(c.env, user));
+      !c.var.tokenId && isEligibleForHostedAi(c.env, user);
     const explicitHostedMention = (raw.data.mentions ?? []).some((m) =>
       isHostedAiAgentKey(m.key),
     );
     const bodyHostedMention =
       !explicitHostedMention &&
       eligibleForHostedAi &&
+      raw.data.notifyPageAgent !== false &&
       bodyMentionsHostedAi(raw.data.body);
     const hostedAiOn =
       eligibleForHostedAi &&
@@ -899,6 +896,7 @@ export function mountComments(app: AppType): void {
           }
         : raw.data;
     let written = false;
+    let pageAgentHosted = false;
     const t = await addThread(
       c.env,
       artifact,
@@ -912,6 +910,9 @@ export function mountComments(app: AppType): void {
         written: () => {
           written = true;
         },
+        onPageAgent: (agent) => {
+          if (isHostedAiAgentKey(agent.key)) pageAgentHosted = true;
+        },
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -920,13 +921,19 @@ export function mountComments(app: AppType): void {
         },
       },
     );
-    if (written && hostedAiOn && user) {
+    if (
+      written &&
+      user &&
+      eligibleForHostedAi &&
+      (hostedAiOn || pageAgentHosted)
+    ) {
       scheduleHostedAiCommentReply({
         env: c.env,
         user,
         caller: requestCaller(c),
         artifactId: id,
         threadId: t.id,
+        commentId: t.comments[0]?.id,
         prompt: raw.data.body,
         exec: execCtx(c),
       });
@@ -967,12 +974,16 @@ export function mountComments(app: AppType): void {
       who.kind === "guest" && raw.data.guestName !== undefined
         ? { ...who, name: raw.data.guestName }
         : who;
-    const { mentions: rawMentions, people, requestCommentId } = raw.data;
+    const { people, requestCommentId, notify } = raw.data;
+    // An unchecked Assistant must stay off even if its name remains in the text.
+    const selected =
+      notify === undefined || notify.some((m) => isHostedAiAgentKey(m.key));
+    const rawMentions = selected
+      ? raw.data.mentions
+      : raw.data.mentions?.filter((m) => !isHostedAiAgentKey(m.key));
     const user = c.var.user;
     const eligibleForHostedAi =
-      Boolean(user) &&
-      !c.var.tokenId &&
-      Boolean(user && !isGuestUser(user) && !isOutsideUser(c.env, user));
+      selected && !c.var.tokenId && isEligibleForHostedAi(c.env, user);
     const explicitHostedMention = (rawMentions ?? []).some((m) =>
       isHostedAiAgentKey(m.key),
     );
@@ -982,9 +993,11 @@ export function mountComments(app: AppType): void {
       bodyMentionsHostedAi(raw.data.body);
     const hostedAiOn =
       eligibleForHostedAi &&
-      (explicitHostedMention || bodyHostedMention) &&
       user !== null &&
-      (await isHostedAiEnabled(c.env, user, execCtx(c)));
+      (await isHostedAiEnabled(c.env, user, execCtx(c))) &&
+      (explicitHostedMention ||
+        bodyHostedMention ||
+        (await assistantFollowsThread(c.env, proof, threadId, user.id)));
     const canAppendHostedMention =
       (rawMentions?.length ?? 0) + (people?.length ?? 0) < MENTIONS_MAX;
     const mentions =
@@ -1030,7 +1043,9 @@ export function mountComments(app: AppType): void {
         caller: requestCaller(c),
         artifactId: id,
         threadId,
-        prompt: raw.data.body,
+        commentId: out.id,
+        prompt:
+          raw.data.body || "Review the pictures attached to this thread reply.",
         exec: execCtx(c),
       });
     }
@@ -1438,8 +1453,7 @@ export function mountComments(app: AppType): void {
     } = await open(c, "comments.read");
     const user = c.var.user;
     const includeHostedAi =
-      user !== null &&
-      !isGuestRole(user.role) &&
+      isEligibleForHostedAi(c.env, user) &&
       (await isHostedAiEnabled(c.env, user, execCtx(c)));
     if (modOf(cw, level, artifact)) {
       return c.json(

@@ -14,6 +14,7 @@ import { freehandHello } from "./commands/freehand-hello.ts";
 import { global } from "./commands/global.ts";
 import { install, loginStep } from "./commands/install.ts";
 import { keysCreate } from "./commands/keys.ts";
+import { kimiHook } from "./commands/kimi-hook.ts";
 import { leads } from "./commands/leads.ts";
 import { link } from "./commands/link.ts";
 import { logs } from "./commands/logs.ts";
@@ -23,6 +24,7 @@ import { menubarCommand } from "./commands/menubar.ts";
 import { namespace } from "./commands/namespace.ts";
 import { restore } from "./commands/restore.ts";
 import { rules } from "./commands/rules.ts";
+import { scan } from "./commands/scan.ts";
 import { skill } from "./commands/skill.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
@@ -55,6 +57,7 @@ const TERMINAL = new Set([
   "start",
   "stream",
   "keys",
+  "scan",
   "version",
   "help",
 ]);
@@ -85,13 +88,14 @@ export async function main(
     cmd.cmd !== "install" &&
     cmd.cmd !== "uninstall" &&
     cmd.cmd !== "rules" &&
-    cmd.cmd !== "waiting-hook"
+    cmd.cmd !== "waiting-hook" &&
+    cmd.cmd !== "hook"
   )
     markLive(fileURLToPath(import.meta.url), ctx.home);
   // A moved home no harness config points at gets `login --home` hints (#2425).
   // SessionStart prints only hook JSON. In a moved home copyFor would scan
   // all installed adapters before the hook's timeout even starts.
-  if (cmd.cmd !== "rules") ctx.copy = copyFor(ctx);
+  if (cmd.cmd !== "rules" && cmd.cmd !== "hook") ctx.copy = copyFor(ctx);
   // Only commands whose text goes to a person's terminal print oa-bus. The
   // daemon writes daemon.log, and mcp, mcp-proxy and mcp-proof write to an
   // agent's MCP stderr, so they keep npx. An install prints npx until its shim
@@ -202,6 +206,9 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
     case "agy-watch":
       // agy S3: the session's watcher, started once per agy process.
       return agyWatch(ctx);
+    case "hook":
+      // #5636: Kimi Code's lifecycle hooks.
+      return kimiHook(ctx);
     case "waiting-hook":
       // #3363: Claude Code permission-wait hook.
       return waitingHook(ctx);
@@ -283,6 +290,8 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       return stream(cmd, ctx);
     case "keys":
       return keysCreate(cmd, ctx);
+    case "scan":
+      return scan(cmd, ctx);
     case "menubar":
       return menubarCommand({ sub: cmd.sub }, ctx);
     case "link":

@@ -206,7 +206,7 @@ async function visit(
   if (
     site !== disabled &&
     !privacy &&
-    !["/privacy/", "/terms/", "/download/"].includes(path)
+    !["/privacy/", "/terms/", "/dpa/", "/download/"].includes(path)
   ) {
     await expect
       .poll(() => events()[0]?.event, { timeout: 5000 })
@@ -284,7 +284,7 @@ it("loads after paint and preserves sanitized attribution across pagehide and re
 
 it("leaves legal and standalone download pages uninstrumented in a configured build", async () => {
   const { page, scripts, external, verify } = await visit("/privacy/");
-  for (const route of ["/terms/", "/download/"]) {
+  for (const route of ["/terms/", "/dpa/", "/download/"]) {
     await page.goto(new URL(route, enabled).href);
   }
   expect(scripts.some((src) => src.includes("PrivacyGate.astro"))).toBe(false);
@@ -329,7 +329,7 @@ it.each(["unset", "dnt", "gpc"] as const)(
     await page.keyboard.press("Escape");
     await page.goto(new URL("/pricing/", site).href);
     await page.locator("#year-offer").click();
-    expect(await page.locator(".pp-rate b").first().innerText()).toBe("$10/yr");
+    expect(await page.locator(".pp-rate b").first().innerText()).toBe("$50/yr");
     await page.goto(new URL("/docs/connectors/codex/", site).href);
     await copy(page, ".prose pre");
     await page.locator(".prose a").first().click();

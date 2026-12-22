@@ -17,6 +17,8 @@ public final class InboxModel {
   public private(set) var needsYou: [InboxItem] = []
   public private(set) var updates: [InboxItem] = []
   public private(set) var needsYouCount = 0
+  public private(set) var unreadUpdatesCount = 0
+  public private(set) var markingAllRead = false
   /// The open ask behind each ask item, keyed by inbox item id, for inline answering.
   public private(set) var asks: [String: AskRef] = [:]
   /// The option picked on each card, before Send answer.
@@ -34,6 +36,13 @@ public final class InboxModel {
     public let threadId: String
     public let commentId: String
     public let ask: CommentAsk
+
+    public init(artifactId: String, threadId: String, commentId: String, ask: CommentAsk) {
+      self.artifactId = artifactId
+      self.threadId = threadId
+      self.commentId = commentId
+      self.ask = ask
+    }
   }
 
   private var pendingAnswers = Set<String>()
@@ -66,6 +75,7 @@ public final class InboxModel {
       // Older workspaces may still include read history after Done.
       updates = inbox.updates.filter { $0.readAt == nil }
       needsYouCount = inbox.counts.needsYou
+      unreadUpdatesCount = max(0, inbox.counts.unreadUpdates)
       // Forget answers and picks for items the server no longer lists.
       let live = Set(needsYou.map(\.id))
       answered = answered.filter { live.contains($0.key) }
@@ -117,14 +127,15 @@ public final class InboxModel {
     picked[itemId] = optionId
   }
 
-  /// Only the decider answers inline; anyone else opens the page (#2381).
+  /// Only eligible asks decided by the viewer answer inline; sensitive/passkey/one-use
+  /// asks and weigh-ins open in full page context (#2381, #5493).
   public func canAnswerInline(itemId: String) -> Bool {
-    asks[itemId]?.ask.role == "decide"
+    asks[itemId]?.ask.isEligibleForInlineChoice == true
   }
 
   @discardableResult
   public func sendAnswer(itemId: String) async -> Bool {
-    guard let ref = asks[itemId], ref.ask.role == "decide", let optionId = picked[itemId],
+    guard let ref = asks[itemId], ref.ask.isEligibleForInlineChoice, let optionId = picked[itemId],
           ref.ask.options.contains(where: { $0.id == optionId }), answered[itemId] == nil,
           pendingAnswers.insert(itemId).inserted else { return false }
     defer { pendingAnswers.remove(itemId) }
@@ -163,19 +174,45 @@ public final class InboxModel {
     }
   }
 
+  /// Mark all unread Updates read. Never touches Needs you counts or pending asks.
+  public func markAllUpdatesRead() async {
+    guard !markingAllRead, unreadUpdatesCount > 0 || !updates.isEmpty else { return }
+    markingAllRead = true
+    defer { markingAllRead = false }
+    let previousUpdates = updates
+    let previousUnread = unreadUpdatesCount
+    updates = []
+    unreadUpdatesCount = 0
+    do {
+      try await source.markAllUpdatesRead()
+      actionError = nil
+    } catch {
+      updates = previousUpdates
+      unreadUpdatesCount = previousUnread
+      actionError = "Couldn't mark updates read. \(Self.message(for: error))"
+    }
+  }
+
   private struct Snapshot {
     let needsYou: [InboxItem]
     let updates: [InboxItem]
     let needsYouCount: Int
+    let unreadUpdatesCount: Int
   }
 
   private func remove(_ id: String) -> Snapshot {
-    let snapshot = Snapshot(needsYou: needsYou, updates: updates, needsYouCount: needsYouCount)
+    let snapshot = Snapshot(
+      needsYou: needsYou, updates: updates,
+      needsYouCount: needsYouCount, unreadUpdatesCount: unreadUpdatesCount
+    )
     if needsYou.contains(where: { $0.id == id }) {
       needsYou.removeAll { $0.id == id }
       needsYouCount = max(0, needsYouCount - 1)
     }
-    updates.removeAll { $0.id == id }
+    if updates.contains(where: { $0.id == id }) {
+      updates.removeAll { $0.id == id }
+      unreadUpdatesCount = max(0, unreadUpdatesCount - 1)
+    }
     return snapshot
   }
 
@@ -184,6 +221,7 @@ public final class InboxModel {
     needsYou = s.needsYou
     updates = s.updates
     needsYouCount = s.needsYouCount
+    unreadUpdatesCount = s.unreadUpdatesCount
   }
 
   static func message(for error: Error) -> String {
@@ -221,6 +259,7 @@ public final class LibraryModel {
   public private(set) var state: LoadState = .idle
   public private(set) var folders: [Folder] = []
   public private(set) var recent: [ArtifactSummary] = []
+  public private(set) var pinned: [ArtifactSummary] = []
   public var query = ""
   public var filters = LibraryFilters()
   public let folder: Folder?
@@ -428,6 +467,24 @@ public final class LibraryModel {
     guard !request.query.isEmpty else { return folders }
     return folders.filter { $0.name.localizedCaseInsensitiveContains(request.query) }
   }
+
+  /// Root pinned pages shown above Folders when browsing unfiltered online Library root.
+  public var rootPinned: [ArtifactSummary] {
+    guard folder == nil, !isFiltering, !offline else { return [] }
+    if !pinned.isEmpty { return pinned }
+    return recent.filter { $0.pinned == true && $0.deletedAt == nil && $0.archived != true }
+  }
+
+  /// Fetch caller's pinned root artifacts when `library.pins` is enabled on the workspace.
+  public func loadPinned(enabled: Bool) async {
+    guard enabled, folder == nil, !offline, let client = source as? APIClient else {
+      pinned = []
+      return
+    }
+    if let items = try? await client.pinnedArtifacts(), !Task.isCancelled {
+      pinned = items
+    }
+  }
 }
 
 @MainActor
@@ -575,12 +632,19 @@ public final class ReaderModel {
     selecting = false
     offline = false
     threads = []
+    summaryPageAgent = nil
   }
 
   public private(set) var threads: [CommentThread] = []
   public private(set) var commentsState: LoadState = .idle
   public var sheetTab: SheetTab = .comments
   public var draft = ""
+  /// Whether a new note from `sendDraft()` notifies the page's default agent.
+  /// Preserved while editing and reset to `true` after a successful post.
+  public var notifyPageAgent = true
+  private var summaryPageAgent: MentionTarget?
+  /// Resolved default page agent (including hosted `@Assistant`) when page metadata is loaded.
+  public var pageAgent: MentionTarget? { actions?.page?.pageAgent ?? summaryPageAgent }
   /// The page text a voice comment is anchored to ("Anchored to highlight"), if any.
   public var voiceAnchor: String?
   /// Initial thread or reply to reveal once this page's comments load.
@@ -664,6 +728,28 @@ public final class ReaderModel {
     }
   }
 
+  /// Stop replies in `thread` reaching `agentKey` (`removed: true`) or restore it (`removed: false`),
+  /// updating local thread state optimistically and rolling back on refusal or error.
+  @discardableResult
+  public func setThreadAgent(_ agentKey: String, in thread: CommentThread, removed: Bool) async -> Bool {
+    guard !sending, let discussion, let index = threads.firstIndex(where: { $0.id == thread.id }) else { return false }
+    sending = true
+    defer { sending = false }
+    actionError = nil
+    let previous = threads[index]
+    commentsRevision = UUID()
+    threads[index] = previous.withAgent(agentKey, removed: removed)
+    do {
+      try await discussion.setThreadAgent(artifactId: artifactId, thread: thread.id,
+                                          agentKey: agentKey, removed: removed)
+      return true
+    } catch {
+      if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i] = previous }
+      actionError = InboxModel.message(for: error)
+      return false
+    }
+  }
+
   public func load() async {
     if actions != nil {
       await display(requestedVersion)
@@ -677,10 +763,11 @@ public final class ReaderModel {
   }
 
   private func loadSummary() async {
-    guard version == 0 || title.isEmpty,
+    guard version == 0 || title.isEmpty || summaryPageAgent == nil,
           let summary = try? await data.artifact(id: artifactId) else { return }
-    title = summary.title
-    version = summary.currentVersion
+    if title.isEmpty { title = summary.title }
+    if version == 0 { version = summary.currentVersion }
+    summaryPageAgent = summary.pageAgent
   }
 
   public func loadSource() async {
@@ -877,9 +964,10 @@ public final class ReaderModel {
       if let threadId {
         try await data.reply(artifactId: artifactId, threadId: threadId, body: body)
       } else {
-        try await data.addNote(artifactId: artifactId, body: body)
+        try await data.addNote(artifactId: artifactId, body: body, notifyPageAgent: notifyPageAgent ? nil : false)
       }
       draft = ""
+      if threadId == nil { notifyPageAgent = true }
       await loadComments()
       return true
     } catch {

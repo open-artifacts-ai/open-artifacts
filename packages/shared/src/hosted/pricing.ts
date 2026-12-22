@@ -7,7 +7,7 @@ export type PricedTier = "solo" | "team" | "business";
 export type PriceInterval = "month" | "year";
 
 export const PLAN_PRICES: Record<PricedTier, Record<PriceInterval, number>> = {
-  solo: { month: 100, year: 1000 },
+  solo: { month: 500, year: 5000 },
   team: { month: 1000, year: 10_000 },
   business: { month: 2500, year: 25_000 },
 };

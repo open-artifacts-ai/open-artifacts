@@ -86,6 +86,9 @@ afterAll(async () => {
   await Promise.all(clients.map((c) => close(c)));
 });
 afterEach(async () => {
+  await env.DB.prepare(
+    "delete from counters where key like '%:recall:%' or key like 'recall:embeddings%'",
+  ).run();
   index.ignoreFilter = false;
   index.lag = false;
   index.failWrites = null;
@@ -1234,6 +1237,8 @@ describe("agent filter and overlapping drains", () => {
     expect(ai.documents().length).toBe(before + 1);
     const vid2 = await currentVector(entry?.c as string);
     expect(vid2).not.toBe(vid);
+    index.settleWrites();
+    await drain();
     expect(index.store.has(vid)).toBe(false);
     expect(index.store.get(vid2)?.metadata).toMatchObject({
       fa: await agentKey("renamed-agent"),

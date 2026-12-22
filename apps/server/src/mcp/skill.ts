@@ -2,11 +2,12 @@
 // pre-rendered template (skill.generated.ts) with its tokens filled in. One
 // regex pass, memoized by host, limits and enabled features: no D1, no session, no Zod or Markdown work per request.
 import {
-  DOCS_SUGGESTING_FLAG,
+  CONTEXT_BOOTSTRAP_FLAG,
   dataDocLimit,
   dataLimits,
   type Harness,
   harnessSkills,
+  MCP_INSTANCE_CONFIG_FLAG,
   MEMORY_FLAG,
   parseFeatures,
   parseHarness,
@@ -34,7 +35,6 @@ import {
   coreFormatHabits,
   docFormatLine,
   type FormatFeatures,
-  foldersPublishingLine,
   planText,
   slidesFormatLine,
 } from "./instructions.js";
@@ -117,25 +117,24 @@ export function formatFeaturesOf(
   return {
     docs,
     docCreation: docsCreationOpenFor(env, flags),
-    docSuggest: docs && flags[DOCS_SUGGESTING_FLAG] === true,
     slides: flags["slides.enabled"] === true,
-    folders: flags["folders.enabled"] === true,
     reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
     memory: flags[MEMORY_FLAG] === true,
+    instanceConfig: flags[MCP_INSTANCE_CONFIG_FLAG] === true,
+    // Absent, not false, while off: nothing derived from it may differ.
+    ...(flags[CONTEXT_BOOTSTRAP_FLAG] === true && flags[MEMORY_FLAG] === true
+      ? { contextBootstrap: true }
+      : {}),
   };
 }
 
 /** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
 const flagMemoKey = (f: FormatFeatures): string =>
-  `${f.docCreation ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+  `${f.docCreation ? 1 : 0}${f.slides ? 1 : 0}${f.instanceConfig ? 1 : 0}`;
 
 const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
   Boolean(
-    f.docCreation === false ||
-      f.docCreation ||
-      f.docSuggest ||
-      f.slides ||
-      f.folders,
+    f.docCreation === false || f.docCreation || f.slides || f.instanceConfig,
   );
 
 /** Parts whose rendered output and ETag depend on runtime feature flags. */
@@ -162,7 +161,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|slides|folders|docSuggest|reactRuntime|github|bus|memory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|slides|reactRuntime|github|bus|memory|instanceConfig|contextBootstrap)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -190,12 +189,12 @@ export const applyFeatureGates = (
           | "docs"
           | "docCreation"
           | "slides"
-          | "folders"
-          | "docSuggest"
           | "reactRuntime"
           | "memory"
           | "github"
-          | "bus",
+          | "bus"
+          | "instanceConfig"
+          | "contextBootstrap",
         inner: string,
       ) => {
         const on =
@@ -277,6 +276,9 @@ export const harnessNote = (
   // harness's bus tools.
   if (skillPath.startsWith("~/.agents/skills/"))
     return "Bus tools by harness\n\n- pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`.\n- Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`.\n- OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`.\n- Gemini CLI uses `mcp_oa_bus_*`.\n\n";
+  // #5636: its hooks bring queued mail; `self` is the fallback.
+  if (harness === "kimi-code")
+    return `Queued messages arrive with your next prompt or when a turn ends. Idle chats cannot wake. If none arrive that way, call \`${busToolName("self")}\` each turn. Use \`${busToolName("follow")}\`, \`${busToolName("list_agents")}\` and \`${busToolName("send_message")}\`.\n\n`;
   if (harness === "kimi-work" || harness === "gemini-cli")
     return `Call \`${busToolName("self")}\` each turn for messages. Idle chats cannot wake.${harness === "kimi-work" ? " Chats on one project server share an address." : ""} Use \`${busToolName("follow")}\`, \`${busToolName("list_agents")}\` and \`${busToolName("send_message")}\`.\n\n`;
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;
@@ -307,7 +309,7 @@ export async function renderSkill(
   const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
   const docs = docsAvailable(env, resolvedFlags);
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}|${harness ?? ""}`;
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}${features.contextBootstrap ? "c" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const md = await fillSkillTokens(
@@ -357,11 +359,9 @@ const fillSkillTokens = (
       formatHabits: coreFormatHabits(features),
       docFormat: docFormatLine(
         Boolean(features.docs),
-        Boolean(features.docSuggest),
         features.docCreation !== false,
       ),
       slidesFormat: slidesFormatLine(Boolean(features.slides)),
-      foldersLine: foldersPublishingLine(Boolean(features.folders)),
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.
@@ -409,7 +409,7 @@ export async function renderSkillPart(
   // Neutral parts do not evaluate rollout flags or vary their cache.
   // Keep creation guidance only in the flag-aware files/tools/import parts.
   if (!flagAware) delete features.docCreation;
-  const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
+  const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}${part === "import" && features.contextBootstrap ? "c" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
@@ -456,7 +456,7 @@ export const skillEtag = (
   const hash =
     hasRuntimeFormatFlag(features) || features.memory
       ? fnv(
-          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}`,
+          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}`,
         )
       : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
@@ -490,15 +490,16 @@ export const skillPartEtag = (
   const hash =
     part === "import"
       ? features.reactRuntime ||
+        features.contextBootstrap ||
         (features.docs && features.docCreation === false)
         ? fnv(
-            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}`,
+            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}`,
           )
         : baseHash
       : flagAware && hasRuntimeFormatFlag(features)
         ? fnv(
             part === "files"
-              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
+              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}`
               : `${baseHash}\0tools\0${flagMemoKey(features)}`,
           )
         : baseHash;

@@ -342,10 +342,11 @@ describe("append_upload_chunk (MCP)", () => {
     try {
       const up = (await tool(on, "create_upload", { path: "a.bin" }))
         .structuredContent as UploadCreated;
-      for (const c of [on, off])
-        expect((await c.listTools()).tools.map((t) => t.name)).toContain(
-          "append_upload_chunk",
-        );
+      const listed = async (c: typeof on) =>
+        (await c.listTools()).tools.map((t) => t.name);
+      expect(await listed(on)).toContain("append_upload_chunk");
+      // #5661: unlisted while off, and a call is still refused.
+      expect(await listed(off)).not.toContain("append_upload_chunk");
       const r = await tool(off, "append_upload_chunk", {
         uploadId: up.uploadId,
         index: 0,

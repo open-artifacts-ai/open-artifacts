@@ -4,6 +4,7 @@
  * reads Me.inbox; the list is R.meInbox, sorted by the server.
  */
 
+import { MCP_INSTANCE_CONFIG_FLAG } from "@oa/shared";
 import {
   Dialog,
   DialogContent,
@@ -31,8 +32,16 @@ import {
 import { useHeld } from "../api/agentAsks";
 import { useThreads } from "../api/comments";
 import { useMarkRead } from "../api/inbox-read";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
+import {
+  ContinuationNotice,
+  useContinuationRecipient,
+  visibleUpdate,
+} from "../inbox/ContinuationNotice";
+import { InstanceConfigAskCard } from "../inbox/InstanceConfigAskCard";
+import { PrivateReview } from "../inbox/PrivateReview";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
 import { isSendingAsk } from "../viewer/comments/askState";
@@ -119,6 +128,7 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   const me = state.status === "authed" ? state.me : null;
   const [open, setOpen] = useState(false);
   const list = useInbox(open && !!me?.inbox, { unreadOnly: true });
+  const recipient = useContinuationRecipient(list.isError ? null : me);
   // Focus and every minute while visible (#2512); Me.inbox also follows every list fetch and change here.
   useInboxCounts(!!me?.inbox);
   const phone = useMedia(PHONE);
@@ -143,7 +153,12 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   );
   const panel = list.inbox ? (
     <ForYouPanel
-      data={list.inbox}
+      data={{
+        ...list.inbox,
+        updates: list.inbox.updates.filter((item) =>
+          visibleUpdate(item, recipient),
+        ),
+      }}
       more={
         list.hasNextPage
           ? {
@@ -763,6 +778,7 @@ function Row({
   close: () => void;
 }) {
   const go = useGo(close);
+  const instanceConfigOn = useFlag(MCP_INSTANCE_CONFIG_FLAG);
   const later = useLater();
   const markRead = useMarkRead();
   const mute = useMute();
@@ -839,6 +855,23 @@ function Row({
             {contextLine(x)}
           </small>
         </div>
+      ) : x.systemAsk?.kind === "assistant_memory_forget" ||
+        x.systemAsk?.kind === "assistant_version_restore" ||
+        x.systemAsk?.kind === "assistant_design_undo" ||
+        x.systemAsk?.kind === "assistant_ask_change" ||
+        x.systemAsk?.kind === "assistant_access" ||
+        x.systemAsk?.kind === "assistant_trash" ||
+        x.systemAsk?.kind === "assistant_signature" ||
+        x.systemAsk?.kind === "assistant_attachment" ||
+        x.systemAsk?.kind === "assistant_record_delete" ? (
+        <div className="min-w-0">
+          <PrivateReview systemAsk={x.systemAsk} />
+        </div>
+      ) : instanceConfigOn && x.systemAsk?.kind === "instance_config_change" ? (
+        // #5431: Tier 2 / elevated config change with diff and real WebAuthn passkey check.
+        <div className="min-w-0">
+          <InstanceConfigAskCard systemAsk={x.systemAsk} />
+        </div>
       ) : (
         <div className={`min-w-0 ${x.level === "update" ? "pr-7" : ""}`}>
           <div
@@ -870,6 +903,11 @@ function Row({
               title
             )}
           </div>
+          {x.assistantLimit && (
+            <div className="-mr-7">
+              <ContinuationNotice detail={x.assistantLimit} close={close} />
+            </div>
+          )}
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
             {contextLine(x)}
             {away && isUnread && (
@@ -933,7 +971,7 @@ function Row({
               type="button"
               aria-label="More actions"
               data-for-you-more=""
-              className={`absolute z-[1] grid cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent text-[var(--oa-text-muted)] outline-none hover:bg-[var(--oa-surface-2)] focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)] ${phone ? "top-1.5 right-1.5 size-11" : "top-2 right-2 size-7"}`}
+              className={`absolute top-2 right-2 z-[1] grid size-7 cursor-pointer place-items-center rounded-[6px] border-0 bg-transparent text-[var(--oa-text-muted)] outline-none hover:bg-[var(--oa-surface-2)] focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)] ${phone ? "oa-touch-hit [--oa-touch-inset-x:-8px] [--oa-touch-inset-y:-8px]" : ""}`}
             >
               <span aria-hidden="true">⋯</span>
             </button>

@@ -109,9 +109,11 @@ function plan() {
 const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} MB`;
 const secs = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 
-// The timing fixture starts at the released schema. Populate the historical
-// tables when present so 0124 also pays the cost of dropping their rows.
+// The timing fixture starts at the released schema. Populate retired tables
+// when present so a drop migration also pays the cost of dropping their rows.
 export function seedRelease(db: DatabaseSync, scale = 1) {
+  const watchCount = Math.max(1, Math.round(1_000 * scale));
+  const eventCount = Math.max(1, Math.round(8_000 * scale));
   return seed(db, {
     scale,
     rules: {
@@ -146,6 +148,38 @@ export function seedRelease(db: DatabaseSync, scale = 1) {
             r2_key: `key${i}`,
             bytes: 1,
             created_at: 1,
+          };
+        },
+      },
+      assistant_watches: {
+        rows: () => watchCount,
+        row(i, c) {
+          const owner = c.users[i % c.users.length];
+          const page = c.artifacts[i % c.artifacts.length];
+          if (!owner || !page) return null;
+          const created = c.time();
+          return {
+            id: `watch-${i}`,
+            owner: owner.id,
+            operation: `op-${i}`,
+            destination: page.id,
+            thread: `thread-${i}`,
+            request: `request-${i}`,
+            source: page.id,
+            event: "version",
+            created,
+            expires: created + 3600000,
+            cap: 100000,
+          };
+        },
+      },
+      assistant_watch_events: {
+        rows: () => eventCount,
+        row(i, c) {
+          return {
+            watch: `watch-${i % watchCount}`,
+            delivery: `event-${i}`,
+            occurred: c.time(),
           };
         },
       },

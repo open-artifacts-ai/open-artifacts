@@ -147,7 +147,14 @@ export function signInSentence(
     : `This address can't log in to ${instance}. Ask ${oneLine(p.inviter, NAME_MAX)} to share it with an address that can.`;
 }
 
+export function senderFooter(host: string, hosted = false): string {
+  return hosted
+    ? `Sent by Open Artifacts at ${host}.`
+    : `Sent by Open Artifacts, self-hosted at ${host}.`;
+}
+
 type Common = {
+  hosted?: boolean;
   inviter: string;
   instance: string;
   /** The validated recipient address. */
@@ -167,6 +174,7 @@ function common(p: Common) {
       instanceName: oneLine(p.instance, NAME_MAX),
       introLine: introLine(p.instance),
       recipientEmail: oneLine(p.recipient, 320),
+      senderFooter: senderFooter(url.host, p.hosted),
       appHost: url.host,
       logoUrl: linkOn(origin, "/email/logo@2x.png"),
     },

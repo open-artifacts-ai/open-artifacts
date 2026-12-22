@@ -59,6 +59,16 @@
       "name": "RL_HOOKS",
       "namespace_id": "1005",
       "simple": { "limit": 600, "period": 60 }
+    },
+    {
+      "name": "RL_GITHUB_WEBHOOK",
+      "namespace_id": "1006",
+      "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      "name": "RL_GITHUB_READ",
+      "namespace_id": "1007",
+      "simple": { "limit": 60, "period": 60 }
     }
   ],
   "vars": {

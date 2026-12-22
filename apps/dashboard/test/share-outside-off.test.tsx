@@ -153,7 +153,7 @@ describe("artifact Share panel", () => {
 describe("folder Share dialog", () => {
   const enableFolders = () => {
     const handlers = createHandlers({
-      flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      seedFolders: true,
     });
     server.use(...handlers);
     return handlers;
@@ -179,11 +179,7 @@ describe("folder Share dialog", () => {
   /** The Library's folder chip, whose dialog FolderDndProvider owns. */
   const shareFromLibrary = async () => {
     const handlers = createHandlers({
-      flags: {
-        ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": true,
-        "library.dnd_context_menu": true,
-      },
+      seedFolders: true,
     });
     server.use(...handlers);
     server.use(http.put(`*${R.folderShares("FldQ4Launch00001")}`, refused));

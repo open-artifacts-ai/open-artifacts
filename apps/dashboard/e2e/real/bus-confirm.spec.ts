@@ -4,13 +4,7 @@
 // confirm, which the server tests can't see.
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import {
-  INBOX_SEARCH_V2_FLAG,
-  InboxSchema,
-  R,
-  SIGN_IN_PAGE,
-  SystemAskSchema,
-} from "@oa/shared";
+import { InboxSchema, R, SIGN_IN_PAGE, SystemAskSchema } from "@oa/shared";
 import type { Page } from "@playwright/test";
 import { withDeadline } from "../staging/with-deadline";
 import {
@@ -111,7 +105,7 @@ test.afterEach(async () => {
   await spendDeviceCodes();
 });
 
-test("#4730 standalone stream and link Asks show time alone in For you and legacy Inbox", async ({
+test("#4730 standalone stream and link Asks show time alone in For you and Inbox", async ({
   page,
 }) => {
   const email = freshEmail("system-ask-context");
@@ -131,16 +125,6 @@ test("#4730 standalone stream and link Asks show time alone in For you and legac
       data: { action: "link", a, b: `bravo-${uniq()}` },
     });
     expect(link.ok()).toBe(true);
-    // Select the legacy layout in this browser only. Both rows come from D1.
-    await page.route(
-      (url) => url.pathname === R.me,
-      async (route) => {
-        const response = await route.fetch();
-        const me = await response.json();
-        me.flags[INBOX_SEARCH_V2_FLAG] = false;
-        await route.fulfill({ response, json: me });
-      },
-    );
     await page.goto(freshSignInUrl(email, "/inbox"));
     const { needsYou } = InboxSchema.parse(
       await (await page.request.get(R.meInbox)).json(),
@@ -153,7 +137,7 @@ test("#4730 standalone stream and link Asks show time alone in For you and legac
     });
     const age = /^(just now|\d+ min ago)$/;
     for (const item of rows) {
-      const row = page.locator(`[data-inbox-item="${item.id}"]`);
+      const row = page.locator(`[data-inbox-search-row="${item.id}"]`);
       await expect(row.getByText(age)).toBeVisible();
       await expect(row).not.toContainText('on ""');
     }

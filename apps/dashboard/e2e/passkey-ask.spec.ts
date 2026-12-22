@@ -1,13 +1,10 @@
 // #2263, #2864: asks never start a passkey prompt (no passkey on asks for now), on the mock API.
-// Written for the pre-v2 cards: comments.ask_cards_v2 is GA, so the spec pins it off.
 import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 
 async function open(page: Page, query = "") {
-  await page.goto(
-    `/a/${ID}?mock=asks&flags=comments.ask_cards_v2=false${query}`,
-  );
+  await page.goto(`/a/${ID}?mock=asks${query}`);
   // The Comments pane opens by itself; asks for the reader sit behind one button.
   await page
     .getByRole("button", { name: /ask for you$/ })
@@ -36,7 +33,9 @@ test("an ordinary ask is unchanged", { tag: "@smoke" }, async ({ page }) => {
   const card = await open(page);
   await expect(card.locator("[data-passkey-hint]")).toHaveCount(0);
   await card.locator("[data-option=wide]").click();
-  await expect(card.locator("[data-ask-answer]")).toContainText("picked");
+  await expect(
+    card.locator("[data-option=wide] [data-decided-tag]"),
+  ).toContainText("decided");
   await expect(card.locator("[data-ask-verified]")).toHaveCount(0);
   called = await page.evaluate(
     () => (window as unknown as { __pk?: boolean }).__pk === true,

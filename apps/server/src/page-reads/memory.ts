@@ -18,10 +18,8 @@ import {
   type MemorySource,
   MemorySourcesSchema,
   newId,
-  PLAN_STALE_MS,
   type ProjectKey,
   ProjectKeySchema,
-  parseTier,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
   type SaveMemoryOutput,
@@ -36,9 +34,9 @@ import {
 import { orgCan } from "../auth/policy.js";
 import { sealedKindRaw } from "../auth/sealed.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
+import { billingCreateEntitlementSql } from "../billing/memory.js";
 import {
   billingActive,
-  CHECK_KEY,
   PLAN_KEY,
   planError,
   refuseViewOnly,
@@ -50,6 +48,7 @@ import { ApiError } from "../http/errors.js";
 import {
   type MemoryCredential,
   type MemoryWriteGuard,
+  memoryCredentialGuardSql,
   memoryReadCredentialGuardSql,
   verifyMemoryReadCredential,
 } from "../mcp/memory-auth.js";
@@ -94,48 +93,6 @@ const utf8 = (s: string) => new TextEncoder().encode(s).length;
 const code = (e: unknown) => (e instanceof ApiError ? e.code : "");
 const isUniqueErr = (e: unknown): boolean =>
   /UNIQUE constraint failed/i.test(String((e as Error)?.message));
-
-/**
- * Hosted billing create/write entitlement predicate in SQLite matching
- * `effectivePlan` + `withEpoch` + `mayCreate` (`refuseViewOnly` + `cap = "plan"`):
- * - Blocks EVERYONE (including billing contact) under unpaid-Solo `viewOnly`
- *   (lapsed or past-due grace expired on Solo / expired Trial).
- * - Blocks every non-billing-contact member whenever `plan.lock !== null`
- *   (solo, free, ended trial, suspended, lapsed, expired past-due, or >7d
- *   billing outage) so a mid-request billing downgrade can NEVER create or
- *   mutate memory.
- */
-function billingCreateEntitlementSql(env: Env): {
-  sql: string;
-  params: unknown[];
-} {
-  if (!billingActive(env)) return { sql: "", params: [] };
-  const provisioned = parseTier(env.TIER);
-  const provPaid = provisioned === "team" || provisioned === "business" ? 1 : 0;
-  const provUncapped =
-    provisioned === "team" ||
-    provisioned === "business" ||
-    provisioned === "trial"
-      ? 1
-      : 0;
-  const bp = `(select bs.value from settings bs where bs.key = '${PLAN_KEY}' and json_valid(bs.value))`;
-  const bc = `(select bcs.value from settings bcs where bcs.key = '${CHECK_KEY}' and json_valid(bcs.value))`;
-  const nowMs = `cast(round(unixepoch('subsec') * 1000) as integer)`;
-  const isContact = `(mu.role = 'owner' and mu.id is ${contactIdSql("?")})`;
-  const noRow = `(${bp} is null or (json_extract(${bp}, '$.version') = 0 and ${provPaid} = 1))`;
-  const good = `max(coalesce(json_extract(${bp}, '$.asOf'), -1), coalesce(json_extract(${bc}, '$.lastGoodAt'), -1))`;
-  const since = `(case when ${good} >= 0 then ${good} else json_extract(${bc}, '$.failingSince') end)`;
-  const stale = `(${since} is not null and (${nowMs} - ${since}) > ${PLAN_STALE_MS})`;
-  const effTier = `(case when ${noRow} then '${provisioned ?? "solo"}' when json_extract(${bp}, '$.tier') = 'trial' and json_extract(${bp}, '$.trialEndsAt') is not null and ${nowMs} > json_extract(${bp}, '$.trialEndsAt') then 'solo' else coalesce(json_extract(${bp}, '$.tier'), 'solo') end)`;
-  const effStatus = `(case when ${noRow} then 'active' else coalesce(json_extract(${bp}, '$.status'), 'active') end)`;
-  const graceOver = `(${effStatus} = 'past_due' and ${nowMs} > coalesce(json_extract(${bp}, '$.graceUntil'), coalesce(json_extract(${bp}, '$.asOf'), ${nowMs}) + ${PLAN_STALE_MS}))`;
-  const isViewOnly = `(not ${stale} and ${effTier} = 'solo' and (${effStatus} = 'lapsed' or ${graceOver}))`;
-  const isUncapped = `(not ${stale} and ${effStatus} not in ('suspended', 'lapsed') and not ${graceOver} and (case when ${noRow} then ${provUncapped} = 1 else (${effTier} in ('team', 'business') or (${effTier} = 'trial' and json_extract(${bp}, '$.trialEndsAt') is not null and ${nowMs} <= json_extract(${bp}, '$.trialEndsAt'))) end))`;
-  return {
-    sql: ` and not ${isViewOnly} and (${isUncapped} or ${isContact})`,
-    params: [configuredOwnerEmail(env)],
-  };
-}
 
 /**
  * #3895: live member eligibility predicate embedded directly inside every
@@ -304,7 +261,7 @@ export function clearMemoryAlwaysOnStmts(
  * effect: a capped member (restricted, guest), a plan lock or an unpaid Solo
  * leaves no root, mapping or page behind.
  */
-function mayCreate(user: Member): void {
+export function mayCreate(user: Member): void {
   refuseViewOnly(planOfMember(user));
   const cap = capOfCaller(callerOf(user));
   const can = (c: typeof cap) =>
@@ -615,6 +572,25 @@ async function closeMatches(
     .bind(q, folderId, userId, excludeId ?? null)
     .all<MemoryCloseMatch>();
   return results;
+}
+
+/**
+ * #5643: the close matches save_memory would report for a new item in this
+ * scope. Creates nothing: a scope with no folder yet has none.
+ */
+export async function memoryCloseMatches(
+  env: Env,
+  userId: string,
+  item: { project: string | null; title: string; summary: string },
+): Promise<MemoryCloseMatch[]> {
+  const key = await resolveProjectKey(env, userId, item.project ?? undefined);
+  const folderId =
+    key === undefined
+      ? (await sealedRoot(env, userId))?.id
+      : (await projectFolder(env, userId, key as ProjectKey))?.folderId;
+  return folderId
+    ? await closeMatches(env, userId, folderId, item.title, item.summary)
+    : [];
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -1280,10 +1256,37 @@ export async function saveMemoryCore(
     writeGuard?: MemoryWriteGuard;
     credential?: MemoryCredential;
     busNamespace?: string;
+    /** #5643: statements for the batch that creates a new item (never an update), after its rows. */
+    onCreate?: (item: {
+      id: string;
+      now: number;
+      /** True in SQL only when this batch wrote the item. */
+      written: MemoryWriteGuard;
+    }) => D1PreparedStatement[];
   },
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
   const { id, title, summary, body, alwaysOn, sources, ttl } = input;
+  const credential = opts?.credential;
+  if (
+    credential?.kind === "assistant_stage" ||
+    credential?.kind === "assistant_forget" ||
+    credential?.kind === "assistant_read" ||
+    (credential?.kind === "assistant_save" &&
+      (credential.userId !== user.id || credential.target !== (id ?? null)))
+  )
+    throw new ApiError(
+      "insufficient_scope",
+      "Only the requested note can be saved.",
+    );
+  if (credential?.kind === "assistant_save")
+    opts = {
+      ...opts,
+      writeGuard: memoryCredentialGuardSql(env, user.id, credential, {
+        operation: "save_memory",
+        target: id ?? null,
+      }),
+    };
   // #4447: auto-default from bus namespace when project is omitted, unless
   // alwaysOn is set (an Always-on change targets a project only when `project`
   // is passed explicitly, #4446) or we are updating an existing global item by
@@ -1318,6 +1321,14 @@ export async function saveMemoryCore(
   const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard, {
     requireCreate: true,
   });
+  // Updating an active rule would turn it off immediately, even if a new
+  // proposal follows. Leave that setting to its owner. Recheck at commit in
+  // case a pending rule was approved while the Assistant was saving.
+  if (opts?.credential?.kind === "assistant_save" && id !== undefined) {
+    guard.sql +=
+      " and not exists (select 1 from memory_meta where artifact_id = ? and always_on = 1)";
+    guard.params.push(id);
+  }
   const scope = project === undefined ? "global" : "project";
   const files = { [MEMORY_FILE]: body };
   const content = {
@@ -1583,21 +1594,32 @@ export async function saveMemoryCore(
           writeGuard: guard,
           beforeStatements: planned.beforeStatements,
           pendingFolder: !planned.folderExists,
-          afterStatements: ({ id: newArtifactId, now: batchNow, manifest }) =>
-            buildMemoryMetaStmts(env, {
-              artifactId: newArtifactId,
-              userId: user.id,
-              // Always 0 until the owner confirms on the Ask card.
-              alwaysOn: 0,
-              sources: storedSources,
-              expiresAt,
-              now: batchNow,
-              expectedVersion: 1,
-              guard: versionWrittenGuard(newArtifactId, user.id, batchNow, {
-                newVersion: 1,
-                manifest,
+          afterStatements: ({ id: newArtifactId, now: batchNow, manifest }) => {
+            const written = versionWrittenGuard(
+              newArtifactId,
+              user.id,
+              batchNow,
+              { newVersion: 1, manifest },
+            );
+            return [
+              ...buildMemoryMetaStmts(env, {
+                artifactId: newArtifactId,
+                userId: user.id,
+                // Always 0 until the owner confirms on the Ask card.
+                alwaysOn: 0,
+                sources: storedSources,
+                expiresAt,
+                now: batchNow,
+                expectedVersion: 1,
+                guard: written,
               }),
-            }),
+              ...(opts?.onCreate?.({
+                id: newArtifactId,
+                now: batchNow,
+                written,
+              }) ?? []),
+            ];
+          },
         },
       );
       break;
@@ -2153,6 +2175,25 @@ export async function memoryFolderMeta(
 
 // --------------------------------------------------------------- forget
 
+/** Owner-only projection for a one-use review. Never load the body, summary
+ * or provenance, including when checking a stale proposal. */
+export async function memoryForgetTarget(env: Env, user: Member, id: string) {
+  mayCreate(user);
+  // page-read-ok: own-rows only the owner's personal sealed note and its scope
+  return env.DB.prepare(`select a.title,a.current_version as version,a.folder_id as folderId,mp.key as project
+    from artifacts a left join memory_projects mp on mp.folder_id=a.folder_id and mp.user_id=?2
+    left join memory_meta mm on mm.artifact_id=a.id
+    where a.id=?1 and a.space_id=?2 and a.owner_id=?2 and ${sealedRaw("a")} and a.deleted_at is null
+    and (mm.expires_at is null or mm.expires_at>?3)`)
+    .bind(id, user.id, Date.now())
+    .first<{
+      title: string;
+      version: number;
+      folderId: string;
+      project: string | null;
+    }>();
+}
+
 export async function forgetMemory(
   env: Env,
   user: Member,
@@ -2160,6 +2201,7 @@ export async function forgetMemory(
   ctx?: Ctx,
   opts?: {
     writeGuard?: MemoryWriteGuard;
+    review?: { title: string; folderId: string };
     /**
      * #4354: the forget batch's time, the `decided_at` it stamps on the
      * pending always-on proposals it rejects, so the caller can withdraw
@@ -2180,6 +2222,16 @@ export async function forgetMemory(
   const reason = input.reason?.trim();
   await softDelete(env, user, input.id, ctx, {
     expectedVersion: input.expectedVersion,
+    ...(opts?.review
+      ? {
+          expectedTitle: opts.review.title,
+          whereGuard: {
+            sql: `folder_id=? and space_id=? and ${sealedRaw("artifacts")} and not exists
+          (select 1 from memory_meta mm where mm.artifact_id=artifacts.id and mm.expires_at<=cast(unixepoch('subsec')*1000 as integer))`,
+            params: [opts.review.folderId, user.id],
+          },
+        }
+      : {}),
     writeGuard: guard,
     extraStatements: (at: number) => {
       opts?.onBatchAt?.(at);

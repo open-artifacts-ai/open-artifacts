@@ -245,9 +245,29 @@ export const MemoryProposalMetaSchema = z.object({
 });
 export type MemoryProposalMeta = z.infer<typeof MemoryProposalMetaSchema>;
 
+export const ConnectorReviewSchema = z.object({
+  host: z.string().min(1),
+  input: z.string().min(2),
+  expiresAt: z.number(),
+  state: z.enum([
+    "proposal",
+    "changed",
+    "expired",
+    "cancelled",
+    "completed",
+    "applying",
+    "unknown",
+    "failed",
+  ]),
+});
+export type ConnectorReview = z.infer<typeof ConnectorReviewSchema>;
+
 export const ConnectorWriteApprovalMetaSchema = z.object({
   kind: z.literal("connector_write"),
   approvalId: z.string().min(1),
+  once: z.literal(true).optional(),
+  /** Hydrated only for this owner's interactive browser session. */
+  review: ConnectorReviewSchema.optional(),
   connectorId: z.string().min(1),
   connectorName: z.string().min(1),
   accountLabel: z.string().nullable().optional(),
@@ -257,7 +277,7 @@ export const ConnectorWriteApprovalMetaSchema = z.object({
   items: z.array(z.string()).optional(),
   options: z.object({
     approveOnce: z.string().min(1),
-    approveAndAllow: z.string().min(1),
+    approveAndAllow: z.string().min(1).optional(),
     cancel: z.string().min(1),
   }),
 });
@@ -458,7 +478,7 @@ export type CommentPicture = z.infer<typeof CommentPictureSchema>;
 /** POST R.commentPictures body. The server reads w and h from the file; nothing a client says about them is used. */
 export const CommentPictureReserveSchema = z.strictObject({
   type: z.string().min(1).max(100),
-  bytes: z.number().int().positive(),
+  bytes: z.number().int().min(1),
   sha256: z
     .string()
     .regex(/^[a-fA-F0-9]{64}$/)
@@ -489,6 +509,7 @@ const pictureRefs = z
   .optional();
 
 export const CommentSchema = z.object({
+  privateRequest: z.literal(true).optional(),
   connectorTrace: ConnectorTraceSchema.optional(),
   connectorPrompt: ConnectorPromptSchema.optional(),
   id: z.string(),
@@ -570,7 +591,7 @@ export const ThreadAgentSchema = z.object({
   machine: z.string().optional(),
   canRemove: z.boolean(),
   /**
-   * #2921: the viewer's own agent (not a role: its holder changes), muteable
+   * #2921: Assistant or the viewer's own agent (not a role: its holder changes), muteable
    * from browser notifications by this thread and key (R.meInboxMutes). Never
    * an identity id: no comment payload carries one.
    */
@@ -794,6 +815,8 @@ export const ReplyBodySchema = z
     ...extras,
     /** #2508: pictures reserved with R.commentPictures. A comment with none needs text. */
     pictures: pictureRefs,
+    /** Optional per-reply selection for Assistant. Bus followers use thread controls. */
+    notify: z.array(KeyRefSchema).max(100).optional(),
     /** #2577: as add_comment's `requestCommentId`; only a verified agent's reply uses it. */
     requestCommentId: key.optional(),
   })

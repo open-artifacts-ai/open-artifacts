@@ -14,6 +14,7 @@ struct LibraryBrowser: View {
   @State var model: LibraryModel
   @Environment(StudioEnvironment.self) private var env
   let backTitle: String
+  @State private var searchPresented = false
   @State private var showingFilters = false
   @State private var capture: LibraryCapture?
   @State private var flow: CaptureSession?
@@ -21,8 +22,12 @@ struct LibraryBrowser: View {
   @State private var hiddenUpload: ArtifactSummary?
   @State private var displayed: Selection?
   @State private var requested: Selection?
+  @State private var searchFocused = false
 
   private var title: String { model.folder?.name ?? "Library" }
+  private var searchActive: Bool {
+    searchPresented || searchFocused || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
   private var actions: Bool { env.workspace?.features.libraryActions == true }
   private var selection: Selection {
     Selection(query: model.query, filters: model.filters,
@@ -44,80 +49,132 @@ struct LibraryBrowser: View {
     flow = CaptureSession(capture)
   }
 
+  private var visiblePinned: [ArtifactSummary] {
+    model.rootPinned.filter { env.workspace?.blocks($0.id) != true }
+  }
+
   var body: some View {
-    VStack(spacing: 0) {
-      TriageHeader(title: title, backTitle: model.folder == nil ? nil : backTitle) {
-        Button { showingFilters = true } label: {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 11) {
+        if actions && model.folder != nil && (model.disconnected || env.workspace?.offline == true) {
           HStack(spacing: 8) {
-            if actions { ActionIcon("ListFilter", 18) }
-            else { Image(systemName: "line.3.horizontal.decrease") }
-            Text(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
-          }
-        }
-        .buttonStyle(OAButtonStyle(minimumHitSize: 44)).fixedSize().frame(minHeight: 44)
-        .accessibilityIdentifier("library-filters")
-        if addAvailable {
-          Button(action: add) { ActionIcon("Plus", 21).frame(width: 44, height: 44) }
-            .foregroundStyle(OA.accentFg).accessibilityLabel("Add").accessibilityIdentifier("library-add")
-        }
-      } bottom: {
-        SearchField(text: $model.query, prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
-                    live: true)
-      }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          if actions && model.folder != nil && (model.disconnected || env.workspace?.offline == true) {
-            HStack(spacing: 8) {
-              ActionNotice(text: "Offline · Read only")
-              if model.disconnected && model.state == .loaded {
-                Button("Retry") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
-              }
+            ActionNotice(text: "Offline · Read only")
+            if model.disconnected && model.state == .loaded {
+              Button("Retry") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
             }
-          } else if model.offline, let latest = env.workspace?.saved.first {
-            ActionNotice(text: "Offline · Saved at \(latest.savedAt.formatted(date: .omitted, time: .shortened)) · Read only")
-            TriageCaption(text: "Saved on this device")
           }
-          if let message = model.loadError {
-            ActionErrorBanner(message: message) { model.loadError = nil }
-            Button("Try again") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
-          }
-          let folders = model.recent.isEmpty && model.visibleFolders.isEmpty ? model.folders : model.visibleFolders
-          if skeleton {
-            TriageCaption(text: "Folders").accessibilityHidden(true)
-            SkeletonBar(0.9, 36)
-          } else if !folders.isEmpty {
-            TriageCaption(text: "Folders")
-            TriageFolderStrip(folders: folders, parent: title)
-          }
-          if model.filters.count > 0 {
-            OAFlowLayout(spacing: 4) {
-              ForEach(model.filters.summary, id: \.self) { label in
-                if label != model.filters.summary.first { Text("·").accessibilityHidden(true) }
-                Button { model.filters.remove(label) } label: {
-                  Text(label).frame(minWidth: 32).contentShape(OAHitArea())
-                }.accessibilityLabel("Remove \(label) filter")
-              }
-              Button { model.clearFilters() } label: {
-                Image(systemName: "xmark").font(.oa(11)).frame(width: 44).contentShape(OAHitArea())
-              }.accessibilityLabel("Clear search and filters")
-            }
-            .font(.oa(12)).foregroundStyle(OA.accentFg).buttonStyle(.plain)
-          }
-          HStack {
-            TriageCaption(text: model.folder == nil ? "Recent" : "In this folder")
-            Spacer()
-            SortMenu(order: model.sort, select: model.sort(by:), highlighted: true)
-          }
-          results
+        } else if model.offline, let latest = env.workspace?.saved.first {
+          ActionNotice(text: "Offline · Saved at \(latest.savedAt.formatted(date: .omitted, time: .shortened)) · Read only")
+          TriageCaption(text: "Saved on this device")
         }
-        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
+        if let message = model.loadError {
+          ActionErrorBanner(message: message) { model.loadError = nil }
+          Button("Try again") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
+        }
+        if !skeleton && !visiblePinned.isEmpty {
+          TriageCaption(text: "Pinned")
+          VStack(spacing: 0) {
+            ForEach(visiblePinned) { item in
+              let last = item.id == visiblePinned.last?.id
+              NavigationLink(value: StudioRoute.reader(ReaderTarget(
+                artifactId: item.id, title: item.title, version: item.currentVersion,
+                backTitle: title, openSheet: false
+              ))) {
+                HStack(spacing: 12) {
+                  OAIcon(.pin, size: 16).foregroundStyle(OA.accentFg).frame(width: 19)
+                  Text(item.title).triageText(15).foregroundStyle(OA.text)
+                    .lineLimit(1).truncationMode(.tail)
+                  Spacer(minLength: 8)
+                  Text(Presentation.formatLabel(item.format)).triageText(13).foregroundStyle(OA.muted)
+                  Image(systemName: "chevron.right").font(.oa(12)).foregroundStyle(OA.muted)
+                }
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+                .overlay(alignment: .bottom) { if !last { OAHairline() } }
+                .padding(.horizontal, 13)
+              }
+              .buttonStyle(.plain)
+              .accessibilityIdentifier("pinned-\(item.id)")
+            }
+          }
+          .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        let folders = model.recent.isEmpty && model.visibleFolders.isEmpty ? model.folders : model.visibleFolders
+        if skeleton {
+          TriageCaption(text: "Folders").accessibilityHidden(true)
+          SkeletonBar(0.9, 36)
+        } else if !folders.isEmpty {
+          TriageCaption(text: "Folders")
+          TriageFolderStrip(folders: folders, parent: title)
+        }
+        if model.filters.count > 0 {
+          OAFlowLayout(spacing: 4) {
+            ForEach(model.filters.summary, id: \.self) { label in
+              if label != model.filters.summary.first { Text("·").accessibilityHidden(true) }
+              Button { model.filters.remove(label) } label: {
+                Text(label).frame(minWidth: 32).contentShape(OAHitArea())
+              }.accessibilityLabel("Remove \(label) filter")
+            }
+            Button { model.clearFilters() } label: {
+              Image(systemName: "xmark").font(.oa(11)).frame(width: 44).contentShape(OAHitArea())
+            }.accessibilityLabel("Clear search and filters")
+          }
+          .font(.oa(12)).foregroundStyle(OA.accentFg).buttonStyle(.plain)
+        }
+        HStack {
+          TriageCaption(text: model.folder == nil ? "Recent" : "In this folder")
+          Spacer()
+          SortMenu(order: model.sort, select: model.sort(by:), highlighted: true)
+        }
+        results
       }
-      .scrollDismissesKeyboard(.interactively)
-      .scrollPosition(id: $model.row)
-      .refreshable { await retry() }
-      StudioTabBar()
+      .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
+    }
+    .scrollDismissesKeyboard(.interactively)
+    .scrollPosition(id: $model.row)
+    .refreshable { await retry() }
+    .background {
+      SearchStateBridge { searchFocused = $0 }
     }
     .background(OA.bg.ignoresSafeArea())
+    .navigationTitle(title)
+    .navigationBarTitleDisplayMode(model.folder == nil ? .large : .inline)
+    .searchable(
+      text: $model.query,
+      isPresented: $searchPresented,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)"
+    )
+    .autocorrectionDisabled()
+    .textInputAutocapitalization(.never)
+    .toolbar {
+      if model.folder == nil {
+        ToolbarItem(placement: .topBarLeading) {
+          WorkspaceToolbarButton(label: env.workspaceLabel, action: env.showWorkspaces)
+        }
+      }
+      ToolbarItemGroup(placement: .topBarTrailing) {
+        Button { showingFilters = true } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "line.3.horizontal.decrease")
+            if model.filters.count > 0 {
+              Text("\(model.filters.count)")
+                .font(.footnote.weight(.semibold))
+            }
+          }
+        }
+        .accessibilityLabel(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
+        .accessibilityIdentifier("library-filters")
+
+        if addAvailable {
+          Button(action: add) {
+            Image(systemName: "plus")
+          }
+          .accessibilityLabel("Add")
+          .accessibilityIdentifier("library-add")
+        }
+      }
+    }
     .overlay(alignment: .bottom) {
       if let page = hiddenUpload {
         ActionToast(text: "Uploaded " + page.title) {
@@ -129,7 +186,6 @@ struct LibraryBrowser: View {
     .navigationDestination(item: $created) { folder in
       StudioRoute.folder(folder, backTitle: title).destination(env: env)
     }
-    .toolbar(.hidden, for: .navigationBar)
     .announceChanges(model.loadError ?? model.state.triageFailure)
     .task(id: selection) { await update(selection) }
     .task(id: actions && env.workspace?.offline == false) {
@@ -147,7 +203,12 @@ struct LibraryBrowser: View {
     .onChange(of: env.workspace?.saved.map(\.id)) { _, _ in
       if model.offline { model.useSavedPages(env.workspace?.recent ?? []) }
     }
+    .onChange(of: searchActive, initial: true) { _, active in
+      env.setSearching(active, for: model.folder == nil ? .library : env.tab)
+    }
+    .onAppear { env.setSearching(searchActive, for: model.folder == nil ? .library : env.tab) }
     .onDisappear {
+      searchFocused = false
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
     }
     .oaSheet(isPresented: $showingFilters, triage: true) {
@@ -188,6 +249,7 @@ struct LibraryBrowser: View {
     let target = refreshing ? model.row : (model.isFiltering ? nil : model.unfilteredRow)
     if refreshing {
       await model.load(debounce: !next.query.isEmpty)
+      await model.loadPinned(enabled: env.workspace?.features.pins == true)
     } else {
       await model.search(debounce: displayed?.query != next.query, through: target)
     }

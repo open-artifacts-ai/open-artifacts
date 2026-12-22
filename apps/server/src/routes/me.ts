@@ -4,6 +4,7 @@ import {
   InboxMuteBodySchema,
   InboxMuteKindSchema,
   InboxReadBodySchema,
+  LEGACY_GA_WIRE_FLAGS,
   LIMITS,
   MCP_PATH,
   type Me,
@@ -79,6 +80,7 @@ import { systemInboxAccess } from "../services/system-asks.js";
 import { listTeammates } from "../services/teammates.js";
 import { getProfile, type Profile, setDisplayName } from "../services/users.js";
 import { sharingHome } from "../services/xshare-in.js";
+import { addContinuationDetails } from "./inbox-continuations.js";
 import type { AppType } from "./index.js";
 
 /**
@@ -304,6 +306,8 @@ async function toMe(
   me.canConnect = who ? canConnect(who) : false;
   // #1293: the dashboard's bus pages show only while the bus answers.
   me.busOn = busOn(c.env);
+  // Keep removed GA flags pinned true on the /me wire payload for older clients.
+  me.flags = { ...(me.flags ?? flags), ...LEGACY_GA_WIRE_FLAGS } as Me["flags"];
   return me;
 }
 
@@ -353,22 +357,19 @@ export function mountMe(app: AppType): void {
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
     const flags = await runtimeFlags(c.env, user, execCtx(c));
-    return c.json(
-      await inboxOf(c.env, who, c.req.query("cursor"), {
-        permalinks: flags["comments.permalinks"],
-        excludeMemory: !interactiveSession(c),
-        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
-        unreadOnly: c.req.query("unread") === "1",
-      }),
-    );
+    const result = await inboxOf(c.env, who, c.req.query("cursor"), {
+      permalinks: flags["comments.permalinks"],
+      excludeMemory: !interactiveSession(c),
+      systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
+      unreadOnly: c.req.query("unread") === "1",
+    });
+    await addContinuationDetails(c, who, result.updates);
+    return c.json(result);
   });
 
   // #2456 Phase 2 Slice A: the caller's decisions and open asks across pages.
-  // Gated behind Quonfig `asks.phase2` (fails closed with 404 when off).
   app.get(R.meDecisions, async (c) => {
-    const user = requireUser(c);
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (!flags["asks.phase2"]) throw new ApiError("not_found", "Not found");
+    requireUser(c);
     const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");

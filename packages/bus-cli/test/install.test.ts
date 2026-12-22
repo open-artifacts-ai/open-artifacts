@@ -211,6 +211,17 @@ describe("install: transcript state 1, first run", () => {
     );
   });
 
+  it("directs a Cursor-only user to Desktop", async () => {
+    const ctx = fakeCtx({
+      platform: "linux",
+      fetch: hub([approved]),
+      ...allHarnesses({ which: () => false }),
+    });
+    mkdirSync(join(ctx.userHome, ".cursor"), { recursive: true });
+    expect(await run(ctx)).toBe(0);
+    expect(ctx.raw()).toContain("Open Artifacts Desktop");
+    expect(ctx.raw()).not.toContain("No supported agent");
+  });
   it("warns, and still succeeds, when no harness is found", async () => {
     const ctx = fakeCtx({
       fetch: hub([approved]),

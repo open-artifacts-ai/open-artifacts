@@ -1,15 +1,11 @@
 import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
-  ForgetMemoryInputSchema,
-  LoadMemoryInputSchema,
+  CONTEXT_BOOTSTRAP_FLAG,
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_MCP_PATH,
   type Member,
-  MemoryOnlySearchInputSchema,
-  MemoryReadInputSchema,
   QUOTA_MESSAGE,
   type RuntimeFlags,
-  SaveMemoryInputSchema,
   type TokenScope,
 } from "@oa/shared";
 import { withAccessCache } from "../auth/authz.js";
@@ -29,6 +25,8 @@ import {
   memorySearch,
   saveMemory,
 } from "../services/memory.js";
+import { stageMemoryProposals } from "../services/memory-proposals.js";
+import { sha256Hex } from "../util/crypto.js";
 import { VERSION } from "../version.gen.js";
 import {
   emitMemoryRecallTelemetry,
@@ -46,9 +44,14 @@ import {
   renderAlwaysOn,
   selectHotAlwaysOn,
 } from "./memory-instructions.js";
+import {
+  MEMORY_TOOL_DEFS,
+  STAGE_MEMORY_PROPOSALS_DEF,
+} from "./memory-tool-defs.js";
 import { isMemoryEnabled } from "./oauth-api.js";
 import { MEMORY_READONLY_TOOLS, notLinkedWriteRefusal, ok } from "./server.js";
-import { MEMORY_TOOL_NAMES } from "./tool-defs.js";
+import { MEMORY_TOOL_NAMES, STAGE_MEMORY_PROPOSALS_TOOL } from "./tool-defs.js";
+import { exportToolList } from "./tool-list.js";
 import { MEMORY_WRITE_TOOLS } from "./write-tools.js";
 
 export { MEMORY_TOOL_NAMES };
@@ -59,6 +62,8 @@ export type MemoryMcpContext = {
   caller: RequestCaller;
   agent: AgentAttr | null;
   credential: MemoryCredential;
+  onSaved?: () => void;
+  onStaged?: () => void;
   exec?: Pick<ExecutionContext, "waitUntil">;
   clientVersion?: boolean;
   tokenScope?: TokenScope;
@@ -247,6 +252,30 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     fn: () => Promise<CallToolResult>,
   ): Promise<CallToolResult> => {
     try {
+      if (
+        ctx.credential.kind === "assistant_stage" &&
+        (toolName !== STAGE_MEMORY_PROPOSALS_TOOL || !ctx.agent?.hosted)
+      )
+        throw new ApiError(
+          "insufficient_scope",
+          "Only the requested review can be staged.",
+        );
+      if (
+        ctx.credential.kind === "assistant_save" &&
+        (toolName !== "save_memory" || !ctx.agent?.hosted)
+      )
+        throw new ApiError(
+          "insufficient_scope",
+          "Only the requested note can be saved.",
+        );
+      if (
+        ctx.credential.kind === "assistant_forget" &&
+        (toolName !== "forget_memory" || !ctx.agent?.hosted)
+      )
+        throw new ApiError(
+          "insufficient_scope",
+          "Only the approved note can be forgotten.",
+        );
       if (ctx.tokenScope === "read" && !MEMORY_READONLY_TOOLS.has(toolName)) {
         throw new ApiError(
           "insufficient_scope",
@@ -266,25 +295,19 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   };
 
   // #4447: the caller's verified bus session namespace (auto-default for project key).
-  const busNamespace = ctx.agent?.identity?.namespace;
+  // Hosted attribution is not a verified project namespace.
+  const busNamespace =
+    ctx.credential.kind === "assistant_forget" ||
+    ctx.credential.kind === "assistant_read" ||
+    ctx.credential.kind === "assistant_stage" ||
+    ctx.credential.kind === "assistant_save"
+      ? undefined
+      : ctx.agent?.identity?.namespace;
   const resolvedFlags = ctx.flags ?? offlineFlags(ctx.env);
 
   server.registerTool(
     "load_memory",
-    {
-      title: "Load Memory",
-      description:
-        "At session start, call once for the active project. Load your owner's private sealed notes on /memory/mcp: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory (including the project's own always-on rules, which also load into session instructions when your verified bus namespace exactly matches the project key). When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
-      inputSchema: LoadMemoryInputSchema,
-      annotations: {
-        title: "Load Memory",
-        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
+    MEMORY_TOOL_DEFS.load_memory,
     (input, extra) =>
       runTool("load_memory", async () => {
         const started = Date.now();
@@ -345,27 +368,24 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   server.registerTool(
     "save_memory",
-    {
-      title: "Save Memory",
-      description:
-        "From the first durable decision, preference or convention, offer to save a concise private sealed markdown note on /memory/mcp. On `similar_exists`, update the matching note instead of duplicating it. Save in global or project scope. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace; pass `project` explicitly to override. A short name like `open-artifacts` resolves to the full key when unambiguous. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (disables project auto-default: pass `project` to put the rule in a project, where it loads only in that project's sessions) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
-      inputSchema: SaveMemoryInputSchema,
-      annotations: {
-        title: "Save Memory",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    },
+    MEMORY_TOOL_DEFS.save_memory,
     (input, extra) =>
       runTool("save_memory", async () => {
+        if (
+          ctx.credential.kind === "assistant_save" &&
+          (input.id ?? null) !== ctx.credential.target
+        )
+          throw new ApiError(
+            "insufficient_scope",
+            "Only the requested note can be saved.",
+          );
         // #3895: verify the caller's grant/token and canConnect are still live
         // BEFORE any side effect, AND pass an atomic SQL writeGuard into the D1 batch.
         const liveUser = await verifyMemoryWriteCredential(
           ctx.env,
           ctx.user.id,
           ctx.credential,
+          { operation: "save_memory", target: input.id ?? null },
         );
         // #3593: enforce bus mustLink / linkUnknown / invalid proof on writes.
         const agent = agentNow();
@@ -377,6 +397,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           ctx.env,
           liveUser.id,
           ctx.credential,
+          { operation: "save_memory", target: input.id ?? null },
         );
         const started = Date.now();
         try {
@@ -387,6 +408,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
             agent,
             ctx.exec,
             {
+              onSaved: ctx.onSaved,
               caller: ctx.caller,
               credential: ctx.credential,
               writeGuard,
@@ -443,27 +465,32 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   server.registerTool(
     "forget_memory",
-    {
-      title: "Forget Memory",
-      description:
-        "Move a memory item to Trash (restorable for 30 days). Requires `expectedVersion` to prevent deleting an item updated elsewhere.",
-      inputSchema: ForgetMemoryInputSchema,
-      annotations: {
-        title: "Forget Memory",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
+    MEMORY_TOOL_DEFS.forget_memory,
     (input) =>
       runTool("forget_memory", async () => {
+        const review =
+          ctx.credential.kind === "assistant_forget" ? ctx.credential : null;
+        if (
+          review &&
+          (input.id !== review.noteId ||
+            input.expectedVersion !== review.version ||
+            input.reason !== undefined)
+        )
+          throw new ApiError(
+            "insufficient_scope",
+            "Only the approved revision can be forgotten.",
+          );
         // #3895: verify the caller's grant/token and canConnect are still live
         // BEFORE any side effect, AND pass an atomic SQL writeGuard into the D1 batch.
         const liveUser = await verifyMemoryWriteCredential(
           ctx.env,
           ctx.user.id,
           ctx.credential,
+          {
+            operation: "forget_memory",
+            target: input.id,
+            version: input.expectedVersion,
+          },
         );
         // #3593: enforce bus mustLink / linkUnknown / invalid proof on writes.
         if (MEMORY_WRITE_TOOLS.has("forget_memory")) {
@@ -474,8 +501,16 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           ctx.env,
           liveUser.id,
           ctx.credential,
+          {
+            operation: "forget_memory",
+            target: input.id,
+            version: input.expectedVersion,
+          },
         );
         const res = await forgetMemory(ctx.env, liveUser, input, ctx.exec, {
+          ...(review
+            ? { review: { title: review.title, folderId: review.folderId } }
+            : {}),
           writeGuard,
         });
         return memoryResult(
@@ -487,19 +522,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
 
   server.registerTool(
     "memory_search",
-    {
-      title: "Search Memory",
-      description:
-        "Before asking the user, starting work or creating resources, ask a natural-language question. /memory/mcp searches only your owner's private sealed Memory folder (global and project memory notes) by meaning and keywords. Only the `memory` scope is available on this connection; it never reaches shared pages, team workspaces, threads or decisions (use /mcp for those, even without /memory/mcp). `recall` is `hybrid` when meaning search worked and `keyword` when it fell back to keywords. Returns ranked snippets and exact pointers to pass to `memory_read`.",
-      inputSchema: MemoryOnlySearchInputSchema,
-      annotations: {
-        title: "Search Memory",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
+    MEMORY_TOOL_DEFS.memory_search,
     (input, extra) =>
       runTool("memory_search", async () => {
         const started = Date.now();
@@ -551,38 +574,72 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       }),
   );
 
-  server.registerTool(
-    "memory_read",
-    {
-      title: "Read Memory",
-      description:
-        "Read verbatim content of a private memory item from your owner's sealed Memory folder (global or project scope). Strictly private to Memory; never reaches shared pages or team workspaces.",
-      inputSchema: MemoryReadInputSchema,
-      annotations: {
-        title: "Read Memory",
-        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    (input) =>
-      runTool("memory_read", async () => {
-        const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec, {
-          agent: agentNow(),
-          credential: ctx.credential,
-          allowWorkspace: false,
-        });
-        const summary =
-          res.kind === "memory"
-            ? `Read memory ${res.id} v${res.version} (${res.scope}, lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
-            : res.kind === "artifact"
-              ? `Read artifact ${res.id} v${res.version} (lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
-              : `Read ${res.kind} thread ${res.threadId} on ${res.artifactId} (${res.comments.length} comment(s)).`;
-        return memoryResult(summary, res as unknown as Record<string, unknown>);
-      }),
+  server.registerTool("memory_read", MEMORY_TOOL_DEFS.memory_read, (input) =>
+    runTool("memory_read", async () => {
+      const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec, {
+        agent: agentNow(),
+        credential: ctx.credential,
+        allowWorkspace: false,
+      });
+      const summary =
+        res.kind === "memory"
+          ? `Read memory ${res.id} v${res.version} (${res.scope}, lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
+          : res.kind === "artifact"
+            ? `Read artifact ${res.id} v${res.version} (lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
+            : `Read ${res.kind} thread ${res.threadId} on ${res.artifactId} (${res.comments.length} comment(s)).`;
+      return memoryResult(summary, res as unknown as Record<string, unknown>);
+    }),
   );
+
+  // #5643: an agent stages candidates here; only the owner's browser decides.
+  // Never offered to @Assistant's single-note credentials.
+  if (
+    resolvedFlags[CONTEXT_BOOTSTRAP_FLAG] === true &&
+    ctx.credential.kind !== "assistant_save" &&
+    ctx.credential.kind !== "assistant_forget" &&
+    ctx.credential.kind !== "assistant_read"
+  )
+    server.registerTool(
+      STAGE_MEMORY_PROPOSALS_TOOL,
+      STAGE_MEMORY_PROPOSALS_DEF,
+      (input) =>
+        runTool(STAGE_MEMORY_PROPOSALS_TOOL, async () => {
+          const intent =
+            ctx.credential.kind === "assistant_stage"
+              ? ({
+                  operation: STAGE_MEMORY_PROPOSALS_TOOL,
+                  payloadHash: await sha256Hex(JSON.stringify(input)),
+                } as const)
+              : undefined;
+          const liveUser = await verifyMemoryWriteCredential(
+            ctx.env,
+            ctx.user.id,
+            ctx.credential,
+            intent,
+          );
+          const refused = notLinkedWriteRefusal(agentNow());
+          if (refused) return refused;
+          const res = await stageMemoryProposals(
+            ctx.env,
+            liveUser,
+            input.proposals,
+            {
+              source: "agent",
+              onStaged: ctx.onStaged,
+              writeGuard: memoryCredentialGuardSql(
+                ctx.env,
+                liveUser.id,
+                ctx.credential,
+                intent,
+              ),
+            },
+          );
+          return memoryResult(
+            `Staged ${res.staged.length} proposal(s) for your owner to review, skipped ${res.skipped.length}. Nothing is saved until they approve it.`,
+            res as unknown as Record<string, unknown>,
+          );
+        }),
+    );
 
   // #3997: omit write tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {
@@ -595,6 +652,8 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       if (!MEMORY_READONLY_TOOLS.has(name)) tool.disable();
     }
   }
+
+  exportToolList(server);
 
   instrumentMcpServer(server, {
     env: ctx.env,

@@ -21,9 +21,7 @@ import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
 const E = env as unknown as Env;
-const E_ON = { ...E, FLAG_OVERRIDES: "asks.phase2=true" } as Env;
-// Kill-switch: asks.phase2 is GA (default on), so off must be explicit.
-const E_OFF = { ...E, FLAG_OVERRIDES: "asks.phase2=false" } as Env;
+const E_ON = E;
 const app = createApp();
 const tag = Math.random().toString(36).slice(2, 8);
 
@@ -152,12 +150,7 @@ describe("GET /api/v1/me/decisions & placed-card canonical answer (#2456 Phase 2
     await runtimeStub(E, homeId).backfillWords(0);
   });
 
-  it("fails closed with 404 when the asks.phase2 kill-switch is off", async () => {
-    const res = await api(app, R.meDecisions, alice.cookie, {}, E_OFF);
-    expect(res.status).toBe(404);
-  });
-
-  it("returns open asks and decided asks with 'was' pick history when asks.phase2 is on", async () => {
+  it("returns open asks and decided asks with 'was' pick history", async () => {
     const res = await api(app, R.meDecisions, alice.cookie, {}, E_ON);
     expect(res.status).toBe(200);
     const data = (await res.json()) as DecisionsList;

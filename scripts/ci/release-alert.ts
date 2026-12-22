@@ -8,6 +8,7 @@ import { cmpSemver, SEMVER } from "./release-versions.ts";
 const TITLE = "release-please failed";
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
 const NPM = new Set([
+  "bus-scope",
   "pack-npm",
   "publish-npm",
   "plan-npm-recovery",
@@ -103,9 +104,10 @@ function proven(jobs: Map<string, Job>, name: string, same: boolean): boolean {
         (same || passed(name, "Confirm cloud main pin"))
       );
     case "verify-release":
-      // This legacy aggregate does not say which checks were required.
+      // The aggregate does not say which checks were required, so require
+      // all of them. A successor may supply them: an old release can never be
+      // verified live again once a newer one is serving.
       return (
-        same &&
         live &&
         proven(jobs, "deploy-prod", true) &&
         proven(jobs, "deploy-landing", true) &&
@@ -213,7 +215,17 @@ export function report(
         s.name === "Record stable release destinations" &&
         s.conclusion === "success",
     );
+  // An intentional skip is evidence for this run only. It can never
+  // resolve a missing publication on another SHA.
+  const scope = jobs.get("bus-scope");
+  const unchanged =
+    scope?.conclusion === "success" &&
+    scope.steps?.some(
+      (s) => s.name === "Record unchanged bus" && s.conclusion === "success",
+    ) &&
+    jobs.get("pack-npm")?.conclusion === "skipped";
   if (
+    !unchanged &&
     (stable || jobs.get("pack-npm")?.conclusion === "success") &&
     !proven(jobs, "npm", true)
   )

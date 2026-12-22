@@ -163,7 +163,7 @@ export function DisplayNamePrompt({ me }: { me: Me }) {
             )}
           </div>
           <HandleField field={field} onChange={setHandleDraft} />
-          <DialogFooter className="[@media(max-width:640px)]:[&_[data-slot=button]]:min-h-9">
+          <DialogFooter>
             <Button type="button" variant="ghost" size="sm" onClick={notNow}>
               Not now
             </Button>

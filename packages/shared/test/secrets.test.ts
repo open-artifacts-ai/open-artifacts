@@ -22,6 +22,16 @@ import {
 } from "../src/secrets.js";
 
 describe("secrets", () => {
+  it("offers a hidden PowerShell PAT prompt", () => {
+    const snippet = secretSnippet(
+      secretFile("pat", { hostSlug: "example" }),
+      "Token",
+      "powershell",
+    );
+    expect(snippet).toContain("-AsSecureString");
+    expect(snippet).toContain("example-pat-token");
+    expect(snippet).not.toContain("bash");
+  });
   it("secretFile: install-name files and the host's PAT file", () => {
     expect(secretFile("cloudflare")).toBe(
       `~/.open-artifacts/${DEFAULT_INSTALL_NAME}-cloudflare-token`,

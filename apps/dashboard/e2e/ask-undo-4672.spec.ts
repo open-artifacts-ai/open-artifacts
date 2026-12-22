@@ -75,8 +75,23 @@ for (const width of [1280, 390]) {
         await expect(change).toBeVisible();
         const bounds = await change.boundingBox();
         if (!bounds) throw Error("Missing Change link");
-        const height = width === 390 ? 40 : 26;
+        const height = width === 390 ? 28 : 26;
         expect(bounds.height).toBeGreaterThanOrEqual(height);
+        expect(bounds.height).toBeLessThanOrEqual(30);
+        if (width === 390) {
+          expect(
+            await change.evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              return [-7, 7].every(
+                (dy) =>
+                  document.elementFromPoint(
+                    r.x + r.width / 2,
+                    dy < 0 ? r.top + dy : r.bottom + dy,
+                  ) === el,
+              );
+            }),
+          ).toBe(true);
+        }
         await expect(receipt).toBeVisible();
         const status = await receipt.boundingBox();
         expect(bounds.y).toBeGreaterThanOrEqual(
@@ -200,6 +215,48 @@ for (const width of [1280, 390]) {
   }
 }
 
+test.describe("Touch countdown", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("Compact faces retain a 44px tap area without reaction overlap", async ({
+    page,
+  }) => {
+    await page.clock.install({ time: new Date("2026-12-13T10:00:00Z") });
+    await page.goto(
+      `/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=asks.undo_send${hosted}`,
+    );
+    await page.getByRole("button", { name: /asks? for you$/ }).click();
+    const card = page
+      .locator("[data-ask]")
+      .filter({ hasText: "Which hero image goes on the launch post?" });
+    const choice = card.locator('[data-option="b"]');
+    await expect(choice).toBeVisible();
+    await page.clock.pauseAt(new Date("2026-12-13T10:02:00Z"));
+    await choice.tap();
+    const bar = card.locator(".snack");
+    await expect(bar.getByRole("status")).toHaveText("Sending in 5s");
+    await expect(bar.getByRole("status")).toHaveCSS("height", "28px");
+    await expect(bar).toHaveCSS("height", "28px");
+    await bar.hover();
+    expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    for (const name of ["Send now", "Undo send"]) {
+      const button = bar.getByRole("button", { name });
+      await expect(button).toHaveCSS("height", "28px");
+      expect(
+        await button.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return [r.top - 7, r.bottom - 2, r.bottom + 7].every((y) =>
+            el.contains(document.elementFromPoint(r.left + r.width / 2, y)),
+          );
+        }),
+        name,
+      ).toBe(true);
+    }
+  });
+});
+
 for (const shelf of [320, 360]) {
   test(`Compact countdown fits the ${shelf}px comments shelf`, async ({
     page,
@@ -220,7 +277,7 @@ for (const shelf of [320, 360]) {
     await choice.click();
     const bar = panel.locator(".snack");
     await expect(bar.locator(".dial")).toBeVisible();
-    await expect(bar).toHaveCSS("height", "40px");
+    await expect(bar).toHaveCSS("height", "28px");
     expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
       true,
     );

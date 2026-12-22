@@ -1,4 +1,6 @@
 import {
+  type AccessDecision,
+  accessBatch,
   allocateVersion,
   artifactColumns,
   listSortSpec,
@@ -6,6 +8,8 @@ import {
   type PinnedScope,
   runListBatches,
   slidesFilterConditions,
+  type TrashDecision,
+  trashBatch,
 } from "../page-reads/index.js";
 
 export { allocateVersion } from "../page-reads/index.js";
@@ -1262,11 +1266,6 @@ export async function list(
   )
     q = { ...q, includeAttachments: false };
   if (q.folderId !== undefined) {
-    // #1499: off (the runtime flag) it is the same 404 as a folder that does
-    // not exist. The HTTP route and MCP tool gate earlier; this is the last line.
-    const { isFoldersEnabled } = await import("./folders.js");
-    if (!(await isFoldersEnabled(env, caller)))
-      throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
     const access =
@@ -1747,7 +1746,13 @@ export async function patch(
   id: string,
   p: ArtifactPatch,
   ctx?: Ctx,
+  decision?: AccessDecision,
 ): Promise<ArtifactPatchResult> {
+  if (
+    decision &&
+    (!p.visibility || Object.keys(p).some((key) => key !== "visibility"))
+  )
+    throw new ApiError("not_found", "Not found");
   const who = asUser(user);
   // Sharing is free on every plan: a plan-capped member may change who can
   // open their artifact (visibility alone), nothing else in the PATCH.
@@ -1876,8 +1881,17 @@ export async function patch(
     let res: D1Result | undefined;
     try {
       res =
-        batch.length > 1
-          ? (await env.DB.batch(batch))[updateAt]
+        decision || batch.length > 1
+          ? (
+              await accessBatch(
+                env,
+                user.id,
+                "set_visibility",
+                { ...p, id },
+                decision,
+                batch,
+              )
+            )[updateAt]
           : await upd.run();
     } catch (e) {
       if (isScopeCap(e)) throw scopeFullRefusal("this change");
@@ -2057,6 +2071,7 @@ export async function softDelete(
     expectedTitle?: string;
     expectedDescription?: string | null;
     reason?: string;
+    decision?: TrashDecision;
     /** #3895: atomic SQL predicate (+ optional pre-commit KV check) embedded into the delete UPDATE. */
     writeGuard?: {
       sql: string;
@@ -2117,7 +2132,7 @@ export async function softDelete(
   const extraWhere = opts.whereGuard;
   const can = `${
     role ? ` and ${role.sql} >= 3` : ""
-  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)${
+  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and role <> 'guest' and restricted_manual = 0 and restricted_sync = 0)${
     wg ? ` and (${wg.sql})` : ""
   }`;
   const canArgs = [
@@ -2131,48 +2146,61 @@ export async function softDelete(
   const mine = `id = ? and deleted_at = ? and ${held}`;
   const mineArgs = [id, now, ...heldArgs];
   if (wg?.beforeCommit) await wg.beforeCommit();
-  const res = await env.DB.batch([
-    env.DB.prepare(
-      `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
-        cas ? " and current_version = ?" : ""
-      }${hasExpectedTitle ? " and title = ?" : ""}${
-        hasExpectedDescription ? " and description is ?" : ""
-      }${extraWhere ? ` and (${extraWhere.sql})` : ""}`,
-    ).bind(
-      now,
-      id,
-      ...heldArgs,
-      ...canArgs,
-      ...(cas ? [ev] : []),
-      ...(hasExpectedTitle ? [expectedTitle] : []),
-      ...(hasExpectedDescription ? [expectedDescription] : []),
-      ...(extraWhere ? extraWhere.params : []),
-    ),
-    // Only when this call moved it to the trash (#824). Right after the
-    // UPDATE: it reads changes().
-    audit(
-      env,
-      "artifact.delete",
-      { type: "artifact", id },
-      userActor(user.id),
-      {
-        spaceId: a.spaceId,
-        ...(reason !== undefined && { detail: { note: reason } }),
-        when: { sql: "changes() > 0", args: [] },
-      },
-    ),
-    env.DB.prepare(
-      `delete from artifact_search where rowid = (select rowid from artifacts where ${mine})`,
-    ).bind(...mineArgs),
-    // #1292: deleting an artifact deletes its follows; an undelete doesn't
-    // bring them back.
-    env.DB.prepare(
-      `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
-    ).bind(id, ...mineArgs),
-    trashDecisionFollows(env, a, now),
-    ...(opts.extraStatements?.(now) ?? []),
-  ]);
+  const res = await trashBatch(
+    env,
+    user.id,
+    id,
+    "delete_artifact",
+    opts.decision,
+    (guard) =>
+      env.DB.batch([
+        ...guard,
+        env.DB.prepare(
+          `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
+            cas ? " and current_version = ?" : ""
+          }${hasExpectedTitle ? " and title = ?" : ""}${
+            hasExpectedDescription ? " and description is ?" : ""
+          }${extraWhere ? ` and (${extraWhere.sql})` : ""}`,
+        ).bind(
+          now,
+          id,
+          ...heldArgs,
+          ...canArgs,
+          ...(cas ? [ev] : []),
+          ...(hasExpectedTitle ? [expectedTitle] : []),
+          ...(hasExpectedDescription ? [expectedDescription] : []),
+          ...(extraWhere ? extraWhere.params : []),
+        ),
+        // Only when this call moved it to the trash (#824). Right after the
+        // UPDATE: it reads changes().
+        audit(
+          env,
+          "artifact.delete",
+          { type: "artifact", id },
+          userActor(user.id),
+          {
+            spaceId: a.spaceId,
+            ...(reason !== undefined && { detail: { note: reason } }),
+            when: { sql: "changes() > 0", args: [] },
+          },
+        ),
+        env.DB.prepare(
+          `delete from artifact_search where rowid = (select rowid from artifacts where ${mine})`,
+        ).bind(...mineArgs),
+        // #1292: deleting an artifact deletes its follows; an undelete doesn't
+        // bring them back.
+        env.DB.prepare(
+          `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
+        ).bind(id, ...mineArgs),
+        trashDecisionFollows(env, a, now),
+        ...(opts.extraStatements?.(now) ?? []),
+      ]),
+  );
   if (!res[0]?.meta.changes) {
+    if (opts.decision) {
+      if (res[0]?.meta.changes === 0) opts.decision.onDispatch?.(false);
+      throw notFound();
+    }
     if (wg) {
       const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
         .bind(...wg.params)
@@ -2202,6 +2230,7 @@ export async function softDelete(
       .first();
     if (live) throw notFound();
   }
+  if (res[0]?.meta.changes) opts.decision?.onTrash?.(now);
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id, env);
   // Includes forget_memory. The delete trigger already durably queued the
@@ -2222,10 +2251,12 @@ export async function undelete(
   user: Member,
   id: string,
   ctx?: Ctx,
+  decision?: TrashDecision,
 ): Promise<ArtifactSummary> {
   const { artifact: a } = await authorize(env, asUser(user), id, "undelete", {
     allowDeleted: true,
   });
+  if (decision && a.deletedAt === null) throw notFound();
   if (a.deletedAt != null) {
     // A shared space's trash restores only into a live space, with spaces
     // on (#792 D); 404 otherwise, as for no access. Personal trash always.
@@ -2260,39 +2291,54 @@ export async function undelete(
         : null;
       try {
         // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
-        [r] = await env.DB.batch([
-          env.DB.prepare(
-            `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?, slug = ?
+        [r] = await trashBatch(
+          env,
+          user.id,
+          id,
+          "undelete_artifact",
+          decision,
+          (guard) =>
+            env.DB.batch([
+              ...guard,
+              env.DB.prepare(
+                `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?, slug = ?
             where id = ? and deleted_at >= ?
               and (folder_id is null or exists (select 1 from folders f
                 where f.id = artifacts.folder_id and f.deleted_at is null))`,
-          ).bind(Date.now(), candidate, id, cutoff),
-          // Only when this call restored it (#824).
-          audit(
-            env,
-            "artifact.undelete",
-            { type: "artifact", id },
-            userActor(user.id),
-            { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
-          ),
-          env.DB.prepare(
-            `update versions set text_indexed = 0, index_failed = 0
+              ).bind(Date.now(), candidate, id, cutoff),
+              // Only when this call restored it (#824).
+              audit(
+                env,
+                "artifact.undelete",
+                { type: "artifact", id },
+                userActor(user.id),
+                {
+                  spaceId: a.spaceId,
+                  when: { sql: "changes() > 0", args: [] },
+                },
+              ),
+              env.DB.prepare(
+                `update versions set text_indexed = 0, index_failed = 0
            where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
-          ).bind(id),
-          seedSearchStmt(env.DB, id),
-          ...(candidate
-            ? [clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id)]
-            : []),
-          ...scopeCapStatements(env.DB, id),
-        ]);
+              ).bind(id),
+              seedSearchStmt(env.DB, id),
+              ...(candidate
+                ? [clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id)]
+                : []),
+              ...scopeCapStatements(env.DB, id),
+            ]),
+        );
         break;
       } catch (e) {
+        if (isScopeCap(e) || isSlugUniqueConflict(e))
+          decision?.onDispatch?.(false);
         if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
         if (isSlugUniqueConflict(e) && attempt < maxAttempts - 1) continue;
         throw e;
       }
     }
     if (!r?.meta.changes) {
+      if (r?.meta.changes === 0) decision?.onDispatch?.(false);
       if (await inTrashedFolder(env, id)) throw parentInTrash();
       throw notFound();
     }

@@ -41,6 +41,8 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "place_ask",
   "remove_ask_slot",
   "bus_role_propose",
+  "manage_connectors",
+  "propose_instance_change",
 ]);
 
 /** The tools that only read. */
@@ -69,6 +71,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "memory_search",
   "memory_read",
   "stream_health",
+  "inspect_instance_config",
 ]);
 
 /**
@@ -96,4 +99,5 @@ export const READONLY_TOKEN_TOOLS: ReadonlySet<string> = new Set([
 export const MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set([
   "save_memory",
   "forget_memory",
+  "stage_memory_proposals",
 ]);

@@ -49,6 +49,8 @@ export const SHAPE = {
   xshare_policy: 5_000,
   xshare_seen: 50_000,
   follows: 50_000,
+  assistant_prefs: 500,
+  connector_handoffs: 500,
   ask_follows: 10_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
@@ -945,6 +947,54 @@ export const RULES: Record<string, Rule> = {
         updated_at: at,
         deleted_at: c.rand() < 0.05 ? at : null,
         deleted_via: null,
+      };
+    },
+  },
+  assistant_github_grants: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      return owner
+        ? {
+            owner: owner.id,
+            revision: `grant-${i}`,
+            app_id: null,
+            updated_at: c.time(),
+          }
+        : null;
+    },
+  },
+  assistant_prefs: {
+    rows: (c) => Math.min(c.count("assistant_prefs"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        user_id: u.id,
+        model: null,
+        custom_instructions: "",
+        updated_at: c.time(),
+      };
+    },
+  },
+  connector_handoffs: {
+    rows: (c) => c.count("connector_handoffs"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      const created = c.time();
+      return {
+        token_hash: `handoff-hash-${i}`,
+        user_id: u.id,
+        name: `Connector ${i}`,
+        server_url: `https://mcp-${i}.example.com/mcp`,
+        auth_type: i % 2 === 0 ? "bearer" : "none",
+        write_policy: i % 2 === 0 ? "ask_to_write" : "read_only",
+        attach_to_assistants_json: '["hosted:assistant"]',
+        state: "pending",
+        expires_at: created + 900_000,
+        created_at: created,
+        completed_at: null,
       };
     },
   },
@@ -2090,6 +2140,67 @@ export const RULES: Record<string, Rule> = {
         auto_reload_month_spent_micro_usd: 0,
         updated_at: c.time(),
       };
+    },
+  },
+  // #5643: one open batch and one waiting proposal per member.
+  memory_proposal_batches: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      const at = c.time();
+      return owner
+        ? {
+            id: `proposal-batch-${i}`,
+            owner_id: owner.id,
+            status: "pending",
+            created_at: at,
+            updated_at: at,
+            resolved_at: null,
+          }
+        : null;
+    },
+  },
+  memory_proposals: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      const at = c.time();
+      return owner
+        ? {
+            id: `proposal-${i}`,
+            batch_id: `proposal-batch-${i}`,
+            owner_id: owner.id,
+            source: i % 2 ? "distill" : "agent",
+            title: `Proposal ${i}`,
+            summary: words(c, 6),
+            body: words(c, 20),
+            scope: "global",
+            project_key: null,
+            cadence: "onDemand",
+            provenance_json: "{}",
+            redaction_count: 0,
+            status: "pending",
+            approved_artifact_id: null,
+            created_at: at,
+            updated_at: at,
+            resolved_at: null,
+          }
+        : null;
+    },
+  },
+  ai_credit_allocations: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const member = c.users[i];
+      return member
+        ? {
+            scope_id: "workspace",
+            user_id: member.id,
+            remaining_micro_usd: Math.floor(5_000_000 / c.users.length),
+            revision: `assignment-${i}`,
+            updated_at: c.time(),
+          }
+        : null;
     },
   },
   ai_credit_allowances: {

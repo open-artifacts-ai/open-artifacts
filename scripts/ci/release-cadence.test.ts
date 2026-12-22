@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   ACTIONS_APP_ID,
   arm,
@@ -1066,6 +1067,13 @@ describe("off-queue regeneration", () => {
   };
   const edit = (g: ReturnType<typeof fake>) =>
     canEdit({ exec: g.exec, repo: REPO, wait: noWait });
+  it("fences stale main pushes under the release write lock", () => {
+    for (const pr of [stale.pr, undefined]) {
+      const o = { exec: fake({ ...stale, pr }).exec, repo: REPO, wait: noWait };
+      expect(canEdit(o, NEW_SHA)).toBe(false);
+      expect(canEdit(o, mainOid)).toBe(true);
+    }
+  });
   it("#4944: defer during the queue, regenerate on exit, wait for the fresh head's own CI", async () => {
     const queued = fake({ ...stale, pr: { ...stale.pr, queued: true } });
     expect(edit(queued)).toBe(false);
@@ -1937,5 +1945,24 @@ describe("superseded cancelled check runs (#3391 replay)", () => {
     expect(t).toContain("over 24 hours");
     expect(t).not.toContain("failing checks");
     expect(b).not.toContain("pr-title");
+  });
+});
+
+describe("release branch writes", () => {
+  it("serialize release-please with cadence and drop no pending release run", () => {
+    for (const [file, job] of [
+      ["release-please", "release-please"],
+      ["release-cadence", "cadence"],
+    ]) {
+      const path = new URL(
+        `../../.github/workflows/${file}.yml`,
+        import.meta.url,
+      );
+      expect(parse(readFileSync(path, "utf8")).jobs[job].concurrency).toEqual({
+        group: "release-please",
+        "cancel-in-progress": false,
+        queue: "max",
+      });
+    }
   });
 });

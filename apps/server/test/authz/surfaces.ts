@@ -785,10 +785,11 @@ export const SURFACES: readonly Surface[] = [
     fixture: "slides",
   },
   // #5256: real-time Live Presentation control (gated behind slides.live_present).
+  // Team editors only (guests rejected with 403 forbidden).
   {
     ...rest(
       "rest live presentation",
-      "publish",
+      "agent.actions",
       [`POST ${ARTS}/presentation`],
       exact(
         "POST",
@@ -871,7 +872,7 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
-  // #4142: edit_doc({ suggest: true }) over REST (behind docs.suggesting_and_ask_bar).
+  // #4142: edit_doc({ suggest: true }) over REST.
   // No matrix caller holds an explicit Commenter share (viewers with inherited
   // comment access on team/public/space artifacts are refused with 403 forbidden),
   // so allowed callers match "publish" and reach 400 not_a_doc (nothing written).
@@ -1338,7 +1339,7 @@ export const SURFACES: readonly Surface[] = [
   ),
   rest(
     "signature sign",
-    "copy",
+    "signature.act",
     [`POST ${ARTS}/signatures/:requestId/sign`],
     exact(
       "POST",
@@ -1349,7 +1350,7 @@ export const SURFACES: readonly Surface[] = [
   ),
   rest(
     "signature decline",
-    "copy",
+    "signature.act",
     [`POST ${ARTS}/signatures/:requestId/decline`],
     exact(
       "POST",
@@ -1434,12 +1435,14 @@ export const SURFACES: readonly Surface[] = [
     ),
   ),
   // #5034: the matrix pages deliberately have no agent capability. Only an
-  // authorized editor reaches that explicit refusal. No probe wakes a session.
+  // authorized team editor reaches that explicit refusal (guests get 403 forbidden).
+  // No probe wakes a session.
   ...(["GET", "POST"] as const).flatMap((method) =>
-    ["", method === "GET" ? "/:runId" : "/:runId/cancel"].map((suffix) =>
-      rest(
+    ["", method === "GET" ? "/:runId" : "/:runId/cancel"].map((suffix) => {
+      const postRoot = method === "POST" && !suffix;
+      return rest(
         `agent actions ${method}${suffix}`,
-        "publish",
+        postRoot ? "publish" : "agent.actions",
         [`${method} ${ARTS}/agent-actions${suffix}`],
         byCookie(
           exact(
@@ -1447,25 +1450,30 @@ export const SURFACES: readonly Surface[] = [
             (id) =>
               `${A(id)}/agent-actions${suffix.replace(":runId", SOME_ID)}`,
             () => (method === "POST" ? { body: {} } : {}),
-            method === "POST" && !suffix
+            postRoot
               ? badRequest
               : (r) => r.status === 403 && r.code === "capability_denied",
+            postRoot
+              ? undefined
+              : (r) => r.status === 403 && r.code === "forbidden",
           ),
         ),
-      ),
-    ),
+      );
+    }),
   ),
   // #4286: click-to-relink agent override (gated by artifacts.relink_agent).
-  // Owner or editor only (publish); passing { agentKey: null } unlinks (204).
+  // Team owner or editor only (guests refused with 403 forbidden); passing
+  // { agentKey: null } unlinks (204).
   rest(
     "relink agent",
-    "publish",
+    "agent.actions",
     [`PUT ${ARTS}/linked-agent`],
     exact(
       "PUT",
       (id) => `${A(id)}/linked-agent`,
       () => ({ body: { agentKey: null } }),
       status(204),
+      (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
   // #4400: doc images (gated by docs.images). Upload: publish (editor/owner,
@@ -1510,7 +1518,7 @@ export const SURFACES: readonly Surface[] = [
   // #5211: Hosted AI "Ask Agent" on an artifact (signed-in uncapped commenters; empty body fails schema at 400).
   rest(
     "hosted ai ask",
-    "copy",
+    "ai.ask",
     [`POST ${ARTS}/ai/ask`],
     exact(
       "POST",
@@ -1720,7 +1728,7 @@ export const SURFACES: readonly Surface[] = [
     ),
     mutates: "data",
   },
-  // #3996: server-side PDF export mint (read-shaped POST; gated by artifacts.pdf_export).
+  // #3996: server-side PDF export mint (read-shaped POST).
   rest(
     "pdf export mint",
     "view",
@@ -1966,7 +1974,7 @@ export const SURFACES: readonly Surface[] = [
     undefined,
     "edit_doc",
   ),
-  // #4142: MCP edit_doc({ suggest: true }) (behind docs.suggesting_and_ask_bar).
+  // #4142: MCP edit_doc({ suggest: true }).
   // Viewers (including inherited comment access on team/public/space artifacts)
   // receive forbidden; allowed publish-level callers reach bad_request not_a_doc.
   {
@@ -2366,6 +2374,28 @@ export const SURFACES: readonly Surface[] = [
     "reach",
     tool("stream_health", () => ({ stream: "probe" })),
   ),
+  // #5431: OA Instance Config MCP (gated behind Quonfig mcp.instance_config).
+  mcp(
+    "inspect_instance_config",
+    "reach",
+    tool("inspect_instance_config", () => ({ section: "profile" })),
+  ),
+  mcp(
+    "manage_connectors",
+    "reach",
+    tool("manage_connectors", () => ({ action: "list" })),
+  ),
+  mcp(
+    "propose_instance_change",
+    "reach",
+    tool("propose_instance_change", () => ({
+      section: "profile",
+      operation: "profile.update",
+      patch: { displayName: "Probe" },
+      reason: "probe",
+      requestId: "probe_req_1234",
+    })),
+  ),
 ];
 
 /**
@@ -2520,6 +2550,8 @@ const fill = (path: string, t: OrgTarget) =>
     .replace(":grantId", "probe-grant")
     // #3313: a site host. A public hostname, never the literal route key.
     .replace(":host", "docs.example.com")
+    // #5431: a syntactically valid handoff token (24+ chars) that matches no row.
+    .replace(":token", "probe_token_1234567890123456")
     // An unknown query key: 400 past the guard, before any Google call.
     .replace(/\/directory\/groups$/, "/directory/groups?probe=1");
 
@@ -2568,6 +2600,16 @@ const noSystemAsk = (r: Answer) =>
   r.status === 404 &&
   r.code === "not_found" &&
   r.message === "No such system Ask";
+/** #5431: the 404 of a connector handoff the caller does not have (distinct from the policy gate's 404). */
+const noHandoff = (r: Answer) =>
+  r.status === 404 &&
+  r.code === "not_found" &&
+  r.message === "Handoff not found.";
+/** #5431: the 404 of cancelling a pending connector handoff the caller does not have. */
+const noPendingHandoff = (r: Answer) =>
+  r.status === 404 &&
+  r.code === "not_found" &&
+  r.message === "Pending handoff not found.";
 /** #2577: the 404 of a request the caller does not hold (see NO_HELD in services/agent-requests.ts). */
 const noHeld = (r: Answer) =>
   r.code === "not_found" && r.message === "No such held request";
@@ -2703,7 +2745,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/xshare/inbox/:id/open": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
-  // #4145 Slice 2: saved inbox filters and bulk triage (gated behind inbox.search_v2).
+  // #4145 Slice 2: saved inbox filters and bulk triage.
   "POST /api/v1/me/inbox/filters": {
     refuse: invalid(),
     real: {
@@ -3288,6 +3330,45 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  // #5643: 404 to everyone here, as memory.enabled is off (MEMORY_OFF_ROUTES).
+  "POST /api/v1/memory/proposals": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: {
+          proposals: [
+            {
+              title: "probe",
+              summary: "probe",
+              body: "probe",
+              scope: "global",
+              cadence: "onDemand",
+            },
+          ],
+        },
+      }),
+      allow: either(ok(201), ok(200)),
+    },
+  },
+  "PATCH /api/v1/memory/proposals/:id": {
+    real: {
+      req: () => ({
+        path: `/api/v1/memory/proposals/${SOME_ID}`,
+        body: {},
+      }),
+      allow: code("bad_request"),
+    },
+  },
+  "POST /api/v1/memory/proposals/review": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
+  "POST /api/v1/memory/proposals/distill": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
+  "PATCH /api/v1/ai/github-reads": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
   "POST /api/v1/ai/connectors": connectorProbe(
     { name: "Probe", serverUrl: "http://example.org", authType: "none" },
     "invalid_connector_url",
@@ -3305,12 +3386,57 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   }),
   "POST /api/v1/ai/connectors/:id/refresh": connectorProbe({}),
   "DELETE /api/v1/ai/connectors/:id": connectorProbe({}),
+  "POST /api/v1/ai/connectors/handoffs/:token/complete": (() => {
+    const probe = {
+      req: async () => ({
+        path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456/complete",
+        body: {},
+      }),
+      allow: noHandoff,
+    };
+    return { refuse: probe, real: probe };
+  })(),
+  "DELETE /api/v1/ai/connectors/handoffs/:token": (() => {
+    const probe = {
+      req: async () => ({
+        path: "/api/v1/ai/connectors/handoffs/probe_token_1234567890123456",
+      }),
+      allow: noPendingHandoff,
+    };
+    return { refuse: probe, real: probe };
+  })(),
   // #5211: Hosted AI "Draft with AI" (artifact.create, flag-gated; unbound AI returns ai_unavailable).
   "POST /api/v1/ai/draft": {
     refuse: invalid(),
     real: {
       req: () => ({ path: "", body: { prompt: "probe" } }),
       allow: either(ok(201), code("ai_unavailable")),
+    },
+  },
+  // #5425: the Library Assistant. A turn answers or says the model is
+  // unbound; Create refuses a preview the server did not sign.
+  "POST /api/v1/ai/library": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { prompt: "probe" } }),
+      allow: either(ok(200), code("ai_unavailable")),
+    },
+  },
+  "POST /api/v1/ai/library/create": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: {
+          format: "doc",
+          title: "probe",
+          content: "probe",
+          id: SOME_ID,
+          token: "probe",
+          audience: "private",
+        },
+      }),
+      allow: code("bad_request"),
     },
   },
   "POST /api/v1/artifacts": {
@@ -3377,6 +3503,16 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       req: () => ({
         path: "/api/v1/me/system-asks/probe/answer",
         body: { optionId: "reject" },
+      }),
+      allow: noSystemAsk,
+    },
+  },
+  "POST /api/v1/me/system-asks/:id/challenge": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/me/system-asks/probe/challenge",
+        body: { optionId: "approve" },
       }),
       allow: noSystemAsk,
     },
@@ -3523,9 +3659,12 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/billing/usage": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
+  "POST /api/v1/billing/ai-credits/allocations": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
   "POST /api/v1/billing/ai-credits/checkout": {
     real: {
-      req: () => ({ path: "", body: { packUsd: 5 } }),
+      req: () => ({ path: "", body: { packUsd: 10 } }),
       allow: hostedOnlyAllow,
     },
   },
@@ -3972,6 +4111,18 @@ function orgProbe(
       if (r.status === 403 && r.code === "members_only") return "deny";
       // #4308: a member or guest on an Owner/Admin settings page: told, refused.
       if (r.status === 403 && r.code === "admins_only") return "deny";
+      if (route === "GET /api/v1/ai/pdf/:id")
+        return classify(
+          route,
+          r,
+          (x) =>
+            x.status === 404 &&
+            x.code === "not_found" &&
+            x.message === "PDF download unavailable.",
+        );
+      // #5431: a missing handoff is distinct from a policy-gate 404.
+      if (route === "GET /api/v1/ai/connectors/handoffs/:token")
+        return classify(route, r, noHandoff);
       return classify(route, r, (x) =>
         x.status === 409
           ? okStatus.includes(409) && x.code === "member_active"
@@ -4220,6 +4371,14 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
   ["POST /api/v1/design", org("artifact.create")],
+  ["GET /api/v1/memory/proposals", org("mcp.connect"), [200]],
+  ["POST /api/v1/memory/proposals", org("mcp.connect")],
+  ["PATCH /api/v1/memory/proposals/:id", org("mcp.connect")],
+  ["POST /api/v1/memory/proposals/review", org("mcp.connect")],
+  ["POST /api/v1/memory/proposals/distill", org("mcp.connect")],
+  ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
+  ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
+  ["GET /api/v1/ai/pdf/:id", org("mcp.connect")],
   ["GET /api/v1/ai/connectors", org("mcp.connect"), [200]],
   ["POST /api/v1/ai/connectors", org("mcp.connect")],
   ["POST /api/v1/ai/connectors/test", org("mcp.connect")],
@@ -4232,7 +4391,14 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ],
   ["POST /api/v1/ai/connectors/:id/refresh", org("mcp.connect")],
   ["DELETE /api/v1/ai/connectors/:id", org("mcp.connect")],
+  ["GET /api/v1/ai/connectors/handoffs/:token", org("mcp.connect")],
+  ["POST /api/v1/ai/connectors/handoffs/:token/complete", org("mcp.connect")],
+  ["DELETE /api/v1/ai/connectors/handoffs/:token", org("mcp.connect")],
   ["POST /api/v1/ai/draft", org("artifact.create")],
+  ["GET /api/v1/ai/library", org("mcp.connect"), [200]],
+  ["POST /api/v1/ai/library", org("mcp.connect")],
+  ["GET /api/v1/ai/library/audience", org("mcp.connect"), [200]],
+  ["POST /api/v1/ai/library/create", org("artifact.create")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.
@@ -4244,6 +4410,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // #2577: held requests to the caller's agents. A browser session only.
   ["GET /api/v1/me/system-asks/:id", org("mcp.connect")],
   ["POST /api/v1/me/system-asks/:id/answer", org("mcp.connect")],
+  ["POST /api/v1/me/system-asks/:id/challenge", org("mcp.connect")],
   ["GET /api/v1/me/agent-asks/held", U, [200]],
   ["POST /api/v1/me/agent-asks/held/:id/allow", U],
   ["POST /api/v1/me/agent-asks/held/:id/allow/challenge", U],
@@ -4288,6 +4455,27 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   [
     "POST /api/v1/billing/usage",
     org("billing.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "GET /api/v1/me/ai-credits",
+    org("mcp.connect"),
+    [200],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "GET /api/v1/billing/ai-credits/allocations",
+    org("billing.allocate"),
+    [200],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/billing/ai-credits/allocations",
+    org("billing.allocate"),
     [],
     undefined,
     HOSTED_ONLY,

@@ -20,15 +20,14 @@ function setDesktopViewport() {
   });
 }
 
-function enableFlags(dnd: boolean) {
+function enableFlags() {
   server.use(
     ...createHandlers({
       // #4372: the root lists unfiled pages; keep the demo pages there.
       fileDemoPages: false,
+      seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "folders.enabled": true,
-        "library.dnd_context_menu": dnd,
       },
     }),
   );
@@ -86,7 +85,7 @@ describe("#4328 transparent native drag image", () => {
 describe("#4328 Library DnD suppresses the native drag ghost", () => {
   it("card dragstart passes the pre-loaded transparent image to setDragImage at 0,0", async () => {
     setDesktopViewport();
-    enableFlags(true);
+    enableFlags();
     mount("/");
     await screen.findByRole("heading", { level: 1, name: "Library" });
 
@@ -110,7 +109,7 @@ describe("#4328 Library DnD suppresses the native drag ghost", () => {
 
   it("card title links and thumbnails are draggable=false while the card owns the drag", async () => {
     setDesktopViewport();
-    enableFlags(true);
+    enableFlags();
     mount("/");
     await screen.findByRole("heading", { level: 1, name: "Library" });
 
@@ -140,7 +139,7 @@ describe("#4328 Library DnD suppresses the native drag ghost", () => {
 
   it("list rows: title links are draggable=false and dragstart uses the transparent image", async () => {
     setDesktopViewport();
-    enableFlags(true);
+    enableFlags();
     mount("/?view=list");
     await screen.findByRole("heading", { level: 1, name: "Library" });
 
@@ -170,23 +169,5 @@ describe("#4328 Library DnD suppresses the native drag ghost", () => {
     expectTransparentImage(img);
     expect([x, y]).toEqual([0, 0]);
     fireEvent.dragEnd(row, { dataTransfer: dt });
-  });
-
-  it("flag off: inner links and thumbnails keep native drag (no draggable attribute)", async () => {
-    setDesktopViewport();
-    enableFlags(false);
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-
-    const titleLink = await screen.findByRole("link", { name: arts[0]?.title });
-    const card = titleLink.closest("article") as HTMLElement;
-    expect(card.getAttribute("draggable")).toBeNull();
-    const all = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        "article[data-artifact-id] a, article[data-artifact-id] img",
-      ),
-    );
-    expect(all.length).toBeGreaterThan(0);
-    for (const el of all) expect(el.getAttribute("draggable")).toBeNull();
   });
 });

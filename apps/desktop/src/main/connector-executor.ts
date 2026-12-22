@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   unlinkSync,
@@ -34,7 +36,7 @@ import {
   SymlinkRefusedError,
   writeConnectorConfigAtomic,
 } from "@oa/desktop-core";
-import type { ConnectorFailureStage } from "@oa/shared";
+import { type ConnectorFailureStage, installedConnector } from "@oa/shared";
 import type { OpenCodePlugin } from "@open-artifacts/bus/src/steps/opencode.ts";
 import { desktopMemoryEntry } from "./bus-launcher.ts";
 import {
@@ -783,6 +785,29 @@ export function detectConnectors(
 ): DetectedConnector[] {
   const platform = opts.platform ?? process.platform;
   const appSet = opts.installedAppPaths;
+  const windows = platform === "win32";
+  const paths = windows ? win32 : posix;
+  const pathJoin = paths.join;
+  const probes = {
+    platform,
+    join: pathJoin,
+    home: opts.env.homeDir,
+    path: opts.env.path,
+    local:
+      opts.env.localAppData ?? pathJoin(opts.env.homeDir, "AppData", "Local"),
+    exists: (file: string) => (appSet ? appSet.has(file) : existsSync(file)),
+    entries: (dir: string) => {
+      if (appSet)
+        return [...appSet]
+          .filter((p) => paths.dirname(p) === dir)
+          .map((p) => paths.basename(p));
+      try {
+        return readdirSync(dir);
+      } catch {
+        return [];
+      }
+    },
+  };
 
   return CONNECTOR_REGISTRY.map((def) => {
     const configPath = configFor(def.id, platform, opts.env);
@@ -803,11 +828,11 @@ export function detectConnectors(
       : undefined;
     const profile =
       def.id === "claude-code"
-        ? join(opts.env.homeDir, ".claude")
+        ? pathJoin(opts.env.homeDir, ".claude")
         : def.id === "antigravity"
-          ? join(opts.env.homeDir, ".gemini", "antigravity")
+          ? pathJoin(opts.env.homeDir, ".gemini", "antigravity")
           : configPath
-            ? dirname(configPath)
+            ? paths.dirname(configPath)
             : undefined;
     // A leftover ~/.cursor alone is common after removing the Mac app.
     const userBundle =
@@ -815,6 +840,7 @@ export function detectConnectors(
         ? join(opts.env.homeDir, "Applications", bundle)
         : undefined;
     const installed =
+      installedConnector(def.id, probes) ||
       (def.id === "opencode" && !!opts.openCodeBin) ||
       [
         macPath,

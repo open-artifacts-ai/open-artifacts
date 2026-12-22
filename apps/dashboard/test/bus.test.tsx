@@ -2257,6 +2257,46 @@ describe("Settings › Agents › Who can reach your agents", () => {
     expect(result).toHaveTextContent(OA);
   });
 
+  it("wraps long offline machine labels in Name reservations (#5662)", async () => {
+    withBus();
+    const longMachine = `workstation-${"a".repeat(50)}`;
+    server.use(
+      http.get(`*${R.busRoles}`, ({ request }) =>
+        HttpResponse.json(
+          new URL(request.url).searchParams.get("reservedName") === "Product"
+            ? {
+                reservations: [
+                  {
+                    name: "Product",
+                    namespace: OA,
+                    holder: "Product",
+                    machine: longMachine,
+                    kind: "queued",
+                    expiresAt: null,
+                  },
+                ],
+              }
+            : { roles: [], proposals: [], live: true },
+        ),
+      ),
+    );
+    mount("/settings/agents");
+    fireEvent.change(await screen.findByLabelText("Check a reserved name"), {
+      target: { value: "Product" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check name" }));
+    const result = await screen.findByRole("status", {
+      name: "Name reservations",
+    });
+    await waitFor(() =>
+      expect(result).toHaveTextContent(
+        `Product on ${longMachine} · Offline (queued)`,
+      ),
+    );
+    expect(result).toHaveClass("[overflow-wrap:anywhere]");
+    expect(result).not.toHaveClass("break-words");
+  });
+
   it("assigns the entered Product role to a live unnamed session from Settings (#3755)", async () => {
     withBus();
     const target = {

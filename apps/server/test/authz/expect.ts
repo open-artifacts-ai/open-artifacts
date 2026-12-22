@@ -237,7 +237,13 @@ export type SurfaceAction =
   | "pin"
   /** #4270: a doc's live Yjs state over REST: a read (capped callers included) that needs a session. */
   | "agent.profile"
-  | "doc.state";
+  | "doc.state"
+  /** #4005: sign or decline a signature request (any uncapped signed-in viewer, including self-hosted guests). */
+  | "signature.act"
+  /** #5211: Hosted AI "Ask Agent" route floor (signed-in uncapped commenter). */
+  | "ai.ask"
+  /** #5034: artifact agent actions (team editors only; guests always denied with 403). */
+  | "agent.actions";
 
 const READS: readonly SurfaceAction[] = [
   "view",
@@ -277,30 +283,67 @@ export type Via = "rest" | "mcp" | "content";
  */
 export type DataWritersCase = "viewers" | "editors";
 
+/** Effective traits for `who`, given whether `guestsReadOnly` (HOSTED=1) is on. */
+export function traitsFor(who: CallerName, guestsReadOnly = true): Traits {
+  const base = TRAITS[who];
+  if (!guestsReadOnly && base.role === "guest") {
+    return { ...base, capped: false };
+  }
+  return base;
+}
+
+/** Effective level for `who` on `art`, given whether `guestsReadOnly` (HOSTED=1) is on. */
+export function levelFor(
+  who: CallerName,
+  art: ArtifactName,
+  guestsReadOnly = true,
+): AccessLevel | null {
+  if (!guestsReadOnly) {
+    if (who === "guestShared" && art === "spacePrivate") return "editor";
+    if (
+      who === "guestMappedEditor" &&
+      (art === "spacePrivate" || art === "spaceTeam" || art === "spacePublic")
+    )
+      return "editor";
+    if (
+      who === "everySpaceGuest" &&
+      (art === "spacePrivate" ||
+        art === "spaceTeam" ||
+        art === "spacePublic" ||
+        art === "spaceLinksOff")
+    )
+      return "editor";
+  }
+  return EXPECTED[who][art];
+}
+
 /** Whether `who` may take `action` on `art` through a `via` surface. */
 export function expected(
   who: CallerName,
   art: ArtifactName,
   action: SurfaceAction,
   via: Via = "rest",
-  traits: Traits = TRAITS[who],
+  traits?: Traits,
   dataWriters: DataWritersCase = "viewers",
+  guestsReadOnly = true,
 ): "allow" | "deny" {
-  const t = traits;
+  const t = traits ?? traitsFor(who, guestsReadOnly);
   const a = ART[art];
-  const level = EXPECTED[who][art];
+  const level = levelFor(who, art, guestsReadOnly);
   const yes = (b: boolean) => (b ? "allow" : "deny");
   if (action === "public.link")
     return yes(a.visibility === "public" && !a.deleted);
   if (via === "mcp" && !t.mcp) return "deny";
   if (action === "reach") return "allow";
   const writer = t.session && !t.capped;
-  if (action === "folder.write") return yes(writer);
+  if (action === "folder.write") return yes(writer && t.team);
   if (action === "trash") return yes(a.deleted && writer && isFull(level));
   if (a.deleted) return yes(action === "undelete" && writer && isFull(level));
   if (level === null) return "deny";
   if (action === "list" || action === "pin")
-    return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
+    return yes(
+      t.session && ((t.team && !t.capped) || (t.grants ?? []).includes(art)),
+    );
   if (READS.includes(action)) return "allow";
   if (action === "doc.state") return yes(t.session);
   if (action === "agent.profile") return yes(t.team && !t.capped);
@@ -321,16 +364,29 @@ export function expected(
         ? writer && isEditor(level)
         : writer || !t.session,
     );
-  // Comments: as data writes under "viewers" (a capped caller is read-only).
-  if (action === "comments.write") return yes(writer || !t.session);
+  // Comments: as data writes under "viewers" (a capped caller is read-only),
+  // except a pure Viewer share with no inherited comment access.
+  if (action === "comments.write")
+    return yes(
+      (writer || !t.session) &&
+        !(who === "guestShared" && art === "personalPrivate"),
+    );
   if (action === "storage") return yes(writer);
-  if (action === "copy") return yes(writer);
+  if (action === "copy") return yes(writer && t.team);
+  if (action === "signature.act") return yes(writer);
+  if (action === "ai.ask")
+    return yes(writer && !(who === "guestShared" && art === "personalPrivate"));
+  if (action === "agent.actions")
+    return yes(writer && t.team && isEditor(level));
   if (action === "thumbnail.write")
     // A viewer is eligible for the first thumbnail only, through a share or
     // a team role on a team artifact (never public visibility alone); the
     // probe stops at eligibility (handler: a stored one is never replaced).
     return yes(
-      writer && (isEditor(level) || (a.visibility === "team" && t.team)),
+      writer &&
+        (isEditor(level) ||
+          (a.visibility === "team" && t.team) ||
+          (who === "guestShared" && art === "personalPrivate")),
     );
   if (EDITS.includes(action)) return yes(writer && isEditor(level));
   if (FULL.includes(action)) return yes(writer && isFull(level));
@@ -412,9 +468,34 @@ export function orgExpected(
    */
   world?: { hostedOnly?: boolean; hosted: boolean },
 ): "allow" | "deny" {
-  const v = guardExpected(who, rule, route);
+  const v = guardExpected(who, rule, route, world ? world.hosted : true);
   return world?.hostedOnly && !world.hosted ? "deny" : v;
 }
+
+/** Routes gated by `{ user: true }` whose handler/service enforces member-only boundaries (never guests). */
+const TEAM_ONLY_USER_WRITES = new Set([
+  "POST /api/v1/folders",
+  "PATCH /api/v1/folders/:id",
+  "POST /api/v1/folders/:id/trash",
+  "POST /api/v1/folders/:id/restore",
+  "POST /api/v1/folders/:id/move",
+  "POST /api/v1/folders/:id/merge",
+  "PUT /api/v1/folders/:id/shares",
+  "DELETE /api/v1/folders/:id/shares/:email",
+  "POST /api/v1/artifacts/:id/folder",
+  "POST /api/v1/artifacts/:id/memory-always-on",
+  "PUT /api/v1/folder-project-links",
+  "POST /api/v1/folder-project-links/backfill",
+  "DELETE /api/v1/folder-project-links",
+  "POST /api/v1/folders/merge/undo",
+  "POST /api/v1/me/agent-listens",
+  "PATCH /api/v1/tokens/:id",
+  "PATCH /api/v1/oauth-clients/:grantId",
+  "POST /api/v1/me/inbox/filters",
+  "PATCH /api/v1/me/inbox/filters/:id",
+  "DELETE /api/v1/me/inbox/filters/:id",
+  "POST /api/v1/me/inbox/bulk",
+]);
 
 /** orgExpected's route guard and every rule after it, on any world. */
 function guardExpected(
@@ -423,8 +504,9 @@ function guardExpected(
     | { org: string }
     | { user: true; space?: "member" | "manager" | "admin" },
   route: string,
+  guestsReadOnly = true,
 ): "allow" | "deny" {
-  const t = TRAITS[who];
+  const t = traitsFor(who, guestsReadOnly);
   const yes = (b: boolean) => (b ? "allow" : "deny");
   if (!t.session) return "deny";
   const write = !route.startsWith("GET ");
@@ -432,8 +514,10 @@ function guardExpected(
   const admin = (t.role === "owner" || t.role === "admin") && !t.capped;
   if ("user" in rule) {
     if (rule.space === "member") return yes(admin || t.sRole !== undefined);
-    if (rule.space === "manager") return yes(admin || t.sRole === "manager");
+    if (rule.space === "manager")
+      return yes(t.team && (admin || t.sRole === "manager"));
     if (rule.space === "admin") return yes(admin);
+    if (!t.team && TEAM_ONLY_USER_WRITES.has(route)) return "deny";
     return "allow";
   }
   if (ADMIN_ACTIONS.has(rule.org)) return yes(admin);
@@ -455,6 +539,7 @@ function guardExpected(
     case "bus.updates_paused":
     // cloud#862: the owner's referral invites, cookie session only (the
     // handler refuses bearer auth; tested in referrals.862.test.ts).
+    case "billing.allocate":
     case "referrals.manage":
       return yes(t.role === "owner" && !t.capped);
     // Any /api/v1 credential (session or PAT), the uncapped owner's only.
@@ -478,7 +563,7 @@ function guardExpected(
     case "github.read":
       return yes(t.team && !t.capped);
     case "artifact.create":
-      return yes(!t.capped);
+      return yes(t.team && !t.capped);
   }
   throw new Error(`no expectation for ${rule.org}`);
 }
@@ -487,9 +572,10 @@ function guardExpected(
 export function spaceExpected(
   who: CallerName,
   rule: "admin" | "manager" | "none",
+  guestsReadOnly = true,
 ): "allow" | "deny" {
-  const t = TRAITS[who];
-  if (!t.session || t.capped || rule === "none") return "deny";
+  const t = traitsFor(who, guestsReadOnly);
+  if (!t.session || !t.team || t.capped || rule === "none") return "deny";
   const admin = t.role === "owner" || t.role === "admin";
   if (rule === "admin") return admin ? "allow" : "deny";
   return admin || t.sRole === "manager" ? "allow" : "deny";

@@ -1,5 +1,4 @@
-// #4142 Slice 1: Server-side Commenter ACL enforcement in DocRoom & R.doc,
-// behind Quonfig flag `docs.suggesting_and_ask_bar`.
+// #4142 Slice 1: Server-side Commenter ACL enforcement in DocRoom & R.doc.
 
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -15,7 +14,6 @@ import {
 } from "@oa/doc-schema";
 import {
   COMMENT_STATUS_CHANGED_HEADER,
-  DOCS_SUGGESTING_FLAG,
   type Member,
   newId,
   R,
@@ -25,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createApp } from "../../src/app.js";
 import { DOC_MAX_BYTES } from "../../src/docs/room.js";
+import type { Env } from "../../src/env.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
@@ -173,10 +172,17 @@ async function openSock(
   id: string,
   auth: string | null,
   headers: Record<string, string> = {},
+  e: Env = env,
 ): Promise<Sock> {
-  const r = await api(app, R.doc(id), auth, {
-    headers: { upgrade: "websocket", "cf-connecting-ip": ip(), ...headers },
-  });
+  const r = await api(
+    app,
+    R.doc(id),
+    auth,
+    {
+      headers: { upgrade: "websocket", "cf-connecting-ip": ip(), ...headers },
+    },
+    e,
+  );
   if (!r.webSocket) throw new Error(`expected websocket, got ${r.status}`);
   return wrap(r.webSocket);
 }
@@ -224,21 +230,9 @@ async function syncClientDoc(sock: Sock): Promise<Y.Doc> {
   return ydoc;
 }
 
-describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
-  it("fails closed when docs.suggesting_and_ask_bar is OFF (Commenter stays read-only)", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}=false`;
-    const id = await mkDoc();
-    const s = await openSock(id, commenter.cookie);
-    const h = await s.hello;
-    expect(h.role).toBe("read");
-    expect(h.reason).toBe("access");
-    s.ws.close();
-  });
-
-  it("grants edit / suggest / read roles accurately when flag is ON", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+describe("DocRoom Commenter ACL (#4142)", () => {
+  it("grants edit / suggest / read roles accurately", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc();
 
     const sOwner = await openSock(id, owner.cookie);
@@ -253,9 +247,15 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     expect((await sCommenter.hello).role).toBe("suggest");
     sCommenter.ws.close();
 
-    // Signed-in guests with a Commenter share stay read-only ("read") per OA's
-    // guest isolation model and cannot submit suggestions.
-    const sGuestCommenter = await openSock(id, guestCommenter.cookie);
+    // Hosted (HOSTED=1): signed-in guests with a Commenter share stay read-only
+    // ("read") under guestsReadOnly and cannot submit suggestions.
+    const hostedEnv = { ...env, HOSTED: "1" } as Env;
+    const sGuestCommenter = await openSock(
+      id,
+      guestCommenter.cookie,
+      {},
+      hostedEnv,
+    );
     const guestHello = await sGuestCommenter.hello;
     expect(guestHello.role).toBe("read");
     expect(guestHello.reason).toBe("access");
@@ -279,6 +279,11 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     );
     sGuestCommenter.ws.close();
     expect(await roomOf(id).markdown()).toBe("Hello world today.\n");
+
+    // Self-hosted (#5619): a guest with a Commenter share gets "suggest" role.
+    const sGuestCommenterSelfHosted = await openSock(id, guestCommenter.cookie);
+    expect((await sGuestCommenterSelfHosted.hello).role).toBe("suggest");
+    sGuestCommenterSelfHosted.ws.close();
 
     const sViewer = await openSock(id, viewer.cookie);
     expect((await sViewer.hello).role).toBe("read");
@@ -315,8 +320,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("allows a Commenter to create and withdraw their own tracked suggestion", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Hello world.\n" });
 
     const sCommenter = await openSock(id, commenter.cookie);
@@ -387,8 +391,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects forged direct edit (unmarked text) from a Commenter socket", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Committed prose.\n" });
     const sCommenter = await openSock(id, commenter.cookie);
     expect((await sCommenter.hello).role).toBe("suggest");
@@ -413,8 +416,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects forged direct edit sent via SYNC_STEP2 from a Commenter socket", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Committed prose.\n" });
     const sCommenter = await openSock(id, commenter.cookie);
     await sCommenter.hello;
@@ -435,8 +437,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects authorId spoofing and authorKind spoofing from a Commenter socket", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Committed prose.\n" });
 
     // Spoof owner's userId.
@@ -485,8 +486,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Commenter attempting to accept or strip another author's suggestion marks", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Alpha beta.\n" });
 
     // Owner writes a suggestion first.
@@ -534,8 +534,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Commenter attempting to write to another Y.Doc root outside default", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Safe text.\n" });
 
     const sCommenter = await openSock(id, commenter.cookie);
@@ -550,8 +549,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Commenter attempting to self-accept their own suggestion", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Base text.\n" });
 
     const sCommenter = await openSock(id, commenter.cookie);
@@ -607,8 +605,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Yjs pending deletion (future-clock DeleteSet) smuggling from a Commenter socket", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Hello.\n" });
 
     // Owner and Commenter sync the initial doc.
@@ -661,8 +658,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Yjs pending future-clock struct smuggling from a Commenter socket", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Hello.\n" });
 
     const sOwner = await openSock(id, owner.cookie);
@@ -713,8 +709,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Commenter B reusing Commenter A's suggestionId", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Alpha beta.\n" });
 
     // Commenter A creates a legitimate suggestion "shared-id".
@@ -785,8 +780,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("allows a Commenter to type the first suggestion into an empty paragraph (Y.XmlText child)", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     // Empty markdown seeds a doc with an empty <paragraph/> (0 children, no Y.XmlText yet).
     const id = await mkDoc({ content: "" });
 
@@ -831,8 +825,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("still rejects Commenter inserting Y.XmlElement or placing Y.XmlText outside a textblock", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "" });
 
     // 1. Inserting a new Y.XmlElement (e.g. a second paragraph) must be rejected.
@@ -863,8 +856,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Commenter Y.XmlText item that inherits a non-null parentSub (map key) during integration", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     // A heading textblock has an existing "level" map attribute (parentSub="level").
     const id = await mkDoc({ content: "# Heading\n" });
 
@@ -910,8 +902,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("seeds suggestion_authors from a pre-upgrade snapshot so resolved legacy IDs cannot be reused", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Alpha beta.\n" });
 
     // 1. Commenter A creates a suggestion, then compact it into `snapshot`.
@@ -1045,8 +1036,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects Commenter B reusing Commenter A's suggestionId even AFTER A's suggestion is resolved", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Alpha beta.\n" });
 
     // Commenter A creates suggestion "reused-after-resolve".
@@ -1118,78 +1108,6 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     ).toBe(true);
   });
 
-  it("blocks an already-connected Commenter socket immediately when the flag flips off mid-session", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
-    const id = await mkDoc({ content: "Hello world.\n" });
-
-    const sCommenter = await openSock(id, commenter.cookie);
-    expect((await sCommenter.hello).role).toBe("suggest");
-    const cDoc = await syncClientDoc(sCommenter);
-
-    // While flag is ON, first suggestion succeeds.
-    const b1 = Y.encodeStateVector(cDoc);
-    cDoc.transact(() => {
-      const para = docFragment(cDoc).get(0) as Y.XmlElement;
-      const ytext = para.get(0) as Y.XmlText;
-      ytext.insert(0, "First ", {
-        [SUGGESTION_INSERT_MARK]: {
-          suggestionId: "before-flip",
-          authorId: commenter.userId,
-          authorName: "Commenter",
-          authorKind: "user",
-          createdAt: "2026-12-09T04:00:00.000Z",
-        },
-      });
-    });
-    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b1)));
-
-    const sCheck = await openSock(id, owner.cookie);
-    await sCheck.hello;
-    await vi.waitFor(async () => {
-      const d = await syncClientDoc(sCheck);
-      expect(
-        extractSuggestions(yXmlFragmentToDoc(docFragment(d))),
-      ).toHaveLength(1);
-    });
-    sCheck.ws.close();
-
-    // Flip the Quonfig flag OFF mid-session while Commenter socket stays open!
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}=false`;
-
-    const b2 = Y.encodeStateVector(cDoc);
-    cDoc.transact(() => {
-      const para = docFragment(cDoc).get(0) as Y.XmlElement;
-      const ytext = para.get(0) as Y.XmlText;
-      ytext.insert(ytext.length, " Second", {
-        [SUGGESTION_INSERT_MARK]: {
-          suggestionId: "after-flip",
-          authorId: commenter.userId,
-          authorName: "Commenter",
-          authorKind: "user",
-          createdAt: "2026-12-09T04:01:00.000Z",
-        },
-      });
-    });
-    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b2)));
-
-    const closed = await sCommenter.closed;
-    expect(closed.code).toBe(4403);
-    expect(closed.reason).toBe("flag_disabled");
-    expect(
-      sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
-    ).toBe(true);
-
-    // Second suggestion must NEVER be persisted.
-    const sVerify = await openSock(id, owner.cookie);
-    await sVerify.hello;
-    const vDoc = await syncClientDoc(sVerify);
-    const sugs = extractSuggestions(yXmlFragmentToDoc(docFragment(vDoc)));
-    expect(sugs.map((s) => s.suggestionId)).toEqual(["before-flip"]);
-    sVerify.ws.close();
-  });
-
   it("keeps docToYXmlFragment / yXmlFragmentToDoc compatible when seeding and saving with suggestions", () => {
     const doc = docSchema.nodeFromJSON({
       type: "doc",
@@ -1240,8 +1158,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("keeps pure editor relay zero-doc-load on an unseeded legacy room and lazily seeds on commenter validation", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Alpha beta.\n" });
 
     // 1. Commenter A creates a suggestion, then compact it into `snapshot`.
@@ -1361,8 +1278,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("does not poison suggestionAuthorMap cache when legacy seeding fails, and retries cleanly", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Cache safety.\n" });
 
     // Create a suggestion and compact it into snapshot.
@@ -1438,8 +1354,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("validates large multi-struct histories via binary search and rejects inherited parentSub", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "# Heading\n\nBody.\n" });
 
     // Build a client history with many separate structs on the commenter client.
@@ -1489,8 +1404,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("does not reserve suggestion_authors when an oversized restore is rejected with doc_too_large", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Small doc.\n" });
 
     // Store a synthetic version 2 whose doc.json has a suggestion mark AND
@@ -1613,8 +1527,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("seeds unseeded legacy suggestion ownership before an editor relay claims suggestion IDs, while keeping normal editor relays zero-doc-load", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Alpha beta.\n" });
 
     // 1. Author A creates "legacy-id", then compact into snapshot.
@@ -1734,8 +1647,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   });
 
   it("rejects known suggestion ownership conflict in a seeded room with zero doc loads", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
-      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const id = await mkDoc({ content: "Seeded conflict.\n" });
 
     // 1. Commenter A creates "seeded-owned-id" in an already-seeded room.

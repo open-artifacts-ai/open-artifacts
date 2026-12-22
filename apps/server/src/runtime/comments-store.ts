@@ -8,7 +8,13 @@ import {
   newId,
 } from "@oa/shared";
 import type { Approval } from "../ai/assistant-agent.js";
-import { isHostedAiAgentKey, isHostedAiIdentity } from "../ai/identity.js";
+import {
+  HOSTED_AI_PARTICIPANT_KEY_PREFIX,
+  hostedAiParticipantKey,
+  isHostedAiAgentKey,
+  isHostedAiIdentity,
+  isHostedAiParticipantKey,
+} from "../ai/identity.js";
 import {
   COMMENTS_MAX_BYTES,
   COMMENTS_MAX_REPLIES,
@@ -35,6 +41,10 @@ create table if not exists comments (
   author text not null, created_at text not null, edited_at text, recorded_at text, deleted_at text
 );
 create index if not exists comments_thread on comments (thread_id, created_at);
+create table if not exists assistant_asks (
+  comment_id text primary key references comments(id) on delete cascade,
+  task text not null, consumed integer not null default 0
+);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
@@ -189,6 +199,8 @@ export type StoredAsk = {
   /** Immutable same-member roster entries. Never addressees or participants. */
   notify?: StoredAgent[];
   answer?: {
+    /** A notification pick cannot start a continuation, even if it races settlement. */
+    notificationApproval?: true;
     /** IDs the bus accepted for this decision, for unsend and work choices. */
     recipients?: string[];
     optionId: string;
@@ -292,6 +304,8 @@ export type StoredComment = {
   held?: { key: string; owner: string; state: string; way: string }[];
   /** #2577: the request this reply answers, as verified when it was written (comment_targets kind "askedby"): `commentId` the asking comment in the same thread, `userId` its author. */
   askedBy?: { commentId: string; userId: string };
+  /** #5424/#5368: roster key notified implicitly as the page agent (comment_targets kind "page"). Internal only: never on the wire. */
+  pageAgentKey?: string;
   /** #3999: emoji reactions on this comment; absent when empty. */
   reactions?: StoredReactionRow[];
 };
@@ -329,6 +343,8 @@ export type NewExtras = {
   held?: { agent: HeldAgent; way: string }[];
   /** #2577: verified by the service before the write; never from a client. */
   askedBy?: { commentId: string; userId: string };
+  /** #5424/#5368: roster key notified implicitly as the page agent (stored as comment_targets kind "page"). */
+  pageAgentKey?: string;
 };
 
 /**
@@ -764,7 +780,7 @@ function attachExtras(
   for (const r of sql.exec<TargetRow>(
     `select g.comment_id, g.kind, g.key, g.name, g.state, g.owner, g.identity
      from comment_targets g
-     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
+     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
     ids,
   )) {
     const c = byId.get(r.comment_id);
@@ -791,6 +807,10 @@ function attachExtras(
     }
     if (r.kind === "away") {
       away.add(`${r.comment_id}\n${r.key}`);
+      continue;
+    }
+    if (r.kind === "page") {
+      c.pageAgentKey = r.key;
       continue;
     }
     if (r.kind === "held") {
@@ -1110,7 +1130,17 @@ export function insertExtras(
       x.askedBy.commentId,
       x.askedBy.userId,
     );
+  if (x.pageAgentKey)
+    sql.exec(
+      `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
+       values (?, ?, 'page', ?, '', 'noted', null, null)`,
+      commentId,
+      threadId,
+      x.pageAgentKey,
+    );
 }
+
+const ROLE_KEY_RE = /^role:[1-9A-HJ-NP-Za-km-z]{16}:[0-9a-f]{32}$/;
 
 /**
  * #2577: who asked the request an agent's reply answers, or undefined. Run in
@@ -1154,9 +1184,7 @@ export function askedByOf(
         targetKey,
       )
       .toArray();
-    const roleKey =
-      allowRole &&
-      /^role:[1-9A-HJ-NP-Za-km-z]{16}:[0-9a-f]{32}$/.test(targetKey);
+    const roleKey = allowRole && ROLE_KEY_RE.test(targetKey);
     const mine = (r: (typeof rows)[number]) =>
       r.owner === actor.ref &&
       (roleKey ||
@@ -1489,10 +1517,21 @@ export function refundEmail(
   );
 }
 
+function isHostedAiRow(r: { key: string; identity: string | null }): boolean {
+  if (isHostedAiParticipantKey(r.key)) return true;
+  if (!r.identity) return false;
+  try {
+    return isHostedAiIdentity(JSON.parse(r.identity) as StoredIdentity);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Records the agents that joined a thread (#1900); one already there stays as
  * it was. #2035: one a person removed stays removed, unless this comment
- * @-mentions or asks it (`readd`).
+ * @-mentions or asks it (`readd`). #5586: hosted @Assistant participation is
+ * stored per `(thread_id, owner)` under `hosted:assistant:<userId>`.
  */
 export function addParticipants(
   sql: SqlStorage,
@@ -1500,16 +1539,44 @@ export function addParticipants(
   ps: StoredParticipant[],
 ): void {
   for (const p of ps) {
+    const isHosted =
+      isHostedAiParticipantKey(p.key) || isHostedAiIdentity(p.identity);
+    const key = isHosted ? hostedAiParticipantKey(p.owner) : p.key;
+    // Never resurrect a removed @Assistant for this owner on a non-readd write
+    // (e.g. an in-flight error reply) (#5415, #5586).
+    let initialRemoved = 0;
+    if (!p.readd && isHosted) {
+      const existingHosted = sql
+        .exec<{ key: string; removed: number; identity: string | null }>(
+          "select key, removed, identity from comment_participants where thread_id = ? and owner = ?",
+          threadId,
+          p.owner,
+        )
+        .toArray()
+        .filter((r) => isHostedAiRow(r));
+      const authoritative =
+        existingHosted.find((r) => r.key === key) ??
+        existingHosted.find((r) => isHostedAiAgentKey(r.key));
+      if (authoritative) {
+        if (authoritative.removed === 1) initialRemoved = 1;
+      } else if (
+        existingHosted.length > 0 &&
+        existingHosted.every((r) => r.removed === 1)
+      ) {
+        initialRemoved = 1;
+      }
+    }
     sql.exec(
-      `insert into comment_participants (thread_id, key, name, owner, namespace, page, identity, joined_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into comment_participants (thread_id, key, name, owner, namespace, page, removed, identity, joined_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict (thread_id, key) do update set page = 0 where excluded.page = 0`,
       threadId,
-      p.key,
+      key,
       p.name,
       p.owner,
       p.namespace,
       p.page ? 1 : 0,
+      initialRemoved,
       p.identity ? JSON.stringify(p.identity) : null,
       new Date().toISOString(),
     );
@@ -1519,14 +1586,27 @@ export function addParticipants(
         "update comment_participants set identity = ? where thread_id = ? and key = ? and identity is null",
         JSON.stringify(p.identity),
         threadId,
-        p.key,
+        key,
       );
-    if (p.readd)
-      sql.exec(
-        "update comment_participants set removed = 0 where thread_id = ? and key = ?",
-        threadId,
-        p.key,
-      );
+    if (p.readd) {
+      if (isHosted) {
+        const ownerHostedKeys = hostedAiKeysOf(sql, threadId, p.owner);
+        if (ownerHostedKeys.length > 0) {
+          sql.exec(
+            "update comment_participants set removed = 0 where thread_id = ? and owner = ? and key in (select value from json_each(?))",
+            threadId,
+            p.owner,
+            JSON.stringify(ownerHostedKeys),
+          );
+        }
+      } else {
+        sql.exec(
+          "update comment_participants set removed = 0 where thread_id = ? and key = ?",
+          threadId,
+          key,
+        );
+      }
+    }
   }
 }
 
@@ -1560,6 +1640,7 @@ const participantOfRow = (r: ParticipantSql): ParticipantRow => ({
 export function participantsOf(
   sql: SqlStorage,
   threadIds: string[],
+  openOnly = false,
 ): Map<string, ParticipantRow[]> {
   const out = new Map<string, ParticipantRow[]>();
   if (threadIds.length === 0) return out;
@@ -1567,6 +1648,7 @@ export function participantsOf(
     `select p.thread_id, p.key, p.name, p.owner, p.namespace, p.page, p.removed, p.identity,
        coalesce(p.joined_at, (select min(c.created_at) from comments c where c.thread_id = p.thread_id)) as joinedAt
      from comment_participants p
+     ${openOnly ? "join comment_threads t on t.id = p.thread_id and t.status = 'open'" : ""}
      where p.thread_id in (select value from json_each(?)) order by p.key`,
     JSON.stringify(threadIds),
   )) {
@@ -1577,29 +1659,98 @@ export function participantsOf(
   return out;
 }
 
-/** Removes (or puts back) one participant (#2035). False when the thread has no such agent. */
+function hostedAiKeysOf(
+  sql: SqlStorage,
+  threadId: string,
+  owner?: string,
+): string[] {
+  const rows =
+    owner !== undefined
+      ? sql
+          .exec<{ key: string; identity: string | null }>(
+            "select key, identity from comment_participants where thread_id = ? and owner = ?",
+            threadId,
+            owner,
+          )
+          .toArray()
+      : sql
+          .exec<{ key: string; identity: string | null }>(
+            "select key, identity from comment_participants where thread_id = ?",
+            threadId,
+          )
+          .toArray();
+  return rows.filter((r) => isHostedAiRow(r)).map((r) => r.key);
+}
+
+/** Removes (or puts back) one participant (#2035, #5586). False when the thread has no such agent. */
 export function setParticipantRemoved(
   sql: SqlStorage,
   threadId: string,
   key: string,
   removed: boolean,
+  owner?: string,
 ): boolean {
-  const there =
-    sql
-      .exec(
-        "select 1 from comment_participants where thread_id = ? and key = ?",
+  // Removing or restoring @Assistant updates every hosted-AI row for that owner atomically (#5415, #5586).
+  if (isHostedAiParticipantKey(key)) {
+    const isScoped = key.startsWith(HOSTED_AI_PARTICIPANT_KEY_PREFIX);
+    const keyOwner = isScoped
+      ? key.slice(HOSTED_AI_PARTICIPANT_KEY_PREFIX.length)
+      : undefined;
+    if (
+      isScoped &&
+      (!keyOwner || (owner !== undefined && owner !== keyOwner))
+    ) {
+      return false;
+    }
+    const targetOwner = owner ?? keyOwner;
+    const hostedKeys = hostedAiKeysOf(sql, threadId, targetOwner);
+    if (hostedKeys.length === 0) return false;
+    if (targetOwner !== undefined) {
+      sql.exec(
+        "update comment_participants set removed = ? where thread_id = ? and owner = ? and key in (select value from json_each(?))",
+        removed ? 1 : 0,
         threadId,
-        key,
-      )
-      .toArray().length > 0;
-  if (there)
-    sql.exec(
-      "update comment_participants set removed = ? where thread_id = ? and key = ?",
-      removed ? 1 : 0,
+        targetOwner,
+        JSON.stringify(hostedKeys),
+      );
+    } else {
+      sql.exec(
+        "update comment_participants set removed = ? where thread_id = ? and key in (select value from json_each(?))",
+        removed ? 1 : 0,
+        threadId,
+        JSON.stringify(hostedKeys),
+      );
+    }
+    return true;
+  }
+  const row = sql
+    .exec<{ key: string; owner: string; identity: string | null }>(
+      "select key, owner, identity from comment_participants where thread_id = ? and key = ?",
       threadId,
       key,
+    )
+    .toArray()[0];
+  if (!row) return false;
+  if (isHostedAiRow(row)) {
+    if (owner !== undefined && row.owner !== owner) return false;
+    const targetOwner = owner ?? row.owner;
+    const hostedKeys = hostedAiKeysOf(sql, threadId, targetOwner);
+    sql.exec(
+      "update comment_participants set removed = ? where thread_id = ? and owner = ? and key in (select value from json_each(?))",
+      removed ? 1 : 0,
+      threadId,
+      targetOwner,
+      JSON.stringify(hostedKeys),
     );
-  return there;
+    return true;
+  }
+  sql.exec(
+    "update comment_participants set removed = ? where thread_id = ? and key = ?",
+    removed ? 1 : 0,
+    threadId,
+    key,
+  );
+  return true;
 }
 
 /** Records who a person's reply also told, with how it went (#2035). */
@@ -1671,8 +1822,9 @@ export function takeThreadReply(
     const identity = r.identity
       ? (JSON.parse(r.identity) as StoredIdentity)
       : undefined;
-    // Mention-only participants spend no reply quota and need no hold.
-    if (isHostedAiAgentKey(r.key) || isHostedAiIdentity(identity)) continue;
+    // Assistant runs directly on the hosted runtime. Its replies spend no reply quota and need no hold.
+    if (isHostedAiParticipantKey(r.key) || isHostedAiIdentity(identity))
+      continue;
     sql.exec(
       `insert into comment_reply_notices (thread_id, key, last_at, prev_at, n) values (?, ?, ?, null, 1)
        on conflict (thread_id, key) do update set prev_at = last_at, last_at = excluded.last_at, n = n + 1`,
@@ -1881,6 +2033,93 @@ export function settleTarget(
 }
 
 /**
+ * #5455: settles earlier queued/gone targets in `threadId` belonging to a
+ * linked agent (strictly matching `owner` and either a valid `role:` key in
+ * `keys` or, for non-role session/hosted targets, the verified `identityId`,
+ * never held rows for that owner) to `seen`, and deletes stale `away` marker
+ * rows for the settled targets. Mirrors `askedByOf` identity isolation so a
+ * new session reusing `(namespace, name)` cannot settle a prior session's row.
+ * Returns the distinct `{ commentId, key }` pairs that moved.
+ */
+export function settleThreadTargetsForAgent(
+  sql: SqlStorage,
+  threadId: string,
+  agent: {
+    owner: string;
+    identityId: string;
+    keys: readonly string[];
+    commentIds?: readonly string[];
+  },
+): { commentId: string; key: string }[] {
+  const { owner, identityId } = agent;
+  if (!owner || !identityId) return [];
+  const roleKeys = [...new Set(agent.keys.filter((k) => ROLE_KEY_RE.test(k)))];
+  const commentIds =
+    agent.commentIds !== undefined
+      ? [...new Set(agent.commentIds.filter((id) => id.length > 0))]
+      : undefined;
+  if (commentIds !== undefined && commentIds.length === 0) return [];
+
+  const nonRoleMatch =
+    "(key not like 'role:%' and json_extract(identity, '$.identityId') = ?)";
+  const keyMatch =
+    roleKeys.length > 0
+      ? `(key in (select value from json_each(?)) or ${nonRoleMatch})`
+      : nonRoleMatch;
+  const keyArgs =
+    roleKeys.length > 0 ? [JSON.stringify(roleKeys), identityId] : [identityId];
+  const commentFilter =
+    commentIds !== undefined
+      ? " and comment_id in (select value from json_each(?))"
+      : "";
+  const commentArgs =
+    commentIds !== undefined ? [JSON.stringify(commentIds)] : [];
+
+  const where = `thread_id = ?
+    and kind in ('mention', 'reply', 'asker', 'asked')
+    and state in ('queued', 'gone')
+    and owner = ?
+    and ${keyMatch}
+    and exists (
+      select 1 from comments c
+       where c.id = comment_targets.comment_id
+         and c.deleted_at is null
+    )
+    and not exists (
+      select 1 from comment_targets h
+       where h.comment_id = comment_targets.comment_id
+         and h.kind = 'held'
+         and h.owner = comment_targets.owner
+         and h.state = 'held'
+    )${commentFilter}`;
+  const args = [threadId, owner, ...keyArgs, ...commentArgs];
+
+  const rows = sql
+    .exec<{ commentId: string; key: string }>(
+      `select distinct comment_id as commentId, key from comment_targets where ${where}`,
+      ...args,
+    )
+    .toArray();
+  if (rows.length === 0) return [];
+
+  const changed = sql.exec(
+    `update comment_targets set state = 'seen' where ${where}`,
+    ...args,
+  ).rowsWritten;
+  if (changed <= 0) return [];
+
+  for (const r of rows) {
+    sql.exec(
+      "delete from comment_targets where thread_id = ? and comment_id = ? and kind = 'away' and key = ?",
+      threadId,
+      r.commentId,
+      r.key,
+    );
+  }
+  return rows;
+}
+
+/**
  * #1752: after a refused asker notice, gives the asker bound back when every
  * mention and asker target of the comment reads gone (as the Worker does
  * after a send). A thread-reply row (#2035) is not the asker's: it never holds
@@ -1896,7 +2135,7 @@ export function refundAskerIfAllGone(sql: SqlStorage, commentId: string): void {
   if (!c) return;
   const open = sql
     .exec(
-      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer') and state not in ('gone', 'withdrawn') limit 1",
+      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and state not in ('gone', 'withdrawn') limit 1",
       commentId,
     )
     .toArray();
@@ -2007,6 +2246,10 @@ export function deleteExtras(
     "threadId" in by
       ? (["thread_id", by.threadId] as const)
       : (["comment_id", by.commentId] as const);
+  sql.exec(
+    `delete from assistant_asks where comment_id in (select comment_id from comment_asks where ${col} = ?)`,
+    v,
+  );
   sql.exec(
     `delete from comment_ask_picks where comment_id in (select comment_id from comment_asks where ${col} = ?)`,
     v,

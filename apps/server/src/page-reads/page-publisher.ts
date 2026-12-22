@@ -1,4 +1,15 @@
-import { BusAddressSchema } from "@oa/shared";
+import {
+  BusAddressSchema,
+  HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_IDENTITY_ID,
+  HOSTED_AI_IDENTITY_NAMESPACE,
+} from "@oa/shared";
+import { isEligibleForHostedAi } from "../ai/eligibility.js";
+import {
+  hostedAiRosterEntry,
+  isHostedAiEnabled,
+  isHostedAiIdentity,
+} from "../ai/identity.js";
 import { canConnect } from "../auth/agents.js";
 import { type ArtifactRow, accessLevel, callerOf } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
@@ -24,6 +35,37 @@ import {
 } from "./relink-agent.js";
 
 /**
+ * #5424: resolve the built-in hosted @Assistant as a RosterAgent for an
+ * eligible signed-in member when `agents.hosted_ai` is enabled. Never touches
+ * BusHub, and fails closed for guests, outside users, agent callers, or users
+ * without access to the artifact.
+ */
+async function hostedAiPageAgent(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  who: CommentWho,
+): Promise<RosterAgent | null> {
+  if (who.kind !== "user" || who.agent) return null;
+  const viewer = await getUser(env, who.id);
+  if (
+    !isEligibleForHostedAi(env, viewer) ||
+    !(await isHostedAiEnabled(env, viewer))
+  )
+    return null;
+  if (!(await accessLevel(env, callerOf(viewer), a.id))) return null;
+  return {
+    ...hostedAiRosterEntry(HOSTED_AI_DEFAULT_MODEL, env.HOSTED === "1"),
+    linked: true,
+    userId: who.id,
+    address: {
+      namespace: HOSTED_AI_IDENTITY_NAMESPACE,
+      name: "assistant",
+    },
+    identityId: HOSTED_AI_IDENTITY_ID,
+  };
+}
+
+/**
  * #4286: resolve a linked_agent override to a RosterAgent. The identity JSON
  * and userId come from the artifacts row, not the version.
  */
@@ -45,6 +87,14 @@ async function resolveLinkedAgent(
     id = JSON.parse(identityJson);
   } catch {
     return null;
+  }
+  if (
+    isHostedAiIdentity({
+      kind: typeof id.kind === "string" ? id.kind : undefined,
+      identityId: typeof id.identityId === "string" ? id.identityId : undefined,
+    })
+  ) {
+    return hostedAiPageAgent(env, a, who);
   }
   const address = BusAddressSchema.safeParse({
     namespace: id.namespace,
@@ -123,6 +173,18 @@ export async function pagePublisher(
     return resolveLinkedAgent(env, a, who, override.identity, override.userId);
   }
 
+  const natural = await resolveNaturalPublisher(env, a, who);
+  if (natural) return natural;
+  // #5424: pages without a live linked bus agent default to @Assistant when
+  // agents.hosted_ai is enabled (never when explicitly unlinked above).
+  return hostedAiPageAgent(env, a, who);
+}
+
+async function resolveNaturalPublisher(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  who: CommentWho,
+): Promise<RosterAgent | null> {
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId, created_at as createdAt from versions where artifact_id = ? and version = ?",
@@ -139,6 +201,15 @@ export async function pagePublisher(
   try {
     id = JSON.parse(row.identity);
   } catch {
+    return null;
+  }
+  // #5424: never look up hosted @Assistant on BusHub.
+  if (
+    isHostedAiIdentity({
+      kind: typeof id.kind === "string" ? id.kind : undefined,
+      identityId: typeof id.identityId === "string" ? id.identityId : undefined,
+    })
+  ) {
     return null;
   }
   const address = BusAddressSchema.safeParse({

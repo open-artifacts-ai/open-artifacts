@@ -57,6 +57,9 @@ afterAll(async () => {
   await Promise.all(clients.map((c) => close(c)));
 });
 afterEach(async () => {
+  await env.DB.prepare(
+    "delete from counters where key like '%:recall:%' or key like 'recall:embeddings%'",
+  ).run();
   index.failQuery = null;
   index.failWrites = null;
   ai.failWith = null;
@@ -419,16 +422,32 @@ describe("#4452 decisions backfill", () => {
           .first<{ n: number }>()
       )?.n;
     expect(await embedded()).toBe(1);
-    // The index is recreated empty while D1 still says it is embedded.
+    // An immediately invisible write and an old but unsettled write are
+    // both insufficient evidence of an index reset.
     index.store.clear();
     await reconcileUserWords(bound());
+    expect(await embedded()).toBe(1);
+    const describe = index.describe;
+    index.describe = async () => ({
+      ...(await describe()),
+      processedUpToMutation: "older",
+      processedUpToDatetime: new Date(0).toISOString(),
+    });
+    try {
+      await reconcileUserWords(bound(), Date.now() + 12 * 60_000);
+      expect(await embedded()).toBe(1);
+    } finally {
+      index.describe = describe;
+    }
+    // A settled missing write still triggers recovery.
+    await reconcileUserWords(bound(), Date.now() + 12 * 60_000);
     expect(await embedded()).toBe(0);
     await embedUserWords(bound());
     expect(await embedded()).toBe(1);
     expect(index.store.size).toBeGreaterThan(0);
     // The empty-index check runs on every tick, not once an hour.
     index.store.clear();
-    await reconcileUserWords(bound());
+    await reconcileUserWords(bound(), Date.now() + 12 * 60_000);
     expect(await embedded()).toBe(0);
   });
 
@@ -466,11 +485,18 @@ describe("#4452 decisions backfill", () => {
           .first<{ n: number }>()
       )?.n;
     expect(await embedded()).toBe(1);
+    // Age the prior write beyond its settlement margin before the note
+    // advances the index watermark to a different receipt.
+    await env.DB.prepare(
+      "update recall_vectors set write_at=write_at-720000 where artifact_id=?",
+    )
+      .bind(page)
+      .run();
     // The index is recreated empty, then a note tick refills it before reconcile is due.
     index.store.clear();
     await embedMemoryPages(bound());
     expect(index.store.size).toBeGreaterThan(0);
-    await reconcileUserWords(bound());
+    await reconcileUserWords(bound(), Date.now() + 12 * 60_000);
     expect(await embedded()).toBe(0);
     await embedUserWords(bound());
     expect(await embedded()).toBe(1);

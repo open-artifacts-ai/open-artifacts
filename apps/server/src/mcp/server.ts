@@ -4,8 +4,15 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import {
+  type ArtifactDataDeleteInput,
+  type ArtifactDataSetInput,
+  type ArtifactDataUpdateInput,
+  type Comment,
+  type DataDoc,
   type DataLimitEnv,
+  type DesignFieldApply,
   dataLimits,
+  type EditCommentInput,
   MCP_PATH,
   MEMORY_MCP_PATH,
   type Member,
@@ -29,6 +36,7 @@ import {
 } from "../http/errors.js";
 import { logError } from "../log.js";
 import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
+import type { PageProof } from "../page-reads/index.js";
 import { toRuntimeApiError } from "../runtime/do.js";
 import type { ViewerAgent } from "../runtime/viewer-presence-agent.js";
 import {
@@ -56,6 +64,7 @@ import {
   skillUrl,
 } from "./skill.js";
 import { needsTextPayload } from "./text-payload.js";
+import { exportToolList, unlistedTools } from "./tool-list.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerAttachmentTools } from "./tools/attachments.js";
 import { registerBusTools } from "./tools/bus.js";
@@ -63,6 +72,7 @@ import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerEsigningTools } from "./tools/esigning.js";
 import { registerGithubTools } from "./tools/github.js";
+import { registerInstanceConfigTools } from "./tools/instance-config.js";
 import { registerMemoryTools } from "./tools/memory.js";
 import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
@@ -80,21 +90,113 @@ export type McpContext = {
   agent: AgentAttr | null;
   /** For waitUntil work (search indexing after publish). */
   exec?: Pick<ExecutionContext, "waitUntil">;
+  /** A one-use, turn-local record snapshot. Never populated from tool arguments. */
+  assistantDeleteRecord?: {
+    claim(input: ArtifactDataDeleteInput): Promise<{
+      expected: DataDoc & { collection: string };
+      recheck(): Promise<void>;
+      reviewedAt: number;
+      expiresAt: number;
+    }>;
+    committed(): void;
+  };
+  assistantCreateRecord?: {
+    claim(input: ArtifactDataSetInput): Promise<() => Promise<void>>;
+    committed(updatedAt: string): void;
+  };
+  assistantRecord?: {
+    claim(input: ArtifactDataUpdateInput, creator: boolean): Promise<DataDoc>;
+    committed(updatedAt: string): void;
+  };
+  /** Bound only by the Assistant turn. Retries reuse their original receipt. */
+  assistantCreateDesign?: {
+    claim(): Promise<RequestCaller>;
+    committed(page: { id: string; version: number; url: string }): void;
+  };
+  /** Bound only by the interactive one-use restore decision. */
+  assistantRestoreId?: string;
+  assistantUndoId?: string;
+  /** Callbacks exist only while dispatching a consumed owner decision. */
+  assistantAccess?: { apply(name: string, input: unknown): Promise<void> };
+  assistantTrash?: { apply(name: string, id: string): Promise<void> };
+  assistantSignature?: {
+    apply(
+      name: "request_signatures" | "withdraw_signature_request",
+      pageId: string,
+      requestId?: string,
+    ): Promise<void>;
+  };
+  assistantAttachment?: {
+    apply(
+      name: "attach_artifact" | "detach_artifact",
+      parentId: string,
+      artifactId: string,
+      label?: string,
+    ): Promise<void>;
+  };
+  assistantAskChange?: {
+    withdrawal(
+      id: string,
+      threadId: string,
+      commentId: string,
+    ): Promise<{
+      question: string;
+      proof: import("../page-reads/index.js").PageProof<"comments.write">;
+      createdAt: string;
+      reviewedAt: number;
+      expiresAt: number;
+    }>;
+    placement(
+      id: string,
+      key: string,
+    ): Promise<{ sql: string; params: unknown[] }>;
+    committed(): void;
+  };
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
+  oauthScopes?: readonly string[];
+  /** Single-use source page for the private role proposal. */
+  assistantRole?: { claim(): string; committed(): void };
+  assistantMove?: {
+    claim(name: string, page?: string): Promise<void>;
+    committed(): void;
+  };
+  /** Server-only, single invocation binding for hosted configuration calls. */
+  assistantConfig?: {
+    claim(name: string): Promise<{ afterRead: boolean }>;
+    committed(): void;
+  };
   /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
   credential?: MemoryCredential;
+  /** Server-bound revision of the member's Assistant grant. Never from MCP arguments. */
+  assistantGithubGrant?: string;
   /** Validated harness kind from X-OA-Agent-Link-Kind (if present on linked proxy calls). */
   linkKind?: string;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
+  /** Server-owned one-use Design preview. Never populated by MCP arguments. */
+  assistantDesign?: {
+    claim(id: string, command: DesignFieldApply): Promise<RequestCaller>;
+    committed(receipt: { id: string; version: number; url: string }): void;
+  };
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
   desktopProof?: DesktopProofKey;
   /** Present only on the ordinary MCP endpoint when viewer presence is enabled. */
   viewerAgent?: ViewerAgent;
+  /** Internal turn settlement only. An idempotent no-op is not a committed write. */
+  onCollaborationChange?: () => void;
+  /** Exact comment revision from this turn, never supplied over MCP. */
+  assistantEdit?: (input: EditCommentInput) => Promise<{
+    proof: PageProof<"comments.write">;
+    expected: Pick<Comment, "body" | "createdAt" | "editedAt">;
+  }>;
+  /** Record the committed comment before tool result formatting or transport. */
+  onAssistantPost?: (threadId: string, comment: Comment) => void;
+  onFolderChange?: () => void;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -257,6 +359,7 @@ export function createServer(ctx: McpContext): McpServer {
   registerGithubTools(server, t);
   registerMemoryTools(server, t);
   registerStreamTools(server, t);
+  registerInstanceConfigTools(server, t);
   // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {
     const registered = (
@@ -268,6 +371,8 @@ export function createServer(ctx: McpContext): McpServer {
       if (!READONLY_TOKEN_TOOLS.has(name)) tool.disable();
     }
   }
+  // #5661: flag-off tools are not advertised; their calls still fail closed.
+  exportToolList(server, unlistedTools(flags, ctx.env));
   server.registerResource(
     "runtime-docs",
     RUNTIME_DOC_URI,

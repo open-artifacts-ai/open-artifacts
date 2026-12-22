@@ -94,6 +94,8 @@ const FOLDERS: {
     path: "claude-return",
     ours: (_n, p) => kind(p) === "socket",
   },
+  // Kimi Code's pickup sockets (#5636); a killed kimi leaves one behind.
+  { path: "kimi-code", ours: (_n, p) => kind(p) === "socket" },
 ];
 
 function kind(path: string): "dir" | "socket" | "other" | undefined {
@@ -126,7 +128,10 @@ function purgeShort(dir: string, removed: string[]): void {
   const ret = join(dir, "claude-return");
   for (const [d, ours] of [
     [ret, (_n: string, p: string) => kind(p) === "socket"],
-    [dir, (n: string) => /^daemon\.sock(\.keep-\d+)?$/.test(n)],
+    [
+      dir,
+      (n: string) => /^(daemon\.sock(\.keep-\d+)?|kimi-\d+\.sock)$/.test(n),
+    ],
   ] as const) {
     if (kind(d) !== "dir") continue;
     for (const name of readdirSync(d)) {

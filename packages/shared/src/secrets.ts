@@ -66,7 +66,17 @@ const nameOf = (file: string) =>
  * prompt): saves the secret to ~/.open-artifacts/<basename of file> with
  * umask 077 (file 0600, dir 0700). The prompt reads `<label> (hidden, then Enter): `.
  */
-export function secretSnippet(file: string, label: string): string {
+export function secretSnippet(
+  file: string,
+  label: string,
+  shell: "bash" | "powershell" = "bash",
+): string {
+  if (shell === "powershell") {
+    const name = nameOf(file);
+    if (!/^[a-zA-Z0-9._-]+$/.test(name))
+      throw new Error("Invalid token filename");
+    return `& { $d = Join-Path $HOME '.open-artifacts'; [IO.Directory]::CreateDirectory($d) | Out-Null; $s = Read-Host '${label.replaceAll("'", "''")}' -AsSecureString; if (!$s.Length) { throw 'Nothing entered' }; $p = Join-Path $d '${name}-token'; [IO.File]::WriteAllText($p, [Net.NetworkCredential]::new('', $s).Password) }`;
+  }
   const NAME = nameOf(file);
   return `bash -c 'set -e; umask 077; d="$HOME/.open-artifacts"; mkdir -p "$d"; chmod 700 "$d"; read -rsp "${label} (hidden, then Enter): " T; echo; [ -n "$T" ] || { echo "nothing entered; not saved"; exit 1; }; rm -f "$d/${NAME}-token"; printf "%s" "$T" > "$d/${NAME}-token"; chmod 600 "$d/${NAME}-token"; echo "saved to $d/${NAME}-token"'`;
 }

@@ -15,8 +15,6 @@ import {
   HostedAiAskResultSchema,
   type HostedAiCreditsExhaustedDetails,
   HostedAiCreditsExhaustedDetailsSchema,
-  type HostedAiDraftInput,
-  HostedAiDraftResultSchema,
   type HostedAiStatusPhase,
 } from "@oa/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -190,7 +188,7 @@ export function useAiCredits(enabled: boolean, limit = 20) {
   });
 }
 
-/** Create a Stripe Checkout session for a prepaid AI credit pack ($5 or $20). */
+/** Create a Stripe Checkout session for a prepaid AI credit pack ($10 or $24). */
 export function useAiCreditsCheckout() {
   return useMutation({
     mutationFn: (input: AiCreditsCheckoutInput) =>
@@ -265,19 +263,6 @@ export function useAiCreditsAutoReload() {
   });
 }
 
-/** Draft a new v1 artifact via the built-in assistant (`POST /api/v1/ai/draft`). */
-export function useHostedAiDraft() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (input: HostedAiDraftInput) =>
-      api.send("POST", "/api/v1/ai/draft", input, HostedAiDraftResultSchema),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["artifacts"] });
-      void qc.invalidateQueries({ queryKey: aiQk.credits });
-    },
-  });
-}
-
 /** True when a comment text clearly indicates a hosted AI credit exhaustion reply. */
 export function isCreditsExhaustedMessage(
   body: string | null | undefined,
@@ -304,6 +289,9 @@ export function useHostedAiAsk(artifactId: string) {
         HostedAiAskResultSchema,
         signal,
       ),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["ai", "personal-credits"] });
+    },
     onSuccess: ({ commentId, connectorTrace, connectorPrompt }) => {
       if (
         me?.flags["ai.connectors"] &&

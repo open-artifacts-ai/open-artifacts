@@ -1,4 +1,8 @@
-import { parseDomains } from "@oa/auth-core";
+import {
+  CONNECTOR_OAUTH_SPECS,
+  parseDomains,
+  type StaticOAuthConnectorPreset,
+} from "@oa/auth-core";
 import { type FeatureFlag, parseFeatures } from "@oa/shared";
 import type { Env } from "../env.js";
 import { b64urlDecode } from "../util/crypto.js";
@@ -390,7 +394,7 @@ function build(env: Env): AuthConfig {
       !providers.has("google") &&
       turnstile !== null &&
       domains.length > 0,
-    guestsReadOnly: true,
+    guestsReadOnly: env.HOSTED === "1",
     features: parseFeatures(env.FEATURES),
     google,
     microsoft,
@@ -426,4 +430,82 @@ export function authConfig(env: Env): AuthConfig {
 export function codesAvailable(env: Env, cfg: AuthConfig): boolean {
   if (!cfg.emailCodes) return false;
   return !(env.HOSTED === "1" && !cfg.turnstile);
+}
+
+export type ConnectorOAuthConfig =
+  | { kind: "direct"; clientId: string; clientSecret: string }
+  | { kind: "broker"; url: string; installId: string; signingKey: string }
+  | { kind: "unavailable"; reason: string };
+
+/**
+ * Resolves OAuth client transport for non-DCR MCP connector presets (#5474).
+ * Hosted installs never use tenant-supplied static secrets and fail closed
+ * unless AUTH_BROKER_URL, INSTALL_ID, and a valid BROKER_SIGNING_KEY are set.
+ */
+export function connectorOAuthConfig(
+  env: Env,
+  preset: StaticOAuthConnectorPreset,
+): ConnectorOAuthConfig {
+  const spec = CONNECTOR_OAUTH_SPECS[preset];
+  const hostedUnavailable = (): ConnectorOAuthConfig => ({
+    kind: "unavailable",
+    reason: `${spec.name} connector authorization is not available for this hosted workspace right now.`,
+  });
+  if (nonEmpty(env.AUTH_BROKER_URL)) {
+    let url: URL;
+    try {
+      url = new URL(env.AUTH_BROKER_URL);
+    } catch {
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization is misconfigured (AUTH_BROKER_URL is not a valid URL).`,
+          };
+    }
+    if (url.protocol !== "https:")
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization requires an HTTPS AUTH_BROKER_URL.`,
+          };
+    if (!nonEmpty(env.INSTALL_ID))
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization requires INSTALL_ID for the broker relay.`,
+          };
+    if (
+      !nonEmpty(env.BROKER_SIGNING_KEY) ||
+      !isEd25519Pkcs8(env.BROKER_SIGNING_KEY)
+    )
+      return env.HOSTED === "1"
+        ? hostedUnavailable()
+        : {
+            kind: "unavailable",
+            reason: `${spec.name} connector authorization requires a valid Ed25519 BROKER_SIGNING_KEY.`,
+          };
+    return {
+      kind: "broker",
+      url: url.origin,
+      installId: env.INSTALL_ID.trim(),
+      signingKey: env.BROKER_SIGNING_KEY,
+    };
+  }
+  if (env.HOSTED === "1") return hostedUnavailable();
+  const clientId = env[spec.clientIdVar];
+  const clientSecret = env[spec.clientSecretVar];
+  if (nonEmpty(clientId) && nonEmpty(clientSecret)) {
+    return {
+      kind: "direct",
+      clientId: clientId.trim(),
+      clientSecret,
+    };
+  }
+  return {
+    kind: "unavailable",
+    reason: `${spec.name} requires pre-registered OAuth credentials. Set ${spec.clientIdVar} and ${spec.clientSecretVar} to enable this connector.`,
+  };
 }

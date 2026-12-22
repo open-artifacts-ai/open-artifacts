@@ -1,4 +1,4 @@
-import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
   DesignApplySchema,
@@ -14,6 +14,7 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { authorize, capOfCaller } from "../../auth/authz.js";
+import { authConfig } from "../../auth/config.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -61,7 +62,6 @@ import {
 } from "../../services/folder-read.js";
 import {
   isBulkMoveEnabled,
-  isFoldersEnabled,
   isProjectLinksEnabled,
   makeFolder,
   renameFolder,
@@ -75,10 +75,7 @@ import {
   htmlToText,
   unifiedDiff,
 } from "../../services/page-text.js";
-import {
-  isPdfExportEnabled,
-  mintPdfExport,
-} from "../../services/pdf-export.js";
+import { mintPdfExport } from "../../services/pdf-export.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -90,6 +87,7 @@ import { captureDesignBoard } from "../../services/thumbs.js";
 import { appendUploadChunk } from "../../services/upload-chunks.js";
 import { createUpload } from "../../services/uploads.js";
 import { observeDesktopProof } from "../desktop-connection.js";
+import { assistantFolderInputs } from "../folder-input.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -113,20 +111,6 @@ const isHtmlType = (ct: string) => HTML_TYPE.test(ct);
 
 const notFound = () => new ApiError("not_found", "Not found");
 
-/** #1499: what every folder tool answers while the install has folders off. */
-const foldersOffResult = (): CallToolResult => ({
-  isError: true,
-  content: [
-    { type: "text", text: "Folders are not enabled on this instance." },
-  ],
-});
-/** #3996: what download_pdf answers while the install has artifacts.pdf_export off. */
-const pdfExportOffResult = (): CallToolResult => ({
-  isError: true,
-  content: [
-    { type: "text", text: "PDF export is not enabled on this instance." },
-  ],
-});
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
 const plural = (n: number, one: string, many = `${one}s`) =>
   `${n} ${n === 1 ? one : many}`;
@@ -180,6 +164,14 @@ function summarizeOversizedVersion(v: VersionInfo) {
   };
 }
 
+async function moveAuthority(t: ToolEnv, name: string, page?: string) {
+  if (!t.agent?.hosted && !t.agentNow()?.hosted) return;
+  const review = t.assistantMove;
+  if (!review || !page) throw notFound();
+  await review.claim(name, page);
+  return { epoch: t.sessionEpoch, committed: review.committed };
+}
+
 export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   const { env, user, caller } = t;
   // Without the spaces feature no description names spaces, and
@@ -190,6 +182,16 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("design_create", sp),
     (input) =>
       guard(async () => {
+        const binding = t.agent?.hosted ? t.assistantCreateDesign : undefined;
+        if (
+          t.agent?.hosted &&
+          (!binding ||
+            input.spaceId !== undefined ||
+            input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined)
+        )
+          throw notFound();
         if (
           (input.folderId !== undefined ||
             input.folderPath !== undefined ||
@@ -207,7 +209,14 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           };
         return ok(
           "Created Design",
-          await createDesign(env, t.caller, input, t.agentNow(), t.exec),
+          await createDesign(
+            env,
+            binding ? await binding.claim() : t.caller,
+            input,
+            t.agentNow(),
+            t.exec,
+            binding?.committed,
+          ),
         );
       }),
   );
@@ -377,30 +386,52 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     "design_apply",
     toolConfig("design_apply", sp),
     ({ id, ...input }) =>
-      guard(async () =>
-        ok(
-          DESIGN_APPLY_RESULT,
-          await commitDesign(
-            env,
-            t.caller,
-            id,
-            DesignApplySchema.parse(input),
-            t.agentNow(),
-            t.exec,
-          ),
-        ),
-      ),
+      guard(async () => {
+        const command = DesignApplySchema.parse(input);
+        const preview = t.agent?.hosted ? t.assistantDesign : undefined;
+        let caller = t.caller;
+        if (t.agent?.hosted) {
+          if (!preview || !("changes" in command)) throw notFound();
+          caller = await preview.claim(id, command);
+        }
+        const result = await commitDesign(
+          env,
+          caller,
+          id,
+          command,
+          t.agentNow(),
+          t.exec,
+          preview ? { exactBase: true } : undefined,
+        );
+        preview?.committed(result);
+        return ok(DESIGN_APPLY_RESULT, result);
+      }),
   );
   server.registerTool(
     "design_undo",
     toolConfig("design_undo", sp),
     ({ id, ...input }) =>
-      guard(async () =>
-        ok(
+      guard(async () => {
+        // The native handler can undo a whole receipt. A hosted preview
+        // alone never authorizes that operation.
+        const agent = t.agentNow();
+        if ((t.agent?.hosted || agent?.hosted) && !t.assistantUndoId)
+          throw notFound();
+        return ok(
           "Undid Design change",
-          await commitDesign(env, t.caller, id, input, t.agentNow(), t.exec),
-        ),
-      ),
+          await commitDesign(
+            env,
+            t.caller,
+            id,
+            input,
+            agent,
+            t.exec,
+            t.assistantUndoId
+              ? { exactBase: true, assistantUndoId: t.assistantUndoId }
+              : undefined,
+          ),
+        );
+      }),
   );
 
   server.registerTool(
@@ -408,22 +439,25 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("publish_artifact", sp, docsCreationOpenFor(env, t.flags ?? {})),
     (input) =>
       guard(async () => {
-        if (
-          (input.folderId !== undefined ||
-            input.folderPath !== undefined ||
-            input.autoFile !== undefined) &&
-          !(await isFoldersEnabled(t.env, t.caller, t.exec))
-        )
-          return foldersOffResult();
         // An id with neither content nor files: settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);
           const line = `Updated the settings of ${r.id} in place (still v${r.version}, no new version): ${r.url}`;
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
-        const r = await publish(env, user, input, t.agentNow(), t.exec, "any", {
-          viewerAgent: t.viewerAgent,
-        });
+        const agent = t.agentNow();
+        const r = await publish(
+          env,
+          user,
+          input,
+          agent,
+          t.exec,
+          agent?.hosted && input.id ? "version" : "any",
+          {
+            viewerAgent: t.viewerAgent,
+            assistantCaller: agent?.hosted ? t.caller : undefined,
+          },
+        );
         if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
@@ -502,9 +536,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       await withImportKeys(env, caller, [artifact], t.exec);
       const attachments = await attachmentsFor(env, caller, input.id, t.exec);
       const out: GetArtifactResult = { artifact, version };
+      const assistantRead = t.credential?.kind === "assistant_read";
       if (
         virtualLiveDocJson ||
         (file &&
+          !(assistantRead && version.format === "image") &&
           input.includeContent &&
           isTextType(file.contentType) &&
           file.size <= INLINE_TEXT_BYTES)
@@ -545,6 +581,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           let prevText = "";
           if (
             prevFile &&
+            !(assistantRead && prevVersion.format === "image") &&
             isTextType(prevFile.contentType) &&
             prevFile.size <= INLINE_TEXT_BYTES
           ) {
@@ -574,7 +611,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         } else {
           out.content = raw;
         }
-      } else {
+      } else if (!assistantRead) {
         out.downloadUrl = await downloadUrl(
           env,
           artifact,
@@ -594,7 +631,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
               : input.view === "text"
                 ? `${path} text inline`
                 : `${path} inline`
-          : `${path} at downloadUrl (10 min)`;
+          : assistantRead
+            ? `${path} metadata`
+            : `${path} at downloadUrl (10 min)`;
       return ok(
         `"${artifact.title}" ${artifact.format} v${v}, ${what}: ${viewUrl(env, artifact.id)}`,
         out,
@@ -607,11 +646,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env, t.flags)),
     (input) =>
       guard(async () => {
-        if (
-          input.folderId !== undefined &&
-          !(await isFoldersEnabled(t.env, t.caller, t.exec))
-        )
-          return foldersOffResult();
         const explicit = input.limit !== undefined;
         const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
         const opts = {
@@ -652,11 +686,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
-        if (
-          input.folderId !== undefined &&
-          !(await isFoldersEnabled(t.env, t.caller, t.exec))
-        )
-          return foldersOffResult();
         const explicit = input.limit !== undefined;
         const params = new URLSearchParams();
         for (const [key, value] of Object.entries(input)) {
@@ -698,20 +727,22 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "create_folder",
-    toolConfig("create_folder", sp),
+    {
+      ...toolConfig("create_folder", sp),
+      inputSchema: t.agent?.hosted
+        ? assistantFolderInputs.create_folder
+        : toolConfig("create_folder", sp).inputSchema,
+    },
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         const f = toFolder(await makeFolder(env, user, input));
+        t.onFolderChange?.();
         return ok(`Made folder "${f.name}" ${f.id}`, f);
       }),
   );
 
   server.registerTool("get_folder", toolConfig("get_folder", sp), (input) =>
     guard(async () => {
-      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-        return foldersOffResult();
       // One snapshot answers the folder and its children (read once).
       const read = await openFolderRead(env, caller, input.id, {
         excludeMemory: true,
@@ -742,20 +773,32 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "rename_folder",
-    toolConfig("rename_folder", sp),
+    {
+      ...toolConfig("rename_folder", sp),
+      inputSchema: t.agent?.hosted
+        ? assistantFolderInputs.rename_folder
+        : toolConfig("rename_folder", sp).inputSchema,
+    },
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
-        const f = toFolder(await renameFolder(env, user, input.id, input.name));
+        const expected = t.agent?.hosted
+          ? assistantFolderInputs.rename_folder.parse(input).expectedName
+          : undefined;
+        const f = toFolder(
+          await renameFolder(env, user, input.id, input.name, expected),
+        );
+        if (expected !== f.name) t.onFolderChange?.();
         return ok(`Renamed folder ${f.id} to "${f.name}"`, f);
       }),
   );
 
   server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
     guard(async () => {
-      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-        return foldersOffResult();
+      if (t.agent?.hosted || t.agentNow()?.hosted) {
+        if (!t.assistantTrash) throw notFound();
+        await t.assistantTrash.apply("trash_folder", input.id);
+        return ok("Review applied.", { applied: true });
+      }
       const r = await trashFolder(env, user, input.id, t.exec);
       return ok(
         `Trashed folder ${input.id} with ${plural(r.pages, "artifact")}`,
@@ -769,8 +812,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("restore_folder", sp),
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantTrash) throw notFound();
+          await t.assistantTrash.apply("restore_folder", input.id);
+          return ok("Review applied.", { applied: true });
+        }
         const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
         return ok(`Restored folder "${f.name}" ${f.id}`, f);
       }),
@@ -781,8 +827,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("move_artifact_folder", sp),
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         const r = await requestArtifactFolderMove(
           env,
           user,
@@ -790,6 +834,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           t.agentNow(),
           caller,
           t.exec,
+          await moveAuthority(t, "move_artifact_folder", input.askArtifactId),
         );
         if (r.alreadyInFolder) {
           return ok(
@@ -818,8 +863,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     (input) =>
       guard(async () => {
         if (!(await isBulkMoveEnabled(env, caller, t.exec))) {
-          if (!(await isFoldersEnabled(env, caller, t.exec)))
-            return foldersOffResult();
           return {
             isError: true,
             content: [
@@ -836,6 +879,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input,
           t.agentNow(),
           caller,
+          await moveAuthority(t, "move_artifacts_folder", input.askArtifactId),
         );
         return ok(
           `Nothing moved. Review the private preview for ${plural(result.count, "page")} and confirm in your browser at ${result.card.url}`,
@@ -846,8 +890,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("move_folder", toolConfig("move_folder", sp), (input) =>
     guard(async () => {
-      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-        return foldersOffResult();
       const r = await requestFolderMove(
         env,
         user,
@@ -855,6 +897,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         t.agentNow(),
         caller,
         t.exec,
+        await moveAuthority(t, "move_folder", input.askArtifactId),
       );
       if (r.alreadyInFolder) {
         return ok(
@@ -885,10 +928,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("suggest_folder", sp),
     (input) =>
       guard(async () => {
-        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
-          return foldersOffResult();
         // #4591: rank the linked project folder first, by the VERIFIED bus namespace.
-        const ns = t.agentNow()?.identity?.namespace;
+        const ns =
+          t.credential?.kind === "assistant_read"
+            ? undefined
+            : t.agentNow()?.identity?.namespace;
         const r = await suggestFolders(
           env,
           caller,
@@ -947,6 +991,8 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("restore_version", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted && !t.assistantRestoreId)
+          throw new ApiError("not_found", "Not found");
         const r = await restoreVersion(
           env,
           t.caller,
@@ -955,6 +1001,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           t.agentNow(),
           t.exec,
           t.viewerAgent,
+          t.agent?.hosted ? t.assistantRestoreId : undefined,
         );
         return ok(
           `Restored v${input.version} of ${r.id} as v${r.version}: ${r.url}`,
@@ -983,10 +1030,15 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("share_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAccess) throw notFound();
+          await t.assistantAccess.apply("share_artifact", input);
+          return ok("Access change applied.", { applied: true });
+        }
         const s = await putShare(env, user, input.id, input, t.exec);
         return ok(
           `${
-            s.guest
+            s.guest && authConfig(env).guestsReadOnly
               ? `Shared ${input.id} with ${s.email}. ${guestShareLine(s)} ${viewUrl(env, input.id)}.`
               : `Shared ${input.id} with ${s.email} as ${s.role}: ${viewUrl(env, input.id)}.`
           } ${s.emailed ? `Emailed ${s.email} a link.` : "No email sent."}${
@@ -1012,6 +1064,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("unshare_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAccess) throw notFound();
+          await t.assistantAccess.apply("unshare_artifact", input);
+          return ok("Access change applied.", { applied: true });
+        }
         await deleteShare(env, user, input.id, input.email);
         return ok(
           `Removed ${input.email}'s share of ${input.id}: ${viewUrl(env, input.id)}`,
@@ -1025,6 +1082,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("set_visibility", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantAccess) throw notFound();
+          await t.assistantAccess.apply("set_visibility", input);
+          return ok("Access change applied.", { applied: true });
+        }
         const { id: _, ...p } = input;
         const a = await patch(env, user, input.id, p);
         const line = `${a.id} is now ${a.visibility}: ${viewUrl(env, a.id)}`;
@@ -1048,6 +1110,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("delete_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantTrash) throw notFound();
+          await t.assistantTrash.apply("delete_artifact", input.id);
+          return ok("Review applied.", { applied: true });
+        }
         await softDelete(env, user, input.id);
         return ok(
           `Deleted ${input.id}. Restore it from Trash in the dashboard, or with undelete_artifact, within 30 days: ${appOrigin(env)}/`,
@@ -1061,6 +1128,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("undelete_artifact", sp),
     (input) =>
       guard(async () => {
+        if (t.agent?.hosted || t.agentNow()?.hosted) {
+          if (!t.assistantTrash) throw notFound();
+          await t.assistantTrash.apply("undelete_artifact", input.id);
+          return ok("Review applied.", { applied: true });
+        }
         const a = await undelete(env, user, input.id);
         return ok(`Restored "${a.title}" (${a.id}): ${viewUrl(env, a.id)}`, a);
       }),
@@ -1068,8 +1140,6 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("download_pdf", toolConfig("download_pdf", sp), (input) =>
     guard(async () => {
-      if (!(await isPdfExportEnabled(env, caller, t.exec)))
-        return pdfExportOffResult();
       const r = await mintPdfExport(env, caller, input, t.sessionEpoch);
       return ok(
         `PDF export link for ${r.artifactId} v${r.version} (${r.format}${r.landscape ? ", landscape" : ""}), valid until ${r.expiresAt}: ${r.url}`,

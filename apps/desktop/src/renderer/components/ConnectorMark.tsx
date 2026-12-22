@@ -1,4 +1,5 @@
 import type { ConnectorId } from "@oa/desktop-core";
+import type { GuidedId } from "@oa/desktop-core/connector-registry";
 import {
   AGENT_MARKS,
   type AgentMark,
@@ -8,10 +9,12 @@ import {
 import type { DesktopTheme } from "../types.ts";
 
 const MARK_BY_CONNECTOR: Readonly<
-  Partial<Record<ConnectorId | "gemini", AgentMark>>
+  Partial<Record<ConnectorId | GuidedId, AgentMark>>
 > = {
   "claude-desktop": AGENT_MARKS["Claude Code"],
   "claude-code": AGENT_MARKS["Claude Code"],
+  t3code: AGENT_MARKS["T3 Code"],
+  pi: AGENT_MARKS.pi,
   codex: AGENT_MARKS.Codex,
   chatgpt: AGENT_MARKS.Codex,
   cursor: AGENT_MARKS.Cursor,
@@ -32,7 +35,7 @@ export function ConnectorMark({
   size = 18,
   theme = "light",
 }: {
-  id: ConnectorId | "gemini";
+  id: ConnectorId | GuidedId;
   size?: number;
   theme?: DesktopTheme;
 }) {

@@ -173,9 +173,67 @@ export function migrate(
   return v;
 }
 
+export class LauncherInUseError extends Error {}
+
+// An active Windows executable locks its directory. Keep that directory and
+// .live intact, replacing each staged file by rename, with the entry last.
+function refreshWindowsVersion(tmp: string, dest: string): void {
+  mustBeSafe(dest);
+  const launcher = join(tmp, "node.exe");
+  const installed = join(dest, "node.exe");
+  const staged = lstat(launcher);
+  if (staged) {
+    if (!staged.isFile()) throw new Error("Invalid staged node.exe");
+    const old = lstat(installed);
+    const digest = (file: string) =>
+      createHash("sha256").update(readFileSync(file)).digest("hex");
+    if (
+      !old?.isFile() ||
+      old.size !== staged.size ||
+      digest(launcher) !== digest(installed)
+    ) {
+      try {
+        renameSync(launcher, installed);
+      } catch (error) {
+        if (
+          ["EPERM", "EBUSY", "EACCES"].includes(
+            (error as NodeJS.ErrnoException).code ?? "",
+          )
+        )
+          throw new LauncherInUseError(
+            "Close running oa-bus and MCP sessions, then retry install from an external Node.js installation.",
+            { cause: error },
+          );
+        throw error;
+      }
+    }
+  }
+  const refresh = (src: string, to: string) => {
+    // The version root is private. Never follow a junction in its subtree.
+    if (!lstatSync(to).isDirectory())
+      throw new Error("Expected a real version directory");
+    for (const name of readdirSync(src)) {
+      if (src === tmp && [".live", "node.exe"].includes(name.toLowerCase()))
+        continue;
+      const from = join(src, name);
+      const target = join(to, name);
+      const st = lstatSync(from);
+      if (st.isDirectory()) {
+        if (!lstat(target)) mkdirSync(target, { mode: 0o700 });
+        refresh(from, target);
+      } else if (st.isFile()) {
+        if (from !== join(tmp, "dist", "index.js")) renameSync(from, target);
+      } else throw new Error("Unexpected link in staged version");
+    }
+  };
+  refresh(tmp, dest);
+  const entry = join("dist", "index.js");
+  if (lstat(join(tmp, entry))) renameSync(join(tmp, entry), join(dest, entry));
+}
+
 /**
  * Builds `versions/<version>` with `fill(dir)` in a private staging folder
- * beside it, then renames it into place (same filesystem, so atomic). A
+ * beside it. Windows refreshes existing versions in place. Elsewhere a
  * folder of the same version is replaced: when `bin` points at it, `bin`
  * has no target for the moment between the two renames. Install runs with the
  * service stopped; the updater never replaces the running version.
@@ -184,6 +242,7 @@ export function stage(
   home: string,
   version: string,
   fill: (dir: string) => void,
+  platform: string = process.platform,
 ): string {
   if (!isSafeVersion(version)) throw new Error("not a version");
   ensureVersions(home);
@@ -195,7 +254,10 @@ export function stage(
     fill(tmp);
     chmodSync(tmp, 0o700);
     mustBeSafe(tmp);
-    if (lstat(dest)) {
+    if (platform.startsWith("win32") && lstat(dest)) {
+      refreshWindowsVersion(tmp, dest);
+      rmSync(tmp, { recursive: true, force: true });
+    } else if (lstat(dest)) {
       const old = join(versionsDir(home), `.old.${process.pid}`);
       rmSync(old, { recursive: true, force: true });
       renameSync(dest, old);
@@ -224,9 +286,9 @@ export function swap(home: string, version: string): void {
   const tmp = `${bin}.${process.pid}.new`;
   rmSync(tmp, { recursive: true, force: true });
   try {
-    // Relative, so a moved home still resolves.
+    // Node resolves a relative junction target against the installer cwd.
     symlinkSync(
-      join("versions", version),
+      process.platform === "win32" ? target : join("versions", version),
       tmp,
       process.platform === "win32" ? "junction" : undefined,
     );
@@ -368,12 +430,20 @@ export function installVersion(
   opts: PruneOptions & {
     /** False where no rescue shim exists (win32): nothing arms auto-update. */
     arm?: boolean;
+    platform?: string;
   } = {},
 ): void {
   ensureVersions(home);
   const was = migrate(home) ?? currentVersion(home);
-  stage(home, version, fill);
-  swap(home, version);
+  const dest = stage(home, version, fill, opts.platform);
+  // A same-version refresh needs no gap in the live junction.
+  if (
+    (opts.platform ?? process.platform) !== "win32" ||
+    was !== version ||
+    !lstat(binPath(home))?.isSymbolicLink() ||
+    realpathSync(binPath(home)) !== realpathSync(dest)
+  )
+    swap(home, version);
   const prior = readState(home);
   const previous = was !== undefined && was !== version ? was : prior.previous;
   writeState(home, {

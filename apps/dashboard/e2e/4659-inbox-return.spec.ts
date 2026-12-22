@@ -2,7 +2,7 @@ import { parseInboxQuery, R } from "@oa/shared";
 import { expect, test } from "@playwright/test";
 
 const id = "Cd5fGhJkLm6nPqRs";
-const flags = "mock=foryou&flags=viewer.top_nav_v2,inbox.search_v2";
+const flags = "mock=foryou&flags=viewer.top_nav_v2";
 const shots = process.env.OA_4659_SHOTS;
 
 for (const width of [1280, 390]) {
@@ -76,7 +76,20 @@ for (const width of [1280, 390]) {
         "href",
         new URL(url).pathname + new URL(url).search,
       );
-      if (width === 390) expect((await link.boundingBox())?.height).toBe(44);
+      if (width === 390) {
+        expect((await link.boundingBox())?.height).toBe(28);
+        expect(
+          await link.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const topY = Math.max(1, r.top - 3);
+            const bottomY = r.bottom + 7;
+            return (
+              document.elementFromPoint(r.x + r.width / 2, topY) === el &&
+              document.elementFromPoint(r.x + r.width / 2, bottomY) === el
+            );
+          }),
+        ).toBe(true);
+      }
       const more = page.getByRole("button", { name: "More actions" });
       await expect(more).toBeVisible();
       await page.evaluate(() => document.fonts.ready);

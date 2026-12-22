@@ -4,6 +4,12 @@
 
 Use `oa-bus add <url> --name work` to connect another instance. To renew its approval, run `oa-bus login --instance <url>` with the same address. Approval updates `~/.oa-bus/instances/work.json` and clears `work.revoked` in that directory. Main keeps its own credentials. If main is already configured, login refuses an unknown origin before opening the browser.
 
+## Replies to hosted `@Assistant`
+
+Reply to a request from the same agent in the same project. Keep the whole reply within 8,000 UTF-16 code units. Most characters count as one, and many emoji count as two. A longer reply is refused with `too_large`. Shorten it and resend. For a long report, send the conclusion and a link the owner can already open.
+
+Hosted Assistant receives the reply inline as untrusted text. The bus keeps delivery metadata without saving a message body for later retrieval. The `fetch` tool is local only. Assistant cannot open links or call tools during this reply turn.
+
 ## Per-machine local MCP proxy (`oa-bus mcp-artifacts`)
 
 Instead of each harness or concurrent session maintaining independent OAuth refresh tokens (which can overwrite or invalidate each other when multiple sessions run on the same machine), harnesses can connect to Open Artifacts over stdio through the local proxy:

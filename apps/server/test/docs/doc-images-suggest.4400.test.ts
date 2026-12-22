@@ -12,7 +12,6 @@ import {
 } from "@oa/doc-schema";
 import {
   DOCS_IMAGES_FLAG,
-  DOCS_SUGGESTING_FLAG,
   type EditDocResult,
   type Member,
   newId,
@@ -59,13 +58,12 @@ DOC_SWITCH.creation = true;
 const setFlags = (...flags: string[]) => {
   (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = [
     "docs.enabled",
-    `${DOCS_SUGGESTING_FLAG}=false`,
     `${DOCS_IMAGES_FLAG}=false`,
     ...flags,
   ].join(",");
   resetFlagsMemoryCache();
 };
-const BOTH = [DOCS_SUGGESTING_FLAG, DOCS_IMAGES_FLAG];
+const BOTH = [DOCS_IMAGES_FLAG];
 
 async function mk(prefix: string): Promise<UserCtx> {
   const email = `${prefix}-${tag}@x.com`;
@@ -272,7 +270,7 @@ function imageElement(
 
 describe("edit_doc image blocks", () => {
   it("flag off: image ops are refused, nothing applied", async () => {
-    setFlags(DOCS_SUGGESTING_FLAG, `${DOCS_IMAGES_FLAG}=false`);
+    setFlags(`${DOCS_IMAGES_FLAG}=false`);
     const { id, stub } = await mkDoc();
     for (const suggest of [false, true]) {
       const r = await postOps(id, {
@@ -392,15 +390,8 @@ describe("image upload roles", () => {
     expect([403, 404]).toContain((await upload(viewer, id)).status);
   });
 
-  it("a commenter cannot upload when Suggesting is off", async () => {
-    setFlags(DOCS_IMAGES_FLAG, `${DOCS_SUGGESTING_FLAG}=false`);
-    const { id } = await mkDoc();
-    expect((await upload(owner, id)).status).toBe(201);
-    expect([403, 404]).toContain((await upload(commenter, id)).status);
-  });
-
   it("docs.images off: upload is a 404 for everyone", async () => {
-    setFlags(DOCS_SUGGESTING_FLAG, `${DOCS_IMAGES_FLAG}=false`);
+    setFlags(`${DOCS_IMAGES_FLAG}=false`);
     const { id } = await mkDoc();
     expect((await upload(owner, id)).status).toBe(404);
     expect((await upload(commenter, id)).status).toBe(404);
@@ -477,7 +468,7 @@ describe("room: a commenter's image changes", () => {
     setFlags(...BOTH);
     const { id, stub } = await mkDoc();
     const imageId = await uploaded(commenter, id);
-    setFlags(DOCS_SUGGESTING_FLAG, `${DOCS_IMAGES_FLAG}=false`);
+    setFlags(`${DOCS_IMAGES_FLAG}=false`);
     const ws = await connectRoom(stub, {
       actor: `u:${commenter.userId}`,
       role: "suggest",

@@ -17,8 +17,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { HttpResponse, http } from "msw";
+import { HttpResponse, http, ws } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../src/api/client";
 import { PresenterConsole } from "../src/viewer/PresenterConsole";
 import { connectSlidesPresenterChannel } from "../src/viewer/slides";
 import { SlidesFilmstrip } from "../src/viewer/slides/SlidesFilmstrip";
@@ -87,6 +88,7 @@ const SAMPLE_MANIFEST: SlidesManifest = {
 
 function setupSlidesMock(opts: {
   slidesEnabled?: boolean;
+  livePresent?: boolean;
   manualEdit?: boolean;
   access?: "owner" | "editor" | "commenter" | "viewer";
   role?: "owner" | "admin" | "member" | "guest";
@@ -166,6 +168,7 @@ function setupSlidesMock(opts: {
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           "slides.enabled": slidesEnabled,
+          "slides.live_present": opts.livePresent ?? false,
           [SLIDES_MANUAL_EDIT_FLAG]: manualEdit,
         },
       }),
@@ -1501,21 +1504,25 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     fireEvent.click(addBtn);
     await waitFor(() => expect(mock.savedPayloads).toHaveLength(1));
 
-    // Simulate iframe reporting slide state (4 slides after add) so Present button appears.
-    const iframe = document.querySelector(
-      "iframe.oa-vframe",
-    ) as HTMLIFrameElement | null;
-    expect(iframe).not.toBeNull();
+    // The save request can precede the v2 frame swap. Report the four slides
+    // only from the saved frame, using the nonce assigned to that load.
     const { frameLoad } = await import("../src/viewer/frame");
-    await waitFor(() =>
-      expect(frameLoad(iframe as HTMLIFrameElement)).not.toBeNull(),
+    const { iframe, nonce } = await waitFor(
+      () => {
+        const frame =
+          document.querySelector<HTMLIFrameElement>("iframe.oa-vframe");
+        const load = frame && frameLoad(frame);
+        if (!frame?.contentWindow || !load || !frame.src.includes("/v2/__view"))
+          throw Error("Waiting for the saved deck frame");
+        return { iframe: frame, nonce: load.nonce };
+      },
+      { timeout: FIRST_LOAD_MS },
     );
-    const nonce = frameLoad(iframe as HTMLIFrameElement)?.nonce;
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
           origin: "null",
-          source: iframe?.contentWindow ?? null,
+          source: iframe.contentWindow,
           data: {
             oa: 1,
             type: "slides.state",
@@ -1575,7 +1582,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
 
     // Opening the console before the player finishes loading must
     // request the live state on load without changing the slide.
-    if (!iframe?.contentWindow) throw Error("Missing deck");
+    if (!iframe.contentWindow) throw Error("Missing deck");
     const post = vi.spyOn(iframe.contentWindow, "postMessage");
     fireEvent.load(iframe);
     expect(post).toHaveBeenCalledWith(
@@ -2451,5 +2458,187 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     );
     expect(mock.getManifest().slides[0]?.title).toBe("Updated Manifest Title");
     unmount();
+  });
+});
+
+async function reportFirstSlide(selector: string) {
+  const { frameLoad } = await import("../src/viewer/frame");
+  const iframe = await waitFor(() => {
+    const el = document.querySelector<HTMLIFrameElement>(selector);
+    if (!el || !frameLoad(el)) throw Error("Waiting for slides");
+    return el;
+  });
+  fireEvent.load(iframe);
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: iframe.contentWindow,
+        origin: "null",
+        data: {
+          oa: 1,
+          type: "slides.state",
+          protocol: 1,
+          nonce: frameLoad(iframe)?.nonce,
+          index: 0,
+          count: 3,
+          step: 0,
+          steps: 0,
+        },
+      }),
+    );
+  });
+}
+
+describe("Live presentation gates (#5256)", () => {
+  it.each([
+    ["owner", false],
+    ["viewer", true],
+    ["owner", true],
+  ] as const)("checks %s with rollout %s", async (access, livePresent) => {
+    setupSlidesMock({ access, livePresent, manualEdit: false });
+    mount(`/a/${SLIDE_DECK_ID}${livePresent ? "" : "?live=1"}`);
+    await screen.findByRole(
+      "heading",
+      { name: "The Invisible Architecture of Color" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await reportFirstSlide("iframe.oa-vframe");
+    fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+    await screen.findByText("Exit presentation");
+    expect(!!screen.queryByText(/Go live/)).toBe(
+      livePresent && access === "owner",
+    );
+    expect(document.querySelector(".live-banner,.live-stage")).toBeNull();
+  });
+});
+
+describe("Live session lifecycle (#5272)", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const initial = {
+    active: true,
+    sessionId: "live",
+    version: 1,
+    index: 0,
+    step: 0,
+    blank: false,
+    presenterName: "Ada",
+    viewerCount: 3,
+    updatedAt: 10,
+    startedAt: 10,
+  };
+  it("keeps the editor workspace out of an owner's live audience tab", async () => {
+    setupSlidesMock({ livePresent: true, access: "owner", manualEdit: true });
+    mount(`/a/${SLIDE_DECK_ID}?live=1`);
+    await screen.findByTitle("Live slides", {}, { timeout: FIRST_LOAD_MS });
+    expect(
+      document.querySelector(
+        ".oa-viewer,.oa-slides-workspace,.oa-slide-controls,.oa-vframe,[data-slides-filmstrip],[data-slides-floating-bar],[data-slides-notes-drawer],[data-inline-edit-banner]",
+      ),
+    ).toBeNull();
+  });
+  it("keeps the controller and heartbeat after Escape and stops on End live", async () => {
+    setupSlidesMock({ livePresent: true, access: "owner", manualEdit: false });
+    mount(`/a/${SLIDE_DECK_ID}`);
+    await screen.findByRole(
+      "heading",
+      { name: "The Invisible Architecture of Color" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await reportFirstSlide("iframe.oa-vframe");
+    fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+    const send = vi
+      .spyOn(api, "send")
+      .mockResolvedValue({ presentation: initial });
+    const start = await screen.findByText(/Go live/);
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(start);
+    });
+    const session = screen.getByLabelText("Live · 3 watching");
+    fireEvent.click(session);
+    expect(screen.getByLabelText("End live")).toBeEnabled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(session).toHaveAttribute("aria-expanded", "false");
+    expect(session).toHaveFocus();
+    expect(document.querySelector("[data-presenting]")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(session);
+    expect(document.querySelector("[data-presenting],.live-banner")).toBeNull();
+    expect(screen.getByLabelText("Copy live link")).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect(send.mock.calls.at(-1)?.[2]).toEqual({
+      action: "heartbeat",
+      sessionId: "live",
+      expectedVersion: 1,
+    });
+    send.mockResolvedValueOnce({ presentation: null });
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("End live"));
+    });
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ action: "end" });
+    expect(screen.queryByLabelText("End live")).toBeNull();
+  });
+  it("receives counts, takeover and end through the console's own events socket", async () => {
+    setupSlidesMock({ livePresent: true, access: "owner" });
+    const closed = vi.fn();
+    const link = ws.link(`*/api/v1/artifacts/${SLIDE_DECK_ID}/events`);
+    server.use(
+      link.addEventListener("connection", ({ client }) => {
+        client.addEventListener("close", closed);
+        client.send(JSON.stringify({ type: "hello", version: 1 }));
+        client.send(
+          JSON.stringify({ type: "live_presentation", presentation: initial }),
+        );
+      }),
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const view = render(
+      <QueryClientProvider client={qc}>
+        <PresenterConsole
+          id={SLIDE_DECK_ID}
+          version={1}
+          session={"x".repeat(24)}
+        />
+      </QueryClientProvider>,
+    );
+    await screen.findByText(
+      "Live · 3 watching",
+      {},
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(view.container.querySelector(".pr-dock,details,summary")).toBeNull();
+    expect(screen.getByText("Speaker notes (editor only)")).toBeVisible();
+    await reportFirstSlide('iframe[title="Current slide preview"]');
+    const take = screen.getByText("Take control here");
+    await waitFor(() => expect(take).toBeEnabled());
+    const send = vi
+      .spyOn(api, "send")
+      .mockResolvedValue({ presentation: { ...initial, version: 2 } });
+    fireEvent.click(take);
+    await waitFor(() =>
+      expect(screen.getByLabelText("End live")).toBeEnabled(),
+    );
+    function emit(version: number, active = true) {
+      link.broadcast(
+        JSON.stringify({
+          type: "live_presentation",
+          presentation: { ...initial, viewerCount: 9, version, active },
+        }),
+      );
+    }
+    emit(2);
+    await screen.findByText("Live · 9 watching");
+    expect(screen.getByLabelText("End live")).toBeEnabled();
+    emit(3);
+    await screen.findByText("Take control here");
+    expect(screen.queryByLabelText("End live")).toBeNull();
+    emit(4, false);
+    await screen.findByText(/Go live/);
+    expect(send).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
   });
 });

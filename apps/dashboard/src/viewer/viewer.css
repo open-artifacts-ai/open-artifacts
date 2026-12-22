@@ -296,16 +296,21 @@
 .oa-fsbar .oa-opencomment {
   font-size: var(--oa-text-xs);
 }
-/* Touch: 44px tap targets. */
+/* Touch: 44px tap targets around the compact 32px bar without inflating the face. */
 @media (pointer: coarse) {
-  .oa-fsbar {
-    height: 44px;
-  }
   .oa-fsx,
   .oa-fsbar .oa-fscomments,
   .oa-fsbar .oa-opencomment,
   .oa-fsbar .oa-lpill {
     min-width: 44px;
+  }
+  .oa-fsx::after,
+  .oa-fsbar .oa-fscomments::after,
+  .oa-fsbar .oa-opencomment::after,
+  .oa-fsbar .oa-lpill::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
   }
 }
 @media print {
@@ -1263,8 +1268,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-doc-img-fit {
     width: 100%;
   }
-  /* Compact image action sheet (#4400 DoR): above the floating bar and the
-     keyboard, 36-44px touch targets, never clipped at 390px. */
+  /* Compact image action sheet (#4400 DoR, #5589): 28px faces with 44px
+     transparent vertical hit targets, never clipped at 390px. */
   .oa-doc-img-tb-wrap {
     position: fixed;
     left: 8px;
@@ -1278,21 +1283,42 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     width: 100%;
     justify-content: space-between;
     flex-wrap: nowrap;
-    overflow-x: auto;
+    overflow: visible;
     padding: 4px;
     gap: 2px;
   }
   .oa-doc-img-tb-btn {
+    position: relative;
     flex: 1 1 auto;
     justify-content: center;
-    min-height: 40px;
-    min-width: 40px;
-    padding: 0 10px;
-    font-size: 13px;
+    height: 28px;
+    min-height: 28px;
+    min-width: 28px;
+    padding: 0 8px;
+    font-size: 12.5px;
   }
-  .oa-doc-img-btn,
+  .oa-doc-img-tb-btn::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28, -8px) 0;
+  }
+  .oa-doc-img-btn {
+    position: relative;
+    height: 28px;
+    min-height: 28px;
+  }
+  .oa-doc-img-btn::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-doc-img-tb-btn:disabled::after,
+  .oa-doc-img-btn:disabled::after {
+    pointer-events: none;
+  }
   .oa-doc-img-alt-input {
-    min-height: 40px;
+    min-height: 36px;
+    font-size: max(16px, 1rem);
   }
   .oa-doc-img-handle {
     width: 14px;
@@ -1698,7 +1724,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     /* Under the side panel's sheet (z-index 10 below 960px), which covers
        the doc while it is open; above the doc itself. */
     z-index: 9;
-    padding: 4px 12px calc(4px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid var(--oa-border);
     border-bottom: 0;
     background: var(--oa-bg);
@@ -1739,7 +1765,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
       calc(var(--oa-vv-top, 0px) + env(safe-area-inset-top, 0px))
     );
     bottom: auto;
-    padding: 4px 12px;
+    padding: 8px 12px;
     border-top: 0;
     border-bottom: 1px solid var(--oa-border);
   }
@@ -1755,12 +1781,21 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
   /* The keyboard covers the home indicator: no inset under the bar. */
   .oa-doc-toolbar[data-keyboard] {
-    padding-bottom: 4px;
+    padding-bottom: 8px;
   }
-  /* 44px touch targets. */
+  /* 28px visual faces with 44px vertical touch targets inside the 44px bar. */
   .oa-doc-toolbar button {
-    width: 44px;
-    height: 44px;
+    position: relative;
+    width: 28px;
+    height: 28px;
+  }
+  .oa-doc-toolbar button::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28, -8px) 0;
+  }
+  .oa-doc-toolbar button:disabled::after {
+    pointer-events: none;
   }
   /* No keyboard: no bar, and the doc has the full height. */
   .oa-doc-toolbar[data-hidden] {
@@ -1835,36 +1870,147 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 .oa-slide-controls {
+  container-type: inline-size;
   flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--oa-space-2);
-  padding: 6px var(--oa-space-3);
-  padding-bottom: max(6px, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--oa-divider);
+  padding-bottom: env(safe-area-inset-bottom);
   background: var(--oa-chrome);
-  font-size: var(--oa-text-sm);
+  color: var(--oa-text);
 }
-
-.oa-slide-controls [aria-disabled="true"] {
-  opacity: 0.5;
-  cursor: default;
+.oa-slide-controls > .oa-live :is(.handoff-strip, .sc-group),
+.oa-slide-end,
+.oa-slide-problem {
+  padding: 10px 16px;
+  margin: 0;
+  font-size: 13px;
 }
-
-.oa-slide-position {
-  color: var(--oa-text-muted);
-  font-size: var(--oa-text-xs);
+.oa-slide-controls > .oa-live .handoff-strip {
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  border: 0;
+  justify-content: flex-start;
+}
+.oa-slide-controls > .oa-live {
+  background: var(--oa-surface);
+}
+.oa-slide-row {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 4px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--oa-divider);
+  font: 500 12px system-ui;
   font-variant-numeric: tabular-nums;
 }
-
-.oa-slide-problem {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--oa-text-2);
-  font-size: var(--oa-text-xs);
+.oa-slide-row .push {
+  margin-left: auto;
 }
-
+.oa-slide-row button {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  padding: 0;
+  border: none;
+  min-height: 28px;
+  cursor: pointer;
+  color: inherit;
+  font: 500 13px system-ui;
+}
+.oa-slide-row button:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -1px;
+  border-radius: 6px;
+}
+.oa-slide-row button:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.42;
+  cursor: default;
+}
+.oa-slide-row button > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+}
+.oa-slide-row button:hover > span {
+  background: var(--oa-bg);
+}
+.oa-slide-row button.ink > span {
+  background: var(--oa-text);
+  color: var(--oa-surface);
+}
+.oa-slide-row .ink:hover > span {
+  opacity: 0.88;
+}
+.oa-slide-row svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.oa-slide-row i {
+  font-style: normal;
+}
+.oa-slide-row .light {
+  width: 7px;
+  height: 7px;
+  background: #d64538;
+  border-radius: 50%;
+}
+.oa-slide-row output {
+  flex-shrink: 0;
+  margin: 0 6px;
+  color: var(--oa-text-2);
+}
+.oa-slide-row b {
+  display: none;
+  font-weight: inherit;
+}
+@container (max-width: 850px) {
+  .oa-slide-row :is(.alt, .navkey, .broadcast, .ink:has(b)) i,
+  .oa-slide-row output span {
+    display: none;
+  }
+  .oa-slide-row b {
+    display: inline;
+  }
+  .oa-slide-row button:not(.ink) > span {
+    padding: 0 5px;
+  }
+  .oa-slide-row {
+    gap: 0;
+    padding: 0 6px;
+  }
+  .oa-slide-row button {
+    min-width: 44px;
+    height: 44px;
+  }
+  .oa-slide-row output {
+    margin: 0 3px;
+  }
+}
+@container (max-width: 379px) {
+  .oa-slide-row .extra :is(i, b) {
+    display: none;
+  }
+  .oa-slide-row {
+    padding: 0 2px;
+  }
+}
+.oa-slide-row[data-tight="secondary"] button:not(.ink) i,
+.oa-slide-row[data-tight="all"] :is(i, button b) {
+  display: none;
+}
+@media (pointer: coarse) {
+  .oa-slide-row button {
+    min-width: 44px;
+    height: 44px;
+  }
+  .oa-slide-row {
+    padding-block: 0;
+  }
+}
 .oa-slide-reader {
   flex: 1;
   min-height: 0;
@@ -1924,33 +2070,19 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-viewer[data-presenting] .oa-slide-controls {
   position: relative;
   z-index: 2;
-  justify-content: center;
-  border: 0;
-  background: rgb(12 17 20 / 0.9);
-  color: #fff;
+  --oa-text: #e9ebee;
+  --oa-surface: #1c1f23;
+  --oa-chrome: #17191d;
+  --oa-divider: #3b414a;
+  --oa-text-2: #b7bdc6;
+  --oa-accent: #92abff;
+  --oa-bg: #131518;
 }
 
 /* The presenter window owns navigation while connected. Keep the audience
    projection free of controls and give the canvas the entire viewport. */
 .oa-viewer[data-presenter-connected] .oa-slide-controls {
   display: none;
-}
-
-.oa-viewer[data-presenting] .oa-slide-position,
-.oa-viewer[data-presenting] .oa-slide-end,
-.oa-viewer[data-presenting] .oa-slide-problem {
-  color: #fff;
-}
-
-.oa-viewer[data-presenting] .oa-slide-controls button {
-  color: #fff;
-  border-color: rgb(255 255 255 / 0.55);
-  background: rgb(255 255 255 / 0.12);
-}
-
-.oa-viewer[data-presenting] .oa-slide-controls button:focus-visible {
-  outline: 3px solid #fff;
-  outline-offset: 2px;
 }
 
 .oa-slide-blank {
@@ -1961,12 +2093,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 .oa-slide-blank[data-color="white"] {
   background: #fff;
-}
-
-@media (max-width: 600px) {
-  .oa-viewer[data-presenting] .oa-slide-controls {
-    justify-content: space-between;
-  }
 }
 
 .oa-print-hint,
@@ -2456,8 +2582,18 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     padding: 0 7px;
   }
   .oa-sug-actions .oa-sug-btn {
-    min-height: 40px;
+    position: relative;
+    height: 28px;
+    min-height: 28px;
     flex: 1;
+  }
+  .oa-sug-actions .oa-sug-btn::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-sug-actions .oa-sug-btn:disabled::after {
+    pointer-events: none;
   }
 }
 
@@ -2982,6 +3118,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     padding-bottom: 6px;
   }
   .oa-float-pill {
+    overflow: visible;
     padding: 4px 4px;
     gap: 1px;
   }
@@ -2992,30 +3129,89 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     margin: 0 2px;
   }
   .oa-fb-btn {
-    min-height: 40px;
-    min-width: 40px;
+    position: relative;
+    height: 28px;
+    min-height: 28px;
+    min-width: 28px;
     padding: 0 4px;
   }
+  .oa-fb-btn::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28, -8px) 0;
+  }
   .oa-ask-trigger {
-    min-height: 40px;
+    position: relative;
+    height: 28px;
+    min-height: 28px;
     padding: 0 9px;
     gap: 4px;
   }
-  .oa-ask-input {
-    height: 40px;
-    font-size: 14px;
+  .oa-ask-trigger::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-ask-composer {
+    gap: 13px;
   }
   .oa-ask-send {
-    min-height: 40px;
+    position: relative;
+    height: 28px;
+    min-height: 28px;
     padding: 0 12px;
   }
+  .oa-ask-send::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
   .oa-ask-target {
-    min-height: 32px;
+    position: relative;
+    height: 28px;
+    min-height: 28px;
+  }
+  .oa-ask-target::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-starter-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-block: 8px;
+    margin-block: -4px;
+  }
+  .oa-starter-row::-webkit-scrollbar {
+    display: none;
   }
   .oa-starter-chip {
-    min-height: 36px;
+    position: relative;
+    flex: none;
+    height: 28px;
+    min-height: 28px;
+    padding: 0 10px;
     display: inline-flex;
     align-items: center;
+  }
+  .oa-starter-chip::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-fb-btn:disabled::after,
+  .oa-ask-trigger:disabled::after,
+  .oa-ask-send:disabled::after,
+  .oa-ask-target:disabled::after,
+  .oa-starter-chip:disabled::after {
+    pointer-events: none;
+  }
+}
+
+@media (max-width: 350px) {
+  .oa-float-pill {
+    overflow-x: auto;
   }
 }
 
@@ -3497,8 +3693,18 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     padding: 8px 12px;
   }
   .oa-chip-btn {
-    min-height: 36px;
+    position: relative;
+    height: 28px;
+    min-height: 28px;
     padding: 0 10px;
+  }
+  .oa-chip-btn::after {
+    content: "";
+    position: absolute;
+    inset: var(--oa-touch-inset-28-bordered, -9px) 0;
+  }
+  .oa-chip-btn:disabled::after {
+    pointer-events: none;
   }
   .oa-chip-date-input {
     height: 36px;
@@ -5129,16 +5335,27 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   font-weight: 600;
 }
 .oa-design-step-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 40px;
-  min-height: 40px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: inherit;
   cursor: pointer;
+}
+.oa-design-step-btn::after {
+  content: "";
+  position: absolute;
+  inset: var(--oa-touch-inset-28, -8px) -4px;
+}
+.oa-design-step-btn:disabled::after {
+  pointer-events: none;
 }
 .oa-design-step-btn:disabled {
   opacity: 0.4;
@@ -5161,8 +5378,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   font-weight: 600;
 }
 .oa-design-done-btn {
-  min-height: 40px;
-  padding: 0 14px;
+  position: relative;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 12px;
   border: 0;
   border-radius: 8px;
   background: var(--oa-accent);
@@ -5170,6 +5389,14 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+.oa-design-done-btn::after {
+  content: "";
+  position: absolute;
+  inset: var(--oa-touch-inset-28, -8px) 0;
+}
+.oa-design-done-btn:disabled::after {
+  pointer-events: none;
 }
 
 /* Edit source for one HTML Artboard (#4539, DoR state 4). */

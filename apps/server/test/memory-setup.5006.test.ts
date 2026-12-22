@@ -42,6 +42,14 @@ function expectRecall(text: string) {
   );
 }
 
+/** #5661: instructions describe the tools; /skill.md keeps the recall habit. */
+function expectSummary(text: string) {
+  expect(text).toContain("notes for the active project");
+  expect(text).toContain("/memory/mcp covers only private sealed notes");
+  expect(text).not.toContain("At session start");
+  expect(text).not.toContain("Before asking the user");
+}
+
 describe.each(["", "1"])("Private Memory setup (HOSTED=%s)", (HOSTED) => {
   const instance = (enabled: boolean) =>
     E({
@@ -137,22 +145,21 @@ describe.each(["", "1"])("Private Memory setup (HOSTED=%s)", (HOSTED) => {
         const skill = (doc.contents[0] as { text: string }).text;
         expect(skill).toBe(await (await get("/skill.md", enabled)).text());
         if (enabled) {
-          expectRecall(instructions);
+          expectSummary(instructions);
           expectRecall(skill);
-          expect(instructions).toContain(
-            "Only confirm a save after it succeeds.",
-          );
           expect(skill).toContain(`${origin}/memory/mcp`);
         } else {
           expect(instructions).not.toMatch(memoryWords);
           expect(skill).not.toMatch(memoryWords);
         }
         const { tools } = await main.listTools();
-        expect(
-          tools.find((t) => t.name === "memory_search")?.description,
-        ).toContain(
-          "accessible pages, threads, past decisions and your private notes by meaning and keywords even without /memory/mcp",
-        );
+        const search = tools.find((t) => t.name === "memory_search");
+        // #5661: tools/list leaves it out while memory is off.
+        if (enabled)
+          expect(search?.description).toContain(
+            "accessible pages, threads, past decisions and your private notes by meaning and keywords even without /memory/mcp",
+          );
+        else expect(search).toBeUndefined();
         const names = tools.map((t) => t.name);
         expect(names).not.toContain("load_memory");
         expect(names).not.toContain("save_memory");
@@ -166,18 +173,16 @@ describe.each(["", "1"])("Private Memory setup (HOSTED=%s)", (HOSTED) => {
     });
     try {
       expect(memory.getServerVersion()?.name).toBe("open-artifacts-memory");
-      expectRecall(memory.getInstructions() ?? "");
+      expectSummary(memory.getInstructions() ?? "");
       const descriptions = new Map(
         (await memory.listTools()).tools.map((t) => [t.name, t.description]),
       );
       expect(descriptions.get("memory_search")).toContain(
         "searches only your owner's private sealed",
       );
-      expect(descriptions.get("load_memory")).toContain(
-        "once for the active project",
-      );
+      expect(descriptions.get("load_memory")).toContain("for a project");
       expect(descriptions.get("save_memory")).toContain(
-        "On `similar_exists`, update",
+        "similar_exists (a close match to update)",
       );
       const loaded = await tool(memory, "load_memory", {});
       expect(loaded.isError).not.toBe(true);

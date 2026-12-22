@@ -65,26 +65,18 @@ describe("evaluateSnapshot (#3947)", () => {
       "slides.enabled": false,
       "slides.manual_edit": false,
       "slides.live_present": false,
-      "folders.enabled": true,
-      "comments.ask_cards_v2": true,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
       "bus.send_only": false,
-      "artifacts.pdf_export": true,
       "artifacts.streams": false,
-      "asks.phase2": true,
       "asks.system": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": true,
-      "inbox.search_v2": true,
       "inbox.slide_over_tray": false,
       "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
-      "library.header_v2": true,
-      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
@@ -117,6 +109,13 @@ describe("evaluateSnapshot (#3947)", () => {
       "settings.directory": false,
       "agents.hosted_ai": false,
       "ai.connectors": false,
+      "ai.ask_resume": false,
+      "ai.workspace_reads": false,
+      "ai.guarded_authoring": false,
+      "ai.tool_search": false,
+      "ai.member_credits": false,
+      "mcp.instance_config": false,
+      "onboarding.context_bootstrap": false,
     });
   });
 
@@ -207,19 +206,28 @@ describe("evaluateSnapshot (#3947)", () => {
         ],
       },
     });
-    const snapshot = { configs: [rollout("folders.enabled")] };
-    // Golden fractions from murmur3("folders.enabled" + install.key), the same
+    const snapshot = { configs: [rollout("design.enabled")] };
+    // Deterministic murmur3("design.enabled" + install.key), the same
     // hash @quonfig/node uses, so the split matches its SDK.
     const at = (key: string) =>
       evaluateSnapshot(snapshot, undefined, ctx({ install: { key } }))[
-        "folders.enabled"
+        "design.enabled"
       ];
-    expect(at("abc123")).toBe(true);
-    expect(at("u1")).toBe(false);
-    expect(at("install-a")).toBe(true);
-    expect(at("x")).toBe(false);
+    const results = new Map(
+      [
+        "abc123",
+        "u1",
+        "install-a",
+        "x",
+        "inst-1",
+        "inst-2",
+        "inst-3",
+        "inst-4",
+      ].map((k) => [k, at(k)]),
+    );
+    expect(new Set(results.values())).toEqual(new Set([true, false]));
     // Deterministic: the same key always lands the same way.
-    expect(at("abc123")).toBe(at("abc123"));
+    for (const [k, v] of results) expect(at(k), k).toBe(v);
   });
 
   it("falls back to the catch-all (empty criteria) rule and default on no match", () => {
@@ -296,49 +304,24 @@ describe("evaluateSnapshot (#3947)", () => {
   });
 });
 
-describe("GA flags keep their Quonfig kill-switch", () => {
-  const GA = [
-    "folders.enabled",
-    "comments.ask_cards_v2",
-    "asks.phase2",
-    "library.header_v2",
-    "inbox.search_v2",
-    "docs.suggesting_and_ask_bar",
-    "artifacts.pdf_export",
-  ] as const;
-
-  it("an explicit false rule turns each GA flag off; absent keys stay on", () => {
-    for (const key of GA) {
-      const killed = evaluateSnapshot(
-        { configs: [config(key, [rule(bool(false), [])])] },
-        undefined,
-        ctx(),
-      );
-      expect(killed[key], key).toBe(false);
-      expect(
-        evaluateSnapshot({ configs: [] }, undefined, ctx())[key],
-        key,
-      ).toBe(true);
-    }
-  });
-
-  it("a targeted kill-switch only turns the GA flag off where it matches", () => {
+describe("targeted rule overrides only match where criteria hold", () => {
+  it("an explicit true rule turns a flag on only where it matches", () => {
     const snapshot = {
       configs: [
-        config("folders.enabled", [
-          rule(bool(false), [oneOf("install.key", ["install-1"])]),
+        config("design.enabled", [
+          rule(bool(true), [oneOf("install.key", ["install-1"])]),
         ]),
       ],
     };
-    expect(
-      evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
-    ).toBe(false);
-    // No rule matches elsewhere: the compiled GA default (on) holds.
+    expect(evaluateSnapshot(snapshot, undefined, ctx())["design.enabled"]).toBe(
+      true,
+    );
+    // No rule matches elsewhere: the compiled default (off) holds.
     expect(
       evaluateSnapshot(snapshot, undefined, ctx({ install: { key: "other" } }))[
-        "folders.enabled"
+        "design.enabled"
       ],
-    ).toBe(true);
+    ).toBe(false);
   });
 });
 

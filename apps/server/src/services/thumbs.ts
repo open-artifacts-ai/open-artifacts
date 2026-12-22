@@ -21,6 +21,11 @@ import { runtimeFlags } from "../flags/index.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { decodeBase64 } from "../util/base64.js";
+import {
+  BROWSER_COOLDOWN_MS,
+  browserPaused,
+  recordBrowserLimit,
+} from "./browser-budget.js";
 import { type Cdp, connectCdp, LaunchError } from "./cdp.js";
 
 // Server-side thumbnails (spec §6.9 stretch) through Browser Run, run from the
@@ -48,6 +53,7 @@ export const THUMB = {
   urlTtlSec: 60,
   /** Free plan: 1 new browser per 20 s per account; one launch per gap here. */
   launchGapMs: 20_000,
+  cooldownMs: BROWSER_COOLDOWN_MS,
 } as const;
 
 /** Server thumbnails run only with a BROWSER binding AND SERVER_THUMBNAILS "on". */
@@ -64,12 +70,12 @@ export type ThumbResult =
   | "stored"
   | "skipped"
   | "stopped"
+  | "cooldown"
   | "deferred"
   | "launch_failed"
   | "failed"
   | "too_large";
 
-const STOP_KEY = "browser_stop";
 const SLOT_KEY = "browser_slot";
 const PREVIEW_STOP = "design_preview_stop";
 const PREVIEW_SLOT = "design_preview_slot";
@@ -78,11 +84,6 @@ const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const thumbKey = (id: string) => `thumbs/${id}.webp`;
 
 class TimeoutError extends Error {}
-
-/** Browser Run's 429 (status or text) or its daily "time limit exceeded": stop for the UTC day. */
-const isBudgetError = (e: unknown) =>
-  (e as { status?: unknown })?.status === 429 ||
-  /\b429\b|time limit exceeded/i.test(String((e as Error)?.message ?? e));
 
 /**
  * Per format, the page's own "rendered" signal: renderer pages set
@@ -314,13 +315,9 @@ export async function captureThumbnail(
         )
       )?.bytes ?? null;
   } catch (e) {
-    const stopped = isBudgetError(e);
-    if (stopped) await stopBrowserForToday(env, now);
-    const result: ThumbResult = stopped
-      ? "stopped"
-      : e instanceof LaunchError
-        ? "launch_failed"
-        : "failed";
+    const stopped = await recordBrowserLimit(env, "browser", now, e);
+    const result: ThumbResult =
+      stopped ?? (e instanceof LaunchError ? "launch_failed" : "failed");
     logError(`thumbnail_${result}`, e, { artifactId: id, version });
     return result;
   }
@@ -331,23 +328,10 @@ export async function captureThumbnail(
     : "skipped";
 }
 
-async function stopBrowserForToday(env: Env, now: number) {
-  await env.DB.prepare(
-    `insert into counters (key, n, day) values (?1, 1, ?2)
-     on conflict (key) do update set n = 1, day = excluded.day`,
-  )
-    .bind(STOP_KEY, utcDay(now))
-    .run();
-}
-
 async function reserveBrowser(env: Env, now: number) {
   const day = utcDay(now);
-  const stop = await env.DB.prepare(
-    "select 1 x from counters where key = ? and day = ?",
-  )
-    .bind(STOP_KEY, day)
-    .first();
-  if (stop) return { status: "stopped" } as const;
+  const stop = await browserPaused(env, "browser", now);
+  if (stop) return { status: stop } as const;
   const slot = await env.DB.prepare(
     `insert into counters (key, n, day) select ?1, ?2, ?3
      where coalesce((select n from counters where key=?5),0)<=?2-?4
@@ -394,7 +378,7 @@ async function reserveDesignPreview(env: Env, userId: string, now: number) {
     env.DB.prepare(
       `insert into counters(key,n,day)
        select ?1,1,?2 where
-         not exists(select 1 from counters where key=?3 and day=?2)
+         not exists(select 1 from counters where (key=?3 and day=?2) or (key='design_preview_cooldown' and n>?10))
          and coalesce((select case when day=?2 then n else 0 end from counters where key=?4),0)<?5
          and coalesce((select n from counters where key=?6),0)<=?7
          and coalesce((select n from counters where key=?9),0)<=?7
@@ -410,6 +394,7 @@ async function reserveDesignPreview(env: Env, userId: string, now: number) {
       now - THUMB.launchGapMs,
       DESIGN_PREVIEW_LIMITS.perUserPerDay,
       SLOT_KEY,
+      now,
     ),
     env.DB.prepare(
       `insert into counters(key,n,day) select ?,1,? where changes()=1
@@ -483,15 +468,10 @@ export async function captureDesignBoard(
     if (result?.geometry)
       return { bytes: result.bytes, geometry: result.geometry };
   } catch (e) {
-    if (isBudgetError(e)) {
-      await env.DB.prepare(
-        "insert into counters(key,n,day) values(?,1,?) on conflict(key) do update set n=1,day=excluded.day",
-      )
-        .bind(PREVIEW_STOP, utcDay(now))
-        .run();
+    if (await recordBrowserLimit(env, "design_preview", now, e)) {
       throw new ApiError(
         "rate_limited",
-        "The browser rendering budget is exhausted for today (UTC).",
+        "Browser rendering is rate limited. Please try again later.",
       );
     }
     logError("design_preview_failed", e, { artifactId: id, version });

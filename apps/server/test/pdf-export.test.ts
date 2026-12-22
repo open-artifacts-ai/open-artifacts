@@ -1,15 +1,23 @@
 import { env } from "cloudflare:workers";
 import {
+  AUTH,
   DESIGN_CREATE_PATH,
   DesignCommitSchema,
+  HOSTED_AI_DEFAULT_MODEL,
   type Member,
   newId,
   R,
 } from "@oa/shared";
 import { PDFDocument } from "pdf-lib";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { assistant } from "../src/ai/assistant-stub.js";
+import { hostedAiAgentAttr } from "../src/ai/identity.js";
+import { TurnImages } from "../src/ai/images.js";
+import { executeMcpRead } from "../src/ai/mcp-reads.js";
+import { turnCatalog } from "../src/ai/tool-routing.js";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { contentApp } from "../src/content/app.js";
 import { PRINT_STYLE_TAG } from "../src/content/inject.js";
 import {
@@ -33,8 +41,14 @@ import {
   getSignatureCertificate,
   signSignatureRequest,
 } from "../src/esigning/service.js";
+import { runtimeFlags } from "../src/flags/index.js";
 import { createServer } from "../src/mcp/server.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
+import {
+  recordBrowserLimit,
+  reservePdfLaunch,
+} from "../src/services/browser-budget.js";
 import { createSealedFolder } from "../src/services/folders.js";
 import {
   COMPLETION_ATTACHMENT_BYTES,
@@ -62,13 +76,6 @@ let otherCookie: string;
 
 const envFlagOn = (extra: Partial<Env> = {}): Env => ({
   ...(env as Env),
-  FLAG_OVERRIDES: "artifacts.pdf_export=true",
-  ...extra,
-});
-
-const envFlagOff = (extra: Partial<Env> = {}): Env => ({
-  ...(env as Env),
-  FLAG_OVERRIDES: "artifacts.pdf_export=false",
   ...extra,
 });
 
@@ -81,6 +88,7 @@ type FakeBrowserOpts = {
   offOriginRedirect?: string;
   /** Fail launch with status. */
   launchStatus?: number;
+  onLaunch?: () => Promise<void>;
   /** Extra paused requests to emit on the main session S1 during Page.navigate. */
   subresources?: Array<{
     requestId: string;
@@ -111,6 +119,7 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
     async fetch(input: RequestInfo | URL, init?: RequestInit) {
       const url = typeof input === "string" ? input : input.toString();
       if (url.endsWith("/v1/devtools/browser") && init?.method === "POST") {
+        await opts.onLaunch?.();
         if (opts.launchStatus) {
           return new Response("busy", { status: opts.launchStatus });
         }
@@ -354,7 +363,7 @@ beforeAll(async () => {
 });
 
 describe("auto-injected clean print CSS (#3996)", () => {
-  it("injects clean print CSS into served HTML artifacts when artifacts.pdf_export is on", async () => {
+  it("injects clean print CSS into served HTML artifacts", async () => {
     const pub = await publish(
       env as Env,
       owner,
@@ -384,31 +393,7 @@ describe("auto-injected clean print CSS (#3996)", () => {
     );
   });
 
-  it("does not inject print CSS when artifacts.pdf_export is off", async () => {
-    const pub = await publish(
-      envFlagOff(),
-      owner,
-      {
-        title: "Flag Off Report",
-        format: "html",
-        content:
-          "<!doctype html><html><head><title>Off</title></head><body><h1>Hi</h1></body></html>",
-      },
-      null,
-    );
-    const prefix = await signContentPrefix(envFlagOff(), pub.id, 1);
-    const r = await contentApp.fetch(
-      new Request(`http://content.localhost${prefix}__view`, {
-        headers: { "Sec-Fetch-Dest": "iframe" },
-      }),
-      envFlagOff(),
-    );
-    expect(r.status).toBe(200);
-    const html = await r.text();
-    expect(html).not.toContain("data-oa-print");
-  });
-
-  it("does not inject print CSS into raw file downloads (?dl=1) even when flag is on", async () => {
+  it("does not inject print CSS into raw file downloads (?dl=1)", async () => {
     const pub = await publish(
       env as Env,
       owner,
@@ -527,11 +512,11 @@ describe("PDF export capability token signing & verification (#3996)", () => {
   });
 });
 
-describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
+describe("PDF export REST + MCP + authz (#3996)", () => {
   it.each(["sample", "blank"] as const)(
     "keeps native %s Design outside the ordinary PDF entry renderer",
     async (template) => {
-      const flags = "artifacts.pdf_export=true,design.enabled=true";
+      const flags = "design.enabled=true";
       const created = await api(
         app,
         DESIGN_CREATE_PATH,
@@ -592,36 +577,6 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
       expect(fake.calls).toHaveLength(0);
     },
   );
-
-  it("fails closed when artifacts.pdf_export is false (404 on REST, clean error on MCP)", async () => {
-    const pub = await publish(
-      env as Env,
-      owner,
-      {
-        title: "Private Doc",
-        format: "html",
-        content: "<h1>Secret</h1>",
-        visibility: "private",
-      },
-      null,
-    );
-    const offEnv = envFlagOff();
-
-    const r = await api(
-      app,
-      R.artifactPdf(pub.id),
-      ownerCookie,
-      { method: "POST", body: {} },
-      offEnv,
-    );
-    expect(r.status).toBe(404);
-
-    const mcpRes = await callMcpTool(offEnv, owner, "download_pdf", {
-      id: pub.id,
-    });
-    expect(mcpRes.isError).toBe(true);
-    expect(mcpRes.content[0]?.text).toContain("not enabled");
-  });
 
   it("denies non-members and anonymous callers on private artifacts", async () => {
     const pub = await publish(
@@ -786,16 +741,6 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
       onEnv,
     );
     expect(rTampered.status).toBe(404);
-
-    // Turning off flag invalidates download URL (404)
-    const rFlagOff = await api(
-      app,
-      dlUrl.pathname + dlUrl.search,
-      null,
-      {},
-      envFlagOff({ BROWSER: fake.binding }),
-    );
-    expect(rFlagOff.status).toBe(404);
 
     // Soft-deleting the artifact invalidates the capability link immediately
     await softDelete(env as Env, owner, pub.id);
@@ -1269,7 +1214,40 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
   });
 });
 
+beforeEach(async () => {
+  await env.DB.prepare(
+    "delete from counters where key like 'browser_%' or key like 'signing_%'",
+  ).run();
+});
+
+it("limits concurrent tenant exports and isolates signing from the short and daily stops", async () => {
+  const e = envFlagOn({});
+  const now = Date.UTC(2026, 1, 1);
+  const attempts = await Promise.all(
+    Array.from({ length: 8 }, () => reservePdfLaunch(e, "browser", now)),
+  );
+  expect(attempts.filter(Boolean)).toHaveLength(4);
+  await recordBrowserLimit(e, "browser", now + 30_000, { status: 429 });
+  expect(await reservePdfLaunch(e, "browser", now + 60_000)).toBe(false);
+  expect(await reservePdfLaunch(e, "signing", now + 60_000)).toBe(true);
+  expect(await reservePdfLaunch(e, "browser", now + 90_000)).toBe(true);
+  await recordBrowserLimit(
+    e,
+    "browser",
+    now + 90_000,
+    new Error("daily quota exceeded"),
+  );
+  expect(await reservePdfLaunch(e, "browser", now + 180_000)).toBe(false);
+  expect(await reservePdfLaunch(e, "signing", now + 180_000)).toBe(true);
+  expect(await reservePdfLaunch(e, "browser", now + 86_400_000)).toBe(true);
+});
+
 it("delivers the immutable signed document and sealed certificate PDFs, retrying a failed completion without signing twice", async () => {
+  await env.DB.prepare(
+    "insert or replace into counters(key,n,day) values('browser_stop',1,?)",
+  )
+    .bind(new Date().toISOString().slice(0, 10))
+    .run();
   const page = await PDFDocument.create();
   page.addPage();
   const fake = makeFakeBrowser({ pdfData: await page.saveAsBase64() });
@@ -1475,7 +1453,12 @@ it.each([
   },
 );
 
-it("opens the shared browser budget circuit on a certificate launch 429 and blocks the next launch", async () => {
+it("keeps certificate cooldown independent of export stops", async () => {
+  await env.DB.prepare(
+    "insert or replace into counters(key,n,day) values('browser_stop',1,?)",
+  )
+    .bind(new Date().toISOString().slice(0, 10))
+    .run();
   const limited = makeFakeBrowser({ launchStatus: 429 });
   await expect(
     printCertificateHtml(
@@ -1483,12 +1466,221 @@ it("opens the shared browser budget circuit on a certificate launch 429 and bloc
       "<p>certificate</p>",
     ),
   ).rejects.toMatchObject({ code: "rate_limited" });
+  expect(
+    await env.DB.prepare(
+      "select n from counters where key='signing_cooldown'",
+    ).first(),
+  ).toBeTruthy();
   const fetch = vi.fn();
   await expect(
     printCertificateHtml(
       envFlagOn({ BROWSER: { fetch } as unknown as Fetcher }),
       "<p>retry</p>",
     ),
-  ).rejects.toThrow("budget exhausted");
+  ).rejects.toThrow("rate limited");
   expect(fetch).not.toHaveBeenCalled();
+});
+
+describe("Assistant private PDF delivery (#5429)", () => {
+  const flags =
+    "agents.hosted_ai=true,ai.tool_search=true,ai.workspace_reads=true";
+  it("isolates PDF selections, limits outstanding links and removes them on erasure", async () => {
+    const actor = await login(
+      `pdf-receipts-${newId().toLowerCase()}@example.com`,
+    );
+    const service = assistant(env, actor.userId);
+    const selection = {
+      artifactId: newId(),
+      version: 1,
+      epoch: 0,
+      format: "A4" as const,
+      landscape: false,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    expect(await service.rememberPdf(other.id, selection)).toBeNull();
+    expect(
+      await service.rememberPdf(actor.userId, {
+        ...selection,
+        expiresAt: new Date(0).toISOString(),
+      }),
+    ).toBeNull();
+    const id = await service.rememberPdf(actor.userId, selection);
+    if (!id) throw new Error("Missing PDF receipt");
+    expect(await service.lookupPdf(actor.userId, id)).toEqual(selection);
+    expect(await service.lookupPdf(owner.id, id)).toBeNull();
+    for (let i = 1; i < 32; i++)
+      expect(await service.rememberPdf(actor.userId, selection)).toBeTruthy();
+    expect(await service.rememberPdf(actor.userId, selection)).toBeNull();
+    expect(await service.lookupPdf(actor.userId, id)).toEqual(selection);
+    await service.eraseConnectors();
+    expect(await service.lookupPdf(actor.userId, id)).toBeNull();
+    expect(await service.rememberPdf(actor.userId, selection)).toBeNull();
+  });
+  it.each([false, true])(
+    "delivers a session-only attachment without returning a capability (hosted=%s)",
+    async (hosted) => {
+      const pub = await publish(
+        env as Env,
+        owner,
+        {
+          title: "Member export",
+          format: "html",
+          content: "<p>Ready</p>",
+          visibility: "private",
+        },
+        null,
+      );
+      await putShare(env as Env, owner, pub.id, {
+        email: other.email,
+        role: "viewer",
+      });
+      const fake = makeFakeBrowser();
+      const local = envFlagOn({
+        FLAG_OVERRIDES: flags,
+        HOSTED: hosted ? "1" : undefined,
+        PLAN: "paid",
+        BROWSER: fake.binding,
+      });
+      const ctx = {
+        env: local,
+        user: other,
+        caller: mintRequestCaller(callerOf(other)),
+        agent: hostedAiAgentAttr(),
+        images: new TurnImages(HOSTED_AI_DEFAULT_MODEL),
+        effects: {
+          postedComments: [],
+          published: [],
+          editedDocs: [],
+          savedMemories: 0,
+        },
+      };
+      const args = { id: pub.id, format: "A4", landscape: true };
+      const catalog = async (e: Env) =>
+        turnCatalog({ ...ctx, env: e }, await runtimeFlags(e, other), []);
+      expect((await catalog(local)).allowed.has("download_pdf")).toBe(true);
+      expect((await catalog(local)).inline.has("download_pdf")).toBe(false);
+      const result = await executeMcpRead(ctx, "download_pdf", args);
+      expect(result.ok).toBe(true);
+      const raw = String(result.output.content);
+      expect(raw).not.toMatch(/token=|pdf\\?\/download/);
+      const data = JSON.parse(raw.split("\n")[1] ?? "{}");
+      expect(data).toMatchObject({
+        artifactId: pub.id,
+        format: "A4",
+        landscape: true,
+        version: 1,
+      });
+      const url = new URL(data.url);
+      expect(url.search).toBe("");
+      expect(url.pathname).toMatch(/^\/api\/v1\/ai\/pdf\/[a-zA-Z0-9]{16}$/);
+      const read = (cookie: string | null, e = local) =>
+        api(app, url.pathname, cookie, {}, e);
+      const service = assistant(local, other.id);
+      const stored = await service.lookupPdf(
+        other.id,
+        url.pathname.split("/").at(-1) ?? "",
+      );
+      expect(stored).not.toHaveProperty("url");
+      if (!stored) throw new Error("Missing PDF selection");
+      const stale = await service.rememberPdf(other.id, {
+        ...stored,
+        epoch: stored.epoch + 1,
+      });
+      if (!stale) throw new Error("Missing stale selection");
+      expect(
+        (await api(app, R.aiPdf(stale), otherCookie, {}, local)).status,
+      ).toBe(404);
+      expect((await read(null)).status).toBe(401);
+      expect((await read(ownerCookie)).status).toBe(404);
+      for (const key of [
+        "ai.workspace_reads",
+        "agents.hosted_ai",
+        "ai.tool_search",
+      ]) {
+        const disabled = {
+          ...local,
+          FLAG_OVERRIDES: flags.replace(`${key}=true`, `${key}=false`),
+        };
+        expect((await catalog(disabled)).allowed.has("download_pdf"), key).toBe(
+          false,
+        );
+        expect((await read(otherCookie, disabled)).status, key).toBe(404);
+        expect(
+          (
+            await executeMcpRead(
+              { ...ctx, env: disabled },
+              "download_pdf",
+              args,
+            )
+          ).ok,
+          key,
+        ).toBe(false);
+      }
+      for (const headers of [
+        { authorization: "Basic test" },
+        { "x-oa-embed": "1" },
+      ] as Record<string, string>[]) {
+        const blocked = await api(
+          app,
+          url.pathname,
+          otherCookie,
+          { headers },
+          local,
+        );
+        expect(blocked.status).toBe(403);
+      }
+      const dev = await signSession(local, other.id, Date.now(), {
+        provider: "dev",
+        epoch: stored.epoch,
+      });
+      expect((await read(`${sessionCookieName(local)}=${dev}`)).status).toBe(
+        403,
+      );
+      const ok = await read(otherCookie);
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("cache-control")).toBe("private, no-store");
+      expect(ok.headers.get("content-disposition")).toContain("attachment");
+      expect(new Uint8Array(await ok.arrayBuffer())).toEqual(FAKE_PDF);
+      const second = await signSession(local, other.id, Date.now(), {
+        provider: "access",
+        epoch: stored.epoch,
+      });
+      const loggedOut = `${sessionCookieName(local)}=${second}`;
+      const logoutDuringRender = makeFakeBrowser({
+        async onLaunch() {
+          const logout = await api(
+            app,
+            AUTH.logout,
+            loggedOut,
+            { method: "POST" },
+            local,
+          );
+          expect(logout.status).toBe(204);
+        },
+      });
+      const stopped = await read(loggedOut, {
+        ...local,
+        BROWSER: logoutDuringRender.binding,
+      });
+      expect(stopped.status).toBe(404);
+      expect(stopped.headers.has("content-disposition")).toBe(false);
+      const revokedDuringRender = makeFakeBrowser({
+        async onLaunch() {
+          await deleteShare(env as Env, owner, pub.id, other.email);
+        },
+      });
+      const revoked = await read(otherCookie, {
+        ...local,
+        BROWSER: revokedDuringRender.binding,
+      });
+      expect(revoked.status).toBe(404);
+      expect(revoked.headers.has("content-disposition")).toBe(false);
+      const limit = vi.fn(async () => ({ success: false }));
+      expect(
+        (await read(otherCookie, { ...local, RL_ANON: { limit } })).status,
+      ).toBe(404);
+      expect(limit).not.toHaveBeenCalled();
+      expect((await executeMcpRead(ctx, "download_pdf", args)).ok).toBe(false);
+    },
+  );
 });

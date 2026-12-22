@@ -1,15 +1,16 @@
 import {
   AGENT_ACTIONS_FLAG,
   AgentProfileSourceSchema,
+  AI_MEMBER_CREDITS_FLAG,
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
   DOC_STATE_HEADERS,
-  DOCS_SUGGESTING_FLAG,
   dataDocTooLargeMessage,
   dataLimits,
   dataResetLimit,
   dataResetTooLargeMessage,
+  HOSTED_AI_FLAG,
   isId,
   LivePresentationActionSchema,
   METHOD_CAPABILITY,
@@ -28,6 +29,7 @@ import {
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
+import { canConnect } from "../auth/agents.js";
 import {
   accessCtx,
   accessLevel,
@@ -51,7 +53,7 @@ import {
 import { requireFreeData } from "../billing/caps.js";
 import { recordDataCreator } from "../billing/creators.js";
 import { planNow } from "../billing/features.js";
-import { refuseViewOnly } from "../billing/plan.js";
+import { billingOn, refuseViewOnly } from "../billing/plan.js";
 import {
   DOC_FLAG_USER_HEADER,
   DOC_MAX_BYTES,
@@ -84,6 +86,7 @@ import {
   AUTHZ_AT_HEADER,
   EVENTS_AGENT_HEADER,
   EVENTS_COMMENTS_HEADER,
+  EVENTS_CREDIT_HEADER,
   EVENTS_NAMED_HEADER,
   EVENTS_VERSION_HEADER,
   publicActor,
@@ -696,6 +699,18 @@ export function mountRuntime(app: AppType): void {
         })
       : undefined;
     if (
+      flags?.[HOSTED_AI_FLAG] &&
+      flags[AI_MEMBER_CREDITS_FLAG] &&
+      billingOn(c.env) &&
+      canReadComments &&
+      !r.sealed &&
+      who.kind === "user" &&
+      interactiveSession(c) &&
+      canConnect(who.user) &&
+      !isOutsideUser(c.env, who.user)
+    )
+      presence[EVENTS_CREDIT_HEADER] = "1";
+    if (
       flags?.[AGENT_ACTIONS_FLAG] &&
       who.kind === "user" &&
       interactiveSession(c) &&
@@ -848,12 +863,7 @@ export function mountRuntime(app: AppType): void {
           who.user,
           ctx,
           can(r.level, "comments.write", ctx),
-        ) &&
-        (
-          await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
-            allowStale: false,
-          })
-        )[DOCS_SUGGESTING_FLAG]
+        )
       ) {
         role = "suggest";
       }

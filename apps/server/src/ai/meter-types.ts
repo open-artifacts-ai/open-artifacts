@@ -1,6 +1,12 @@
 import type { HostedAiStoppedReason, HostedAiTokenUsage } from "@oa/shared";
 
-export type HostedAiEntryPoint = "comment_mention" | "doc_ask" | "draft";
+export type HostedAiEntryPoint =
+  | "comment_mention"
+  | "doc_ask"
+  | "draft"
+  | "library"
+  | "bus_peer"
+  | "memory_distill";
 
 export type HostedAiMeterReserveInput = {
   userId: string;
@@ -9,10 +15,12 @@ export type HostedAiMeterReserveInput = {
   estimatedMaxTokens: number;
   entryPoint: HostedAiEntryPoint;
   artifactId?: string;
+  /** Optional bounded reservation TTL in ms (clamped by the credit ledger). */
+  ttlMs?: number;
 };
 
 export type HostedAiMeterReservation =
-  | { allowed: true; reservationId: string }
+  | { allowed: true; reservationId: string; reservedMicroUsd?: number }
   | {
       allowed: false;
       reason: "insufficient_credits" | "meter_unavailable";

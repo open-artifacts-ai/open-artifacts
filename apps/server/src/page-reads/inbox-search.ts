@@ -13,6 +13,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { isHostedAiIdentity } from "../ai/identity.js";
 import {
   artifactAsks,
   artifacts,
@@ -243,7 +244,13 @@ export async function readProjectsForPages(
 function projectRefOf(json: string | null): InboxProjectRef | null {
   if (!json) return null;
   try {
-    return inboxProjectRef(JSON.parse(json)?.namespace);
+    const parsed = JSON.parse(json) as {
+      namespace?: unknown;
+      kind?: string;
+      identityId?: string;
+    };
+    if (isHostedAiIdentity(parsed)) return null;
+    return inboxProjectRef(parsed?.namespace);
   } catch {
     return null;
   }
@@ -1190,6 +1197,9 @@ export async function readAgentInboxItems(
             sql`${inboxItems.key} like 'person:%'`,
           ),
         ),
+        // A private continuation outcome is not a posted reply. Never
+        // convert it to a desktop notification, even after flag rollback.
+        sql`${inboxItems.key} not like 'assistant-limit:%'`,
         // Written by an agent: the stored actor carries its agent.
         sql`json_type(${inboxItems.actor}, '$.agent') = 'object'`,
         opts.from !== undefined
