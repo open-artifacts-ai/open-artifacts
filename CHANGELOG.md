@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.618.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.3...v0.618.0) (2026-12-22)
+
+
+### Features
+
+* **memory,onboarding:** add batched private memory proposals API and distillation ([#5643](https://github.com/open-artifacts-ai/open-artifacts/issues/5643) Slice 2) ([#5647](https://github.com/open-artifacts-ai/open-artifacts/issues/5647)) ([2034683](https://github.com/open-artifacts-ai/open-artifacts/commit/20346833db6fd35dd00dc682432a76672b17a2f8))
+
 ## [0.617.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.617.2...v0.617.3) (2026-12-22)
 
 
