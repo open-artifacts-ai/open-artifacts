@@ -1,5 +1,5 @@
 {
   "compatibility": "compatible",
-  "tests": "Runtime reads and writes and the Drizzle declarations for Page Chat were removed in #5341 (first released in v0.552.2). migration-0131.test.ts checks empty and seeded upgrades, artifact rows and rowids, indexes, FTS matches, foreign keys and integrity, on node SQLite and on dedicated D1 and the hosted WorkspaceDbDO. migration-0088.test.ts covers fresh installs and upgrades through 0131 on local D1.",
+  "tests": "Runtime reads and writes and the Drizzle declarations for Page Chat were removed in #5341 (first released in v0.552.2). migration-0131.test.ts checks empty and seeded upgrades, artifact rows and rowids, indexes, FTS matches, foreign keys and integrity, on node SQLite and on dedicated D1 and the hosted WorkspaceDbDO. migration-0088.test.ts covers fresh installs and upgrades through 0131 on local D1. Only the two tables are dropped; the three artifacts columns stay.",
   "changes": ["add migrations 0131_drop_page_chat.sql"]
 }

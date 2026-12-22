@@ -131,6 +131,7 @@ it.each(["fresh install", "upgrade from 0087"])(
           "insert into github_events (id, delivery_id, repo, kind, pr_number, insider, received_at) values ('event-1', 'delivery-1', 'fixture/repo', 'pr_opened', 4, 1, 1)",
           "insert into github_app_config (id, app_id, app_slug, permissions_ok, permissions_checked_at, connected_by, created_at, updated_at) values ('default', '1234', 'fixture', 1, 1, 'owner', 1, 1)",
           "insert into github_read_cache (cache_key, repo, kind, etag, payload_json, fetched_at, expires_at) values ('pr4', 'fixture/repo', 'pr', 'etag', '{}', 1, 100)",
+          "update artifacts set chat_agent_name = 'Fixture Agent' where id = 'old'",
           "insert into user_words_copy_origins (artifact_id, imported_through) values ('old', 7)",
           "insert into user_words (id, artifact_id, thread_id, comment_id, kind, user_id, at, text, guest_text, eligible, keywords, guest_keywords) values (65, 'old', 't1', 'c1', 'decision', 'owner', '2026-12-04', 'Recorded words', 'Recorded words', 1, '[\"recorded\"]', '[\"recorded\"]')",
           "insert into user_word_vectors (vector_id, artifact_id, comment_id, user_id, kind, at, model) values ('vector1', 'old', 'c1', 'owner', 'decision', '2026-12-04', 'fixture')",
@@ -188,10 +189,6 @@ it.each(["fresh install", "upgrade from 0087"])(
           rows.map(({ results }) =>
             results.map(
               ({
-                // 0131 removes these columns from pre-upgrade artifact rows.
-                chat: _chat,
-                chat_agent: _agent,
-                chat_agent_name: _agentName,
                 native_design,
                 attachment_only,
                 linked_agent_identity,

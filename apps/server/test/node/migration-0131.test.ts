@@ -13,7 +13,7 @@ const directory = join(import.meta.dirname, "../../migrations");
 const target = "0131_drop_page_chat.sql";
 
 it.each([false, true])(
-  "drops only Page Chat and preserves artifact search (populated=%s)",
+  "drops only the Page Chat tables and preserves artifacts (populated=%s)",
   (populated) => {
     const db = new DatabaseSync(":memory:");
     const apply = (file: string) =>
@@ -38,16 +38,7 @@ it.each([false, true])(
       }
       const artifacts = () =>
         rows("select rowid, * from artifacts order by rowid");
-      const before = artifacts().map(
-        ({ chat, chat_agent, chat_agent_name, ...row }) => {
-          expect([chat, chat_agent, chat_agent_name]).toEqual([
-            1,
-            "role:deck",
-            "Deck",
-          ]);
-          return row;
-        },
-      );
+      const before = artifacts();
       const indexes = () =>
         rows(
           "select name,sql from sqlite_master where type='index' and tbl_name='artifacts' order by name",
@@ -63,11 +54,6 @@ it.each([false, true])(
       expect(
         rows(
           "select name from sqlite_master where tbl_name in ('chat_messages','chat_pictures')",
-        ),
-      ).toEqual([]);
-      expect(
-        rows(
-          "select name from pragma_table_info('artifacts') where name in ('chat','chat_agent','chat_agent_name')",
         ),
       ).toEqual([]);
       expect(artifacts()).toEqual(before);

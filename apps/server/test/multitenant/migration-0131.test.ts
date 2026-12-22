@@ -52,7 +52,7 @@ async function previousInstall(hosted: boolean) {
 }
 
 it.each([false, true])(
-  "drops only Page Chat on upgrade (hosted=%s)",
+  "drops only the Page Chat tables on upgrade (hosted=%s)",
   async (hosted) => {
     const { e, upgrade } = await previousInstall(hosted);
     const db = e.DB;
@@ -77,12 +77,7 @@ it.each([false, true])(
       )
       .run();
     const page = () => db.prepare("select * from artifacts").first();
-    const {
-      chat: _chat,
-      chat_agent: _agent,
-      chat_agent_name: _agentName,
-      ...kept
-    } = (await page()) as Record<string, unknown>;
+    const before = await page();
 
     await upgrade();
 
@@ -92,6 +87,6 @@ it.each([false, true])(
       )
       .all();
     expect(objects.results).toEqual([]);
-    expect(await page()).toEqual(kept);
+    expect(await page()).toEqual(before);
   },
 );
