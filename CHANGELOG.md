@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.620.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.620.1...v0.620.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **bus:** allow user-confirmed role takeover from offline sessions and fix offline copy ([#5663](https://github.com/open-artifacts-ai/open-artifacts/issues/5663)) ([fa58c2d](https://github.com/open-artifacts-ai/open-artifacts/commit/fa58c2d7f760aaf181638ca364d08b919905c0d4))
+
 ## [0.620.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.620.0...v0.620.1) (2026-12-22)
 
 
