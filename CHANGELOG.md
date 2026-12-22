@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.616.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.615.0...v0.616.0) (2026-12-22)
+
+
+### Features
+
+* **ci:** add the public contract verdict gate in observation mode ([#5626](https://github.com/open-artifacts-ai/open-artifacts/issues/5626)) ([013f7b6](https://github.com/open-artifacts-ai/open-artifacts/commit/013f7b6cd28ab0e5f2f49eaede23c08fcb52c635))
+* **provisioning-contract:** export mock-parity for Node-pure contract tests ([#5628](https://github.com/open-artifacts-ai/open-artifacts/issues/5628)) ([516a507](https://github.com/open-artifacts-ai/open-artifacts/commit/516a5072be44ed4ec349c4ddd7f4ae0196c39d5e))
+
+
+### Bug Fixes
+
+* **release:** retry refused uploads and let later releases prove alerts ([#5627](https://github.com/open-artifacts-ai/open-artifacts/issues/5627)) ([e2da628](https://github.com/open-artifacts-ai/open-artifacts/commit/e2da628c7c87999cf915c28f87441cd21ae13087))
+
 ## [0.615.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.614.2...v0.615.0) (2026-12-22)
 
 
