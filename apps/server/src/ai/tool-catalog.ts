@@ -10,6 +10,7 @@ import {
   type ToolName,
   toolConfig,
 } from "../mcp/tool-defs.js";
+import { toWireSchema } from "../mcp/wire-schema.js";
 import type { RemoteTool } from "./remote.js";
 
 // The hosted agent has no client disk or upload transport. Inline files and
@@ -177,46 +178,11 @@ export function connectorInventory(
   }));
 }
 
-// Only for trusted, inline model parameters. Search returns the full
-// schema and dispatch still validates against the unchanged registry.
-// Providers accept anyOf for our tagged unions, and singleton enums for
-// literals. Key constraints stay enforced by the canonical input parser.
-export function inlineParameters(
+// Use the same projection as MCP tools/list for trusted OA parameters.
+// Zod emits a dialect header that the model does not accept.
+export function wireParameters(
   schema: Record<string, unknown>,
 ): Record<string, unknown> {
-  const output: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(schema)) {
-    switch (key) {
-      case "propertyNames":
-      case "$schema":
-        break;
-      case "const":
-        output.enum = [value];
-        break;
-      case "properties":
-        output.properties = Object.fromEntries(
-          Object.entries(value as Record<string, Record<string, unknown>>).map(
-            ([k, v]) => [k, inlineParameters(v)],
-          ),
-        );
-        break;
-      case "oneOf":
-      case "anyOf":
-      case "allOf":
-        output[key === "oneOf" ? "anyOf" : key] = (
-          value as Record<string, unknown>[]
-        ).map(inlineParameters);
-        break;
-      case "items":
-      case "additionalProperties":
-        output[key] =
-          value && typeof value === "object"
-            ? inlineParameters(value as Record<string, unknown>)
-            : value;
-        break;
-      default:
-        output[key] = value;
-    }
-  }
-  return output;
+  const { $schema: _, ...input } = schema;
+  return toWireSchema(input) as Record<string, unknown>;
 }
