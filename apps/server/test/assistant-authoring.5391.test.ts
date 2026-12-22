@@ -7,6 +7,7 @@ import {
   type Member,
   newId,
   R,
+  SlidesManifestSchema,
 } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { currentAuthor } from "../src/ai/author-access.js";
@@ -2833,6 +2834,83 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       ).toBe(1);
     },
   );
+  it("guides a member through a Slides manifest error without exposing notes (#5391)", async () => {
+    const ctx = context(other, hosted, publishFlags);
+    const input = {
+      ...deck("Iris"),
+      title: "Iris Report",
+      presenterNotes: { cover: "Presenter cue" },
+    };
+    for (const payload of [
+      '{"schemaVersion":1,"slides":[]}',
+      { slides: [] },
+      "private broken text",
+    ]) {
+      const result = await executePublish(ctx, {
+        ...input,
+        files: { ...input.files, "slides.json": payload },
+      });
+      expect(JSON.stringify(result)).not.toMatch(
+        /Presenter cue|private broken text/,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        output: {
+          error: "bad_request",
+          message: expect.stringContaining("slides.json"),
+        },
+      });
+    }
+    expect(ctx.effects.published).toEqual([]);
+    const valid = await executePublish(ctx, input);
+    expect(valid).toMatchObject({ ok: true, output: { version: 1 } });
+    expect(ctx.effects.published).toHaveLength(1);
+    const denied = await executePublish(context(actor, hosted, publishFlags), {
+      ...deck(),
+      id: valid.output.id,
+      expectedVersion: 1,
+    });
+    expect(denied).toMatchObject({
+      ok: false,
+      output: { error: "unavailable" },
+    });
+    expect(JSON.stringify(denied)).not.toContain("slides.json");
+  });
+  it("shows a valid Slides example only with Slides enabled in the routed publisher (#5391)", async () => {
+    for (const enabled of [true, false]) {
+      const ctx = context(
+        other,
+        hosted,
+        enabled
+          ? publishFlags
+          : publishFlags.replace("slides.enabled=true", "slides.enabled=false"),
+      );
+      const tools = turnCatalog(
+        ctx,
+        await runtimeFlags(ctx.env, other),
+        [],
+      ).tools;
+      const description = tools.find(
+        (t) => t.function.name === "publish_artifact",
+      )?.function.description;
+      expect(description?.includes("slides.json")).toBe(enabled);
+      if (enabled) {
+        const example = deck("Intro").files["slides.json"];
+        expect(description).toContain(example);
+        expect(
+          SlidesManifestSchema.safeParse(JSON.parse(example)).success,
+        ).toBe(true);
+      } else {
+        const result = await executePublish(ctx, {
+          format: "slides",
+          title: "X",
+          files: { "slides.json": {} },
+        });
+        expect(result.ok).toBe(false);
+        expect(JSON.stringify(result)).not.toContain("slides.json");
+      }
+    }
+  });
   it("keeps notes private on MCP Slides revisions and protects live Docs (#5429)", async () => {
     const ctx = context(actor, hosted, publishFlags);
     const first = await executePublish(ctx, {
