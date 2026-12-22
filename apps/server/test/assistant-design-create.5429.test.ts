@@ -27,7 +27,7 @@ import { createDesign, inspectDesign } from "../src/services/design.js";
 import { makeFolder } from "../src/services/folders.js";
 import { patchSettings } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, NO_CHARGE } from "./helpers.js";
 
 const on =
   "agents.hosted_ai=true,ai.tool_search=true,ai.workspace_reads=true,ai.guarded_authoring=true,design.enabled=true,folders.enabled=true,folders.project_links=true,ai.connectors=false";
@@ -304,6 +304,7 @@ describe.each([false, true])(
               }),
               settleTurn: async () => {
                 settled++;
+                return NO_CHARGE;
               },
               releaseTurn: async () => {
                 released++;
@@ -354,7 +355,7 @@ describe.each([false, true])(
         entryPoint: "doc_ask",
         meter: {
           reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
-          settleTurn: async () => {},
+          settleTurn: async () => NO_CHARGE,
           releaseTurn: async () => {},
         },
       });

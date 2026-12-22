@@ -138,25 +138,15 @@ export function untrusted(value: unknown) {
   );
 }
 
-export function turnMeter(
-  step: number,
-  max: number,
-  tools: number,
-  context: number,
-  ms: number,
-  maxTools?: number,
-  maxContext?: number,
-  maxMs?: number,
-) {
-  const toolPart =
-    maxTools !== undefined ? `tools ${tools}/${maxTools}` : `tools ${tools}`;
-  const ctxPart =
-    maxContext !== undefined
-      ? `ctx ~${context}/${maxContext} tok`
-      : `ctx ~${context} tok`;
-  const timePart =
-    maxMs !== undefined
-      ? `${Math.floor(ms / 1000)}s/${Math.floor(maxMs / 1000)}s`
-      : `${Math.floor(ms / 1000)}s`;
-  return `[turn meter: step ${step}/${max} | ${toolPart} | ${ctxPart} | ${timePart}]`;
+/** What the model sees of its limits. Each pair is used and allowed. Context
+ * is the size of the next request. Work is what the whole turn may still spend. */
+export function turnMeter(m: {
+  steps: [number, number];
+  tools: [number, number];
+  context: [number, number];
+  workLeft: [number, number];
+  ms: [number, number];
+}) {
+  const [elapsed, limit] = m.ms.map((ms) => Math.floor(ms / 1000));
+  return `[turn meter: step ${m.steps.join("/")} | tools ${m.tools.join("/")} | next request ~${m.context.join("/")} tok | work left ${m.workLeft.join("/")} tok | ${elapsed}s/${limit}s]`;
 }

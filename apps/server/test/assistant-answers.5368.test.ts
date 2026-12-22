@@ -42,7 +42,7 @@ import {
 import { api, login } from "./helpers.js";
 
 const on = `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true`;
-async function fixture(flags = on, hosted = false) {
+async function fixture(flags = on, hosted = false, usage?: object) {
   const user = await login(`ask-${newId().toLowerCase()}@x.com`, "owner");
   const viewer = (await getUser(env, user.userId)) as Member;
   const page = await api(app as never, R.artifacts, user.cookie, {
@@ -67,7 +67,7 @@ async function fixture(flags = on, hosted = false) {
   const AI = {
     async run() {
       return step++
-        ? { response: "Waiting for a choice." }
+        ? { response: "Waiting for a choice.", usage }
         : {
             choices: [
               {
@@ -97,7 +97,7 @@ async function fixture(flags = on, hosted = false) {
                 },
               },
             ],
-            usage: { prompt_tokens: 100, completion_tokens: 10 },
+            usage: usage ?? { prompt_tokens: 100, completion_tokens: 10 },
           };
     },
   } as unknown as Ai;
@@ -174,7 +174,19 @@ async function fixture(flags = on, hosted = false) {
       }
     });
   const thread = () => runtimeStub(env, id).commentsGet(threadId);
-  return { id, user, ask, thread, drain, inputs, pick, states, stub, threadId };
+  return {
+    turn: result,
+    id,
+    user,
+    ask,
+    thread,
+    drain,
+    inputs,
+    pick,
+    states,
+    stub,
+    threadId,
+  };
 }
 describe("Assistant Ask resumption", () => {
   it.each([false, true])(
@@ -708,6 +720,41 @@ describe("Assistant Ask resumption", () => {
       const hidden = await send(props, path, peer.cookie, { e });
       expect(await hidden.text()).not.toContain("assistantLimit");
     }
+  });
+  it.each([false, true])(
+    "carries the remaining work budget, without cached reads (hosted=%s, #5664)",
+    async (hosted) => {
+      // Two steps. Their raw counters alone are over the whole 256k budget.
+      const f = await fixture(on, hosted, {
+        prompt_tokens: 130000,
+        prompt_tokens_details: { cached_tokens: 129500 },
+        completion_tokens: 10,
+      });
+      expect(f.turn.accounting.workTokens).toBe(1020);
+      const tasks = () =>
+        runInDurableObject(f.stub, async (_, state) =>
+          state.storage.sql
+            .exec<{ task: string }>("select task from assistant_asks")
+            .toArray()
+            .map((r) => JSON.parse(r.task) as AnswerTask),
+        );
+      const [task] = await tasks();
+      expect(task.tokensLeft).toBe(256000 - 1020);
+      await f.pick();
+      await f.drain();
+      expect(f.inputs).toHaveLength(1);
+    },
+  );
+  it("does not continue when the work budget left is too small (#5664)", async () => {
+    const f = await fixture();
+    await f.pick();
+    await runInDurableObject(f.stub, async (_, state) => {
+      state.storage.sql.exec(
+        "update hosted_ai_jobs set prompt=json_set(prompt,'$.task.tokensLeft',1000) where state='answer_ready'",
+      );
+    });
+    await f.drain();
+    expect(f.inputs).toEqual([]);
   });
   it("cannot spend on a hosted continuation with no remaining credit", async () => {
     const f = await fixture(on, true);

@@ -14,7 +14,7 @@ import { PLAN_KEY } from "../src/billing/plan.js";
 import type { Env } from "../src/env.js";
 import { stageMemoryProposals } from "../src/services/memory-proposals.js";
 import { getUser } from "../src/services/users.js";
-import { errOf, fetchAndWait, login } from "./helpers.js";
+import { errOf, fetchAndWait, login, NO_CHARGE } from "./helpers.js";
 import { close, connect, MEMORY_ENV, MEMORY_URL } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -135,6 +135,7 @@ const meter: HostedAiMeter = {
   },
   async settleTurn() {
     log.push("settle");
+    return NO_CHARGE;
   },
   async releaseTurn() {
     log.push("release");
