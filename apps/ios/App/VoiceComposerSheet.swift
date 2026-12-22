@@ -8,14 +8,22 @@ import UIKit
 /// permission, service fallback, listening, partial speech, finishing, review,
 /// denial, interruption, and silence. Posting requires an explicit Send/Post tap.
 struct VoiceComposerSheet: View {
-  @Bindable var model: ReaderModel
+  let model: ReaderModel
   let onClose: () -> Void
   var replyThreadId: String?
   @State private var dictation = SpeechDictation()
   @State private var posting = false
+  @State private var notify: LegacyNotifyController
   @FocusState private var editorFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.colorSchemeContrast) private var contrast
+
+  init(model: ReaderModel, onClose: @escaping () -> Void, replyThreadId: String? = nil) {
+    self.model = model
+    self.onClose = onClose
+    self.replyThreadId = replyThreadId
+    _notify = State(initialValue: LegacyNotifyController(model: model, replyThreadID: replyThreadId))
+  }
 
   private var hasPartialSpeech: Bool {
     !dictation.state.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -146,8 +154,9 @@ struct VoiceComposerSheet: View {
             hasPartialSpeech: hasPartialSpeech
           )
         }
-        if replyThreadId == nil, model.pageAgent != nil {
-          LegacyNotifyRow(model: model, style: .standalone)
+        LegacyNotifyRow(controller: notify, style: .standalone)
+        if notify.failedAgentUpdate != nil, let message = model.actionError {
+          legacyNotifyErrorBanner(message)
         }
         HStack(spacing: 8) {
           Button("Stop & edit") {
@@ -158,7 +167,7 @@ struct VoiceComposerSheet: View {
             Task { if await dictation.stop(requireTranscript: true) { await post() } }
           }
           .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-          .disabled(!hasPartialSpeech)
+          .disabled(!hasPartialSpeech || posting || model.sending || notify.blocksSend)
         }
         .disabled(dictation.isFinishing)
       case .review:
@@ -190,8 +199,9 @@ struct VoiceComposerSheet: View {
               .accessibilityHidden(true)
           }
         }
-        if replyThreadId == nil, model.pageAgent != nil {
-          LegacyNotifyRow(model: model, style: .standalone)
+        LegacyNotifyRow(controller: notify, style: .standalone)
+        if notify.failedAgentUpdate != nil, let message = model.actionError {
+          legacyNotifyErrorBanner(message)
         }
         HStack(spacing: 8) {
           Button {
@@ -208,7 +218,7 @@ struct VoiceComposerSheet: View {
           Spacer(minLength: 8)
           Button(posting ? "Posting\u{2026}" : "Post comment") { Task { await post() } }
             .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, minimumHitSize: 44))
-            .disabled(!dictation.state.canPost || posting)
+            .disabled(!dictation.state.canPost || posting || model.sending || notify.blocksSend)
         }
         .padding(.bottom, 4)
       }
@@ -248,20 +258,32 @@ struct VoiceComposerSheet: View {
     }
   }
 
+  private func legacyNotifyErrorBanner(_ message: String) -> some View {
+    HStack(spacing: 8) {
+      Text(message)
+        .font(.footnote)
+        .foregroundStyle(OA.danger)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Button("Retry") {
+        Task { await notify.retryFailedAgentUpdate() }
+      }
+      .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+      .disabled(posting || model.sending || notify.isUpdatingRecipients)
+      .accessibilityIdentifier("notify-agent-retry")
+    }
+  }
+
   private func post() async {
     let text = dictation.state.text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty, !posting else { return }
+    guard !text.isEmpty, !posting, !model.sending, !notify.blocksSend else { return }
     posting = true
     defer { posting = false }
-    let original = model.draft
-    model.draft = text
-    if await model.sendDraft(replyTo: replyThreadId) {
+    if await notify.send(text: text) {
       UIImpactFeedbackGenerator(style: .medium).impactOccurred()
       onClose()
     } else {
       // Keep the words in dictation for retry. A dismissed reply must
       // never turn into an unrelated page note in the main composer.
-      if replyThreadId != nil { model.draft = original }
       dictation.typeInstead()
     }
   }
@@ -706,7 +728,7 @@ struct NativeVoiceComposer: View {
               }
             }
             .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-            .disabled(!hasPartialSpeech || session.isUpdatingRecipients || session.reader.sending)
+            .disabled(!hasPartialSpeech || session.isUpdatingRecipients || session.hasUnresolvedReplyTarget || session.reader.sending)
           }
           .disabled(dictation.isFinishing)
         case .review:
@@ -741,6 +763,7 @@ struct NativeVoiceComposer: View {
               .disabled(session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                         session.draft.query != nil ||
                         session.isUpdatingRecipients ||
+                        session.hasUnresolvedReplyTarget ||
                         session.reader.sending)
           }
         case .denied:

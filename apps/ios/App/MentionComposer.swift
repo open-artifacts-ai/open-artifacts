@@ -246,6 +246,7 @@ struct MentionComposer: View {
           .disabled(
             session.reader.sending ||
             session.isUpdatingRecipients ||
+            session.hasUnresolvedReplyTarget ||
             session.review != nil ||
             session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             session.draft.query != nil

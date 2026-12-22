@@ -171,6 +171,8 @@ final class NativeReaderTests: XCTestCase {
     let chip = app.buttons["mention-role:design"]
     wait(chip)
     wait(app.buttons["Stop & edit"])
+    wait(app.buttons["notify-primary-toggle"])
+    shot(app, "notify-voice")
     chip.tap()
     shot(app, "voice")
     app.buttons["Stop & edit"].tap()
@@ -193,6 +195,7 @@ final class NativeReaderTests: XCTestCase {
     XCTAssertEqual(toggle.label, "Notify @Assistant")
     XCTAssertEqual(toggle.value as? String, "On")
     XCTAssertTrue(toggle.isSelected)
+    shot(app, "notify-on")
 
     // One-tap opt-out shows "No one" when zero recipients remain.
     toggle.tap()
@@ -237,12 +240,14 @@ final class NativeReaderTests: XCTestCase {
     XCTAssertEqual(toggle.value as? String, "On")
     let more = app.buttons["notify-recipients-more"]
     wait(more)
+    shot(app, "notify-thread-on")
     toggle.tap()
     expectation(for: NSPredicate(format: "value == %@", "Off"), evaluatedWith: toggle)
     waitForExpectations(timeout: 5)
     more.tap()
     let productRow = app.buttons["notify-checklist-role:product"]
     wait(productRow)
+    shot(app, "notify-checklist")
     productRow.tap()
     expectation(for: NSPredicate(format: "value == %@", "Off"), evaluatedWith: productRow)
     waitForExpectations(timeout: 5)

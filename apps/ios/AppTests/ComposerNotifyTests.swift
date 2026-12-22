@@ -248,18 +248,244 @@ final class ComposerNotifyTests: XCTestCase {
     )
     let sheetSize = UIHostingController(rootView: sheet).sizeThatFits(in: CGSize(width: 390, height: 420))
     XCTAssertGreaterThan(sheetSize.height, 0)
+
+    // Unresolved reply row and legacy reply row also measure cleanly at standard and accessibility sizes.
+    session.begin(voice: true, thread: "missing-thread")
+    let unresolvedRow = ComposerNotifyRow(session: session, style: .standalone)
+    let unresolvedStandard = UIHostingController(rootView: unresolvedRow).sizeThatFits(in: CGSize(width: 338, height: 140))
+    XCTAssertGreaterThanOrEqual(unresolvedStandard.height, 44)
+    let unresolvedLarge = UIHostingController(rootView: unresolvedRow.environment(\.dynamicTypeSize, .accessibility3))
+      .sizeThatFits(in: CGSize(width: 338, height: 260))
+    XCTAssertGreaterThanOrEqual(unresolvedLarge.height, unresolvedStandard.height)
+
+    let legacyController = LegacyNotifyController(model: model, replyThreadID: "renewal")
+    let legacyRow = LegacyNotifyRow(controller: legacyController, style: .standalone)
+    let legacySize = UIHostingController(rootView: legacyRow).sizeThatFits(in: CGSize(width: 338, height: 120))
+    XCTAssertGreaterThanOrEqual(legacySize.height, 44)
   }
+
+  func testUnresolvedNativeReplyNeverShowsNoOneBlocksSendAndResolvesOnRetry() async throws {
+    // 1. Initial loadComments fails while pageAgent (@Assistant) loaded from summary.
+    let stub = StubNotifyDataSource(failNextComments: true)
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: stub)
+    await model.load()
+    XCTAssertEqual(model.pageAgent?.key, MentionTarget.hostedAssistantKey)
+    if case .failed = model.commentsState {} else {
+      XCTFail("Expected commentsState to be .failed after initial comments error")
+    }
+
+    let session = ReaderConversation(model)
+    session.begin(voice: true, thread: "renewal")
+    session.draft.notifyPageAgent = false
+    session.draft.update("Voice reply before thread loaded")
+
+    // Must never fall back to new-note pageAgent or false "No one".
+    XCTAssertTrue(session.hasUnresolvedReplyTarget)
+    let failedState = ComposerNotifyState.resolve(
+      pageAgent: model.pageAgent,
+      thread: session.thread(session.threadID),
+      replyThreadID: session.threadID,
+      commentsState: model.commentsState,
+      draft: session.draft,
+      canWriteComments: model.canWriteComments
+    )
+    XCTAssertTrue(failedState.isUnresolvedReply)
+    XCTAssertTrue(failedState.blocksSend)
+    XCTAssertFalse(failedState.isEmpty)
+    XCTAssertFalse(failedState.showsNoOne)
+    XCTAssertNil(failedState.primaryToggle)
+    XCTAssertNotNil(failedState.unresolvedErrorMessage)
+
+    // Loading state also blocks posting and never shows "No one".
+    let loadingState = ComposerNotifyState.resolve(
+      pageAgent: model.pageAgent,
+      thread: nil,
+      replyThreadID: "renewal",
+      commentsState: .loading,
+      draft: session.draft,
+      canWriteComments: true
+    )
+    XCTAssertTrue(loadingState.isLoadingRecipients)
+    XCTAssertTrue(loadingState.blocksSend)
+    XCTAssertFalse(loadingState.showsNoOne)
+    XCTAssertFalse(loadingState.isEmpty)
+
+    // Posting is blocked while unresolved; draft stays intact.
+    await session.send()
+    let submittedBeforeRetry = await stub.submittedDrafts
+    XCTAssertTrue(submittedBeforeRetry.isEmpty)
+    XCTAssertEqual(session.draft.text, "Voice reply before thread loaded")
+
+    // Retrying recipient load resolves the thread and unlocks posting with actual participants.
+    await session.reloadRecipients()
+    XCTAssertEqual(model.commentsState, .loaded)
+    XCTAssertFalse(session.hasUnresolvedReplyTarget)
+    let resolvedState = ComposerNotifyState.resolve(
+      pageAgent: model.pageAgent,
+      thread: session.thread(session.threadID),
+      replyThreadID: session.threadID,
+      commentsState: model.commentsState,
+      draft: session.draft,
+      canWriteComments: model.canWriteComments
+    )
+    XCTAssertEqual(resolvedState.resolution, .resolved)
+    XCTAssertFalse(resolvedState.blocksSend)
+    XCTAssertEqual(resolvedState.primaryToggle?.displayHandle, "@Assistant")
+    XCTAssertEqual(resolvedState.secondaryTriggerLabel, "@Product")
+
+    await session.send()
+    let submittedAfterRetry = await stub.submittedDrafts
+    XCTAssertEqual(submittedAfterRetry.count, 1)
+
+    // 2. loadComments succeeds (.loaded) but omits the target thread ID -> still unresolved & blocked.
+    session.begin(voice: true, thread: "omitted-thread")
+    session.draft.notifyPageAgent = false
+    session.draft.update("Reply to omitted thread")
+    XCTAssertTrue(session.hasUnresolvedReplyTarget)
+    let omittedState = ComposerNotifyState.resolve(
+      pageAgent: model.pageAgent,
+      thread: session.thread(session.threadID),
+      replyThreadID: session.threadID,
+      commentsState: model.commentsState,
+      draft: session.draft,
+      canWriteComments: model.canWriteComments
+    )
+    XCTAssertTrue(omittedState.isUnresolvedReply)
+    XCTAssertTrue(omittedState.blocksSend)
+    XCTAssertFalse(omittedState.showsNoOne)
+    XCTAssertNil(omittedState.primaryToggle)
+    XCTAssertNotNil(omittedState.unresolvedErrorMessage)
+
+    await session.send()
+    let submittedAfterOmitted = await stub.submittedDrafts
+    XCTAssertEqual(submittedAfterOmitted.count, 1)
+  }
+
+  func testLegacyVoiceReplyExposesThreadControlsWaitsForMuteConfirmationAndBlocksUnresolved() async throws {
+    // 1. Legacy voice reply exposes actual thread participants and waits for mute confirmation before posting.
+    let stub = StubNotifyDataSource(pauseNextAgentUpdate: true)
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: stub)
+    await model.load()
+
+    let controller = LegacyNotifyController(model: model, replyThreadID: "renewal")
+    XCTAssertFalse(controller.hasUnresolvedReplyTarget)
+    XCTAssertFalse(controller.blocksSend)
+    XCTAssertEqual(controller.state.resolution, .resolved)
+    XCTAssertEqual(controller.state.primaryToggle?.displayHandle, "@Assistant")
+    XCTAssertEqual(controller.state.primaryToggle?.isNotified, true)
+    XCTAssertEqual(controller.state.secondaryTriggerLabel, "@Product")
+    XCTAssertFalse(controller.state.showsNoOne)
+
+    let primary = try XCTUnwrap(controller.state.primaryToggle)
+    let muteTask = Task {
+      await controller.toggle(primary)
+    }
+    await stub.waitForAgentUpdateStart()
+
+    // While DELETE .../agents/hosted:assistant is in flight, send must be strictly blocked.
+    XCTAssertTrue(controller.isUpdatingRecipients)
+    XCTAssertTrue(controller.blocksSend)
+    let sentDuringMute = await controller.send(text: "Voice reply while muting")
+    XCTAssertFalse(sentDuringMute)
+    let repliesDuringMute = await stub.legacyReplies
+    XCTAssertTrue(repliesDuringMute.isEmpty)
+
+    // Once server confirms mute, opt-out sticks and reply posts safely.
+    await stub.releaseAgentUpdate()
+    await muteTask.value
+    XCTAssertFalse(controller.isUpdatingRecipients)
+    XCTAssertFalse(controller.blocksSend)
+    XCTAssertEqual(controller.state.primaryToggle?.isNotified, false)
+    XCTAssertFalse(controller.state.showsNoOne)
+    XCTAssertEqual(controller.state.secondaryTriggerLabel, "@Product")
+
+    let sentAfterMute = await controller.send(text: "Voice reply after mute")
+    XCTAssertTrue(sentAfterMute)
+    let repliesAfterMute = await stub.legacyReplies
+    XCTAssertEqual(repliesAfterMute, [RecordedReply(threadId: "renewal", body: "Voice reply after mute")])
+
+    // 2. Refused thread-agent mute in legacy voice reply rolls back and supports inline retry.
+    let failingStub = StubNotifyDataSource(failNextAgentUpdate: true)
+    let failingModel = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: failingStub)
+    await failingModel.load()
+    let failingController = LegacyNotifyController(model: failingModel, replyThreadID: "renewal")
+    let assistantToggle = try XCTUnwrap(failingController.state.primaryToggle)
+    await failingController.toggle(assistantToggle)
+    XCTAssertNotNil(failingModel.actionError)
+    XCTAssertEqual(failingController.failedAgentUpdate?.agentKey, MentionTarget.hostedAssistantKey)
+    XCTAssertEqual(failingController.state.primaryToggle?.isNotified, true)
+
+    await failingController.retryFailedAgentUpdate()
+    XCTAssertNil(failingController.failedAgentUpdate)
+    XCTAssertNil(failingModel.actionError)
+    XCTAssertEqual(failingController.state.primaryToggle?.isNotified, false)
+
+    // 3. Unresolved legacy voice reply never shows pageAgent / "No one", blocks send, and resolves on retry.
+    let unresolvedStub = StubNotifyDataSource(failNextComments: true)
+    let unresolvedModel = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: unresolvedStub)
+    await unresolvedModel.load()
+    unresolvedModel.notifyPageAgent = false
+    let unresolvedController = LegacyNotifyController(model: unresolvedModel, replyThreadID: "renewal")
+    XCTAssertTrue(unresolvedController.hasUnresolvedReplyTarget)
+    XCTAssertTrue(unresolvedController.blocksSend)
+    XCTAssertTrue(unresolvedController.state.isUnresolvedReply)
+    XCTAssertFalse(unresolvedController.state.showsNoOne)
+    XCTAssertNil(unresolvedController.state.primaryToggle)
+    XCTAssertNotNil(unresolvedController.state.unresolvedErrorMessage)
+
+    let blockedSend = await unresolvedController.send(text: "Blocked unresolved reply")
+    XCTAssertFalse(blockedSend)
+    let unresolvedReplies = await unresolvedStub.legacyReplies
+    XCTAssertTrue(unresolvedReplies.isEmpty)
+
+    await unresolvedController.reloadRecipients()
+    XCTAssertFalse(unresolvedController.hasUnresolvedReplyTarget)
+    XCTAssertFalse(unresolvedController.blocksSend)
+    XCTAssertEqual(unresolvedController.state.primaryToggle?.displayHandle, "@Assistant")
+  }
+}
+
+private struct RecordedReply: Equatable, Sendable {
+  let threadId: String
+  let body: String
 }
 
 private actor StubNotifyDataSource: StudioDataSource, ReaderCommentSource {
   private let demo = DemoDataSource(scenario: .nativeReader("m1-reader"))
+  private var failNextComments: Bool
   private var failNextSubmit: Bool
   private var failNextAgentUpdate: Bool
+  private var pauseNextAgentUpdate: Bool
+  private var agentUpdateStarted: CheckedContinuation<Void, Never>?
+  private var agentUpdateDidStart = false
+  private var agentUpdateGate: CheckedContinuation<Void, Never>?
+  private var agentUpdateReleased = false
   private(set) var submittedDrafts: [CommentDraft] = []
+  private(set) var legacyReplies: [RecordedReply] = []
 
-  init(failNextSubmit: Bool = false, failNextAgentUpdate: Bool = false) {
+  init(
+    failNextComments: Bool = false,
+    failNextSubmit: Bool = false,
+    failNextAgentUpdate: Bool = false,
+    pauseNextAgentUpdate: Bool = false
+  ) {
+    self.failNextComments = failNextComments
     self.failNextSubmit = failNextSubmit
     self.failNextAgentUpdate = failNextAgentUpdate
+    self.pauseNextAgentUpdate = pauseNextAgentUpdate
+  }
+
+  func waitForAgentUpdateStart() async {
+    if agentUpdateDidStart { return }
+    await withCheckedContinuation { continuation in
+      agentUpdateStarted = continuation
+    }
+  }
+
+  func releaseAgentUpdate() {
+    agentUpdateReleased = true
+    agentUpdateGate?.resume()
+    agentUpdateGate = nil
   }
 
   func inbox() async throws -> InboxResponse { try await demo.inbox() }
@@ -274,11 +500,18 @@ private actor StubNotifyDataSource: StudioDataSource, ReaderCommentSource {
   }
   func artifact(id: String) async throws -> ArtifactSummary { try await demo.artifact(id: id) }
   func readerSource(artifactId: String) async throws -> ReaderSource { try await demo.readerSource(artifactId: artifactId) }
-  func comments(artifactId: String) async throws -> CommentList { try await demo.comments(artifactId: artifactId) }
+  func comments(artifactId: String) async throws -> CommentList {
+    if failNextComments {
+      failNextComments = false
+      throw APIError.networkError("Offline")
+    }
+    return try await demo.comments(artifactId: artifactId)
+  }
   func answerAsk(artifactId: String, threadId: String, commentId: String, optionId: String) async throws {
     try await demo.answerAsk(artifactId: artifactId, threadId: threadId, commentId: commentId, optionId: optionId)
   }
   func reply(artifactId: String, threadId: String, body: String) async throws {
+    legacyReplies.append(RecordedReply(threadId: threadId, body: body))
     try await demo.reply(artifactId: artifactId, threadId: threadId, body: body)
   }
   func addNote(artifactId: String, body: String) async throws {
@@ -301,6 +534,19 @@ private actor StubNotifyDataSource: StudioDataSource, ReaderCommentSource {
     try await demo.changeStatus(artifactId: artifactId, thread: thread, resolved: resolved)
   }
   func setThreadAgent(artifactId: String, thread: String, agentKey: String, removed: Bool) async throws {
+    if pauseNextAgentUpdate {
+      pauseNextAgentUpdate = false
+      agentUpdateDidStart = true
+      agentUpdateStarted?.resume()
+      agentUpdateStarted = nil
+      if !agentUpdateReleased {
+        await withCheckedContinuation { continuation in
+          agentUpdateGate = continuation
+        }
+      }
+      agentUpdateReleased = false
+      agentUpdateDidStart = false
+    }
     if failNextAgentUpdate {
       failNextAgentUpdate = false
       throw APIError.forbidden

@@ -34,9 +34,30 @@ struct ComposerNotifyRecipient: Equatable, Identifiable, Sendable {
 
 /// Deterministic notification state for a new thread, anchored comment, reply, or open thread.
 struct ComposerNotifyState: Equatable, Sendable {
-  let recipients: [ComposerNotifyRecipient]
+  enum Resolution: Equatable, Sendable {
+    case resolved
+    case loadingRecipients
+    case unresolvedReply(message: String)
+  }
 
-  var isEmpty: Bool { recipients.isEmpty }
+  let recipients: [ComposerNotifyRecipient]
+  let resolution: Resolution
+
+  init(recipients: [ComposerNotifyRecipient], resolution: Resolution = .resolved) {
+    self.recipients = recipients
+    self.resolution = resolution
+  }
+
+  var isUnresolvedReply: Bool { resolution != .resolved }
+  var isLoadingRecipients: Bool { resolution == .loadingRecipients }
+  var unresolvedErrorMessage: String? {
+    if case .unresolvedReply(let message) = resolution { return message }
+    return nil
+  }
+  /// True when reply recipients are still loading or failed to resolve and posting must stay blocked.
+  var blocksSend: Bool { isUnresolvedReply }
+
+  var isEmpty: Bool { resolution == .resolved && recipients.isEmpty }
   var activeRecipients: [ComposerNotifyRecipient] { recipients.filter(\.isNotified) }
   var hasActiveRecipients: Bool { !activeRecipients.isEmpty }
 
@@ -63,9 +84,9 @@ struct ComposerNotifyState: Equatable, Sendable {
     return Array(recipients.dropFirst())
   }
 
-  /// Show "No one" ONLY when zero recipients remain active.
+  /// Show "No one" ONLY when recipients are verified resolved and zero recipients remain active.
   var showsNoOne: Bool {
-    primaryToggle != nil && !hasActiveRecipients
+    resolution == .resolved && primaryToggle != nil && !hasActiveRecipients
   }
 
   /// Show a remaining name or `+N` button that opens the native participant checklist.
@@ -85,11 +106,29 @@ struct ComposerNotifyState: Equatable, Sendable {
   static func resolve(
     pageAgent: MentionTarget?,
     thread: CommentThread?,
+    replyThreadID: String? = nil,
+    commentsState: LoadState = .loaded,
     draft: CommentDraft,
     canWriteComments: Bool = true
   ) -> ComposerNotifyState {
     if let thread {
       return resolveReply(thread: thread, draft: draft, canWriteComments: canWriteComments)
+    }
+    if replyThreadID != nil {
+      switch commentsState {
+      case .idle, .loading:
+        return ComposerNotifyState(recipients: [], resolution: .loadingRecipients)
+      case .failed(let message):
+        return ComposerNotifyState(
+          recipients: [],
+          resolution: .unresolvedReply(message: "Couldn’t load recipients. \(message)")
+        )
+      case .loaded:
+        return ComposerNotifyState(
+          recipients: [],
+          resolution: .unresolvedReply(message: "Couldn’t verify who will be notified on this thread.")
+        )
+      }
     }
     return resolveNewThread(pageAgent: pageAgent, draft: draft)
   }
@@ -247,6 +286,10 @@ struct ComposerNotifyRow: View {
     threadOverride ?? session.thread(session.threadID)
   }
 
+  private var activeReplyThreadID: String? {
+    threadOverride?.id ?? session.threadID
+  }
+
   private var activeDraft: CommentDraft {
     threadOverride != nil ? CommentDraft() : session.draft
   }
@@ -255,8 +298,10 @@ struct ComposerNotifyRow: View {
     ComposerNotifyState.resolve(
       pageAgent: session.reader.pageAgent,
       thread: activeThread,
+      replyThreadID: activeReplyThreadID,
+      commentsState: session.reloadingRecipients ? .loading : session.reader.commentsState,
       draft: activeDraft,
-      canWriteComments: session.reader.canWriteComments
+      canWriteComments: session.reader.canWriteComments && session.reader.discussion != nil
     )
   }
 
@@ -266,9 +311,12 @@ struct ComposerNotifyRow: View {
         state: state,
         style: style,
         updatingKey: session.updatingAgentKey,
-        disabled: session.reader.sending || session.isUpdatingRecipients,
+        disabled: session.reader.sending || session.isUpdatingRecipients || session.reloadingRecipients,
         onToggle: { handleToggle($0) },
-        onOpenChecklist: { showChecklist = true }
+        onOpenChecklist: { showChecklist = true },
+        onRetryResolve: {
+          Task { await session.reloadRecipients() }
+        }
       )
       .sheet(isPresented: $showChecklist) {
         NotifyRecipientsSheet(
@@ -296,8 +344,10 @@ struct ComposerNotifyRow: View {
         : (ComposerNotifyState.resolve(
             pageAgent: session.reader.pageAgent,
             thread: activeThread,
+            replyThreadID: activeReplyThreadID,
+            commentsState: session.reloadingRecipients ? .loading : session.reader.commentsState,
             draft: activeDraft,
-            canWriteComments: session.reader.canWriteComments
+            canWriteComments: session.reader.canWriteComments && session.reader.discussion != nil
           ).showsNoOne ? "No one will be notified" : "Not notifying \(recipient.displayHandle)")
       UIAccessibility.post(notification: .announcement, argument: announcement)
     case .threadAgent(let threadID, let key, let canToggle, _):
@@ -316,35 +366,193 @@ struct ComposerNotifyRow: View {
   }
 }
 
-/// Legacy composer variant (used when `nativeComments == false`) bound to `ReaderModel.notifyPageAgent`.
-struct LegacyNotifyRow: View {
-  @Bindable var model: ReaderModel
-  var style: NotifyRowStyle = .embedded
+/// Coordinates "Who is notified" resolution, thread-agent mute/restore confirmation,
+/// and recipient reload retries for legacy composers (`VoiceComposerSheet` and `CommentsSheet`).
+@MainActor
+@Observable
+final class LegacyNotifyController {
+  struct FailedAgentUpdate: Equatable, Sendable {
+    let threadID: String
+    let agentKey: String
+    let agentName: String
+    let removed: Bool
+  }
 
-  private var state: ComposerNotifyState {
-    ComposerNotifyState.resolveLegacy(
+  let model: ReaderModel
+  let replyThreadID: String?
+  var updatingAgentKey: String?
+  var failedAgentUpdate: FailedAgentUpdate?
+  var reloadingRecipients = false
+
+  init(model: ReaderModel, replyThreadID: String? = nil) {
+    self.model = model
+    self.replyThreadID = replyThreadID
+  }
+
+  var isUpdatingRecipients: Bool { updatingAgentKey != nil }
+
+  var activeThread: CommentThread? {
+    guard let replyThreadID else { return nil }
+    return model.threads.first { $0.id == replyThreadID }
+  }
+
+  /// True when replying to a thread whose participants have not resolved yet.
+  var hasUnresolvedReplyTarget: Bool {
+    guard replyThreadID != nil else { return false }
+    return activeThread == nil
+  }
+
+  /// Blocks posting while a thread-agent mute/restore is awaiting server confirmation
+  /// or while reply recipients remain unresolved.
+  var blocksSend: Bool {
+    isUpdatingRecipients || hasUnresolvedReplyTarget
+  }
+
+  var state: ComposerNotifyState {
+    if let replyThreadID {
+      return ComposerNotifyState.resolve(
+        pageAgent: model.pageAgent,
+        thread: activeThread,
+        replyThreadID: replyThreadID,
+        commentsState: reloadingRecipients ? .loading : model.commentsState,
+        draft: CommentDraft(),
+        canWriteComments: model.canWriteComments && model.discussion != nil
+      )
+    }
+    return ComposerNotifyState.resolveLegacy(
       pageAgent: model.pageAgent,
       notifyPageAgent: model.notifyPageAgent
     )
   }
 
+  func toggle(_ recipient: ComposerNotifyRecipient) async {
+    switch recipient.kind {
+    case .pageAgent:
+      model.notifyPageAgent.toggle()
+      let announcement = model.notifyPageAgent
+        ? "Notifying \(recipient.displayHandle)"
+        : "No one will be notified"
+      UIAccessibility.post(notification: .announcement, argument: announcement)
+    case .threadAgent(let threadID, let key, let canToggle, _):
+      guard canToggle, !isUpdatingRecipients,
+            let thread = model.threads.first(where: { $0.id == threadID }) else { return }
+      let nextRemoved = recipient.isNotified
+      updatingAgentKey = key
+      failedAgentUpdate = nil
+      defer { updatingAgentKey = nil }
+      let ok = await model.setThreadAgent(key, in: thread, removed: nextRemoved)
+      if ok {
+        let updated = state
+        let announcement = nextRemoved
+          ? (updated.showsNoOne ? "No one will be notified" : "Not notifying \(recipient.displayHandle)")
+          : "Notifying \(recipient.displayHandle)"
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+      } else {
+        failedAgentUpdate = FailedAgentUpdate(
+          threadID: threadID,
+          agentKey: key,
+          agentName: recipient.name,
+          removed: nextRemoved
+        )
+      }
+    case .explicitMention, .threadPerson:
+      break
+    }
+  }
+
+  func retryFailedAgentUpdate() async {
+    guard let failed = failedAgentUpdate, !isUpdatingRecipients,
+          let thread = model.threads.first(where: { $0.id == failed.threadID }) else { return }
+    updatingAgentKey = failed.agentKey
+    defer { updatingAgentKey = nil }
+    let ok = await model.setThreadAgent(failed.agentKey, in: thread, removed: failed.removed)
+    if ok {
+      failedAgentUpdate = nil
+    }
+  }
+
+  func reloadRecipients() async {
+    guard !reloadingRecipients, !model.offline else { return }
+    reloadingRecipients = true
+    defer { reloadingRecipients = false }
+    await model.loadComments()
+  }
+
+  /// Sends a legacy voice comment or reply only after recipient resolution and any
+  /// in-flight thread-agent mute/restore have confirmed.
+  @discardableResult
+  func send(text: String) async -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !model.sending, !blocksSend else { return false }
+    let original = model.draft
+    model.draft = trimmed
+    if await model.sendDraft(replyTo: replyThreadID) {
+      failedAgentUpdate = nil
+      return true
+    }
+    if replyThreadID != nil { model.draft = original }
+    return false
+  }
+}
+
+/// Legacy composer variant (used when `nativeComments == false`) supporting both new notes
+/// (`ReaderModel.notifyPageAgent`) and voice replies with actual thread-agent opt-out controls.
+struct LegacyNotifyRow: View {
+  private let externalController: LegacyNotifyController?
+  @State private var ownedController: LegacyNotifyController?
+  var style: NotifyRowStyle = .embedded
+  @State private var showChecklist = false
+
+  init(controller: LegacyNotifyController, style: NotifyRowStyle = .embedded) {
+    self.externalController = controller
+    self._ownedController = State(initialValue: nil)
+    self.style = style
+  }
+
+  init(model: ReaderModel, style: NotifyRowStyle = .embedded) {
+    self.externalController = nil
+    self._ownedController = State(initialValue: LegacyNotifyController(model: model))
+    self.style = style
+  }
+
+  private var controller: LegacyNotifyController? {
+    externalController ?? ownedController
+  }
+
   var body: some View {
-    if !state.isEmpty {
-      NotifyRowContent(
-        state: state,
-        style: style,
-        updatingKey: nil,
-        disabled: model.sending,
-        onToggle: { recipient in
-          guard case .pageAgent = recipient.kind else { return }
-          model.notifyPageAgent.toggle()
-          let announcement = model.notifyPageAgent
-            ? "Notifying \(recipient.displayHandle)"
-            : "No one will be notified"
-          UIAccessibility.post(notification: .announcement, argument: announcement)
-        },
-        onOpenChecklist: {}
-      )
+    if let controller {
+      let state = controller.state
+      if !state.isEmpty {
+        NotifyRowContent(
+          state: state,
+          style: style,
+          updatingKey: controller.updatingAgentKey,
+          disabled: controller.model.sending || controller.isUpdatingRecipients || controller.reloadingRecipients,
+          onToggle: { recipient in
+            Task { await controller.toggle(recipient) }
+          },
+          onOpenChecklist: { showChecklist = true },
+          onRetryResolve: {
+            Task { await controller.reloadRecipients() }
+          }
+        )
+        .sheet(isPresented: $showChecklist) {
+          NotifyRecipientsSheet(
+            state: controller.state,
+            updatingKey: controller.updatingAgentKey,
+            disabled: controller.model.sending || controller.isUpdatingRecipients,
+            errorMessage: controller.failedAgentUpdate != nil ? controller.model.actionError : nil,
+            onToggle: { recipient in
+              Task { await controller.toggle(recipient) }
+            },
+            onRetry: {
+              Task { await controller.retryFailedAgentUpdate() }
+            }
+          )
+          .presentationDetents([.medium, .large])
+          .presentationDragIndicator(.visible)
+        }
+      }
     }
   }
 }
@@ -359,6 +567,7 @@ private struct NotifyRowContent: View {
   let disabled: Bool
   let onToggle: @MainActor (ComposerNotifyRecipient) -> Void
   let onOpenChecklist: @MainActor () -> Void
+  var onRetryResolve: (@MainActor () -> Void)? = nil
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.colorSchemeContrast) private var contrast
 
@@ -368,10 +577,10 @@ private struct NotifyRowContent: View {
         VStack(spacing: 0) {
           OAHairline()
             .padding(.top, 4)
-          rowLayout
+          rowBody
         }
       } else {
-        rowLayout
+        rowBody
           .padding(.horizontal, 12)
           .padding(.vertical, 2)
           .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -383,6 +592,93 @@ private struct NotifyRowContent: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("composer-notify-row")
+  }
+
+  @ViewBuilder private var rowBody: some View {
+    switch state.resolution {
+    case .resolved:
+      rowLayout
+    case .loadingRecipients:
+      loadingLayout
+    case .unresolvedReply(let message):
+      unresolvedLayout(message)
+    }
+  }
+
+  @ViewBuilder private var loadingLayout: some View {
+    if dynamicTypeSize.isAccessibilitySize {
+      VStack(alignment: .leading, spacing: 4) {
+        labelText
+        loadingIndicator
+      }
+      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .padding(.vertical, 6)
+    } else {
+      HStack(alignment: .center, spacing: 8) {
+        labelText
+        Spacer(minLength: 4)
+        loadingIndicator
+      }
+      .frame(minHeight: 44)
+    }
+  }
+
+  private var loadingIndicator: some View {
+    HStack(spacing: 6) {
+      ProgressView()
+        .controlSize(.small)
+        .tint(OA.accentFg)
+        .accessibilityHidden(true)
+      Text("Loading…")
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(OA.text2)
+    }
+    .frame(minHeight: 44)
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("notify-recipients-loading")
+  }
+
+  @ViewBuilder private func unresolvedLayout(_ message: String) -> some View {
+    if dynamicTypeSize.isAccessibilitySize {
+      VStack(alignment: .leading, spacing: 6) {
+        labelText
+        Text(message)
+          .font(.footnote)
+          .foregroundStyle(OA.danger)
+          .fixedSize(horizontal: false, vertical: true)
+        if let onRetryResolve {
+          Button("Retry") { onRetryResolve() }
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .disabled(disabled)
+            .accessibilityIdentifier("notify-recipients-retry")
+        }
+      }
+      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .padding(.vertical, 6)
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("notify-recipients-unresolved")
+    } else {
+      HStack(alignment: .center, spacing: 8) {
+        VStack(alignment: .leading, spacing: 2) {
+          labelText
+          Text(message)
+            .font(.footnote)
+            .foregroundStyle(OA.danger)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if let onRetryResolve {
+          Button("Retry") { onRetryResolve() }
+            .buttonStyle(OAButtonStyle(minimumHitSize: 44))
+            .disabled(disabled)
+            .accessibilityIdentifier("notify-recipients-retry")
+        }
+      }
+      .padding(.vertical, 6)
+      .frame(minHeight: 44)
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("notify-recipients-unresolved")
+    }
   }
 
   @ViewBuilder private var rowLayout: some View {

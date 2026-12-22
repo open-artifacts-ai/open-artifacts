@@ -61,10 +61,17 @@ final class ReaderConversation {
   var composerEditing = false
   var updatingAgentKey: String?
   var failedAgentUpdate: FailedAgentUpdate?
+  var reloadingRecipients = false
   var retry = 0
   var focus = 0
 
   var isUpdatingRecipients: Bool { updatingAgentKey != nil }
+  /// True when replying to a thread whose recipient list has not resolved yet
+  /// (e.g. `loadComments()` failed or omitted that thread). Posting is blocked until resolved.
+  var hasUnresolvedReplyTarget: Bool {
+    guard let threadID else { return false }
+    return thread(threadID) == nil
+  }
   private(set) var savedDrafts: [DraftKey: CommentDraft] = [:]
   @ObservationIgnored private var inlineGraceTask: Task<Void, Never>?
   @ObservationIgnored var onInlineCommit: (() -> Void)?
@@ -247,7 +254,8 @@ final class ReaderConversation {
   }
 
   func send() async {
-    guard review == nil, !isUpdatingRecipients, await reader.post(draft, quote: quote, replyTo: threadID) else { return }
+    guard review == nil, !isUpdatingRecipients, !hasUnresolvedReplyTarget,
+          await reader.post(draft, quote: quote, replyTo: threadID) else { return }
     failedAgentUpdate = nil
     savedDrafts.removeValue(forKey: currentDraftKey)
     draft = CommentDraft()
@@ -283,6 +291,16 @@ final class ReaderConversation {
     let ok = await reader.setThreadAgent(failed.agentKey, in: thread, removed: failed.removed)
     if ok {
       failedAgentUpdate = nil
+    }
+  }
+
+  func reloadRecipients() async {
+    guard !reloadingRecipients, !reader.offline else { return }
+    reloadingRecipients = true
+    defer { reloadingRecipients = false }
+    await reader.loadComments()
+    if let threadID, quote == nil {
+      quote = thread(threadID)?.anchor?.quote
     }
   }
 
@@ -735,10 +753,10 @@ struct ReaderSurface<Canvas: View>: View {
           Button("Retry") { Task { await session.retryFailedAgentUpdate() } }
             .buttonStyle(OAButtonStyle(minimumHitSize: 44))
             .disabled(model.sending || session.isUpdatingRecipients)
-        } else if session.review == nil && session.hasUnsavedDraft && session.draft.query == nil {
+        } else if session.review == nil && session.hasUnsavedDraft && session.draft.query == nil && !session.hasUnresolvedReplyTarget {
           Button("Retry") { Task { await session.send() } }
             .buttonStyle(OAButtonStyle(minimumHitSize: 44))
-            .disabled(model.sending || session.isUpdatingRecipients)
+            .disabled(model.sending || session.isUpdatingRecipients || session.hasUnresolvedReplyTarget)
         }
       case .decision(let id):
         if let card = model.openAsks.first(where: { $0.id == id }), let choice = session.choice {
