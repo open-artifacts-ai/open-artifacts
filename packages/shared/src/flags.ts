@@ -73,6 +73,11 @@ import { z } from "zod";
  * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
  * on the empty Library (#4424). Off, the existing empty Library and
  * GetStarted checklist render identically with zero changes.
+ * `onboarding.context_bootstrap`: Day-One Context Bootstrap (#5643): batched
+ * private memory proposals, distillation of a locally redacted scan packet and
+ * the bootstrap steps in the served skill. Needs `memory.enabled` too. Off, the
+ * `/api/v1/memory/proposals` routes 404, the staging tool is not offered and
+ * the skill is unchanged (fail closed).
  *
  * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
  * on the content host, chunked MCP upload, and the import skill v2 runtime
@@ -132,6 +137,8 @@ export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 export const DOCS_IMAGES_FLAG = "docs.images" as const;
 /** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
+/** Runtime flag key for Day-One Context Bootstrap (#5643). */
+export const CONTEXT_BOOTSTRAP_FLAG = "onboarding.context_bootstrap" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for APNs push to the member's iPhones (#4453). */
@@ -235,6 +242,7 @@ export const RUNTIME_FLAGS = [
   AI_TOOL_SEARCH_FLAG,
   AI_MEMBER_CREDITS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
+  CONTEXT_BOOTSTRAP_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -312,6 +320,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_TOOL_SEARCH_FLAG]: false,
   [AI_MEMBER_CREDITS_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
+  [CONTEXT_BOOTSTRAP_FLAG]: false,
 };
 
 /**
@@ -377,6 +386,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_TOOL_SEARCH_FLAG]: z.boolean().default(false),
   [AI_MEMBER_CREDITS_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
+  [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -554,6 +564,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_TOOL_SEARCH_FLAG]: { tier: "internal" },
   [AI_MEMBER_CREDITS_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
+  [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

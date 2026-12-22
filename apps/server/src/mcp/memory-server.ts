@@ -1,5 +1,6 @@
 import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
+  CONTEXT_BOOTSTRAP_FLAG,
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_MCP_PATH,
   type Member,
@@ -24,6 +25,7 @@ import {
   memorySearch,
   saveMemory,
 } from "../services/memory.js";
+import { stageMemoryProposals } from "../services/memory-proposals.js";
 import { VERSION } from "../version.gen.js";
 import {
   emitMemoryRecallTelemetry,
@@ -41,10 +43,13 @@ import {
   renderAlwaysOn,
   selectHotAlwaysOn,
 } from "./memory-instructions.js";
-import { MEMORY_TOOL_DEFS } from "./memory-tool-defs.js";
+import {
+  MEMORY_TOOL_DEFS,
+  STAGE_MEMORY_PROPOSALS_DEF,
+} from "./memory-tool-defs.js";
 import { isMemoryEnabled } from "./oauth-api.js";
 import { MEMORY_READONLY_TOOLS, notLinkedWriteRefusal, ok } from "./server.js";
-import { MEMORY_TOOL_NAMES } from "./tool-defs.js";
+import { MEMORY_TOOL_NAMES, STAGE_MEMORY_PROPOSALS_TOOL } from "./tool-defs.js";
 import { MEMORY_WRITE_TOOLS } from "./write-tools.js";
 
 export { MEMORY_TOOL_NAMES };
@@ -573,6 +578,46 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       return memoryResult(summary, res as unknown as Record<string, unknown>);
     }),
   );
+
+  // #5643: an agent stages candidates here; only the owner's browser decides.
+  // Never offered to @Assistant's single-note credentials.
+  if (
+    resolvedFlags[CONTEXT_BOOTSTRAP_FLAG] === true &&
+    ctx.credential.kind !== "assistant_save" &&
+    ctx.credential.kind !== "assistant_forget" &&
+    ctx.credential.kind !== "assistant_read"
+  )
+    server.registerTool(
+      STAGE_MEMORY_PROPOSALS_TOOL,
+      STAGE_MEMORY_PROPOSALS_DEF,
+      (input) =>
+        runTool(STAGE_MEMORY_PROPOSALS_TOOL, async () => {
+          const liveUser = await verifyMemoryWriteCredential(
+            ctx.env,
+            ctx.user.id,
+            ctx.credential,
+          );
+          const refused = notLinkedWriteRefusal(agentNow());
+          if (refused) return refused;
+          const res = await stageMemoryProposals(
+            ctx.env,
+            liveUser,
+            input.proposals,
+            {
+              source: "agent",
+              writeGuard: memoryCredentialGuardSql(
+                ctx.env,
+                liveUser.id,
+                ctx.credential,
+              ),
+            },
+          );
+          return memoryResult(
+            `Staged ${res.staged.length} proposal(s) for your owner to review, skipped ${res.skipped.length}. Nothing is saved until they approve it.`,
+            res as unknown as Record<string, unknown>,
+          );
+        }),
+    );
 
   // #3997: omit write tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {

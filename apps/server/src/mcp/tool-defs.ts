@@ -1230,3 +1230,6 @@ export const MEMORY_TOOL_NAMES = [
   "memory_search",
   "memory_read",
 ] as const;
+
+/** `/memory/mcp` tool offered only while onboarding.context_bootstrap is on (#5643). Kept apart so the list above is unchanged when it is off. */
+export const STAGE_MEMORY_PROPOSALS_TOOL = "stage_memory_proposals";

@@ -4,7 +4,8 @@ export type HostedAiEntryPoint =
   | "comment_mention"
   | "doc_ask"
   | "draft"
-  | "bus_peer";
+  | "bus_peer"
+  | "memory_distill";
 
 export type HostedAiMeterReserveInput = {
   userId: string;

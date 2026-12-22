@@ -4,6 +4,7 @@ import {
   MemoryOnlySearchInputSchema,
   MemoryReadInputSchema,
   SaveMemoryInputSchema,
+  StageMemoryProposalsInputSchema,
 } from "@oa/shared";
 import type { MEMORY_TOOL_NAMES } from "./tool-defs.js";
 
@@ -76,3 +77,18 @@ export const MEMORY_TOOL_DEFS = {
     },
   },
 } satisfies Record<(typeof MEMORY_TOOL_NAMES)[number], unknown>;
+
+/** #5643: registered only while onboarding.context_bootstrap is on. */
+export const STAGE_MEMORY_PROPOSALS_DEF = {
+  title: "Stage Memory Proposals",
+  description:
+    'Put up to 15 short, distilled memory candidates in your owner\'s private review queue. Nothing is saved: the owner approves, edits or dismisses each one in the browser, and always-on rules need their explicit confirmation. Use after a local context scan instead of many `save_memory` calls. Send distilled notes, never transcripts, file contents, passwords, keys or tokens (anything that looks like a credential is masked). `scope: "project"` needs `project`. Candidates already saved, or already waiting, come back in `skipped`. At most 15 wait at a time. Do not retry skipped ones.',
+  inputSchema: StageMemoryProposalsInputSchema,
+  annotations: {
+    title: "Stage Memory Proposals",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+};

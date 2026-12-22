@@ -34,6 +34,7 @@ import { mountGithub } from "./github.js";
 import { mountInboxSearch } from "./inbox-search.js";
 import { mountMe } from "./me.js";
 import { mountMembers } from "./members.js";
+import { mountMemoryProposals } from "./memory-proposals.js";
 import { mountOnboarding } from "./onboarding.js";
 import { mountPasskeys } from "./passkeys.js";
 import { mountPins } from "./pins.js";
@@ -94,6 +95,7 @@ export function mountRoutes(app: AppType): void {
   mountAgentActions(app);
   mountAgentRequests(app);
   mountAi(app);
+  mountMemoryProposals(app);
   mountConnectors(app);
   mountSystemAsks(app);
   mountTokens(app);

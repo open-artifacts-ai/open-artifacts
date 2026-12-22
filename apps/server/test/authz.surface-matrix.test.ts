@@ -544,10 +544,23 @@ const STREAM_SURFACES = new Set([
 /** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
 const MEMORY_OFF = true;
 const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
-/** #4478: with memory.enabled off, the Always-on toggle route answers 404 to everyone. */
+/**
+ * With memory.enabled off these answer 404 to everyone: the Always-on toggle
+ * (#4478) and memory proposals (#5643; memory-proposals.5643.test.ts proves
+ * who may call them with memory on, hosted and self-hosted).
+ */
 const MEMORY_OFF_ROUTES = new Set([
+  "GET /api/v1/memory/proposals",
+  "POST /api/v1/memory/proposals",
+  "PATCH /api/v1/memory/proposals/:id",
+  "POST /api/v1/memory/proposals/review",
+  "POST /api/v1/memory/proposals/distill",
   "POST /api/v1/artifacts/:id/memory-always-on",
 ]);
+const MEMORY_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},memory.enabled=true`,
+};
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "PUT /api/v1/bus/send-keys/:name",
@@ -1600,16 +1613,18 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
   it.concurrent.each(routes.map((r) => [r]))("%s", async (route) => {
     const { who, path } = admitted(route);
     const [method] = route.split(" ");
-    const r = await io.fetch?.(
-      new Request(`${BASE}${path}`, {
-        method,
-        headers: {
-          cookie: w.creds[who].cookie as string,
-          "content-type": "application/json",
-        },
-        body: "{}",
-      }),
-    );
+    const req = new Request(`${BASE}${path}`, {
+      method,
+      headers: {
+        cookie: w.creds[who].cookie as string,
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    // Off, a policy-gated route answers 404 before it reads the header.
+    const r = MEMORY_OFF_ROUTES.has(route)
+      ? await fetchAndWait(worker as never, req, MEMORY_ON)
+      : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

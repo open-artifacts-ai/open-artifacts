@@ -74,6 +74,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.tool_search",
       "ai.member_credits",
       "mcp.instance_config",
+      "onboarding.context_bootstrap",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

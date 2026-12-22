@@ -212,8 +212,9 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
     /**
      * #4263: optional idempotency key for imports, unique per owner. A publish
      * with a key the owner already used publishes a new version of that
-     * artifact instead of creating another. While `artifacts.react_runtime`
-     * is off it is refused with a clean error.
+     * artifact instead of creating another. Refused with a clean error unless
+     * `artifacts.react_runtime` or `onboarding.context_bootstrap` is on. A
+     * `local:` key (#5643) never changes an existing page's settings or place.
      */
     importKey: z.string().min(1).max(200).optional(),
     title: z.string().trim().min(1).max(200).optional(),

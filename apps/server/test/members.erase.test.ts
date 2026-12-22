@@ -242,6 +242,13 @@ async function fullyLoaded() {
     env.DB.prepare(
       "insert into assistant_github_grants(owner,revision,app_id,updated_at) values(?1,?2,'100',1)",
     ).bind(id, newId()),
+    // #5643: a proposal nobody decided.
+    env.DB.prepare(
+      "insert into memory_proposal_batches(id,owner_id,created_at,updated_at) values(?1,?2,1,1)",
+    ).bind(`mpb-${id}`, id),
+    env.DB.prepare(
+      "insert into memory_proposals(id,batch_id,owner_id,source,title,summary,body,scope,cadence,created_at,updated_at) values(?1,?2,?3,'agent','t','s','b','global','onDemand',1,1)",
+    ).bind(`mp-${id}`, `mpb-${id}`, id),
   ]);
   await createPat(env, id, "work laptop");
   expect((await remove(id, admin.cookie)).status).toBe(204);
@@ -252,6 +259,10 @@ async function fullyLoaded() {
 const leftovers = async (id: string, email: string) => ({
   githubGrants: await count(
     "select count(*) n from assistant_github_grants where owner=?",
+    id,
+  ),
+  memoryProposals: await count(
+    "select (select count(*) from memory_proposals where owner_id = ?1) + (select count(*) from memory_proposal_batches where owner_id = ?1) n",
     id,
   ),
   sharesTo: await count("select count(*) n from shares where email = ?", email),
@@ -303,6 +314,7 @@ const leftovers = async (id: string, email: string) => ({
 });
 const NONE = {
   githubGrants: 0,
+  memoryProposals: 0,
   sharesTo: 0,
   spaceMembers: 0,
   frozenEdits: 0,
@@ -319,6 +331,7 @@ const NONE = {
 };
 const ALL = {
   githubGrants: 1,
+  memoryProposals: 2,
   sharesTo: 1,
   spaceMembers: 2,
   frozenEdits: 1,

@@ -853,6 +853,14 @@ export const R = {
   aiConnectorRefresh: (id: string) =>
     `/api/v1/ai/connectors/${seg(id)}/refresh`,
   aiGithubReads: "/api/v1/ai/github-reads",
+  /** #5643, behind onboarding.context_bootstrap (404 off). GET -> MemoryProposalsOutput: the caller's own waiting proposals, browser session only. POST StageMemoryProposalsInput -> StageMemoryProposalsOutput (201 when anything was staged): never saves a memory. */
+  memoryProposals: "/api/v1/memory/proposals",
+  /** PATCH MemoryProposalEdit -> MemoryProposal: the owner edits a waiting proposal (browser session only; 404 for anyone else, 409 once decided). */
+  memoryProposal: (id: string) => `/api/v1/memory/proposals/${seg(id)}`,
+  /** POST ReviewMemoryProposalsInput -> ReviewMemoryProposalsOutput: approve, dismiss or dismiss_all (browser session only). Repeats are safe. */
+  memoryProposalsReview: "/api/v1/memory/proposals/review",
+  /** POST MemoryDistillPacket (<= 64 KiB, redacted) -> StageMemoryProposalsOutput: the built-in agent drafts proposals and stages them (needs agents.hosted_ai too). */
+  memoryProposalsDistill: "/api/v1/memory/proposals/distill",
   aiPdf: (receipt: string) => `/api/v1/ai/pdf/${seg(receipt)}`,
   /** POST HostedAiDraftInput -> 201 HostedAiDraftResult (#5211): draft a v1 artifact via the hosted built-in agent (gated behind agents.hosted_ai). */
   aiDraft: "/api/v1/ai/draft",
