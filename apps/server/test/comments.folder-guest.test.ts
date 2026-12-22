@@ -109,9 +109,9 @@ describe("a guest's comment list through a page row and a folder row", () => {
       hosted,
     );
     expect(rHosted.status).toBe(404);
-    expect((await api(app, R.comments(id), guest.cookie, {}, hosted)).status).toBe(
-      200,
-    );
+    expect(
+      (await api(app, R.comments(id), guest.cookie, {}, hosted)).status,
+    ).toBe(200);
     // Self-hosted (#5619): folder Editor row allows commenting and editing own comment.
     const r = await call(id, {
       method: "POST",
