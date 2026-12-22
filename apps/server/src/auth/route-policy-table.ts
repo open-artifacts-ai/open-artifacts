@@ -600,6 +600,21 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
   },
+  // #5425: the Library Assistant. Reading is open to any member who may
+  // connect (guests never); only Create needs the right to make pages.
+  "GET /api/v1/ai/library": { org: "mcp.connect", runtimeFlag: HOSTED_AI_FLAG },
+  "POST /api/v1/ai/library": {
+    org: "mcp.connect",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  "GET /api/v1/ai/library/audience": {
+    org: "mcp.connect",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
+  "POST /api/v1/ai/library/create": {
+    org: "artifact.create",
+    runtimeFlag: HOSTED_AI_FLAG,
+  },
   "POST /api/v1/design": { org: "artifact.create" },
   [`GET ${ARTS}/design`]: art("version.file"),
   [`POST ${ARTS}/design`]: art("publish", signedIn),

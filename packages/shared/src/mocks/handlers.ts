@@ -171,6 +171,7 @@ import {
   createInboxDecisionsMock,
   type InboxDecisionsMockMode,
 } from "./inbox-decisions.js";
+import { libraryAssistantMock } from "./library-assistant.js";
 import { createPasskeyMock, type PasskeyMockState } from "./passkeys.js";
 
 export type MockOptions = {
@@ -619,6 +620,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   }
   if (opts.update !== undefined) me.instance.update = opts.update;
   if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
+  // The real server says this for any member it doesn't cap (#5425).
+  if (opts.flags?.["agents.hosted_ai"]) me.canConnect = true;
   const esigningFlagOn = Boolean(
     opts.esigning ||
       (me.flags as Record<string, boolean> | undefined)?.["artifacts.esigning"],
@@ -1364,6 +1367,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   });
   return [
     ...pre,
+    ...libraryAssistantMock(
+      () => me.flags,
+      () => artifacts,
+    ),
     ...forYouMock.handlers,
     ...(agentAsksMock?.handlers ?? []),
     ...(h?.handlers ?? folders.handlers),

@@ -864,6 +864,12 @@ export const R = {
   aiPdf: (receipt: string) => `/api/v1/ai/pdf/${seg(receipt)}`,
   /** POST HostedAiDraftInput -> 201 HostedAiDraftResult (#5211): draft a v1 artifact via the hosted built-in agent (gated behind agents.hosted_ai). */
   aiDraft: "/api/v1/ai/draft",
+  /** #5425 Library Assistant. GET -> LibraryAvailability; POST LibraryAskInput -> LibraryAskResult (gated behind agents.hosted_ai). */
+  aiLibrary: "/api/v1/ai/library",
+  /** GET ?spaceId&folderId -> who can open a page created there (#5425). */
+  aiLibraryAudience: "/api/v1/ai/library/audience",
+  /** POST LibraryCreateInput -> 201 {id} (#5425): save a preview. Repeating it returns the same page. */
+  aiLibraryCreate: "/api/v1/ai/library/create",
   /** POST HostedAiAskInput -> 200 HostedAiAskResult (#5211): invoke the hosted built-in agent on an artifact or Live Doc (gated behind agents.hosted_ai). */
   artifactAiAsk: (id: string) => `${A}/${seg(id)}/ai/ask`,
 } as const;

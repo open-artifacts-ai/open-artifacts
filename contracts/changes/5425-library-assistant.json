@@ -1,0 +1,10 @@
+{
+  "compatibility": "additive",
+  "tests": "apps/server/test/library-assistant.5425.test.ts verifies flag-off 404 on all four routes, guest, embed and restricted refusal, hosted and self-hosted, signed previews, create-once, and audience changes.",
+  "changes": [
+    "add routes GET /api/v1/ai/library",
+    "add routes GET /api/v1/ai/library/audience",
+    "add routes POST /api/v1/ai/library",
+    "add routes POST /api/v1/ai/library/create"
+  ]
+}

@@ -50,6 +50,7 @@ describe("deriveKey", () => {
       "oa:comment-unsub",
       "oa:setup-remind-off",
       "oa:share-optout",
+      "oa:assistant-draft",
       "oa:directory-state",
       "oa:github-manifest",
       "oa:analytics-member",

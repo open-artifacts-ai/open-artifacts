@@ -549,6 +549,13 @@ async function startMocks() {
       http.post("*/api/v1/artifacts/:id/move", conflict),
     );
   }
+  // ?mock=empty-library (#5425): a Library with no pages yet.
+  if (params.get("mock") === "empty-library")
+    extra.push(
+      http.get("*/api/v1/artifacts", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
   // ?mock=create-503: creating an artifact answers 503 temporarily_unavailable (the upload itself works).
   if (params.get("mock") === "create-503")
     extra.push(

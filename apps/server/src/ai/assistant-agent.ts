@@ -1028,6 +1028,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       thread?: Thread;
       afterRead: boolean;
       revision?: string;
+      /** #5425: a Library turn never writes, whatever the connector allows. */
+      readOnly?: boolean;
     },
   ): Promise<ToolReply> {
     const c = this.#all().find((c) => c.slug === slug && attached(c));
@@ -1051,6 +1053,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     if (!t) return { error: "Tool unavailable." };
     const call = { tool: t.name, args: request.args, access: t.access };
     if (t.access === "write") {
+      if (request.readOnly) return { error: "Writes are disabled." };
       if (c.authType === "none" || c.writePolicy === "read_only")
         return { error: "Writes are disabled." };
       if (

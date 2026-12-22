@@ -30,6 +30,8 @@ const KEY_OWNERS = {
   "oa:setup-remind-off": "session",
   // #2590 the "Don't email me again" link in outside share emails.
   "oa:share-optout": "session",
+  // #5425: signs a Library preview so Create saves what the user saw.
+  "oa:assistant-draft": "session",
   // P3 directory connect: the state cookie binding a consent to its browser.
   "oa:directory-state": "session",
   // #2619 Step 2: state cookie binding GitHub App manifest setup to its browser/user.

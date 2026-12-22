@@ -8,12 +8,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
-import {
-  BlankDocAssistantPrompt,
-  HostedAiEmptyLibraryCard,
-} from "../src/ai/HostedAiOnboarding";
+import { BlankDocAssistantPrompt } from "../src/ai/HostedAiOnboarding";
 import { aiQk } from "../src/api/ai";
 import { qk } from "../src/api/queries";
+import { LibraryAssistant } from "../src/library/assistant/LibraryAssistant";
 import { AskAgentComposer } from "../src/viewer/doc/DocBottomBar";
 import { installHarness, lastClient, server, wrapper } from "./harness";
 
@@ -64,7 +62,7 @@ function setup(
     read,
     http.get("*/api/v1/billing/ai-credits", ledger),
     http.post(
-      blank ? "*/api/v1/artifacts/art_1/ai/ask" : "*/api/v1/ai/draft",
+      blank ? "*/api/v1/artifacts/art_1/ai/ask" : "*/api/v1/ai/library",
       write,
     ),
   );
@@ -72,15 +70,25 @@ function setup(
     blank ? (
       <BlankDocAssistantPrompt visible artifactId="art_1" />
     ) : (
-      <HostedAiEmptyLibraryCard onDraftCreated={vi.fn()} />
+      <LibraryAssistant
+        destination={{ label: "Library", readOnly: false }}
+        docs
+        slides
+        open
+        onOpenChange={vi.fn()}
+        hidden={false}
+        onCreated={vi.fn()}
+      />
     ),
     { wrapper },
   );
-  const input = screen.getByRole("textbox") as HTMLInputElement;
-  const submit = screen.getByRole("button", {
-    name: blank ? "Draft" : "Ask @Assistant",
-  }) as HTMLButtonElement;
-  fireEvent.change(input, { target: { value: "Private draft" } });
+  // Looked up each time: the Library swaps its compose box out while working.
+  const input = () => screen.getByRole("textbox") as HTMLInputElement;
+  const submit = () =>
+    screen.getByRole("button", {
+      name: blank ? "Draft" : /^Send/,
+    }) as HTMLButtonElement;
+  fireEvent.change(input(), { target: { value: "Private draft" } });
   return { input, submit, ledger, write };
 }
 
@@ -94,11 +102,12 @@ describe.each([false, true])(
       );
       await screen.findByText("You’ve used all your Assistant credits");
       expect(screen.getByText(/Jan 1, 2027 UTC/)).toBeTruthy();
-      expect(input.value).toBe("Private draft");
-      expect(input.disabled).toBe(false);
-      expect(submit.disabled).toBe(true);
-      if (!input.form) throw new Error("Missing draft form");
-      fireEvent.submit(input.form);
+      expect(input().value).toBe("Private draft");
+      expect(input().disabled).toBe(false);
+      expect(submit().disabled).toBe(true);
+      const { form } = input();
+      if (!form) throw new Error("Missing draft form");
+      fireEvent.submit(form);
       expect(write).not.toHaveBeenCalled();
       expect(ledger).not.toHaveBeenCalled();
       expect(screen.queryByText(/Buy .* credits/)).toBeNull();
@@ -128,16 +137,16 @@ describe.each([false, true])(
         ),
         write,
       );
-      await waitFor(() => expect(submit.disabled).toBe(false));
-      fireEvent.click(submit);
+      await waitFor(() => expect(submit().disabled).toBe(false));
+      fireEvent.click(submit());
       await screen.findByText("The workspace has reached its spending limit");
-      expect(input.value).toBe("Private draft");
-      expect(submit.disabled).toBe(true);
+      expect(input().value).toBe("Private draft");
+      expect(submit().disabled).toBe(true);
       available = true;
       await lastClient.invalidateQueries({
         queryKey: ["ai", "personal-credits"],
       });
-      await waitFor(() => expect(submit.disabled).toBe(false));
+      await waitFor(() => expect(submit().disabled).toBe(false));
       expect(
         screen.queryByText("Assistant couldn’t complete this request."),
       ).toBeNull();
@@ -159,10 +168,10 @@ describe.each([false, true])(
         ),
       );
       await screen.findByText("Couldn’t load credits");
-      expect(submit.disabled).toBe(true);
+      expect(submit().disabled).toBe(true);
       fireEvent.click(screen.getByText("Retry"));
-      await waitFor(() => expect(submit.disabled).toBe(false));
-      expect(input.value).toBe("Private draft");
+      await waitFor(() => expect(submit().disabled).toBe(false));
+      expect(input().value).toBe("Private draft");
       expect(write).not.toHaveBeenCalled();
     });
   },
@@ -199,7 +208,7 @@ it("keeps the active model for a fractional balance and disables all three futur
   expect(screen.getAllByText("Coming soon")).toHaveLength(3);
   expect(screen.queryByText("Shared AI credit pool")).toBeNull();
   expect(screen.queryByText(/Billing →/)).toBeNull();
-  expect(submit.disabled).toBe(false);
+  expect(submit().disabled).toBe(false);
   expect(ledger).not.toHaveBeenCalled();
 });
 it("pauses a fully held balance, then unlocks without submitting after settlement", async () => {
@@ -216,10 +225,10 @@ it("pauses a fully held balance, then unlocks without submitting after settlemen
   );
   await screen.findByText(/0.375 credit is reserved/);
   expect(screen.queryByText(/used all your Assistant credits/)).toBeNull();
-  expect(submit.disabled).toBe(true);
+  expect(submit().disabled).toBe(true);
   reserved = 0;
   await lastClient.invalidateQueries({ queryKey: ["ai", "personal-credits"] });
-  await waitFor(() => expect(submit.disabled).toBe(false));
+  await waitFor(() => expect(submit().disabled).toBe(false));
   expect(write).not.toHaveBeenCalled();
 });
 it("guards the live Ask form and preserves the prompt with a workspace denial", async () => {
@@ -242,18 +251,18 @@ it("guards the live Ask form and preserves the prompt with a workspace denial", 
   );
   renderAsk();
   await screen.findByText("The workspace has reached its spending limit");
-  const input = screen.getByLabelText(
-    "Ask Agent prompt",
-  ) as HTMLTextAreaElement;
-  fireEvent.change(input, { target: { value: "Tighten section 1" } });
+  const box = screen.getByLabelText("Ask Agent prompt") as HTMLTextAreaElement;
+  const input = () => box;
+  fireEvent.change(input(), { target: { value: "Tighten section 1" } });
   expect(
     (screen.getByRole("button", { name: /Send/i }) as HTMLButtonElement)
       .disabled,
   ).toBe(true);
-  if (!input.form) throw new Error("Missing Ask form");
-  fireEvent.submit(input.form);
+  const { form } = input();
+  if (!form) throw new Error("Missing Ask form");
+  fireEvent.submit(form);
   expect(send).not.toHaveBeenCalled();
-  expect(input.value).toBe("Tighten section 1");
+  expect(input().value).toBe("Tighten section 1");
   expect(ledger).not.toHaveBeenCalled();
 });
 
@@ -265,7 +274,7 @@ it("keeps a partially available balance spendable while explaining the workspace
     ),
   );
   await screen.findByText(/workspace spending limit reduces what you can use/);
-  expect(submit.disabled).toBe(false);
+  expect(submit().disabled).toBe(false);
 });
 it("never silently drops a live credit refusal if the follow-up read has already recovered", async () => {
   const write = vi.fn(() =>
@@ -284,15 +293,15 @@ it("never silently drops a live credit refusal if the follow-up read has already
     http.get(personal, () => HttpResponse.json(partial)),
     write,
   );
-  await waitFor(() => expect(submit.disabled).toBe(false));
-  fireEvent.click(submit);
+  await waitFor(() => expect(submit().disabled).toBe(false));
+  fireEvent.click(submit());
   await screen.findByText("Assistant couldn’t complete this request.");
-  expect(input.value).toBe("Private draft");
-  fireEvent.change(input, { target: { value: "A different draft" } });
+  expect(input().value).toBe("Private draft");
+  fireEvent.change(input(), { target: { value: "A different draft" } });
   expect(
     screen.queryByText("Assistant couldn’t complete this request."),
   ).toBeNull();
-  fireEvent.change(input, { target: { value: "Private draft" } });
+  fireEvent.change(input(), { target: { value: "Private draft" } });
   expect(
     screen.queryByText("Assistant couldn’t complete this request."),
   ).toBeNull();
@@ -318,7 +327,7 @@ it.each([0, 1875])(
         ? "0.375 available · New requests use your prepaid credits."
         : "No prepaid credits available",
     );
-    expect(submit.disabled).toBe(!amount);
+    expect(submit().disabled).toBe(!amount);
     fireEvent.click(screen.getByLabelText("Choose model for this draft"));
     expect(
       screen.getByText(
@@ -342,7 +351,7 @@ it.each([401, 403, 404])(
     // The global 401 handler clears the signed-in member and picker.
     if (status === 401) expect(picker).toBeNull();
     else fireEvent.click(screen.getByLabelText("Choose model for this draft"));
-    expect(submit.disabled).toBe(status === 401);
+    expect(submit().disabled).toBe(status === 401);
     expect(
       screen.queryByText(
         /Your credits ·|Shared AI credit pool|Couldn’t load credits|Billing →/,
@@ -397,7 +406,7 @@ describe.each(["draft", "blank", "ask"])(
           },
         };
         const read = vi.fn(() => HttpResponse.json(partial));
-        let submit: HTMLButtonElement;
+        let submit: () => HTMLButtonElement;
         if (surface === "ask") {
           lastClient.setQueryData(qk.me, viewer);
           server.use(
@@ -410,9 +419,10 @@ describe.each(["draft", "blank", "ask"])(
           fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
             target: { value: "Try it" },
           });
-          submit = screen.getByRole("button", {
+          const send = screen.getByRole("button", {
             name: /Send/i,
           }) as HTMLButtonElement;
+          submit = () => send;
         } else {
           const turn = setup(
             surface === "blank",
@@ -423,7 +433,7 @@ describe.each(["draft", "blank", "ask"])(
           submit = turn.submit;
           expect(turn.ledger).not.toHaveBeenCalled();
         }
-        await waitFor(() => expect(submit.disabled).toBe(false));
+        await waitFor(() => expect(submit().disabled).toBe(false));
         expect(read).toHaveBeenCalledTimes(mode === "member" ? 1 : 0);
       },
     );
@@ -456,7 +466,7 @@ describe.each(["draft", "blank", "ask"])(
             { status: 402 },
           ),
         );
-        let submit: HTMLButtonElement;
+        let submit: () => HTMLButtonElement;
         if (surface === "ask") {
           lastClient.setQueryData(qk.me, me);
           server.use(
@@ -470,17 +480,18 @@ describe.each(["draft", "blank", "ask"])(
           fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
             target: { value: "A request" },
           });
-          submit = screen.getByRole("button", {
+          const send = screen.getByRole("button", {
             name: /Send/i,
           }) as HTMLButtonElement;
+          submit = () => send;
         } else {
           submit = setup(surface === "blank", read, write).submit;
         }
-        await waitFor(() => expect(submit.disabled).toBe(false));
-        fireEvent.click(submit);
+        await waitFor(() => expect(submit().disabled).toBe(false));
+        fireEvent.click(submit());
         await screen.findByText("Checking your credits…");
         release();
-        await waitFor(() => expect(submit.disabled).toBe(false));
+        await waitFor(() => expect(submit().disabled).toBe(false));
         expect(reads).toBe(2);
         expect((screen.getByRole("textbox") as HTMLInputElement).disabled).toBe(
           false,

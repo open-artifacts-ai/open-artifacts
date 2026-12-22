@@ -261,6 +261,11 @@ export {
   saveDocSnapshot,
 } from "./version-api.js";
 export { seedPageSearch, syncPageTitle } from "./version-statement-api.js";
+export {
+  libraryDestination,
+  libraryPageMade,
+  reserveLibraryPage,
+} from "./library-assistant.js";
 // biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
 export {
   createSealedFolder,
