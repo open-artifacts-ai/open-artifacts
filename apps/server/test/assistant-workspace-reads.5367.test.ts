@@ -14,7 +14,7 @@ import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { callRegisteredTool } from "../src/ai/mcp-handler.js";
-import { executeMemorySave } from "../src/ai/mcp-memory.js";
+import { executeMemorySave, executeMemoryStage } from "../src/ai/mcp-memory.js";
 import { executeMcpRead } from "../src/ai/mcp-reads.js";
 import { turnCatalog } from "../src/ai/tool-routing.js";
 import {
@@ -40,6 +40,7 @@ import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { createDesign } from "../src/services/design.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
+import { sha256Hex } from "../src/util/crypto.js";
 import { api, login } from "./helpers.js";
 import { png } from "./picture-fixtures.js";
 
@@ -532,6 +533,270 @@ describe("Assistant workspace reads", () => {
           )
         ).ok,
       ).toBe(false);
+    },
+  );
+  it.each([false, true])(
+    "stages private Memory proposals only for owner review (hosted=%s)",
+    async (hosted) => {
+      const account = await login(
+        `stage-${newId().toLowerCase()}@x.com`,
+        "member",
+      );
+      const row = await getUserWithEpoch(env, account.userId);
+      if (!row) throw Error("missing user");
+      const { user, sessionEpoch } = row;
+      const name = "stage_memory_proposals";
+      const gates = [
+        "agents.hosted_ai",
+        "ai.tool_search",
+        "memory.enabled",
+        "onboarding.context_bootstrap",
+      ];
+      const flags = gates.map((k) => `${k}=true`).join(",");
+      const make = (f = flags) => {
+        const ctx = context(user, f, hosted);
+        if (hosted) ctx.env.TIER = "team";
+        return ctx;
+      };
+      const catalog = async (ctx: HostedAiToolContext) =>
+        turnCatalog(ctx, await runtimeFlags(ctx.env, user), []);
+      const a = make();
+      expect((await catalog(a)).allowed.has(name)).toBe(true);
+      expect((await catalog(a)).inline.has(name)).toBe(false);
+      const proposal = {
+        title: "Private draft rule",
+        summary: "Prefer amber",
+        body: "Use amber for warnings",
+        scope: "global",
+        cadence: "alwaysOn",
+      };
+      const args = { proposals: [proposal] };
+      const pending = async () =>
+        await env.DB.prepare(
+          "select title,source,status,cadence from memory_proposals where owner_id=?",
+        )
+          .bind(user.id)
+          .all();
+      for (const k of gates) {
+        const disabled = make(flags.replace(`${k}=true`, `${k}=false`));
+        expect((await catalog(disabled)).allowed.has(name)).toBe(false);
+        expect((await executeMemoryStage(disabled, args)).ok).toBe(false);
+      }
+      for (const input of [
+        { ...args, ownerId: stranger.id },
+        { proposals: Array(16).fill(proposal) },
+        { proposals: [{ ...proposal, provenance: { occurrences: 900 } }] },
+        { proposals: [{ ...proposal, redactionCount: 7 }] },
+      ])
+        expect((await executeMemoryStage(a, input)).ok).toBe(false);
+      expect((await pending()).results).toEqual([]);
+      const capped = context(withCap({ ...user }, "restricted"), flags, hosted);
+      expect((await executeMemoryStage(capped, args)).ok).toBe(false);
+      expect(
+        (
+          await executeMemoryStage(
+            { ...a, caller: context(stranger).caller },
+            args,
+          )
+        ).ok,
+      ).toBe(false);
+      const staged = await executeMemoryStage(a, args);
+      expect(staged).toEqual({
+        ok: true,
+        output: { staged: 1, skipped: 0, status: "review_required" },
+      });
+      expect(a.effects.workspaceWrites).toBe(1);
+      expect(a.effects.savedMemories).toBe(0);
+      expect((await pending()).results).toEqual([
+        {
+          title: proposal.title,
+          source: "agent",
+          status: "pending",
+          cadence: "alwaysOn",
+        },
+      ]);
+      const dup = await executeMemoryStage(a, args);
+      expect(dup).toEqual({
+        ok: true,
+        output: { staged: 0, skipped: 1, status: "nothing_staged" },
+      });
+      expect(a.effects.workspaceWrites).toBe(1);
+      expect(JSON.stringify(dup)).not.toContain(proposal.title);
+      const stageCred = {
+        kind: "assistant_stage" as const,
+        userId: user.id,
+        sessionEpoch,
+        payloadHash: await sha256Hex(JSON.stringify(args)),
+      };
+      const server = createMemoryServer({
+        env: a.env,
+        user,
+        caller: a.caller,
+        agent: a.agent,
+        flags: await runtimeFlags(a.env, user),
+        credential: stageCred,
+      });
+      const changed = { proposals: [{ ...proposal, title: "other" }] };
+      for (const [tool, input] of [
+        [name, changed],
+        ["save_memory", { title: "One", summary: "Two", body: "Three" }],
+        ["load_memory", {}],
+        ["forget_memory", { id: newId(), expectedVersion: 1 }],
+      ] as const) {
+        expect(await callRegisteredTool(server, tool, input)).toBeNull();
+      }
+      for (const cred of [
+        {
+          kind: "assistant_save" as const,
+          userId: user.id,
+          sessionEpoch,
+          target: null,
+        },
+        { kind: "assistant_read" as const, userId: user.id, sessionEpoch },
+      ]) {
+        const other = createMemoryServer({
+          env: a.env,
+          user,
+          caller: a.caller,
+          agent: a.agent,
+          flags: await runtimeFlags(a.env, user),
+          credential: cred,
+        });
+        await expect(callRegisteredTool(other, name, changed)).rejects.toThrow(
+          "Tool stage_memory_proposals not found",
+        );
+      }
+      const intent = {
+        operation: "stage_memory_proposals" as const,
+        payloadHash: await sha256Hex(JSON.stringify(args)),
+      };
+      expect(
+        memoryCredentialGuardSql(a.env, user.id, stageCred, {
+          operation: "save_memory",
+          target: null,
+        }).sql,
+      ).toBe("0");
+      expect(
+        memoryCredentialGuardSql(a.env, stranger.id, stageCred, intent).sql,
+      ).toBe("0");
+      expect(memoryReadCredentialGuardSql(a.env, user.id, stageCred).sql).toBe(
+        "0",
+      );
+      const guard = memoryCredentialGuardSql(a.env, user.id, stageCred, intent);
+      const live = () =>
+        env.DB.prepare(`select 1 where ${guard.sql}`)
+          .bind(...guard.params)
+          .first();
+      expect(await live()).not.toBeNull();
+      await env.DB.prepare(
+        "update users set session_epoch=session_epoch+1 where id=?",
+      )
+        .bind(user.id)
+        .run();
+      expect(await live()).toBeNull();
+      await expect(
+        verifyMemoryWriteCredential(a.env, user.id, stageCred, intent),
+      ).rejects.toThrow();
+      expect((await pending()).results).toHaveLength(1);
+    },
+  );
+  it.each([true, false])(
+    "enforces connector read isolation before staging a batch (external=%s)",
+    async (external) => {
+      const account = await login(
+        `turn-stage-${newId().toLowerCase()}@x.com`,
+        "member",
+      );
+      const user = await getUser(env, account.userId);
+      if (!user) throw Error("missing user");
+      const ctx = context(
+        user,
+        `${on},${AI_CONNECTORS_FLAG}=true,ai.tool_search=true,memory.enabled=true,onboarding.context_bootstrap=true`,
+      );
+      const args = {
+        proposals: [
+          {
+            title: "Private draft rule",
+            summary: "Prefer amber",
+            body: "Use amber for warnings",
+            scope: "global",
+            cadence: "onDemand",
+          },
+        ],
+      };
+      const stage = {
+        id: "propose",
+        name: "call_tool",
+        arguments: { source: "oa", name: "stage_memory_proposals", args },
+      };
+      const read = {
+        id: "remote",
+        name: "call_tool",
+        arguments: { source: "example", name: "list_issues", args: {} },
+      };
+      const usage = {
+        inputTokens: 100,
+        cachedInputTokens: 0,
+        outputTokens: 20,
+      };
+      let count = 0;
+      let result = "";
+      const stub = {
+        servers: async () => [
+          { slug: "example", name: "Example", writePolicy: "ask_to_write" },
+        ],
+        resolveConnector: async () => ({ slug: "example", revision: "r1" }),
+        invoke: async () => ({ content: "External text" }),
+        report: async () => {},
+        step: async ({
+          messages,
+        }: {
+          messages: Array<{ tool_call_id?: string; content: string }>;
+        }) => {
+          if (!count++)
+            return {
+              content: "",
+              finishReason: "tool_calls",
+              usage,
+              toolCalls: external ? [read, stage] : [stage],
+            };
+          result =
+            messages.find((m) => m.tool_call_id === "propose")?.content ?? "";
+          return {
+            content: "Done.",
+            finishReason: "stop",
+            usage,
+            toolCalls: [],
+          };
+        },
+      };
+      const turn = await runHostedAiTurn({
+        user,
+        caller: ctx.caller,
+        env: {
+          ...ctx.env,
+          AI: { run: async () => ({}) } as unknown as Ai,
+          ASSISTANT_AGENT: {
+            idFromName: () => ({}),
+            get: () => stub,
+          } as unknown as Env["ASSISTANT_AGENT"],
+        },
+        prompt: "Stage one suggestion for review.",
+        entryPoint: "doc_ask",
+      });
+      expect(turn.stoppedReason).toBe("completed");
+      expect(result).toContain(
+        external ? "new user request is required" : "review_required",
+      );
+      expect(result).not.toContain("Private draft rule");
+      expect(turn.effects.workspaceWrites ?? 0).toBe(external ? 0 : 1);
+      expect(
+        await env.DB.prepare(
+          "select count(*) as n from memory_proposals where owner_id=?",
+        )
+          .bind(user.id)
+          .first("n"),
+      ).toBe(external ? 0 : 1);
     },
   );
   it("routes private memory and decision reads through the scoped registries (#5429)", async () => {

@@ -29,6 +29,7 @@ const enabled = [
   "design.enabled",
   "folders.bulk_mcp_move",
   "memory.enabled",
+  "onboarding.context_bootstrap",
 ]
   .map((flag) => `${flag}=true`)
   .join(",");

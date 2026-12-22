@@ -21,6 +21,7 @@ import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { STAGE_MEMORY_PROPOSALS_TOOL } from "../mcp/tool-defs.js";
 import {
   authorizePage,
   pauseHostedAi,
@@ -57,7 +58,7 @@ import {
 } from "./mcp-comment-tools.js";
 import { executeDesignCreate } from "./mcp-design-create.js";
 import { executeDocEdit } from "./mcp-doc.js";
-import { executeMemorySave } from "./mcp-memory.js";
+import { executeMemorySave, executeMemoryStage } from "./mcp-memory.js";
 import { executePublish } from "./mcp-publish.js";
 import { executeMcpRead, usesMcpRead } from "./mcp-reads.js";
 import { proposeForget } from "./memory-forget.js";
@@ -123,6 +124,7 @@ const LOCAL_COMMIT_TOOLS: ReadonlySet<string> = new Set([
   "edit_doc",
   "add_comment",
   "save_memory",
+  STAGE_MEMORY_PROPOSALS_TOOL,
   "design_create",
   "create_folder",
   "rename_folder",
@@ -933,6 +935,13 @@ export async function runHostedAiTurn(
         } else if (route?.kind === "local" && action.name === "forget_memory") {
           content = serializeToolResult(
             await proposeForget(ctx, action.arguments),
+          );
+        } else if (
+          route?.kind === "local" &&
+          action.name === STAGE_MEMORY_PROPOSALS_TOOL
+        ) {
+          content = serializeToolResult(
+            await executeMemoryStage(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "save_memory") {
           content = serializeToolResult(

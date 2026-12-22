@@ -192,7 +192,11 @@ export async function stageMemoryProposals(
   env: Env,
   owner: Member,
   drafts: MemoryProposalDraft[],
-  opts: { source: MemoryProposal["source"]; writeGuard?: MemoryWriteGuard },
+  opts: {
+    source: MemoryProposal["source"];
+    writeGuard?: MemoryWriteGuard;
+    onStaged?: () => void;
+  },
 ): Promise<StageMemoryProposalsOutput> {
   // As for save_memory: who may not create a memory may not stage one.
   mayCreateMemory(owner);
@@ -319,6 +323,7 @@ export async function stageMemoryProposals(
       const wrote = (results[n + 1]?.meta?.changes ?? 0) > 0;
       (wrote ? staged : lost).push(item);
     });
+    if (staged.length) opts.onStaged?.();
     if (lost.length) {
       const ok = await env.DB.prepare(`select 1 as ok where (${live.sql})`)
         .bind(...guardParams)

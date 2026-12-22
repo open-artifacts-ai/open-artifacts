@@ -26,6 +26,7 @@ import {
   saveMemory,
 } from "../services/memory.js";
 import { stageMemoryProposals } from "../services/memory-proposals.js";
+import { sha256Hex } from "../util/crypto.js";
 import { VERSION } from "../version.gen.js";
 import {
   emitMemoryRecallTelemetry,
@@ -61,6 +62,7 @@ export type MemoryMcpContext = {
   agent: AgentAttr | null;
   credential: MemoryCredential;
   onSaved?: () => void;
+  onStaged?: () => void;
   exec?: Pick<ExecutionContext, "waitUntil">;
   clientVersion?: boolean;
   tokenScope?: TokenScope;
@@ -250,6 +252,14 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   ): Promise<CallToolResult> => {
     try {
       if (
+        ctx.credential.kind === "assistant_stage" &&
+        (toolName !== STAGE_MEMORY_PROPOSALS_TOOL || !ctx.agent?.hosted)
+      )
+        throw new ApiError(
+          "insufficient_scope",
+          "Only the requested review can be staged.",
+        );
+      if (
         ctx.credential.kind === "assistant_save" &&
         (toolName !== "save_memory" || !ctx.agent?.hosted)
       )
@@ -288,6 +298,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   const busNamespace =
     ctx.credential.kind === "assistant_forget" ||
     ctx.credential.kind === "assistant_read" ||
+    ctx.credential.kind === "assistant_stage" ||
     ctx.credential.kind === "assistant_save"
       ? undefined
       : ctx.agent?.identity?.namespace;
@@ -592,10 +603,18 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       STAGE_MEMORY_PROPOSALS_DEF,
       (input) =>
         runTool(STAGE_MEMORY_PROPOSALS_TOOL, async () => {
+          const intent =
+            ctx.credential.kind === "assistant_stage"
+              ? ({
+                  operation: STAGE_MEMORY_PROPOSALS_TOOL,
+                  payloadHash: await sha256Hex(JSON.stringify(input)),
+                } as const)
+              : undefined;
           const liveUser = await verifyMemoryWriteCredential(
             ctx.env,
             ctx.user.id,
             ctx.credential,
+            intent,
           );
           const refused = notLinkedWriteRefusal(agentNow());
           if (refused) return refused;
@@ -605,10 +624,12 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
             input.proposals,
             {
               source: "agent",
+              onStaged: ctx.onStaged,
               writeGuard: memoryCredentialGuardSql(
                 ctx.env,
                 liveUser.id,
                 ctx.credential,
+                intent,
               ),
             },
           );
