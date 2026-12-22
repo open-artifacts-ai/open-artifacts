@@ -38,6 +38,12 @@ async function fakeHub() {
         .filter((f) => f.type === type),
     send: (f: object) =>
       (sock as WebSocket).send(JSON.stringify({ v: 1, ...f })),
+    quiet: () =>
+      new Promise<void>((resolve) => {
+        const ws = sock as WebSocket;
+        ws.once("pong", () => resolve());
+        ws.ping();
+      }),
   };
 }
 
@@ -105,9 +111,13 @@ async function setup(
     },
     transports: { "claude-code": async () => ({ ok: true }) },
   });
-  await vi.waitFor(() => expect(h.daemon.hubs.get("b")?.open).toBe(true));
+  await vi.waitFor(() => {
+    expect(h.daemon.hubs.get("b")?.open).toBe(true);
+    expect(hubB.of("hello").length).toBeGreaterThanOrEqual(1);
+  });
   h.toDaemon(helloOk);
   hubB.send(helloOk);
+  await Promise.all([h.quiet(), hubB.quiet()]);
   return { h, hubB, sessions, linksFile };
 }
 
@@ -119,10 +129,12 @@ describe("one proof is never offered to two hubs (#2793 S4)", () => {
     );
     const up = await h.next("agent_up");
     h.toDaemon({ id: up.id, type: "agent_ok", agent_ref: "sa", bus_name: "n" });
+    await h.quiet();
     // Let the sync tick run several times over the live record.
     await vi.waitFor(() =>
       expect(h.daemon.agents.byRef("sa")?.procStart).toBe("t0"),
     );
+    await Promise.all([h.quiet(), hubB.quiet()]);
     expect(h.daemon.agents.byRef("sa")?.linkHashes).toBeUndefined();
     expect(h.of("link_bind")).toEqual([]);
     expect(hubB.of("link_bind")).toEqual([]);
@@ -144,6 +156,8 @@ describe("one proof is never offered to two hubs (#2793 S4)", () => {
     file(sessions, 4545, "sc", "/a/other");
     const up = await h.next("agent_up");
     h.toDaemon({ id: up.id, type: "agent_ok", agent_ref: "sc", bus_name: "n" });
+    // Fence agent_ok before sending the proof so agent_ok cannot replay link_bind after link_proof.
+    await h.quiet();
     await vi.waitFor(() =>
       expect(h.daemon.agents.byRef("sc")?.procStart).toBe("t0"),
     );
@@ -152,6 +166,8 @@ describe("one proof is never offered to two hubs (#2793 S4)", () => {
       await daemonLinkProof({ path: h.socketPath, pid: 4545, hash: HASH_A }),
     ).toBe(true);
     await vi.waitFor(() => expect(h.of("link_bind")).toHaveLength(1));
+    await Promise.all([h.quiet(), hubB.quiet()]);
+    expect(h.of("link_bind")).toHaveLength(1);
     expect(h.daemon.agents.byRef("sc")?.linkHashes).toEqual([HASH_A]);
     expect(h.raw.join("\n")).not.toContain(HASH_B);
     expect(hubB.of("link_bind")).toEqual([]);
@@ -161,6 +177,7 @@ describe("one proof is never offered to two hubs (#2793 S4)", () => {
     const { h, hubB, sessions } = await setup([[4242, "sa", "/a/proj"]]);
     const up = await h.next("agent_up");
     h.toDaemon({ id: up.id, type: "agent_ok", agent_ref: "sa", bus_name: "n" });
+    await h.quiet();
     await daemonLinkProof({ path: h.socketPath, pid: 4242, hash: HASH_A });
     await vi.waitFor(() => expect(h.of("link_bind")).toHaveLength(1));
     // The file switches to a session of the same process homed on b: it is
@@ -169,6 +186,7 @@ describe("one proof is never offered to two hubs (#2793 S4)", () => {
     await vi.waitFor(() =>
       expect(h.daemon.agents.byRef("sa")?.live).toBe(false),
     );
+    await hubB.quiet();
     expect(h.daemon.agents.byRef("sx")?.live).toBe(true);
     expect(h.daemon.agents.byRef("sx")?.instance).toBe("b");
     expect(h.daemon.agents.byRef("sx")?.linkHashes).toBeUndefined();
