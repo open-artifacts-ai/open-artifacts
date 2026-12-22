@@ -10,8 +10,6 @@ import { installHarness, lastClient, wrapper } from "./harness";
 installHarness();
 afterEach(() => {
   vi.restoreAllMocks();
-  for (const key of Object.keys(sessionStorage))
-    if (key.startsWith("oa:watch-check:")) sessionStorage.removeItem(key);
 });
 
 const owner = { kind: "user" as const, id: "owner", me: true, name: "Leo" };

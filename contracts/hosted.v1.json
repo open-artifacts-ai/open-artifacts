@@ -319,7 +319,8 @@
     "0125_offer_v2_ai_credit_packs.sql": "non-additive",
     "0126_instance_config_mcp.sql": "additive-verified",
     "0127_assistant_github_grants.sql": "additive-reviewed",
-    "0128_ai_member_credits.sql": "additive-reviewed"
+    "0128_ai_member_credits.sql": "additive-reviewed",
+    "0129_drop_assistant_watches.sql": "non-additive"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
