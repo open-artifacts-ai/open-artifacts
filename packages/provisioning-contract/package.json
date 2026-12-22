@@ -88,6 +88,11 @@
       "types": "./dist/mocks.d.ts",
       "import": "./dist/mocks.js",
       "default": "./dist/mocks.js"
+    },
+    "./mock-parity": {
+      "types": "./dist/mock-parity.d.ts",
+      "import": "./dist/mock-parity.js",
+      "default": "./dist/mock-parity.js"
     }
   },
   "files": [
