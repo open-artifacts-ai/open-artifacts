@@ -13,7 +13,7 @@ import { sameConfigActor } from "../page-reads/index.js";
 import { assertNoSecretFields } from "../services/instance-config.js";
 import { currentAuthor, unavailable } from "./author-access.js";
 import { callRegisteredTool } from "./mcp-handler.js";
-import { inlineParameters } from "./tool-catalog.js";
+import { wireParameters } from "./tool-catalog.js";
 import {
   framedToolResult,
   type HostedAiToolContext,
@@ -59,7 +59,7 @@ export function instanceConfigToolDefinitions(
       function: {
         name: def.name,
         description: def.description,
-        parameters: inlineParameters(raw),
+        parameters: wireParameters(raw),
       },
     };
   });
