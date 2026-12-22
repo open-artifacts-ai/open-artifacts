@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.622.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.0...v0.622.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ai:** share the MCP schema formatter after narrowing Assistant tools ([#5671](https://github.com/open-artifacts-ai/open-artifacts/issues/5671)) ([6054076](https://github.com/open-artifacts-ai/open-artifacts/commit/6054076758944d26d6e2ceab0c6d029a61b54a31))
+
 ## [0.622.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.621.0...v0.622.0) (2026-12-22)
 
 
