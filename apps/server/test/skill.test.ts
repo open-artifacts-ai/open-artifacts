@@ -927,6 +927,7 @@ describe("skill.md drift", () => {
 
   it.each([
     ["kimi-work", "mcp__oa_bus__"],
+    ["kimi-code", "mcp__oa_bus__"],
     ["gemini-cli", "mcp_oa_bus_"],
   ])(
     "gives %s the right bus tools and notices on the next call",
@@ -935,7 +936,11 @@ describe("skill.md drift", () => {
       const enabled = await (await get(url)).text();
       for (const tool of ["self", "follow", "list_agents", "send_message"])
         expect(enabled).toContain(`${prefix}${tool}`);
-      expect(enabled).toContain("each turn for messages");
+      expect(enabled).toContain(
+        kind === "kimi-code"
+          ? "arrive with your next prompt or when a turn ends"
+          : "each turn for messages",
+      );
       expect(enabled.includes("share an address")).toBe(kind === "kimi-work");
       expect(enabled).toContain(`/skill.md?harness=${kind}`);
       const off = E({ BUS_HUB: undefined });

@@ -17,6 +17,7 @@ export const HARNESSES = [
   "freehand",
   "t3code",
   "kimi-work",
+  "kimi-code",
   "gemini-cli",
 ] as const;
 export type Harness = (typeof HARNESSES)[number];
@@ -87,6 +88,11 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
   "kimi-work": {
     skillPath:
       "~/Library/Application Support/kimi-desktop/daimon-share/daimon/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `mcp__oa_bus__${tool}`,
+  },
+  // The standalone Kimi Code CLI; under KIMI_CODE_HOME when that is set.
+  "kimi-code": {
+    skillPath: "~/.kimi-code/skills/open-artifacts/SKILL.md",
     busToolName: (tool) => `mcp__oa_bus__${tool}`,
   },
   "gemini-cli": {

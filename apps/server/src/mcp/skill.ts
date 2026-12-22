@@ -270,6 +270,9 @@ export const harnessNote = (
   // harness's bus tools.
   if (skillPath.startsWith("~/.agents/skills/"))
     return "Bus tools by harness\n\n- pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`.\n- Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`.\n- OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`.\n- Gemini CLI uses `mcp_oa_bus_*`.\n\n";
+  // #5636: its hooks bring queued mail; `self` is the fallback.
+  if (harness === "kimi-code")
+    return `Queued messages arrive with your next prompt or when a turn ends. Idle chats cannot wake. If none arrive that way, call \`${busToolName("self")}\` each turn. Use \`${busToolName("follow")}\`, \`${busToolName("list_agents")}\` and \`${busToolName("send_message")}\`.\n\n`;
   if (harness === "kimi-work" || harness === "gemini-cli")
     return `Call \`${busToolName("self")}\` each turn for messages. Idle chats cannot wake.${harness === "kimi-work" ? " Chats on one project server share an address." : ""} Use \`${busToolName("follow")}\`, \`${busToolName("list_agents")}\` and \`${busToolName("send_message")}\`.\n\n`;
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;

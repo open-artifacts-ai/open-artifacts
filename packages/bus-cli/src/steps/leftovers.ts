@@ -33,6 +33,7 @@ export function leftoverTargets(deps: Deps): {
   const p = paths(deps as AdapterDeps);
   const kimi = stdioPaths(deps, "kimi-work");
   const gemini = stdioPaths(deps, "gemini-cli");
+  const code = stdioPaths(deps, "kimi-code");
   const piDir = agentDirEnv(deps.home, env) ?? join(deps.home, ".pi/agent");
   const skill = (h: Parameters<typeof skillDir>[1]) =>
     skillDir({ home: deps.home, env }, h);
@@ -45,6 +46,7 @@ export function leftoverTargets(deps: Deps): {
       p.agyMcp,
       ...(kimi.valid ? [kimi.config] : []),
       ...(gemini.valid ? [gemini.config] : []),
+      ...(code.valid ? [code.config, join(code.dir, "config.toml")] : []),
     ],
     dirs: [
       skill("claude"),

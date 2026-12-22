@@ -291,7 +291,10 @@ describe("a Node upgrade or move does not break the bus (#1729)", () => {
       ),
     ).toHaveLength(1);
     expect(naming("opencode.json")).toHaveLength(1);
-    expect(naming("config.toml")).toHaveLength(1);
+    // Codex's MCP server, and Kimi Code's hooks (#5636).
+    expect(naming("config.toml").sort()).toEqual(
+      [".codex", ".kimi-code"].map((d) => join(ctx.userHome, d, "config.toml")),
+    );
   });
 });
 

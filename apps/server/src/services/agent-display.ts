@@ -134,6 +134,7 @@ const PRODUCTS: Record<string, string> = {
   freehand: "FreeHand",
   t3code: "T3 Code",
   "kimi-work": "Kimi Work",
+  "kimi-code": "Kimi Code",
   "gemini-cli": "Gemini CLI",
   [HOSTED_AI_IDENTITY_KIND]: HOSTED_AI_ATTRIBUTION_PRODUCT,
 };

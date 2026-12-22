@@ -53,6 +53,7 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   freehand: "FreeHand",
   t3code: "T3 Code",
   "kimi-work": "Kimi Work",
+  "kimi-code": "Kimi Code",
   "gemini-cli": "Gemini CLI",
 };
 /** The dashboard's labels for AGENT_KINDS. */
@@ -69,6 +70,7 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   freehand: "FreeHand",
   t3code: "T3 Code",
   "kimi-work": "Kimi Work",
+  "kimi-code": "Kimi Code",
   "gemini-cli": "Gemini CLI",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */

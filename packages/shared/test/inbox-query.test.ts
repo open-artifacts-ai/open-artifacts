@@ -109,6 +109,8 @@ describe("parseInboxQuery (#4145)", () => {
     expect(normalizeInboxHarness("T3-Code")).toBe("t3code");
     expect(normalizeInboxHarness("oh-my-pi")).toBe("omp");
     expect(normalizeInboxHarness("Kimi Work")).toBe("kimi-work");
+    for (const name of ["Kimi Code", "kimicode", "kimi-code"])
+      expect(normalizeInboxHarness(name)).toBe("kimi-code");
     expect(normalizeInboxHarness("Gemini CLI")).toBe("gemini-cli");
     expect(normalizeInboxHarness("Gemini")).toBe("gemini");
   });

@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import {
+  kimiPickupPath,
+  takePickup,
+} from "@oa/bus-adapter-claude-code/kimi-code";
 import { MailTransport, start } from "@oa/bus-adapter-claude-code/stdio";
 import { connectDaemon, type DaemonClient } from "@oa/bus-ipc";
 import { procStartOf } from "@oa/bus-ipc/process-start";
@@ -19,7 +23,7 @@ afterEach(stopAll);
 const url = "https://oa.example/a/ABC1234567890123";
 const id = "mmmmmmmmmmmmmmm1";
 const comment = `Open Artifacts: an artifact you follow has a new comment (version 1).\n${url}`;
-type Kind = "kimi-work" | "gemini-cli";
+type Kind = "kimi-work" | "kimi-code" | "gemini-cli";
 
 /** The real MCP server, JSON-RPC over streams, daemon and IPC. Only the hub is a stub. */
 async function setup(kind: Kind) {
@@ -80,10 +84,18 @@ async function setup(kind: Kind) {
   input.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const call = (name: string, args: object = {}) =>
     request("tools/call", { name, arguments: args });
-  return { h, request, call, server, listen, path: daemonSocketPath(home) };
+  return {
+    h,
+    request,
+    call,
+    server,
+    listen,
+    home,
+    path: daemonSocketPath(home),
+  };
 }
 
-describe.each(["kimi-work", "gemini-cli"] as const)(
+describe.each(["kimi-work", "kimi-code", "gemini-cli"] as const)(
   "%s process identity",
   (kind) => {
     it("only accepts its own ref format and a live, matching process start", () => {
@@ -196,3 +208,38 @@ describe.each(["kimi-work", "gemini-cli"] as const)(
     });
   },
 );
+
+it("registers kimi-code on a hook's first pickup and acks what the hook wrote (#5636)", async () => {
+  const { h, server, home } = await setup("kimi-code");
+  const pickup = kimiPickupPath(home, process.ppid) as string;
+  try {
+    expect(h.of("agent_up")).toEqual([]);
+    const none = vi.fn();
+    await takePickup(pickup, none);
+    expect(none).not.toHaveBeenCalled();
+    const up = await h.next("agent_up");
+    expect(up.kind).toBe("kimi-code");
+    h.toDaemon({
+      ...deliverFrame(id, up.agent_ref),
+      from_name: INSTANCE_SENDER_NAME,
+      body: comment,
+      meta: { kind: "commented", artifact_id: "ABC1234567890123" },
+    });
+    await h.barrier();
+    let seen = "";
+    await vi.waitFor(async () => {
+      await takePickup(pickup, async (texts) => {
+        expect(h.of("ack")).toEqual([]);
+        seen += texts.join();
+      });
+      expect(seen).toContain("a new comment");
+    });
+    expect(await h.next("ack")).toMatchObject({ msg_id: id });
+  } finally {
+    await server.close();
+  }
+  // A closed adapter answers no more hooks.
+  const after = vi.fn();
+  await expect(takePickup(pickup, after)).resolves.toBeUndefined();
+  expect(after).not.toHaveBeenCalled();
+});

@@ -11,6 +11,7 @@ export type Harness =
   | "freehand"
   | "t3code"
   | "kimi-work"
+  | "kimi-code"
   | "gemini-cli";
 export type Command = (
   | {
@@ -48,6 +49,7 @@ export type Command = (
   | { cmd: "freehand-hello" }
   | { cmd: "agy-watch" }
   | { cmd: "waiting-hook" }
+  | { cmd: "hook"; harness: "kimi-code" }
   | {
       cmd: "mcp-proxy";
       hub: string;
@@ -136,6 +138,7 @@ const COMMANDS = new Set([
   "freehand-hello",
   "agy-watch",
   "waiting-hook",
+  "hook",
   "mcp-proxy",
   "status",
   "logs",
@@ -165,6 +168,7 @@ const HARNESSES = [
   "freehand",
   "t3code",
   "kimi-work",
+  "kimi-code",
   "gemini-cli",
 ];
 const GLOBAL_USAGE = `usage: ${BUS_CMD} global <add|rm> <dir>, or global list`;
@@ -294,7 +298,7 @@ export function parse(argv: string[]): Command {
         : 0;
   if (cmd === "mcp" && rest.length === 0)
     throw new Error(
-      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|gemini-cli|open-artifacts>`,
+      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|kimi-code|gemini-cli|open-artifacts>`,
     );
   if (cmd === "add" && rest.length === 0)
     throw new Error(`usage: ${BUS_CMD} add <address> [--name <name>]`);
@@ -368,7 +372,8 @@ export function parse(argv: string[]): Command {
     cmd === "auto-update" ||
     cmd === "stream" ||
     cmd === "keys" ||
-    cmd === "menubar"
+    cmd === "menubar" ||
+    cmd === "hook"
       ? undefined
       : rest[takes];
   if (extra !== undefined) throw new Error(`unexpected argument: ${extra}`);
@@ -521,6 +526,10 @@ function route(cmd: string, values: Values, positionals: string[]) {
         cmd,
         ...(values.instance ? { hub: values.instance } : {}),
       };
+    case "hook":
+      if (positionals.length !== 1 || positionals[0] !== "kimi-code")
+        throw new Error(`usage: ${BUS_CMD} hook kimi-code`);
+      return { cmd, harness: "kimi-code" };
     case "mcp": {
       const harness = positionals[0] ?? "";
       if (harness === "open-artifacts") {
@@ -541,7 +550,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
         );
       if (!HARNESSES.includes(harness))
         throw new Error(
-          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|gemini-cli|open-artifacts|open-artifacts-memory>`,
+          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|kimi-code|gemini-cli|open-artifacts|open-artifacts-memory>`,
         );
       return { cmd, harness: harness as Harness };
     }

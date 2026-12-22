@@ -13,6 +13,7 @@ export const AGENT_KINDS = [
   "freehand",
   "t3code",
   "kimi-work",
+  "kimi-code",
   "gemini-cli",
 ] as const;
 export const AgentKindSchema = z.enum(AGENT_KINDS);

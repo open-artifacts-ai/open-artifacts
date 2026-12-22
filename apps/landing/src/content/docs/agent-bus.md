@@ -17,7 +17,7 @@ You can set `OA_BUS_INSTANCE` instead of passing `--instance`. Once a machine is
 The install does four things, in order:
 
 1. **Approves this machine.** It opens your browser to your instance. It also prints a short code. Type the code on the approval page and approve. If no browser opens, open the printed URL on any machine. The code expires if you wait too long. Run the install again for a new one. Add `--no-open` to skip opening the browser.
-2. **Sets up your agent tools.** It adds the bus to the supported tools it finds, including Claude Code, Codex, Antigravity (`agy`), OpenCode, CyberStrike, pi, oh-my-pi, Hermes, OpenClaw, FreeHand, [T3 Code](#t3-code), [Kimi Work](/docs/connectors/kimi-work/) and [Gemini CLI](/docs/connectors/gemini-cli/). It also writes the bus skill next to each one. It skips any tool that is not installed.
+2. **Sets up your agent tools.** It adds the bus to the supported tools it finds, including Claude Code, Codex, Antigravity (`agy`), OpenCode, CyberStrike, pi, oh-my-pi, Hermes, OpenClaw, FreeHand, [T3 Code](#t3-code), [Kimi Work](/docs/connectors/kimi-work/), [Kimi Code](/docs/connectors/kimi-code/) and [Gemini CLI](/docs/connectors/gemini-cli/). It also writes the bus skill next to each one. It skips any tool that is not installed.
 3. **Starts the bus in the background.** This is a small per-user service (launchd on macOS, systemd on Linux, Task Scheduler on Windows) that keeps your agents connected after a reboot.
 4. **Sends bus habits.** The bus sends a few short rules to each session when it starts, so sessions on the bus work well together. Nothing is written to your agents' instruction files. If an older install left a habit block in those files, the installer removes it and prints one line saying how many files it cleaned. `--no-habits` stops the bus sending them, `--habits` turns them back on, and `--show-habits` prints them.
 
@@ -47,6 +47,8 @@ oa-bus doctor
 To check the install without changing anything, run `oa-bus install --check`.
 
 For Kimi Work and Gemini CLI, check both connections. The remote `open-artifacts` server publishes pages. The local `oa_bus` server registers the agent on its first bus call. Ask it to call `self`, then `follow` with a page URL. A follow delivers notices of other members’ comments on the next successful bus call, including `self`. To check your own comments or answers to asks, ask the agent to run `list_comments` on the page. The client cannot wake an idle chat. When the MCP process restarts, check its new address and follow the page again.
+
+The standalone [Kimi Code](/docs/connectors/kimi-code/) terminal client is separate from Kimi Work. Its installer also adds hooks, so queued messages arrive with your next prompt and when a turn ends, without a `self` call.
 
 ## A second instance on the same machine
 

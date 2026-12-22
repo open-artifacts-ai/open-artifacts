@@ -16,5 +16,6 @@ export const INSTALL_ORDER: readonly Harness[] = [
   "freehand",
   "t3code",
   "kimi-work",
+  "kimi-code",
   "gemini-cli",
 ];

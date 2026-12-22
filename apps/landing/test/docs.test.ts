@@ -79,6 +79,13 @@ describe("Manual agent connections (#4186)", () => {
       { url: "https://artifacts.example.com/mcp", auth: "oauth" },
     ],
     [
+      "kimi-code",
+      "Kimi Code",
+      "~/.kimi-code/mcp.json",
+      "~/.kimi-code/skills/<name>/SKILL.md",
+      { url: "https://artifacts.example.com/mcp" },
+    ],
+    [
       "gemini-cli",
       "Gemini CLI",
       "~/.gemini/settings.json",

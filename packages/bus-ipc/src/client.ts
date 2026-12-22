@@ -31,6 +31,7 @@ export function helloTimeoutMs(
       kind === "hermes" ||
       kind === "openclaw" ||
       kind === "kimi-work" ||
+      kind === "kimi-code" ||
       kind === "gemini-cli"
     )
       return WIN_SNAPSHOT_TIMEOUT_MS + 2_000;
