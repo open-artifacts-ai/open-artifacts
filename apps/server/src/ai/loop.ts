@@ -41,8 +41,8 @@ import { requestBusRole } from "./bus-role.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
-  calculateTurnCostMicroUsd,
   createHostedAiMeter as createD1CreditsMeter,
+  getModelTariff,
 } from "./credits.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import { assistantGithubRevision } from "./github-grant.js";
@@ -73,8 +73,9 @@ import {
   getHostedAiMeter,
   type HostedAiEntryPoint,
   type HostedAiMeter,
+  type HostedAiMeterSettlement,
 } from "./meter-types.js";
-import { isModel } from "./models.js";
+import { isModel, models } from "./models.js";
 import { isMove, previewMove } from "./move-preview.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
@@ -98,6 +99,14 @@ import {
 import { proposeTrash } from "./trash.js";
 import { isTrashOperation } from "./trash-target.js";
 import {
+  accountTurn,
+  boundedUsage,
+  EMPTY_LEDGER,
+  estimateTokens,
+  recordStep,
+  UNPRICED,
+} from "./turn-accounting.js";
+import {
   type AiMessage,
   type AiToolCall,
   invokeWorkersAiChat,
@@ -113,7 +122,13 @@ export const DEFAULT_MAX_STEPS = 60;
 export const DEFAULT_WALL_CLOCK_BUDGET_MS = 600_000;
 /** Time reserved before wallClockBudgetMs for the final tool-less synthesis pass. */
 export const FINAL_SYNTHESIS_RESERVE_MS = 15_000;
-/** Default hard token budget (input + output) per async DO turn (#5427). */
+/** Tokens held back for the final tool-less synthesis reply. */
+const FINAL_SYNTHESIS_MAX_TOKENS = 1024;
+/**
+ * Default work budget per async DO turn (#5427): uncached input plus output,
+ * summed over every step. Confirmed cache reads are free here (#5664). The
+ * size of any single request is limited separately, by the model's window.
+ */
 export const DEFAULT_TOKEN_BUDGET = 256_000;
 /** Bounded limits for synchronous HTTP AI endpoints (#5427). */
 export const SYNC_HTTP_MAX_TOOL_CALLS = 20;
@@ -211,7 +226,17 @@ export type HostedAiTurnResult = {
   steps: number;
   toolCalls: string[];
   stoppedReason: HostedAiStoppedReason;
+  /** Raw provider counters. `inputTokens` includes `cachedInputTokens`. */
   usage: HostedAiTokenUsage;
+  accounting: {
+    workTokens: number;
+    /** The part of workTokens that bounds counters a provider left out. */
+    estimatedTokens: number;
+    /** False when a step had no cache counter, so 0 cached means unknown. */
+    cacheReported: boolean;
+  };
+  /** What the meter really charged. Absent when nothing was settled. */
+  settlement?: HostedAiMeterSettlement;
   effects: HostedAiToolSideEffects;
   connectorTrace?: ConnectorTrace;
   connectorPrompt?: ConnectorPrompt;
@@ -267,24 +292,11 @@ function buildSystemPrompt(
   return sections.join("\n");
 }
 
-function addUsage(
-  acc: HostedAiTokenUsage,
-  delta: HostedAiTokenUsage,
-): HostedAiTokenUsage {
-  return {
-    inputTokens: acc.inputTokens + delta.inputTokens,
-    cachedInputTokens: acc.cachedInputTokens + delta.cachedInputTokens,
-    outputTokens: acc.outputTokens + delta.outputTokens,
-  };
-}
-
 const UNMETERED_RESERVATION_ID = "unmetered";
 
 /**
  * Default D1-backed credit meter bridging the hosted runtime loop (#5211) to
- * the hosted AI credit ledger (#5212). Converts total input tokens from the
- * model envelope into uncached input tokens so cached prompt tokens are billed
- * once at the cached rate (never double-billed).
+ * the hosted AI credit ledger (#5212). Both take raw provider counters.
  */
 export function createDefaultCreditsMeter(
   env: Env,
@@ -309,26 +321,25 @@ export function createDefaultCreditsMeter(
       };
     },
     async settleTurn(input) {
-      if (input.reservationId === UNMETERED_RESERVATION_ID) return;
-      const uncachedInputTokens = Math.max(
-        0,
-        input.usage.inputTokens - input.usage.cachedInputTokens,
-      );
-      await creditsMeter.settleTurn({
-        reservationId: input.reservationId,
-        model: input.model,
-        usage: {
-          inputTokens: uncachedInputTokens,
-          cachedInputTokens: input.usage.cachedInputTokens,
-          outputTokens: input.usage.outputTokens,
-        },
-        now: now(),
-        metadata: {
-          turnId: input.turnId,
-          steps: input.steps,
-          stoppedReason: input.stoppedReason,
-        },
-      });
+      if (input.reservationId === UNMETERED_RESERVATION_ID)
+        return { chargedMicroUsd: 0, shortfallMicroUsd: 0, duplicate: false };
+      const { chargedMicroUsd, shortfallMicroUsd, duplicate } =
+        await creditsMeter.settleTurn({
+          reservationId: input.reservationId,
+          model: input.model,
+          usage: input.usage,
+          now: now(),
+          metadata: {
+            turnId: input.turnId,
+            steps: input.steps,
+            stoppedReason: input.stoppedReason,
+          },
+        });
+      return { chargedMicroUsd, shortfallMicroUsd, duplicate };
+    },
+    async fundedMicroUsd({ reservationId }) {
+      if (reservationId === UNMETERED_RESERVATION_ID) return null;
+      return creditsMeter.fundedMicroUsd(reservationId, now());
     },
     async releaseTurn(input) {
       if (input.reservationId === UNMETERED_RESERVATION_ID) return;
@@ -494,11 +505,13 @@ export async function runHostedAiTurn(
     }
   };
 
-  let usage: HostedAiTokenUsage = {
-    inputTokens: 0,
-    cachedInputTokens: 0,
-    outputTokens: 0,
-  };
+  // One helper accounts for the stop-guard here and for settlement in the
+  // credit ledger. Limits also count bounds for missing counters. Billing
+  // only ever sees what the provider reported.
+  let ledger = EMPTY_LEDGER;
+  const rates = isModel(model) ? getModelTariff(model) : UNPRICED;
+  const spent = () => accountTurn(boundedUsage(ledger), rates);
+  const workLeft = () => Math.max(0, tokenBudget - spent().workTokens);
   let steps = 0;
   let toolCallsExecuted = 0;
   let rejectedDeckBatches = 0;
@@ -514,6 +527,52 @@ export async function runHostedAiTurn(
   };
   let modelInvoked = false;
   let settled = false;
+  let settlement: HostedAiMeterSettlement | undefined;
+  let contextFull = false;
+
+  const settle = async (reason: HostedAiStoppedReason): Promise<void> => {
+    if (!meter || !reservationId) return;
+    settlement = await meter.settleTurn({
+      reservationId,
+      userId: user.id,
+      model,
+      turnId,
+      usage: ledger.reported,
+      steps,
+      stoppedReason: reason,
+    });
+    settled = true;
+    if (settlement.shortfallMicroUsd > 0)
+      logWarn("hosted_ai_turn_shortfall", undefined, {
+        turnId,
+        model,
+        steps,
+        stoppedReason: reason,
+        chargedMicroUsd: settlement.chargedMicroUsd,
+        shortfallMicroUsd: settlement.shortfallMicroUsd,
+      });
+  };
+
+  /** Funded credit for another step. The hold is an estimate made at admission,
+   * so once it is spent the live balance decides, not the hold. */
+  const creditStop = async (): Promise<HostedAiStoppedReason | null> => {
+    if (!meter?.fundedMicroUsd || !reservationId) return null;
+    const { costMicroUsd } = spent();
+    if (costMicroUsd < originalReserve || costMicroUsd === 0) return null;
+    try {
+      const funded = await meter.fundedMicroUsd({
+        reservationId,
+        userId: user.id,
+      });
+      return funded !== null && costMicroUsd >= funded
+        ? "credit_exhausted"
+        : null;
+    } catch (err) {
+      // Never keep spending against a balance we cannot read.
+      logWarn("hosted_ai_funding_check_failed", err);
+      return "unavailable";
+    }
+  };
 
   const startedAt = now();
   const agentAttr = hostedAiAgentAttr(model);
@@ -651,26 +710,57 @@ export async function runHostedAiTurn(
             previewTool(opts.previewFormats ?? ["doc"]),
           ]
         : available;
+    // Size of the next request: the last prompt as the provider counted it,
+    // schemas and images included, plus an estimate of what was added since.
+    // History is append-only, so everything before `counted` is unchanged.
+    const limits = models[isModel(model) ? model : HOSTED_AI_DEFAULT_MODEL];
+    let counted = 0;
+    const nextRequestTokens = () =>
+      (counted ? ledger.lastInputTokens : estimateTokens(tools)) +
+      estimateTokens(messages.slice(counted));
+    const step = async (
+      input: Pick<
+        WorkersAiChatInput,
+        "tools" | "reasoningEffort" | "maxTokens"
+      >,
+    ) => {
+      const inputTokens = nextRequestTokens();
+      const sent = messages.length;
+      const res = await invoke({ messages, model, ...input });
+      modelInvoked = true;
+      ledger = recordStep(ledger, res, {
+        inputTokens,
+        outputTokens:
+          res.content || res.toolCalls.length
+            ? estimateTokens([res.content, res.toolCalls])
+            : 0,
+      });
+      counted = sent;
+      return res;
+    };
+    /** Why another request may not be sent. Each limit applies on its own. */
+    const nextStepStop = async (
+      outputTokens: number = limits.outputTokens,
+    ): Promise<HostedAiStoppedReason | null> => {
+      if (workLeft() === 0) return "token_budget";
+      if (nextRequestTokens() + outputTokens > limits.contextTokens) {
+        contextFull = true;
+        return "token_budget";
+      }
+      return creditStop();
+    };
     const metered = (text: string) =>
       agent
-        ? text +
-          "\n" +
-          turnMeter(
-            steps,
-            maxSteps,
-            toolCallsExecuted,
-            Math.ceil(
-              JSON.stringify(messages, (key, value) =>
-                key === "image" ? undefined : value,
-              ).length /
-                4 +
-                text.length / 4,
-            ),
-            now() - startedAt,
-            maxToolCalls,
-            tokenBudget,
-            wallClockBudgetMs,
-          )
+        ? `${text}\n${turnMeter({
+            steps: [steps, maxSteps],
+            tools: [toolCallsExecuted, maxToolCalls],
+            context: [
+              nextRequestTokens() + estimateTokens(text),
+              limits.contextTokens - limits.outputTokens,
+            ],
+            workLeft: [workLeft(), tokenBudget],
+            ms: [now() - startedAt, wallClockBudgetMs],
+          })}`
         : text;
     let afterRead = false;
 
@@ -688,8 +778,9 @@ export async function runHostedAiTurn(
         stoppedReason = "timeout";
         break;
       }
-      if (usage.inputTokens + usage.outputTokens >= tokenBudget) {
-        stoppedReason = "token_budget";
+      const stop = await nextStepStop();
+      if (stop) {
+        stoppedReason = stop;
         break;
       }
 
@@ -698,15 +789,11 @@ export async function runHostedAiTurn(
       }
 
       steps += 1;
-      const res = await invoke({
-        messages,
+      const res = await step({
         tools,
-        model,
         reasoningEffort,
         ...(peer ? { maxTokens: 512 } : {}),
       });
-      modelInvoked = true;
-      usage = addUsage(usage, res.usage);
 
       // Even a forged tool response cannot enter either dispatcher, access
       // private memory, stage an Ask, call a connector or send another hop.
@@ -1121,7 +1208,7 @@ export async function runHostedAiTurn(
         stoppedReason = "max_steps";
         break;
       }
-      if (usage.inputTokens + usage.outputTokens >= tokenBudget) {
+      if (workLeft() === 0) {
         stoppedReason = "token_budget";
         break;
       }
@@ -1135,7 +1222,7 @@ export async function runHostedAiTurn(
       !finalReply &&
       toolCallsExecuted > 0 &&
       (stoppedReason === "timeout" || stoppedReason === "max_steps") &&
-      usage.inputTokens + usage.outputTokens < tokenBudget
+      (await nextStepStop(FINAL_SYNTHESIS_MAX_TOKENS)) === null
     ) {
       await emitStatus("thinking", "Summarizing...", true);
       messages.push({
@@ -1144,16 +1231,12 @@ export async function runHostedAiTurn(
           "You have reached the limit for this turn. Do NOT call any tools. Based strictly on the context and tool results already gathered above, write a concise, helpful final answer to the user's request. Note anything you could not finish.",
       });
       try {
-        const synth = await invoke({
-          messages,
+        const synth = await step({
           tools: [],
-          model,
           reasoningEffort: "low",
-          maxTokens: 1024,
+          maxTokens: FINAL_SYNTHESIS_MAX_TOKENS,
         });
         steps += 1;
-        modelInvoked = true;
-        usage = addUsage(usage, synth.usage);
         if (synth.content.trim()) {
           finalReply = synth.content.trim();
           hasSubstantiveReply = true;
@@ -1174,6 +1257,14 @@ export async function runHostedAiTurn(
         finalReply = savedPage
           ? "Saved your changes before reaching the time limit for this turn. Please follow up if you'd like me to continue."
           : "Reached the time limit for this turn before finishing. Please follow up to continue.";
+      } else if (stoppedReason === "credit_exhausted") {
+        finalReply = savedPage
+          ? "Saved your changes, but AI credits ran out before I could finish."
+          : "AI credits ran out before I could finish this request.";
+      } else if (contextFull) {
+        finalReply = savedPage
+          ? "Saved your changes, but this request grew too large to finish in one turn."
+          : "This request is too large to finish in one turn. Try a smaller part of it.";
       } else if (stoppedReason === "token_budget") {
         finalReply = savedPage
           ? "Saved your changes before reaching the token budget for this turn. Please follow up if you'd like me to continue."
@@ -1210,18 +1301,18 @@ export async function runHostedAiTurn(
           turnId,
           reason: "timeout_empty_reply",
         });
-      } else {
-        await meter.settleTurn({
+        settled = true;
+      } else if (!modelInvoked) {
+        await meter.releaseTurn({
           reservationId,
           userId: user.id,
-          model,
           turnId,
-          usage,
-          steps,
-          stoppedReason,
+          reason: "not_started",
         });
+        settled = true;
+      } else {
+        await settle(stoppedReason);
       }
-      settled = true;
     }
 
     // Only the last ordinary Ask in the initiating thread can resume a turn.
@@ -1254,13 +1345,7 @@ export async function runHostedAiTurn(
             artifactId,
             "comments.write",
           );
-          const cost = calculateTurnCostMicroUsd(model, {
-            ...usage,
-            inputTokens: Math.max(
-              0,
-              usage.inputTokens - usage.cachedInputTokens,
-            ),
-          }).costMicroUsd;
+          const cost = accountTurn(ledger.reported, rates).costMicroUsd;
           await pauseHostedAi(
             env,
             proof,
@@ -1271,7 +1356,7 @@ export async function runHostedAiTurn(
               requestId: "",
               model,
               expiresAt: startedAt + wallClockBudgetMs,
-              tokensLeft: tokenBudget - usage.inputTokens - usage.outputTokens,
+              tokensLeft: workLeft(),
               microUsdLeft:
                 hosted && cost > 0 ? Math.max(0, originalReserve - cost) : 0,
             },
@@ -1293,7 +1378,14 @@ export async function runHostedAiTurn(
       steps,
       toolCalls: toolCallsList,
       stoppedReason,
-      usage,
+      usage: ledger.reported,
+      accounting: {
+        workTokens: spent().workTokens,
+        estimatedTokens:
+          ledger.estimated.inputTokens + ledger.estimated.outputTokens,
+        cacheReported: ledger.cacheReported,
+      },
+      ...(settlement ? { settlement } : {}),
       effects,
     };
   } catch (err) {
@@ -1301,15 +1393,7 @@ export async function runHostedAiTurn(
     if (meter && reservationId && !settled) {
       try {
         if (modelInvoked) {
-          await meter.settleTurn({
-            reservationId,
-            userId: user.id,
-            model,
-            turnId,
-            usage,
-            steps,
-            stoppedReason: "unavailable",
-          });
+          await settle("unavailable");
         } else {
           await meter.releaseTurn({
             reservationId,

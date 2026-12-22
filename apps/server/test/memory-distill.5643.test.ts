@@ -15,7 +15,7 @@ import {
 } from "../src/ai/meter-types.js";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
-import { api, errOf, login } from "./helpers.js";
+import { api, errOf, login, NO_CHARGE } from "./helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -94,6 +94,7 @@ function meter(allow: boolean) {
     },
     async settleTurn(i) {
       log.push(`settle ${i.usage.inputTokens}/${i.usage.outputTokens}`);
+      return NO_CHARGE;
     },
     async releaseTurn() {
       log.push("release");

@@ -46,7 +46,7 @@ import { publish } from "../src/services/artifacts.js";
 import { saveMemory } from "../src/services/memory.js";
 import { relinkAgent } from "../src/services/relink-agent.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, NO_CHARGE } from "./helpers.js";
 
 type AiCall = {
   model: string;
@@ -83,6 +83,7 @@ function makeMeter() {
     },
     async settleTurn(input) {
       settlements.push(input);
+      return NO_CHARGE;
     },
     async releaseTurn(input) {
       releases.push(input.reservationId);

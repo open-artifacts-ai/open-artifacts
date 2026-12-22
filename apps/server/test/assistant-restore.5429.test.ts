@@ -25,7 +25,7 @@ import {
   systemInboxItems,
 } from "../src/services/system-ask-inbox.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, NO_CHARGE } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
 
 const app = createApp();
@@ -173,7 +173,7 @@ describe("private restore decision (#5429)", () => {
         prompt: "Please restore version 1.",
         meter: {
           reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
-          settleTurn: async () => {},
+          settleTurn: async () => NO_CHARGE,
           releaseTurn: async () => {},
         },
       });

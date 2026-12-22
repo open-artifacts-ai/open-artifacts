@@ -188,6 +188,13 @@ export function api(
   );
 }
 
+/** What a stub AI credit meter returns when a test does not look at charges. */
+export const NO_CHARGE = {
+  chargedMicroUsd: 0,
+  shortfallMicroUsd: 0,
+  duplicate: false,
+};
+
 export const errOf = async (r: Response) =>
   (
     (await r.json()) as {

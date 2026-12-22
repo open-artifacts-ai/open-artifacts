@@ -94,7 +94,7 @@ import { addReply, ownThreadAgentIdentity } from "../src/services/comments.js";
 import { follow } from "../src/services/follows.js";
 import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
-import { api, errOf, login } from "./helpers.js";
+import { api, errOf, login, NO_CHARGE } from "./helpers.js";
 
 type AiCallRecord = {
   model: string;
@@ -151,6 +151,7 @@ function makeMeter(
     },
     async settleTurn(input) {
       settled.push(input);
+      return NO_CHARGE;
     },
     async releaseTurn(input) {
       released.push(input);

@@ -64,6 +64,9 @@ export type WorkersAiChatResult = {
   content: string;
   toolCalls: AiToolCall[];
   usage: HostedAiTokenUsage;
+  /** The provider gave no cache counter. `cachedInputTokens` is 0 by default,
+   * not because it confirmed a miss. */
+  cacheUnreported?: true;
   finishReason: string | null;
   /** Preserve evidence of a call even when its payload cannot be forwarded. */
   rejectedToolCall?: true;
@@ -83,6 +86,33 @@ function nonNegInt(value: unknown): number {
   return Math.floor(value);
 }
 
+function cachedCounter(u: Record<string, unknown>): unknown {
+  const details = (value: unknown) =>
+    value && typeof value === "object"
+      ? (value as Record<string, unknown>).cached_tokens
+      : undefined;
+  return (
+    u.cached_input_tokens ??
+    u.cachedInputTokens ??
+    u.cached_tokens ??
+    details(u.prompt_tokens_details) ??
+    details(u.input_tokens_details)
+  );
+}
+
+/** Tells a missing or unusable cache counter apart from a confirmed 0. */
+export function cacheEvidence(
+  raw: unknown,
+): Pick<WorkersAiChatResult, "cacheUnreported"> {
+  const counter =
+    raw && typeof raw === "object"
+      ? cachedCounter(raw as Record<string, unknown>)
+      : undefined;
+  return typeof counter === "number" && Number.isFinite(counter) && counter >= 0
+    ? {}
+    : { cacheUnreported: true };
+}
+
 /** Extracts normalized `(inputTokens, cachedInputTokens, outputTokens)` from OpenAI or Workers AI usage objects. */
 export function extractTokenUsage(raw: unknown): HostedAiTokenUsage {
   if (!raw || typeof raw !== "object") {
@@ -95,22 +125,7 @@ export function extractTokenUsage(raw: unknown): HostedAiTokenUsage {
   const outputTokens = nonNegInt(
     u.output_tokens ?? u.completion_tokens ?? u.outputTokens,
   );
-  const promptDetails =
-    u.prompt_tokens_details && typeof u.prompt_tokens_details === "object"
-      ? (u.prompt_tokens_details as Record<string, unknown>)
-      : undefined;
-  const inputDetails =
-    u.input_tokens_details && typeof u.input_tokens_details === "object"
-      ? (u.input_tokens_details as Record<string, unknown>)
-      : undefined;
-  const rawCached = nonNegInt(
-    u.cached_input_tokens ??
-      u.cachedInputTokens ??
-      u.cached_tokens ??
-      promptDetails?.cached_tokens ??
-      inputDetails?.cached_tokens,
-  );
-  const cachedInputTokens = Math.min(rawCached, inputTokens);
+  const cachedInputTokens = Math.min(nonNegInt(cachedCounter(u)), inputTokens);
   return { inputTokens, cachedInputTokens, outputTokens };
 }
 
@@ -184,11 +199,13 @@ export function parseWorkersAiResponse(raw: unknown): WorkersAiChatResult {
       content: "",
       toolCalls: [],
       usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+      cacheUnreported: true,
       finishReason: null,
     };
   }
   const obj = raw as Record<string, unknown>;
   const usage = extractTokenUsage(obj.usage);
+  const evidence = cacheEvidence(obj.usage);
 
   // OpenAI-compatible envelope: { choices: [{ message: { content, tool_calls }, finish_reason }], usage }
   if (Array.isArray(obj.choices) && obj.choices.length > 0) {
@@ -201,7 +218,7 @@ export function parseWorkersAiResponse(raw: unknown): WorkersAiChatResult {
     const calls = normalizeToolCalls(msg?.tool_calls);
     const finishReason =
       typeof first?.finish_reason === "string" ? first.finish_reason : null;
-    return { content, ...calls, usage, finishReason };
+    return { content, ...calls, usage, ...evidence, finishReason };
   }
 
   // Native Workers AI envelope: { response, tool_calls, usage }
@@ -211,6 +228,7 @@ export function parseWorkersAiResponse(raw: unknown): WorkersAiChatResult {
     content,
     ...calls,
     usage,
+    ...evidence,
     finishReason:
       typeof obj.finish_reason === "string"
         ? obj.finish_reason

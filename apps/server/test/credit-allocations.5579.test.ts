@@ -287,6 +287,25 @@ it.each(["release", "settle", "expire"])(
     );
   },
 );
+it.each([true, false])(
+  "funds a turn up to exactly what settlement can charge (member=%s, #5664)",
+  async (own) => {
+    await assignCredits(E, owner, await request());
+    const meter = createHostedAiMeter(
+      own ? E : ({ ...E, FLAG_OVERRIDES: "agents.hosted_ai=true" } as Env),
+    );
+    const hold = await meter.reserveTurn({ userId: member.user.id });
+    const funded = await meter.fundedMicroUsd(hold.reservationId);
+    expect(funded).toBeGreaterThan(hold.reservedMicroUsd);
+    const settled = await meter.settleTurn({
+      reservationId: hold.reservationId,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      usage: { inputTokens: 200_000_000, outputTokens: 0 },
+    });
+    expect(settled.shortfallMicroUsd).toBeGreaterThan(0);
+    expect(settled.chargedMicroUsd).toBe(funded);
+  },
+);
 it("blocks pooled holds then rejects stale assignment reviews after settlement", async () => {
   const input = await request();
   const pooled = createHostedAiMeter({
