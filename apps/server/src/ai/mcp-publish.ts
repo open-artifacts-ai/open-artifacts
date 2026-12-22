@@ -19,7 +19,12 @@ import { spacesOn } from "../services/spaces.js";
 import { currentAuthor } from "./author-access.js";
 import { EntryPatch } from "./authoring.js";
 import { callRegisteredTool } from "./mcp-handler.js";
-import { prepareSlides } from "./slide-authoring.js";
+import {
+  InvalidSlideBundle,
+  prepareSlides,
+  slideBundleHint,
+  slidesOn,
+} from "./slide-authoring.js";
 import type { HostedAiToolContext, HostedAiToolOutcome } from "./tools.js";
 
 // Future MCP fields must not silently enable sharing, settings, import-key
@@ -122,7 +127,12 @@ export async function executePublish(
       spacesOn(env),
       docsAvailable(env, flags),
     );
-    const input: PublishInput = config.inputSchema.parse(raw);
+    const parsed = config.inputSchema.safeParse(raw);
+    if (!parsed.success)
+      return raw.format === "slides" && slidesOn(flags)
+        ? failure(slideBundleHint)
+        : denied;
+    const input: PublishInput = parsed.data;
     if (
       !extended &&
       input.format &&
@@ -197,7 +207,8 @@ export async function executePublish(
     );
     ctx.effects.published.push({ id, version, url });
     return { ok: true, output: { id, version, url } };
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidSlideBundle) return failure(slideBundleHint);
     return denied;
   }
 }

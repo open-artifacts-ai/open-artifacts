@@ -45,8 +45,22 @@ export function slidesOn(flags: RuntimeFlags) {
     flags["slides.enabled"]
   );
 }
+// Show the model the same minimal valid file in both tool catalogs and
+// when it needs to repair a malformed bundle. Never echo files or notes.
+export const slideBundleHint =
+  'Use format slides, an .html entry and files containing up to 20 text strings. Include the entry and slides.json as a JSON string like {"schemaVersion":1,"assets":[],"slides":[{"id":"cover","title":"Intro","text":"","alt":[]}]}. Put private notes only in top-level presenterNotes keyed by slide ID.';
 export const slideDescription =
-  " For slides supply format slides, entry (.html path), files (up to 20 text files, including slides.json with schemaVersion 1, assets and slides with id, title, text, alt string array), and optional presenterNotes keyed by slide ID. Keep notes out of files. Create privately. Only revise text-only Assistant decks. Omit title and visibility on revisions. Preserve paths and IDs. Omit unchanged notes. Clear a note with an empty string before removing its slide in a later revision.";
+  " " +
+  slideBundleHint +
+  " Create privately. For revisions preserve paths and slide IDs, omit title, visibility and unchanged notes. Clear a note with an empty string before removing its slide in a later revision.";
+
+// Only input validation before any write can invite a corrected submission.
+export class InvalidSlideBundle extends ApiError {
+  constructor() {
+    super("bad_request", slideBundleHint);
+  }
+}
+
 export const slideFields = {
   format: {
     type: "string",
@@ -78,7 +92,9 @@ export async function prepareSlides(
   if (!slidesOn(flags)) throw unavailable();
   const { env } = ctx;
   const { caller, user } = fresh;
-  const input = Slides.parse(raw);
+  const parsed = Slides.safeParse(raw);
+  if (!parsed.success) throw new InvalidSlideBundle();
+  const input = parsed.data;
   if (
     Object.keys(input.files).length > maxFiles ||
     new TextEncoder().encode(JSON.stringify(input)).byteLength > maxBytes
@@ -96,17 +112,14 @@ export async function prepareSlides(
       JSON.parse(input.files["slides.json"] ?? ""),
     );
   } catch {
-    throw new ApiError("bad_request", "Supply a valid slides.json.");
+    throw new InvalidSlideBundle();
   }
   if (
     !Object.hasOwn(input.files, input.entry) ||
     !/\.html$/i.test(input.entry) ||
     manifest.assets.some((path) => !Object.hasOwn(input.files, path))
   )
-    throw new ApiError(
-      "bad_request",
-      "Include the HTML entry and every slide asset.",
-    );
+    throw new InvalidSlideBundle();
   await refuseMemoryWrite(
     env,
     user.id,

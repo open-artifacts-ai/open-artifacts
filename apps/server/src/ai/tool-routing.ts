@@ -27,6 +27,7 @@ import { recordCreationTool } from "./record-create.js";
 import { deleteInput } from "./record-delete.js";
 import { restoreAvailable } from "./restore.js";
 import { signatureAvailable } from "./signature-preview.js";
+import { slideDescription, slidesOn } from "./slide-authoring.js";
 import {
   type CatalogTool,
   connectorSource,
@@ -246,7 +247,8 @@ function localCatalog(
             ...t,
             summary:
               summary +
-              " For a complete replacement preserve paths, entry and format. Inline text or base64 only. Slides require a complete text bundle and unchanged notes should be omitted.",
+              " For a complete replacement preserve paths, entry and format. Inline text or base64 only." +
+              (slidesOn(flags) ? slideDescription : ""),
           },
         ];
       const fn = handlers.get(t.name);
