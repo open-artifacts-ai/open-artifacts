@@ -3330,6 +3330,42 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  // #5643: 404 to everyone here, as memory.enabled is off (MEMORY_OFF_ROUTES).
+  "POST /api/v1/memory/proposals": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: {
+          proposals: [
+            {
+              title: "probe",
+              summary: "probe",
+              body: "probe",
+              scope: "global",
+              cadence: "onDemand",
+            },
+          ],
+        },
+      }),
+      allow: either(ok(201), ok(200)),
+    },
+  },
+  "PATCH /api/v1/memory/proposals/:id": {
+    real: {
+      req: () => ({
+        path: `/api/v1/memory/proposals/${SOME_ID}`,
+        body: {},
+      }),
+      allow: code("bad_request"),
+    },
+  },
+  "POST /api/v1/memory/proposals/review": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
+  "POST /api/v1/memory/proposals/distill": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
   "PATCH /api/v1/ai/github-reads": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
@@ -4309,6 +4345,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
   ["POST /api/v1/design", org("artifact.create")],
+  ["GET /api/v1/memory/proposals", org("mcp.connect"), [200]],
+  ["POST /api/v1/memory/proposals", org("mcp.connect")],
+  ["PATCH /api/v1/memory/proposals/:id", org("mcp.connect")],
+  ["POST /api/v1/memory/proposals/review", org("mcp.connect")],
+  ["POST /api/v1/memory/proposals/distill", org("mcp.connect")],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/pdf/:id", org("mcp.connect")],

@@ -99,4 +99,5 @@ export const READONLY_TOKEN_TOOLS: ReadonlySet<string> = new Set([
 export const MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set([
   "save_memory",
   "forget_memory",
+  "stage_memory_proposals",
 ]);

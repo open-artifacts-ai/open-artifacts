@@ -287,6 +287,13 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates rejected always-on memory proposal status, not access",
   "page-reads/memory-always-on.ts:discardMemoryAlwaysOnProposal":
     "updates discarded always-on memory proposal status (softDelete/restoreVersion handles artifact revocation)",
+  // #5643: memory proposal workflow status, never user/artifact access.
+  "services/memory-proposals.ts:closeBatch":
+    "ends the owner's own proposal batch once nothing in it waits, not access",
+  "services/memory-proposals.ts:approveOne":
+    "marks the owner's own proposal approved in the batch that saves it, not access",
+  "services/memory-proposals.ts:dismiss":
+    "marks the owner's own proposals dismissed, not access",
   "page-reads/memory.ts:buildMemoryMetaStmts":
     "updates rejected always-on memory proposal status on edit/demote, not access",
   "page-reads/memory.ts:clearMemoryAlwaysOnStmts":

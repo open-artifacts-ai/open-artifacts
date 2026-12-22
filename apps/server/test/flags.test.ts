@@ -167,6 +167,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "ai.tool_search": false,
       "ai.member_credits": false,
       "mcp.instance_config": false,
+      "onboarding.context_bootstrap": false,
     });
   });
 });
@@ -760,6 +761,7 @@ describe("GET /api/v1/me flags payload", () => {
       "ai.tool_search": false,
       "ai.member_credits": false,
       "mcp.instance_config": false,
+      "onboarding.context_bootstrap": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

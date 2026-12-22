@@ -2195,6 +2195,52 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  // #5643: one open batch and one waiting proposal per member.
+  memory_proposal_batches: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      const at = c.time();
+      return owner
+        ? {
+            id: `proposal-batch-${i}`,
+            owner_id: owner.id,
+            status: "pending",
+            created_at: at,
+            updated_at: at,
+            resolved_at: null,
+          }
+        : null;
+    },
+  },
+  memory_proposals: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      const at = c.time();
+      return owner
+        ? {
+            id: `proposal-${i}`,
+            batch_id: `proposal-batch-${i}`,
+            owner_id: owner.id,
+            source: i % 2 ? "distill" : "agent",
+            title: `Proposal ${i}`,
+            summary: words(c, 6),
+            body: words(c, 20),
+            scope: "global",
+            project_key: null,
+            cadence: "onDemand",
+            provenance_json: "{}",
+            redaction_count: 0,
+            status: "pending",
+            approved_artifact_id: null,
+            created_at: at,
+            updated_at: at,
+            resolved_at: null,
+          }
+        : null;
+    },
+  },
   ai_credit_allocations: {
     rows: (c) => c.users.length,
     row(i, c) {

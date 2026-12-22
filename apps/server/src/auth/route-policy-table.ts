@@ -5,6 +5,7 @@ import {
   AI_TOOL_SEARCH_FLAG,
   AI_WORKSPACE_READS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
+  CONTEXT_BOOTSTRAP_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
   DOCS_IMAGES_FLAG,
@@ -15,6 +16,7 @@ import {
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
+  MEMORY_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
@@ -575,6 +577,28 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/ai/draft": {
     org: "artifact.create",
     runtimeFlag: HOSTED_AI_FLAG,
+  },
+  // #5643: private memory proposals (fail-closed 404 while either flag is off).
+  // A token may stage; reading and deciding need the owner's browser (INTERACTIVE_ROUTES).
+  "GET /api/v1/memory/proposals": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+  },
+  "POST /api/v1/memory/proposals": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+  },
+  "POST /api/v1/memory/proposals/review": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+  },
+  "POST /api/v1/memory/proposals/distill": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG, HOSTED_AI_FLAG],
+  },
+  "PATCH /api/v1/memory/proposals/:id": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
   },
   "POST /api/v1/design": { org: "artifact.create" },
   [`GET ${ARTS}/design`]: art("version.file"),
@@ -1206,6 +1230,9 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/ai/connectors/handoffs/:token",
   "POST /api/v1/ai/connectors/handoffs/:token/complete",
   "DELETE /api/v1/ai/connectors/handoffs/:token",
+  "GET /api/v1/memory/proposals",
+  "PATCH /api/v1/memory/proposals/:id",
+  "POST /api/v1/memory/proposals/review",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",

@@ -115,6 +115,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "ai.tool_search": false,
       "ai.member_credits": false,
       "mcp.instance_config": false,
+      "onboarding.context_bootstrap": false,
     });
   });
 

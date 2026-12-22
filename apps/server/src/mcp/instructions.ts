@@ -73,6 +73,8 @@ export type FormatFeatures = {
   memory?: boolean;
   /** Instance configuration tools via `mcp.instance_config`. */
   instanceConfig?: boolean;
+  /** Day-One Context Bootstrap (#5643) via `onboarding.context_bootstrap`; needs memory. */
+  contextBootstrap?: boolean;
 };
 
 /** Formats section bullet for Collaborative Docs; empty when docs are disabled. */

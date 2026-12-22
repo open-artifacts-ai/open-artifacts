@@ -1267,6 +1267,9 @@ const ERASE_WIPES = [
   `delete from ask_effects where actor_id = ?1`,
   `delete from memory_always_on_proposals where user_id = ?1`,
   `delete from memory_meta where user_id = ?1`,
+  // #5643: proposals nobody decided, and the titles of decided ones.
+  `delete from memory_proposals where owner_id = ?1`,
+  `delete from memory_proposal_batches where owner_id = ?1`,
   ERASE_USER_WORDS_SQL,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).

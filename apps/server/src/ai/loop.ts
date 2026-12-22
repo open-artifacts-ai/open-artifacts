@@ -222,7 +222,7 @@ function isLocalRead(name: string): boolean {
   );
 }
 
-function isHostedInstall(env: Env): boolean {
+export function isHostedInstall(env: Env): boolean {
   return env.HOSTED === "1";
 }
 

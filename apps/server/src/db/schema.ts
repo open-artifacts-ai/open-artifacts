@@ -2804,3 +2804,89 @@ export const aiCreditLedger = sqliteTable(
     ),
   ],
 );
+
+// #5643: one open batch of memory proposals per member. Private to owner_id.
+export const memoryProposalBatches = sqliteTable(
+  "memory_proposal_batches",
+  {
+    id: text("id").primaryKey().notNull(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("pending"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    resolvedAt: integer("resolved_at"),
+  },
+  (t) => [
+    index("memory_proposal_batches_owner").on(t.ownerId),
+    uniqueIndex("memory_proposal_batches_open")
+      .on(t.ownerId)
+      .where(sql`${t.status} = 'pending'`),
+    check(
+      "memory_proposal_batches_status_check",
+      inList("status", ["pending", "resolved"]),
+    ),
+  ],
+);
+
+// #5643: a decided row keeps its title and outcome; its text is emptied.
+export const memoryProposals = sqliteTable(
+  "memory_proposals",
+  {
+    id: text("id").primaryKey().notNull(),
+    batchId: text("batch_id")
+      .notNull()
+      .references(() => memoryProposalBatches.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    source: text("source").notNull(),
+    title: text("title").notNull(),
+    summary: text("summary").notNull(),
+    body: text("body").notNull(),
+    scope: text("scope").notNull(),
+    projectKey: text("project_key"),
+    cadence: text("cadence").notNull(),
+    provenanceJson: text("provenance_json").notNull().default("{}"),
+    redactionCount: integer("redaction_count").notNull().default(0),
+    status: text("status").notNull().default("pending"),
+    approvedArtifactId: text("approved_artifact_id"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    resolvedAt: integer("resolved_at"),
+  },
+  (t) => [
+    index("memory_proposals_owner").on(t.ownerId, t.status),
+    index("memory_proposals_batch").on(t.batchId),
+    check(
+      "memory_proposals_source_check",
+      inList("source", ["agent", "distill"]),
+    ),
+    check(
+      "memory_proposals_scope_check",
+      inList("scope", ["global", "project"]),
+    ),
+    check(
+      "memory_proposals_cadence_check",
+      inList("cadence", ["alwaysOn", "onDemand"]),
+    ),
+    check(
+      "memory_proposals_status_check",
+      inList("status", ["pending", "approved", "dismissed"]),
+    ),
+    check(
+      "memory_proposals_provenance_check",
+      sql`json_valid(${t.provenanceJson})`,
+    ),
+    check("memory_proposals_redaction_check", sql`${t.redactionCount} >= 0`),
+    check(
+      "memory_proposals_project_check",
+      sql`(${t.scope} = 'project') = (${t.projectKey} is not null)`,
+    ),
+    check(
+      "memory_proposals_approved_check",
+      sql`(${t.status} = 'approved') = (${t.approvedArtifactId} is not null)`,
+    ),
+  ],
+);

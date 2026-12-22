@@ -2,6 +2,7 @@
 // pre-rendered template (skill.generated.ts) with its tokens filled in. One
 // regex pass, memoized by host, limits and enabled features: no D1, no session, no Zod or Markdown work per request.
 import {
+  CONTEXT_BOOTSTRAP_FLAG,
   dataDocLimit,
   dataLimits,
   type Harness,
@@ -120,6 +121,10 @@ export function formatFeaturesOf(
     reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
     memory: flags[MEMORY_FLAG] === true,
     instanceConfig: flags[MCP_INSTANCE_CONFIG_FLAG] === true,
+    // Absent, not false, while off: nothing derived from it may differ.
+    ...(flags[CONTEXT_BOOTSTRAP_FLAG] === true && flags[MEMORY_FLAG] === true
+      ? { contextBootstrap: true }
+      : {}),
   };
 }
 
@@ -156,7 +161,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|slides|reactRuntime|github|bus|memory|instanceConfig)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|slides|reactRuntime|github|bus|memory|instanceConfig|contextBootstrap)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -188,7 +193,8 @@ export const applyFeatureGates = (
           | "memory"
           | "github"
           | "bus"
-          | "instanceConfig",
+          | "instanceConfig"
+          | "contextBootstrap",
         inner: string,
       ) => {
         const on =
@@ -303,7 +309,7 @@ export async function renderSkill(
   const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
   const docs = docsAvailable(env, resolvedFlags);
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}|${harness ?? ""}`;
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}${features.contextBootstrap ? "c" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const md = await fillSkillTokens(
@@ -403,7 +409,7 @@ export async function renderSkillPart(
   // Neutral parts do not evaluate rollout flags or vary their cache.
   // Keep creation guidance only in the flag-aware files/tools/import parts.
   if (!flagAware) delete features.docCreation;
-  const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
+  const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}${part === "import" && features.contextBootstrap ? "c" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
@@ -450,7 +456,7 @@ export const skillEtag = (
   const hash =
     hasRuntimeFormatFlag(features) || features.memory
       ? fnv(
-          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}`,
+          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}`,
         )
       : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
@@ -484,9 +490,10 @@ export const skillPartEtag = (
   const hash =
     part === "import"
       ? features.reactRuntime ||
+        features.contextBootstrap ||
         (features.docs && features.docCreation === false)
         ? fnv(
-            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}`,
+            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}`,
           )
         : baseHash
       : flagAware && hasRuntimeFormatFlag(features)

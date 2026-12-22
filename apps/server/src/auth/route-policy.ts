@@ -2,6 +2,7 @@ import {
   AGENT_ACTIONS_FLAG,
   AI_CONNECTORS_FLAG,
   AnswerBodySchema,
+  CONTEXT_BOOTSTRAP_FLAG,
   HOSTED_AI_FLAG,
   isId,
   R,
@@ -149,6 +150,7 @@ export async function enforce(
     const flags = await runtimeFlags(env, flagUserOf(who), ctx, {
       allowStale:
         !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+        !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(HOSTED_AI_FLAG),
     });
@@ -308,6 +310,7 @@ export const enforcePolicy = (
       const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
         allowStale:
           !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+          !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(HOSTED_AI_FLAG),
       });

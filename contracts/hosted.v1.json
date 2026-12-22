@@ -320,7 +320,8 @@
     "0126_instance_config_mcp.sql": "additive-verified",
     "0127_assistant_github_grants.sql": "additive-reviewed",
     "0128_ai_member_credits.sql": "additive-reviewed",
-    "0129_drop_assistant_watches.sql": "non-additive"
+    "0129_drop_assistant_watches.sql": "non-additive",
+    "0130_memory_proposals.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -1403,6 +1404,15 @@
       "action": "members.manage",
       "auth": "org"
     },
+    "GET /api/v1/memory/proposals": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "memory.enabled",
+        "onboarding.context_bootstrap"
+      ]
+    },
     "GET /api/v1/oauth-clients": {
       "auth": "user"
     },
@@ -1689,6 +1699,15 @@
     "PATCH /api/v1/members/:id": {
       "action": "members.manage",
       "auth": "org"
+    },
+    "PATCH /api/v1/memory/proposals/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "memory.enabled",
+        "onboarding.context_bootstrap"
+      ]
     },
     "PATCH /api/v1/oauth-clients/:grantId": {
       "auth": "user"
@@ -2270,6 +2289,32 @@
       "auth": "org",
       "team": true
     },
+    "POST /api/v1/memory/proposals": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "memory.enabled",
+        "onboarding.context_bootstrap"
+      ]
+    },
+    "POST /api/v1/memory/proposals/distill": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai",
+        "memory.enabled",
+        "onboarding.context_bootstrap"
+      ]
+    },
+    "POST /api/v1/memory/proposals/review": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "memory.enabled",
+        "onboarding.context_bootstrap"
+      ]
+    },
     "POST /api/v1/notices/guest_shares/dismiss": {
       "action": "notices.own",
       "auth": "org"
@@ -2829,6 +2874,10 @@
       "tier": "internal"
     },
     "mobile.native_triage": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "onboarding.context_bootstrap": {
       "defaultEnabled": false,
       "tier": "internal"
     },

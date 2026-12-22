@@ -114,6 +114,7 @@ const touchesArtifact = (key: string): boolean => {
   )
     return true;
   if (key === "PATCH /api/v1/ai/github-reads") return true;
+  if (path.startsWith("/api/v1/memory/proposals")) return true;
   if (BULK_MEMBER_ROUTES.includes(key)) return true;
   if (BODY_TARGET_ROUTES.includes(key)) return true;
   if (SESSION_ONLY_ROUTES.some(([k]) => k === key)) return true;

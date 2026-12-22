@@ -574,6 +574,25 @@ async function closeMatches(
   return results;
 }
 
+/**
+ * #5643: the close matches save_memory would report for a new item in this
+ * scope. Creates nothing: a scope with no folder yet has none.
+ */
+export async function memoryCloseMatches(
+  env: Env,
+  userId: string,
+  item: { project: string | null; title: string; summary: string },
+): Promise<MemoryCloseMatch[]> {
+  const key = await resolveProjectKey(env, userId, item.project ?? undefined);
+  const folderId =
+    key === undefined
+      ? (await sealedRoot(env, userId))?.id
+      : (await projectFolder(env, userId, key as ProjectKey))?.folderId;
+  return folderId
+    ? await closeMatches(env, userId, folderId, item.title, item.summary)
+    : [];
+}
+
 const iso = (ms: number) => new Date(ms).toISOString();
 
 async function readBody(env: Env, manifest: string): Promise<string> {
@@ -1237,6 +1256,13 @@ export async function saveMemoryCore(
     writeGuard?: MemoryWriteGuard;
     credential?: MemoryCredential;
     busNamespace?: string;
+    /** #5643: statements for the batch that creates a new item (never an update), after its rows. */
+    onCreate?: (item: {
+      id: string;
+      now: number;
+      /** True in SQL only when this batch wrote the item. */
+      written: MemoryWriteGuard;
+    }) => D1PreparedStatement[];
   },
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
@@ -1567,21 +1593,32 @@ export async function saveMemoryCore(
           writeGuard: guard,
           beforeStatements: planned.beforeStatements,
           pendingFolder: !planned.folderExists,
-          afterStatements: ({ id: newArtifactId, now: batchNow, manifest }) =>
-            buildMemoryMetaStmts(env, {
-              artifactId: newArtifactId,
-              userId: user.id,
-              // Always 0 until the owner confirms on the Ask card.
-              alwaysOn: 0,
-              sources: storedSources,
-              expiresAt,
-              now: batchNow,
-              expectedVersion: 1,
-              guard: versionWrittenGuard(newArtifactId, user.id, batchNow, {
-                newVersion: 1,
-                manifest,
+          afterStatements: ({ id: newArtifactId, now: batchNow, manifest }) => {
+            const written = versionWrittenGuard(
+              newArtifactId,
+              user.id,
+              batchNow,
+              { newVersion: 1, manifest },
+            );
+            return [
+              ...buildMemoryMetaStmts(env, {
+                artifactId: newArtifactId,
+                userId: user.id,
+                // Always 0 until the owner confirms on the Ask card.
+                alwaysOn: 0,
+                sources: storedSources,
+                expiresAt,
+                now: batchNow,
+                expectedVersion: 1,
+                guard: written,
               }),
-            }),
+              ...(opts?.onCreate?.({
+                id: newArtifactId,
+                now: batchNow,
+                written,
+              }) ?? []),
+            ];
+          },
         },
       );
       break;
