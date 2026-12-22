@@ -10,7 +10,9 @@ import {
   DropdownMenuTrigger,
 } from "@oa/ui/shadcn";
 import { BellOff, ChevronDown, Share2 } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import { AuthorFace, PartyFace, PresenceDot } from "./AuthorFace";
+import { useVisualCollisionPadding } from "./viewport";
 
 /** One person or agent the composer will notify, with what the menu shows. */
 export type NotifyRecipient = {
@@ -42,6 +44,8 @@ export function WhoIsNotified({
   excluded,
   onToggle,
   onShare,
+  onOpenChange,
+  ownerId,
 }: {
   recipients: readonly NotifyRecipient[];
   disabled?: boolean;
@@ -49,7 +53,21 @@ export function WhoIsNotified({
   onToggle: (key: string) => void;
   /** Only owners can share: without it the "Share this page with …" item is hidden. */
   onShare?: (r: NotifyRecipient) => void;
+  /** Notifies the enclosing composer so compact blur guards never unmount the open menu (#5650). */
+  onOpenChange?: (open: boolean) => void;
+  /** Identifies the owning composer on the portaled menu for blur containment (#5650). */
+  ownerId?: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const openedByTouchRef = useRef(false);
+  const collisionPadding = useVisualCollisionPadding(open, 8);
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      setOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
   // A "can't see this page" person is never ticked, so its face never appears
   // in the trigger's stack (#3942).
   const ticked = recipients.filter((r) => r.canTick && !excluded.has(r.key));
@@ -74,7 +92,7 @@ export function WhoIsNotified({
     // and a modal DropdownMenu would aria-hide and pointer-block the rest of
     // the page, so the user (and Playwright) couldn't click straight into the
     // comment textbox. Non-modal still closes on outside click / Escape.
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="outline"
@@ -85,6 +103,18 @@ export function WhoIsNotified({
           disabled={disabled}
           data-notify-trigger=""
           className="h-6 gap-1 rounded-md px-1.5 text-xs font-medium"
+          onPointerDown={(e) => {
+            openedByTouchRef.current =
+              e.pointerType === "touch" || e.pointerType === "pen";
+          }}
+          onKeyDown={() => {
+            openedByTouchRef.current = false;
+          }}
+          onMouseDown={(e) => {
+            // Keep focus in the active textarea on touch so iOS Safari does
+            // not collapse the keyboard and resize the sheet mid-tap (#5650).
+            e.preventDefault();
+          }}
         >
           {ticked.length === 0 ? (
             <>
@@ -114,8 +144,18 @@ export function WhoIsNotified({
       <DropdownMenuContent
         align="start"
         sideOffset={4}
-        className="w-[300px] p-1"
+        collisionPadding={collisionPadding}
+        className="w-[300px] max-w-[calc(100vw-16px)] p-1"
         data-notify-menu=""
+        data-notify-owner={ownerId}
+        onOpenAutoFocus={(e) => {
+          // On touch, keep focus on the composer field so iOS Safari does not
+          // dismiss the virtual keyboard and shift the sheet mid-tap (#5650).
+          if (openedByTouchRef.current) e.preventDefault();
+        }}
+        onCloseAutoFocus={(e) => {
+          if (openedByTouchRef.current) e.preventDefault();
+        }}
       >
         <DropdownMenuLabel className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
           Notify when you post
@@ -128,6 +168,7 @@ export function WhoIsNotified({
               data-notify-item=""
               checked={on && r.canTick}
               disabled={!r.canTick}
+              onMouseDown={(e) => e.preventDefault()}
               onSelect={(e) => e.preventDefault()}
               onCheckedChange={() => onToggle(r.key)}
               className="min-h-8 rounded px-2 py-1 pl-8 text-[13.5px]"
@@ -148,6 +189,7 @@ export function WhoIsNotified({
             <DropdownMenuItem
               key={`share-${r.key}`}
               data-notify-share=""
+              onMouseDown={(e) => e.preventDefault()}
               onSelect={() => onShare(r)}
               className="gap-2 rounded px-2 py-1.5 text-[13.5px]"
             >

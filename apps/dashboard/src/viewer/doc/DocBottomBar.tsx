@@ -92,7 +92,11 @@ import {
   useAskAgentChoice,
 } from "../askAgentSelection";
 import { HostedAiStatusesContext } from "../comments/CommentsBody";
-import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
+import {
+  trackViewportVar,
+  useKeyboardOpen,
+  useVisualCollisionPadding,
+} from "../comments/viewport";
 import {
   DOC_ASK_AGENT_EVENT,
   docImageSource,
@@ -641,6 +645,9 @@ export function AskAgentComposer({
     canUpgrade: boolean;
   } | null>(null);
 
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
+  const targetOpenedByTouchRef = useRef(false);
+  const targetCollisionPadding = useVisualCollisionPadding(targetMenuOpen, 8);
   const createThread = useCreateThread(artifactId, guest);
   const isHostedTarget = hostedAiOn && isHostedAiAgent(targetAgent);
   const assistantCreditsQ = useTurnCredits(
@@ -816,7 +823,7 @@ export function AskAgentComposer({
       data-ask-composer=""
       aria-label="Ask Agent"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.defaultPrevented) {
           e.preventDefault();
           e.stopPropagation();
           onClose();
@@ -833,7 +840,11 @@ export function AskAgentComposer({
         </span>
 
         {showTargetDropdown ? (
-          <DropdownMenu modal={false}>
+          <DropdownMenu
+            modal={false}
+            open={targetMenuOpen}
+            onOpenChange={setTargetMenuOpen}
+          >
             <DropdownMenuTrigger asChild>
               {targetAgent ? (
                 <button
@@ -842,6 +853,14 @@ export function AskAgentComposer({
                   data-ask-target=""
                   aria-label={`Target agent: ${targetAgent.name}`}
                   title="Switch target agent"
+                  onPointerDown={(e) => {
+                    targetOpenedByTouchRef.current =
+                      e.pointerType === "touch" || e.pointerType === "pen";
+                  }}
+                  onKeyDown={() => {
+                    targetOpenedByTouchRef.current = false;
+                  }}
+                  onMouseDown={(e) => e.preventDefault()}
                 >
                   {isHostedTarget ? (
                     <HostedAiMark size="xs" />
@@ -872,6 +891,14 @@ export function AskAgentComposer({
                   data-ask-target=""
                   aria-label={`Selected agent ${agentChoice.agent.name} is offline`}
                   title="Selected agent went offline — switch agent or send to teammates"
+                  onPointerDown={(e) => {
+                    targetOpenedByTouchRef.current =
+                      e.pointerType === "touch" || e.pointerType === "pen";
+                  }}
+                  onKeyDown={() => {
+                    targetOpenedByTouchRef.current = false;
+                  }}
+                  onMouseDown={(e) => e.preventDefault()}
                 >
                   <span className="oa-ask-target-name">
                     @{agentChoice.agent.name} (offline)
@@ -888,6 +915,14 @@ export function AskAgentComposer({
                   data-ask-target=""
                   aria-label="Target: Teammates"
                   title="Switch target to a live agent"
+                  onPointerDown={(e) => {
+                    targetOpenedByTouchRef.current =
+                      e.pointerType === "touch" || e.pointerType === "pen";
+                  }}
+                  onKeyDown={() => {
+                    targetOpenedByTouchRef.current = false;
+                  }}
+                  onMouseDown={(e) => e.preventDefault()}
                 >
                   <Users className="size-3 shrink-0" aria-hidden="true" />
                   <span className="oa-ask-target-name">Teammates</span>
@@ -902,9 +937,15 @@ export function AskAgentComposer({
               side="top"
               align="start"
               sideOffset={8}
-              collisionPadding={8}
-              className="oa-fb-menu min-w-[216px] max-w-(--radix-dropdown-menu-content-available-width)"
+              collisionPadding={targetCollisionPadding}
+              className="oa-fb-menu min-w-[216px] max-w-[calc(100vw-16px)]"
               data-ask-target-menu=""
+              onOpenAutoFocus={(e) => {
+                if (targetOpenedByTouchRef.current) e.preventDefault();
+              }}
+              onCloseAutoFocus={(e) => {
+                if (targetOpenedByTouchRef.current) e.preventDefault();
+              }}
             >
               <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Agents
@@ -924,6 +965,7 @@ export function AskAgentComposer({
                     key={agent.key}
                     data-ask-agent-opt={agent.key}
                     className="oa-fb-menu-item"
+                    onMouseDown={(e) => e.preventDefault()}
                     onSelect={() => {
                       setAgentChoice({ kind: "agent", agent });
                       setSubmitError(null);
@@ -959,6 +1001,7 @@ export function AskAgentComposer({
               <DropdownMenuItem
                 data-ask-agent-opt="__teammates__"
                 className="oa-fb-menu-item"
+                onMouseDown={(e) => e.preventDefault()}
                 onSelect={() => {
                   setAgentChoice({ kind: "teammates" });
                   setSubmitError(null);

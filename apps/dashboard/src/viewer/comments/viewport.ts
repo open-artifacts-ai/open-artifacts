@@ -27,8 +27,7 @@ export function keyboardInset(): number {
   return Math.max(0, inset > 120 ? inset : 0);
 }
 
-/**
- * How far to lift a fixed bottom sheet so it ends at the visible bottom. When
+/** How far to lift a fixed bottom sheet so it ends at the visible bottom. When
  * iOS pans the visual viewport (offsetTop > 0) that edge is offsetTop + height
  * in layout coordinates, so this is not keyboardInset().
  */
@@ -36,6 +35,63 @@ export function sheetLift(): number {
   const vv = window.visualViewport;
   if (!vv || keyboardInset() === 0) return 0;
   return Math.max(0, window.innerHeight - (vv.offsetTop + vv.height));
+}
+
+export type CollisionPadding = {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+};
+
+/**
+ * Viewport collision padding for portaled popovers/menus (#5650): accounts for
+ * the on-screen keyboard (`sheetLift`) and any iOS visual-viewport pan
+ * (`offsetTop`) so menus flip above the keyboard instead of opening behind it.
+ */
+export function visualCollisionPadding(pad = 8): CollisionPadding {
+  if (typeof window === "undefined") {
+    return { top: pad, right: pad, bottom: pad, left: pad };
+  }
+  const vv = window.visualViewport;
+  return {
+    top: Math.max(0, Math.round(vv?.offsetTop ?? 0)) + pad,
+    right: pad,
+    bottom: Math.round(sheetLift()) + pad,
+    left: pad,
+  };
+}
+
+/** Tracks visual-viewport collision padding while a portaled menu is open. */
+export function useVisualCollisionPadding(
+  open: boolean,
+  pad = 8,
+): CollisionPadding {
+  const [padding, setPadding] = useState<CollisionPadding>(() =>
+    visualCollisionPadding(pad),
+  );
+  useEffect(() => {
+    if (!open) return;
+    const sync = () => {
+      const next = visualCollisionPadding(pad);
+      setPadding((cur) =>
+        cur.top === next.top &&
+        cur.right === next.right &&
+        cur.bottom === next.bottom &&
+        cur.left === next.left
+          ? cur
+          : next,
+      );
+    };
+    sync();
+    const off = onViewport(sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      off();
+      window.removeEventListener("resize", sync);
+    };
+  }, [open, pad]);
+  return padding;
 }
 
 /** Which edge of the visible area the phone doc toolbar sits on. One switch. */

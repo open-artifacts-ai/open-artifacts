@@ -413,6 +413,7 @@ export function useSlideSuggestions({
             slideEdit: edit,
           },
           body: slideSuggestionBody(edit, idx + 1),
+          notifyPageAgent: false,
         });
       } catch {
         setPostError("Couldn't save your suggestion. Try again.");
