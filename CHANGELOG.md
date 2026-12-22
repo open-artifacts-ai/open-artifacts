@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.620.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.619.0...v0.620.0) (2026-12-22)
+
+
+### Features
+
+* **ai:** stage private Memory suggestions through the shared review tool ([#5654](https://github.com/open-artifacts-ai/open-artifacts/issues/5654)) ([332f02a](https://github.com/open-artifacts-ai/open-artifacts/commit/332f02a78fefb89e366e6aa67d390dfa5f857ac9))
+
+
+### Bug Fixes
+
+* **comments:** keep WhoIsNotified dropdown usable on mobile web and compact composer ([#5652](https://github.com/open-artifacts-ai/open-artifacts/issues/5652)) ([989a121](https://github.com/open-artifacts-ai/open-artifacts/commit/989a121f350a7711b50b03fb5d8950b58e69b9a6))
+* **ios:** support notifyPageAgent opt-out and thread agent mute in OpenArtifactsCore ([#5651](https://github.com/open-artifacts-ai/open-artifacts/issues/5651)) ([b982b5a](https://github.com/open-artifacts-ai/open-artifacts/commit/b982b5a30373c442959121d59028563fea384480)), closes [#5649](https://github.com/open-artifacts-ai/open-artifacts/issues/5649)
+
 ## [0.619.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.618.0...v0.619.0) (2026-12-22)
 
 
