@@ -2128,6 +2128,8 @@ export async function publishOrdinary(
     sealedFolderId?: string;
     viewerAgent?: ViewerAgent;
     assistantCaller?: RequestCaller;
+    /** #5425: a predicate the write holds to, or writes nothing. */
+    writeGuard?: { sql: string; params: unknown[] };
   } = {},
 ): Promise<PublishResult> {
   return await publishNative(env, user, input, agent, ctx, mode, opts);

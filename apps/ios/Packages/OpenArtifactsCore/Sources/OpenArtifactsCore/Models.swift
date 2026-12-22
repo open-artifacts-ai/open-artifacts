@@ -263,7 +263,8 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hasha
   public init(
     id: String, title: String, description: String? = nil, format: String, visibility: String = "private",
     owner: ArtifactOwner, currentVersion: Int, createdAt: String, updatedAt: String,
-    deletedAt: String? = nil, thumbnailUrl: String? = nil, pinned: Bool? = nil, asksForYou: Int? = nil
+    deletedAt: String? = nil, thumbnailUrl: String? = nil, pinned: Bool? = nil, asksForYou: Int? = nil,
+    pageAgent: MentionTarget? = nil
   ) {
     self.id = id
     self.title = title
@@ -278,6 +279,7 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hasha
     self.thumbnailUrl = thumbnailUrl
     self.pinned = pinned
     self.asksForYou = asksForYou
+    self.pageAgent = pageAgent
   }
 
   public static func == (a: Self, b: Self) -> Bool {

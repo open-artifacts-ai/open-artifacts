@@ -11,6 +11,7 @@ import {
   type HostedAiStatusPhase,
   type HostedAiStoppedReason,
   type HostedAiTokenUsage,
+  type LibraryDraftFormat,
   type Member,
   newId,
 } from "@oa/shared";
@@ -51,6 +52,12 @@ import {
   executeInstanceConfigTool,
   isInstanceConfigTool,
 } from "./instance-config-tools.js";
+import {
+  PREVIEW,
+  parsePreview,
+  previewHint,
+  previewTool,
+} from "./library-preview.js";
 import {
   executeAddComment,
   executeCommentTool,
@@ -186,6 +193,8 @@ export type HostedAiTurnOptions = {
     "title" | "format" | "visibility" | "spaceId" | "folderId"
   > & { message: string };
   imagePage?: boolean;
+  /** #5425: the formats a Library turn may preview. */
+  previewFormats?: readonly LibraryDraftFormat[];
   triggerId?: string;
   threadId?: string;
   /** Extra trusted context lines (page title/ID, thread ID, requested format). */
@@ -590,8 +599,10 @@ export async function runHostedAiTurn(
     const draft = entryPoint === "draft" ? opts.draftTarget : undefined;
     const servers =
       agent && entryPoint !== "draft" ? await agent.servers() : [];
+    // #5425: a Library turn reads and previews. It never writes.
+    const library = entryPoint === "library";
     const bus =
-      flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
+      !library && flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
         ? {
             attempts: 0,
             sent: 0,
@@ -633,7 +644,7 @@ export async function runHostedAiTurn(
         undefined;
     }
     const catalog =
-      entryPoint !== "draft" && flags && searchEnabled(flags)
+      entryPoint !== "draft" && !library && flags && searchEnabled(flags)
         ? turnCatalog(ctx, flags, servers)
         : null;
     const remote = connectorTools(catalog ? [] : servers);
@@ -688,7 +699,17 @@ export async function runHostedAiTurn(
             },
           },
         ]
-      : available;
+      : library
+        ? [
+            ...available.filter(
+              (t) =>
+                isLocalRead(t.function.name) ||
+                t.function.name === LIST ||
+                t.function.name === CALL,
+            ),
+            previewTool(opts.previewFormats ?? ["doc"]),
+          ]
+        : available;
     // Size of the next request: the last prompt as the provider counted it,
     // schemas and images included, plus an estimate of what was added since.
     // History is append-only, so everything before `counted` is unchanged.
@@ -904,6 +925,28 @@ export async function runHostedAiTurn(
         // successful create ends the turn before any further side effects.
         if (route?.kind === "reply") {
           content = route.content;
+        } else if (
+          library &&
+          !isLocalRead(action.name) &&
+          action.name !== LIST &&
+          action.name !== CALL
+        ) {
+          const preview =
+            action.name === PREVIEW
+              ? parsePreview(action.arguments, opts.previewFormats ?? ["doc"])
+              : null;
+          if (preview) {
+            effects.preview = preview;
+            finalReply = "Here is a preview.";
+            hasSubstantiveReply = true;
+            stoppedReason = "completed";
+            hitCap = true;
+            break;
+          }
+          content =
+            action.name === PREVIEW
+              ? previewHint
+              : "Nothing can be changed from the Library. Use preview_page to show a new page.";
         } else if (draft && !isLocalRead(action.name)) {
           const body = z
             .strictObject({
@@ -957,6 +1000,7 @@ export async function runHostedAiTurn(
                     tool: tool ?? "",
                     args: args ?? {},
                     afterRead,
+                    ...(library ? { readOnly: true } : {}),
                     ...(route?.kind === "external"
                       ? { revision: route.revision }
                       : {}),
@@ -1130,6 +1174,14 @@ export async function runHostedAiTurn(
           content = serializeToolResult(
             await executeHostedAiTool(ctx, action.name, action.arguments),
           );
+        }
+        // Sources are re-authorized before they are shown.
+        if (
+          library &&
+          action.name === "get_artifact" &&
+          typeof action.arguments.id === "string"
+        ) {
+          effects.read = [...(effects.read ?? []), action.arguments.id];
         }
         messages.push({
           role: "tool",

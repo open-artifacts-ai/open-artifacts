@@ -68,6 +68,7 @@ import { updateRecord } from "./data-authoring.js";
 import { designWrite } from "./design-tools.js";
 import { folderWrite, isFolderWrite } from "./folder-tools.js";
 import { type ImageResult, MAX_IMAGES, type TurnImages } from "./images.js";
+import type { LibraryDraftBody } from "./library-preview.js";
 import { publishSlides } from "./slide-authoring.js";
 import { AddCommentArgs, commentParameters } from "./tool-inputs.js";
 import type { AiToolDefinition } from "./workers-ai.js";
@@ -124,6 +125,9 @@ export type HostedAiToolSideEffects = {
     version: number;
   }>;
   savedMemories: number;
+  /** #5425 Library turns: pages opened, and the unsaved preview. */
+  read?: string[];
+  preview?: LibraryDraftBody;
   /** Committed workspace writes that do not publish a page version. */
   workspaceWrites?: number;
 };

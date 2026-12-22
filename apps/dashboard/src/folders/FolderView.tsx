@@ -1,4 +1,9 @@
-import type { AudienceFilter, Folder, Format } from "@oa/shared";
+import {
+  type AudienceFilter,
+  type Folder,
+  type Format,
+  viewerPath,
+} from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -25,6 +30,7 @@ import {
   useRestoreFolder,
   useTrashFolder,
 } from "../api/folders";
+import { useLibraryAvailability } from "../api/libraryAssistant";
 import { useProjectLinks } from "../api/projectLinks";
 import { useBusAgents, useBusRoles } from "../api/queries";
 import { useMyTeammates } from "../api/teammates";
@@ -41,6 +47,7 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "../library/agentCatalog";
+import { LibraryAssistant } from "../library/assistant/LibraryAssistant";
 import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
 import { LibraryToolbarV2 } from "../library/LibraryHeaderV2";
@@ -199,6 +206,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     set({ view: next });
   };
 
+  const assistant = useLibraryAvailability();
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const { isMobile } = useSidebar();
   const filePickerRef = useRef<HTMLInputElement>(null);
 
@@ -963,6 +972,24 @@ export function FolderView({ folderId }: { folderId: string }) {
           danger
           busy={trashFolder.isPending}
           onConfirm={() => void confirmTrash(dialog.folder)}
+        />
+      )}
+      {assistant && !isSealed && (
+        <LibraryAssistant
+          docs={assistant.docs}
+          slides={assistant.slides}
+          open={assistantOpen}
+          onOpenChange={setAssistantOpen}
+          hidden={effectiveSelecting}
+          onCreated={(id) => void navigate({ to: viewerPath(id) })}
+          destination={{
+            label: folder.name,
+            folderId: folder.id,
+            ...(folder.spaceId && !isPersonal
+              ? { spaceId: folder.spaceId }
+              : {}),
+            readOnly: !canCreatePage,
+          }}
         />
       )}
     </section>

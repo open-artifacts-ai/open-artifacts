@@ -632,6 +632,7 @@ public final class ReaderModel {
     selecting = false
     offline = false
     threads = []
+    summaryPageAgent = nil
   }
 
   public private(set) var threads: [CommentThread] = []
@@ -641,8 +642,9 @@ public final class ReaderModel {
   /// Whether a new note from `sendDraft()` notifies the page's default agent.
   /// Preserved while editing and reset to `true` after a successful post.
   public var notifyPageAgent = true
+  private var summaryPageAgent: MentionTarget?
   /// Resolved default page agent (including hosted `@Assistant`) when page metadata is loaded.
-  public var pageAgent: MentionTarget? { actions?.page?.pageAgent }
+  public var pageAgent: MentionTarget? { actions?.page?.pageAgent ?? summaryPageAgent }
   /// The page text a voice comment is anchored to ("Anchored to highlight"), if any.
   public var voiceAnchor: String?
   /// Initial thread or reply to reveal once this page's comments load.
@@ -761,10 +763,11 @@ public final class ReaderModel {
   }
 
   private func loadSummary() async {
-    guard version == 0 || title.isEmpty,
+    guard version == 0 || title.isEmpty || summaryPageAgent == nil,
           let summary = try? await data.artifact(id: artifactId) else { return }
-    title = summary.title
-    version = summary.currentVersion
+    if title.isEmpty { title = summary.title }
+    if version == 0 { version = summary.currentVersion }
+    summaryPageAgent = summary.pageAgent
   }
 
   public func loadSource() async {

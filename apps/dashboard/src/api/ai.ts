@@ -15,8 +15,6 @@ import {
   HostedAiAskResultSchema,
   type HostedAiCreditsExhaustedDetails,
   HostedAiCreditsExhaustedDetailsSchema,
-  type HostedAiDraftInput,
-  HostedAiDraftResultSchema,
   type HostedAiStatusPhase,
 } from "@oa/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -261,22 +259,6 @@ export function useAiCreditsAutoReload() {
       qc.setQueryData<AiCreditsView | undefined>(aiQk.credits, (cur) =>
         cur ? { ...cur, autoReload: nextAutoReload } : cur,
       );
-    },
-  });
-}
-
-/** Draft a new v1 artifact via the built-in assistant (`POST /api/v1/ai/draft`). */
-export function useHostedAiDraft() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (input: HostedAiDraftInput) =>
-      api.send("POST", "/api/v1/ai/draft", input, HostedAiDraftResultSchema),
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ["ai", "personal-credits"] });
-    },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["artifacts"] });
-      void qc.invalidateQueries({ queryKey: aiQk.credits });
     },
   });
 }

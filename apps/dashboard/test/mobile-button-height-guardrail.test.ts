@@ -391,13 +391,6 @@ const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
   // Genuine text/date/number/search inputs & selects (anti-zoom >= 16px)
   {
     file: "apps/dashboard/src/ai/hostedAi.css",
-    selector: ".oa-ai-draft-form input",
-    property: "min-height",
-    category: "input",
-    reason: "Genuine text input (>= 16px iOS anti-zoom field)",
-  },
-  {
-    file: "apps/dashboard/src/ai/hostedAi.css",
     selector: ".oa-ai-inst-field input",
     property: "min-height",
     category: "input",

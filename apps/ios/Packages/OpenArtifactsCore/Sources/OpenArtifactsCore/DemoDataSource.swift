@@ -53,7 +53,7 @@ public actor DemoDataSource: StudioDataSource {
   let scenario: Scenario
   private var inboxState: InboxResponse
   var threadsByArtifact: [String: [CommentThread]]
-  private let artifacts: [ArtifactSummary]
+  let artifacts: [ArtifactSummary]
   private let folders: [Folder]
   private let folderContents: [String: FolderChildren]
   public private(set) var answers: [(commentId: String, optionId: String)] = []
@@ -193,9 +193,22 @@ public actor DemoDataSource: StudioDataSource {
 
   public func addNote(artifactId: String, body: String, notifyPageAgent: Bool?) async throws {
     notes.append(body)
+    let agents: [ThreadAgent]
+    if notifyPageAgent != false,
+       let pageAgent = artifacts.first(where: { $0.id == artifactId })?.pageAgent,
+       let key = pageAgent.key {
+      agents = [ThreadAgent(
+        key: key, name: pageAgent.name, hosted: pageAgent.hosted, linked: pageAgent.linked,
+        product: pageAgent.product, appKind: pageAgent.appKind, animal: pageAgent.animal,
+        owner: pageAgent.owner, machine: pageAgent.machine, canRemove: true
+      )]
+    } else {
+      agents = []
+    }
     let thread = CommentThread(
       id: "t-note-\(notes.count)", createdAt: DemoFixtures.iso(now),
-      comments: [Comment(id: "c-note-\(notes.count)", body: body, author: DemoFixtures.leo, createdAt: DemoFixtures.iso(now))]
+      comments: [Comment(id: "c-note-\(notes.count)", body: body, author: DemoFixtures.leo, createdAt: DemoFixtures.iso(now))],
+      agents: agents
     )
     threadsByArtifact[artifactId, default: []].append(thread)
   }
@@ -342,7 +355,8 @@ struct DemoFixtures {
         id: "a-q4-memo", title: "Q4 Board Memo",
         description: "Net new ARR grew 38% QoQ across team workspaces.", format: "doc", owner: Self.owner,
         currentVersion: 4, createdAt: ago(9000), updatedAt: ago(12), thumbnailUrl: "demo-thumb://memo",
-        pinned: true, asksForYou: 1
+        pinned: true, asksForYou: 1,
+        pageAgent: MentionTarget(name: "Assistant", key: MentionTarget.hostedAssistantKey, hosted: true)
       ),
       ArtifactSummary(
         id: "a-q3-poll", title: "Q3 Launch Poll", description: "Launch Checklist", format: "html",

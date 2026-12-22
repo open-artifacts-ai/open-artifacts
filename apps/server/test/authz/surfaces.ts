@@ -3413,6 +3413,32 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: either(ok(201), code("ai_unavailable")),
     },
   },
+  // #5425: the Library Assistant. A turn answers or says the model is
+  // unbound; Create refuses a preview the server did not sign.
+  "POST /api/v1/ai/library": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { prompt: "probe" } }),
+      allow: either(ok(200), code("ai_unavailable")),
+    },
+  },
+  "POST /api/v1/ai/library/create": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: {
+          format: "doc",
+          title: "probe",
+          content: "probe",
+          id: SOME_ID,
+          token: "probe",
+          audience: "private",
+        },
+      }),
+      allow: code("bad_request"),
+    },
+  },
   "POST /api/v1/artifacts": {
     refuse: invalid(),
     real: {
@@ -4369,6 +4395,10 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/ai/connectors/handoffs/:token/complete", org("mcp.connect")],
   ["DELETE /api/v1/ai/connectors/handoffs/:token", org("mcp.connect")],
   ["POST /api/v1/ai/draft", org("artifact.create")],
+  ["GET /api/v1/ai/library", org("mcp.connect"), [200]],
+  ["POST /api/v1/ai/library", org("mcp.connect")],
+  ["GET /api/v1/ai/library/audience", org("mcp.connect"), [200]],
+  ["POST /api/v1/ai/library/create", org("artifact.create")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

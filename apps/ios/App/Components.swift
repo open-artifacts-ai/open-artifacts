@@ -427,6 +427,9 @@ struct OAButtonStyle: ButtonStyle {
   /// CSS horizontal padding when the markup overrides it (reader nav: 4 and 6).
   var hPadding: CGFloat? = nil
   var minimumHitSize: CGFloat = 0
+  /// Optional outer layout height reserved around the visual button chrome (e.g. 48pt
+  /// inside `.medium` sheets so iOS's sheet scaling still yields a >= 44pt hit frame).
+  var minimumHitFrameHeight: CGFloat? = nil
 
   func makeBody(configuration: Configuration) -> some View {
     Chrome(style: self, configuration: configuration)
@@ -454,7 +457,8 @@ struct OAButtonStyle: ButtonStyle {
         .overlay(shape.strokeBorder(style.border, lineWidth: borderWidth))
         // `.ios-btn:disabled`. The pressed look is not drawn by the DoR.
         .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
-        .contentShape(OAHitArea(minimum: style.minimumHitSize))
+        .frame(minHeight: style.minimumHitFrameHeight)
+        .contentShape(OAHitArea(minimum: max(style.minimumHitSize, style.minimumHitFrameHeight ?? 0)))
     }
   }
 

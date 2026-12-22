@@ -4,6 +4,7 @@ export type HostedAiEntryPoint =
   | "comment_mention"
   | "doc_ask"
   | "draft"
+  | "library"
   | "bus_peer"
   | "memory_distill";
 

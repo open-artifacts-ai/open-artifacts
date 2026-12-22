@@ -932,6 +932,22 @@ it("requires a fresh personal decision after external output or a settings chang
   expect(calls).toEqual(["send"]);
 });
 
+it("never writes in a read-only Library turn, whatever the connector allows (#5425)", async () => {
+  const { calls } = mockServer();
+  const c = await create("Library outbox", "allow_writes");
+  const result = await assistant(env, alice.userId).invoke(c.slug, {
+    tool: "send",
+    args: { title: "Hello" },
+    afterRead: false,
+    readOnly: true,
+  });
+  expect(result).toEqual({ error: "Writes are disabled." });
+  expect(calls).toEqual([]);
+  // Connector slots are limited and this file shares one member.
+  const removed = await request(R.aiConnector(c.id), "DELETE");
+  expect(removed.ok).toBe(true);
+});
+
 it("keeps the original call private, never clips input and never replays an uncertain write", async () => {
   const { calls, fetch: send } = mockServer();
   const c = await create("Private reviews");

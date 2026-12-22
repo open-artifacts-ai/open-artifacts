@@ -314,13 +314,10 @@ struct ReaderView: View {
     }
     // Dictation ends on Cancel, Send or the back control, not on a stray tap.
     .sheet(isPresented: $voiceOpen) {
-      ScrollView {
-        VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
-          .padding(16)
-      }
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
-      .interactiveDismissDisabled(true)
+      VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(true)
     }
     .onChange(of: sheetOpen) { _, open in
       if open {
@@ -675,6 +672,7 @@ struct CommentsSheet: View {
     ) {
       Button("Discard Draft", role: .destructive) {
         model.draft = ""
+        model.notifyPageAgent = true
         sendFailed = false
       }
       Button("Keep Draft", role: .cancel) {}
@@ -858,50 +856,88 @@ struct Composer: View {
 
   var body: some View {
     let hasText = !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    HStack(spacing: 8) {
-      TextField(
-        "Reply or @mention an agent...", text: $model.draft,
-        prompt: OA.prompt("Reply or @mention an agent..."), axis: .vertical
+    if model.pageAgent != nil {
+      VStack(spacing: 4) {
+        TextField(
+          "Reply or @mention an agent...", text: $model.draft,
+          prompt: OA.prompt("Reply or @mention an agent..."), axis: .vertical
+        )
+        .font(.oa(14.5))
+        .foregroundStyle(OA.text)
+        .tint(OA.accent)
+        .lineLimit(1...4)
+        .focused(focused)
+        .submitLabel(.send)
+        .onSubmit {
+          if let onSend { onSend() }
+          else { Task { await model.sendDraft() } }
+        }
+        .padding(.vertical, 4)
+        LegacyNotifyRow(model: model, style: .embedded)
+        HStack(spacing: 8) {
+          Spacer()
+          if hasText || canUseVoice {
+            actionButton(hasText: hasText)
+          }
+        }
+      }
+      .padding(10)
+      .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+      .overlay(
+        RoundedRectangle(cornerRadius: 14)
+          .strokeBorder(focused.wrappedValue ? OA.accent : OA.sep, lineWidth: 1)
       )
-      .lineLimit(1...4)
-      .focused(focused)
-      .submitLabel(.send)
-      .onSubmit {
+      .padding(.top, 4)
+    } else {
+      HStack(spacing: 8) {
+        TextField(
+          "Reply or @mention an agent...", text: $model.draft,
+          prompt: OA.prompt("Reply or @mention an agent..."), axis: .vertical
+        )
+        .lineLimit(1...4)
+        .focused(focused)
+        .submitLabel(.send)
+        .onSubmit {
+          if let onSend { onSend() }
+          else { Task { await model.sendDraft() } }
+        }
+        .oaInput(.sheet, focused: focused.wrappedValue, multiline: true)
+        if hasText || canUseVoice {
+          actionButton(hasText: hasText)
+        }
+      }
+      .padding(.top, 4)
+    }
+  }
+
+  private func actionButton(hasText: Bool) -> some View {
+    Button {
+      if hasText {
         if let onSend { onSend() }
         else { Task { await model.sendDraft() } }
+      } else {
+        focused.wrappedValue = false
+        onVoice()
       }
-      .oaInput(.sheet, focused: focused.wrappedValue, multiline: true)
-      if hasText || canUseVoice {
-        Button {
-          if hasText {
-            if let onSend { onSend() }
-            else { Task { await model.sendDraft() } }
-          } else {
-            focused.wrappedValue = false
-            onVoice()
-          }
-        } label: {
-          Group {
-            if model.sending {
-              ProgressView().tint(OA.accentText)
-            } else if hasText {
-              Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
-            } else {
-              Image(systemName: "mic.fill").font(.system(size: 16, weight: .semibold))
-            }
-          }
-          .foregroundStyle(OA.accentText)
-          .frame(width: 40, height: 40)
-          .background(OA.accent, in: Circle())
-          .frame(minWidth: 44, minHeight: 44)
-          .contentShape(Circle())
+    } label: {
+      Group {
+        if model.sending {
+          ProgressView().tint(OA.accentText)
+        } else if hasText {
+          Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+        } else {
+          Image(systemName: "mic.fill").font(.system(size: 16, weight: .semibold))
         }
-        .buttonStyle(OAPressStyle())
-        .accessibilityLabel(model.sending ? "Sending" : hasText ? "Send comment" : "Voice to comment")
-        .disabled(model.sending)
       }
+      .foregroundStyle(OA.accentText)
+      .frame(width: 40, height: 40)
+      .background(OA.accent, in: Circle())
+      .frame(minWidth: 44, minHeight: 44)
+      .contentShape(Circle())
     }
-    .padding(.top, 4)
+    .buttonStyle(OAPressStyle())
+    .accessibilityLabel(model.sending ? "Sending" : hasText ? "Send comment" : "Voice to comment")
+    .disabled(model.sending)
   }
 }
 #endif
