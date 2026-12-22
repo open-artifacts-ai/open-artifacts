@@ -9,13 +9,13 @@
 import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { kimiCodeHome } from "@oa/bus-adapter-claude-code/kimi-code";
 import { parse } from "smol-toml";
 import {
   readRegularNoFollow,
   verifyTrustedDirChain,
   writeRegularNoFollow,
 } from "./antigravity.ts";
+import { stdioPaths } from "./stdio-harness.ts";
 import { readInstallFile, updateInstallFile } from "./step.ts";
 import { windowsCommand } from "./windows-command.ts";
 
@@ -60,7 +60,7 @@ export function kimiHookCommand(
   const busHome = busHomeOf(deps);
   const argv = [
     ...deps.busBin,
-    ...(busHome === join(deps.home, ".oa-bus") ? [] : ["--home", busHome]),
+    ...(busHome === resolve(deps.home, ".oa-bus") ? [] : ["--home", busHome]),
   ];
   return (
     (platform === "win32"
@@ -72,17 +72,15 @@ export function kimiHookCommand(
 const ours = (command: string) =>
   KIMI_HOOK_EVENTS.map((event) => ({ event, command, timeout: TIMEOUT_S }));
 
+/** Where the config is. `valid` is false for a relative KIMI_CODE_HOME. */
 function location(deps: Deps) {
-  const root = kimiCodeHome(deps.env ?? {}, deps.home);
-  return {
-    config: join(root, "config.toml"),
-    // A moved kimi home is its own root; else nothing above ~/.kimi-code.
-    rootDir: root === join(deps.home, ".kimi-code") ? deps.home : root,
-  };
+  const { valid, dir, rootDir } = stdioPaths(deps, "kimi-code");
+  return { valid, config: join(dir, "config.toml"), rootDir };
 }
 
 /** The config's text, or undefined when there is none. */
-function read({ config, rootDir }: ReturnType<typeof location>) {
+function read({ valid, config, rootDir }: ReturnType<typeof location>) {
+  if (!valid) throw new Error("KIMI_CODE_HOME must be an absolute path");
   try {
     verifyTrustedDirChain(rootDir, dirname(config));
     if (!lstatSync(config).isFile())
@@ -118,6 +116,8 @@ function withHooks(doc: Table, hooks: unknown[]): Table {
 const HEADER = /^\s*\[\[\s*hooks\s*\]\]\s*(#.*)?$/;
 const ANY_HEADER = /^\s*\[/;
 const BLANK = /^\s*(#.*)?$/;
+/** A line without the CR a Windows line ending leaves behind: `.` stops at it. */
+const bare = (line: string) => line.replace(/\r$/, "");
 
 /** `text` without the [[hooks]] tables that run one of `commands`. */
 function strip(text: string, commands: Set<string>): string {
@@ -126,15 +126,15 @@ function strip(text: string, commands: Set<string>): string {
   for (let i = 0; i < lines.length; ) {
     const line = lines[i] as string;
     let end = i + 1;
-    if (HEADER.test(line)) {
+    if (HEADER.test(bare(line))) {
       while (end < lines.length && !ANY_HEADER.test(lines[end] as string))
         end++;
       // Blank and comment lines at the end belong to what follows.
-      while (end > i + 1 && BLANK.test(lines[end - 1] as string)) end--;
+      while (end > i + 1 && BLANK.test(bare(lines[end - 1] as string))) end--;
       let command: string | undefined;
       try {
         command = commandOf(
-          hooksOf(parse(lines.slice(i, end).join("\n")) as Table)[0],
+          hooksOf(parse(lines.slice(i, end).map(bare).join("\n")) as Table)[0],
         );
       } catch {}
       if (command !== undefined && commands.has(command)) {
@@ -246,7 +246,7 @@ export function installKimiHooks(deps: Deps): void {
 export function uninstallKimiHooks(deps: Deps): void {
   const at = location(deps);
   const { saved, save } = receipt(deps, at.config);
-  if (!saved) return;
+  if (!at.valid || !saved) return;
   const text = read(at);
   if (text !== undefined) {
     const next = without(

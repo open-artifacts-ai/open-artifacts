@@ -86,7 +86,7 @@ export function shortSocketDir(home: string): string {
 
 const fits = (p: string) => Buffer.byteLength(p) <= MAX_SOCKET_PATH;
 
-const normalizeWindowsHome = (home: string): string =>
+export const normalizeWindowsHome = (home: string): string =>
   canonicalHome(home).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
 
 /** Per-user 32-byte random secret mixed into Windows named-pipe names to prevent local squatting. */

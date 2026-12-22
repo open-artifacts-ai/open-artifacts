@@ -15,6 +15,7 @@ import { parse as parseArgs } from "../src/index.ts";
 import {
   foreignStopHook,
   installKimiHooks,
+  kimiHookCommand,
   kimiHooksState,
   uninstallKimiHooks,
 } from "../src/steps/kimi-hooks.ts";
@@ -181,4 +182,58 @@ describe("the hook command itself (#5636)", () => {
       expect(spawnSync(command, { shell: true }).status).toBe(0);
     },
   );
+});
+
+describe("a config.toml with Windows line endings (#5636)", () => {
+  const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
+  /** As Kimi Code could leave it: CRLF, and the user's notes around our tables. */
+  function rewritten() {
+    const { deps, config } = setup("");
+    installKimiHooks(deps);
+    const body = read(config)
+      .replace(/^#.*\n/gm, "")
+      .replaceAll("[[hooks]]", "[[hooks]] # ours");
+    writeFileSync(
+      config,
+      crlf(`${body}\n# user comment\n[models.k3]\nx = 1\n`),
+    );
+    return { deps, config };
+  }
+
+  it("uninstalls its hooks and keeps the user's comment", () => {
+    const { deps, config } = rewritten();
+    uninstallKimiHooks(deps);
+    expect(hooks(config)).toEqual([]);
+    expect(read(config)).toContain("# user comment\r\n[models.k3]\r\n");
+  });
+
+  it("replaces its hooks on reinstall and keeps the user's comment", () => {
+    const { deps, config } = rewritten();
+    deps.busBin = ["/opt/bin/oa-bus"];
+    installKimiHooks(deps);
+    expect(hooks(config)).toHaveLength(3);
+    expect(read(config)).toContain("# user comment\r\n[models.k3]\r\n");
+  });
+});
+
+describe("a relative KIMI_CODE_HOME (#5636)", () => {
+  it("touches nothing and fails closed", () => {
+    const { deps, config } = setup("");
+    installKimiHooks(deps);
+    const installed = read(config);
+    deps.env.KIMI_CODE_HOME = "relative/kimi";
+    uninstallKimiHooks(deps);
+    expect(read(config)).toBe(installed);
+    expect(kimiHooksState(deps)).toBe("missing");
+    expect(foreignStopHook(deps)).toBe(true);
+    expect(() => installKimiHooks(deps)).toThrow("KIMI_CODE_HOME");
+  });
+});
+
+describe("the default bus home (#5636)", () => {
+  it("is not named in the command, even for a relative user home", () => {
+    expect(kimiHookCommand({ home: "h", busBin: ["oa-bus"] })).toBe(
+      "oa-bus hook kimi-code || exit 0",
+    );
+  });
 });

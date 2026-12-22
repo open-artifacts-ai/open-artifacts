@@ -18,6 +18,7 @@ import {
   canonicalHome,
   ensureSocketDir,
   MAX_SOCKET_PATH,
+  normalizeWindowsHome,
   readPipeSecret,
   shortSocketDir,
   unsafeSocketDir,
@@ -85,7 +86,7 @@ export function kimiPickupPath(
     const secret = readPipeSecret(home);
     if (!secret) return null;
     const hash = createHash("sha256")
-      .update(`${secret}\0${canonicalHome(home).toLowerCase()}\0${pid}`)
+      .update(`${secret}\0${normalizeWindowsHome(home)}\0${pid}`)
       .digest("hex")
       .slice(0, 24);
     return `\\\\.\\pipe\\oa-bus-kimi-${hash}`;
@@ -198,6 +199,11 @@ const dial = (path: string) =>
       done(true);
     });
     probe.on("error", () => done(false));
+    // A listener that never answers is still one: never hold up the start.
+    probe.setTimeout(500, () => {
+      probe.destroy();
+      done(true);
+    });
   });
 
 /**
@@ -217,6 +223,9 @@ export async function takePickup(
     if (!Array.isArray(texts) || !texts.length) return;
     await write(texts.filter((t): t is string => typeof t === "string"));
     send(socket, { done: true });
+    // The caller exits the process next. The adapter closes once it has
+    // acknowledged, so wait for that (bounded by the socket's timeout).
+    await next();
   } finally {
     socket.end();
   }

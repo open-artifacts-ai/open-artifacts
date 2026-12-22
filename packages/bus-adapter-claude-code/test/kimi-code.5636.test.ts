@@ -134,6 +134,24 @@ async function pickup(transport: MailTransport) {
   return { home, path };
 }
 
+describe("the Windows pipe name", () => {
+  // Real folders, so that the pipe secret is read; `a\\b` is one name here
+  // and the same Windows path as `a/b`.
+  it.skipIf(process.platform === "win32")(
+    "is the same for either separator and a trailing one",
+    () => {
+      const root = tmp();
+      const names = [join(root, "a", "b"), join(root, "a\\b")].map((home) => {
+        mkdirSync(home, { recursive: true });
+        writeFileSync(join(home, "pipe-secret"), "a".repeat(64));
+        return kimiPickupPath(home, KIMI, "win32");
+      });
+      expect(names[0]).toMatch(/oa-bus-kimi-[0-9a-f]{24}$/);
+      expect(names[1]).toBe(names[0]);
+    },
+  );
+});
+
 describe("handing queued mail to a hook", () => {
   it("acknowledges only after the hook has written it, and never sends it twice", async () => {
     const { transport, push, ack, read } = mail();
@@ -146,7 +164,8 @@ describe("handing queued mail to a hook", () => {
       await transport.send(reply);
       seen.push(...texts);
     });
-    await vi.waitFor(() => expect(ack.mock.calls).toEqual([["one"]]));
+    // At once: `oa-bus hook` exits the process as soon as this resolves.
+    expect(ack.mock.calls).toEqual([["one"]]);
     expect(seen).toEqual([
       `[oa-bus] PEER_AGENT peer to kimi-code\n\n${peerRule}\n\ncomment one`,
     ]);

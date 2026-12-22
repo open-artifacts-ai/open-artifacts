@@ -86,6 +86,7 @@ export function leftoverTargets(deps: Deps): {
           ]
         : []),
       ...(gemini.valid ? [gemini.skills, gemini.dir] : []),
+      ...(code.valid ? [code.skills, code.dir] : []),
       join(deps.home, ".gemini", "config", "plugins"),
       join(deps.home, ".gemini", "config"),
       join(deps.home, ".gemini"),
