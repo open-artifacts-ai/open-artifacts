@@ -965,6 +965,20 @@
         "ai.workspace_reads"
       ]
     },
+    "GET /api/v1/ai/library": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
+    "GET /api/v1/ai/library/audience": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
     "GET /api/v1/ai/pdf/:id": {
       "action": "mcp.connect",
       "auth": "org",
@@ -1784,6 +1798,20 @@
       ]
     },
     "POST /api/v1/ai/draft": {
+      "action": "artifact.create",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
+    "POST /api/v1/ai/library": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai"
+      ]
+    },
+    "POST /api/v1/ai/library/create": {
       "action": "artifact.create",
       "auth": "org",
       "runtimeFlags": [

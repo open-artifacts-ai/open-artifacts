@@ -31,10 +31,7 @@ import {
   HostedAiCreditsExhaustedCard,
   HostedAiModelPicker,
 } from "../src/ai/HostedAiBits";
-import {
-  BlankDocAssistantPrompt,
-  HostedAiEmptyLibraryCard,
-} from "../src/ai/HostedAiOnboarding";
+import { BlankDocAssistantPrompt } from "../src/ai/HostedAiOnboarding";
 import {
   type AiStatusFrame,
   aiQk,
@@ -54,7 +51,6 @@ import {
 import * as sockets from "../src/viewer/liveEvents";
 import { useLiveVersions } from "../src/viewer/useLiveVersions";
 import {
-  arts,
   installHarness,
   lastClient,
   lastRedirect,
@@ -1612,68 +1608,13 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
   });
 
   describe("Empty Library onboarding & Blank doc prompt", () => {
-    it("drafts via POST /api/v1/ai/draft with starter chips and honest @Assistant handle (no broken rename)", async () => {
-      let sentBody: unknown = null;
-      server.use(
-        http.get("*/api/v1/billing/ai-credits", () =>
-          HttpResponse.json(makeAiCreditsView()),
-        ),
-        http.post("*/api/v1/ai/draft", async ({ request }) => {
-          sentBody = await request.json();
-          return HttpResponse.json(
-            {
-              artifact: {
-                ...arts[0],
-                id: "art_new1",
-                title: "Q1 launch plan",
-                format: "doc",
-                currentVersion: 1,
-                visibility: "private",
-              },
-              version: 1,
-              url: "/a/art_new1",
-              reply: "Created v1.",
-              model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
-              attribution: "Hosted · DeepSeek v4.1 Flash",
-              steps: 1,
-              stoppedReason: "completed",
-              toolCalls: ["publish_artifact"],
-              usage: {
-                inputTokens: 100,
-                cachedInputTokens: 0,
-                outputTokens: 200,
-              },
-            },
-            { status: 201 },
-          );
-        }),
-      );
-
-      const onDraftCreated = vi.fn();
-      const { container } = render(
-        <HostedAiEmptyLibraryCard onDraftCreated={onDraftCreated} />,
-        { wrapper },
-      );
-
-      expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
-      expect(
-        screen.getByText("Start your first page with @Assistant"),
-      ).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Q1 launch plan" }));
-      fireEvent.click(screen.getByRole("button", { name: "Ask @Assistant" }));
-      await waitFor(() => {
-        expect(onDraftCreated).toHaveBeenCalledWith("art_new1");
-      });
-      expect(sentBody).toMatchObject({ format: "doc", visibility: "private" });
-      assertNoVendorTerms(container);
-    });
-
     it("hides Buy/Upgrade buttons for regular members even when server 402 sends workspace canTopUp=true", async () => {
       mountHosted(
         "/",
         { billing: PAID_BILLING },
         (m) => ({
           ...m,
+          canConnect: true,
           user: { ...m.user, role: "member" },
           flags: { ...m.flags, [HOSTED_AI_FLAG]: true },
         }),
@@ -1681,7 +1622,10 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
           http.get("*/api/v1/artifacts", () =>
             HttpResponse.json({ items: [], nextCursor: null }),
           ),
-          http.post("*/api/v1/ai/draft", () =>
+          http.get("*/api/v1/ai/library", () =>
+            HttpResponse.json({ available: true, docs: true, slides: true }),
+          ),
+          http.post("*/api/v1/ai/library", () =>
             HttpResponse.json(
               {
                 error: {
@@ -1709,31 +1653,23 @@ describe("Hosted Built-in Agent UX (#5213)", () => {
         ],
       );
 
-      const input = await screen.findByLabelText(
-        "Describe a doc, plan, or brief to draft",
-      );
-      fireEvent.change(input, { target: { value: "Draft a brief" } });
-      fireEvent.click(screen.getByRole("button", { name: /Ask @Assistant/i }));
-      await screen.findByText("You’re out of AI credits");
-      const alert = screen.getByRole("alert");
-      expect(alert.textContent ?? "").toContain(
-        "You’ve used all 200 AI credits included this month",
-      );
-      expect(alert.textContent ?? "").not.toContain(
-        "credits monthly AI credits",
-      );
+      const starter = await screen.findByRole("button", {
+        name: (_, el) => el.textContent === "Open Assistant",
+      });
+      fireEvent.click(starter);
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.change(within(dialog).getByLabelText("Prompt"), {
+        target: { value: "Draft a brief" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: /^Send/ }));
+      await within(dialog).findByText("No credits left. Check Plan & Billing.");
       expect(
-        within(alert).getByText(
-          "Ask a workspace admin to add credits or upgrade.",
-        ),
-      ).toBeTruthy();
-      expect(
-        within(alert).queryByRole("button", { name: /Buy 1,500/i }),
+        within(dialog).queryByRole("button", { name: /Buy 1,500/i }),
       ).toBeNull();
       expect(
-        within(alert).queryByRole("link", { name: /Upgrade/i }),
+        within(dialog).queryByRole("link", { name: /Upgrade/i }),
       ).toBeNull();
-      assertNoVendorTerms(alert);
+      assertNoVendorTerms(dialog);
     });
 
     it("auto-dismisses BlankDocAssistantPrompt when doc stops being blank", () => {

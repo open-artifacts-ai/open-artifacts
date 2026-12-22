@@ -4,7 +4,6 @@ import {
   type AudienceFilter,
   AudienceFilterSchema,
   type Format,
-  HOSTED_AI_FLAG,
   viewerPath,
 } from "@oa/shared";
 import { Button, Skeleton, Tabs, TabsContent } from "@oa/ui/shadcn";
@@ -12,9 +11,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { FolderUsers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { HostedAiEmptyLibraryCard } from "../ai/HostedAiOnboarding";
 import { ApiClientError } from "../api/client";
 import { useTopFolders } from "../api/folders";
+import { useLibraryAvailability } from "../api/libraryAssistant";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 import {
   qk,
@@ -58,6 +57,10 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "./agentCatalog";
+import {
+  LibraryAssistant,
+  LibraryAssistantStarter,
+} from "./assistant/LibraryAssistant";
 import { BrowseExamplesGallery } from "./BrowseExamplesGallery";
 import { folderCanForSpace } from "./ContextMenu";
 import { CreateArtifactMenu } from "./CreateArtifactMenu";
@@ -491,7 +494,8 @@ export function Library({ scope }: { scope: Scope }) {
     (!showTopFolders || topFoldersQ.isSuccess) &&
     (items.length === 0 || showInspiration);
   useOnboardingEvents(emptyRoot ? "empty_library" : undefined);
-  const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const assistant = useLibraryAvailability();
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
   const [emptyTitle, emptyText] =
@@ -616,13 +620,8 @@ export function Library({ scope }: { scope: Scope }) {
         !checkingInspiration &&
         !showInspiration &&
         items.length === 0 &&
-        (hostedAiOn && libraryRoot && canCreate ? (
-          <HostedAiEmptyLibraryCard
-            spaceId={uploadSpace}
-            onDraftCreated={(artifactId) =>
-              void navigate({ to: viewerPath(artifactId) })
-            }
-          />
+        (assistant && libraryRoot && canCreate ? (
+          <LibraryAssistantStarter onOpen={() => setAssistantOpen(true)} />
         ) : asks && !format && !agent && !agentVia && !audience ? (
           <NeedsMyAnswerEmpty
             where={spaceName ?? "Library"}
@@ -947,6 +946,27 @@ export function Library({ scope }: { scope: Scope }) {
           {showRevoked ? revokedPanel : results}
         </TabsContent>
       </Tabs>
+      {assistant && !showRevoked && (
+        <LibraryAssistant
+          // A conversation belongs to one destination.
+          key={space && !personal ? space.id : "personal"}
+          docs={assistant.docs}
+          slides={assistant.slides}
+          open={assistantOpen}
+          onOpenChange={setAssistantOpen}
+          hidden={effectiveSelecting}
+          onCreated={(id) => void navigate({ to: viewerPath(id) })}
+          destination={
+            space && !personal
+              ? {
+                  label: sharedSpaceName(space.name),
+                  spaceId: space.id,
+                  readOnly: !(canCreate && canPublishHere),
+                }
+              : { label: "Library", readOnly: !canCreate }
+          }
+        />
+      )}
       {newFolderOpen && (
         <FolderNameDialog
           mode="create"
