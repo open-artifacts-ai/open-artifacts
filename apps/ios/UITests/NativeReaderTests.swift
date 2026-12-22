@@ -257,6 +257,7 @@ final class NativeReaderTests: XCTestCase {
     wait(toggle)
     expectation(for: NSPredicate(format: "value == %@", "Off, No one"), evaluatedWith: toggle)
     waitForExpectations(timeout: 5)
+    XCTAssertEqual(more.label, "Manage thread participants")
     shot(app, "notify-thread-off")
   }
 

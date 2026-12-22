@@ -102,7 +102,12 @@ final class ComposerNotifyTests: XCTestCase {
     XCTAssertEqual(initial.primaryToggle?.displayHandle, "@Assistant")
     XCTAssertEqual(initial.primaryToggle?.isNotified, true)
     XCTAssertEqual(initial.secondaryRecipients.count, 2)
+    XCTAssertEqual(initial.activeSecondaryRecipients.count, 2)
     XCTAssertEqual(initial.secondaryTriggerLabel, "+2")
+    XCTAssertEqual(
+      initial.secondaryTriggerAccessibilityLabel,
+      "2 more recipients, @Product, Maya Chen. Show all recipients"
+    )
     XCTAssertFalse(initial.showsNoOne)
 
     // Removing @Assistant while @Product stays notified never shows "No one".
@@ -119,8 +124,13 @@ final class ComposerNotifyTests: XCTestCase {
     XCTAssertEqual(oneOff.primaryToggle?.isNotified, false)
     XCTAssertFalse(oneOff.showsNoOne)
     XCTAssertEqual(oneOff.secondaryTriggerLabel, "@Product")
+    XCTAssertEqual(
+      oneOff.secondaryTriggerAccessibilityLabel,
+      "1 more recipient, @Product. Show all recipients"
+    )
 
-    // Removing all agents with no humans/mentions shows "No one" and keeps +1 to open checklist.
+    // Removing all agents with no humans/mentions shows "No one" and "Manage" (never "+1"),
+    // omits muted agents from VoiceOver, and keeps muted entries in the checklist.
     let allRemovedThread = CommentThread(
       id: "t3",
       createdAt: "2026-12-22T10:00:00Z",
@@ -132,7 +142,12 @@ final class ComposerNotifyTests: XCTestCase {
     )
     let allOff = ComposerNotifyState.resolve(pageAgent: nil, thread: allRemovedThread, draft: CommentDraft())
     XCTAssertTrue(allOff.showsNoOne)
-    XCTAssertEqual(allOff.secondaryTriggerLabel, "+1")
+    XCTAssertTrue(allOff.showsChecklistTrigger)
+    XCTAssertTrue(allOff.activeSecondaryRecipients.isEmpty)
+    XCTAssertEqual(allOff.secondaryTriggerLabel, "Manage")
+    XCTAssertEqual(allOff.secondaryTriggerAccessibilityLabel, "Manage thread participants")
+    XCTAssertEqual(allOff.secondaryRecipients.map(\.displayHandle), ["@Product"])
+    XCTAssertEqual(allOff.secondaryRecipients.first?.isNotified, false)
 
     // Explicitly @-mentioning a removed agent in a reply marks it "Mentioned" and prevents "No one".
     var mentionDraft = CommentDraft("@As")
@@ -151,6 +166,122 @@ final class ComposerNotifyTests: XCTestCase {
     let viewOnly = ComposerNotifyState.resolve(pageAgent: nil, thread: viewOnlyThread, draft: CommentDraft())
     XCTAssertNil(viewOnly.primaryToggle)
     XCTAssertEqual(viewOnly.primaryStatic?.displayHandle, "@Other")
+  }
+
+  func testSecondaryTriggerCountsOnlyActiveRecipientsForAllOffMixedAndReEnable() async throws {
+    let assistantOn = ThreadAgent(key: MentionTarget.hostedAssistantKey, name: "Assistant", hosted: true, canRemove: true)
+    let assistantOff = ThreadAgent(key: MentionTarget.hostedAssistantKey, name: "Assistant", hosted: true, canRemove: true, removed: true)
+    let productMuted = ThreadAgent(key: "role:product", name: "Product", product: "Claude Code", canRemove: true, removed: true)
+    let designActive = ThreadAgent(key: "role:design", name: "Design", product: "Codex", canRemove: true)
+    let maya = Author(kind: .user, id: "u-maya", name: "Maya Chen", me: false)
+    let me = Author(kind: .user, id: "u-leo", name: "Leo", me: true)
+
+    // 1. All-off (primary + secondary muted): "No one" + "Manage", VoiceOver excludes @Product, checklist keeps both.
+    let allOffThread = CommentThread(
+      id: "t-all-off",
+      createdAt: "2026-12-22T10:00:00Z",
+      comments: [Comment(id: "c1", body: "Quiet", author: me, createdAt: "2026-12-22T10:00:00Z")],
+      agents: [assistantOff, productMuted]
+    )
+    let allOff = ComposerNotifyState.resolve(pageAgent: nil, thread: allOffThread, draft: CommentDraft())
+    XCTAssertTrue(allOff.showsNoOne)
+    XCTAssertTrue(allOff.showsChecklistTrigger)
+    XCTAssertEqual(allOff.secondaryTriggerLabel, "Manage")
+    XCTAssertEqual(allOff.secondaryTriggerAccessibilityLabel, "Manage thread participants")
+    XCTAssertFalse(allOff.secondaryTriggerAccessibilityLabel?.contains("@Product") ?? true)
+    XCTAssertEqual(allOff.recipients.map(\.id), [MentionTarget.hostedAssistantKey, "role:product"])
+    XCTAssertTrue(allOff.recipients.allSatisfy { !$0.isNotified })
+
+    // 2. Mixed: primary active, sole secondary muted -> "Manage" (not "+1"), VoiceOver excludes @Product.
+    let primaryOnSecondaryMutedThread = CommentThread(
+      id: "t-primary-on-secondary-muted",
+      createdAt: "2026-12-22T10:00:00Z",
+      comments: [Comment(id: "c1", body: "Check", author: me, createdAt: "2026-12-22T10:00:00Z")],
+      agents: [assistantOn, productMuted]
+    )
+    let primaryOnSecondaryMuted = ComposerNotifyState.resolve(
+      pageAgent: nil,
+      thread: primaryOnSecondaryMutedThread,
+      draft: CommentDraft()
+    )
+    XCTAssertFalse(primaryOnSecondaryMuted.showsNoOne)
+    XCTAssertTrue(primaryOnSecondaryMuted.showsChecklistTrigger)
+    XCTAssertEqual(primaryOnSecondaryMuted.secondaryTriggerLabel, "Manage")
+    XCTAssertEqual(primaryOnSecondaryMuted.secondaryTriggerAccessibilityLabel, "Manage thread participants")
+    XCTAssertEqual(primaryOnSecondaryMuted.secondaryRecipients.count, 1)
+
+    // 3. Mixed: 1 active secondary + 1 muted secondary -> shows active handle, excludes muted agent.
+    let mixedSingleActiveThread = CommentThread(
+      id: "t-mixed-single",
+      createdAt: "2026-12-22T10:00:00Z",
+      comments: [Comment(id: "c1", body: "Check", author: maya, createdAt: "2026-12-22T10:00:00Z")],
+      agents: [assistantOn, productMuted]
+    )
+    let mixedSingleActive = ComposerNotifyState.resolve(
+      pageAgent: nil,
+      thread: mixedSingleActiveThread,
+      draft: CommentDraft()
+    )
+    XCTAssertEqual(mixedSingleActive.secondaryRecipients.count, 2)
+    XCTAssertEqual(mixedSingleActive.activeSecondaryRecipients.count, 1)
+    XCTAssertEqual(mixedSingleActive.secondaryTriggerLabel, "Maya Chen")
+    XCTAssertEqual(
+      mixedSingleActive.secondaryTriggerAccessibilityLabel,
+      "1 more recipient, Maya Chen. Show all recipients"
+    )
+    XCTAssertFalse(mixedSingleActive.secondaryTriggerAccessibilityLabel?.contains("@Product") ?? true)
+
+    // 4. Mixed: 2 active secondaries + 1 muted secondary -> "+2" (not "+3"), VoiceOver names only active secondaries.
+    let mixedMultiActiveThread = CommentThread(
+      id: "t-mixed-multi",
+      createdAt: "2026-12-22T10:00:00Z",
+      comments: [Comment(id: "c1", body: "Check", author: maya, createdAt: "2026-12-22T10:00:00Z")],
+      agents: [assistantOn, productMuted, designActive]
+    )
+    let mixedMultiActive = ComposerNotifyState.resolve(
+      pageAgent: nil,
+      thread: mixedMultiActiveThread,
+      draft: CommentDraft()
+    )
+    XCTAssertEqual(mixedMultiActive.secondaryRecipients.count, 3)
+    XCTAssertEqual(mixedMultiActive.activeSecondaryRecipients.count, 2)
+    XCTAssertEqual(mixedMultiActive.secondaryTriggerLabel, "+2")
+    XCTAssertEqual(
+      mixedMultiActive.secondaryTriggerAccessibilityLabel,
+      "2 more recipients, @Design, Maya Chen. Show all recipients"
+    )
+    XCTAssertFalse(mixedMultiActive.secondaryTriggerAccessibilityLabel?.contains("@Product") ?? true)
+
+    // 5. End-to-end mute-all then re-enable via ReaderConversation keeps checklist entries reachable and restores labels.
+    let stub = StubNotifyDataSource()
+    let model = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: stub)
+    await model.load()
+    let session = ReaderConversation(model)
+
+    await session.toggleThreadAgent(key: MentionTarget.hostedAssistantKey, name: "Assistant", in: "renewal", currentlyNotified: true)
+    await session.toggleThreadAgent(key: "role:product", name: "Product", in: "renewal", currentlyNotified: true)
+    let mutedState = ComposerNotifyState.resolve(
+      pageAgent: model.pageAgent,
+      thread: session.thread("renewal"),
+      draft: CommentDraft()
+    )
+    XCTAssertTrue(mutedState.showsNoOne)
+    XCTAssertEqual(mutedState.secondaryTriggerLabel, "Manage")
+    XCTAssertEqual(mutedState.secondaryTriggerAccessibilityLabel, "Manage thread participants")
+    XCTAssertTrue(mutedState.recipients.contains { $0.id == "role:product" && !$0.isNotified })
+
+    await session.toggleThreadAgent(key: "role:product", name: "Product", in: "renewal", currentlyNotified: false)
+    let reenabledState = ComposerNotifyState.resolve(
+      pageAgent: model.pageAgent,
+      thread: session.thread("renewal"),
+      draft: CommentDraft()
+    )
+    XCTAssertFalse(reenabledState.showsNoOne)
+    XCTAssertEqual(reenabledState.secondaryTriggerLabel, "@Product")
+    XCTAssertEqual(
+      reenabledState.secondaryTriggerAccessibilityLabel,
+      "1 more recipient, @Product. Show all recipients"
+    )
   }
 
   func testOptOutPreservedThroughEditsDismissalAndFailureThenResetsOnSuccessOrDiscard() async throws {

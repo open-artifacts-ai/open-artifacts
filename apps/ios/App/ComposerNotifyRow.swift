@@ -84,23 +84,50 @@ struct ComposerNotifyState: Equatable, Sendable {
     return Array(recipients.dropFirst())
   }
 
+  /// Active (currently notified) recipients beside the primary inline recipient.
+  var activeSecondaryRecipients: [ComposerNotifyRecipient] {
+    secondaryRecipients.filter(\.isNotified)
+  }
+
   /// Show "No one" ONLY when recipients are verified resolved and zero recipients remain active.
   var showsNoOne: Bool {
     resolution == .resolved && primaryToggle != nil && !hasActiveRecipients
   }
 
-  /// Show a remaining name or `+N` button that opens the native participant checklist.
+  /// Show a remaining name, `+N`, or "Manage" button that opens the native participant checklist.
   var showsChecklistTrigger: Bool {
     !secondaryRecipients.isEmpty
   }
 
   /// Compact label for the secondary pill beside the primary toggle/recipient.
+  /// Counts only active secondary recipients; falls back to "Manage" when muted
+  /// secondary entries exist so the checklist stays reachable without misreporting a count.
   var secondaryTriggerLabel: String? {
     guard !secondaryRecipients.isEmpty else { return nil }
-    if secondaryRecipients.count == 1, let only = secondaryRecipients.first, only.isNotified {
-      return only.displayHandle
+    let active = activeSecondaryRecipients
+    switch active.count {
+    case 0:
+      return "Manage"
+    case 1:
+      return active[0].displayHandle
+    default:
+      return "+\(active.count)"
     }
-    return "+\(secondaryRecipients.count)"
+  }
+
+  /// VoiceOver label for the secondary checklist trigger, announcing only active secondary recipients.
+  var secondaryTriggerAccessibilityLabel: String? {
+    guard !secondaryRecipients.isEmpty else { return nil }
+    let active = activeSecondaryRecipients
+    switch active.count {
+    case 0:
+      return "Manage thread participants"
+    case 1:
+      return "1 more recipient, \(active[0].displayHandle). Show all recipients"
+    default:
+      let names = active.map(\.displayHandle).joined(separator: ", ")
+      return "\(active.count) more recipients, \(names). Show all recipients"
+    }
   }
 
   static func resolve(
@@ -728,8 +755,11 @@ private struct NotifyRowContent: View {
       staticRecipientBadge(staticItem)
     }
 
-    if state.showsChecklistTrigger, let triggerText = state.secondaryTriggerLabel {
-      secondaryChecklistButton(triggerText)
+    if state.showsChecklistTrigger,
+       let triggerText = state.secondaryTriggerLabel,
+       let accessibilityTitle = state.secondaryTriggerAccessibilityLabel
+    {
+      secondaryChecklistButton(triggerText, accessibilityLabel: accessibilityTitle)
     }
   }
 
@@ -798,14 +828,8 @@ private struct NotifyRowContent: View {
     .accessibilityIdentifier("notify-static-recipient")
   }
 
-  private func secondaryChecklistButton(_ label: String) -> some View {
-    let names = state.secondaryRecipients.map(\.displayHandle).joined(separator: ", ")
-    let count = state.secondaryRecipients.count
-    let accessibilityTitle = count == 1
-      ? "1 more recipient, \(names). Show all recipients"
-      : "\(count) more recipients, \(names). Show all recipients"
-
-    return Button {
+  private func secondaryChecklistButton(_ label: String, accessibilityLabel: String) -> some View {
+    Button {
       onOpenChecklist()
     } label: {
       HStack(spacing: 4) {
@@ -832,7 +856,7 @@ private struct NotifyRowContent: View {
     .buttonStyle(OAPressStyle())
     .disabled(disabled)
     .accessibilityIdentifier("notify-recipients-more")
-    .accessibilityLabel(accessibilityTitle)
+    .accessibilityLabel(accessibilityLabel)
   }
 }
 
