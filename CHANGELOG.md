@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.620.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.620.0...v0.620.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **mobile:** keep Comments sheet and reply composer above iOS keyboard on viewport snap-back ([#5659](https://github.com/open-artifacts-ai/open-artifacts/issues/5659)) ([91b482c](https://github.com/open-artifacts-ai/open-artifacts/commit/91b482cf52b22855298e72acfc3b4ea17d3a5d5f))
+
 ## [0.620.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.619.0...v0.620.0) (2026-12-22)
 
 
