@@ -341,6 +341,8 @@ function ReservedNameLookup() {
                     </>
                   ) : r.kind === "minted" ? (
                     " · No expiry"
+                  ) : r.kind === "queued" ? (
+                    " · Offline (queued)"
                   ) : (
                     " · While live"
                   )}

@@ -49,12 +49,16 @@ export function registerBusTools(server: McpServer, t: ToolEnv): void {
         );
         const role = `role "${p.name}" in ${p.namespace}`;
         const was = p.priorHolderName ? ` (now ${p.priorHolderName})` : "";
+        const displaced =
+          p.action === "set" && p.priorHolderName
+            ? ` (displacing offline session ${p.priorHolderName}${p.priorMachine ? ` on ${p.priorMachine}` : ""})`
+            : "";
         const what =
           p.action === "clear"
             ? `remove ${role}${was}`
             : p.action === "repoint"
               ? `point ${role} at ${p.agentName}${was}`
-              : `create ${role} pointing at ${p.agentName}`;
+              : `create ${role} pointing at ${p.agentName}${displaced}`;
         return ok(
           `Proposed: ${what}. Nothing has changed. ${ROLE_GUIDANCE} This link expires in ${ROLE_PROPOSAL_TTL_MIN} minutes: ${confirmUrl}`,
           { proposal: p, confirmUrl },

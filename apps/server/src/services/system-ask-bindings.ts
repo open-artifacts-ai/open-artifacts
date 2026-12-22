@@ -384,17 +384,23 @@ export function roleBinding(
   createdAt: string,
 ) {
   const who = p.agentName ?? "the new session";
+  const displaced =
+    p.action === "set" && p.priorHolderName
+      ? ` from offline session ${p.priorHolderName}${p.priorMachine ? ` on ${p.priorMachine}` : ""}`
+      : "";
   const question =
     p.action === "clear"
       ? `Remove role “${p.name}” in ${p.namespace}?`
       : p.action === "repoint"
         ? `Hand over “${p.name}” in ${p.namespace} from ${p.priorHolderName ?? "the current session"} to ${who}?`
-        : `Give ${who} the role “${p.name}” in ${p.namespace}?`;
+        : displaced
+          ? `Give ${who} the role “${p.name}” in ${p.namespace}${displaced}?`
+          : `Give ${who} the role “${p.name}” in ${p.namespace}?`;
   return binding(actorId, Date.parse(createdAt), Date.parse(p.expiresAt), {
     source: "role",
     id: "proposalId" in p ? p.proposalId : p.id,
     action: p.action,
-    question,
+    question: question.slice(0, ASK_QUESTION_MAX),
   });
 }
 
