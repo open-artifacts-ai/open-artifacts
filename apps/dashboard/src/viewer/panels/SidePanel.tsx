@@ -28,6 +28,7 @@ import { useWide } from "../comments/useWide";
 import {
   keyboardInset,
   onViewport,
+  syncViewportVar,
   trackViewportVar,
 } from "../comments/viewport";
 import { TXT } from "../ui";
@@ -248,6 +249,7 @@ export function SidePanel({
       onFocusCapture={(e) => {
         if (!sheet.active || !e.target.matches("textarea, input")) return;
         sheet.setHeight("full");
+        syncViewportVar();
       }}
       aria-label="Side panel"
       onKeyDown={(e) => {

@@ -851,9 +851,21 @@
       }
     }
     &[data-sheet-height][data-shelf-keyboard] {
-      height: calc(var(--oa-vvh) * 100 - 16px);
+      top: calc(
+        var(--oa-vv-top, 0px) +
+        max(16px, env(safe-area-inset-top, 0px))
+      );
+      bottom: auto;
+      height: calc(
+        var(--oa-vvh, 1svh) *
+        100 -
+        max(16px, env(safe-area-inset-top, 0px))
+      );
       border: 0;
       transition: none;
+      .shelf-comments {
+        padding-bottom: max(96px, calc(var(--oa-vvh, 1svh) * 30));
+      }
       &:not([data-shelf-keyboard="open"]) .filter-pills,
       &[data-shelf-keyboard="tiny"] .shelf-tabs-row {
         display: none;
