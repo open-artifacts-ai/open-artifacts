@@ -2918,6 +2918,47 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
     }
   });
   it.each([false, true])(
+    "keeps a Slides description on create only (search=%s)",
+    async (search) => {
+      const ctx = context(other, hosted, search ? publishFlags : deckFlags);
+      const send = (input: Record<string, unknown>) =>
+        search ? executePublish(ctx, input) : run(ctx, input);
+      const description = "A private report";
+      const input = {
+        ...deck("Iris"),
+        title: "Iris Report",
+        description,
+        presenterNotes: { cover: "Presenter cue" },
+      };
+      for (const invalid of ["x".repeat(2001), { title: "other" }]) {
+        expect((await send({ ...input, description: invalid })).ok).toBe(false);
+      }
+      const saved = await send(input);
+      expect(saved).toMatchObject({ ok: true, output: { version: 1 } });
+      expect(JSON.stringify(saved)).not.toContain("Presenter cue");
+      const id = String(saved.output.id);
+      const revision = { ...deck("Iris two"), id, expectedVersion: 1 };
+      expect((await send({ ...revision, description: "Changed" })).ok).toBe(
+        false,
+      );
+      expect(await send(revision)).toMatchObject({
+        ok: true,
+        output: { version: 2 },
+      });
+      const read = async (path: string) =>
+        (await api(app as never, path, bobCookie, {}, ctx.env)).json();
+      expect(await read(R.artifact(id))).toMatchObject({
+        currentVersion: 2,
+        description,
+        visibility: "private",
+      });
+      expect(await read(R.presenterNotes(id, 2))).toEqual({
+        notes: { cover: "Presenter cue" },
+      });
+      expect(ctx.effects.published).toHaveLength(2);
+    },
+  );
+  it.each([false, true])(
     "normalizes only unambiguous deck inputs for ordinary members (search=%s)",
     async (search) => {
       const ctx = context(other, hosted, search ? publishFlags : deckFlags);

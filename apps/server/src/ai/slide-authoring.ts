@@ -30,6 +30,7 @@ const Slides = z.strictObject({
   format: z.literal("slides"),
   visibility: z.literal("private").optional(),
   title: z.string().trim().min(1).max(200).optional(),
+  description: PublishToolInputSchema.shape.description,
   id: IdSchema.optional(),
   expectedVersion: z.int().positive().optional(),
   message: z.string().max(500).optional(),
@@ -52,7 +53,7 @@ export const slideBundleHint =
 export const slideDescription =
   " " +
   slideBundleHint +
-  " Create privately. For revisions preserve paths and slide IDs, omit title, visibility and unchanged notes. Clear a note with an empty string before removing its slide in a later revision.";
+  " Create privately. For revisions preserve paths and slide IDs, omit title, description, visibility and unchanged notes. Clear a note with an empty string before removing its slide in a later revision.";
 
 // Only input validation before any write can invite a corrected submission.
 export class InvalidSlideBundle extends ApiError {
@@ -158,11 +159,12 @@ export async function prepareSlides(
     if (
       !input.expectedVersion ||
       input.title !== undefined ||
+      input.description !== undefined ||
       input.visibility !== undefined
     )
       throw new ApiError(
         "bad_request",
-        "Supply the current version and omit title and visibility when revising a deck.",
+        "Supply the current version and omit title, description and visibility when revising a deck.",
       );
     const proof = await authorizePage(env, caller, input.id, "publish");
     if (proof.sealed) throw unavailable();
