@@ -338,6 +338,8 @@ function InviteList({
   const checked = one ? [] : items.filter((v) => parse(v));
   const checks = useQueries({ queries: checked.map(reachQuery) });
   const reaches = new Map<string, InviteReach>();
+  // Not answered yet: nothing is said about where these sit.
+  const unanswered = new Set(checked.filter((_, i) => checks[i]?.isPending));
   checked.forEach((email, i) => {
     const data = checks[i]?.data;
     if (data) reaches.set(email, data);
@@ -354,10 +356,14 @@ function InviteList({
   useEffect(() => {
     if (!focus) return;
     if (done) return doneButton.current?.focus();
+    // With its one address, the field is hidden: the chip takes focus.
+    const only =
+      one && box.current?.querySelector<HTMLElement>("[data-chip] button");
+    if (only) return only.focus();
     entry.current?.focus();
     // An edited address arrives selected.
     entry.current?.select();
-  }, [focus, done]);
+  }, [focus, done, one]);
   // The last chip stays in view as the box scrolls.
   useEffect(() => {
     if (items.length && box.current)
@@ -379,6 +385,10 @@ function InviteList({
     setItems(next);
     setDraft("");
     return next;
+  };
+  /** A keyboard or paste commit: the hidden field hands focus to its chip. */
+  const add = (raw?: string) => {
+    if (commit(raw)?.length && one) setFocus((n) => n + 1);
   };
   const forget = (email: string) => setFlags(({ [email]: _, ...rest }) => rest);
   const revise = (index: number, edit: boolean) => {
@@ -463,14 +473,25 @@ function InviteList({
   };
 
   const restoreOne = (email: string, userId: string | undefined) => {
+    // Set here, not by the next render: a second click restores nothing.
+    if (sending.current) return;
     const id =
       userId ??
-      removedList.data?.find((m) => m.email === email && m.status === "removed")
-        ?.id;
+      removedList.data?.find(
+        (m) => m.email.toLowerCase() === email && m.status === "removed",
+      )?.id;
     const failed = (e: unknown) =>
       setFlags((f) => ({ ...f, [email]: restoreFlag(e, email, id) }));
-    if (!id) return failed(undefined);
+    if (!id) {
+      // So that "Try again" has a list to look in.
+      void removedList.refetch();
+      return failed(undefined);
+    }
+    sending.current = true;
     restore.mutate(id, {
+      onSettled: () => {
+        sending.current = false;
+      },
       onSuccess: () => {
         queryClient.removeQueries({ queryKey: reachQuery(email).queryKey });
         const left = items.filter((v) => v !== email);
@@ -516,7 +537,10 @@ function InviteList({
   // No domain is assumed: unknown ones flag nothing.
   const outside = domains.length
     ? eligible.filter(
-        (v) => !domains.includes(domainOf(v)) && !conditional.includes(v),
+        (v) =>
+          !unanswered.has(v) &&
+          !domains.includes(domainOf(v)) &&
+          !conditional.includes(v),
       )
     : [];
   const note = (list: string[], says: string) =>
@@ -628,7 +652,7 @@ function InviteList({
                         : INVITE.another
                       : INVITE.placeholder
                   }
-                  className={`h-[24px] w-[124px] max-w-full flex-[1_1_124px] border-0 bg-transparent px-[3px] outline-none placeholder:text-muted-foreground max-[600px]:h-[28px] max-[600px]:text-[16px] ${one && items.length ? "hidden" : ""}`}
+                  className={`h-[24px] w-[124px] max-w-full flex-[1_1_124px] border-0 bg-transparent px-[3px] outline-none placeholder:text-muted-foreground max-[600px]:h-[28px] max-[600px]:text-[16px] ${one && items.length ? "not-focus:hidden" : ""}`}
                   value={draft}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -639,13 +663,13 @@ function InviteList({
                       !(e.nativeEvent as InputEvent).isComposing &&
                       /[\s,;]/.test(v)
                     )
-                      commit(v);
+                      add(v);
                     else setDraft(v);
                   }}
                   onPaste={(e) => {
                     e.preventDefault();
                     const field = e.currentTarget;
-                    commit(
+                    add(
                       // New lines as spaces: the field would drop them.
                       (
                         field.value.slice(0, field.selectionStart ?? 0) +
@@ -661,8 +685,11 @@ function InviteList({
                     );
                     if (commits && draft.trim()) {
                       // Tab goes on to the next control.
-                      if (e.key !== "Tab") e.preventDefault();
-                      commit();
+                      if (e.key === "Tab") commit();
+                      else {
+                        e.preventDefault();
+                        add();
+                      }
                     } else if (e.key === "Enter") e.preventDefault();
                     else if (e.key === "Backspace" && !draft && items.length) {
                       e.preventDefault();
@@ -688,6 +715,8 @@ function InviteList({
                     email={email}
                     problem={p}
                     disabled={locked}
+                    // Its id comes from the removed list.
+                    finding={!p.userId && removedList.isPending}
                     owner={me?.user.role === "owner"}
                     onEdit={() => revise(index, true)}
                     onRestore={() => restoreOne(email, p.userId)}
@@ -803,6 +832,7 @@ function Issue({
   email,
   problem,
   disabled,
+  finding,
   owner,
   onEdit,
   onRestore,
@@ -810,6 +840,8 @@ function Issue({
   email: string;
   problem: Problem;
   disabled: boolean;
+  /** Restore's id is still loading. */
+  finding: boolean;
   owner: boolean;
   onEdit: () => void;
   onRestore: () => void;
@@ -824,7 +856,7 @@ function Issue({
         variant="outline"
         className={button}
         aria-label={INVITE.restoreLabel(email)}
-        disabled={disabled}
+        disabled={disabled || finding}
         onClick={onRestore}
       >
         {INVITE.restore}

@@ -53,6 +53,25 @@ test("adding a member confirms with the login link and copies it", {
   await expect(dialog).toBeHidden();
 });
 
+// #5700: the one-address field hides once it has its address, so focus moves
+// first. CSS decides it, so only a browser can tell.
+test("one address: focus never lands on the hidden field", async ({ page }) => {
+  await page.goto("/settings/members");
+  await page.getByRole("button", { name: "Add member" }).click();
+  const dialog = page.getByRole("dialog");
+  const field = dialog.getByRole("textbox", { name: "Email" });
+  const address = dialog.getByRole("button", { name: "Edit a@example.com" });
+  await field.fill("a@example.com");
+  await field.press("Enter");
+  await expect(address).toBeFocused();
+  await expect(field).toBeHidden();
+  await address.click();
+  await expect(field).toBeFocused();
+  await field.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(field).toBeHidden();
+});
+
 test("sharing confirms with the artifact link", { tag: "@smoke" }, async ({
   page,
 }) => {

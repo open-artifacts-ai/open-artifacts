@@ -338,6 +338,38 @@ describe("how they sign in", () => {
     expect(within(d).getByRole("button", { name: "Send" })).toBeDisabled();
   });
 
+  it("says nothing about outside domains until the check answers", async () => {
+    const held = gate();
+    const d = await open("owner-on", [
+      http.get(`*${MEMBERS_REACH}`, async () => {
+        await held.open;
+        return HttpResponse.json({ ways: ["email_code"] });
+      }),
+    ]);
+    paste(d, "sam@globex.io");
+    expect(d).toHaveTextContent("Checking sign-in options…");
+    expect(d).not.toHaveTextContent("outside acme.com");
+    held.release();
+    await waitFor(() =>
+      expect(d).toHaveTextContent("1 address outside acme.com · globex.io."),
+    );
+  });
+
+  it("still flags an outside domain when the check fails", async () => {
+    const d = await open("owner-on", [
+      http.get(`*${MEMBERS_REACH}`, () =>
+        HttpResponse.json(
+          { error: { code: "internal", message: "x" } },
+          { status: 500 },
+        ),
+      ),
+    ]);
+    paste(d, "sam@globex.io");
+    await waitFor(() =>
+      expect(d).toHaveTextContent("1 address outside acme.com · globex.io."),
+    );
+  });
+
   it("waits for outstanding checks before sending, and drops what they refuse", async () => {
     const posts = calls("POST");
     const held = gate();
@@ -618,6 +650,56 @@ describe("removed people", () => {
     ).toBeUndefined();
   });
 
+  const restores = (posts: { path: string }[]) =>
+    posts.filter((c) => c.path === R.memberRestore("u_removed"));
+  const restoreButton = (d: HTMLElement) =>
+    within(d).findByRole("button", { name: "Restore removed@acme.com" });
+
+  it("two clicks before the next render restore once", async () => {
+    const posts = calls("POST");
+    const d = await open("owner-on", [restored]);
+    paste(d, "removed@acme.com");
+    const button = await restoreButton(d);
+    await waitFor(() => expect(button).toBeEnabled());
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    await within(d).findByRole("heading", { name: "Access restored" });
+    expect(restores(posts)).toHaveLength(1);
+  });
+
+  it("Restore waits for the removed list, whatever case it has", async () => {
+    const posts = calls("POST");
+    const held = gate();
+    const d = await open("owner-on", [
+      restored,
+      http.get(`*${R.members}`, async ({ request }) => {
+        if (new URL(request.url).searchParams.get("status") !== "removed")
+          return;
+        await held.open;
+        return HttpResponse.json([
+          {
+            id: "u_removed",
+            email: "Removed@Acme.com",
+            name: null,
+            role: "member",
+            lastSeenAt: null,
+            status: "removed",
+          },
+        ]);
+      }),
+    ]);
+    paste(d, "removed@acme.com");
+    const button = await restoreButton(d);
+    expect(button).toBeDisabled();
+    held.release();
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await within(d).findByRole("heading", { name: "Access restored" });
+    expect(restores(posts)).toHaveLength(1);
+  });
+
   it("a failed restore stays, and can be tried again", async () => {
     const d = await open("owner-on", [
       http.post(`*${R.memberRestore("u_removed")}`, () =>
@@ -643,8 +725,8 @@ describe("removed people", () => {
 });
 
 describe("an older server (no login settings)", () => {
-  const openLegacy = async () => {
-    mountHosted("/settings/members", true, undefined, [emails()]);
+  const openLegacy = async (answer: HttpHandler = emails()) => {
+    mountHosted("/settings/members", true, undefined, [answer]);
     fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
     return screen.findByRole("dialog", { name: "Invite a member" });
   };
@@ -665,6 +747,58 @@ describe("an older server (no login settings)", () => {
     expect(invited(posts)).toEqual([
       { email: "new@example.com", role: "member" },
     ]);
+  });
+
+  // The field hides once it has its one address, so focus can't stay there.
+  it.each(["Enter", ",", ";", " "])(
+    "%j moves focus to the address it made",
+    async (k) => {
+      const d = await openLegacy();
+      const input = field(d, "Email");
+      fireEvent.change(input, { target: { value: "new@example.com" } });
+      key(input, k);
+      expect(chip(d, "new@example.com")).toHaveFocus();
+    },
+  );
+
+  it("a typed separator and a paste move focus too", async () => {
+    const d = await openLegacy();
+    fireEvent.change(field(d, "Email"), {
+      target: { value: "new@example.com " },
+    });
+    expect(chip(d, "new@example.com")).toHaveFocus();
+    fireEvent.click(chip(d, "new@example.com"));
+    expect(field(d, "Email")).toHaveFocus();
+    fireEvent.change(field(d, "Email"), { target: { value: "" } });
+    fireEvent.paste(field(d, "Email"), {
+      clipboardData: { getData: () => "two@example.com" },
+    });
+    expect(chip(d, "two@example.com")).toHaveFocus();
+  });
+
+  it("Tab leaves the field in place until focus has moved on", async () => {
+    const d = await openLegacy();
+    const input = field(d, "Email");
+    fireEvent.change(input, { target: { value: "new@example.com" } });
+    expect(key(input, "Tab")).toBe(true);
+    // Hidden only once it loses focus, so the browser's Tab starts from it.
+    expect(input).toHaveFocus();
+    expect(input).toHaveClass("not-focus:hidden");
+    expect(input).not.toHaveClass("hidden");
+  });
+
+  it("a refused invite leaves focus on the address", async () => {
+    const d = await openLegacy(
+      invites(() => ({ code: "plan_limit", status: 402 })),
+    );
+    fireEvent.change(field(d, "Email"), {
+      target: { value: "new@example.com" },
+    });
+    fireEvent.click(within(d).getByRole("button", { name: "Add 1 person" }));
+    expect(
+      await within(d).findByText("Your plan limit has been reached."),
+    ).toBeVisible();
+    expect(chip(d, "new@example.com")).toHaveFocus();
   });
 
   it("refuses a second address", async () => {
