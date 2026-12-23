@@ -84,6 +84,12 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
   /** After a successful write: CREATOR (an agent counts for its owner). */
   const counted = (creator: boolean) =>
     creator ? recordDataCreator(t.env, t.user.id, Date.now()) : undefined;
+  /** #5715: a verified session's write answers its own data agent actions. */
+  const writer = () =>
+    t.agent?.identity && {
+      userId: t.user.id,
+      identityId: t.agent.identity.identityId,
+    };
   const where = (id: string, collection: string) =>
     `${id} collection "${collection}"`;
 
@@ -214,6 +220,7 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
                 actor,
                 isGuestRole(t.user.role),
                 touch,
+                writer(),
               ),
         );
         create?.committed(doc.updatedAt);
@@ -254,6 +261,7 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
             isGuestRole(t.user.role),
             touch,
             expected,
+            writer(),
           ),
         );
         guardRecord?.committed(doc.updatedAt);
@@ -300,7 +308,7 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
             i.activity,
           );
           await runtimeCall(() =>
-            s.delete(i.collection, i.docId, actor, touch),
+            s.delete(i.collection, i.docId, actor, touch, writer()),
           );
         }
         await counted(creator);

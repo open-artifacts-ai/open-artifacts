@@ -3,11 +3,16 @@ import { env } from "cloudflare:workers";
 import {
   AGENT_ACTION_COOLDOWN_MS,
   AGENT_RUN_LIMIT,
+  type AgentReceipt,
   type AgentRun,
   newId,
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
-import { type AgentRunInput, AgentRuns } from "../src/runtime/agent-runs.js";
+import {
+  type AgentRunActor,
+  type AgentRunInput,
+  AgentRuns,
+} from "../src/runtime/agent-runs.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 
 const HOUR = 3600_000;
@@ -167,5 +172,82 @@ describe("ArtifactRuntime agent_runs (#5034)", () => {
         "cancelled",
       ]);
     });
+  });
+
+  it("completes a reply or data run only for its pinned agent, and only by the kind of answer it asked for (#5715)", async () => {
+    const instance = fresh();
+    await instance.agentRunList(newId());
+    await runInDurableObject(instance, (_, s) => {
+      const frames: AgentReceipt[] = [];
+      const db = new AgentRuns(s.storage.sql, (_, run) => frames.push(run));
+      const thread = newId();
+      const answers = {
+        reply: (by: AgentRunActor, at: number) => db.reply(thread, by, at),
+        data: (by: AgentRunActor, at: number) => db.dataWrite(by, at),
+      };
+      for (const expected of ["reply", "data"] as const) {
+        const answer = answers[expected];
+        const other = answers[expected === "reply" ? "data" : "reply"];
+        for (const state of ["delivered", "working"] as const) {
+          const a = { ...inputs(), expect: expected };
+          const by = { userId: a.owner, identityId: a.identityId };
+          const start = db.begin(a, t);
+          if ("error" in start) throw new Error(start.error);
+          const status = () => db.list(a.actor)[0]?.state;
+          answer(by, t + 1);
+          expect(status()).toBe("queued");
+          db.settle(start.run.runId, "held", t + 1);
+          answer(by, t + 1);
+          expect(status()).toBe("held");
+          s.storage.sql.exec(
+            "update agent_runs set state=? where run_id=?",
+            state,
+            start.run.runId,
+          );
+          answer({ ...by, userId: newId() }, t + 2);
+          answer({ ...by, identityId: newId() }, t + 2);
+          // Written before the request existed: not an answer to it.
+          answer(by, t - 1);
+          other(by, t + 2);
+          expect(status()).toBe(state);
+          frames.length = 0;
+          answer(by, t + 3);
+          expect(db.list(a.actor)[0]).toEqual({
+            ...start.run,
+            state: "completed",
+            updatedAt: new Date(t + 3).toISOString(),
+            ...(expected === "reply" ? { threadId: thread } : {}),
+          });
+          expect(frames).toEqual(db.list(a.actor));
+        }
+      }
+      for (const expected of ["version", "auto", undefined] as const) {
+        const a = { ...inputs(), expect: expected };
+        const by = { userId: a.owner, identityId: a.identityId };
+        const start = db.begin(a, t);
+        if ("error" in start) throw new Error(start.error);
+        db.settle(start.run.runId, "delivered", t);
+        answers.reply(by, t + 1);
+        answers.data(by, t + 1);
+        expect(db.list(a.actor)[0]?.state).toBe("delivered");
+      }
+    });
+  });
+
+  it("adds the answer columns to a runtime created before them (#5715)", async () => {
+    const instance = fresh();
+    await runInDurableObject(instance, (_, s) => {
+      s.storage.sql.exec(`create table agent_runs (
+        run_id text primary key, actor text not null, version integer not null,
+        created integer not null, updated integer not null, state text not null,
+        owner text not null, identity_id text not null, role_id text, linked_at integer,
+        client_key text, digest text, new_version integer,
+        unique (actor, client_key)
+      )`);
+    });
+    const input = { ...inputs(), expect: "reply" as const };
+    const started = await instance.beginAgentRun(input);
+    if ("error" in started) throw new Error(started.error);
+    expect(await instance.agentRunList(input.actor)).toEqual([started.run]);
   });
 });
