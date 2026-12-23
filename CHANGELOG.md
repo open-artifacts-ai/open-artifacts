@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.627.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.626.0...v0.627.0) (2026-12-23)
+
+
+### Features
+
+* **ai:** reserve wall-clock and work budget for no-tools finish pass with deterministic fallback ([#5664](https://github.com/open-artifacts-ai/open-artifacts/issues/5664) Slice 3) ([#5686](https://github.com/open-artifacts-ai/open-artifacts/issues/5686)) ([91b7f15](https://github.com/open-artifacts-ai/open-artifacts/commit/91b7f159ce8e088933790a25b7ddefde4654b895))
+
 ## [0.626.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.625.0...v0.626.0) (2026-12-23)
 
 
