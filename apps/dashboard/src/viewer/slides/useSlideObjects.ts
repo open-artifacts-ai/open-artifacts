@@ -32,9 +32,13 @@ interface Snapshot {
   html: string;
 }
 
+type Step = Snapshot & { index: number; elId: string | null };
+
 export interface SlideObjectsEditor {
   deck: SlidesManifest | null;
   deckHtml: string | null;
+  /** The deck as it is now, before React has rendered it. */
+  latest: () => { deck: SlidesManifest | null; html: string | null };
   usedElementIds: ReadonlySet<string>;
   mutateCanvas: (
     mutate: (
@@ -92,9 +96,12 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
   );
   const seq = useRef(0);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const history = useRef<(Snapshot & { index: number; elId: string | null })[]>(
-    [],
-  );
+  const history = useRef<Step[]>([]);
+  /** Steps undone since the last new change, for when that undo is discarded. */
+  const undone = useRef<Step[]>([]);
+  const [steps, setSteps] = useState(0);
+  /** Changes on the slide whose text could not be saved yet: written right after it. */
+  const held = useRef<(() => boolean)[]>([]);
   const beforeTyping = useRef<Snapshot | null>(null);
   const reselect = useRef<{ index: number; elId: string } | null>(null);
   const nudge = useRef<{
@@ -155,12 +162,14 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     (m: SlideEditFrameMessage) => {
       if (m.type === "slideEdit.ready") {
         dropWaiting();
+        held.current = [];
         take(null);
         setEpoch((e) => e + 1);
         return;
       }
       if (m.type === "slideEdit.thumb") return;
-      if (m.type === "slideEdit.state") take(m);
+      // A frame about to be replaced has nothing more to say about the slide.
+      if (m.type === "slideEdit.state" && opts.current.synced) take(m);
       if (!m.requestId) return;
       const w = waiting.current.get(m.requestId);
       if (!w) return;
@@ -185,12 +194,14 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     (snap: Snapshot, index: number, elId: string | null) => {
       history.current.push({ ...snap, index, elId });
       if (history.current.length > UNDO_MAX) history.current.shift();
+      undone.current = [];
+      setSteps(history.current.length);
     },
     [],
   );
   /** Text saved since typing began becomes one step to undo. */
   const closeTyping = useCallback(
-    (html: string | null) => {
+    (html = opts.current.editor.latest().html) => {
       const snap = beforeTyping.current;
       if (!snap || html === null || snap.html === html) return;
       beforeTyping.current = null;
@@ -198,6 +209,13 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     },
     [remember],
   );
+
+  /** Write what is waiting, in order, once the slide's text is saved. */
+  const drain = useCallback(async (): Promise<boolean> => {
+    if (!(await opts.current.flushText())) return false;
+    // One that cannot be placed reloads the slide: the rest went with it.
+    return held.current.splice(0).every((write) => write());
+  }, []);
 
   /**
    * Save what the frame answers. It joins the queue before the answer is in, so
@@ -216,35 +234,59 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
         if (a?.type !== "slideEdit.change" || !a.target) return false;
         const index = a.slideIndex;
         const change = changeOf(a.target, a.decls);
-        await opts.current.flushText();
-        let before: Snapshot | null = null;
-        const done = opts.current.editor.mutateCanvas((deck, html, notes) => {
-          closeTyping(html);
-          before = { deck, html };
-          return applySlideObjectChange(deck, html, notes, index, change);
-        }, true);
-        if (!done) {
-          setNotice("unmapped");
-          opts.current.reloadFrame();
-          return false;
-        }
-        if (before)
-          remember(
-            before,
-            index,
-            change.op === "delete"
-              ? change.target.elId
-              : done.selectedElementId,
-          );
-        return true;
+        const write = () => {
+          let before: Snapshot | null = null;
+          const done = opts.current.editor.mutateCanvas((deck, html, notes) => {
+            closeTyping(html);
+            before = { deck, html };
+            return applySlideObjectChange(deck, html, notes, index, change);
+          }, true);
+          if (!done) {
+            setNotice("unmapped");
+            take(null);
+            opts.current.reloadFrame();
+            return false;
+          }
+          if (before)
+            remember(
+              before,
+              index,
+              change.op === "delete"
+                ? change.target.elId
+                : done.selectedElementId,
+            );
+          return true;
+        };
+        // The words on the slide are not in the deck yet. Writing now would
+        // drop them, and forgetting this would leave the slide showing a
+        // change that is not saved.
+        held.current.push(write);
+        return drain();
       });
       queue.current = run.catch(() => {});
       return run;
     },
-    [closeTyping, remember],
+    [closeTyping, remember, drain, take],
   );
+  // The text was saved after all: what waited for it can follow.
+  const { deckHtml } = o.editor;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the deck changes when its text is saved
+  useEffect(() => {
+    if (held.current.length === 0) return;
+    queue.current = queue.current.then(drain).catch(() => {});
+  }, [deckHtml]);
 
+  /** Put the slide back as it was before an unfinished change. */
+  const cancel = useCallback(() => {
+    clearTimeout(nudge.current?.timer);
+    nudge.current = null;
+    opts.current.send({ type: "slideEdit.cancel" });
+  }, []);
   const commit = useCallback((): Promise<boolean> => {
+    if (!canEditRef.current) {
+      cancel();
+      return Promise.resolve(false);
+    }
     clearTimeout(nudge.current?.timer);
     nudge.current = null;
     const elId = newSlideObjectId("object", opts.current.editor.usedElementIds);
@@ -254,13 +296,14 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       decls,
       elId,
     }));
-  }, [ask, save]);
+  }, [ask, save, cancel]);
 
   /** Finish what is under way: a run of arrow keys, then every queued save. */
   const settle = useCallback(async (): Promise<void> => {
     if (nudge.current) await commit();
     await queue.current;
-  }, [commit]);
+    if (held.current.length > 0) await drain();
+  }, [commit, drain]);
 
   // --------------------------------------------------------------- actions
 
@@ -289,14 +332,10 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     },
     [],
   );
-  const cancel = useCallback(() => {
-    clearTimeout(nudge.current?.timer);
-    nudge.current = null;
-    opts.current.send({ type: "slideEdit.cancel" });
-  }, []);
   /** One finished change, from a menu. */
   const apply = useCallback(
     async (change: Parameters<typeof preview>[0]) => {
+      if (!canEditRef.current) return;
       if (nudge.current) await commit();
       setNotice(null);
       preview(change);
@@ -330,6 +369,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       setNotice(null);
       try {
         await settle();
+        if (!canEditRef.current) return;
         const deckSize = stateRef.current?.deck;
         const elId = newSlideObjectId(kind, opts.current.editor.usedElementIds);
         if (deckSize)
@@ -348,6 +388,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     setBusy(true);
     try {
       await settle();
+      if (!canEditRef.current) return;
       const removed = await save(
         ask({ type: "slideEdit.remove" }),
         (target) => ({ op: "delete", target }),
@@ -362,10 +403,12 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     setBusy(true);
     try {
       await settle();
-      await opts.current.flushText();
-      closeTyping(opts.current.editor.deckHtml);
+      if (!(await opts.current.flushText()) || !canEditRef.current) return;
+      closeTyping();
       const step = history.current.pop();
       if (!step) return;
+      undone.current.push(step);
+      setSteps(history.current.length);
       setNotice(null);
       if (step.elId) reselect.current = { index: step.index, elId: step.elId };
       opts.current.editor.restoreDeck(step.deck, step.html, step.index);
@@ -381,10 +424,9 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
         // Typed text and object changes are saved separately. One still on its
         // way would land on top of the new words and drop them.
         if (!(await opts.current.editor.flush())) return;
-        const { deck, deckHtml } = opts.current.editor;
-        closeTyping(deckHtml);
-        if (deck && deckHtml !== null)
-          beforeTyping.current = { deck, html: deckHtml };
+        const { deck, html } = opts.current.editor.latest();
+        closeTyping(html);
+        if (deck && html !== null) beforeTyping.current = { deck, html };
       }
       opts.current.send({
         type: "slideEdit.text",
@@ -395,7 +437,53 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     [settle, closeTyping],
   );
 
+  /**
+   * Unsaved changes were dropped and the deck went from `was` back to `html`:
+   * their steps go too. With no `html` it is someone else's newer deck, which
+   * an earlier step must never overwrite.
+   */
+  const discarded = useCallback(
+    (was: string | null, html: string | null) => {
+      cancel();
+      held.current = [];
+      beforeTyping.current = null;
+      reselect.current = null;
+      setNotice(null);
+      if (html === null) {
+        history.current = [];
+        undone.current = [];
+      } else if (was !== html) {
+        const last = (steps: Step[]) =>
+          steps.map((s) => s.html).lastIndexOf(html);
+        // When an undo was dropped, its steps can be undone again.
+        if (undone.current.length > 0)
+          history.current.push(
+            ...undone.current.splice(last(undone.current) + 1).reverse(),
+          );
+        else if (last(history.current) >= 0)
+          history.current.length = last(history.current);
+      }
+      setSteps(history.current.length);
+    },
+    [cancel],
+  );
+  const canUndo =
+    steps > 0 ||
+    (beforeTyping.current !== null &&
+      deckHtml !== null &&
+      beforeTyping.current.html !== deckHtml);
+
   // ---------------------------------------------------------------- effects
+
+  // The next frame starts afresh: until it answers there is nothing to edit.
+  useEffect(() => {
+    if (!synced) take(null);
+  }, [synced, take]);
+
+  // A run of arrow keys cannot be saved over an unsettled save.
+  useEffect(() => {
+    if (!canEdit && nudge.current) cancel();
+  }, [canEdit, cancel]);
 
   useEffect(() => {
     if (!epoch) return;
@@ -416,6 +504,8 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: a different set of slides, or leaving Editing, ends the undo history
   useEffect(() => {
     history.current = [];
+    undone.current = [];
+    setSteps(0);
     beforeTyping.current = null;
     reselect.current = null;
     setNotice(null);
@@ -441,6 +531,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       canEdit,
       busy,
       notice,
+      canUndo,
       select,
       preview,
       commit,
@@ -452,6 +543,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       undo,
       type,
       settle,
+      discarded,
     }),
     [
       onMessage,
@@ -463,6 +555,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       canEdit,
       busy,
       notice,
+      canUndo,
       select,
       preview,
       commit,
@@ -474,6 +567,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       undo,
       type,
       settle,
+      discarded,
     ],
   );
 }

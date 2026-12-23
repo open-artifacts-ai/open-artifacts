@@ -4713,6 +4713,12 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   color: var(--oa-danger);
 }
 
+.oa-slide-tools .undo {
+  display: grid;
+  place-items: center;
+  padding: 0 6px;
+}
+
 .oa-slide-menu input {
   width: 82px;
   height: 28px;
@@ -5301,6 +5307,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     padding: 0 6px;
     font-size: 12px;
   }
+  .oa-slide-tools .undo {
+    width: 44px;
+  }
   .oa-slide-tools i {
     margin: 0;
   }
@@ -5436,6 +5445,22 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
   .oa-slides-notes-drawer {
     padding: 8px 10px 10px;
+  }
+}
+
+/* The narrowest phones (#5257): shorter labels before a second toolbar row. */
+@media (max-width: 374px) {
+  .oa-slide-tools .more {
+    display: none;
+  }
+}
+@media (max-width: 345px) {
+  .oa-slide-tools {
+    max-width: calc(100% - 4px);
+  }
+  .oa-slide-tools button {
+    min-width: 26px;
+    padding: 0 4px;
   }
 }
 

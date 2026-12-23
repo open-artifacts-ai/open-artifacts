@@ -32,6 +32,11 @@ export type SlideInsertKind = (typeof SLIDE_INSERT_KINDS)[number];
 
 const PX = "-?\\d{1,6}(?:\\.\\d{1,3})?px";
 const px = new RegExp(`^${PX}$`);
+const FONT = `(?:"[\\p{L}\\p{N} ._+-]{1,64}"|-?[\\p{L}_][\\p{L}\\p{N}_-]{0,63}(?: [\\p{L}_][\\p{L}\\p{N}_-]{0,63}){0,7})`;
+/** One family as a browser reports it: quoted, or plain words. */
+export const SLIDE_FONT_RE = new RegExp(`^${FONT}$`, "u");
+/** The longest `font-family` a frame may propose. */
+export const SLIDE_FONTS_MAX = 240;
 /** The only CSS a frame may ask the shell to write, and the values allowed for each. */
 export const SLIDE_EDIT_PROPS: Readonly<Record<string, RegExp>> = {
   translate: new RegExp(`^${PX} ${PX}(?: ${PX})?$`),
@@ -39,6 +44,7 @@ export const SLIDE_EDIT_PROPS: Readonly<Record<string, RegExp>> = {
   height: px,
   color: SLIDE_EDIT_HEX_RE,
   "background-color": SLIDE_EDIT_HEX_RE,
+  "font-family": new RegExp(`^${FONT}(?:, ${FONT}){0,9}$`, "u"),
   display: /^inline-block$/,
   flex: /^0 0 auto$/,
   "max-width": /^none$/,
@@ -50,7 +56,7 @@ export const SLIDE_EDIT_PROPS: Readonly<Record<string, RegExp>> = {
 export const SlideEditDeclSchema = z
   .strictObject({
     prop: z.string().max(24),
-    value: z.string().max(64),
+    value: z.string().max(SLIDE_FONTS_MAX),
     important: z.boolean().optional(),
   })
   .refine(
@@ -206,13 +212,16 @@ export function slideInsertStyle(
   kind: SlideInsertKind,
   deck: { w: number; h: number },
 ): SlideEditInsertStyle {
-  const k = deck.w / SLIDE_EDIT_BASIS.w;
+  // A frame that is not laid out yet measures nothing: use the design's deck.
+  const w = deck.w > 0 ? deck.w : SLIDE_EDIT_BASIS.w;
+  const h = deck.h > 0 ? deck.h : SLIDE_EDIT_BASIS.h;
+  const k = w / SLIDE_EDIT_BASIS.w;
   const b =
     kind === "text"
       ? { x: 240, y: 228, w: 480, h: 88 }
       : { x: 370, y: 160, w: 220, h: 220 };
   // The design's deck is 16 by 9: keep new objects centred on other shapes.
-  const dy = (deck.h / k - SLIDE_EDIT_BASIS.h) / 2;
+  const dy = (h / k - SLIDE_EDIT_BASIS.h) / 2;
   const base: SlideEditInsertStyle = [
     ["position", "absolute"],
     ["box-sizing", "border-box"],

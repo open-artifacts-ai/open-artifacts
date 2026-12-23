@@ -207,7 +207,10 @@ describe("slide object editing in the frame (#5257)", () => {
     // New words take the color of the slide's own.
     expect(lastOf("slideEdit.change")).toMatchObject({
       target: { elId: "text-1" },
-      decls: [{ prop: "color", value: "#172420" }],
+      decls: [
+        { prop: "color", value: "#172420" },
+        { prop: "font-family", value: expect.stringMatching(/sans-serif$/) },
+      ],
     });
     tell({ type: "slideEdit.remove", requestId: "r" });
     expect(document.querySelector('[data-oa-el-id="text-1"]')).toBeNull();
@@ -216,6 +219,48 @@ describe("slide object editing in the frame (#5257)", () => {
       target: { elId: "text-1" },
       decls: [],
     });
+  });
+
+  it.each([
+    ["Arial, sans-serif", "Arial, sans-serif"],
+    ["'Fraunces', Georgia, serif", '"Fraunces", Georgia, serif'],
+    // No general family of its own: words still show in something plain.
+    ["Inter", "Inter, sans-serif"],
+    ['"Bad;name", Arial', "Arial, sans-serif"],
+    [
+      Array.from({ length: 40 }, (_, i) => `Face${i}`).join(", "),
+      "Face0, Face1, Face2, Face3, Face4, Face5, Face6, Face7, Face8, sans-serif",
+    ],
+  ])("gives new words the slide's own typeface: %s", (family, want) => {
+    boot();
+    const h1 = document.querySelector("h1") as HTMLElement;
+    // jsdom rewrites quotes; a browser reports the family as given here.
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+      const style = real(el);
+      if (el !== h1) return style;
+      return new Proxy(style, {
+        get: (s, k) => (k === "fontFamily" ? family : Reflect.get(s, k, s)),
+      });
+    });
+    tell({ type: "slideEdit.mode", active: true });
+    tell({
+      type: "slideEdit.insert",
+      requestId: "i",
+      object: { elId: "text-1", kind: "text" },
+    });
+    const change = lastOf("slideEdit.change");
+    expect(change?.decls.find((d) => d.prop === "font-family")?.value).toBe(
+      want,
+    );
+    // What is shown is what is saved, and the app accepts it.
+    const made = document.querySelector<HTMLElement>(
+      '[data-oa-el-id="text-1"]',
+    );
+    expect(made?.style.fontFamily.replaceAll('"', "")).toBe(
+      want.replaceAll('"', ""),
+    );
+    expect(parseArtifactMessage(change)).not.toBeNull();
   });
 
   it("draws one slide at a time and answers null when it cannot", async () => {

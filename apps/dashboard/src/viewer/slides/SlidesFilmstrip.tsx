@@ -107,11 +107,52 @@ export function SlidesFilmstrip({
       ?.querySelector(`[data-active="true"]`)
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeId]);
+  const strip = useRef<HTMLElement>(null);
+  /** After a slide action the slide it left you on takes the keyboard. */
+  const acted = useRef(false);
+  const focusActive = () =>
+    list.current
+      ?.querySelector<HTMLElement>('[data-active="true"] [data-slide-select]')
+      ?.focus({ preventScroll: true });
+  const act = (change: () => void) => {
+    acted.current = true;
+    // Whatever the person does next decides where the keyboard is.
+    const over = () => {
+      acted.current = false;
+      window.removeEventListener("pointerdown", over, true);
+      window.removeEventListener("keydown", over, true);
+    };
+    window.addEventListener("pointerdown", over, true);
+    window.addEventListener("keydown", over, true);
+    setMoreId(null);
+    if (moreId !== null) focusActive();
+    change();
+  };
+  const order = slides.map((s) => s.id).join("\n");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when the slides or the chosen one change
+  useEffect(() => {
+    if (!acted.current) return;
+    const at = document.activeElement;
+    if (at && at !== document.body && !strip.current?.contains(at)) {
+      acted.current = false;
+      return;
+    }
+    focusActive();
+  }, [order, activeId]);
+  const closeMore = () => {
+    const opener = list.current?.querySelector<HTMLElement>(
+      `[data-slide-more="${moreIndex}"]:enabled`,
+    );
+    if (opener) opener.focus({ preventScroll: true });
+    else focusActive();
+    setMoreId(null);
+  };
   const atSlideLimit = slides.length >= SLIDES_LIMITS.slides;
   const canDelete = canMutate && !disabled && slides.length > 1;
 
   return (
     <aside
+      ref={strip}
       className="oa-slides-filmstrip"
       data-slides-filmstrip=""
       data-dragging={dragIndex !== null ? "" : undefined}
@@ -198,7 +239,7 @@ export function SlidesFilmstrip({
                       disabled={disabled || index === 0}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onReorder(index, index - 1);
+                        act(() => onReorder(index, index - 1));
                       }}
                     >
                       <ChevronUp className="size-3" aria-hidden="true" />
@@ -212,7 +253,7 @@ export function SlidesFilmstrip({
                       disabled={disabled || index === slides.length - 1}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onReorder(index, index + 1);
+                        act(() => onReorder(index, index + 1));
                       }}
                     >
                       <ChevronDown className="size-3" aria-hidden="true" />
@@ -226,7 +267,7 @@ export function SlidesFilmstrip({
                       disabled={disabled || atSlideLimit}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDuplicate(index);
+                        act(() => onDuplicate(index));
                       }}
                     >
                       <Copy className="size-3" aria-hidden="true" />
@@ -244,7 +285,7 @@ export function SlidesFilmstrip({
                       disabled={!canDelete}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDelete(index);
+                        act(() => onDelete(index));
                       }}
                     >
                       <Trash2 className="size-3" aria-hidden="true" />
@@ -279,7 +320,7 @@ export function SlidesFilmstrip({
           onKeyDown={(e) => {
             if (e.key !== "Escape") return;
             e.preventDefault();
-            setMoreId(null);
+            closeMore();
           }}
         >
           <b>Slide {moreIndex + 1}</b>
@@ -298,20 +339,17 @@ export function SlidesFilmstrip({
               ["Duplicate", atSlideLimit, () => onDuplicate(moreIndex)],
               ["Delete slide", !canDelete, () => onDelete(moreIndex)],
             ] as const
-          ).map(([name, off, act]) => (
+          ).map(([name, off, change]) => (
             <button
               key={name}
               type="button"
               disabled={disabled || off}
-              onClick={() => {
-                setMoreId(null);
-                act();
-              }}
+              onClick={() => act(change)}
             >
               {name}
             </button>
           ))}
-          <button type="button" onClick={() => setMoreId(null)}>
+          <button type="button" onClick={closeMore}>
             Close
           </button>
         </div>

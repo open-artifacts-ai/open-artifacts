@@ -121,6 +121,8 @@ const SVG_PAINT =
  * that carries them; the live drawing is not touched.
  */
 function keepSvgPaint(svg: Element) {
+  // The deck's own script may have replaced it: leave that one alone.
+  if (Object.hasOwn(svg, "cloneNode")) return false;
   svg.cloneNode = (deep) => {
     Reflect.deleteProperty(svg, "cloneNode");
     const copy = svg.cloneNode(deep) as Element;
@@ -137,6 +139,7 @@ function keepSvgPaint(svg: Element) {
     }
     return copy;
   };
+  return true;
 }
 
 /**
@@ -175,6 +178,7 @@ export async function slideThumb(
     sheet.textContent = `@layer oa-thumb{[${LAID_OUT}]{display:${display === "none" ? "block" : display}!important;${lift}opacity:0!important;pointer-events:none!important}}`;
   }
   const paused: Animation[] = [];
+  const patched: Element[] = [];
   try {
     if (off) {
       document.head.prepend(sheet);
@@ -196,7 +200,9 @@ export async function slideThumb(
     fonts ??= getFontEmbedCSS(page).catch(() => "");
     const back = [page, stage, document.body, document.documentElement]
       .map((el) => getComputedStyle(el).backgroundColor)
-      .find((c) => c && c !== "transparent" && !/, 0\)$/.test(c));
+      .find(
+        (c) => c && c !== "transparent" && !/[,/]\s*0(?:\.0+)?%?\s*\)$/.test(c),
+      );
     const canvas = await toCanvas(page, {
       width,
       height,
@@ -206,7 +212,7 @@ export async function slideThumb(
       fontEmbedCSS: await fonts,
       backgroundColor: back ?? "#ffffff",
       filter: (node) => {
-        if (node.localName === "svg") keepSvgPaint(node);
+        if (node.localName === "svg" && keepSvgPaint(node)) patched.push(node);
         return node.localName !== "script";
       },
       style: {
@@ -235,5 +241,7 @@ export async function slideThumb(
     page.removeAttribute(LAID_OUT);
     sheet.remove();
     for (const a of paused) a.play();
+    // One the capture never got to must not stay changed on the live slide.
+    for (const svg of patched) Reflect.deleteProperty(svg, "cloneNode");
   }
 }

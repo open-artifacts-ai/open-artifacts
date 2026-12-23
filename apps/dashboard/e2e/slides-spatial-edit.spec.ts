@@ -19,6 +19,8 @@ type Saved = Awaited<
 
 const tools = (page: Page) =>
   page.getByRole("toolbar", { name: "Slide objects" });
+const undo = (page: Page) =>
+  tools(page).getByRole("button", { name: "Undo", exact: true });
 const outline = (page: Page) => page.locator(".oa-slide-outline");
 const slide = (page: Page) => page.frameLocator("iframe.oa-vframe");
 const styles = (html: string) => /<style>[\s\S]*?<\/style>/.exec(html)?.[0];
@@ -348,7 +350,119 @@ test("a failed save keeps the edit, locks the deck, and retries or discards", as
   // Back to what was saved: the first move only.
   await expect(title).toHaveCSS("translate", "10px");
   expect(saved).toHaveLength(1);
+
+  // The discarded move is no step to undo: Undo takes back the first one.
+  await failSaves(page, 0);
+  await undo(page).click();
+  await expect(title).toHaveCSS("translate", "none");
+  await expect.poll(() => saved.length).toBe(2);
+  expect(saved[1]?.html).not.toContain("translate:");
+  await expect(undo(page)).toBeDisabled();
 });
+
+test("Discard works while the saved deck cannot be read back", async ({
+  page,
+}) => {
+  const saved = await open(page, field);
+  const title = await selectTitle(page);
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      const { url } = new Request(input, init);
+      return /\/slides\/edit$|\/files\/(index\.html|slides\.json)/.test(url)
+        ? Promise.reject(new TypeError("Failed to fetch"))
+        : real(input, init);
+    };
+  });
+  await page.keyboard.press("Shift+ArrowRight");
+  const notice = page.locator("[data-slide-notice='save-failed']");
+  await expect(notice).toBeVisible();
+  await expect(title).toHaveCSS("translate", "10px");
+  await notice.getByRole("button", { name: "Discard" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(title).toHaveCSS("translate", "none");
+  await expect(tools(page)).toBeVisible();
+  await expect(undo(page)).toBeDisabled();
+  expect(saved).toHaveLength(0);
+});
+
+test("closing a menu gives the keyboard back", async ({ page }) => {
+  const saved = await open(page, field);
+  await selectTitle(page);
+  const tool = (name: string) =>
+    tools(page).getByRole("button", { name, exact: true });
+  for (const name of ["Move", "Size", "Color", "Insert shape"]) {
+    await tool(name).click();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(tool(name)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-slide-object-menu]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-slide-object-menu]")).toHaveCount(0);
+    await expect(tool(name)).toBeFocused();
+  }
+  // Applying a change goes back to the object, so the arrow keys work at once.
+  await tool("Color").click();
+  await page.getByRole("button", { name: "Blue #1743b3" }).click();
+  await expect(outline(page)).toBeFocused();
+  await expect.poll(() => saved.length).toBe(1);
+  await tool("Move").click();
+  await page.getByLabel("X", { exact: true }).fill("60");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(outline(page)).toBeFocused();
+  await expect.poll(() => saved.length).toBe(2);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => saved.length).toBe(3);
+
+  // Undo keeps the keyboard, so it can be pressed again.
+  await undo(page).focus();
+  for (const saves of [4, 5, 6]) {
+    await expect(outline(page)).toBeVisible();
+    await expect(undo(page)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => saved.length).toBe(saves);
+  }
+  // Nothing left to undo, and the object has no id to be found by again: the
+  // keyboard stays on the slide.
+  await expect(undo(page)).toBeDisabled();
+  await expect(page.locator("[data-slide-objects]")).toBeFocused();
+});
+
+test("new text takes the slide's typeface, here, in its picture and after a reload", async ({
+  page,
+}) => {
+  const saved = await open(page, field);
+  const first = page.locator(".oa-slides-film-pic").nth(0).locator("img");
+  await expect(first).toBeVisible();
+  const was = await first.getAttribute("src");
+  await tools(page).getByRole("button", { name: "Insert text" }).click();
+  const added = slide(page).getByText("Your text");
+  await expect(added).toHaveCSS("font-family", "Arial, sans-serif");
+  await expect.poll(() => saved.length).toBe(1);
+  expect(saved[0]?.html).toMatch(
+    /data-oa-el-id="text[^>]*font-family: Arial, sans-serif/,
+  );
+  expect(styles(saved[0]?.html ?? "")).toBe(styles(FIELD_NOTES_HTML));
+  await expect.poll(() => first.getAttribute("src")).not.toBe(was);
+  await page.reload();
+  await expect(added).toHaveCSS("font-family", "Arial, sans-serif");
+  await expect(first).toBeVisible();
+});
+
+for (const width of [360, 320])
+  test(`${width}px: the tools stay on one row`, async ({ page }) => {
+    await open(page, { ...field, width, height: 780 });
+    await selectTitle(page);
+    const tops = await tools(page)
+      .getByRole("button")
+      .evaluateAll((all) => all.map((b) => b.getBoundingClientRect().top));
+    expect(tops).toHaveLength(8);
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1);
+    await expect(undo(page)).toBeInViewport({ ratio: 1 });
+    await expect(
+      tools(page).getByRole("button", { name: "Delete object" }),
+    ).toBeInViewport({ ratio: 1 });
+  });
 
 test("a newer version stops editing until it is loaded", async ({ page }) => {
   const saved = await open(page, field);
@@ -553,13 +667,34 @@ for (const theme of ["light", "dark"] as const) {
         Math.abs((after?.x ?? 0) - (before?.x ?? 0) - 30),
       ).toBeLessThanOrEqual(1);
 
-      await page.getByRole("button", { name: "Slide 2 actions" }).click();
+      // A finger has no Ctrl+Z: Undo is the first tool, 44px wide.
+      expect((await undo(page).boundingBox())?.width).toBe(44);
+      await undo(page).click();
+      await expect.poll(() => saved.length).toBe(2);
+      await expect
+        .poll(async () =>
+          Math.abs(((await title.boundingBox())?.x ?? 0) - (before?.x ?? 0)),
+        )
+        .toBeLessThan(1);
+      await expect(undo(page)).toBeDisabled();
+
+      const opener = page.getByRole("button", { name: "Slide 2 actions" });
       const more = page.locator("[data-slide-more-menu]");
+      for (const close of ["Escape", "Close"]) {
+        await opener.click();
+        if (close === "Escape") await page.keyboard.press("Escape");
+        else await more.getByRole("button", { name: "Close" }).click();
+        await expect(more).toHaveCount(0);
+        await expect(opener).toBeFocused();
+      }
+      await opener.click();
       await expect(more).toContainText("Slide 2");
       await more.getByRole("button", { name: "Move up" }).click();
-      await expect(
-        page.getByRole("button", { name: "Select slide 1 · Drift" }),
-      ).toBeVisible();
+      const moved = page.getByRole("button", {
+        name: "Select slide 1 · Drift",
+      });
+      await expect(moved).toBeVisible();
+      await expect(moved).toBeFocused();
       await expect(more).toHaveCount(0);
       expect(
         await page.evaluate(

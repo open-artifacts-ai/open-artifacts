@@ -5,6 +5,8 @@ import {
   SLIDE_EDIT_PROPS,
   SLIDE_EDIT_TEXT_PROBE,
   SLIDE_ELEMENT_ID_RE,
+  SLIDE_FONT_RE,
+  SLIDE_FONTS_MAX,
   SLIDE_INSERT_TEXT,
   type SlideBox,
   type SlideEditDecl,
@@ -617,12 +619,42 @@ export function createSlideEdit(
 
   // ------------------------------------------------------ insert and delete
 
+  const textsOn = (p: HTMLElement) =>
+    Array.from(p.querySelectorAll("*")).filter(
+      (el) => kindOf(el) === "text" && isObject(el, p),
+    );
+  /**
+   * The slide's own typeface. New text sits beside the styled content, so it
+   * does not inherit it. An empty slide's comes from its content element.
+   */
+  const fontFor = (p: HTMLElement): string => {
+    const texts = textsOn(p);
+    const from =
+      texts.find((el) => /^h[1-3]$/i.test(el.localName)) ??
+      texts[0] ??
+      p.firstElementChild ??
+      p;
+    const names: string[] = [];
+    let room = SLIDE_FONTS_MAX - ", sans-serif".length;
+    for (const raw of css(from).fontFamily.split(",").slice(0, 9)) {
+      const name = raw.trim().replace(/^'(.*)'$/, '"$1"');
+      room -= name.length + 2;
+      if (room < 0) break;
+      if (SLIDE_FONT_RE.test(name)) names.push(name);
+    }
+    if (
+      !/^(?:sans-serif|serif|monospace|cursive|fantasy|system-ui|ui-.+)$/.test(
+        names.at(-1) ?? "",
+      )
+    )
+      names.push("sans-serif");
+    return names.join(", ");
+  };
   const inkFor = (p: HTMLElement): string => {
-    for (const el of Array.from(p.querySelectorAll("*")))
-      if (kindOf(el) === "text" && isObject(el, p)) {
-        const c = colorOf(el);
-        if (c) return c;
-      }
+    for (const el of textsOn(p)) {
+      const c = colorOf(el);
+      if (c) return c;
+    }
     // An empty slide: dark or light ink, whichever reads on its background.
     let bg: string | null = null;
     for (let el: Element | null = p; el && !bg; el = el.parentElement)
@@ -645,7 +677,10 @@ export function createSlideEdit(
     const extra: SlideEditDecl[] = [];
     if (kind === "text") {
       el.textContent = SLIDE_INSERT_TEXT;
-      extra.push({ prop: "color", value: inkFor(p) });
+      extra.push(
+        { prop: "color", value: inkFor(p) },
+        { prop: "font-family", value: fontFor(p) },
+      );
     }
     let top = 0;
     for (const child of Array.from(p.children)) {

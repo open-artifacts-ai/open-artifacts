@@ -31,12 +31,28 @@ it("lets a frame propose only the few plain styles an object change needs (#5257
     ["background-image", "none"],
     ["position", "fixed"],
     ["width", "10px; background: red"],
+    ["font-family", "Arial; color: red"],
+    ["font-family", "url(https://evil.example/f)"],
+    ["font-family", 'Arial, "x\\", serif'],
+    ["font-family", "Arial, 'Times'"],
+    ["font-family", "Arial,"],
+    ["font-family", "var(--x)"],
+    ["font-family", ""],
     ["constructor", "x"],
     ["__proto__", "x"],
   ])
     expect(SlideEditDeclSchema.safeParse({ prop, value }).success, prop).toBe(
       false,
     );
+  for (const value of [
+    "Arial, sans-serif",
+    '-apple-system, "Segoe UI", Noto Sans, ui-sans-serif, sans-serif',
+    '"Source Han Sans 源ノ角ゴシック", serif',
+  ])
+    expect(
+      SlideEditDeclSchema.safeParse({ prop: "font-family", value }).success,
+      value,
+    ).toBe(true);
   expect(change({ decls: [{ prop: "color", value: "red" }] })).toBeNull();
   // An unknown top-level key is dropped, one inside the target refuses it all.
   expect(change({ extra: 1 })).not.toHaveProperty("extra");
@@ -77,4 +93,7 @@ it("places a new object where the design does, on a deck of any size", () => {
     "border-radius": "50%",
   });
   expect(at(1920, 1080)).toMatchObject({ left: "740px", width: "440px" });
+  // A frame that measured nothing yet still gets a place on the slide.
+  expect(at(0, 0)).toEqual(at(960, 540));
+  expect(at(Number.NaN, 540)).toEqual(at(960, 540));
 });

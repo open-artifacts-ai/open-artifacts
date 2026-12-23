@@ -1770,8 +1770,21 @@ function Viewer({
     slideThumbs.onMessage(m);
   };
   const discardSlideChange = useCallback(() => {
-    void slidesEditor.discardUnsaved().then(reloadSlideFrame);
-  }, [slidesEditor.discardUnsaved, reloadSlideFrame]);
+    const was = slidesEditor.latest().html;
+    const back = slidesEditor.discardUnsaved();
+    const { html } = slidesEditor.latest();
+    slideObjects.discarded(was, html);
+    void back.then(() => {
+      const now = slidesEditor.latest().html;
+      if (now !== html) slideObjects.discarded(html, null);
+      reloadSlideFrame();
+    });
+  }, [
+    slidesEditor.discardUnsaved,
+    slidesEditor.latest,
+    slideObjects.discarded,
+    reloadSlideFrame,
+  ]);
 
   const selectedCanvasElement = useMemo(
     () =>

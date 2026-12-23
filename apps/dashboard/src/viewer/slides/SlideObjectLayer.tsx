@@ -3,6 +3,7 @@ import {
   SLIDE_EDIT_MIN,
   type SlideEditObject,
 } from "@oa/shared";
+import { Undo2 } from "lucide-react";
 import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
@@ -33,6 +34,8 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowDown: [0, 1],
 };
 const PHONE = "(max-width: 600px)";
+/** The largest position or size the slide frame accepts. */
+const FAR = 100_000;
 
 interface Drag {
   id: number;
@@ -91,10 +94,12 @@ function Tool({
 function Pair({
   names,
   values,
+  min,
   onApply,
 }: {
   names: readonly [string, string];
   values: readonly [number, number];
+  min: number;
   onApply: (a: number, b: number) => void;
 }) {
   const [a, setA] = useState(String(values[0]));
@@ -109,7 +114,8 @@ function Pair({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (ok) onApply(x, y);
+        const fit = (v: number) => Math.max(min, Math.min(FAR, v));
+        if (ok) onApply(fit(x), fit(y));
       }}
     >
       {[[names[0], a, setA] as const, [names[1], b, setB] as const].map(
@@ -197,6 +203,7 @@ export function SlideObjectLayer({
     typing,
     canEdit,
     busy,
+    canUndo,
     select,
     preview,
     commit,
@@ -212,6 +219,7 @@ export function SlideObjectLayer({
   const surface = useRef<HTMLDivElement>(null);
   const outline = useRef<HTMLDivElement>(null);
   const menuEl = useRef<HTMLDivElement>(null);
+  const toolsEl = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<Menu>(null);
   const [dragging, setDragging] = useState(false);
   const drag = useRef<Drag | null>(null);
@@ -228,11 +236,53 @@ export function SlideObjectLayer({
     if (menu) menuEl.current?.querySelector<HTMLElement>("button")?.focus();
   }, [menu]);
 
+  /** A menu or button about to go away hands the keyboard on, so it is never lost. */
+  const focusSelection = () =>
+    (outline.current ?? surface.current)?.focus({ preventScroll: true });
+  const focusTool = (name: string) => {
+    const tool = toolsEl.current?.querySelector<HTMLElement>(
+      `[data-slide-object-tool="${name}"]:enabled`,
+    );
+    if (tool) tool.focus({ preventScroll: true });
+    else focusSelection();
+  };
+  const closeMenu = () => {
+    if (menu) focusTool(menu);
+    setMenu(null);
+  };
+  /** Undo reloads the slide: give the keyboard back to the button after it. */
+  const undoing = useRef(false);
+  const onUndo = useRef(false);
+  useEffect(() => {
+    if (!canEdit || busy || !undoing.current) return;
+    undoing.current = false;
+    const at = document.activeElement;
+    if (!at || at === document.body || at === outline.current)
+      focusTool("undo");
+    onUndo.current = true;
+  });
+  const hadSelection = useRef(false);
+  useEffect(() => {
+    if (!canEdit) return;
+    // A deleted object takes its outline and tools with it.
+    if (
+      hadSelection.current &&
+      !selectedPath &&
+      document.activeElement === document.body
+    )
+      surface.current?.focus({ preventScroll: true });
+    hadSelection.current = !!selectedPath;
+  }, [selectedPath, canEdit]);
+
   // A newly selected object, and one whose text was just typed, takes the
   // keyboard, unless it is busy somewhere else on the page.
   useLayoutEffect(() => {
     if (!selectedPath || typing) return;
     const at = document.activeElement;
+    // What Undo put back is selected again, but the keyboard stays on Undo.
+    const stay = onUndo.current && !!at?.closest(".undo");
+    onUndo.current = false;
+    if (stay) return;
     if (
       !at ||
       at === document.body ||
@@ -245,7 +295,8 @@ export function SlideObjectLayer({
   const point = (e: { clientX: number; clientY: number }) => {
     const r = surface.current?.getBoundingClientRect();
     if (!r) return { x: 0, y: 0 };
-    const k = iframe?.offsetWidth ? r.width / iframe.offsetWidth : 1;
+    const k =
+      iframe?.offsetWidth && r.width > 0 ? r.width / iframe.offsetWidth : 1;
     return { x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k };
   };
   /** Screen pixels per slide pixel. */
@@ -278,10 +329,18 @@ export function SlideObjectLayer({
     if (endDrag()?.changed) cancel();
   }, [endDrag, cancel]);
 
+  // The slide can stop being editable under a drag, with no pointer event to say so.
+  const editable = canEdit && !typing && state !== null;
+  useEffect(() => {
+    if (!editable) cancelDrag();
+  }, [editable, cancelDrag]);
+  useEffect(() => () => void endDrag(), [endDrag]);
+
   const onPointerDown = (e: ReactPointerEvent) => {
     if (!canEdit || typing || busy || e.button !== 0 || drag.current) return;
     e.preventDefault();
     setMenu(null);
+    onUndo.current = false;
     surface.current?.setPointerCapture?.(e.pointerId);
     const at = point(e);
     const corner = ((e.target as HTMLElement).closest?.<HTMLElement>(
@@ -366,15 +425,13 @@ export function SlideObjectLayer({
     const field = !!t?.closest("input, textarea, select, [contenteditable]");
     if (e.key === "Escape") {
       if (drag.current) cancelDrag();
-      else if (menu) {
-        setMenu(null);
-        outline.current?.focus({ preventScroll: true });
-      } else if (selected) void select(null);
+      else if (menu) closeMenu();
+      else if (selected) void select(null);
       else return;
       e.preventDefault();
       return;
     }
-    if (field) return;
+    if (field || busy) return;
     if (
       (e.metaKey || e.ctrlKey) &&
       !e.shiftKey &&
@@ -427,6 +484,7 @@ export function SlideObjectLayer({
     <>
       {canEdit && (
         <div
+          ref={toolsEl}
           className="oa-slide-tools"
           role="toolbar"
           aria-label="Slide objects"
@@ -440,12 +498,28 @@ export function SlideObjectLayer({
           ) : (
             <>
               <Tool
+                label="Undo"
+                className="undo"
+                disabled={busy || !canUndo}
+                onClick={() => {
+                  undoing.current = true;
+                  setMenu(null);
+                  void undo();
+                }}
+                data-slide-object-tool="undo"
+              >
+                <Undo2 className="size-4" aria-hidden="true" />
+              </Tool>
+              <i aria-hidden="true" />
+              <Tool
                 label="T Text"
                 tip="Insert text"
                 disabled={busy}
                 onClick={() => add("text")}
                 data-slide-object-tool="text"
-              />
+              >
+                T<span className="more"> Text</span>
+              </Tool>
               <Tool
                 label="Shape"
                 tip="Insert shape"
@@ -470,18 +544,21 @@ export function SlideObjectLayer({
                     disabled={busy || !selected.can.move}
                     aria-expanded={menu === "move"}
                     onClick={() => toggle("move")}
+                    data-slide-object-tool="move"
                   />
                   <Tool
                     label="Size"
                     disabled={busy || !selected.can.size}
                     aria-expanded={menu === "size"}
                     onClick={() => toggle("size")}
+                    data-slide-object-tool="size"
                   />
                   <Tool
                     label="Color"
                     disabled={busy || !selected.can.color}
                     aria-expanded={menu === "color"}
                     onClick={() => toggle("color")}
+                    data-slide-object-tool="color"
                   />
                   <Tool
                     label="Delete"
@@ -515,6 +592,7 @@ export function SlideObjectLayer({
             <ColorMenu
               color={selected.color}
               onPick={(color) => {
+                focusSelection();
                 setMenu(null);
                 void apply({ op: "color", color });
               }}
@@ -524,7 +602,9 @@ export function SlideObjectLayer({
             <Pair
               names={["X", "Y"]}
               values={[deckBox.x, deckBox.y]}
+              min={-FAR}
               onApply={(x, y) => {
+                focusSelection();
                 setMenu(null);
                 void apply({ op: "move", x, y });
               }}
@@ -534,7 +614,9 @@ export function SlideObjectLayer({
             <Pair
               names={["W", "H"]}
               values={[deckBox.w, deckBox.h]}
+              min={0}
               onApply={(w, h) => {
+                focusSelection();
                 setMenu(null);
                 void apply({
                   op: "size",
@@ -545,7 +627,7 @@ export function SlideObjectLayer({
               }}
             />
           )}
-          <Tool label="Close" onClick={() => setMenu(null)} />
+          <Tool label="Close" onClick={closeMenu} />
           {menu === "move" &&
             (
               [

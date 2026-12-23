@@ -203,6 +203,9 @@ export function useSlidesEditor({
   const notesLoadedRef = useRef<boolean>(notesLoaded);
   notesLoadedRef.current = notesLoaded;
   const baseNotesHashRef = useRef<string | null>(null);
+  /** #5257: the notes as last saved, and what was typed into them since. */
+  const baseNotesRef = useRef<PresenterNotes>({});
+  const typedNotesRef = useRef<Map<string, string>>(new Map());
   const loadedRef = useRef(loadedMap);
 
   const sessionIdRef = useRef<string>(`sle-${newNonce()}`);
@@ -284,6 +287,7 @@ export function useSlidesEditor({
     debounceTimerRef.current = undefined;
     dirtyFilesRef.current.clear();
     dirtyNotesRef.current = false;
+    typedNotesRef.current.clear();
     pendingTargetSlideRef.current = undefined;
     skipHashCheckRef.current = false;
     expectedVersionRef.current = enabled
@@ -331,6 +335,7 @@ export function useSlidesEditor({
       debounceTimerRef.current = undefined;
       dirtyFilesRef.current.clear();
       dirtyNotesRef.current = false;
+      typedNotesRef.current.clear();
       notesLoadedRef.current = false;
       baseNotesHashRef.current = null;
       setDeck(null);
@@ -428,6 +433,8 @@ export function useSlidesEditor({
             )
               return;
             notesRef.current = res.notes;
+            baseNotesRef.current = res.notes;
+            typedNotesRef.current.clear();
             setNotes(res.notes);
             notesLoadedRef.current = true;
             setNotesLoaded(true);
@@ -553,6 +560,7 @@ export function useSlidesEditor({
         }
       });
 
+      baseNotesRef.current = res.presenterNotes;
       const notesHash = await sha256NotesHex(res.presenterNotes);
       if (sessionGenRef.current !== gen) return true;
       baseNotesHashRef.current = notesHash;
@@ -568,6 +576,7 @@ export function useSlidesEditor({
         currentNotesJson === canonicalPresenterNotesJson(notesSnapshot)
       ) {
         dirtyNotesRef.current = false;
+        typedNotesRef.current.clear();
       }
       if (notesUnchanged && !dirtyNotesRef.current) {
         notesRef.current = res.presenterNotes;
@@ -1092,6 +1101,7 @@ export function useSlidesEditor({
       notesRef.current = nextNotes;
       setNotes(nextNotes);
       dirtyNotesRef.current = true;
+      typedNotesRef.current.set(slideId, text);
       setError((prev) => (prev?.kind === "error" ? null : prev));
       onNotesChangedRef.current?.(nextNotes);
       scheduleAutosave();
@@ -1240,6 +1250,7 @@ export function useSlidesEditor({
     clearTimeout(debounceTimerRef.current);
     dirtyFilesRef.current.clear();
     dirtyNotesRef.current = false;
+    typedNotesRef.current.clear();
     setError(null);
     onReloadLatestRef.current?.(targetVer);
   }, [error]);
@@ -1372,17 +1383,89 @@ export function useSlidesEditor({
     if (pending) await pending;
   }, []);
 
-  /** Drop unsaved slide changes and go back to the last saved deck (#5257). */
+  /**
+   * Drop unsaved slide changes and go back to the last saved deck (#5257). It is
+   * put back at once from what is already here, so it works offline too.
+   * Speaker notes typed meanwhile are not part of the slide change: they stay,
+   * and are still saved.
+   */
   const discardUnsaved = useCallback(async (): Promise<void> => {
+    const saved = (path: string) => {
+      const item = loadedRef.current.get(path);
+      return item?.status === "ready" ? item.baseText : null;
+    };
+    const html = saved(entryPath);
+    let manifest: SlidesManifest | null = null;
+    try {
+      manifest = SlidesManifestSchema.parse(
+        JSON.parse(saved(SLIDES_MANIFEST_PATH) ?? "null"),
+      );
+    } catch {
+      // Only the server has it.
+    }
     localRevRef.current += 1;
     manifestRevRef.current += 1;
     htmlRevRef.current += 1;
     clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = undefined;
+    const dropped = new Map(dirtyFilesRef.current);
     dirtyFilesRef.current.clear();
     pendingTargetSlideRef.current = undefined;
-    setError(null);
+    outdateFrame();
+
+    if (notesLoadedRef.current && dirtyNotesRef.current) {
+      const next: PresenterNotes = { ...baseNotesRef.current };
+      for (const [id, text] of typedNotesRef.current) {
+        if (manifest && !manifest.slides.some((s) => s.id === id)) continue;
+        if (text.length > 0) next[id] = text;
+        else delete next[id];
+      }
+      notesRevRef.current += 1;
+      notesRef.current = next;
+      setNotes(next);
+      onNotesChangedRef.current?.(next);
+      dirtyNotesRef.current =
+        canonicalPresenterNotesJson(next) !==
+        canonicalPresenterNotesJson(baseNotesRef.current);
+    }
+
+    const here = html !== null && manifest !== null;
+    if (here) {
+      deckRef.current = manifest;
+      setDeck(manifest);
+      deckHtmlRef.current = html;
+      setDeckHtml(html);
+      updateLoaded((next) => {
+        for (const [path, item] of next)
+          if (item.status === "ready" && item.text !== item.baseText)
+            next.set(path, { ...item, text: item.baseText });
+      });
+      setHasLocalSourceEdits(false);
+      setError(null);
+    }
+    const before = loadedRef.current.get(entryPath);
     await syncAfterExternalSave(expectedVersionRef.current);
-  }, [syncAfterExternalSave]);
+    if (!here) {
+      // Nothing to go back to and the server did not answer: keep the change,
+      // and the message with its Retry.
+      if (loadedRef.current.get(entryPath) === before)
+        dirtyFilesRef.current = dropped;
+      else setError(null);
+    }
+    if (dirtyNotesRef.current) scheduleAutosave();
+  }, [
+    entryPath,
+    syncAfterExternalSave,
+    updateLoaded,
+    outdateFrame,
+    scheduleAutosave,
+  ]);
+
+  /** The deck as it is now, before React has rendered it. */
+  const latest = useCallback(
+    () => ({ deck: deckRef.current, html: deckHtmlRef.current }),
+    [],
+  );
 
   const canEditCanvas = useMemo(
     () =>
@@ -1423,6 +1506,7 @@ export function useSlidesEditor({
     syncAfterExternalSave,
     waitForExternalSync,
     discardUnsaved,
+    latest,
     frameRev,
     flush,
     retry,
