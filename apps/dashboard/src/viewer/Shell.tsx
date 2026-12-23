@@ -165,9 +165,15 @@ import {
   linkHost,
 } from "./navigate";
 import { OlderBanner } from "./OlderBanner";
+import { PermissionPrompt } from "./PermissionPrompt";
 import { DesignProperties } from "./panels/DesignProperties";
 import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
+import {
+  type PermissionStatus,
+  requestedPermissions as requestedPermissionKeys,
+  usePermissionPrompt,
+} from "./permissionRequests";
 import { ViewerPresence } from "./presence/ViewerPresence";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
@@ -2055,6 +2061,45 @@ function Viewer({
   const noteUse = useCallback((cap: keyof Capabilities) => {
     setUsedCaps((prev) => (prev.has(cap) ? prev : new Set(prev).add(cap)));
   }, []);
+  // #5710 (DoR KM84VGVaxBGjbJgC v3): what this page asked for and still can't
+  // do. Only people who can change the page's permissions, on a live page of
+  // their own code, see it. The count follows the server's capabilities, so
+  // an unsaved edit never clears it.
+  const memoryLocked =
+    useFlag("memory.enabled") && Boolean(artifact.folderSealed);
+  const agentOwner =
+    useFlag("artifacts.agent_actions") && !!meId && meId === artifact.owner.id;
+  const permissionCue =
+    useFlag("viewer.permission_requests") &&
+    topNavV2 &&
+    !chromeless &&
+    authed &&
+    role !== "guest" &&
+    can.setVisibility &&
+    !readOnly &&
+    gone === null &&
+    !memoryLocked &&
+    fmt === "html" &&
+    confirmed.format === "html";
+  const requestedPermissions = useMemo(
+    () =>
+      permissionCue
+        ? requestedPermissionKeys(usedCaps, confirmed.capabilities, {
+            agent: agentOwner,
+          })
+        : [],
+    [permissionCue, usedCaps, confirmed.capabilities, agentOwner],
+  );
+  const permissionPrompt = usePermissionPrompt(requestedPermissions);
+  const [permissionReview, setPermissionReview] = useState(0);
+  const [permissionStatus, setPermissionStatus] =
+    useState<PermissionStatus | null>(null);
+  const reviewReturn = useRef(false);
+  const reviewPermissions = useCallback((fromPrompt?: boolean) => {
+    reviewReturn.current = fromPrompt ?? reviewReturn.current;
+    setPermissionReview((n) => n + 1);
+    setShareOpen(true);
+  }, []);
   // Fixed at mount: a swap shows this layer on load, before its hello.
   const restore = useRef(restoreScroll);
   // Register before the native effect so frames.current.get(version) never misses on cache hits.
@@ -3451,9 +3496,31 @@ function Viewer({
                     shareOpen={shown && (shareOpen || shareLink)}
                     onShare={(open) => {
                       setShareOpen(open);
+                      if (!open) setPermissionReview(0);
+                      else reviewReturn.current = false;
                       if (!open && shareLink) setPanel(false);
                     }}
                     usedCaps={usedCaps}
+                    permissions={
+                      permissionCue
+                        ? {
+                            requested: requestedPermissions,
+                            review: permissionReview,
+                            onReview: () => reviewPermissions(),
+                            status: permissionStatus,
+                            onStatus: setPermissionStatus,
+                            returnFocus: () => {
+                              const back =
+                                reviewReturn.current &&
+                                rootRef.current?.querySelector<HTMLElement>(
+                                  "[data-permission-review]",
+                                );
+                              reviewReturn.current = false;
+                              return back || null;
+                            },
+                          }
+                        : undefined
+                    }
                     onInfo={() => setPanel(true, "details")}
                     filesOpen={panelOpen && tab === "attachments"}
                     onLatest={onLatest}
@@ -3539,6 +3606,24 @@ function Viewer({
                         : undefined
                     }
                   />
+                  {permissionCue && (
+                    <PermissionPrompt
+                      requested={requestedPermissions}
+                      visible={permissionPrompt.visible}
+                      status={permissionStatus}
+                      shareOpen={shown && (shareOpen || shareLink)}
+                      onReview={() => reviewPermissions(true)}
+                      onDismiss={() => {
+                        // Share keeps the dot; focus goes back to it.
+                        rootRef.current
+                          ?.querySelector<HTMLElement>("[data-share-trigger]")
+                          ?.focus();
+                        setPermissionStatus(null);
+                        permissionPrompt.dismiss();
+                      }}
+                      onClearStatus={() => setPermissionStatus(null)}
+                    />
+                  )}
                 </>
               ) : (
                 <>

@@ -906,6 +906,10 @@ export function createBridge(opts: BridgeOptions) {
       return fail(m.id, "rate_limited", "Too many concurrent calls");
     const agent = METHOD_CAPABILITY[method] === "agent";
     if (agent && !agentEnabled()) {
+      // #5710: a page trying to send a request asks for Agent actions. A status
+      // or history check is only a look, so it is not a request.
+      if (method === "agent.request" && artifact.capabilities.agent !== true)
+        opts.onCapability?.("agent");
       if (method === "agent.status") return ok(m.id, AGENT_UNAVAILABLE);
       if (method === "agent.recent") return ok(m.id, []);
       return fail(m.id, "capability_denied", "Agent actions unavailable");

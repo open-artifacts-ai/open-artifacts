@@ -57,6 +57,7 @@ describe("runtime flag registry (#3947)", () => {
       "mobile.native_triage",
       "mobile.native_actions",
       "viewer.top_nav_v2",
+      "viewer.permission_requests",
       "app.command_palette",
       "app.stale_tab_reload",
       "billing.referral_invites",

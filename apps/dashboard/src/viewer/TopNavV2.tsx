@@ -78,6 +78,11 @@ import { type EmbeddedViewer, NavigateInTray } from "./EmbeddedViewer";
 import { InboxReturn } from "./InboxReturn";
 import { PenIcon } from "./InlineEditBanner";
 import { ACCESS, Share } from "./panels/Share";
+import {
+  type PermissionRequestsUi,
+  permissionsRequestedLabel,
+} from "./permissionRequests";
+import "./permissionRequests.css";
 import "./topNavV2.css";
 import {
   PublisherLine,
@@ -112,6 +117,7 @@ export function TopNavV2({
   shareOpen,
   onShare,
   usedCaps,
+  permissions,
   viewer,
   onLatest,
   onInfo,
@@ -168,6 +174,11 @@ export function TopNavV2({
   shareOpen?: boolean;
   onShare: (open: boolean) => void;
   usedCaps?: ReadonlySet<keyof Capabilities>;
+  /** #5710: present only while viewer.permission_requests is on and this person can change the switches. */
+  permissions?: PermissionRequestsUi & {
+    /** Where focus goes when Share closes after Review (the prompt's button, while it is still there). */
+    returnFocus?: () => HTMLElement | null;
+  };
   viewer?: { name: string | null; email: string } | null;
   onLatest?: () => void;
   onInfo?: () => void;
@@ -212,6 +223,8 @@ export function TopNavV2({
   const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
   const canManageShare =
     authed && !outsider && (can.share || can.setVisibility || isMemoryLocked);
+  const requestCount =
+    canManageShare && permissions ? permissions.requested.length : 0;
   const canDelete = authed && can.delete;
   const canCreate =
     authed &&
@@ -690,10 +703,15 @@ export function TopNavV2({
             <button
               type="button"
               className="vbtn share-calm"
-              aria-label="Share"
+              aria-label={
+                requestCount
+                  ? `Share, ${permissionsRequestedLabel(requestCount)}`
+                  : "Share"
+              }
               title="Share"
               disabled={gone}
               data-memory-share-locked-btn={isMemoryLocked ? "" : undefined}
+              data-share-trigger=""
             >
               <svg
                 aria-hidden="true"
@@ -710,6 +728,9 @@ export function TopNavV2({
                   strokeLinejoin="round"
                 />
               </svg>
+              {requestCount > 0 && (
+                <span className="oa-perm-dot" aria-hidden="true" />
+              )}
             </button>
           </PopoverTrigger>
           <PopoverContent
@@ -719,6 +740,23 @@ export function TopNavV2({
             alignOffset={phone ? -27 : -70}
             collisionPadding={10}
             className="oa-nav-share"
+            onOpenAutoFocus={(e) => {
+              // Review lands on the first requested switch, set by Share.
+              if (permissions?.review) e.preventDefault();
+            }}
+            onInteractOutside={(e) => {
+              // Review and Dismiss in the prompt are not a click away.
+              if (
+                (e.target as Element | null)?.closest?.("[data-permission-cue]")
+              )
+                e.preventDefault();
+            }}
+            onCloseAutoFocus={(e) => {
+              const back = permissions?.returnFocus?.();
+              if (!back) return;
+              e.preventDefault();
+              back.focus();
+            }}
           >
             <div className="flex items-center justify-between gap-2">
               <strong className="truncate text-[13.5px]">
@@ -736,6 +774,7 @@ export function TopNavV2({
                 artifact,
                 org,
                 usedCaps,
+                permissions,
                 canManageShare,
                 isMemoryLocked,
                 copyLink,
@@ -1167,6 +1206,7 @@ function ShareActions({
   artifact,
   org,
   usedCaps,
+  permissions,
   canManageShare,
   isMemoryLocked,
   copyLink,
@@ -1174,11 +1214,31 @@ function ShareActions({
   artifact: ArtifactSummary;
   org: string;
   usedCaps?: ReadonlySet<keyof Capabilities>;
+  permissions?: PermissionRequestsUi;
   canManageShare: boolean;
   isMemoryLocked: boolean;
   copyLink: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const review = permissions?.review ?? 0;
+  const [expanded, setExpanded] = useState(review > 0);
+  // Review opens the whole access menu, where the switches are.
+  useEffect(() => {
+    if (review > 0) setExpanded(true);
+  }, [review]);
+  // A request that arrives while Share is open opens the access menu in
+  // place, unless an invite address is being typed.
+  const requests = permissions?.requested.length ?? 0;
+  const seenRequests = useRef(requests);
+  useEffect(() => {
+    const first = requests > 0 && seenRequests.current === 0;
+    seenRequests.current = requests;
+    if (!first) return;
+    const at = document.activeElement;
+    const typing =
+      at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement;
+    if (!typing) setExpanded(true);
+  }, [requests]);
+  const full = expanded || review > 0;
   const [label, description] = ACCESS(artifact.visibility, org, artifact.space);
   const summary = (
     <>
@@ -1206,8 +1266,23 @@ function ShareActions({
       ) : (
         <div className="access-summary">{summary}</div>
       )}
+      {canManageShare && !full && permissions?.requested.length ? (
+        <button
+          type="button"
+          className="oa-perm-link"
+          onClick={permissions.onReview}
+        >
+          <b>{permissionsRequestedLabel(permissions.requested.length)}</b>
+          <span>Review ›</span>
+        </button>
+      ) : null}
       {canManageShare && (
-        <Share artifact={artifact} usedCaps={usedCaps} compact={!expanded} />
+        <Share
+          artifact={artifact}
+          usedCaps={usedCaps}
+          permissions={permissions}
+          compact={!full}
+        />
       )}
       {!canManageShare && (
         <button type="button" className="vbtn self-start" onClick={copyLink}>
