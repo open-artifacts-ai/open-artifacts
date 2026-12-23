@@ -1,11 +1,12 @@
-// #5710 (DoR KM84VGVaxBGjbJgC v3). Run on the real server with
-//   OA_E2E_FLAG_OVERRIDES=viewer.top_nav_v2=true,share.panel_v2=true            (flag off)
-//   OA_E2E_FLAG_OVERRIDES=viewer.top_nav_v2=true,share.panel_v2=true,viewer.permission_requests=true  (flag on)
-// self-hosted (playwright.real.config.ts) and hosted (playwright.hosted.config.ts).
+// #5710 (DoR KM84VGVaxBGjbJgC v3). Run on the real server, self-hosted and
+// hosted (OA_E2E_HOSTED=1). The flags are client-only, so each page gets them
+// on its own /me: CI's shared server runs without them and stays that way for
+// the other specs. Flag off is the mock and unit suites' to prove.
 // No sleeps: locators and expectations only. Shots go to the test's output dir.
 import {
   type Me,
   R,
+  type RuntimeFlags,
   VIEWER_PERMISSION_REQUESTS_FLAG,
   viewerPath,
 } from "@oa/shared";
@@ -19,11 +20,6 @@ import {
   test,
   uniq,
 } from "./fixtures";
-
-const on =
-  process.env.OA_E2E_FLAG_OVERRIDES?.split(",").includes(
-    `${VIEWER_PERMISSION_REQUESTS_FLAG}=true`,
-  ) ?? false;
 
 // Each button makes the call a real page makes. Nothing is called on load, so
 // the toolbar can be shot with no requests.
@@ -60,11 +56,25 @@ const SIZES = [
   { name: "phone", width: 390, height: 844 },
 ] as const;
 
-async function mode(page: Page) {
+/** Turns the feature on for this page only, over the server's own /me. */
+async function mode(page: Page, extra: Partial<RuntimeFlags> = {}) {
+  await page.route(`**${R.me}`, async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const me: Me = await response.json();
+    Object.assign(
+      me.flags,
+      {
+        "viewer.top_nav_v2": true,
+        "share.panel_v2": true,
+        [VIEWER_PERMISSION_REQUESTS_FLAG]: true,
+      },
+      extra,
+    );
+    await route.fulfill({ response, json: me });
+  });
   const me: Me = await (await page.request.get(R.me)).json();
   expect(!!me.instance.hosted).toBe(process.env.OA_E2E_HOSTED === "1");
-  expect(me.flags[VIEWER_PERMISSION_REQUESTS_FLAG]).toBe(on);
-  expect(me.flags["viewer.top_nav_v2"]).toBe(true);
   return me.instance.hosted ? "hosted" : "self";
 }
 
@@ -106,7 +116,6 @@ test("a page asks for shared data and viewer identity: prompt, dot, Review, expl
   page,
   member,
 }) => {
-  test.skip(!on, "needs viewer.permission_requests");
   const m = await mode(page);
   const { id } = await publishViaApi(member.pat, {
     title: "Launch checklist",
@@ -226,7 +235,6 @@ test("someone who can't change permissions sees no prompt and no dot", async ({
   page,
   member,
 }) => {
-  test.skip(!on, "needs viewer.permission_requests");
   await mode(page);
   const { id } = await publishViaApi(member.pat, {
     title: "Launch checklist",
@@ -246,6 +254,7 @@ test("someone who can't change permissions sees no prompt and no dot", async ({
   const ctx = await browser.newContext({ baseURL: APP });
   const other = await ctx.newPage();
   await loginAs(other, reader, "member");
+  await mode(other);
   await other.goto(viewerPath(id));
   const frame = await readyFrame(other);
   await frame.getByRole("button", { name: "Save a vote" }).click();
@@ -258,17 +267,11 @@ test("someone who can't change permissions sees no prompt and no dot", async ({
   await ctx.close();
 });
 
-const agentOn =
-  process.env.OA_E2E_FLAG_OVERRIDES?.split(",").includes(
-    "artifacts.agent_actions=true",
-  ) ?? false;
-
 for (const size of SIZES) {
   test(`Review brings the identity switch and its warning into the menu (${size.name})`, async ({
     page,
     member,
   }) => {
-    test.skip(!on, "needs viewer.permission_requests");
     await mode(page);
     await page.setViewportSize(size);
     const { id } = await publishViaApi(member.pat, {
@@ -315,7 +318,6 @@ for (const status of [500, 200]) {
     page,
     member,
   }) => {
-    test.skip(!on, "needs viewer.permission_requests");
     await mode(page);
     await page.setViewportSize({ width: 390, height: 844 });
     const { id } = await publishViaApi(member.pat, {
@@ -364,11 +366,7 @@ test("the page API's agent.request is the third request and still rejects", asyn
   page,
   member,
 }) => {
-  test.skip(
-    !on || !agentOn,
-    "needs viewer.permission_requests and artifacts.agent_actions",
-  );
-  await mode(page);
+  await mode(page, { "artifacts.agent_actions": true });
   const { id } = await publishViaApi(member.pat, {
     title: "Launch checklist",
     format: "html",
