@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.632.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.632.0...v0.632.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **agent-actions:** complete reply and data runs on the agent's comment or data write ([#5715](https://github.com/open-artifacts-ai/open-artifacts/issues/5715)) ([#5732](https://github.com/open-artifacts-ai/open-artifacts/issues/5732)) ([56ce017](https://github.com/open-artifacts-ai/open-artifacts/commit/56ce017b4a9003f0bdded08b04572ad96888610e))
+
 ## [0.632.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.631.0...v0.632.0) (2026-12-23)
 
 
