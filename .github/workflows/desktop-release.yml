@@ -1,4 +1,4 @@
-name: Desktop Release (Signed .dmg & .exe)
+name: Desktop Release (.dmg & .exe)
 
 on:
   workflow_dispatch:
@@ -18,6 +18,10 @@ on:
         default: true
       require_win_signing:
         description: "Require Authenticode signing (always required for publishing)"
+        type: boolean
+        default: false
+      allow_unsigned:
+        description: "Preview only: publish installers for a platform whose signing credentials are absent, labeled as an unsigned preview. Complete credentials still sign, and partial credentials still fail."
         type: boolean
         default: false
 
@@ -56,8 +60,8 @@ jobs:
       - name: Select signing credentials before building
         id: signing
         env:
-          REQUIRE_MAC: ${{ inputs.require_mac_signing || inputs.publish }}
-          REQUIRE_WIN: ${{ inputs.require_win_signing || inputs.publish }}
+          REQUIRE_MAC: ${{ !inputs.allow_unsigned && (inputs.require_mac_signing || inputs.publish) }}
+          REQUIRE_WIN: ${{ !inputs.allow_unsigned && (inputs.require_win_signing || inputs.publish) }}
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -847,4 +851,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
+          MAC_SIGNED: ${{ needs.prepare.outputs.mac }}
+          WIN_SIGNED: ${{ needs.prepare.outputs.win_mode != 'none' }}
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
         run: node apps/desktop/scripts/desktop-release.mjs --publish
+
+  # The landing site is static and reads desktop-stable at build time. Re-run
+  # the existing landing deploy for the newest stable release so the download
+  # page shows the new installers. No secrets and no environment here: this job
+  # only asks release-please.yml to run, and that workflow verifies the tag.
+  refresh-landing:
+    if: inputs.publish == true
+    needs: [publish-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - name: Redeploy the landing site for the newest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=$(bash scripts/ci/landing-refresh-tag.sh)
+          if [[ -z "$tag" ]]; then
+            echo "::notice::No published stable release tag found. Landing refresh skipped."
+            exit 0
+          fi
+          # The landing site is built from the tag's own commit. An older tag
+          # would label an unsigned preview as signed, so skip it.
+          if ! gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GH_REPO/contents/packages/shared/src/desktop-release.ts?ref=$tag" \
+            | bash scripts/ci/landing-refresh-tag.sh --supports-signing; then
+            echo "::warning::Latest release $tag predates unsigned-preview labeling; not redeploying the landing site"
+            exit 0
+          fi
+          gh workflow run release-please.yml --ref main -f tag="$tag" -f landing_only=true
+          echo "Requested a landing redeploy for $tag." >> "$GITHUB_STEP_SUMMARY"

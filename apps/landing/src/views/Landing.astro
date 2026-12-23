@@ -15,13 +15,18 @@ import ThemeToggle from "../components/landing/ThemeToggle.astro";
 import Wordmark from "../components/landing/Wordmark.astro";
 import PageHead from "../components/PageHead.astro";
 import { HOME_DESCRIPTION, HOME_TITLE, OG_ALT } from "../lib/copy";
-import { landingDownloads, signup } from "../lib/landing";
+import {
+  landingDownloads,
+  landingPreviewInstallers,
+  signup,
+} from "../lib/landing";
 import { gatesFor } from "../lib/release";
 import { videos } from "../lib/videos";
 import "@oa/ui/fonts.css";
 import "../styles/landing.css";
 
 const downloads = await landingDownloads();
+const preview = await landingPreviewInstallers();
 const overview = videos.get("/");
 ---
 
@@ -32,7 +37,7 @@ const overview = videos.get("/");
       fallbacks={gatesFor("index")} ogPath="/og-home.png" ogAlt={OG_ALT} />
     <script is:inline src="/landing-init.js"></script>
   </head>
-  <body data-installers={JSON.stringify(downloads)}>
+  <body data-installers={JSON.stringify(downloads)} data-preview-installers={JSON.stringify(preview)}>
 <a class="sr" href="#main">Skip to content</a>
 
 <header class="bar" id="bar">

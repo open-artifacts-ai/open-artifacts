@@ -1,7 +1,7 @@
 import { desktopPlatform, isMac } from "../../lib/desktop-platform";
 import type { LandingDownloads } from "../../lib/landing";
 
-function prepareChooser(installers: LandingDownloads) {
+function prepareChooser(installers: LandingDownloads, preview: string[]) {
   const dialog = document.querySelector<HTMLDialogElement>("#dl-dialog");
   const list = dialog?.querySelector(".os-list");
   if (!dialog || !list) return;
@@ -16,7 +16,8 @@ function prepareChooser(installers: LandingDownloads) {
     link.dataset.installer = id;
     link.href = url;
     const suffix = document.createElement("small");
-    suffix.textContent = extension;
+    // Unsigned previews open /download/ first, so say so before the click.
+    suffix.textContent = preview.includes(id) ? "Unsigned preview" : extension;
     link.append(label, suffix);
     list.append(link);
   }
@@ -34,6 +35,9 @@ async function offerDownload() {
     document.body.dataset.installers ?? "{}",
   );
   if (!Object.keys(installers).length) return;
+  const preview: string[] = JSON.parse(
+    document.body.dataset.previewInstallers ?? "[]",
+  );
   const platform = await desktopPlatform(navigator);
   const url = platform && installers[platform];
   // MacIntel is also reported on Apple silicon. Ask instead of guessing.
@@ -41,7 +45,7 @@ async function offerDownload() {
     !platform &&
     isMac(navigator) &&
     (installers["mac-arm64"] || installers["mac-x64"])
-      ? prepareChooser(installers)
+      ? prepareChooser(installers, preview)
       : undefined;
   if (!url && !chooser) return;
   const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");

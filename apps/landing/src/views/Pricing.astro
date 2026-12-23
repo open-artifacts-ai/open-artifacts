@@ -6,12 +6,13 @@ import PlanComparison from "../components/landing/PlanComparison.astro";
 import Plans from "../components/landing/Plans.astro";
 import PricingHero from "../components/landing/PricingHero.astro";
 import PageHead from "../components/PageHead.astro";
-import { landingDownloads } from "../lib/landing";
+import { landingDownloads, landingPreviewInstallers } from "../lib/landing";
 import "@oa/ui/fonts.css";
 import "../styles/landing.css";
 import "../styles/pricing.css";
 
 const downloads = await landingDownloads();
+const preview = await landingPreviewInstallers();
 ---
 
 <!doctype html>
@@ -20,7 +21,7 @@ const downloads = await landingDownloads();
     <PageHead title="Pricing · Open Artifacts" description="Compare Solo, Team, Business and free self-hosting for Open Artifacts." />
     <script is:inline src="/landing-init.js"></script>
   </head>
-  <body data-installers={JSON.stringify(downloads)}>
+  <body data-installers={JSON.stringify(downloads)} data-preview-installers={JSON.stringify(preview)}>
     <div id="pricing">
       <a class="sr" href="#plans">Skip to plans</a>
       <main class="tiles">

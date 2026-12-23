@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, resolve } from "node:path";
 
-const dist = resolve(import.meta.dirname, "../dist");
+const defaultDist = resolve(import.meta.dirname, "../dist");
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
@@ -15,7 +15,9 @@ const TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
-export async function serveDist(): Promise<{ server: Server; base: string }> {
+export async function serveDist(
+  dist = defaultDist,
+): Promise<{ server: Server; base: string }> {
   const server = createServer((req, res) => {
     let path = join(dist, new URL(req.url ?? "/", "http://x").pathname);
     if (existsSync(path) && statSync(path).isDirectory())
