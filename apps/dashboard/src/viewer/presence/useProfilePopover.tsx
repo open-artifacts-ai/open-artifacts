@@ -19,10 +19,18 @@ type Popup<T> = {
 };
 
 /** One non-modal, keyboard-accessible surface for header and comment cards.
- * A hover can cross the gap. A tap stays open until dismissed or replaced. */
+ * A hover can cross the gap. A tap stays open until dismissed or replaced,
+ * over a clear layer: presses in the artifact's iframe never reach this
+ * document (#5688). */
 export function useProfilePopover<T>() {
   const [open, setOpen] = useState<Popup<T> | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  /** Where the pointer was over the layer. */
+  const under = useRef<{ x: number; y: number }>(undefined);
+  const track = (e: React.PointerEvent) => {
+    under.current = { x: e.clientX, y: e.clientY };
+  };
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const id = useId();
   const cancel = useCallback(() => clearTimeout(timer.current), []);
@@ -69,7 +77,9 @@ export function useProfilePopover<T>() {
       if (
         e.target instanceof Node &&
         !anchor.contains(e.target) &&
-        !box.contains(e.target)
+        !box.contains(e.target) &&
+        // The layer closes on click, once the whole press is its own.
+        e.target !== backdrop.current
       )
         close();
     };
@@ -83,6 +93,8 @@ export function useProfilePopover<T>() {
         close(true);
       }
     };
+    // Focus moving into the iframe (a preview, or a script in the artifact).
+    const blur = () => close();
     place();
     box.scrollTop = 0;
     if (open.pinned) {
@@ -105,6 +117,7 @@ export function useProfilePopover<T>() {
     document.addEventListener("focusin", outside, true);
     document.addEventListener(OPEN, another);
     window.addEventListener("keydown", key, true);
+    window.addEventListener("blur", blur);
     return () => {
       off();
       observer?.disconnect();
@@ -113,6 +126,7 @@ export function useProfilePopover<T>() {
       document.removeEventListener("focusin", outside, true);
       document.removeEventListener(OPEN, another);
       window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", blur);
     };
   }, [open, id, close]);
 
@@ -128,10 +142,26 @@ export function useProfilePopover<T>() {
         "aria-haspopup": "dialog" as const,
         "aria-controls": open ? id : undefined,
         onPointerEnter(e: React.PointerEvent<HTMLElement>) {
-          if (e.pointerType === "mouse" && hover !== undefined && !open?.pinned)
+          // Removing the layer "enters" whatever a resting mouse is over, at
+          // the spot the layer last saw it. That is not a hover.
+          const at = under.current;
+          const resting =
+            at &&
+            Math.abs(e.clientX - at.x) <= 1 &&
+            Math.abs(e.clientY - at.y) <= 1;
+          if (
+            e.pointerType === "mouse" &&
+            hover !== undefined &&
+            !open?.pinned &&
+            !resting
+          )
             show({ anchor: e.currentTarget, value: hover, pinned: false });
         },
-        onPointerLeave: leave,
+        onPointerLeave() {
+          // Gone from the trigger (not merely covered by the layer).
+          if (!open?.pinned) under.current = undefined;
+          leave();
+        },
         onClick(e: React.MouseEvent<HTMLElement>) {
           if (open?.anchor === e.currentTarget && open.pinned) close(true);
           else
@@ -148,19 +178,43 @@ export function useProfilePopover<T>() {
       if (!open) return null;
       // Stay inside the active sheet's focus scope when opened from a comment.
       return createPortal(
-        <div
-          ref={panel}
-          id={id}
-          role="dialog"
-          aria-label={name}
-          tabIndex={-1}
-          data-pointer={(open.pinned && !open.keyboard) || undefined}
-          className="oa-presence vp-panel"
-          onPointerEnter={cancel}
-          onPointerLeave={leave}
-        >
-          {children}
-        </div>,
+        <>
+          {open.pinned && (
+            <div
+              ref={backdrop}
+              aria-hidden="true"
+              className="vp-backdrop"
+              // Entered as it appears under a resting mouse, moved after that.
+              onPointerEnter={track}
+              onPointerMove={track}
+              onPointerDown={(e) => {
+                // Keeps a mouse press from moving focus. Never for touch or
+                // pen: WebKit then sends no click.
+                if (e.pointerType === "mouse") e.preventDefault();
+                e.stopPropagation();
+              }}
+              // Pointer only (Escape is the keyboard's way out). Closing on
+              // pointerdown would let a tap's click land underneath.
+              onClick={(e) => {
+                e.stopPropagation();
+                close(true);
+              }}
+            />
+          )}
+          <div
+            ref={panel}
+            id={id}
+            role="dialog"
+            aria-label={name}
+            tabIndex={-1}
+            data-pointer={(open.pinned && !open.keyboard) || undefined}
+            className="oa-presence vp-panel"
+            onPointerEnter={cancel}
+            onPointerLeave={leave}
+          >
+            {children}
+          </div>
+        </>,
         open.anchor.closest(
           'dialog[open],[role="dialog"][aria-modal="true"]',
         ) ?? document.body,

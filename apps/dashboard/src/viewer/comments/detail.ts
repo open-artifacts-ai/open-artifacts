@@ -4,7 +4,8 @@ import { scrollerOf } from "./keepScroll";
 import { onViewport, viewBottom } from "./viewport";
 
 /**
- * Open on hover and focus, toggle on tap or click, close on Escape or leaving.
+ * Open on hover and focus, toggle on tap or click, close on Escape or leaving,
+ * the window losing focus to the artifact's iframe included (#5688).
  * A touch tap toggles on its own (a second tap closes), whatever hover or focus
  * the browser fakes after it; the next keydown or mouse move (a hybrid device)
  * ends "touch", so the keyboard and the mouse open it again (#2247). Escape
@@ -35,16 +36,23 @@ export function useDetail() {
   }, [tap]);
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
+    const close = () => {
       setHover(false);
       setFocus(false);
       setTap(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", close);
+    };
   }, [open]);
   useLayoutEffect(() => {
     const t = float.current;
