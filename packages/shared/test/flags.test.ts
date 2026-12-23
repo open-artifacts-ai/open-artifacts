@@ -74,6 +74,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.guarded_authoring",
       "ai.tool_search",
       "ai.member_credits",
+      "ai.byok",
       "mcp.instance_config",
       "onboarding.context_bootstrap",
     ]);
@@ -102,6 +103,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.guarded_authoring",
     "ai.tool_search",
     "ai.member_credits",
+    "ai.byok",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {

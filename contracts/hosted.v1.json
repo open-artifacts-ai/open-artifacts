@@ -323,7 +323,8 @@
     "0129_drop_assistant_watches.sql": "non-additive",
     "0130_memory_proposals.sql": "additive-reviewed",
     "0131_connector_handoff_header.sql": "additive-reviewed",
-    "0132_drop_page_chat.sql": "non-additive"
+    "0132_drop_page_chat.sql": "non-additive",
+    "0133_ai_byok.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -686,6 +687,15 @@
     "ALL /upgrade.md": {
       "auth": "public"
     },
+    "DELETE /api/v1/ai/byok": {
+      "action": "settings.manage",
+      "auth": "org",
+      "interactive": true,
+      "refuse": "admins_only",
+      "runtimeFlags": [
+        "ai.byok"
+      ]
+    },
     "DELETE /api/v1/ai/connectors/:id": {
       "action": "mcp.connect",
       "auth": "org",
@@ -931,6 +941,15 @@
     },
     "GET /a/:id/v/:v": {
       "auth": "public"
+    },
+    "GET /api/v1/ai/byok": {
+      "action": "settings.manage",
+      "auth": "org",
+      "interactive": true,
+      "refuse": "admins_only",
+      "runtimeFlags": [
+        "ai.byok"
+      ]
     },
     "GET /api/v1/ai/connectors": {
       "action": "mcp.connect",
@@ -1758,6 +1777,24 @@
       "action": "broker.check",
       "auth": "org"
     },
+    "POST /api/v1/ai/byok/challenge": {
+      "action": "settings.manage",
+      "auth": "org",
+      "interactive": true,
+      "refuse": "admins_only",
+      "runtimeFlags": [
+        "ai.byok"
+      ]
+    },
+    "POST /api/v1/ai/byok/test": {
+      "action": "settings.manage",
+      "auth": "org",
+      "interactive": true,
+      "refuse": "admins_only",
+      "runtimeFlags": [
+        "ai.byok"
+      ]
+    },
     "POST /api/v1/ai/connectors": {
       "action": "mcp.connect",
       "auth": "org",
@@ -2550,6 +2587,15 @@
     "POST /webhooks/github": {
       "auth": "signed"
     },
+    "PUT /api/v1/ai/byok": {
+      "action": "settings.manage",
+      "auth": "org",
+      "interactive": true,
+      "refuse": "admins_only",
+      "runtimeFlags": [
+        "ai.byok"
+      ]
+    },
     "PUT /api/v1/ai/connectors/:id/assistants/:assistantKey": {
       "action": "mcp.connect",
       "auth": "org",
@@ -2728,6 +2774,10 @@
       "tier": "internal"
     },
     "ai.ask_resume": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.byok": {
       "defaultEnabled": false,
       "tier": "internal"
     },

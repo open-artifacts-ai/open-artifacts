@@ -1,5 +1,6 @@
 import {
   AGENT_ACTIONS_FLAG,
+  AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
   AnswerBodySchema,
   CONTEXT_BOOTSTRAP_FLAG,
@@ -152,6 +153,7 @@ export async function enforce(
         !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
         !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
+        !reqFlags.includes(AI_BYOK_FLAG) &&
         !reqFlags.includes(HOSTED_AI_FLAG),
     });
     for (const flagKey of reqFlags) {
@@ -312,6 +314,7 @@ export const enforcePolicy = (
           !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
           !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
+          !reqFlags.includes(AI_BYOK_FLAG) &&
           !reqFlags.includes(HOSTED_AI_FLAG),
       });
       for (const flagKey of reqFlags) {
@@ -321,7 +324,10 @@ export const enforcePolicy = (
     const githubGrant = t.path === R.aiGithubReads;
     const assistantPdf = t.path === "/api/v1/ai/pdf/:id";
     if (
-      (reqFlags.includes(AI_CONNECTORS_FLAG) || githubGrant || assistantPdf) &&
+      (reqFlags.includes(AI_CONNECTORS_FLAG) ||
+        reqFlags.includes(AI_BYOK_FLAG) ||
+        githubGrant ||
+        assistantPdf) &&
       (isEmbedRequest(c.req.raw) ||
         c.req.header("x-oa-embed") === "1" ||
         c.var.user?.role === "guest" ||
@@ -336,7 +342,9 @@ export const enforcePolicy = (
           ? "Sign in as a workspace member to download this PDF."
           : githubGrant
             ? "Sign in as a workspace member to manage GitHub repo reads for Assistant."
-            : "Sign in as a workspace member to manage personal connectors.",
+            : reqFlags.includes(AI_BYOK_FLAG)
+              ? "Use the web app in your browser to manage the workspace's model key."
+              : "Sign in as a workspace member to manage personal connectors.",
       );
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.

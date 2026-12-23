@@ -1,5 +1,6 @@
 import {
   AGENT_ACTIONS_FLAG,
+  AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
   AI_MEMBER_CREDITS_FLAG,
   AI_TOOL_SEARCH_FLAG,
@@ -94,6 +95,12 @@ const SPACES = "/api/v1/spaces/:id";
 const FOLDERS = "/api/v1/folders/:id";
 const FOLDERS_ROOT = FOLDERS.slice(0, -4);
 const signedIn = { signedIn: true } as const;
+
+const BYOK: Policy = {
+  org: "settings.manage",
+  runtimeFlag: AI_BYOK_FLAG,
+  refuse: "admins_only",
+};
 
 /** App host routes, keyed `${method} ${path}` as Hono registers them. */
 export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
@@ -520,6 +527,12 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "github.read",
     runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
   },
+  // #5711: the workspace's own model key. Owner or admin in a browser session.
+  "GET /api/v1/ai/byok": BYOK,
+  "PUT /api/v1/ai/byok": BYOK,
+  "DELETE /api/v1/ai/byok": BYOK,
+  "POST /api/v1/ai/byok/challenge": BYOK,
+  "POST /api/v1/ai/byok/test": BYOK,
   "GET /api/v1/ai/pdf/:id": {
     org: "mcp.connect",
     runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
@@ -1232,6 +1245,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
 export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/ai/github-reads",
   "PATCH /api/v1/ai/github-reads",
+  "GET /api/v1/ai/byok",
+  "PUT /api/v1/ai/byok",
+  "DELETE /api/v1/ai/byok",
+  "POST /api/v1/ai/byok/challenge",
+  "POST /api/v1/ai/byok/test",
   "GET /api/v1/ai/pdf/:id",
   "GET /api/v1/ai/connectors",
   "POST /api/v1/ai/connectors",

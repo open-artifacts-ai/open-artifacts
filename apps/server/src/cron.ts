@@ -1,4 +1,5 @@
 import { workerPlanOf } from "@oa/shared";
+import { rewrapByok } from "./ai/byok.js";
 import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
@@ -446,6 +447,8 @@ function daily(
       expirePending(env, now, { cron: true }),
       sweepAuditEvents(env, now),
       sweepGithubData(env, now),
+      // #5711: after a BYOK_ENCRYPTION_KEY rotation, the saved key moves to the new version.
+      rewrapByok(env),
       githubReadsConfigured(env) ? checkGithubAppPermissions(env, now) : null,
       // #2632: the one setup reminder, three days after a first login.
       sendSetupReminders(env, now),
