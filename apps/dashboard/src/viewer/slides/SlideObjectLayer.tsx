@@ -225,8 +225,7 @@ export function SlideObjectLayer({
     if (!canEdit || typing) setMenu(null);
   }, [canEdit, typing]);
   useEffect(() => {
-    if (menu)
-      menuEl.current?.querySelector<HTMLElement>("input, button")?.focus();
+    if (menu) menuEl.current?.querySelector<HTMLElement>("button")?.focus();
   }, [menu]);
 
   // A newly selected object, and one whose text was just typed, takes the

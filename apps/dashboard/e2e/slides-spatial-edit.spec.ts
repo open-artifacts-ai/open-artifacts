@@ -326,11 +326,17 @@ test("a failed save keeps the edit, locks the deck, and retries or discards", as
   await expect(
     page.getByRole("button", { name: "Select slide 2 · Drift" }),
   ).toBeDisabled();
+  // Nothing else about the deck can change until this is settled.
+  const deckActions = page
+    .locator("[data-slides-filmstrip]")
+    .getByRole("button", { name: /Add slide|Move slide|Duplicate|Delete/ });
+  await expect(deckActions).toHaveCount(0);
   await expect(title).toHaveCSS("translate", "10px");
 
   await failSaves(page, 0);
   await notice.getByRole("button", { name: "Retry" }).click();
   await expect(tools(page)).toBeVisible();
+  await expect(deckActions).not.toHaveCount(0);
   await expect.poll(() => saved.length).toBe(1);
 
   await failSaves(page, 500);
@@ -449,11 +455,17 @@ test("a slide that is slow to load says so, and one that never loads can be retr
   await expect(note).toBeAttached();
   await page.clock.fastForward(1_000);
   await expect(note).toHaveText("Loading slide…");
+  const add = page.getByRole("button", { name: "Add slide" });
+  const pictures = page.locator(".oa-slides-film-pic");
+  await expect(add).toHaveCount(0);
+  await expect(pictures.nth(1)).toHaveText("Loading…");
   await page.clock.fastForward(60_000);
   await expect(note).toContainText("Slide preview unavailable.");
+  await expect(pictures.nth(1)).toHaveText("Drift");
   stuck = false;
   await note.getByRole("button", { name: "Retry" }).click();
   await expect(note).toHaveCount(0);
+  await expect(add).toBeVisible();
   await expect(slide(page).locator(".os-page[data-idx='0'] h1")).toBeVisible();
 });
 

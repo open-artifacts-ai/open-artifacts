@@ -3946,7 +3946,12 @@ function Viewer({
                       slidesEditor.deck && (
                         <SlidesFilmstrip
                           slides={slidesEditor.deck.slides}
-                          thumb={slideThumbs.get}
+                          thumb={(id) => {
+                            const t = slideThumbs.get(id);
+                            return timedOut && t.status === "loading" && !t.src
+                              ? { status: "none" }
+                              : t;
+                          }}
                           onInView={slideThumbs.setInView}
                           locked={slideSaveBlocked}
                           currentIndex={Math.min(
@@ -3954,7 +3959,14 @@ function Viewer({
                             Math.max(0, slidesEditor.deck.slides.length - 1),
                           )}
                           canMutate={
-                            slideCanEdit && effectiveSlideMode === "editing"
+                            slideCanEdit &&
+                            effectiveSlideMode === "editing" &&
+                            !slideSaveBlocked &&
+                            !(
+                              slideStageActive &&
+                              !painted &&
+                              waitedKey === frame.key
+                            )
                           }
                           disabled={!slidesEditor.canMutateDeck}
                           onSelect={selectSlide}

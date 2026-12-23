@@ -4381,7 +4381,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 .oa-slides-film-mini:disabled {
-  opacity: 0.42;
   cursor: default;
 }
 
@@ -4690,7 +4689,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 .oa-slide-tools button:active:enabled,
-.oa-slide-tools button[aria-expanded="true"],
 .oa-slide-menu button:not(.dot):active:enabled {
   background: var(--oa-accent-soft);
   color: var(--oa-accent-fg);
