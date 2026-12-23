@@ -11,6 +11,33 @@ const pill = (page: Page) =>
   page.getByRole("button", { name: "Open Assistant" }).first();
 const dialog = (page: Page) => page.getByRole("dialog");
 
+/** Every animation running anywhere on the pill, its pseudo-elements too. */
+const motion = (page: Page) =>
+  pill(page).evaluate((el) =>
+    el.getAnimations({ subtree: true }).map((a) => {
+      const effect = a.effect as KeyframeEffect;
+      const timing = effect.getTiming();
+      return {
+        name: (a as CSSAnimation).animationName,
+        on: effect.pseudoElement,
+        duration: timing.duration,
+        forever: timing.iterations === Number.POSITIVE_INFINITY,
+      };
+    }),
+  );
+
+const rim = (page: Page) =>
+  pill(page).evaluate((el) => {
+    const ring = el.querySelector(".oa-lib-rim") as Element;
+    const moving = getComputedStyle(ring, "::before");
+    return {
+      easing: moving.animationTimingFunction,
+      moving: moving.display,
+      inset: getComputedStyle(ring, "::after").top,
+      hitTop: getComputedStyle(el, "::after").top,
+    };
+  });
+
 async function ask(page: Page, text: string) {
   await dialog(page).getByLabel("Prompt").fill(text);
   await dialog(page).getByLabel("Prompt").press("Control+Enter");
@@ -75,6 +102,65 @@ for (const [install, q] of INSTALLS) {
         "Make slides about Ask badge colors",
       );
     });
+
+    // #5719, design q5FsTgmcBSp6yRsM v3: only the 1px rim moves.
+    test("only the pill's rim moves, one pass every 8s", async ({ page }) => {
+      await page.goto(`/?${ON}${q}`);
+      await expect(pill(page)).toBeVisible();
+      expect(await motion(page)).toEqual([
+        {
+          name: "oa-lib-flow",
+          on: "::before",
+          duration: 8000,
+          forever: true,
+        },
+      ]);
+      expect(await rim(page)).toEqual({
+        easing: "linear",
+        moving: "block",
+        inset: "1px",
+        hitTop: "-4px",
+      });
+      // Hover deepens the shadow and nothing else: the pill stays put.
+      const before = await pill(page).boundingBox();
+      const shadow = await pill(page).evaluate(
+        (el) => getComputedStyle(el).boxShadow,
+      );
+      await pill(page).hover();
+      await expect(pill(page)).not.toHaveCSS("box-shadow", shadow);
+      await expect(pill(page)).toHaveCSS("translate", "none");
+      expect(await pill(page).boundingBox()).toEqual(before);
+    });
+
+    test("reduced motion leaves a still two-tone rim", async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.goto(`/?${ON}${q}`);
+      await expect(pill(page)).toBeVisible();
+      expect(await motion(page)).toEqual([]);
+      expect((await rim(page)).moving).toBe("none");
+      await expect(pill(page)).toHaveCSS("transition-property", "none");
+      await expect(pill(page).locator(".oa-lib-rim")).toHaveCSS(
+        "background-image",
+        /^linear-gradient/,
+      );
+    });
+
+    for (const [scheme, face, edge] of [
+      ["light", "rgb(255, 255, 255)", "rgb(56, 104, 208)"],
+      ["dark", "rgb(37, 44, 65)", "rgb(168, 198, 255)"],
+    ] as const) {
+      test(`the pill's ${scheme} face and focus ring`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await open(page, `/?${ON}${q}`);
+        await expect(dialog(page).getByLabel("Prompt")).toBeFocused();
+        // Escape hands focus back by keyboard, so the ring shows.
+        await page.keyboard.press("Escape");
+        await expect(pill(page)).toBeFocused();
+        await expect(pill(page)).toHaveCSS("background-color", face);
+        await expect(pill(page)).toHaveCSS("outline", `${edge} solid 3px`);
+        await expect(pill(page)).toHaveCSS("outline-offset", "4px");
+      });
+    }
 
     test("Escape closes and returns focus to the pill", async ({ page }) => {
       await open(page, `/?${ON}${q}`);

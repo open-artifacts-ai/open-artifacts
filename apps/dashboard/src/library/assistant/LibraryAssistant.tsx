@@ -295,6 +295,7 @@ export function LibraryAssistant({
               <AssistantMark />
               {HOSTED_AI_AGENT_HANDLE}
               <ArrowUpRight aria-hidden="true" />
+              <span className="oa-lib-rim" aria-hidden="true" />
             </button>
           )}
         </div>

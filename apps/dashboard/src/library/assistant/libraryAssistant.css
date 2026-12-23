@@ -22,7 +22,20 @@
   height: 14px;
 }
 
+/*
+ * The pill, ported from #5719's design (q5FsTgmcBSp6yRsM v3): a solid face
+ * inside a 1px gradient rim. Only the rim moves, one pass every 8 seconds.
+ */
 .oa-lib-open {
+  --oa-lib-edge: #3868d0;
+  --oa-lib-paper: #fff;
+  --oa-lib-text: #121d36;
+  --oa-lib-a: #305fd2;
+  --oa-lib-b: #9951bd;
+  --oa-lib-glow: #17234524;
+  --oa-lib-shadow: #17245433;
+  --oa-lib-tile: #e9f0ff;
+  --oa-lib-dim: #516181;
   position: fixed;
   z-index: 30;
   left: calc(var(--oa-lib-left, 0px) + var(--oa-lib-width, 100vw) / 2);
@@ -40,32 +53,59 @@
   font-size: 13px;
   font-weight: 550;
   white-space: nowrap;
-  color: var(--oa-text);
-  background: var(--oa-surface);
+  color: var(--oa-lib-text);
+  background: var(--oa-lib-paper);
   box-shadow:
-    0 2px 4px #0f172a18,
-    0 6px 22px #17234524;
+    0 2px 6px var(--oa-lib-shadow),
+    0 6px 21px var(--oa-lib-glow);
   cursor: pointer;
-  transition:
-    box-shadow 0.16s,
-    translate 0.16s;
+  transition: box-shadow 0.16s;
 }
-@supports (backdrop-filter: blur(1px)) {
-  .oa-lib-open {
-    background: color-mix(in srgb, var(--oa-surface) 85%, transparent);
-    backdrop-filter: blur(16px) saturate(155%);
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-lib-open {
+    --oa-lib-edge: #a8c6ff;
+    --oa-lib-paper: #252c41;
+    --oa-lib-text: #f7faff;
+    --oa-lib-a: #67d8ff;
+    --oa-lib-b: #cb9bff;
+    --oa-lib-glow: #06071355;
+    --oa-lib-shadow: #030419cc;
+    --oa-lib-tile: #344772;
+    --oa-lib-dim: #c7d6ef;
   }
 }
+:root[data-theme="dark"] .oa-lib-open {
+  --oa-lib-edge: #a8c6ff;
+  --oa-lib-paper: #252c41;
+  --oa-lib-text: #f7faff;
+  --oa-lib-a: #67d8ff;
+  --oa-lib-b: #cb9bff;
+  --oa-lib-glow: #06071355;
+  --oa-lib-shadow: #030419cc;
+  --oa-lib-tile: #344772;
+  --oa-lib-dim: #c7d6ef;
+}
+/* A 44px touch height around the 36px face. */
+.oa-lib-open::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
 .oa-lib-open:hover {
-  translate: 0 -2px;
   box-shadow:
-    0 2px 6px #10182826,
-    0 7px 22px #6164bb38;
+    0 4px 9px var(--oa-lib-shadow),
+    0 6px 25px var(--oa-lib-glow);
+}
+.oa-lib-open:active {
+  filter: brightness(0.96);
 }
 .oa-lib-open > .oa-lib-face {
   width: 22px;
   height: 22px;
+  border: 0;
   border-radius: 50%;
+  color: var(--oa-lib-edge);
+  background: var(--oa-lib-tile);
 }
 .oa-lib-open .oa-lib-face svg {
   width: 14px;
@@ -73,9 +113,60 @@
 .oa-lib-open > svg {
   width: 14px;
   height: 14px;
-  color: var(--oa-text-muted);
+  color: var(--oa-lib-dim);
 }
-.oa-lib-open::before,
+
+/* The rim: a gradient clipped to the pill, behind a face inset by 1px. */
+.oa-lib-rim,
+.oa-lib-rim::before,
+.oa-lib-rim::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+.oa-lib-rim {
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(110deg, var(--oa-lib-a), var(--oa-lib-b));
+}
+.oa-lib-rim::after {
+  inset: 1px;
+  border-radius: inherit;
+  background: var(--oa-lib-paper);
+}
+.oa-lib-rim::before {
+  inset: 0 auto 0 -200%;
+  width: 400%;
+  background: repeating-linear-gradient(
+    90deg,
+    #2385ff 0%,
+    #35dcff 6%,
+    #99e3ff 9%,
+    #5f7aff 14%,
+    #aa55fc 24%,
+    #f694eb 35%,
+    #5552ee 44%,
+    #2385ff 50%
+  );
+  animation: oa-lib-flow 8s linear infinite;
+}
+@keyframes oa-lib-flow {
+  to {
+    transform: translateX(50%);
+  }
+}
+/* Still: the two-tone rim underneath, and nothing moves. */
+@media (prefers-reduced-motion: reduce) {
+  .oa-lib-open {
+    transition: none;
+  }
+  .oa-lib-rim::before {
+    display: none;
+  }
+}
+
 .oa-lib-panel::after {
   content: "";
   position: absolute;
@@ -135,12 +226,6 @@
     }
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .oa-lib-open {
-    transition: none;
-  }
-}
-
 .oa-lib-panel header {
   display: flex;
   align-items: center;
@@ -220,10 +305,13 @@
   background: var(--oa-text);
   border-color: transparent;
 }
-.oa-lib-panel :is(button, select, textarea, a, input):focus-visible,
-.oa-lib-open:focus-visible {
+.oa-lib-panel :is(button, select, textarea, a, input):focus-visible {
   outline: 2px solid var(--oa-accent-fg);
   outline-offset: 2px;
+}
+.oa-lib-open:focus-visible {
+  outline: 3px solid var(--oa-lib-edge);
+  outline-offset: 4px;
 }
 
 .oa-lib-trail {
@@ -541,8 +629,6 @@ label.oa-lib-access {
     height: 20px;
   }
   .oa-lib-open::after {
-    content: "";
-    position: absolute;
     inset: -7px 0;
   }
   .oa-lib-panel {
