@@ -15,6 +15,8 @@ Under **AI apps**, turn on an installed app. Desktop sets it up with your worksp
 - **Publish only** lets the app make a page. Ask it in chat to read comments on that page.
 - **Web apps** use a connection link. Choose **Copy connection link** and follow the [guide for your app](/docs/connect-agents/#web-apps).
 
+Using the `kimi` command? [Set up Kimi Code manually](/docs/connectors/kimi-code/). The [Kimi Work desktop app](/docs/connectors/kimi-work/) has separate settings.
+
 Turn an app off here to remove its Desktop setup for this workspace. To change workspaces, open **Advanced → Switch workspace**.
 
 ## Check the helper
