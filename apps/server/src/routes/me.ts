@@ -47,7 +47,12 @@ import { emailEnabled, takeAll } from "../email/send.js";
 import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import {
+  type AppEnv,
+  execCtx,
+  requestCaller,
+  setUser,
+} from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import { markArtifactInboxUpdatesRead } from "../page-reads/index.js";
 import { analyticsOn } from "../services/analytics.js";
@@ -78,8 +83,14 @@ import { directoryMode, mySharedSpaces, spacesOn } from "../services/spaces.js";
 import { systemAsksOn } from "../services/system-ask-bindings.js";
 import { systemInboxAccess } from "../services/system-asks.js";
 import { listTeammates } from "../services/teammates.js";
-import { getProfile, type Profile, setDisplayName } from "../services/users.js";
+import {
+  getProfile,
+  getUser,
+  type Profile,
+  setDisplayName,
+} from "../services/users.js";
 import { sharingHome } from "../services/xshare-in.js";
+import { isBillingManager } from "./billing.js";
 import { addContinuationDetails } from "./inbox-continuations.js";
 import type { AppType } from "./index.js";
 
@@ -313,7 +324,21 @@ async function toMe(
 
 export function mountMe(app: AppType): void {
   app.get(R.me, async (c) => {
-    const user = requireUser(c);
+    let user = requireUser(c);
+    // Back from Checkout (#5694): a billing manager's ?refreshPlan=1 reads
+    // the plan before answering, and the member is loaded again so the plan
+    // and its cap are the new ones. Ignored from anyone else.
+    if (c.req.query("refreshPlan") === "1" && isBillingManager(c)) {
+      const read = await refreshPlan(c.env, Date.now(), {
+        force: true,
+        ctx: execCtx(c),
+      });
+      const fresh = read === "stored" ? await getUser(c.env, user.id) : null;
+      if (fresh) {
+        setUser(c, fresh);
+        user = fresh;
+      }
+    }
     return c.json(await toMe(c, user, await getProfile(c.env, user.id)));
   });
 

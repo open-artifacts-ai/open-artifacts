@@ -44,7 +44,12 @@ export type BillingRefusalCode =
   | "bad_body";
 /** Billing's 409 from POST /portal when the install has no Stripe customer. */
 export const NO_CUSTOMER_CODE = "no_customer" as const;
-type RefusalCode = BillingRefusalCode | typeof NO_CUSTOMER_CODE;
+/** Billing's 409 from POST /checkout when the install already pays. */
+export const SUBSCRIPTION_EXISTS_CODE = "subscription_exists" as const;
+type RefusalCode =
+  | BillingRefusalCode
+  | typeof NO_CUSTOMER_CODE
+  | typeof SUBSCRIPTION_EXISTS_CODE;
 
 /** Nothing reached billing, or it answered with a failure we can't act on. */
 export class BillingUnavailableError extends Error {
@@ -169,7 +174,8 @@ export async function billingCall(
     // the same signed body once.
     if (!refused && res.status === 503 && (await isRetry(res)))
       throw new BillingUnavailableError("retry");
-    // A 400's bad_month, or /portal's 409 no_customer: nothing else.
+    // A 400's bad_month, /portal's 409 no_customer, or /checkout's 409
+    // subscription_exists: nothing else.
     const allowed =
       refused || res.status === 400
         ? refused
@@ -179,7 +185,9 @@ export async function billingCall(
             : BILLING_REFUSAL_CODES
         : res.status === 409 && path === PORTAL_PATH
           ? [NO_CUSTOMER_CODE]
-          : [];
+          : res.status === 409 && path === CHECKOUT_PATH
+            ? [SUBSCRIPTION_EXISTS_CODE]
+            : [];
     const code = allowed.length ? await refusalCode(res, allowed) : undefined;
     await res.body?.cancel().catch(() => {});
     throw new BillingUnavailableError(

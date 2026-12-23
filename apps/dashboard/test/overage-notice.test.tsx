@@ -94,6 +94,10 @@ describe("extra-creator charge notice (#2246)", () => {
       ),
     );
     expect(posts.some((c) => c.path.endsWith("/billing/portal"))).toBe(true);
+    // #5694: no body to leave unread behind the shared gateway.
+    expect(
+      posts.find((c) => c.path.endsWith("/billing/portal"))?.body,
+    ).toBeUndefined();
   });
 
   it("a member sees nothing", async () => {

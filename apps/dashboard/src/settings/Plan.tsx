@@ -14,14 +14,17 @@ import {
   R,
 } from "@oa/shared";
 import { Badge, Button } from "@oa/ui/shadcn";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { AiCreditsCard } from "../ai/AiCreditsCard";
-import { api } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
+import { qk } from "../api/queries";
 import { useReferralsOn } from "../api/referrals";
 import { useFlag } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
-import { useMe } from "../auth/useMe";
+import { refreshMePlan, useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -164,6 +167,60 @@ const PILL: Record<Status["tone"], string> = {
   info: "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]",
 };
 
+/** The waits between re-reads while Stripe's webhook is still on its way. */
+export const CHECKOUT_RETRY_MS = [2_500, 4_000, 8_000];
+
+/** The paid plan has reached this instance: nothing left to wait for. */
+const checkoutSettled = (b: PlanView | null | undefined): boolean =>
+  !!b &&
+  b.status !== "lapsed" &&
+  (b.tier === "team" || b.tier === "business" || b.soloCheckedOut === true);
+
+/**
+ * Back from Stripe Checkout (`?checkout=done`, #5694): the cached plan may
+ * still say unpaid, so read it fresh, retry while it hasn't changed, then
+ * drop the parameter.
+ */
+function useCheckoutReturn(signedIn: boolean) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const search = useRouterState({ select: (s) => s.location.searchStr });
+  const returning =
+    new URLSearchParams(search).get("checkout") === "done" && signedIn;
+  useEffect(() => {
+    if (!returning) return;
+    const abort = new AbortController();
+    let timer: number | undefined;
+    const read = async (tries: number) => {
+      const me = await refreshMePlan(client, abort.signal).catch(() => null);
+      if (abort.signal.aborted) return;
+      const wait = CHECKOUT_RETRY_MS[tries];
+      // An install with no plan has nothing to wait for.
+      const done =
+        !!me && (!me.instance.billing || checkoutSettled(me.instance.billing));
+      if (!done && wait !== undefined) {
+        timer = window.setTimeout(() => void read(tries + 1), wait);
+        return;
+      }
+      // Everything else the plan gates (features, lists) reads again too.
+      void client.invalidateQueries({ queryKey: qk.me });
+      const params = new URLSearchParams(window.location.search);
+      params.delete("checkout");
+      void navigate({
+        to: "/settings/plan",
+        replace: true,
+        search: Object.fromEntries(params),
+        hash: true,
+      });
+    };
+    void read(0);
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+    };
+  }, [returning, client, navigate]);
+}
+
 export function Plan() {
   // cloud#862 Slice 3: the owner's invites live on this page too.
   const invites = useReferralsOn();
@@ -171,18 +228,24 @@ export function Plan() {
   useDocumentTitle(invites ? "Plan & Invites" : "Plan and billing");
   const state = useMe();
   const redirect = useRedirect();
+  const client = useQueryClient();
+  useCheckoutReturn(state.status === "authed");
   // Checkout and the portal answer a Stripe-hosted URL; we only open it.
   const go = useMutation({
     mutationFn: (to: Buy | "portal") =>
       to === "portal"
-        ? api.send("POST", R.billingPortal, {}, BillingUrlSchema)
+        ? api.send("POST", R.billingPortal, undefined, BillingUrlSchema)
         : api.send("POST", R.billingCheckout, to, BillingUrlSchema),
     onSuccess: ({ url }) => redirect(url),
-    onError: (e: unknown) =>
+    onError: (e: unknown) => {
+      // Billing already has the subscription: show the plan as it is now.
+      if (e instanceof ApiClientError && e.code === "subscription_exists")
+        void client.invalidateQueries({ queryKey: qk.me });
       toast({
         title: errorCopy(e, "Billing isn't reachable right now."),
         tone: "danger",
-      }),
+      });
+    },
   });
   const me = state.status === "authed" ? state.me : null;
   const billing = me?.instance.billing;

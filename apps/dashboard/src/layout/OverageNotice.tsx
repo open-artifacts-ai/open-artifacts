@@ -53,7 +53,8 @@ export function OverageNotice({
 }) {
   const redirect = useRedirect();
   const portal = useMutation({
-    mutationFn: () => api.send("POST", R.billingPortal, {}, BillingUrlSchema),
+    mutationFn: () =>
+      api.send("POST", R.billingPortal, undefined, BillingUrlSchema),
     onSuccess: ({ url }) => redirect(url),
     onError: (e: unknown) =>
       toast({
