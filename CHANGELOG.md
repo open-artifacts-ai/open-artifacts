@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.628.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.2...v0.628.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **desktop:** sync Appearance to Desktop chrome and Settings panel ([#5703](https://github.com/open-artifacts-ai/open-artifacts/issues/5703)) ([#5707](https://github.com/open-artifacts-ai/open-artifacts/issues/5707)) ([cafdb28](https://github.com/open-artifacts-ai/open-artifacts/commit/cafdb280ea972ea14dd40d42cebbf2e0548e0ab9))
+
 ## [0.628.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.1...v0.628.2) (2026-12-23)
 
 
