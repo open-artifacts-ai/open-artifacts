@@ -652,6 +652,7 @@ export function SlideObjectLayer({
         className="oa-slide-objects"
         data-slide-objects=""
         data-typing={typing ? "" : undefined}
+        data-dragging={dragging ? "" : undefined}
         tabIndex={-1}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

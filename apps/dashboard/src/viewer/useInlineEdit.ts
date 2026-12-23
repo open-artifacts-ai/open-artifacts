@@ -551,6 +551,8 @@ export interface InlineEditController {
   flushing: boolean;
   /** True while an inline auto-save request or Done flush is in flight (#4202). */
   saving: boolean;
+  /** Typed text is not saved yet: a reload now would lose it (#5685). */
+  unsaved: boolean;
   error: InlineEditError | null;
   /** Highest version saved by this active/completed edit session, if any. */
   sessionVersion: number | null;
@@ -615,6 +617,7 @@ export function useInlineEdit({
   const [active, setActive] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [unsaved, setUnsaved] = useState(false);
   const [error, setError] = useState<InlineEditError | null>(null);
   const [sessionVersion, setSessionVersion] = useState<number | null>(null);
   const [editableCount, setEditableCount] = useState(0);
@@ -704,6 +707,22 @@ export function useInlineEdit({
   const createWebSocketRef = useRef(createWebSocket);
   createWebSocketRef.current = createWebSocket;
   const unmountedRef = useRef(false);
+
+  /**
+   * #5685: typed text that is not saved yet, as state. It reads refs: every
+   * render calls it, and so must any change to them that renders nothing.
+   */
+  const syncUnsaved = useCallback(() => {
+    if (unmountedRef.current) return;
+    setUnsaved(
+      activeRef.current &&
+        (frameDirtyRef.current ||
+          pendingRef.current.size > 0 ||
+          frameLeafErrorsRef.current.size > 0 ||
+          errorRef.current !== null),
+    );
+  }, []);
+  useEffect(syncUnsaved);
 
   const startInlineSave = useCallback(() => {
     activeSaveCountRef.current += 1;
@@ -1403,7 +1422,7 @@ export function useInlineEdit({
         }, WS_PING_INTERVAL_MS);
       };
 
-      ws.onmessage = (ev) => {
+      const receive = (ev: MessageEvent) => {
         if (cancelled || wsRef.current !== ws || typeof ev.data !== "string") {
           return;
         }
@@ -1752,6 +1771,10 @@ export function useInlineEdit({
           }
         }
       };
+      ws.onmessage = (ev) => {
+        receive(ev);
+        syncUnsaved();
+      };
 
       ws.onclose = (ev) => {
         if (wsRef.current !== ws) return;
@@ -1839,9 +1862,10 @@ export function useInlineEdit({
     teardownWs,
     acquireWsAutosaveGuard,
     releaseWsAutosaveGuard,
+    syncUnsaved,
   ]);
 
-  const onFramePatches = useCallback(
+  const applyFramePatches = useCallback(
     (patches: BridgeInlineEditPatch[]) => {
       if (!activeRef.current || !eligibleRef.current || patches.length === 0) {
         return;
@@ -1958,6 +1982,13 @@ export function useInlineEdit({
     },
     [acquireWsAutosaveGuard, scheduleSave, sendWsMessage, setErrorSync],
   );
+  const onFramePatches = useCallback(
+    (patches: BridgeInlineEditPatch[]) => {
+      applyFramePatches(patches);
+      syncUnsaved();
+    },
+    [applyFramePatches, syncUnsaved],
+  );
 
   const onFrameState = useCallback(
     (frameActive: boolean, count: number) => {
@@ -2035,14 +2066,19 @@ export function useInlineEdit({
       } else if (errorSourceRef.current === "frame") {
         setErrorSync(null);
       }
+      syncUnsaved();
     },
-    [setErrorSync],
+    [setErrorSync, syncUnsaved],
   );
 
-  const onFrameDirty = useCallback((isDirty: boolean) => {
-    if (!activeRef.current || !eligibleRef.current) return;
-    frameDirtyRef.current = isDirty;
-  }, []);
+  const onFrameDirty = useCallback(
+    (isDirty: boolean) => {
+      if (!activeRef.current || !eligibleRef.current) return;
+      frameDirtyRef.current = isDirty;
+      syncUnsaved();
+    },
+    [syncUnsaved],
+  );
 
   const requestFrameFlush = useCallback(async (): Promise<{
     acked: boolean;
@@ -2262,7 +2298,7 @@ export function useInlineEdit({
     }
   }, [getBridge]);
 
-  const flushAndSave = useCallback(async (): Promise<boolean> => {
+  const flushEdits = useCallback(async (): Promise<boolean> => {
     if (!activeRef.current) return true;
     const flushRes = await requestFrameFlush();
     if (unmountedRef.current || !flushRes.acked) {
@@ -2286,6 +2322,11 @@ export function useInlineEdit({
     }
     return flushNow();
   }, [flushNow, requestFrameFlush, requestWsFlush]);
+  const flushAndSave = useCallback(async (): Promise<boolean> => {
+    const ok = await flushEdits();
+    syncUnsaved();
+    return ok;
+  }, [flushEdits, syncUnsaved]);
 
   const syncAfterSameTabSave = useCallback(
     (nextVersion: number) => {
@@ -2426,6 +2467,7 @@ export function useInlineEdit({
     active,
     flushing,
     saving,
+    unsaved,
     error,
     sessionVersion,
     editableCount,

@@ -439,6 +439,12 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
     // Enter edit mode.
     act(() => apiRef.enter());
     expect(setInlineEditMode).toHaveBeenCalledWith(true);
+    // #5685: an open session with nothing typed is nothing to lose.
+    expect(apiRef.unsaved).toBe(false);
+    act(() => apiRef.onFrameDirty(true));
+    expect(apiRef.unsaved).toBe(true);
+    act(() => apiRef.onFrameDirty(false));
+    expect(apiRef.unsaved).toBe(false);
 
     // Emit two rapid edits to the same leaf -> coalesced into one silent auto-save!
     act(() => {
@@ -458,7 +464,10 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
       ]);
     });
 
+    expect(apiRef.unsaved).toBe(true);
+
     await waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(apiRef.unsaved).toBe(false));
     expect(requests[0]?.expectedVersion).toBe(2);
     expect(requests[0]?.editSessionId).toMatch(/^ie-/);
     expect(requests[0]?.patches).toEqual([
@@ -490,6 +499,8 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
     await waitFor(() =>
       expect(document.querySelector("[data-inline-edit-error]")).not.toBeNull(),
     );
+    // A failed save is still only here.
+    expect(apiRef.unsaved).toBe(true);
     expect(requests[1]?.editSessionId).toBe(firstSessionId);
     expect(requests[1]?.expectedVersion).toBe(3);
 

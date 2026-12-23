@@ -238,6 +238,11 @@ export function useSlidesEditor({
     undefined,
   );
   const inFlightRef = useRef<Promise<boolean> | null>(null);
+  /** #5685: the dirty buffers above, as state. Call after changing them. */
+  const [unsaved, setUnsaved] = useState(false);
+  const syncUnsaved = useCallback(() => {
+    setUnsaved(dirtyFilesRef.current.size > 0 || dirtyNotesRef.current);
+  }, []);
   const fileSaveInFlightCountRef = useRef(0);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
 
@@ -310,6 +315,7 @@ export function useSlidesEditor({
     const empty = new Map<string, LoadedSourceFile>();
     loadedRef.current = empty;
     setLoadedMap(empty);
+    syncUnsaved();
   }, [artifactId]);
 
   const updateLoaded = useCallback(
@@ -343,6 +349,7 @@ export function useSlidesEditor({
       setNotes({});
       setNotesLoaded(false);
       setError(null);
+      syncUnsaved();
       return;
     }
     if (
@@ -464,7 +471,15 @@ export function useSlidesEditor({
     }
 
     return () => abort.abort();
-  }, [enabled, canEdit, artifactId, version, entryPath, updateLoaded]);
+  }, [
+    enabled,
+    canEdit,
+    artifactId,
+    version,
+    entryPath,
+    updateLoaded,
+    syncUnsaved,
+  ]);
 
   // Clean up timers & in-flight fetches on unmount.
   useEffect(() => {
@@ -659,9 +674,10 @@ export function useSlidesEditor({
       return false;
     } finally {
       if (hasFileBatch) fileSaveInFlightCountRef.current -= 1;
+      syncUnsaved();
       endSave?.();
     }
-  }, [artifactId, canEdit, entryPath, updateLoaded]);
+  }, [artifactId, canEdit, entryPath, updateLoaded, syncUnsaved]);
 
   const flushRef = useRef<() => Promise<boolean>>(async () => true);
 
@@ -750,6 +766,7 @@ export function useSlidesEditor({
         dirtyNotesRef.current = true;
       }
       pendingTargetSlideRef.current = selectedIndex;
+      syncUnsaved();
 
       updateLoaded((next) => {
         const prevHtml = next.get(entryPath);
@@ -774,7 +791,7 @@ export function useSlidesEditor({
       );
       void flushRef.current();
     },
-    [entryPath, updateLoaded, outdateFrame],
+    [entryPath, updateLoaded, outdateFrame, syncUnsaved],
   );
 
   const addSlide = useCallback((): number | null => {
@@ -1102,11 +1119,12 @@ export function useSlidesEditor({
       setNotes(nextNotes);
       dirtyNotesRef.current = true;
       typedNotesRef.current.set(slideId, text);
+      syncUnsaved();
       setError((prev) => (prev?.kind === "error" ? null : prev));
       onNotesChangedRef.current?.(nextNotes);
       scheduleAutosave();
     },
-    [canEdit, scheduleAutosave],
+    [canEdit, scheduleAutosave, syncUnsaved],
   );
 
   // Source escape hatch helpers (compatible with EditSourcePane).
@@ -1211,6 +1229,7 @@ export function useSlidesEditor({
       outdateFrame();
       setHasLocalSourceEdits(true);
       dirtyFilesRef.current.set(path, nextText);
+      syncUnsaved();
       updateLoaded((next) => {
         const item = next.get(path);
         if (item?.status === "ready") {
@@ -1220,7 +1239,14 @@ export function useSlidesEditor({
       setError((prev) => (prev?.kind === "error" ? null : prev));
       scheduleAutosave();
     },
-    [canEdit, entryPath, scheduleAutosave, updateLoaded, outdateFrame],
+    [
+      canEdit,
+      entryPath,
+      scheduleAutosave,
+      updateLoaded,
+      outdateFrame,
+      syncUnsaved,
+    ],
   );
 
   const retry = useCallback(async () => {
@@ -1251,9 +1277,10 @@ export function useSlidesEditor({
     dirtyFilesRef.current.clear();
     dirtyNotesRef.current = false;
     typedNotesRef.current.clear();
+    syncUnsaved();
     setError(null);
     onReloadLatestRef.current?.(targetVer);
-  }, [error]);
+  }, [error, syncUnsaved]);
 
   const dirtyPaths = useMemo(() => {
     const set = new Set<string>();
@@ -1444,6 +1471,7 @@ export function useSlidesEditor({
       setHasLocalSourceEdits(false);
       setError(null);
     }
+    syncUnsaved();
     const before = loadedRef.current.get(entryPath);
     await syncAfterExternalSave(expectedVersionRef.current);
     if (!here) {
@@ -1452,6 +1480,7 @@ export function useSlidesEditor({
       if (dropped.size > 0 && loadedRef.current.get(entryPath) === before)
         dirtyFilesRef.current = dropped;
       else setError(null);
+      syncUnsaved();
     }
     if (dirtyNotesRef.current) scheduleAutosave();
   }, [
@@ -1460,6 +1489,7 @@ export function useSlidesEditor({
     updateLoaded,
     outdateFrame,
     scheduleAutosave,
+    syncUnsaved,
   ]);
 
   /** The deck as it is now, before React has rendered it. */
@@ -1486,6 +1516,7 @@ export function useSlidesEditor({
     notesLoaded,
     error,
     flushing,
+    unsaved,
     canMutateDeck: Boolean(canEdit && deck && deckHtml !== null),
     canEditCanvas,
     usedElementIds: usedElementIdsRef.current as ReadonlySet<string>,

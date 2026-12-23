@@ -126,6 +126,36 @@ describe("stale tab notice (#4951)", () => {
     expect(check().hidden).toBe(false);
   });
 
+  it.each(["draft", "saving"])(
+    "ignores a %s guard left in an inactive viewer layer (#5685)",
+    (guard) => {
+      const client = new QueryClient();
+      const bar = document.createElement("section");
+      vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(100, 300, 255, 46),
+      );
+      const { rerender } = render(
+        <div className="oa-vlayer" inert>
+          <div className="oa-viewer" data-reload-guard={guard} />
+        </div>,
+      );
+      expect(reloadState(client, bar, "reader").blocked).toBeNull();
+      rerender(
+        <div className="oa-vlayer">
+          <div className="oa-viewer" data-reload-guard={guard} />
+        </div>,
+      );
+      expect(reloadState(client, bar, "reader").blocked).toBe(guard);
+      // An Ask note scrolled out of view is inert but still unsent.
+      rerender(
+        <div inert data-ask="">
+          <textarea />
+        </div>,
+      );
+      expect(reloadState(client, bar, "reader").blocked).toBe("draft");
+    },
+  );
+
   it.each(["editing dock", "navigation"])(
     "clears the Slides %s and waits if space is too short",
     (control) => {
