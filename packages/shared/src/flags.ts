@@ -65,6 +65,11 @@ import { z } from "zod";
  * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
  * with names, handles and guest tooltips, compact role dropdowns, plain-English
  * interactive page permissions, and a sticky Copy link footer.
+ * `viewer.permission_requests`: the interactive page permission prompt below
+ * the viewer toolbar and the gold dot on Share when a page calls a runtime
+ * capability that is not enabled (#5710, DoR KM84VGVaxBGjbJgC v3). Needs
+ * `viewer.top_nav_v2`. Off, the toolbar and Share render exactly as before
+ * (fail closed).
  * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
  * TitleBar publisher chip without republishing (#4286). Off, the PUT
  * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
@@ -157,6 +162,9 @@ export const MOBILE_NATIVE_TRIAGE_FLAG = "mobile.native_triage" as const;
 export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
 /** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
+/** Runtime flag key for the interactive page permission prompt and Share dot (#5710). Needs `viewer.top_nav_v2`. */
+export const VIEWER_PERMISSION_REQUESTS_FLAG =
+  "viewer.permission_requests" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 export const STALE_TAB_RELOAD_FLAG = "app.stale_tab_reload" as const;
@@ -236,6 +244,7 @@ export const RUNTIME_FLAGS = [
   MOBILE_NATIVE_TRIAGE_FLAG,
   MOBILE_NATIVE_ACTIONS_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
+  VIEWER_PERMISSION_REQUESTS_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   STALE_TAB_RELOAD_FLAG,
   REFERRAL_INVITES_FLAG,
@@ -316,6 +325,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_NATIVE_TRIAGE_FLAG]: false,
   [MOBILE_NATIVE_ACTIONS_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
+  [VIEWER_PERMISSION_REQUESTS_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [STALE_TAB_RELOAD_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
@@ -384,6 +394,7 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_NATIVE_TRIAGE_FLAG]: z.boolean().default(false),
   [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
+  [VIEWER_PERMISSION_REQUESTS_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
@@ -564,6 +575,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_NATIVE_TRIAGE_FLAG]: { tier: "internal" },
   [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
+  [VIEWER_PERMISSION_REQUESTS_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },

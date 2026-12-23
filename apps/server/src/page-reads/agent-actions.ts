@@ -260,6 +260,7 @@ async function dispatch(
     linkedAt: a.linkedAgentUpdatedAt,
     clientKey: body.clientKey,
     digest,
+    expect: body.expect,
   });
   if ("error" in start)
     throw new ApiError(

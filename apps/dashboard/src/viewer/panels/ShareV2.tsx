@@ -24,12 +24,13 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check, ChevronDown, ChevronRight, Lock } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { ApiClientError } from "../../api/client";
 import { hasFeature, type ShareRecipient } from "../../api/contract";
 import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
+import { useConfirmedData } from "../../api/optimistic";
 import {
   qk,
   useDeleteShare,
@@ -56,6 +57,11 @@ import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
 import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
+import {
+  focusPermission,
+  type PermissionRequestsUi,
+  usePermissionSave,
+} from "../permissionRequests";
 import { ReadableLink } from "./ReadableLink";
 import { useInviteRecipient } from "./Share";
 import {
@@ -264,26 +270,58 @@ function InteractivePermissions({
   usedCaps,
   disabled,
   onSave,
+  onSaveAsync,
+  permissions: ui,
 }: {
   artifact: ArtifactSummary;
   owner: boolean;
   usedCaps?: ReadonlySet<keyof Capabilities>;
   disabled: boolean;
   onSave: (p: ArtifactPatch) => void;
+  onSaveAsync: (p: ArtifactPatch) => Promise<unknown>;
+  /** #5710: the request prompt is on. Absent, this is the plain list. */
+  permissions?: PermissionRequestsUi;
 }) {
   const onPage = artifact.format === "html";
+  // #5710: while a save is out the switches, tags and summary stay on what the
+  // server has, never on the optimistic edit.
+  const confirmed = useConfirmedData<ArtifactSummary>(qk.artifact(artifact.id));
+  const caps = ui
+    ? (confirmed?.capabilities ?? artifact.capabilities)
+    : artifact.capabilities;
   const permissions =
     useFlag("artifacts.agent_actions") && owner
       ? [...CAPS_V2, AGENT_PERMISSION]
       : CAPS_V2;
-  const activeCount = permissions.filter(
-    ({ key }) => artifact.capabilities[key],
-  ).length;
+  const activeCount = permissions.filter(({ key }) => caps[key]).length;
   const reqCount = permissions.filter(
-    ({ key }) => !artifact.capabilities[key] && usedCaps?.has(key),
+    ({ key }) => !caps[key] && usedCaps?.has(key),
   ).length;
   const shouldAutoExpand = activeCount > 0 || reqCount > 0;
-  const [expanded, setExpanded] = useState(shouldAutoExpand);
+  const review = ui?.review ?? 0;
+  const [expanded, setExpanded] = useState(shouldAutoExpand || review > 0);
+  const { saving, toggle } = usePermissionSave(ui, onSaveAsync);
+
+  // A request that arrives while Share is open opens the list in place. It
+  // never moves focus. A collapse the person chose stays until the next
+  // new request or an explicit Review.
+  const seenRequests = useRef(reqCount);
+  useEffect(() => {
+    if (ui && reqCount > seenRequests.current) setExpanded(true);
+    seenRequests.current = reqCount;
+  }, [ui, reqCount]);
+
+  // Review lands on the first requested switch.
+  const reviewed = useRef(0);
+  useEffect(() => {
+    if (!review) return;
+    setExpanded(true);
+  }, [review]);
+  useEffect(() => {
+    if (!review || !expanded || reviewed.current === review) return;
+    reviewed.current = review;
+    focusPermission(ui?.requested[0]);
+  }, [review, expanded, ui?.requested]);
 
   if (!onPage) return null;
 
@@ -297,8 +335,9 @@ function InteractivePermissions({
     <div className="rounded-[var(--oa-radius-lg)] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] overflow-hidden">
       <button
         type="button"
-        className="flex w-full items-center justify-between gap-[8px] border-0 bg-transparent px-[12px] py-[10px] text-left hover:bg-[var(--oa-sunken)]"
+        className={`flex w-full items-center justify-between gap-[8px] border-0 bg-transparent px-[12px] py-[10px] text-left hover:bg-[var(--oa-sunken)]${ui ? " flex-wrap gap-y-[3px]" : ""}`}
         aria-expanded={expanded}
+        data-permission-section=""
         onClick={() => setExpanded(!expanded)}
       >
         <span className="text-[12px] font-semibold whitespace-nowrap">
@@ -319,17 +358,28 @@ function InteractivePermissions({
             Choose what this interactive page is allowed to save or see.
           </p>
           {permissions.map((cap) => {
-            const isOn = artifact.capabilities[cap.key] === true;
+            const isOn = caps[cap.key] === true;
             const isActive =
               isOn &&
               cap.key !== "agent" &&
               (cap.key !== "db" || usedCaps?.has("db"));
             const isRequested = !isOn && usedCaps?.has(cap.key);
+            const status = ui?.status?.key === cap.key ? ui.status : null;
+            const trust = `perm-${cap.key}-trust`;
+            const warn = ui
+              ? cap.key === "viewer" && !isOn
+              : isRequested && cap.key === "viewer";
             return (
               <div
                 key={cap.key}
-                className={`flex flex-col gap-[6px] rounded-[7px] border bg-[var(--oa-surface)] p-[10px_11px] ${isRequested ? "border-[color-mix(in_srgb,var(--oa-warning)_55%,var(--oa-divider))]" : "border-[var(--oa-divider)]"}`}
+                data-permission-card={cap.key}
+                className={`flex scroll-mt-[12px] flex-col gap-[6px] rounded-[7px] border bg-[var(--oa-surface)] p-[10px_11px] ${isRequested ? (ui ? "border-[#bd901f]" : "border-[color-mix(in_srgb,var(--oa-warning)_55%,var(--oa-divider))]") : "border-[var(--oa-divider)]"}`}
               >
+                {ui && isRequested && (
+                  <b className="w-fit rounded-[4px] bg-[var(--oa-perm-gold)] px-[5px] py-px text-[10px] font-semibold text-[var(--oa-perm-gold-ink)]">
+                    Requested
+                  </b>
+                )}
                 <div className="flex items-start justify-between gap-[8px]">
                   <div className="flex min-w-0 flex-col gap-[3px]">
                     <div className="flex flex-wrap items-center gap-[6px]">
@@ -341,7 +391,7 @@ function InteractivePermissions({
                           Active
                         </span>
                       )}
-                      {isRequested && (
+                      {!ui && isRequested && (
                         <span className="rounded-full bg-[var(--oa-warning-soft)] px-[6px] py-[1px] text-[10.5px] font-semibold text-[var(--oa-warning)]">
                           Requested
                         </span>
@@ -358,10 +408,14 @@ function InteractivePermissions({
                     role="switch"
                     aria-checked={isOn}
                     aria-label={cap.name}
-                    disabled={disabled}
+                    aria-describedby={warn ? trust : undefined}
+                    data-permission-switch={cap.key}
+                    disabled={disabled || saving}
                     className={`relative h-[18px] w-[32px] flex-none cursor-pointer rounded-full border-0 p-0 ${isOn ? "bg-[var(--oa-accent)]" : "bg-[var(--oa-border)]"}`}
                     onClick={() =>
-                      onSave({ capabilities: { [cap.key]: !isOn } })
+                      ui
+                        ? toggle(cap.key, !isOn)
+                        : onSave({ capabilities: { [cap.key]: !isOn } })
                     }
                   >
                     <span
@@ -385,7 +439,7 @@ function InteractivePermissions({
                         id="perm-db-writers"
                         className="h-[28px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12px] font-medium"
                         value={artifact.dataWriters}
-                        disabled={disabled}
+                        disabled={disabled || saving}
                         onChange={(e) =>
                           onSave({ dataWriters: e.target.value as DataWriters })
                         }
@@ -403,10 +457,23 @@ function InteractivePermissions({
                     </div>
                   </div>
                 )}
-                {isRequested && cap.key === "viewer" && (
-                  <div className="rounded-[6px] bg-[var(--oa-warning-soft)] p-[6px_8px] text-[11px] leading-[1.4] text-[var(--oa-warning)]">
-                    This page asked for viewer identity. Turn on only if you
-                    trust this page with people's names and emails.
+                {warn && (
+                  <div
+                    id={trust}
+                    className={`rounded-[6px] p-[6px_8px] text-[11px] leading-[1.4] ${ui ? "bg-[var(--oa-perm-warm)] text-[var(--oa-perm-brown)]" : "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"}`}
+                  >
+                    {isRequested ? "This page asked for viewer identity. " : ""}
+                    {ui
+                      ? "Turn on only if you trust this page with people’s names and emails."
+                      : "Turn on only if you trust this page with people's names and emails."}
+                  </div>
+                )}
+                {status && (
+                  <div
+                    role="status"
+                    className={`text-[12px] [overflow-wrap:anywhere] ${status.tone === "error" ? "text-[var(--oa-danger)]" : "text-[var(--oa-accent-fg)]"}`}
+                  >
+                    {status.text}
                   </div>
                 )}
               </div>
@@ -421,11 +488,13 @@ function InteractivePermissions({
 export function ShareV2({
   artifact,
   usedCaps,
+  permissions,
   compact = false,
 }: {
   compact?: boolean;
   artifact: ArtifactSummary;
   usedCaps?: ReadonlySet<keyof Capabilities>;
+  permissions?: PermissionRequestsUi;
 }) {
   const { id } = artifact;
   const can = useCan(artifact);
@@ -1093,6 +1162,8 @@ export function ShareV2({
             usedCaps={usedCaps}
             disabled={!vis}
             onSave={save}
+            onSaveAsync={(p) => patch.mutateAsync(p)}
+            permissions={permissions}
           />
         </div>
       </div>
