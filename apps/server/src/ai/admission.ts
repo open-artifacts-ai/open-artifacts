@@ -151,25 +151,25 @@ export async function throwIfTurnLimited(
     );
   if ((counts?.user_active ?? 0) >= limits.maxConcurrentPerUser)
     throw refuse(
-      "Too many concurrent hosted AI requests for this user.",
+      "Too many AI requests at once for this user.",
       "user",
       "concurrent_limit",
     );
   if ((counts?.ws_active ?? 0) >= limits.maxConcurrentPerWorkspace)
     throw refuse(
-      "Too many concurrent hosted AI requests for this workspace.",
+      "Too many AI requests at once for this workspace.",
       "workspace",
       "concurrent_limit",
     );
   if ((counts?.user_window ?? 0) >= limits.maxTurnsPerUserPerWindow)
     throw refuse(
-      "Hosted AI turn rate limit reached for this user. Try again shortly.",
+      "AI turn rate limit reached for this user. Try again shortly.",
       "user",
       "burst_limit",
     );
   if ((counts?.ws_window ?? 0) >= limits.maxTurnsPerWorkspacePerWindow)
     throw refuse(
-      "Hosted AI turn rate limit reached for this workspace. Try again shortly.",
+      "AI turn rate limit reached for this workspace. Try again shortly.",
       "workspace",
       "burst_limit",
     );
@@ -236,7 +236,7 @@ export async function admitTurn(
   // A slot came free between the refusal and the count.
   throw new ApiError(
     "rate_limited",
-    "Hosted AI is busy. Try again shortly.",
+    "AI is busy. Try again shortly.",
     { scope: "workspace", reason: "concurrent_limit" },
     { "retry-after": "5" },
   );

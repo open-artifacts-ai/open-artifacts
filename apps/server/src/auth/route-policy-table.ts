@@ -101,6 +101,8 @@ const BYOK: Policy = {
   runtimeFlag: AI_BYOK_FLAG,
   refuse: "admins_only",
 };
+/** Seeing the settings and taking the key back: also under the plan cap. */
+const BYOK_REMOVE: Policy = { ...BYOK, org: "byok.remove" };
 
 /** App host routes, keyed `${method} ${path}` as Hono registers them. */
 export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
@@ -528,10 +530,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     runtimeFlag: [HOSTED_AI_FLAG, AI_TOOL_SEARCH_FLAG, AI_WORKSPACE_READS_FLAG],
   },
   // #5711: the workspace's own model key. Owner or admin in a browser session.
-  "GET /api/v1/ai/byok": BYOK,
+  "GET /api/v1/ai/byok": BYOK_REMOVE,
   "PUT /api/v1/ai/byok": BYOK,
-  "DELETE /api/v1/ai/byok": BYOK,
-  "POST /api/v1/ai/byok/challenge": BYOK,
+  "DELETE /api/v1/ai/byok": BYOK_REMOVE,
+  "POST /api/v1/ai/byok/challenge": BYOK_REMOVE,
   "POST /api/v1/ai/byok/test": BYOK,
   "GET /api/v1/ai/pdf/:id": {
     org: "mcp.connect",

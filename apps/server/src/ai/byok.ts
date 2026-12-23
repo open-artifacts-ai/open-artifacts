@@ -11,7 +11,9 @@ import {
   type Member,
   type PasskeyChallenge,
 } from "@oa/shared";
-import { billingOn } from "../billing/plan.js";
+import { callerOf, capOfCaller, planOfMember } from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
+import { billingOn, planError } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
@@ -28,7 +30,7 @@ import {
 import {
   type ByokContext,
   byokDigest,
-  byokKeyVersion,
+  byokRotation,
   byokStorageReady,
   openByokKey,
   sealByokKey,
@@ -46,8 +48,6 @@ const SCOPE_OWNER = "workspace";
 
 // --------------------------------------------------------------- eligibility
 
-const PAID_TIERS: ReadonlySet<string> = new Set(["solo", "team", "business"]);
-
 const resolveEligibility = async (env: Env, now: number) => {
   if (!billingOn(env))
     return {
@@ -56,17 +56,19 @@ const resolveEligibility = async (env: Env, now: number) => {
     };
   const plan = await resolvePlanForCredits(env, now);
   const { tier } = plan;
-  // The Solo free month is a trial: nothing has been paid yet.
-  const unpaidTier =
-    !PAID_TIERS.has(tier) ||
-    (tier === "solo" && (plan.soloTrialEndsAt ?? 0) > now);
-  const reason: ByokEligibility["reason"] = plan.suspended
-    ? "plan_inactive"
-    : unpaidTier
-      ? "needs_paid_plan"
-      : plan.allowanceEligible
+  // Solo is also what an install is before billing has answered, and during
+  // its free month: it counts only once billing says it is paid.
+  const paid =
+    tier === "team" ||
+    tier === "business" ||
+    (tier === "solo" && plan.soloPaid);
+  const reason: ByokEligibility["reason"] =
+    plan.suspended ||
+    (!plan.allowanceEligible && tier !== "trial" && tier !== "free")
+      ? "plan_inactive"
+      : paid
         ? "paid_plan"
-        : "plan_inactive";
+        : "needs_paid_plan";
   return { plan, view: { eligible: reason === "paid_plan", reason, tier } };
 };
 
@@ -91,7 +93,7 @@ export async function requireByokPlan(
     ? new ApiError(
         "plan_required",
         plan.tier === "solo"
-          ? "Using your own model key starts when your Solo plan is paid, after the free month."
+          ? "Using your own model key starts once your Solo plan is paid, after the free month."
           : "Using your own model key needs a paid plan: Solo, Team or Business.",
         details,
       )
@@ -274,6 +276,20 @@ export async function byokPasskeyChallenge(
   input: ByokChallengeInput,
   now = Date.now(),
 ): Promise<PasskeyChallenge> {
+  // The route is open to an admin under the plan cap for a removal. A save
+  // keeps the rule its own route has.
+  if (
+    input.action === "save" &&
+    !orgCan(user, "settings.manage", { cap: capOfCaller(callerOf(user)) })
+  ) {
+    const lock = planOfMember(user)?.lock;
+    throw lock
+      ? planError(lock)
+      : new ApiError(
+          "admins_only",
+          "Only workspace owners and admins can change this",
+        );
+  }
   if (input.action === "remove") {
     const row = await readRow(env);
     if (!isLive(row) || row.revision !== input.revision) throw conflict();
@@ -290,7 +306,7 @@ export async function byokPasskeyChallenge(
 
 /** Still an owner or admin at the moment of the write, not only at the gate. */
 const STILL_ADMIN = (id: string) =>
-  `exists (select 1 from users where id = ${id} and status = 'active' and role in ('owner', 'admin') and erased_at is null)`;
+  `exists (select 1 from users where id = ${id} and status = 'active' and role in ('owner', 'admin') and erased_at is null and erase_claimed_at is null)`;
 
 const SAVE = `insert into ai_byok_credentials
     (scope_owner, provider, endpoint, model, key_ciphertext, key_version, key_last4,
@@ -304,6 +320,13 @@ const SAVE = `insert into ai_byok_credentials
     key_last4 = excluded.key_last4, fallback_to_oa_credits = excluded.fallback_to_oa_credits,
     revision = ai_byok_credentials.revision + 1, tombstone = 0, updated_at = excluded.updated_at
   where ai_byok_credentials.revision = ?10
+  returning revision`;
+
+/** The settings alone: the sealed key stays whatever the row holds now, so a rewrap in between is kept. */
+const SAVE_SETTINGS = `update ai_byok_credentials set
+    model = ?4, fallback_to_oa_credits = ?5, revision = revision + 1, updated_at = ?6
+  where scope_owner = ?1 and provider = ?2 and endpoint = ?3 and tombstone = 0
+    and revision = ?7 and ${STILL_ADMIN("?8")}
   returning revision`;
 
 const CHANGED = { sql: "changes() > 0", args: [] };
@@ -323,36 +346,41 @@ export async function saveByok(
     input.assertion,
     now,
   );
-  const key =
-    input.apiKey !== undefined
-      ? {
-          ...(await sealByokKey(
-            env,
-            contextOf({ provider: input.provider, endpoint }),
-            input.apiKey,
-          )),
-          last4: last4(input.apiKey),
-        }
-      : live && {
-          ciphertext: live.key_ciphertext,
-          version: live.key_version,
-          last4: live.key_last4,
-        };
-  if (!key) throw conflict();
-  const [saved] = await env.DB.batch([
-    stmt(env.DB, SAVE).bind(
+  const fallback = input.fallbackToOaCredits ? 1 : 0;
+  let write: D1PreparedStatement;
+  if (input.apiKey === undefined) {
+    write = stmt(env.DB, SAVE_SETTINGS).bind(
       SCOPE_OWNER,
       input.provider,
       endpoint,
       input.model,
-      key.ciphertext,
-      key.version,
-      key.last4,
-      input.fallbackToOaCredits ? 1 : 0,
+      fallback,
       now,
       input.revision,
       user.id,
-    ),
+    );
+  } else {
+    const sealed = await sealByokKey(
+      env,
+      contextOf({ provider: input.provider, endpoint }),
+      input.apiKey,
+    );
+    write = stmt(env.DB, SAVE).bind(
+      SCOPE_OWNER,
+      input.provider,
+      endpoint,
+      input.model,
+      sealed.ciphertext,
+      sealed.version,
+      last4(input.apiKey),
+      fallback,
+      now,
+      input.revision,
+      user.id,
+    );
+  }
+  const [saved] = await env.DB.batch([
+    write,
     audit(env, "ai.byok.save", TARGET, userActor(user.id), {
       detail: {
         change: !live
@@ -438,15 +466,17 @@ export async function loadByokCredential(
 
 /**
  * Seals the saved key again under the current BYOK_ENCRYPTION_KEY_VERSION
- * when an earlier version sealed it (the nightly job). The settings did not
- * change, so the revision stays; a save or removal that lands first wins.
+ * when the previous version sealed it (the nightly job). Reads nothing unless
+ * a rotation is under way: both keys set, with different versions. The
+ * settings did not change, so the revision stays; a save or removal that lands
+ * first wins.
  * Returns whether a row was rewritten.
  */
 export async function rewrapByok(env: Env): Promise<boolean> {
-  const version = byokKeyVersion(env);
-  if (version === null) return false;
+  const rotation = byokRotation(env);
+  if (!rotation) return false;
   const row = await readRow(env);
-  if (!isLive(row) || row.key_version === version) return false;
+  if (!isLive(row) || row.key_version !== rotation.from) return false;
   const ctx = contextOf(row);
   const sealed = await sealByokKey(
     env,

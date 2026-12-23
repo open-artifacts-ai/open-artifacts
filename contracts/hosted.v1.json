@@ -688,7 +688,7 @@
       "auth": "public"
     },
     "DELETE /api/v1/ai/byok": {
-      "action": "settings.manage",
+      "action": "byok.remove",
       "auth": "org",
       "interactive": true,
       "refuse": "admins_only",
@@ -943,7 +943,7 @@
       "auth": "public"
     },
     "GET /api/v1/ai/byok": {
-      "action": "settings.manage",
+      "action": "byok.remove",
       "auth": "org",
       "interactive": true,
       "refuse": "admins_only",
@@ -1778,7 +1778,7 @@
       "auth": "org"
     },
     "POST /api/v1/ai/byok/challenge": {
-      "action": "settings.manage",
+      "action": "byok.remove",
       "auth": "org",
       "interactive": true,
       "refuse": "admins_only",

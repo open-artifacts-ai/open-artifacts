@@ -77,7 +77,11 @@ async function run(env: Env, target: Target): Promise<ByokTestOutcome> {
     );
     status = res.status;
     text = new TextDecoder().decode(
-      await readCappedRequest(res, MAX_ANSWER_BYTES),
+      await readCappedRequest(res, MAX_ANSWER_BYTES).catch(async (e) => {
+        // Refused on its Content-Length: the body is still open.
+        await res.body?.cancel().catch(() => {});
+        throw e;
+      }),
     );
   } catch (e) {
     if (e instanceof ByokRedirect) return "blocked";

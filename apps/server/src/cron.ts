@@ -395,6 +395,8 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  *    (10), leaving 1 (< BACKSTOP_FIXED=2) so the backstop yields to the alarm
  *    the purge's writes armed. A night with nothing to purge leaves the
  *    backstop 10: one drain run of 8 plus its 2 fixed checks.
+ * rewrapByok (#5711) is outside the count: it runs nothing unless an operator
+ * is rotating BYOK_ENCRYPTION_KEY, and then one read, plus one write once.
  * Whatever a task cannot start stays queued and resumes the next night.
  * Free: 37 + 2 + 11 = 50.
  */

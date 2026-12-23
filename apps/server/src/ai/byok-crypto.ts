@@ -41,9 +41,17 @@ const currentKey = (env: Env) =>
 /** Whether this server can seal a key at all. */
 export const byokStorageReady = (env: Env): boolean => currentKey(env) !== null;
 
-/** The version new values are sealed under, or null with no usable key. */
-export const byokKeyVersion = (env: Env): string | null =>
-  currentKey(env)?.version ?? null;
+const previousKey = (env: Env) =>
+  versioned(
+    env.BYOK_ENCRYPTION_KEY_PREVIOUS,
+    env.BYOK_ENCRYPTION_KEY_PREVIOUS_VERSION,
+  );
+
+/** The versions a rotation under way moves between, or null when none is. */
+export function byokRotation(env: Env): { from: string; to: string } | null {
+  const [from, to] = [previousKey(env)?.version, currentKey(env)?.version];
+  return from && to && from !== to ? { from, to } : null;
+}
 
 function required(env: Env): VersionedKey {
   const k = currentKey(env);
@@ -113,13 +121,9 @@ export async function openByokKey(
   const unreadable = () => new Error("byok: unreadable");
   const dot = ciphertext.indexOf(".");
   const version = ciphertext.slice(0, Math.max(dot, 0));
-  const key = [
-    currentKey(env),
-    versioned(
-      env.BYOK_ENCRYPTION_KEY_PREVIOUS,
-      env.BYOK_ENCRYPTION_KEY_PREVIOUS_VERSION,
-    ),
-  ].find((k) => k?.version === version);
+  const key = [currentKey(env), previousKey(env)].find(
+    (k) => k?.version === version,
+  );
   const raw = b64urlDecode(ciphertext.slice(dot + 1));
   if (!key || !raw || raw.length <= IV_BYTES) throw unreadable();
   try {

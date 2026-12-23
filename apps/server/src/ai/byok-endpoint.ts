@@ -34,9 +34,14 @@ export function customEndpoint(env: Env, raw: string): string {
   if (url.search)
     throw invalid("Enter the address without a query (the part after ?).");
   const host = url.hostname.toLowerCase().replace(/\.+$/, "");
-  const own = [env.APP_HOST, env.CONTENT_HOST].map((h) =>
-    h?.split(":")[0]?.toLowerCase(),
-  );
+  const own = [
+    env.APP_HOST,
+    env.CONTENT_HOST,
+    ...(env.SITE_HOSTS ?? "").split(","),
+  ].map((h) => h?.trim().split(":")[0]?.toLowerCase());
+  // A model server on its own port is common (8000, 8443, 11434). A system
+  // port other than 443 is some other service. The default port reads as "".
+  if (url.port !== "" && Number(url.port) < 1024) throw refused();
   if (METADATA_HOSTS.has(host) || RESERVED_V4.test(host) || own.includes(host))
     throw refused();
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;

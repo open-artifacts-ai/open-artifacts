@@ -382,6 +382,7 @@ describe("addresses", () => {
 
   it("refuses private, loopback, metadata and non-HTTPS addresses on save and on test, before any request", async () => {
     const fetched = vi.spyOn(globalThis, "fetch");
+    const sites = byokEnv({ SITE_HOSTS: "docs.example.org, Site.Example.com" });
     for (const url of [
       "http://api.example.com/v1",
       "ftp://api.example.com/v1",
@@ -406,12 +407,19 @@ describe("addresses", () => {
       "https://[fe80::1]/v1",
       "https://[::ffff:10.0.0.1]/v1",
       "https://printer.local/v1",
+      "https://site.example.com/v1",
+      "https://api.example.com:22/v1",
+      "https://api.example.com:80/v1",
+      "https://api.example.com:1023/v1",
       "https://intranet/v1",
       `https://${e.APP_HOST.split(":")[0]}/v1`,
     ]) {
       for (const r of [
-        await call(e, "PUT", R.aiByok, owner, { ...custom(url), revision: 0 }),
-        await call(e, "POST", R.aiByokTest, owner, custom(url)),
+        await call(sites, "PUT", R.aiByok, owner, {
+          ...custom(url),
+          revision: 0,
+        }),
+        await call(sites, "POST", R.aiByokTest, owner, custom(url)),
       ]) {
         expect(r.status, url).toBe(400);
         const err = await errOf(r);
@@ -575,6 +583,21 @@ describe("test connection", () => {
       max_tokens: 1,
       messages: [{ role: "user", content: "Hi" }],
     });
+  });
+
+  it("closes an answer that is too large without reading it", async () => {
+    const cancelled = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(new ReadableStream({ cancel: cancelled }), {
+          headers: { "content-length": String(10 * 1024 * 1024) },
+        }),
+      ),
+    );
+    expect(await test({ ...anthropic, apiKey: API_KEY })).toMatchObject({
+      outcome: "rejected",
+    });
+    expect(cancelled).toHaveBeenCalledTimes(1);
   });
 
   it("tests the stored key at its own address, with another model if asked", async () => {

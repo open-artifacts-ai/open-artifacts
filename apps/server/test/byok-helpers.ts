@@ -54,6 +54,8 @@ export async function passkeyFor(p: Person) {
 }
 
 const app = createApp();
+/** What the hosted gateway passes with each request; none unless a test sets it. */
+export const gateway: { props?: Record<string, unknown> } = {};
 export const call = (
   e: Env,
   method: string,
@@ -74,6 +76,7 @@ export const call = (
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }),
     e,
+    gateway.props,
   );
 
 type Change = Record<string, unknown> & { revision: number };

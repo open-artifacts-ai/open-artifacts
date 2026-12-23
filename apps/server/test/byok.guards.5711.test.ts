@@ -17,20 +17,25 @@ import {
   sealByokKey,
 } from "../src/ai/byok-crypto.js";
 import { createHostedAiMeter } from "../src/ai/credits.js";
+import { withBrokerProps } from "../src/auth/broker-transport.js";
+import { effectivePlan } from "../src/billing/plan.js";
 import { storePlan } from "../src/billing/store.js";
+import { stmt } from "../src/db/stmt.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
-import { clearBilling } from "./billing-helpers.js";
+import { clearBilling, fakeBilling, H } from "./billing-helpers.js";
 import {
   byokEnv,
   call,
   clearByok,
+  gateway,
   KEY_1,
   KEY_2,
   passkeyFor,
   person,
   remove,
   save,
+  signed,
 } from "./byok-helpers.js";
 import { errOf } from "./helpers.js";
 
@@ -117,7 +122,29 @@ describe("sealing", () => {
         "select key_ciphertext as c, key_version as v, revision from ai_byok_credentials",
       ).first<{ c: string; v: string; revision: number }>();
     const before = await row();
-    expect(await rewrapByok(e)).toBe(false);
+    // No rotation under way: not one statement, whatever sealed the row.
+    const quiet = async (at: Env) => {
+      const prepared = vi.spyOn(at.DB, "prepare");
+      const batched = vi.spyOn(at.DB, "batch");
+      expect(await rewrapByok(at)).toBe(false);
+      expect(prepared).not.toHaveBeenCalled();
+      expect(batched).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    };
+    await quiet(e);
+    await quiet(byokEnv({ BYOK_ENCRYPTION_KEY: undefined }));
+    await quiet(
+      byokEnv({
+        BYOK_ENCRYPTION_KEY: KEY_2,
+        BYOK_ENCRYPTION_KEY_VERSION: "2",
+      }),
+    );
+    await quiet(
+      byokEnv({
+        BYOK_ENCRYPTION_KEY: KEY_2,
+        BYOK_ENCRYPTION_KEY_PREVIOUS: KEY_1,
+      }),
+    );
     const rotating = byokEnv({
       BYOK_ENCRYPTION_KEY: KEY_2,
       BYOK_ENCRYPTION_KEY_VERSION: "2",
@@ -150,6 +177,11 @@ const plan = (
     status?: BillingStatus;
     trialEndsAt?: number | null;
     soloTrialEndsAt?: number | null;
+    hasCustomer?: boolean;
+    soloCheckedOut?: boolean;
+    interval?: "month" | "year" | null;
+    cancelsAt?: number | null;
+    version?: number;
   } = {},
 ) =>
   storePlan(
@@ -166,14 +198,96 @@ const plan = (
     Date.now(),
   );
 
+it("keeps the newly sealed key when a settings change was read before the rewrap", async () => {
+  const owner = await person("owner");
+  const auth = await passkeyFor(owner);
+  const settings = { provider: "anthropic", model: "claude-opus-5-6" };
+  await save(e, owner, auth, { ...settings, apiKey: API_KEY, revision: 0 });
+  const rotating = byokEnv({
+    BYOK_ENCRYPTION_KEY: KEY_2,
+    BYOK_ENCRYPTION_KEY_VERSION: "2",
+    BYOK_ENCRYPTION_KEY_PREVIOUS: KEY_1,
+    BYOK_ENCRYPTION_KEY_PREVIOUS_VERSION: "1",
+  });
+  const change = { ...settings, model: "claude-haiku-5-5", revision: 1 };
+  const assertion = await signed(rotating, owner, auth, "save", change);
+  // The rewrap lands after the save read the row, just before it writes.
+  let rewrapped = false;
+  const batch = env.DB.batch.bind(env.DB);
+  const spy = vi.spyOn(rotating.DB, "batch");
+  spy.mockImplementation(async (list) => {
+    if (list.length === 2 && !rewrapped) {
+      rewrapped = true;
+      expect(await rewrapByok(rotating)).toBe(true);
+    }
+    return batch(list) as never;
+  });
+  const r = await call(rotating, "PUT", R.aiByok, owner, {
+    ...change,
+    assertion,
+  });
+  vi.restoreAllMocks();
+  expect(r.status, await r.clone().text()).toBe(200);
+  expect(rewrapped).toBe(true);
+  expect(
+    await stmt(
+      env.DB,
+      "select key_version as v, model, revision from ai_byok_credentials",
+    ).first(),
+  ).toEqual({ v: "2", model: "claude-haiku-5-5", revision: 2 });
+  const done = byokEnv({
+    BYOK_ENCRYPTION_KEY: KEY_2,
+    BYOK_ENCRYPTION_KEY_VERSION: "2",
+  });
+  expect((await loadByokCredential(done))?.apiKey).toBe(API_KEY);
+});
+
 describe("which plans", () => {
   it.each<[string, Parameters<typeof plan>, string | null]>([
-    ["Solo", ["solo"], null],
+    ["paid Solo", ["solo", { soloCheckedOut: true }], null],
+    [
+      "paid Solo, by its billing interval",
+      ["solo", { interval: "year" }],
+      null,
+    ],
+    ["Solo with nothing said about payment", ["solo"], "plan_required"],
+    [
+      "Solo before billing has a row for it",
+      ["solo", { version: 0 }],
+      "plan_required",
+    ],
+    [
+      "Solo with a customer and no payment",
+      ["solo", { hasCustomer: true, soloCheckedOut: false, interval: null }],
+      "plan_required",
+    ],
+    [
+      "Solo whose free month ended unpaid, before billing says lapsed",
+      [
+        "solo",
+        {
+          soloTrialEndsAt: Date.now() - 1,
+          hasCustomer: false,
+          soloCheckedOut: false,
+        },
+      ],
+      "plan_required",
+    ],
+    [
+      "Solo whose cancel took effect, before billing says so",
+      ["solo", { soloCheckedOut: true, cancelsAt: Date.now() - 1 }],
+      "plan_required",
+    ],
+    [
+      "Solo with a card on file, still in its free month",
+      ["solo", { soloCheckedOut: true, soloTrialEndsAt: Date.now() + DAY }],
+      "plan_required",
+    ],
     ["Team", ["team"], null],
     ["Business", ["business"], null],
     [
-      "Solo after its free month",
-      ["solo", { soloTrialEndsAt: Date.now() - DAY }],
+      "Solo paid after its free month",
+      ["solo", { soloTrialEndsAt: Date.now() - DAY, soloCheckedOut: true }],
       null,
     ],
     ["Free", ["free"], "plan_required"],
@@ -208,6 +322,28 @@ describe("which plans", () => {
     expect(await byokEligibility(hosted)).toMatchObject({
       eligible: false,
       reason: "needs_paid_plan",
+    });
+  });
+
+  it("counts no plan at all as unpaid with billing connected, and a provisioned Team as paid", async () => {
+    expect(effectivePlan(null, null, undefined, Date.now())).toMatchObject({
+      tier: "solo",
+      status: "active",
+    });
+    const fake = fakeBilling();
+    const seen = (e: Env) =>
+      withBrokerProps({ props: fake.props }, () => byokEligibility(e));
+    expect(await seen(hosted)).toEqual({
+      eligible: false,
+      reason: "needs_paid_plan",
+      tier: "solo",
+    });
+    expect(await seen({ ...hosted, TIER: "solo" } as Env)).toMatchObject({
+      eligible: false,
+    });
+    expect(await seen({ ...hosted, TIER: "team" } as Env)).toMatchObject({
+      eligible: true,
+      tier: "team",
     });
   });
 
@@ -247,6 +383,95 @@ describe("which plans", () => {
     });
     expect((await remove(hosted, owner, auth, 1)).status).toBe(200);
   });
+});
+
+describe("an admin under the plan cap", () => {
+  const capped = byokEnv({
+    ...H,
+    FLAG_OVERRIDES: "ai.byok=true",
+    BYOK_ENCRYPTION_KEY: KEY_1,
+  });
+  const change = {
+    provider: "anthropic",
+    model: "claude-opus-5-6",
+    apiKey: API_KEY,
+    revision: 0,
+  };
+  afterEach(() => {
+    gateway.props = undefined;
+  });
+
+  it.each<[string, Parameters<typeof plan>, string]>([
+    ["paid Solo", ["solo", { soloCheckedOut: true }], "plan_required"],
+    ["unpaid Solo", ["solo", { status: "lapsed" }], "plan_read_only"],
+    ["lapsed Team", ["team", { status: "lapsed" }], "plan_read_only"],
+    ["suspended Team", ["team", { status: "suspended" }], "plan_read_only"],
+  ])(
+    "on %s sees the settings and takes the key back, and changes nothing else",
+    async (_name, args, code) => {
+      const admin = await person("admin");
+      const member = await person("member");
+      const auth = await passkeyFor(admin);
+      const fake = fakeBilling();
+      const on = async (...a: Parameters<typeof plan>) => {
+        await clearBilling();
+        const row = {
+          trialEndsAt: null,
+          graceUntil: null,
+          status: "active" as const,
+          version: 1,
+          ...a[1],
+          tier: a[0],
+        };
+        fake.s.row = row;
+        await plan(...a);
+      };
+      gateway.props = fake.props;
+      await on("team");
+      expect((await save(capped, admin, auth, change)).status).toBe(200);
+
+      await on(...args);
+      const me = await call(capped, "GET", R.me, admin);
+      expect(((await me.json()) as { auth: unknown }).auth).toMatchObject({
+        cap: "plan",
+      });
+      const shown = await call(capped, "GET", R.aiByok, admin);
+      expect(shown.status).toBe(200);
+      expect(await shown.json()).toMatchObject({
+        configured: true,
+        revision: 1,
+      });
+
+      const next = { ...change, revision: 1 };
+      const fetched = vi.spyOn(globalThis, "fetch");
+      for (const r of [
+        await call(capped, "PUT", R.aiByok, admin, next),
+        await call(capped, "POST", R.aiByokTest, admin, {}),
+        await call(capped, "POST", R.aiByokChallenge, admin, {
+          action: "save",
+          ...next,
+        }),
+      ])
+        expect([r.status, (await errOf(r)).code]).toEqual([403, code]);
+      expect(fetched).not.toHaveBeenCalled();
+      // A member gets none of it.
+      for (const [method, path, body] of [
+        ["GET", R.aiByok, undefined],
+        ["DELETE", R.aiByok, { revision: 1 }],
+        ["POST", R.aiByokChallenge, { action: "remove", revision: 1 }],
+      ] as const)
+        expect((await call(capped, method, path, member, body)).status).toBe(
+          403,
+        );
+
+      const gone = await remove(capped, admin, auth, 1);
+      expect(gone.status, await gone.clone().text()).toBe(200);
+      expect(await gone.json()).toMatchObject({
+        configured: false,
+        revision: 2,
+      });
+    },
+  );
 });
 
 describe("turn guards with no credits held", () => {

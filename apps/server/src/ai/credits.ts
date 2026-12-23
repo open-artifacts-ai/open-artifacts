@@ -42,6 +42,7 @@ import {
   billingActive,
   billingOn,
   CHECK_KEY,
+  type EffectivePlan,
   effectivePlan,
   PLAN_KEY,
   PlanCheckSchema,
@@ -250,9 +251,21 @@ export interface ResolvedCreditPlan {
   lock: PlanLock | null;
   suspended: boolean;
   allowanceEligible: boolean;
-  /** The end of the Solo free month, while one is known (#5711). */
-  soloTrialEndsAt?: number | null;
+  /**
+   * Solo only: billing's own answer says someone is paying (#5711). False for
+   * the solo that stands in before billing has answered, for the free month
+   * (a card on file or not), for one that ended unpaid and for one whose
+   * cancel has taken effect, whether or not billing has said so yet.
+   */
+  soloPaid: boolean;
 }
+
+/** Fails closed: a missing field is no proof. */
+const soloPaidOf = (plan: EffectivePlan | null, now: number): boolean =>
+  plan?.tier === "solo" &&
+  (plan.soloCheckedOut === true || (plan.interval ?? null) !== null) &&
+  (plan.soloTrialEndsAt ?? 0) <= now &&
+  (plan.cancelsAt ?? Number.POSITIVE_INFINITY) > now;
 
 /**
  * Resolve this hosted install's current billing tier, seat count, and status
@@ -312,7 +325,7 @@ export async function resolvePlanForCredits(
     lock,
     suspended,
     allowanceEligible,
-    soloTrialEndsAt: plan?.soloTrialEndsAt ?? null,
+    soloPaid: soloPaidOf(plan, now),
   };
 }
 
@@ -393,6 +406,7 @@ export async function ensureScopeAndAllowance(
           lock: null,
           suspended: false,
           allowanceEligible: true,
+          soloPaid: false,
         }
       : await resolvePlanForCredits(env, now);
 
