@@ -5,6 +5,7 @@ import {
   INLINE_EDIT_FLAG,
   R,
   type RuntimeFlags,
+  SLIDES_MANUAL_EDIT_FLAG,
   STALE_TAB_RELOAD_FLAG,
 } from "@oa/shared";
 import type { Page } from "@playwright/test";
@@ -404,7 +405,8 @@ for (const width of [1280, 390]) {
           }),
         },
       });
-      await rollout(page);
+      // The plain viewer: a deck open in Editing holds Reload back.
+      await rollout(page, true, { [SLIDES_MANUAL_EDIT_FLAG]: false });
       await page.goto(`/a/${id}`);
       const controls = page.locator("nav.oa-slide-controls");
       const present = controls.getByRole("button", {

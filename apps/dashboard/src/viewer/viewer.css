@@ -4340,7 +4340,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
 }
@@ -4368,18 +4368,40 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-slides-film-mini {
   width: 100%;
   aspect-ratio: 16 / 9;
+  display: block;
+  flex: none;
   border-radius: 4px;
   border: 0;
-  padding: 6px;
-  background: linear-gradient(160deg, #161a22 0%, #0e1117 100%);
-  color: #f3f4f6;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 4px;
-  text-align: left;
+  padding: 0;
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+  font: 500 11px / 1.35 var(--oa-font-sans);
   overflow: hidden;
   cursor: pointer;
+}
+
+.oa-slides-film-mini:disabled {
+  cursor: default;
+}
+
+/* #5257: the real slide, small and still. */
+.oa-slides-film-pic {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.oa-slides-film-pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
 }
 
 .oa-slides-film-mini:hover {
@@ -4389,29 +4411,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-slides-film-mini:focus-visible {
   outline: 2px solid var(--oa-focus);
   outline-offset: 1px;
-}
-
-.oa-slides-film-mini-tag {
-  font-family: var(--oa-font-mono);
-  font-size: 7.5px;
-  font-weight: 700;
-  line-height: 1;
-  color: #7f9cff;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.oa-slides-film-mini-title {
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1.15;
-  color: inherit;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .oa-slides-film-meta {
@@ -4465,6 +4464,11 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-slides-film-btn:focus-visible {
   outline: 2px solid var(--oa-focus);
   outline-offset: 1px;
+}
+
+.oa-slides-film-more,
+.oa-slides-filmstrip .oa-slides-film-menu {
+  display: none;
 }
 
 .oa-slides-add-btn {
@@ -4522,6 +4526,285 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 .oa-slides-stage-area[hidden] {
   display: none;
+}
+
+/* A deck drawn by the visual canvas keeps its real frame laid out behind it, for the filmstrip pictures (#5257). */
+.oa-slides-stage-area > .oa-vframe[data-behind] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Objects on the real slide (#5257, DoR MB62YyoermQhqDNb v1). The toolbar has
+   its own space above the slide, so it never covers an edge. */
+.oa-slides-stage-area[data-slide-stage] {
+  --oa-stage-top: 56px;
+  --oa-stage-bottom: 64px;
+  --oa-stage-w: max(
+    160px,
+    min(
+      100cqw -
+      20px,
+      960px,
+      (100cqh - var(--oa-stage-top) - var(--oa-stage-bottom)) *
+      16 / 9
+    )
+  );
+  container-type: size;
+  overflow: visible;
+  background: #0d0e10;
+}
+
+.oa-slides-stage-area[data-slide-stage] > .oa-vframe,
+.oa-slide-objects,
+.oa-slide-stage-note {
+  position: absolute;
+  flex: none;
+  width: var(--oa-stage-w);
+  height: calc(var(--oa-stage-w) * 9 / 16);
+  left: calc(50cqw - var(--oa-stage-w) / 2);
+  top: calc(
+    var(--oa-stage-top) +
+    (
+      100cqh -
+      var(--oa-stage-top) -
+      var(--oa-stage-bottom) -
+      var(--oa-stage-w) *
+      9 / 16
+    ) /
+    2
+  );
+}
+
+.oa-slides-stage-area[data-slide-stage] > .oa-vframe {
+  background: transparent;
+}
+
+.oa-slide-objects {
+  touch-action: none;
+  outline: 0;
+}
+
+.oa-slide-objects[data-typing] {
+  pointer-events: none;
+}
+
+.oa-slide-stage-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  padding: 24px;
+  box-sizing: border-box;
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-size: 14px;
+  z-index: 3;
+}
+
+.oa-slide-tools,
+.oa-slide-menu {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 12px);
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--oa-divider);
+  border-radius: 11px;
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  box-shadow: 0 2px 9px #0002;
+  left: 50%;
+  width: max-content;
+  transform: translateX(-50%);
+  font: 500 13px var(--oa-font-sans);
+}
+
+.oa-slide-tools {
+  top: 9px;
+}
+
+.oa-slide-tools > span {
+  color: var(--oa-text-2);
+}
+
+.oa-slide-tools i {
+  display: block;
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--oa-divider);
+}
+
+.oa-slide-menu {
+  top: 54px;
+  z-index: 7;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  max-width: min(318px, calc(100% - 12px));
+}
+
+.oa-slide-menu form,
+.oa-slide-menu label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.oa-slide-tools button,
+.oa-slide-menu button,
+.oa-slide-notice button,
+.oa-slide-stage-note button {
+  position: relative;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--oa-surface);
+  color: inherit;
+  font: 500 13px var(--oa-font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.oa-slide-notice button,
+.oa-slide-stage-note button {
+  border: 1px solid var(--oa-divider);
+  padding: 0 9px;
+}
+
+.oa-slide-tools button:hover:enabled,
+.oa-slide-menu button:not(.dot):hover:enabled,
+.oa-slide-notice button:hover:enabled,
+.oa-slide-stage-note button:hover:enabled {
+  background: var(--oa-sunken);
+}
+
+.oa-slide-tools button:active:enabled,
+.oa-slide-menu button:not(.dot):active:enabled {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+
+.oa-slide-tools button:disabled,
+.oa-slide-menu button:disabled,
+.oa-slide-notice button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.oa-slide-tools button:focus-visible,
+.oa-slide-menu :is(button, input):focus-visible,
+.oa-slide-notice button:focus-visible,
+.oa-slide-stage-note button:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.oa-slide-tools .del {
+  color: var(--oa-danger);
+}
+
+.oa-slide-tools .undo {
+  display: grid;
+  place-items: center;
+  padding: 0 6px;
+}
+
+.oa-slide-menu input {
+  width: 82px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--oa-divider);
+  border-radius: 6px;
+  background: var(--oa-surface);
+  color: inherit;
+  font: 500 13px var(--oa-font-sans);
+}
+
+.oa-slide-menu .dot {
+  width: 28px;
+  padding: 0;
+  border: 1px solid var(--oa-divider);
+  border-radius: 50%;
+}
+
+.oa-slide-outline {
+  position: absolute;
+  box-shadow:
+    0 0 0 2px #3779ff,
+    0 0 0 3px #ffffffbb;
+  cursor: move;
+  touch-action: none;
+}
+
+.oa-slide-outline:focus {
+  outline: 0;
+}
+
+.oa-slide-outline:focus-visible {
+  outline: 1px dashed white;
+  outline-offset: 4px;
+}
+
+.oa-slide-knob {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+
+.oa-slide-knob::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  box-sizing: content-box;
+  border: 1.5px solid #2362ee;
+  border-radius: 3px;
+  background: #fff;
+}
+
+.oa-slide-measure {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #2158c9;
+  color: white;
+  font: 11px var(--oa-font-mono);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.oa-slide-notice {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-size: 13px;
+}
+
+.oa-slide-notice span {
+  overflow-wrap: anywhere;
 }
 
 /* 16:9 Freeform Drag-and-Resize Visual Canvas (DoR Bms6qWKRAGGem2U9 v3, #4232 Slice 2) */
@@ -4967,6 +5250,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-viewer[data-presenting] .oa-slides-canvas-stage,
 .oa-viewer[data-presenting] .oa-slides-bottom-dock,
 .oa-viewer[data-presenting] .oa-slides-notes-drawer,
+.oa-viewer[data-presenting] .oa-slide-notice,
 .oa-viewer[data-presenting] .oa-slides-error-bar {
   display: none;
 }
@@ -5002,6 +5286,107 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
       720px,
       max(180px, calc((100cqh - 24px) * 16 / 9))
     );
+  }
+  /* Phones (#5257): 28px faces inside separate 44px targets. */
+  .oa-slides-stage-area[data-slide-stage] {
+    --oa-stage-top: 66px;
+    --oa-stage-bottom: 66px;
+  }
+  .oa-slides-stage-area[data-slide-stage] > .oa-slides-bottom-dock {
+    margin-top: auto;
+  }
+  .oa-slide-tools {
+    top: 6px;
+    gap: 0;
+    padding: 6px 3px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .oa-slide-tools button {
+    min-width: 32px;
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .oa-slide-tools .undo {
+    width: 44px;
+  }
+  .oa-slide-tools i {
+    margin: 0;
+  }
+  .oa-slide-menu {
+    top: auto;
+    bottom: calc(100% + 1px);
+    padding: 8px;
+    row-gap: 16px;
+  }
+  .oa-slide-menu input {
+    font-size: 16px;
+  }
+  .oa-slide-tools button::after,
+  .oa-slide-menu button::after,
+  .oa-slide-notice button::after,
+  .oa-slide-stage-note button::after,
+  .oa-slides-add-btn::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+  .oa-slides-add-btn {
+    position: relative;
+  }
+  /* 44px touch area around a 24px knob. */
+  .oa-slide-knob::after {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
+  .oa-slide-knob::before {
+    width: 10px;
+    height: 10px;
+  }
+  .oa-slide-measure {
+    font-size: 10px;
+  }
+  .oa-slide-notice {
+    padding: 9px;
+  }
+  .oa-slides-filmstrip {
+    position: relative;
+    gap: 9px;
+  }
+  .oa-slides-film-mini {
+    font-size: 10px;
+  }
+  .oa-slides-film-item {
+    padding-bottom: 7px;
+  }
+  .oa-slides-film-meta {
+    height: 34px;
+  }
+  .oa-slides-film-btn {
+    display: none;
+  }
+  .oa-slides-film-more {
+    position: relative;
+    display: block;
+    width: 44px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: 500 12px var(--oa-font-sans);
+    cursor: pointer;
+  }
+  .oa-slides-film-more::after {
+    content: "";
+    position: absolute;
+    inset: -5px 0;
+  }
+  .oa-slides-filmstrip .oa-slides-film-menu {
+    display: flex;
+    bottom: 1px;
   }
   .oa-doc-bottom-dock.oa-slides-bottom-dock {
     position: relative;
@@ -5060,6 +5445,22 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
   .oa-slides-notes-drawer {
     padding: 8px 10px 10px;
+  }
+}
+
+/* The narrowest phones (#5257): shorter labels before a second toolbar row. */
+@media (max-width: 374px) {
+  .oa-slide-tools .more {
+    display: none;
+  }
+}
+@media (max-width: 345px) {
+  .oa-slide-tools {
+    max-width: calc(100% - 4px);
+  }
+  .oa-slide-tools button {
+    min-width: 26px;
+    padding: 0 4px;
   }
 }
 

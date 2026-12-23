@@ -22,7 +22,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/api/client";
 import { PresenterConsole } from "../src/viewer/PresenterConsole";
 import { connectSlidesPresenterChannel } from "../src/viewer/slides";
-import { SlidesFilmstrip } from "../src/viewer/slides/SlidesFilmstrip";
 import {
   addSlideToDeck,
   canMutateDeckHtml,
@@ -623,31 +622,6 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     expect(styles2.cover?.color).toBe("#111827");
     expect(styles2.trap).toBeUndefined();
     expect(styles2.oklch).toBeUndefined();
-
-    // Filmstrip component renders distinct per-slide miniature backgrounds & contrasting colors
-    const { container, unmount } = render(
-      <SlidesFilmstrip
-        slides={SAMPLE_MANIFEST.slides}
-        deckHtml={styledHtml}
-        currentIndex={0}
-        canMutate={true}
-        onSelect={() => {}}
-        onAdd={() => {}}
-        onDuplicate={() => {}}
-        onReorder={() => {}}
-        onDelete={() => {}}
-      />,
-    );
-    const minis = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(".oa-slides-film-mini"),
-    );
-    expect(minis).toHaveLength(3);
-    expect(minis[0]?.style.background).toContain("rgb(11, 13, 18)");
-    expect(minis[0]?.style.color).toBe("rgb(246, 243, 236)");
-    expect(minis[1]?.style.background).toContain("linear-gradient");
-    expect(minis[2]?.style.background).toContain("rgb(246, 243, 236)");
-    expect(minis[2]?.style.color).toBe("rgb(17, 24, 39)");
-    unmount();
   });
 
   it("selects WCAG >= 4.5:1 dark ink (#111827) for linear-gradient(white, snow) and #999, supports standard CSS named colors, and falls back when contrast < 4.5:1", () => {
@@ -759,30 +733,6 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
       "radial-gradient(circle at top left, #0f172a 0%, #1e293b 100%)",
     );
     expect(styles["valid-var"]?.color).toBe("#f3f4f6");
-
-    // Filmstrip renders empty inline background for all rejected slides (default dark CSS fallback)
-    const { container, unmount } = render(
-      <SlidesFilmstrip
-        slides={slides}
-        deckHtml={html}
-        currentIndex={0}
-        canMutate={true}
-        onSelect={() => {}}
-        onAdd={() => {}}
-        onDuplicate={() => {}}
-        onReorder={() => {}}
-        onDelete={() => {}}
-      />,
-    );
-    const minis = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(".oa-slides-film-mini"),
-    );
-    expect(minis).toHaveLength(8);
-    for (let idx = 0; idx < 7; idx += 1) {
-      expect(minis[idx]?.style.background).toBe("");
-    }
-    expect(minis[7]?.style.background).toContain("radial-gradient");
-    unmount();
   });
 
   it("alpha-composites translucent ink over background stops before WCAG contrast check", () => {
@@ -1091,7 +1041,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
 
     const filmstrip = document.querySelector("[data-slides-filmstrip]");
     const first = screen
-      .getByRole("button", { name: /^Select slide 1:/ })
+      .getByRole("button", { name: /^Select slide 1 ·/ })
       .closest("li");
     if (!first) throw new Error("Missing first slide");
     fireEvent.dragStart(first, { dataTransfer: { setData: vi.fn() } });
@@ -1316,7 +1266,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     await waitFor(() =>
       expect(
         screen.getAllByRole("button", { name: /Select slide/i })[0],
-      ).toHaveTextContent("HSL Trap"),
+      ).toHaveAccessibleName("Select slide 1 · HSL Trap"),
     );
 
     // Select slide 1 ("trap") and post an Ask Agent comment.
@@ -1820,7 +1770,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     await waitFor(() =>
       expect(
         screen.getAllByRole("button", { name: /Select slide/i })[0],
-      ).toHaveTextContent("HSL Trap"),
+      ).toHaveAccessibleName("Select slide 1 · HSL Trap"),
     );
 
     // Anchor chip MUST remain pinned to "cover"

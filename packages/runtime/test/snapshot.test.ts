@@ -1,8 +1,11 @@
-import { toCanvas } from "html-to-image";
+import { getFontEmbedCSS, toCanvas } from "html-to-image";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { HEIGHT, snapshot } from "../src/snapshot.js";
+import { HEIGHT, slideThumb, snapshot } from "../src/snapshot.js";
 
-vi.mock("html-to-image", () => ({ toCanvas: vi.fn() }));
+vi.mock("html-to-image", () => ({
+  toCanvas: vi.fn(),
+  getFontEmbedCSS: vi.fn(),
+}));
 const thumbnail = "data:image/webp;base64,AAAA";
 
 beforeEach(() => {
@@ -121,4 +124,33 @@ it("keeps a fixed header in an off-crop shadow host and its slotted text (#5013)
   ]) {
     expect(filter?.(node), node.localName).toBe(true);
   }
+});
+
+it("leaves every drawing on the live slide as it was, even when a picture fails (#5257)", async () => {
+  vi.mocked(getFontEmbedCSS).mockResolvedValue("");
+  document.body.innerHTML =
+    '<main style="background-color:rgb(0 0 0 / 0%)"><section><svg id="a"></svg><svg id="b"></svg><svg id="own"></svg></section></main>';
+  const stage = document.querySelector("main") as HTMLElement;
+  const page = document.querySelector("section") as HTMLElement;
+  vi.spyOn(page, "offsetWidth", "get").mockReturnValue(960);
+  vi.spyOn(page, "offsetHeight", "get").mockReturnValue(540);
+  const [a, b, own] = Array.from(document.querySelectorAll("svg"));
+  const theirs = () => document.createElement("svg");
+  if (own) own.cloneNode = theirs;
+  vi.mocked(toCanvas).mockImplementation(async (_node, options) => {
+    for (const svg of [a, b, own])
+      options?.filter?.(svg as unknown as HTMLElement);
+    expect(Object.hasOwn(a as Element, "cloneNode")).toBe(true);
+    // Copying one gives its own back; the capture stops before the other.
+    a?.cloneNode(true);
+    throw new Error("too complex");
+  });
+  await expect(slideThumb(page, stage)).rejects.toThrow("too complex");
+  expect(Object.hasOwn(a as Element, "cloneNode")).toBe(false);
+  expect(Object.hasOwn(b as Element, "cloneNode")).toBe(false);
+  expect(own?.cloneNode).toBe(theirs);
+  // A see-through stage is not the slide's background, however it is written.
+  expect(vi.mocked(toCanvas).mock.calls[0]?.[1]?.backgroundColor).toBe(
+    "#ffffff",
+  );
 });

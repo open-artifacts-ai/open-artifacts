@@ -177,6 +177,9 @@ export function devConfig(): Record<string, unknown> {
       "design.enabled=true",
       "design.html_artboards=true",
       "slides.enabled=true",
+      // #5257: exercise editing on the real slide, objects and text.
+      "slides.manual_edit=true",
+      "artifacts.inline_edit=true",
       // Exercise the hosted viewer's Info panel (#4826).
       hosted && "viewer.top_nav_v2=true",
       // #4296: readable links (/@<handle>/<slug>) for slug-urls.spec.ts. Off

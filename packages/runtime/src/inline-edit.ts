@@ -13,6 +13,16 @@ import {
 import { isRuntimeStampedBlockId } from "./block-ids.js";
 import type { Bridge } from "./bridge.js";
 import type { ThemeSource } from "./comments.js";
+import {
+  computeElementPath,
+  findSlideStage,
+  getActiveSlidePage,
+  isSlideChrome,
+  type SlideStage,
+} from "./slide-dom.js";
+import { createSlideEdit } from "./slide-edit.js";
+
+export { computeElementPath } from "./slide-dom.js";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
 const SAFE_TAGS: ReadonlySet<string> = new Set(INLINE_EDIT_SAFE_TAGS);
@@ -102,66 +112,6 @@ const SLIDE_NAV_KEYS: ReadonlySet<string> = new Set([
   "PageUp",
   "PageDown",
 ]);
-const SLIDE_CHROME_IDS: ReadonlySet<string> = new Set([
-  "os-hud",
-  "os-cur",
-  "os-total",
-]);
-
-function isSlideChrome(el: Element): boolean {
-  return SLIDE_CHROME_IDS.has(el.id) || el.classList.contains("os-counter");
-}
-
-function findSlideStage(): {
-  stage: HTMLElement;
-  selector: string;
-  isOsFrame: boolean;
-} | null {
-  if (typeof document === "undefined" || !document.body) return null;
-  const candidate = document.querySelector<HTMLElement>(
-    "#os-frame.os-frame[data-osd-canvas], #os-frame",
-  );
-  if (candidate) {
-    const pages = candidate.querySelectorAll<HTMLElement>(":scope > .os-page");
-    if (pages.length > 0) {
-      return {
-        stage: candidate,
-        selector: ":scope > .os-page",
-        isOsFrame: true,
-      };
-    }
-  }
-  for (const selector of [
-    "[data-slide-id]",
-    "[data-slide]",
-    ".slide",
-  ] as const) {
-    const nodes = Array.from(document.querySelectorAll<HTMLElement>(selector));
-    if (nodes.length === 0) continue;
-    const parent = nodes[0]?.parentElement;
-    if (!parent || !nodes.every((el) => el.parentElement === parent)) continue;
-    if (nodes.some((el) => el.hidden)) {
-      return {
-        stage: parent,
-        selector: `:scope > ${selector}`,
-        isOsFrame: false,
-      };
-    }
-  }
-  return null;
-}
-
-function getActiveSlidePage(info: {
-  stage: HTMLElement;
-  selector: string;
-}): HTMLElement | null {
-  const pages = Array.from(
-    info.stage.querySelectorAll<HTMLElement>(info.selector),
-  );
-  const visible = pages.filter((page) => !page.hidden);
-  return visible.length === 1 ? (visible[0] as HTMLElement) : null;
-}
-
 const normalizeNewlines = (text: string): string =>
   text.replace(/\r\n?/g, "\n");
 
@@ -244,41 +194,6 @@ export function isSafeLeafTextElement(
   }
 
   return hasOnlyTextChildNodes(el);
-}
-
-/**
- * Computes the exact deterministic structural path (`body > ... > tag:nth-of-type(n)`)
- * expected by Slice 1's `applyHtmlInlinePatches`.
- */
-export function computeElementPath(el: Element): string {
-  const parts: string[] = [];
-  let cur: Element | null = el;
-  while (cur) {
-    const tag = cur.localName.toLowerCase();
-    if (tag === "body") {
-      parts.push("body");
-      break;
-    }
-    if (tag === "html") {
-      parts.push("html");
-      break;
-    }
-    const parent: Element | null = cur.parentElement;
-    let nth = 1;
-    if (parent) {
-      for (
-        let sib = parent.firstElementChild;
-        sib;
-        sib = sib.nextElementSibling
-      ) {
-        if (sib === cur) break;
-        if (sib.localName.toLowerCase() === tag) nth++;
-      }
-    }
-    parts.push(`${tag}:nth-of-type(${nth})`);
-    cur = parent;
-  }
-  return parts.reverse().join(" > ");
 }
 
 function inferMarkdownBlockKind(el: Element): InlineEditMarkdownBlockKind {
@@ -637,6 +552,7 @@ export function createInlineEdit(
   format: "html" | "markdown",
   signal?: AbortSignal,
   theme?: ThemeSource,
+  loadThumb?: Parameters<typeof createSlideEdit>[2],
 ): InlineEditRuntime {
   if (signal?.aborted) {
     return {
@@ -665,13 +581,10 @@ export function createInlineEdit(
   let remoteFocusEntries: InlineEditRemoteFocusEntry[] = [];
   let pinnedHintTarget: Element | null = null;
   let activeEditable: HTMLElement | null = null;
+  const focusCbs = new Set<() => void>();
   let internalDomWrite = false;
   let mobileMediaQuery: MediaQueryList | null = null;
-  let slideStage: {
-    stage: HTMLElement;
-    selector: string;
-    isOsFrame: boolean;
-  } | null = null;
+  let slideStage: SlideStage | null = null;
   let activeSlidePage: HTMLElement | null = null;
   let slideObserver: MutationObserver | null = null;
   const scriptMutated = new WeakSet<Element>();
@@ -690,40 +603,41 @@ export function createInlineEdit(
     ) {
       return;
     }
-    mutationObserver = new MutationObserver((records) => {
-      if (internalDomWrite) return;
-      for (const rec of records) {
-        const targetEl =
-          rec.target.nodeType === 1
-            ? (rec.target as Element)
-            : rec.target.parentElement;
-        if (!targetEl || targetEl.closest("[data-oa-chrome]")) continue;
-        if (
-          activeEditable &&
-          (targetEl === activeEditable || activeEditable.contains(targetEl))
-        ) {
-          continue;
-        }
-        if (rec.type === "childList") {
-          for (const added of Array.from(rec.addedNodes)) {
-            if (added.nodeType === 1) {
-              const el = added as Element;
-              if (!el.hasAttribute("data-oa-chrome")) scriptMutated.add(el);
-            } else if (targetEl !== document.body) {
-              scriptMutated.add(targetEl);
-            }
-          }
-        } else if (rec.type === "characterData" && targetEl !== document.body) {
-          scriptMutated.add(targetEl);
-        }
-      }
-    });
+    mutationObserver = new MutationObserver(trackRecords);
     mutationObserver.observe(document.body, {
       childList: true,
       characterData: true,
       subtree: true,
     });
   };
+  function trackRecords(records: MutationRecord[]) {
+    if (internalDomWrite) return;
+    for (const rec of records) {
+      const targetEl =
+        rec.target.nodeType === 1
+          ? (rec.target as Element)
+          : rec.target.parentElement;
+      if (!targetEl || targetEl.closest("[data-oa-chrome]")) continue;
+      if (
+        activeEditable &&
+        (targetEl === activeEditable || activeEditable.contains(targetEl))
+      ) {
+        continue;
+      }
+      if (rec.type === "childList") {
+        for (const added of Array.from(rec.addedNodes)) {
+          if (added.nodeType === 1) {
+            const el = added as Element;
+            if (!el.hasAttribute("data-oa-chrome")) scriptMutated.add(el);
+          } else if (targetEl !== document.body) {
+            scriptMutated.add(targetEl);
+          }
+        }
+      } else if (rec.type === "characterData" && targetEl !== document.body) {
+        scriptMutated.add(targetEl);
+      }
+    }
+  }
 
   if (format === "html") {
     if (document.readyState === "loading") {
@@ -1251,6 +1165,7 @@ export function createInlineEdit(
         leafId: state.leafId,
         locator: state.locator,
       });
+      for (const cb of focusCbs) cb();
     }
   };
 
@@ -1268,6 +1183,7 @@ export function createInlineEdit(
     }
     dirty.add(target);
     emitDirty();
+    for (const cb of focusCbs) cb();
   };
 
   const onBeforeInput = (e: Event) => {
@@ -1674,6 +1590,52 @@ export function createInlineEdit(
     }
   };
 
+  // #5257: moving, sizing and inserting objects on the same slide.
+  const slideEdit =
+    format === "html"
+      ? createSlideEdit(
+          bridge,
+          {
+            leaf: (el, at) => {
+              if (!active) return null;
+              if (leaves.has(el as HTMLElement)) return el as HTMLElement;
+              const under = at
+                ? document
+                    .elementsFromPoint(at.x, at.y)
+                    .find((x) => el.contains(x) && leaves.has(x as HTMLElement))
+                : undefined;
+              if (under) return under as HTMLElement;
+              for (const leaf of leaves.keys())
+                if (el.contains(leaf)) return leaf;
+              return null;
+            },
+            focused: () => activeEditable,
+            onFocus: (cb) => {
+              focusCbs.add(cb);
+              return () => focusCbs.delete(cb);
+            },
+            mutate: (fn) => {
+              emitDirty();
+              trackRecords(mutationObserver?.takeRecords() ?? []);
+              fn();
+              mutationObserver?.takeRecords();
+              if (!active) return;
+              const root = slideStage ? activeSlidePage : document.body;
+              const prev = internalDomWrite;
+              internalDomWrite = true;
+              try {
+                clearLeafBindings();
+                if (root) bindScope(root);
+              } finally {
+                internalDomWrite = prev;
+              }
+            },
+          },
+          loadThumb,
+          signal,
+        )
+      : null;
+
   const offBridge = bridge.on((m, origin) => {
     if (disposed) return;
     if (
@@ -1705,6 +1667,7 @@ export function createInlineEdit(
     if (disposed) return;
     disposed = true;
     deactivate(false);
+    slideEdit?.dispose();
     offBridge();
     offTheme?.();
     mutationObserver?.disconnect();
