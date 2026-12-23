@@ -7,7 +7,6 @@ import type {
   PointerEvent,
   ReactNode,
 } from "react";
-import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { SyncedPill } from "../layout/DesktopWorkspace";
 import { UserAvatar } from "../layout/UserAvatar";
@@ -52,17 +51,15 @@ function Meta({
   meId,
   showSpace,
   selecting,
-  slidesOn,
   hideFormatIcon = false,
-}: CardProps & { slidesOn: boolean; hideFormatIcon?: boolean }) {
-  const isSlides = a.format === "slides" && slidesOn;
-  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
+}: CardProps & { hideFormatIcon?: boolean }) {
+  const isSlides = a.format === "slides";
   return (
     <div
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
       {!hideFormatIcon && (
-        <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
+        <FormatIcon format={a.format} size={14} decorative={isSlides} />
       )}
       {isSlides && <span>Slides</span>}
       {!selecting && <SyncedPill artifactId={a.id} />}
@@ -87,9 +84,7 @@ const CARD = `lib-card ${STRETCH} flex min-w-0 flex-col gap-[var(--oa-space-2)] 
 
 export function ArtifactCard(p: CardProps) {
   const a = p.artifact;
-  const slidesOn = useFlag("slides.enabled");
-  const isSlides = a.format === "slides" && slidesOn;
-  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
+  const isSlides = a.format === "slides";
   const extraClass =
     (p.draggable ? " oa-dnd-draggable" : "") +
     (p.dragging ? " oa-dnd-dragging-src" : "") +
@@ -124,7 +119,7 @@ export function ArtifactCard(p: CardProps) {
             className="flex h-full flex-col gap-[var(--oa-space-2)] overflow-hidden p-[var(--oa-space-3)] text-muted-foreground"
             aria-hidden={a.thumbnailUrl ? true : undefined}
           >
-            <FormatIcon format={displayFormat} size={20} decorative />
+            <FormatIcon format={a.format} size={20} decorative />
             <span className="line-clamp-3 text-[length:var(--oa-text-md)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-foreground">
               {a.title}
             </span>
@@ -154,11 +149,7 @@ export function ArtifactCard(p: CardProps) {
                 {p.controls}
               </span>
             )}
-            <FormatIcon
-              format={displayFormat}
-              size={14}
-              decorative={isSlides}
-            />
+            <FormatIcon format={a.format} size={14} decorative={isSlides} />
             <h3 className="min-w-0 flex-1 overflow-hidden text-[length:var(--oa-text-sm)] font-semibold">
               <AppLink
                 className={`${TITLE_LINK} block min-w-0 truncate [overflow-wrap:anywhere] max-[600px]:line-clamp-2 max-[600px]:whitespace-normal`}
@@ -190,13 +181,7 @@ export function ArtifactCard(p: CardProps) {
           </AppLink>
         </h3>
       )}
-      {!p.pinRank && (
-        <Meta
-          {...p}
-          slidesOn={slidesOn}
-          hideFormatIcon={Boolean(p.selecting)}
-        />
-      )}
+      {!p.pinRank && <Meta {...p} hideFormatIcon={Boolean(p.selecting)} />}
       {!p.selecting && p.controls && (
         <div
           className={

@@ -736,7 +736,7 @@ describe("add_comment with an ask (#1535)", () => {
     "withdraw_ask after Unsend and resolve preserves the thread and history (#4936, HOSTED=%s)",
     async (HOSTED) => {
       const id = await pub();
-      const env = { ...E, HOSTED, FLAG_OVERRIDES: "asks.undo_send=true" };
+      const env = { ...E, HOSTED };
       const { token } = await createPat(env, owner.userId, "withdraw");
       const client = await connect(token, { env });
       clients.push(client);

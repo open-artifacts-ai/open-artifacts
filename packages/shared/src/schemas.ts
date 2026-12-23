@@ -554,8 +554,7 @@ export const ArtifactSummarySchema = z.object({
   pinnedAt: z.string().nullable().optional(),
   /**
    * #4363: the page was uploaded as an attachment and is kept out of the
-   * Library and folder grids until promoted. Present on detail reads while
-   * `artifacts.attachments` is on; absent while it is off.
+   * Library and folder grids until promoted. Present on detail reads.
    */
   attachmentOnly: z.boolean().optional(),
   /**
@@ -844,7 +843,6 @@ const listQueryObject = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
     sort: ListSortSchema.optional(),
     /**
      * #4363: also list pages uploaded as attachments (hidden by default).
-     * Honored only while `artifacts.attachments` is on.
      */
     includeAttachments: z.union([z.boolean(), z.stringbool()]).optional(),
   });
@@ -1500,8 +1498,8 @@ export const ArtifactPatchSchema = z
       }),
     /**
      * #4363: `false` promotes a page uploaded as an attachment into the
-     * Library and folder grids (editors and up, while
-     * `artifacts.attachments` is on). Only `false`: a Library page is never
+     * Library and folder grids (editors and up).
+     * Only `false`: a Library page is never
      * hidden this way.
      */
     attachmentOnly: z.literal(false),
@@ -2249,7 +2247,7 @@ export const UploadCreateInputSchema = z.strictObject({
    * #4363: attach the new page to this one (the caller must be able to edit
    * it). The page published from this upload is kept out of the Library
    * (attachmentOnly) and readers of the parent can read it. Only without
-   * artifactId; refused while `artifacts.attachments` is off.
+   * artifactId.
    */
   attachTo: IdSchema.optional(),
   /** #4363: the attachment's label on the parent (with attachTo). */
@@ -2675,7 +2673,7 @@ const searchInputBase = z.strictObject({
   updatedSince: z.string().optional(),
   updatedBefore: z.string().optional(),
   sort: z.enum(["best", "updated"]).optional(),
-  /** #4363: also match pages uploaded as attachments (honored while `artifacts.attachments` is on). */
+  /** #4363: also match pages uploaded as attachments. */
   includeAttachments: z.union([z.boolean(), z.stringbool()]).optional(),
 });
 const searchInput = searchInputBase.extend({
@@ -2945,7 +2943,7 @@ export const GetArtifactResultSchema = z.object({
   search: TextSearchSchema.optional(),
   window: TextWindowSchema.optional(),
   nextCursor: z.string().optional(),
-  /** #4363: the page's attachments as the caller may see them (while `artifacts.attachments` is on). */
+  /** #4363: the page's attachments as the caller may see them. */
   attachments: z.array(AttachmentItemSchema).optional(),
 });
 export type GetArtifactResult = z.infer<typeof GetArtifactResultSchema>;

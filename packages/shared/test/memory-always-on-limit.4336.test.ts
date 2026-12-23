@@ -141,7 +141,7 @@ describe("mock: Settings > Experimental's Always-on limit", () => {
   const get = async () => (await fetch(url, { headers: H })).json();
   const patch = (body: unknown) =>
     fetch(url, { method: "PATCH", headers: H, body: JSON.stringify(body) });
-  const flags = { "labs.early_access": true, "memory.enabled": true };
+  const flags = { "memory.enabled": true };
 
   it("serves the panel while memory is on, and not while it is off", async () => {
     server.use(...createHandlers({ flags }));
@@ -153,7 +153,7 @@ describe("mock: Settings > Experimental's Always-on limit", () => {
     server.resetHandlers();
     server.use(
       ...createHandlers({
-        flags: { "labs.early_access": true, "memory.enabled": false },
+        flags: { "memory.enabled": false },
       }),
     );
     expect((await get()).memoryAlwaysOn).toBeUndefined();

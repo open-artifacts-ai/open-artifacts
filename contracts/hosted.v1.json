@@ -716,9 +716,6 @@
     "DELETE /api/v1/artifacts/:id/attachments/:attachedId": {
       "action": "publish",
       "auth": "artifact",
-      "runtimeFlags": [
-        "artifacts.attachments"
-      ],
       "signedIn": true
     },
     "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
@@ -1041,10 +1038,7 @@
     },
     "GET /api/v1/artifacts/:id/attachments": {
       "action": "view",
-      "auth": "artifact",
-      "runtimeFlags": [
-        "artifacts.attachments"
-      ]
+      "auth": "artifact"
     },
     "GET /api/v1/artifacts/:id/comments": {
       "action": "comments.read",
@@ -1108,9 +1102,6 @@
       "action": "view",
       "auth": "artifact",
       "interactive": true,
-      "runtimeFlags": [
-        "artifacts.inline_edit"
-      ],
       "signedIn": true
     },
     "GET /api/v1/artifacts/:id/pdf/download": {
@@ -1470,10 +1461,7 @@
     "GET /api/v1/settings/early-access": {
       "action": "settings.manage",
       "auth": "org",
-      "refuse": "admins_only",
-      "runtimeFlags": [
-        "labs.early_access"
-      ]
+      "refuse": "admins_only"
     },
     "GET /api/v1/settings/login": {
       "action": "members.manage",
@@ -1739,10 +1727,7 @@
     "PATCH /api/v1/settings/early-access": {
       "action": "settings.manage",
       "auth": "org",
-      "refuse": "admins_only",
-      "runtimeFlags": [
-        "labs.early_access"
-      ]
+      "refuse": "admins_only"
     },
     "PATCH /api/v1/spaces/:id": {
       "auth": "user",
@@ -1853,9 +1838,6 @@
     "POST /api/v1/artifacts/:id/attachments": {
       "action": "publish",
       "auth": "artifact",
-      "runtimeFlags": [
-        "artifacts.attachments"
-      ],
       "signedIn": true
     },
     "POST /api/v1/artifacts/:id/comments": {
@@ -1943,18 +1925,12 @@
       "action": "view",
       "auth": "artifact",
       "interactive": true,
-      "runtimeFlags": [
-        "artifacts.inline_edit"
-      ],
       "signedIn": true
     },
     "POST /api/v1/artifacts/:id/inline-edit/source": {
       "action": "view",
       "auth": "artifact",
       "interactive": true,
-      "runtimeFlags": [
-        "artifacts.inline_edit"
-      ],
       "signedIn": true
     },
     "POST /api/v1/artifacts/:id/memory-always-on": {
@@ -2034,7 +2010,6 @@
       "auth": "artifact",
       "interactive": true,
       "runtimeFlags": [
-        "slides.enabled",
         "slides.manual_edit"
       ],
       "signedIn": true
@@ -2771,15 +2746,7 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "artifacts.attachments": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "artifacts.esigning": {
-      "defaultEnabled": false,
-      "tier": "beta"
-    },
-    "artifacts.inline_edit": {
       "defaultEnabled": false,
       "tier": "beta"
     },
@@ -2808,10 +2775,6 @@
       "tier": "internal"
     },
     "asks.system": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "asks.undo_send": {
       "defaultEnabled": false,
       "tier": "internal"
     },
@@ -2875,10 +2838,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "labs.early_access": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "library.pins": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2923,10 +2882,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "settings.theme_picker": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "share.panel_v2": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2934,10 +2889,6 @@
     "sharing.cross_instance": {
       "defaultEnabled": false,
       "tier": "internal"
-    },
-    "slides.enabled": {
-      "defaultEnabled": false,
-      "tier": "beta"
     },
     "slides.live_present": {
       "defaultEnabled": false,
@@ -2989,10 +2940,7 @@
       "auth": "artifact"
     },
     "attach_artifact": {
-      "auth": "user",
-      "runtimeFlags": [
-        "artifacts.attachments"
-      ]
+      "auth": "user"
     },
     "bus_role_propose": {
       "action": "mcp.connect",
@@ -3029,10 +2977,7 @@
       "auth": "artifact"
     },
     "detach_artifact": {
-      "auth": "user",
-      "runtimeFlags": [
-        "artifacts.attachments"
-      ]
+      "auth": "user"
     },
     "download_pdf": {
       "action": "view",

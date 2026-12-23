@@ -1,9 +1,7 @@
 // #4505: under viewer.top_nav_v2 the 390px bar keeps every core control:
 // Comments (with its count) directly in the bar, the rest in the bar or in •••.
 import {
-  ARTIFACT_ATTACHMENTS_FLAG,
   DEFAULT_RUNTIME_FLAGS,
-  INLINE_EDIT_FLAG,
   R,
   VIEWER_TOP_NAV_V2_FLAG,
   viewerPath,
@@ -36,7 +34,7 @@ const FOUND = fixtures.artifacts.find((a) => a.title === "Landing page");
 if (!FOUND) throw new Error("Missing Landing page artifact fixture");
 const LANDING = FOUND;
 
-function mockFlags(attachments: boolean, inlineEdit = true) {
+function mockFlags() {
   server.use(
     http.get("*/api/v1/me", () =>
       HttpResponse.json({
@@ -44,8 +42,6 @@ function mockFlags(attachments: boolean, inlineEdit = true) {
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           [VIEWER_TOP_NAV_V2_FLAG]: true,
-          [ARTIFACT_ATTACHMENTS_FLAG]: attachments,
-          [INLINE_EDIT_FLAG]: inlineEdit,
         },
       }),
     ),
@@ -141,7 +137,7 @@ describe("TopNavV2 at 390px (#4505)", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("opens Comments halfway, keeps a drag separate from a tap and expands a focused draft (#4862)", async () => {
-    mockFlags(true);
+    mockFlags();
     mount(viewerPath(LANDING.id));
     const opener = await within(await mobileBar()).findByRole("button", {
       name: /^Comments/,
@@ -190,7 +186,7 @@ describe("TopNavV2 at 390px (#4505)", () => {
   });
 
   it("only starts the sheet on Comments and preserves it when inspecting another tab (#4862)", async () => {
-    mockFlags(true);
+    mockFlags();
     mount(viewerPath(LANDING.id));
     fireEvent.click(
       await within(await mobileBar()).findByRole("button", { name: /^Files/ }),
@@ -227,7 +223,7 @@ describe("TopNavV2 at 390px (#4505)", () => {
   });
 
   it("0 asks: Comments is a direct button, no ask pill", async () => {
-    mockFlags(false);
+    mockFlags();
     mount(viewerPath(LANDING.id));
     const bar = await mobileBar();
     await within(bar).findByRole("button", { name: /^Comments/ });
@@ -241,7 +237,7 @@ describe("TopNavV2 at 390px (#4505)", () => {
   });
 
   it("N asks: the ask pill and Comments both stay in the bar", async () => {
-    mockFlags(false);
+    mockFlags();
     mockAsks(3);
     mount(viewerPath(LANDING.id));
     const bar = await mobileBar();
@@ -256,7 +252,7 @@ describe("TopNavV2 at 390px (#4505)", () => {
   });
 
   it("Edit on: the menu offers Edit and Full screen; Comments is not duplicated", async () => {
-    mockFlags(false);
+    mockFlags();
     mount(viewerPath(LANDING.id));
     const bar = await mobileBar();
     await within(bar).findByRole("button", { name: /^Comments/ });
@@ -276,20 +272,8 @@ describe("TopNavV2 at 390px (#4505)", () => {
     ).toBeNull();
   });
 
-  it("Edit off (inline edit flag off): the menu has no Edit but keeps Full screen", async () => {
-    mockFlags(false, false);
-    mount(viewerPath(LANDING.id));
-    const bar = await mobileBar();
-    await within(bar).findByRole("button", { name: /^Comments/ });
-    const menu = await openMenu(bar);
-    expect(within(menu).queryByRole("menuitem", { name: "Edit" })).toBeNull();
-    expect(
-      within(menu).getByRole("menuitem", { name: "Full screen" }),
-    ).toBeTruthy();
-  });
-
   it("Attachments on: Files opens its tab directly and Share keeps the shelf", async () => {
-    mockFlags(true);
+    mockFlags();
     mount(viewerPath(LANDING.id));
     const bar = await mobileBar();
     await within(bar).findByRole("button", { name: /^Comments/ });

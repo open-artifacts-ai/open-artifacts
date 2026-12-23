@@ -10,7 +10,6 @@ import {
   type EarlyAccessFeature,
   type EarlyAccessPatch,
   ESIGNING_FLAG,
-  INLINE_EDIT_FLAG,
   isRuntimeFlagKey,
   MEMORY_ALWAYS_ON_LIMIT_PRESETS,
   MEMORY_FLAG,
@@ -49,8 +48,6 @@ const ICON = { strokeWidth: 1.8, "aria-hidden": true } as const;
 const KEPT: Record<string, string> = {
   "design.enabled": "canvas items",
   [MEMORY_FLAG]: "saved memories",
-  [INLINE_EDIT_FLAG]: "edited pages",
-  "slides.enabled": "slide decks",
   [SLIDES_MANUAL_EDIT_FLAG]: "slide decks",
   [ESIGNING_FLAG]: "signed documents",
 };

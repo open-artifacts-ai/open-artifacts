@@ -59,7 +59,7 @@ export interface UseSlidesEditorOptions {
   contentHash?: string | null;
   entry: string | undefined;
   files: readonly FileEntry[] | undefined;
-  /** True when `slides.enabled && slides.manual_edit` are both on and viewer is on a Slides artifact. */
+  /** True when `slides.manual_edit` is on and a signed-in viewer is on a Slides artifact. */
   enabled: boolean;
   /** True when the current user can mutate slides & read/write editor-only speaker notes. */
   canEdit: boolean;

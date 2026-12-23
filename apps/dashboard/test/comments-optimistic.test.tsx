@@ -806,7 +806,6 @@ describe("picking an option on an ask shows at once", () => {
     ) as HTMLButtonElement;
 
   async function pickAndResolve(
-    undo: boolean,
     hold: "POST" | "PATCH" = "POST",
     folded = false,
   ) {
@@ -825,12 +824,7 @@ describe("picking an option on an ask shows at once", () => {
     });
     serve(() => thread);
     server.use(
-      http.get(`*${R.me}`, () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: { ...fixtures.me.flags, "asks.undo_send": undo },
-        }),
-      ),
+      http.get(`*${R.me}`, () => HttpResponse.json(fixtures.me)),
       http.post(answerPath, async ({ request }) => {
         writes.push("POST");
         const failure = hold === "POST" && writes.length === 1 && (await held);
@@ -856,12 +850,10 @@ describe("picking an option on an ask shows at once", () => {
     return { c, resolve, writes, release, saved: () => thread };
   }
 
-  it.each(["grace", "Send now", "flag off"] as const)(
+  it.each(["grace", "Send now"] as const)(
     "#5014 Resolve waits for the pick (%s) before hiding the thread or sending PATCH",
     async (mode) => {
-      const { c, resolve, writes, release, saved } = await pickAndResolve(
-        mode !== "flag off",
-      );
+      const { c, resolve, writes, release, saved } = await pickAndResolve();
       fireEvent.click(opt(c, "a"));
       if (mode === "Send now") fireEvent.click(within(c).getByText("Send now"));
       fireEvent.click(resolve());
@@ -883,17 +875,10 @@ describe("picking an option on an ask shows at once", () => {
     },
   );
 
-  it.each([
-    [true, 409],
-    [false, 409],
-    [true, 500],
-    [false, 500],
-    [true, 0],
-  ] as const)(
-    "#5014 #5015 a failed pick cancels Resolve, shows the error and allows retry (Undo %s, status %i)",
-    async (enabled, status) => {
-      const { c, resolve, writes, release, saved } =
-        await pickAndResolve(enabled);
+  it.each([409, 500, 0] as const)(
+    "#5014 #5015 a failed pick cancels Resolve, shows the error and allows retry (status %i)",
+    async (status) => {
+      const { c, resolve, writes, release, saved } = await pickAndResolve();
       fireEvent.click(opt(c, "a"));
       fireEvent.click(resolve());
       release(
@@ -920,11 +905,7 @@ describe("picking an option on an ask shows at once", () => {
   );
 
   it("#5014 a failed pick in an earlier reply remains visible for retry", async () => {
-    const { c, resolve, writes, release } = await pickAndResolve(
-      true,
-      "POST",
-      true,
-    );
+    const { c, resolve, writes, release } = await pickAndResolve("POST", true);
     fireEvent.click(opt(c, "a"));
     fireEvent.click(resolve());
     await settle();
@@ -938,7 +919,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("#5014 reports an inline refusal in the resolving thread when the slot is gone", async () => {
-    const { c, resolve, writes, release } = await pickAndResolve(true);
+    const { c, resolve, writes, release } = await pickAndResolve();
     const slot = renderHook(() => useAnswerAsk(OWNED, { inline: true }), {
       wrapper: ({ children }) => (
         <QueryClientProvider client={lastClient}>
@@ -970,7 +951,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("#5014 a refused Resolve restores the thread with the saved answer and an error", async () => {
-    const { c, resolve, writes, release } = await pickAndResolve(true, "PATCH");
+    const { c, resolve, writes, release } = await pickAndResolve("PATCH");
     fireEvent.click(opt(c, "a"));
     fireEvent.click(resolve());
     await settle();
@@ -993,7 +974,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("#5014 Undo followed by Resolve never submits the canceled pick", async () => {
-    const { c, resolve, writes } = await pickAndResolve(true);
+    const { c, resolve, writes } = await pickAndResolve();
     fireEvent.click(opt(c, "a"));
     fireEvent.click(within(c).getByText("Undo send"));
     fireEvent.click(resolve());
@@ -1029,20 +1010,21 @@ describe("picking an option on an ask shows at once", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /List only/ }),
     );
-    // Immediately on click (before POST resolves): chosen/decided UI renders,
-    // amber needs-you border clears, while ul[data-sending] marks save in flight.
+    fireEvent.click(within(c).getByRole("button", { name: "Send now" }));
+    // Immediately on click + Send now (before POST resolves): selection is
+    // marked with aria-pressed and ul[data-sending] marks save in flight;
+    // confirmed decided tag waits for the server under Undo Send (always on).
     await waitFor(() =>
       expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
-      "✓ You decided",
-    );
-    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(opt(c, "a").querySelector("[data-decided-tag]")).toBeNull();
     expect(c.querySelector("ul[data-sending]")).not.toBeNull();
 
     // Block subsequent GET refetches to prove onSuccess reconciles directly from POST.
+    await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
     blockRefetch = true;
     const getsBeforeResolve = getCount;
+    await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
     answer = pick("a");
     const serverComment = ask(answer).comments[0] as Comment;
     await act(async () => {
@@ -1077,18 +1059,17 @@ describe("picking an option on an ask shows at once", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /List only/ }),
     );
-    // Immediately before POST resolves: decided tag, footer, past-tense header, no needs-you.
+    fireEvent.click(within(c).getByRole("button", { name: "Send now" }));
+    // Immediately before POST resolves: selection and in-flight marker show;
+    // decided tag waits for server confirmation under Undo Send (always on).
     await waitFor(() =>
-      expect(c.querySelector("[data-decided-tag]")).toHaveTextContent(
-        "✓ You decided",
-      ),
+      expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(c.querySelector("[data-ask-from]")?.textContent).toContain("asked");
-    expect(c.querySelector("[data-ask-decided-foot]")).not.toBeNull();
-    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(c.querySelector("[data-decided-tag]")).toBeNull();
     expect(c.querySelector("[data-own-words]")).toBeNull();
     expect(c.querySelector("ul[data-sending]")).not.toBeNull();
 
+    await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
     answer = pick("a");
     const serverComment = ask(answer).comments[0] as Comment;
     await act(async () => {
@@ -1121,14 +1102,14 @@ describe("picking an option on an ask shows at once", () => {
     );
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
-    // Immediately shows the new pick A before POST resolves.
+    fireEvent.click(within(c).getByRole("button", { name: "Send now" }));
+    // While POST is in flight under Undo Send (always on), prior confirmed
+    // pick stays until the server confirms or refuses with 409.
     await waitFor(() =>
-      expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
-        "✓ You decided",
-      ),
+      expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
-    // Server refuses with 409: rolls back to prior pick B and keeps the error visible.
+    expect(c.querySelector("ul[data-sending]")).not.toBeNull();
+    // Server refuses with 409: keeps prior confirmed pick B and shows the error.
     await act(async () => {
       resolvePost(new HttpResponse(null, { status: 409 }));
     });
@@ -1173,13 +1154,14 @@ describe("picking an option on an ask shows at once", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /List only/ }),
     );
-    // Immediately renders weighed-in state before POST resolves.
+    fireEvent.click(within(c).getByRole("button", { name: "Send now" }));
+    // While POST is in flight under Undo Send (always on), aria-pressed shows
+    // the pending choice without prematurely claiming "Your view is in".
     await waitFor(() =>
-      expect(within(c).getByText(/Your view is in/)).toBeInTheDocument(),
+      expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
-    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
-    expect(c.querySelector("[data-weigh-names]")?.textContent).toContain("You");
+    expect(within(c).queryByText(/Your view is in/)).toBeNull();
+    expect(c.querySelector("ul[data-sending]")).not.toBeNull();
 
     // Server refuses: rolls back to unweighed state and surfaces error.
     await act(async () => {
@@ -1260,29 +1242,28 @@ describe("picking an option on an ask shows at once", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /List only/ }),
     );
+    fireEvent.click(within(c).getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(pending).toHaveLength(1));
-    expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
-      "✓ You decided",
-    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+    expect(opt(c, "a").querySelector("[data-decided-tag]")).toBeNull();
 
-    // Immediately click Change -> B while POST #1 is still in flight (POST #2 in flight)
-    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
-    fireEvent.click(within(c).getByRole("button", { name: /Side by side/ }));
-    await waitFor(() => expect(pending).toHaveLength(2));
-    expect(opt(c, "b").querySelector("[data-decided-tag]")).toHaveTextContent(
-      "✓ You decided",
-    );
-
-    // POST #1 settles with Option A while POST #2 is still in flight:
-    // UI MUST stay on B (stale response must not overwrite newer click).
+    // POST #1 settles with Option A: confirmed decided tag shows.
     currentAnswer = pick("a");
     const commentA = ask(currentAnswer).comments[0] as Comment;
     await act(async () => {
       pending[0]?.(HttpResponse.json(commentA));
     });
-    expect(opt(c, "b").querySelector("[data-decided-tag]")).toHaveTextContent(
-      "✓ You decided",
+    await waitFor(() =>
+      expect(opt(c, "a").querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ You decided",
+      ),
     );
+
+    // Click Change -> B and send (POST #2 in flight).
+    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
+    fireEvent.click(within(c).getByRole("button", { name: /Side by side/ }));
+    fireEvent.click(within(c).getByRole("button", { name: "Send now" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
     expect(opt(c, "b")).toHaveAttribute("aria-pressed", "true");
 
     // Now POST #2 fails with 500: rolls back to POST #1's confirmed A (not unanswered!).

@@ -1,11 +1,5 @@
 import { env } from "cloudflare:workers";
-import {
-  INLINE_EDIT_FLAG,
-  InlineEditResultSchema,
-  newId,
-  R,
-  type VersionInfo,
-} from "@oa/shared";
+import { InlineEditResultSchema, newId, R, type VersionInfo } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
@@ -33,33 +27,21 @@ import { E as mcpEnv, oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
 
-const OFF_ENV: Env = {
-  ...(env as object),
-  FLAG_OVERRIDES: undefined,
-} as Env;
-
 const ON_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true`,
 } as Env;
 
 const ON_WITH_ESIGN_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,artifacts.esigning=true`,
-} as Env;
-
-const ON_WITH_SLIDES_ENV: Env = {
-  ...(env as object),
-  ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,slides.enabled=true`,
+  FLAG_OVERRIDES: "artifacts.esigning=true",
 } as Env;
 
 const ON_WITH_SLIDES_MANUAL_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,slides.enabled=true,slides.manual_edit=true`,
+  FLAG_OVERRIDES: "slides.manual_edit=true",
 } as Env;
 
 function sendReq(
@@ -214,25 +196,6 @@ describe("inline edit (#4143 slice 1)", () => {
       role: "editor",
     });
   }
-
-  it("fails closed with 404 when artifacts.inline_edit is off", async () => {
-    const id = await createHtmlArtifact();
-    const res = await sendReq(OFF_ENV, R.inlineEdit(id), owner.cookie, {
-      method: "POST",
-      body: {
-        editSessionId: "sess-flag-off-1",
-        expectedVersion: 1,
-        patches: [
-          {
-            locator: { kind: "oa_id", oaId: "h1" },
-            beforeText: "Initial Title",
-            afterText: "Should 404",
-          },
-        ],
-      },
-    });
-    expect(res.status).toBe(404);
-  });
 
   it("enforces owner/editor-only ACL (rejects viewer, commenter, guest, anon, stranger, read-only PAT)", async () => {
     const id = await createHtmlArtifact();
@@ -784,7 +747,7 @@ describe("inline edit (#4143 slice 1)", () => {
     ).toBe("unsupported_format");
 
     const slidesArt = await publish(
-      ON_WITH_SLIDES_ENV,
+      ON_ENV,
       member as never,
       {
         title: `Slides ${tag}`,
@@ -805,7 +768,7 @@ describe("inline edit (#4143 slice 1)", () => {
       "create",
     );
     const slidesRes = await sendReq(
-      ON_WITH_SLIDES_ENV,
+      ON_ENV,
       R.inlineEdit(slidesArt.id),
       owner.cookie,
       {
@@ -1070,10 +1033,7 @@ describe("inline edit (#4143 slice 1)", () => {
     ).toBe("human_session_required");
 
     // OAuth agent bearer token -> rejected with 403 human_session_required (or 401 if MCP-scoped)
-    const oauthOnEnv = mcpEnv({
-      ENVIRONMENT: "dev",
-      FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true`,
-    });
+    const oauthOnEnv = mcpEnv({ ENVIRONMENT: "dev" });
     const oauth = await oauthToken(
       owner.email,
       `InlineEditAgent-${tag}`,
@@ -1122,7 +1082,7 @@ describe("inline edit (#4143 slice 1)", () => {
     expect(versions.map((v) => v.version)).toEqual([1]);
   });
 
-  it("returns 404 (not 403) to a read-only token when artifacts.inline_edit is off, and 403 when on (#4143 finding #11)", async () => {
+  it("returns 403 insufficient_scope to a read-only token (#4143 finding #11)", async () => {
     const id = await createHtmlArtifact();
     const payload = {
       editSessionId: "sess-ro-flag-off-1",
@@ -1135,15 +1095,6 @@ describe("inline edit (#4143 slice 1)", () => {
         },
       ],
     };
-
-    const offRes = await sendReq(OFF_ENV, R.inlineEdit(id), ownerReadOnlyPat, {
-      method: "POST",
-      body: payload,
-    });
-    expect(offRes.status).toBe(404);
-    expect(
-      ((await offRes.json()) as { error: { code: string } }).error.code,
-    ).toBe("not_found");
 
     const onRes = await sendReq(ON_ENV, R.inlineEdit(id), ownerReadOnlyPat, {
       method: "POST",
@@ -2604,7 +2555,7 @@ describe("inline edit (#4143 slice 1)", () => {
 
     // Verify flag-off WS fails closed with 404.
     const wsOffRes = await sendReq(
-      ON_WITH_SLIDES_ENV,
+      ON_ENV,
       R.inlineEditWs(slidesArt.id),
       owner.cookie,
       { method: "GET" },

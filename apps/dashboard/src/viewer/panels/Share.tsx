@@ -303,7 +303,6 @@ export function Share({
   usedCaps?: ReadonlySet<keyof Capabilities>;
 }) {
   const panelV2 = useFlag("share.panel_v2");
-  const attachmentsOn = useFlag("artifacts.attachments");
   const inner = panelV2 ? (
     <ShareV2 compact={compact} artifact={artifact} usedCaps={usedCaps} />
   ) : (
@@ -311,7 +310,7 @@ export function Share({
   );
   return (
     <>
-      {attachmentsOn && <ShareInheritanceNotice artifact={artifact} />}
+      <ShareInheritanceNotice artifact={artifact} />
       {inner}
     </>
   );

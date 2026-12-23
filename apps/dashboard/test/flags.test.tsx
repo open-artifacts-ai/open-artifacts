@@ -41,11 +41,11 @@ describe("useFlag (#3947)", () => {
       ...fixtures.me,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "slides.enabled": false,
+        "memory.enabled": false,
         "design.enabled": true,
       },
     });
-    const { result } = renderHook(() => useFlag("slides.enabled"), {
+    const { result } = renderHook(() => useFlag("memory.enabled"), {
       wrapper,
     });
     expect(result.current).toBe(false);
@@ -97,7 +97,7 @@ describe("useFlag (#3947)", () => {
           ),
         ),
       );
-      for (const key of ["design.enabled", "slides.enabled"] as const) {
+      for (const key of ["design.enabled", "memory.enabled"] as const) {
         const { result } = renderHook(both(key), {
           wrapper: noRetryWrapper(),
         });
@@ -254,7 +254,7 @@ describe("useFlagState (#4189)", () => {
 
   it("fails closed to false immediately in embed mode without fetching /me", () => {
     setEmbedForTests(true);
-    const { result } = renderHook(() => useFlagState("slides.enabled"), {
+    const { result } = renderHook(() => useFlagState("memory.enabled"), {
       wrapper: noRetryWrapper(),
     });
     expect(result.current).toBe(false);

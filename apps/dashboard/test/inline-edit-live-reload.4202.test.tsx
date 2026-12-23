@@ -4,7 +4,6 @@
 // while genuine external versions (vN+1) arriving afterwards still swap/notify.
 import {
   type ArtifactSummary,
-  INLINE_EDIT_FLAG,
   type InlineEditPatch,
   type InlineEditSourceInput,
   PROTOCOL_INLINE_EDIT,
@@ -573,11 +572,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
 
 describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
   async function openForInlineEdit() {
-    server.use(
-      ...createHandlers({
-        flags: { [INLINE_EDIT_FLAG]: true },
-      }),
-    );
+    server.use(...createHandlers());
     mount(viewerPath(LANDING.id));
     const first = await frame();
     const postSpy = vi

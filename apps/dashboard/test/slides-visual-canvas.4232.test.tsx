@@ -99,7 +99,6 @@ const SAMPLE_MANIFEST: SlidesManifest = {
 };
 
 function setupSlidesCanvasMock(opts: {
-  slidesEnabled?: boolean;
   manualEdit?: boolean;
   access?: "owner" | "editor" | "commenter" | "viewer";
   initialHtml?: string;
@@ -109,7 +108,6 @@ function setupSlidesCanvasMock(opts: {
   ) => Response | Promise<Response | undefined> | undefined;
   onComment?: (body: unknown) => void;
 }) {
-  const slidesEnabled = opts.slidesEnabled ?? true;
   const manualEdit = opts.manualEdit ?? true;
   const access = opts.access ?? "owner";
   const canEdit = access === "owner" || access === "editor";
@@ -155,7 +153,6 @@ function setupSlidesCanvasMock(opts: {
         ...fixtures.me,
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "slides.enabled": slidesEnabled,
           [SLIDES_MANUAL_EDIT_FLAG]: manualEdit,
         },
       }),

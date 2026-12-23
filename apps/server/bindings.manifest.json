@@ -124,7 +124,7 @@
     "FLAG_OVERRIDES": {
       "category": "optional_zero_cost",
       "section": "vars",
-      "reason": "Optional comma-separated runtime feature flag overrides (e.g. labs.early_access); preserved across oa:setup upgrades."
+      "reason": "Optional comma-separated runtime feature flag overrides (e.g. docs.enabled); preserved across oa:setup upgrades."
     },
     "OAUTH_KV": {
       "category": "optional_provisioned",

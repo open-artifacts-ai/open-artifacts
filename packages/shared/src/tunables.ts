@@ -103,7 +103,7 @@ export const TUNABLES: Record<string, Tunable> = {
         }
       }
       if (count === 0)
-        return "expected comma-separated flag names like labs.early_access";
+        return "expected comma-separated flag names like design.enabled";
     },
   },
 };

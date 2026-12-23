@@ -29,8 +29,7 @@ const ON = {
   ...(env as object),
   PLAN: "paid",
   FEATURES: "spaces",
-  FLAG_OVERRIDES:
-    "labs.early_access=true,memory.enabled=true,folders.enabled=true",
+  FLAG_OVERRIDES: "memory.enabled=true,folders.enabled=true",
 } as unknown as Env;
 const AGENT = { name: "Scout", version: "1.0" } as never;
 const KEY_A = "github.com/acme/alpha";

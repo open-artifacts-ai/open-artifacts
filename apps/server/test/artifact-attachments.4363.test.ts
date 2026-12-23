@@ -1,11 +1,9 @@
-// #4363 Slice 1: document attachments behind the `artifacts.attachments`
-// runtime flag. Flag off: every attachment route 404s, attachTo and the MCP
-// attach tools are refused, no attachment fields are returned and no read is
-// inherited. Flag on: an upload with attachTo becomes an attachment-only page
-// (out of the Library, folders and search unless asked for, promotable in one
-// PATCH), readers of a live parent read it read-only (one hop; detach, trash,
-// archive or promote end it), a Library page attached anywhere never gains a
-// reader, and backlinks name only parents the caller can read.
+// #4363 Slice 1: document attachments (now always on). An upload with
+// attachTo becomes an attachment-only page (out of the Library, folders and
+// search unless asked for, promotable in one PATCH), readers of a live parent
+// read it read-only (one hop; detach, trash, archive or promote end it), a
+// Library page attached anywhere never gains a reader, and backlinks name
+// only parents the caller can read.
 import { env } from "cloudflare:workers";
 import {
   type ArtifactSummary,
@@ -43,8 +41,7 @@ const E = (flags: string): Env =>
     QUONFIG_ENV: undefined,
     FLAG_OVERRIDES: flags,
   }) as unknown as Env;
-const ON = E("folders.enabled=true,artifacts.attachments=true");
-const OFF = E("folders.enabled=true");
+const ON = E("folders.enabled=true");
 
 type Who = { cookie: string; userId: string; email: string };
 const person = async (name: string): Promise<Who> => {
@@ -194,92 +191,7 @@ beforeAll(async () => {
   carol = await person("carol");
 });
 
-describe("artifacts.attachments off: fail closed", () => {
-  it("404s every attachment route and refuses attachTo, promotion and the tools", async () => {
-    const p = await page(alice, "off-parent");
-    const l = await page(alice, "off-lib");
-    expect(
-      (await call(alice.cookie, R.artifactAttachments(p), {}, OFF)).status,
-    ).toBe(404);
-    expect(
-      (
-        await call(
-          alice.cookie,
-          R.artifactAttachments(p),
-          { method: "POST", body: { artifactId: l } },
-          OFF,
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await call(
-          alice.cookie,
-          R.artifactAttachment(p, l),
-          { method: "DELETE" },
-          OFF,
-        )
-      ).status,
-    ).toBe(404);
-    expect(await linkCount(p)).toBe(0);
-
-    const up = await call(
-      alice.cookie,
-      R.uploads,
-      { method: "POST", body: { path: "a.md", attachTo: p } },
-      OFF,
-    );
-    expect(up.status).toBe(404);
-    const promote = await call(
-      alice.cookie,
-      R.artifact(l),
-      { method: "PATCH", body: { attachmentOnly: false } },
-      OFF,
-    );
-    expect(promote.status).toBe(400);
-
-    const d = await detail(alice.cookie, p, OFF);
-    expect(d.status).toBe(200);
-    expect(d.body).not.toHaveProperty("attachmentOnly");
-    expect(d.body).not.toHaveProperty("attachedTo");
-
-    const pat = (await createPat(env as never, alice.userId, "att-off")).token;
-    const client = await connect(pat, { env: OFF });
-    try {
-      for (const [name, args] of [
-        ["attach_artifact", { parentId: p, artifactId: l }],
-        ["detach_artifact", { parentId: p, artifactId: l }],
-        ["create_upload", { path: "a.md", attachTo: p }],
-      ] as const) {
-        const r = await tool(client, name, args);
-        expect(r.isError, name).toBe(true);
-        expect(textOf(r), name).toContain("artifacts.attachments is disabled");
-      }
-      const g = sc<GetArtifactResult>(
-        await tool(client, "get_artifact", { id: p }),
-      );
-      expect(g).not.toHaveProperty("attachments");
-      expect(g.artifact).not.toHaveProperty("attachmentOnly");
-    } finally {
-      await close(client);
-    }
-    expect(await linkCount(p)).toBe(0);
-  });
-
-  it("inherits no read and lists no attachment once the flag goes off", async () => {
-    const p = await page(alice, "was-on-parent");
-    await share(alice, p, bob);
-    const a = await upload(alice, p, "was-on-attachment");
-    expect((await detail(bob.cookie, a, ON)).status).toBe(200);
-    // Off: the link row stays, but nothing reads through it.
-    expect((await detail(bob.cookie, a, OFF)).status).toBe(404);
-    expect(
-      await libraryIds(alice, "&includeAttachments=true", OFF),
-    ).not.toContain(a);
-  });
-});
-
-describe("artifacts.attachments on", () => {
+describe("artifact attachments", () => {
   it("an upload with attachTo is attachment-only, hidden from the Library and folders, listed on request and promotable", async () => {
     const f = (
       (await (

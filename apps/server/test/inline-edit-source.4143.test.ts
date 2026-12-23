@@ -1,6 +1,5 @@
 import { env } from "cloudflare:workers";
 import {
-  INLINE_EDIT_FLAG,
   InlineEditSourceResultSchema,
   newId,
   R,
@@ -22,21 +21,15 @@ import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 
-const OFF_ENV: Env = {
-  ...(env as object),
-  FLAG_OVERRIDES: undefined,
-} as Env;
-
 const ON_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true`,
 } as Env;
 
 const ON_WITH_ESIGN_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,artifacts.esigning=true`,
+  FLAG_OVERRIDES: "artifacts.esigning=true",
 } as Env;
 
 function sendReq(
@@ -171,19 +164,6 @@ describe("inline edit source escape hatch (#4143 slice 4)", () => {
       role: "editor",
     });
   }
-
-  it("fails closed with 404 when artifacts.inline_edit is OFF", async () => {
-    const id = await publishBundle();
-    const res = await sendReq(OFF_ENV, R.inlineEditSource(id), owner.cookie, {
-      method: "POST",
-      body: {
-        editSessionId: "ies-flag-off-1",
-        expectedVersion: 1,
-        files: [{ path: "index.html", content: "<h1>Nope</h1>" }],
-      },
-    });
-    expect(res.status).toBe(404);
-  });
 
   it("enforces Owner/Editor-only interactive ACL (401 anon, 404 stranger, 403 viewer/commenter/guest/PAT)", async () => {
     const id = await publishBundle();

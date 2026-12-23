@@ -6,7 +6,6 @@ import {
   InboxSearchGroupSchema,
   InboxSearchScopeSchema,
   InboxSearchSortSchema,
-  LABS_EARLY_ACCESS_FLAG,
   OwnerIdsSchema,
   type Role,
   SETTINGS_DIRECTORY_FLAG,
@@ -26,7 +25,7 @@ import {
 import { HostedAssistantSettingsCard } from "./ai/HostedAssistantSettingsCard";
 import { hasFeature } from "./api/contract";
 import { useTopFolders } from "./api/folders";
-import { useFlag, useFlagState } from "./api/useFlag";
+import { useFlag, useFlagState, useKnownViewerState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
@@ -169,7 +168,7 @@ function ReaderVersion({ id, version }: { id: string; version: number }) {
 }
 
 function PresenterRoute() {
-  const on = useFlagState("slides.enabled");
+  const on = useKnownViewerState();
   const { id, v } = useParams({ strict: false }) as { id: string; v: string };
   // A fragment keeps the random session token out of server logs and Referer.
   const session = new URLSearchParams(location.hash.replace(/^#/, "")).get(
@@ -592,13 +591,9 @@ function ConnectionsRoute() {
   );
 }
 /**
- * #4308: Settings > Experimental. Not found while labs.early_access is off
- * (the API 404s too); with it on, owners and admins only, as Instance.
+ * #4308: Settings > Experimental. Owners and admins only, as Instance.
  */
 function ExperimentalRoute() {
-  const on = useFlagState(LABS_EARLY_ACCESS_FLAG);
-  if (on === null) return null;
-  if (!on) return <NotFound />;
   return (
     <Gate
       allow={ADMINS}

@@ -465,7 +465,7 @@ describe("Cmd/Ctrl+K and the Tiptap editor", () => {
 });
 
 describe("Quick actions run the + New menu's real flows, under its gates", () => {
-  const ALL = { "slides.enabled": true, "design.enabled": true };
+  const ALL = { "design.enabled": true };
   const openAtRest = async () => {
     await searchBox();
     await screen.findByRole("button", { name: "Open command palette" });
@@ -496,7 +496,6 @@ describe("Quick actions run the + New menu's real flows, under its gates", () =>
     flag(
       true,
       {
-        "slides.enabled": false,
         "design.enabled": false,
       },
       "needs_paid",
@@ -505,8 +504,9 @@ describe("Quick actions run the + New menu's real flows, under its gates", () =>
     await openAtRest();
     await find("new");
     await wait(PALETTE_DEBOUNCE_MS);
-    for (const name of [/^New Doc/, /^New Slides/, /^New Design/])
+    for (const name of [/^New Doc/, /^New Design/])
       expect(queryRow(name)).toBeNull();
+    expect(await quickRow(/^New Slides/)).toBeInTheDocument();
     expect(await quickRow(/^New Folder/)).toBeInTheDocument();
     expect(queryRow(/^Upload files/)).toBeNull();
     await find("upload");

@@ -2,7 +2,6 @@ import {
   betaCatalogEntry,
   DEFAULT_RUNTIME_FLAGS,
   flagRequires,
-  LABS_EARLY_ACCESS_FLAG,
   type LabsPrefs,
   type Member,
   parseFlagOverrides,
@@ -43,8 +42,8 @@ import { readLabsPrefs } from "./labs.js";
  *      evaluator.ts) forces the flag off.
  *   3. Quonfig's own value for the flag when its rules matched, else the
  *      compiled default. `true` here is on (GA default or rollout).
- *   4. Workspace Early Access (`labs_flags`, labs.ts), only while
- *      `labs.early_access` is on and only for `beta` catalog flags: on when
+ *   4. Workspace Early Access (`labs_flags`, labs.ts), only for `beta`
+ *      catalog flags: on when
  *      listed in `enabled`, or `autoEnroll` and not in `disabled`, and every
  *      flag it `requires` resolves on. Otherwise off.
  * A Quonfig `false` is "not rolled out here", never a kill, so it does not
@@ -198,9 +197,6 @@ export function resolveFlagsDetailed(
     return { value: false, source: "off" };
   };
 
-  // Workspace opt-ins apply only while Early Access itself is on (an
-  // internal flag, so the workspace layer never decides it).
-  const labs = base(LABS_EARLY_ACCESS_FLAG).value ? prefs : null;
   const memo = new Map<RuntimeFlagKey, Layered>();
   const resolving = new Set<RuntimeFlagKey>();
   const resolve = (key: RuntimeFlagKey): Layered => {
@@ -209,11 +205,11 @@ export function resolveFlagsDetailed(
     let out = base(key);
     if (
       out.source === "off" &&
-      labs &&
+      prefs &&
       betaCatalogEntry(key) &&
       !resolving.has(key) &&
-      (labs.enabled.includes(key) ||
-        (labs.autoEnroll && !labs.disabled.includes(key)))
+      (prefs.enabled.includes(key) ||
+        (prefs.autoEnroll && !prefs.disabled.includes(key)))
     ) {
       resolving.add(key);
       // A dependent is on only when everything it requires is on.
@@ -246,18 +242,12 @@ export function offlineFlags(
   return resolveFlagsDetailed(env, undefined, prefs).flags;
 }
 
-/**
- * Apply the workspace layer: reads `labs_flags` (cached) only when
- * `labs.early_access` is on before it, so an install with Early Access off
- * pays no D1 read.
- */
+/** Apply the workspace layer: reads `labs_flags` (cached). */
 async function withWorkspace(
   env: Env,
   quonfig: SnapshotEvaluation | undefined,
   now?: () => number,
 ): Promise<ResolvedFlags> {
-  const before = resolveFlagsDetailed(env, quonfig, null);
-  if (!before.flags[LABS_EARLY_ACCESS_FLAG]) return before;
   const prefs = await readLabsPrefs(env, { now });
   return resolveFlagsDetailed(env, quonfig, prefs);
 }

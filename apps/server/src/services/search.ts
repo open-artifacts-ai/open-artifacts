@@ -53,10 +53,8 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
-import { isAttachmentsEnabled } from "./attachments.js";
 import { isDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
-import { isSlidesEnabled } from "./slides.js";
 
 /**
  * The FTS5 table (migration 0000; kept out of schema.ts so drizzle-kit leaves
@@ -520,7 +518,6 @@ export function searchQuery(
     folderSpaceId?: string;
     excludeMemory?: boolean;
   } = {},
-  slidesEnabled = true,
   designEnabled = true,
   nowMs = Date.now(),
 ) {
@@ -577,7 +574,6 @@ export function searchQuery(
         ...artifactFilterConditions(
           caller,
           { ...filters, agentVia },
-          slidesEnabled,
           designEnabled,
         ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
@@ -623,25 +619,13 @@ export async function search(
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  const [slidesOn, designOn] = await Promise.all([
-    isSlidesEnabled(env, caller),
-    isDesignEnabled(env, caller),
-  ]);
-  if (opts?.format === "slides" && !slidesOn)
-    throw new ApiError("not_found", "Not found");
+  const designOn = await isDesignEnabled(env, caller);
   if (opts?.format === "design" && !designOn)
     throw new ApiError("not_found", "Design is not enabled on this instance.");
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
-  // #4363: attachment-only pages match only on request, and only while
-  // artifacts.attachments is on (off, the filter keeps them out).
-  if (
-    opts?.includeAttachments === true &&
-    !(await isAttachmentsEnabled(env, caller))
-  )
-    opts = { ...opts, includeAttachments: false };
   if (opts?.folderId !== undefined) {
     // #1499: the folder level decides (rule 9); 404 for a folder the caller
     // cannot open. The folder fixes the space, and the search covers its subtree.
@@ -671,7 +655,6 @@ export async function search(
     spaceId,
     agentVia,
     opts,
-    slidesOn,
     designOn,
   );
   const page = rows.slice(0, pageSize);

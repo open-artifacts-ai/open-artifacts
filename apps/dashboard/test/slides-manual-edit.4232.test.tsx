@@ -1,5 +1,6 @@
 import {
   DEFAULT_RUNTIME_FLAGS,
+  PROTOCOL_INLINE_EDIT,
   type PresenterNotes,
   R,
   SLIDES_MANIFEST_PATH,
@@ -86,7 +87,6 @@ const SAMPLE_MANIFEST: SlidesManifest = {
 };
 
 function setupSlidesMock(opts: {
-  slidesEnabled?: boolean;
   livePresent?: boolean;
   manualEdit?: boolean;
   access?: "owner" | "editor" | "commenter" | "viewer";
@@ -106,7 +106,6 @@ function setupSlidesMock(opts: {
   ) => Response | Promise<Response | undefined> | undefined;
   onComment?: (body: unknown) => void;
 }) {
-  const slidesEnabled = opts.slidesEnabled ?? true;
   const manualEdit = opts.manualEdit ?? true;
   const access = opts.access ?? "owner";
   const role = opts.role ?? fixtures.me.user.role;
@@ -166,7 +165,6 @@ function setupSlidesMock(opts: {
         user: { ...fixtures.me.user, role },
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "slides.enabled": slidesEnabled,
           "slides.live_present": opts.livePresent ?? false,
           [SLIDES_MANUAL_EDIT_FLAG]: manualEdit,
         },
@@ -973,7 +971,6 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
 describe("Slides manual editing UI (#4232 slice 1)", () => {
   it("fails closed with zero edit chrome when slides.manual_edit is false", async () => {
     setupSlidesMock({
-      slidesEnabled: true,
       manualEdit: false,
       access: "owner",
     });
@@ -1379,6 +1376,58 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       { timeout: FIRST_LOAD_MS },
     );
     await waitFor(() => expect(addBtn).not.toBeDisabled());
+
+    // With artifacts.inline_edit always on, non-canvas decks auto-enter
+    // inline editing and flush the iframe before structural mutations.
+    const iframe = await waitFor(() => {
+      const el = document.querySelector<HTMLIFrameElement>("iframe.oa-vframe");
+      expect(el).not.toBeNull();
+      return el as HTMLIFrameElement;
+    });
+    const nonce = /#oa=([\w-]{22})$/.exec(iframe.src)?.[1];
+    const fakeWin = {
+      postMessage(msg: unknown) {
+        if (
+          msg &&
+          typeof msg === "object" &&
+          (msg as { type?: string }).type === "inlineEdit.flush"
+        ) {
+          queueMicrotask(() =>
+            window.dispatchEvent(
+              new MessageEvent("message", {
+                origin: "null",
+                source: fakeWin as unknown as MessageEventSource,
+                data: {
+                  oa: 1,
+                  nonce,
+                  type: "inlineEdit.flushed",
+                  requestId: (msg as { requestId: string }).requestId,
+                  hasError: false,
+                },
+              }),
+            ),
+          );
+        }
+      },
+    } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      value: fakeWin,
+    });
+    fireEvent.load(iframe);
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "null",
+        source: fakeWin as unknown as MessageEventSource,
+        data: {
+          oa: 1,
+          nonce,
+          type: "hello",
+          protocol: PROTOCOL_INLINE_EDIT,
+          kind: "slides",
+        },
+      }),
+    );
 
     fireEvent.click(addBtn);
 

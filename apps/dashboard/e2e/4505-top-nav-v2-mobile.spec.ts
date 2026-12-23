@@ -5,12 +5,8 @@ import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page, owned by the mock user
 
-const url = (o: { asks: boolean; edit: boolean; attachments: boolean }) => {
-  const flags = [
-    "viewer.top_nav_v2",
-    `artifacts.inline_edit=${o.edit}`,
-    `artifacts.attachments=${o.attachments}`,
-  ].join(",");
+const url = (o: { asks: boolean }) => {
+  const flags = "viewer.top_nav_v2";
   return `/a/${ID}?mock=foryou&${o.asks ? "deciders=1" : "foryou=calm"}&flags=${flags}`;
 };
 
@@ -41,77 +37,59 @@ async function expectNoOverflow(page: Page) {
 
 for (const theme of ["light", "dark"] as const) {
   for (const asks of [false, true]) {
-    for (const edit of [false, true]) {
-      for (const attachments of [false, true]) {
-        test(`390px bar: ${asks ? "N asks" : "0 asks"}, edit ${edit}, attachments ${attachments}, ${theme}`, async ({
-          page,
-        }) => {
-          await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
-          await page.setViewportSize({ width: 390, height: 844 });
-          await page.emulateMedia({ colorScheme: theme });
-          await page
-            .context()
-            .route("**/api/v1/artifacts/*/attachments", (route) =>
-              route.fulfill({ json: { items: [] } }),
-            );
-          await page.goto(url({ asks, edit, attachments }));
-          const bar = page.locator("[data-topnav-mobile]");
-          const comments = bar.getByRole("button", { name: /^Comments/ });
-          await expect(comments).toBeVisible();
-          await expect(
-            bar.getByRole("button", { name: "Share" }),
-          ).toBeVisible();
-          const versionChip = bar.locator("[data-versions-chip]");
-          await expect(versionChip).toHaveCount(1);
-          await expect(versionChip).toBeVisible();
-          await expect(bar.locator("[data-for-you-bell]")).toBeVisible();
-          const pill = bar.locator("[data-asks-for-you]");
-          if (asks) {
-            await expect(pill).toHaveCount(1);
-            await expect(pill).toBeVisible();
-            await expect(comments).toContainText(/\d/);
-          } else {
-            await expect(pill).toHaveCount(0);
-          }
-          await expect(
-            bar.getByRole("button", { name: /^Published by/ }),
-          ).toBeVisible();
-          await expectNoOverflow(page);
-
-          await expect(bar.getByRole("button", { name: /^Files/ })).toHaveCount(
-            attachments ? 1 : 0,
-          );
-          await bar.getByRole("button", { name: "More actions" }).click();
-          const menu = page.getByRole("menu");
-          await expect(
-            menu.getByRole("menuitem", { name: "Full screen" }),
-          ).toBeVisible();
-          await expect(
-            menu.getByRole("menuitem", { name: "Edit" }),
-          ).toHaveCount(edit ? 1 : 0);
-          await expect(
-            menu.getByRole("menuitem", { name: /^Comments/ }),
-          ).toHaveCount(0);
-          await expectNoOverflow(page);
-
-          await expect(
-            menu.getByRole("menuitem", { name: "Version history" }),
-          ).toBeVisible();
-          if (attachments) {
-            await page.keyboard.press("Escape");
-            await bar.getByRole("button", { name: /^Files/ }).click();
-            await expect(
-              page.getByRole("tab", { name: /Files/ }),
-            ).toBeVisible();
-          } else {
-            await page.keyboard.press("Escape");
-            await comments.click();
-            await expect(comments).toHaveAttribute("aria-expanded", "true");
-          }
-          await expectNoOverflow(page);
-        });
+    test(`390px bar: ${asks ? "N asks" : "0 asks"}, ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ colorScheme: theme });
+      await page
+        .context()
+        .route("**/api/v1/artifacts/*/attachments", (route) =>
+          route.fulfill({ json: { items: [] } }),
+        );
+      await page.goto(url({ asks }));
+      const bar = page.locator("[data-topnav-mobile]");
+      const comments = bar.getByRole("button", { name: /^Comments/ });
+      await expect(comments).toBeVisible();
+      await expect(bar.getByRole("button", { name: "Share" })).toBeVisible();
+      const versionChip = bar.locator("[data-versions-chip]");
+      await expect(versionChip).toHaveCount(1);
+      await expect(versionChip).toBeVisible();
+      await expect(bar.locator("[data-for-you-bell]")).toBeVisible();
+      const pill = bar.locator("[data-asks-for-you]");
+      if (asks) {
+        await expect(pill).toHaveCount(1);
+        await expect(pill).toBeVisible();
+        await expect(comments).toContainText(/\d/);
+      } else {
+        await expect(pill).toHaveCount(0);
       }
-    }
+      await expect(
+        bar.getByRole("button", { name: /^Published by/ }),
+      ).toBeVisible();
+      await expectNoOverflow(page);
+
+      await expect(bar.getByRole("button", { name: /^Files/ })).toHaveCount(1);
+      await bar.getByRole("button", { name: "More actions" }).click();
+      const menu = page.getByRole("menu");
+      await expect(
+        menu.getByRole("menuitem", { name: "Full screen" }),
+      ).toBeVisible();
+      await expect(menu.getByRole("menuitem", { name: "Edit" })).toHaveCount(1);
+      await expect(
+        menu.getByRole("menuitem", { name: /^Comments/ }),
+      ).toHaveCount(0);
+      await expectNoOverflow(page);
+
+      await expect(
+        menu.getByRole("menuitem", { name: "Version history" }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await bar.getByRole("button", { name: /^Files/ }).click();
+      await expect(page.getByRole("tab", { name: /Files/ })).toBeVisible();
+      await expectNoOverflow(page);
+    });
   }
 }
 
@@ -123,7 +101,7 @@ test("390px bar pads the status-bar inset once, and 0px where there is none", as
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(url({ asks: false, edit: false, attachments: false }));
+  await page.goto(url({ asks: false }));
   const bar = page.locator("[data-topnav-mobile]");
   await expect(bar).toBeVisible();
   const measure = () =>
@@ -200,7 +178,7 @@ test.describe("compact touch controls (#5337)", () => {
         .route("**/api/v1/artifacts/*/attachments", (route) =>
           route.fulfill({ json: { items: [] } }),
         );
-      await page.goto(url({ asks: true, edit: true, attachments: true }));
+      await page.goto(url({ asks: true }));
       const bar = page.locator("[data-topnav-mobile]");
       for (const selector of ["[data-asks-for-you]", "[data-bell-count]"]) {
         await expect(bar.locator(selector)).toHaveCSS(

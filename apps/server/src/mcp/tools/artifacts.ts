@@ -529,10 +529,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         docsAvailable(env, t.flags);
       if (!file && !virtualLiveDocJson) throw notFound();
       // #4363: attachmentOnly, readable parents and the page's attachments
-      // as this caller may see them, while artifacts.attachments is on.
-      await withAttachmentFields(env, caller, artifact, t.exec);
+      // as this caller may see them.
+      await withAttachmentFields(env, caller, artifact);
       await withImportKeys(env, caller, [artifact], t.exec);
-      const attachments = await attachmentsFor(env, caller, input.id, t.exec);
+      const attachments = await attachmentsFor(env, caller, input.id);
       const out: GetArtifactResult = { artifact, version };
       const assistantRead = t.credential?.kind === "assistant_read";
       if (

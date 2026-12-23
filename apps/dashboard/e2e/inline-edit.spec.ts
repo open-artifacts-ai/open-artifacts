@@ -343,28 +343,6 @@ async function wireContentAndInlineEditApi(
   };
 }
 
-test.describe("flag OFF parity (fail closed)", () => {
-  test.use({ colorScheme: "light", viewport: { width: 1280, height: 800 } });
-
-  test("hides pen icon and keeps sandboxed iframe untouched when artifacts.inline_edit is OFF", async ({
-    page,
-  }) => {
-    const api = await wireContentAndInlineEditApi(page, "html", HTML_ID);
-    await page.goto(`/a/${HTML_ID}`);
-    await expect(
-      page.getByRole("heading", { name: "Landing page" }),
-    ).toBeVisible();
-    const frame = page.frameLocator("iframe.oa-vframe");
-    await expect(frame.locator('[data-oa-id="hero-heading"]')).toBeVisible();
-
-    await expect(page.locator("[data-inline-edit-pen]")).toHaveCount(0);
-    await expect(page.locator("[data-inline-edit-banner]")).toHaveCount(0);
-    await expect(frame.locator("[contenteditable]")).toHaveCount(0);
-    expect(await api.getRequests()).toHaveLength(0);
-    await snap(page, "s2-desktop-light-flag-off");
-  });
-});
-
 for (const scheme of ["light", "dark"] as const) {
   test.describe(`Desktop 1280x800 (${scheme})`, () => {
     test.use({

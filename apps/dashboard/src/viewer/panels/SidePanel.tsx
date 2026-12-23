@@ -146,7 +146,7 @@ export function SidePanel({
   onTab: (t: PanelTab) => void;
   onClose: () => void;
   returnFocus?: () => HTMLElement | null | undefined;
-  /** #4363: show the Attachments tab (gated on artifacts.attachments flag). */
+  /** #4363: show the Attachments tab (signed-in viewers only). */
   attachmentsEnabled?: boolean;
   flat?: boolean;
   onLatest?: () => void;

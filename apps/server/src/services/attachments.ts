@@ -1,5 +1,4 @@
 import {
-  ARTIFACT_ATTACHMENTS_FLAG,
   type ArtifactSummary,
   type AttachArtifactInput,
   type AttachedParentRef,
@@ -30,30 +29,7 @@ import { apiFormat } from "./doc-format.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 
-/** `artifacts.attachments` for this caller (Quonfig, FLAG_OVERRIDES, compiled false). */
-export const isAttachmentsEnabled = async (
-  env: Env,
-  caller: Caller,
-  ctx?: Ctx,
-): Promise<boolean> =>
-  (await runtimeFlags(env, flagUserOf(caller), ctx))[
-    ARTIFACT_ATTACHMENTS_FLAG
-  ] === true;
-
 const notFound = () => new ApiError("not_found", "Not found");
-
-/** 404 while the flag is off (routes gate earlier; MCP tools and uploads here). */
-export async function requireAttachments(
-  env: Env,
-  caller: Caller,
-  ctx?: Ctx,
-): Promise<void> {
-  if (!(await isAttachmentsEnabled(env, caller, ctx)))
-    throw new ApiError(
-      "not_found",
-      `Feature ${ARTIFACT_ATTACHMENTS_FLAG} is disabled on this instance.`,
-    );
-}
 
 const sealedRefusal = () =>
   new ApiError(
@@ -217,15 +193,6 @@ export async function promote(
   id: string,
   ctx?: Ctx,
 ): Promise<void> {
-  if (!(await isAttachmentsEnabled(env, caller, ctx)))
-    throw new ApiError("bad_request", "Invalid request body", [
-      {
-        code: "unrecognized_keys",
-        keys: ["attachmentOnly"],
-        path: [],
-        message: 'Unrecognized key: "attachmentOnly"',
-      },
-    ]);
   const page = await authorize(env, caller, id, "publish");
   if (page.artifact.attachmentOnly === 1) await promoteAttachment(env, id);
 }
@@ -246,8 +213,7 @@ export async function attachedParents(
 
 /**
  * Sets `attachmentOnly` and `attachedTo` (caller-readable parents only) on a
- * detail read while `artifacts.attachments` is on; leaves them absent while
- * it is off (fail closed). Last on the summary, after the pin fields, as the
+ * detail read. Last on the summary, after the pin fields, as the
  * schema orders them. A read inherited through a parent is read-only, so its
  * `can` is all false, whatever the viewer level alone would allow (the
  * server refuses every other action either way; this keeps the UI honest).
@@ -257,8 +223,7 @@ export async function withAttachmentFields<
     ArtifactSummary,
     "id" | "access" | "can" | "attachmentOnly" | "attachedTo"
   >,
->(env: Env, caller: Caller, out: T, ctx?: Ctx): Promise<T> {
-  if (!(await isAttachmentsEnabled(env, caller, ctx))) return out;
+>(env: Env, caller: Caller, out: T): Promise<T> {
   const [only, parents] = await Promise.all([
     attachmentOnlyOf(env, out.id),
     attachedParents(env, caller, out.id),
@@ -277,16 +242,11 @@ export async function withAttachmentFields<
   return out;
 }
 
-/**
- * GET-detail and get_artifact: `attachments` of a page for the caller, while
- * the flag is on; undefined while it is off.
- */
+/** GET-detail and get_artifact: `attachments` of a page for the caller. */
 export async function attachmentsFor(
   env: Env,
   caller: Caller,
   id: string,
-  ctx?: Ctx,
-): Promise<AttachmentItem[] | undefined> {
-  if (!(await isAttachmentsEnabled(env, caller, ctx))) return undefined;
+): Promise<AttachmentItem[]> {
   return (await listAttachments(env, caller, id)).items;
 }

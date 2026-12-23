@@ -67,7 +67,7 @@ async function setup(hosted: boolean, enabled = true) {
     HOSTED: hosted ? "1" : undefined,
     FEATURES: "bus",
     PLAN: "paid",
-    FLAG_OVERRIDES: `asks.decision_subscriptions=${on},asks.undo_send=true,folders.enabled=true,artifacts.relink_agent=true`,
+    FLAG_OVERRIDES: `asks.decision_subscriptions=${on},artifacts.relink_agent=true`,
   });
   const env = config(enabled);
   const hub = await hubOf(user.id);

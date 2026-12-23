@@ -3,7 +3,6 @@
 import {
   type ArtifactSummary,
   type BridgeInlineEditPatch,
-  INLINE_EDIT_FLAG,
   type InlineEditPatch,
   PROTOCOL_INLINE_EDIT,
   R,
@@ -46,12 +45,8 @@ const DOCS_MD = (() => {
 
 const ME = fixtures.me;
 
-function withInlineEditFlag(on: boolean) {
-  server.use(
-    ...createHandlers({
-      flags: { [INLINE_EDIT_FLAG]: on },
-    }),
-  );
+function withInlineEditFlag(_on: boolean) {
+  server.use(...createHandlers());
 }
 
 function makeFakeIframe() {
@@ -217,20 +212,8 @@ describe("bridge two-origin security for inlineEdit messages (#4143 Slice 2)", (
   });
 });
 
-describe("Pen icon visibility: flag gating, ACL, format, and historical versions (#4143 Slice 2)", () => {
-  it("hides pen icon 100% when artifacts.inline_edit flag is OFF", async () => {
-    withInlineEditFlag(false);
-    mount(`/a/${LANDING.id}`);
-    await screen.findByRole(
-      "heading",
-      { name: LANDING.title },
-      { timeout: FIRST_LOAD_MS },
-    );
-    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
-    expect(document.querySelector("[data-inline-edit-banner]")).toBeNull();
-  });
-
-  it("shows pen icon for Owner on latest HTML artifact when flag is ON, and opens banner with exact copy", async () => {
+describe("Pen icon visibility: ACL, format, and historical versions (#4143 Slice 2)", () => {
+  it("shows pen icon for Owner on latest HTML artifact, and opens banner with exact copy", async () => {
     withInlineEditFlag(true);
     mount(`/a/${LANDING.id}`);
     await screen.findByRole(
@@ -290,7 +273,7 @@ describe("Pen icon visibility: flag gating, ACL, format, and historical versions
             },
           } satisfies ArtifactSummary),
         ),
-        ...createHandlers({ flags: { [INLINE_EDIT_FLAG]: true } }),
+        ...createHandlers(),
       );
 
       mount(`/a/${LANDING.id}`);

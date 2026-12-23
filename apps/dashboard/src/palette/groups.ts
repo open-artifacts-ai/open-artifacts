@@ -67,7 +67,6 @@ export type PaletteAccess = {
   canCreateFolder: boolean;
   docs?: "on" | "needs_paid";
   foldersEnabled: boolean;
-  slidesEnabled: boolean;
   designEnabled: boolean;
   memoryEnabled: boolean;
 };
@@ -81,9 +80,9 @@ const FMT_ICON: Partial<Record<Format, IconName>> = {
 
 export const formatIcon = (f: Format): IconName => FMT_ICON[f] ?? "doc";
 
-/** Slides and Design rows obey their flags; a hit in a gated format is dropped. */
+/** Design rows obey their flag; a hit in a gated format is dropped. */
 export const formatVisible = (f: Format, a: PaletteAccess): boolean =>
-  (f !== "slides" || a.slidesEnabled) && (f !== "design" || a.designEnabled);
+  f !== "design" || a.designEnabled;
 
 /** Go-to rows. Guests only get their shared home; flags and roles gate the rest. */
 export function navItems(
@@ -166,7 +165,7 @@ export type QuickActionHandlers = {
 
 /**
  * Quick actions, in the DoR's order, each under the gate the + New menu puts on
- * it: Doc (docs on), Slides (`slides.enabled`), Design (`design.enabled`), New
+ * it: Doc (docs on), Slides, Design (`design.enabled`), New
  * folder (may create folders, shell present), Upload (may
  * create, shell present). Theme is for anyone.
  */
@@ -190,7 +189,7 @@ export function quickActionItems(
       "Start a collaborative document",
       h.newDoc,
     );
-  if (a.canCreateArtifacts && a.slidesEnabled)
+  if (a.canCreateArtifacts)
     row(
       "qa-slides",
       "plus",

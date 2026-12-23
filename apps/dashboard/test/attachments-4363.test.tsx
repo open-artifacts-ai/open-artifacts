@@ -1,10 +1,6 @@
 // #4363 Slice 2: Document Attachments Studio UI — flag gating, Attachments tab,
 // backlink bar, Share inheritance notice, permission gating, attach/detach flows.
-import {
-  ARTIFACT_ATTACHMENTS_FLAG,
-  type AttachmentList,
-  viewerPath,
-} from "@oa/shared";
+import { type AttachmentList, viewerPath } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -44,8 +40,8 @@ const LANDING = fixtures.artifacts.find((a) => a.title === "Landing page")!;
 const NOTES = fixtures.artifacts.find((a) => a.title === "Meeting notes")!;
 const SCRIPT = fixtures.artifacts.find((a) => a.title === "Parser script")!;
 
-function withFlag(on: boolean) {
-  server.use(...createHandlers({ flags: { [ARTIFACT_ATTACHMENTS_FLAG]: on } }));
+function withFlag(_on: boolean) {
+  server.use(...createHandlers());
 }
 
 const attachment = (
@@ -106,90 +102,9 @@ function serveAttach(parentId: string) {
   );
 }
 
-// ───── Flag OFF ─────
+// ───── Attachments UI (always on) ─────
 
-describe("artifacts.attachments flag OFF (#4363)", () => {
-  it("does not show the Attachments tab in the side panel", async () => {
-    withFlag(false);
-    serveEmptyAttachments(LANDING.id);
-    mount(`${viewerPath(LANDING.id)}?panel=open&tab=share`);
-    const panel = await screen.findByRole(
-      "complementary",
-      {
-        name: "Side panel",
-      },
-      { timeout: FIRST_LOAD_MS },
-    );
-    expect(
-      within(panel).queryByRole("tab", { name: /Attachments/ }),
-    ).toBeNull();
-  });
-
-  it("does not render the backlink bar when artifact has attachedTo", async () => {
-    withFlag(false);
-    server.use(
-      http.get(`*/api/v1/artifacts/${LANDING.id}`, () =>
-        HttpResponse.json({
-          ...LANDING,
-          attachedTo: [
-            {
-              id: NOTES.id,
-              title: NOTES.title,
-              format: NOTES.format,
-              attachedAt: "2026-12-01T10:00:00.000Z",
-            },
-          ],
-        }),
-      ),
-    );
-    mount(viewerPath(LANDING.id));
-    await screen
-      .findByRole(
-        "complementary",
-        {
-          name: "Side panel",
-        },
-        { timeout: FIRST_LOAD_MS },
-      )
-      .catch(() => {});
-    await waitFor(() => {
-      expect(document.querySelector("[data-backlink-bar]")).toBeNull();
-    });
-  });
-
-  it("does not render the Share inheritance notice", async () => {
-    withFlag(false);
-    server.use(
-      http.get(`*/api/v1/artifacts/${LANDING.id}`, () =>
-        HttpResponse.json({
-          ...LANDING,
-          attachmentOnly: true,
-          attachedTo: [
-            {
-              id: NOTES.id,
-              title: NOTES.title,
-              format: NOTES.format,
-              attachedAt: "2026-12-01T10:00:00.000Z",
-            },
-          ],
-        }),
-      ),
-    );
-    mount(`${viewerPath(LANDING.id)}?panel=open&tab=share`);
-    await screen.findByRole(
-      "complementary",
-      {
-        name: "Side panel",
-      },
-      { timeout: FIRST_LOAD_MS },
-    );
-    expect(document.querySelector("[data-share-inheritance]")).toBeNull();
-  });
-});
-
-// ───── Flag ON ─────
-
-describe("artifacts.attachments flag ON (#4363)", () => {
+describe("document attachments UI (#4363)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -754,7 +669,7 @@ describe("artifacts.attachments flag ON (#4363)", () => {
 it("updates both Files counts after detaching the last file and exposes the empty Attach action (#4700)", async () => {
   server.use(
     ...createHandlers({
-      flags: { [ARTIFACT_ATTACHMENTS_FLAG]: true, "viewer.top_nav_v2": true },
+      flags: { "viewer.top_nav_v2": true },
     }),
   );
   const items = SAMPLE_ITEMS.slice(0, 1);

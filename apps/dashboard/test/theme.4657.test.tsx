@@ -23,17 +23,8 @@ afterEach(() => {
 
 const radio = (name: string) => screen.getByRole("radio", { name });
 
-it("keeps Profile and the session-only shortcut unchanged when the flag is off", async () => {
-  mount("/settings/profile");
-  await screen.findByLabelText("Display name", {}, { timeout: FIRST_LOAD_MS });
-  expect(screen.queryByRole("radiogroup", { name: "Appearance" })).toBeNull();
-  toggleTheme(false);
-  expect(themePreference()).toBe("dark");
-  expect(localStorage.getItem("oa:theme")).toBeNull();
-});
-
 it("keeps a Profile draft and the previous selection through a failed write and retry", async () => {
-  server.use(...createHandlers({ flags: { "settings.theme_picker": true } }));
+  server.use(...createHandlers());
   mount("/settings/profile");
   const name = await screen.findByLabelText(
     "Display name",

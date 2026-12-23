@@ -3,7 +3,6 @@ import { and, eq } from "drizzle-orm";
 import { artifacts, shares, spaces, versions } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { isSlidesEnabled } from "../services/slides.js";
 import type { RequestCaller } from "./caller.js";
 import { capsActionSql, capsInputsSql, capsStaticOf } from "./caps.js";
 import { pageDb } from "./db.js";
@@ -18,7 +17,6 @@ export async function readPresenterNotes(
   version: number,
 ): Promise<{ notes: PresenterNotes }> {
   const missing = () => new ApiError("not_found", "Not found");
-  if (!(await isSlidesEnabled(env, caller))) throw missing();
   await authorizePage(env, caller, id, "presenter.notes");
   const who = await callerNow(env, caller);
   if (!who) throw missing();

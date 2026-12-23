@@ -120,12 +120,11 @@ export function SearchFilters({
   const ownerLabel =
     owners.map((p) => p.label).join(", ") ||
     (value.owner === "me" ? "Me" : value.owner);
-  const slidesOn = useFlag("slides.enabled");
   const visibleTypes = filterTypes.filter(
-    (t) => (t !== "design" || designEnabled) && (t !== "slides" || slidesOn),
+    (t) => t !== "design" || designEnabled,
   );
   const types = selectedTypes(value.format, value.formats).filter(
-    (t) => (t !== "design" || designEnabled) && (t !== "slides" || slidesOn),
+    (t) => t !== "design" || designEnabled,
   );
   function toggleType(type: FilterType) {
     const next = visibleTypes.filter((t) =>

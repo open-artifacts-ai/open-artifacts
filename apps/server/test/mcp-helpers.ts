@@ -57,6 +57,8 @@ export const TOOLS = [
   "edit_comment",
   "place_ask",
   "remove_ask_slot",
+  "attach_artifact",
+  "detach_artifact",
 ];
 /** With the spaces feature on, list_spaces is offered too (parity 1, B12). */
 export const SPACES_TOOLS = [...TOOLS, "list_spaces"];

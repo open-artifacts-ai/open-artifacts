@@ -1,6 +1,6 @@
 // #4336: Settings > Experimental's Memory Always-on character limit (DoR
 // SWC3gmnPxYQoaqVe v1), nested under Shared Memory and shown only while
-// labs.early_access and memory.enabled are on. Presets, custom input with
+// labs.early_access was retired; memory.enabled gates the panel. Presets, custom input with
 // bounds, ~N tokens, Reset to default, the tradeoff notes, lowering below
 // usage, Save/Discard, optimistic save with rollback + Retry; and the Memory
 // folder meter and open proposal cards honoring a configured limit.
@@ -30,7 +30,7 @@ import { calls, installHarness, mount, server } from "./harness";
 
 installHarness();
 
-const ON = { "labs.early_access": true, "memory.enabled": true } as const;
+const ON = { "memory.enabled": true } as const;
 
 function serve(
   memoryAlwaysOn: Parameters<typeof createHandlers>[0] extends infer O
@@ -257,16 +257,9 @@ describe("Settings > Experimental: Always-on memory limit panel", () => {
   });
 
   it("fails closed: no panel while Shared Memory is off", async () => {
-    serve({}, { "labs.early_access": true, "memory.enabled": false });
+    serve({}, { "memory.enabled": false });
     mount("/settings/experimental");
     await screen.findByRole("heading", { name: "Available features" });
-    expect(screen.queryByTestId("memory-limit-panel")).toBeNull();
-  });
-
-  it("fails closed: the whole page is Not found while Early Access is off", async () => {
-    serve({}, { "memory.enabled": true });
-    mount("/settings/experimental");
-    expect(await screen.findByText(/page not found/i)).toBeInTheDocument();
     expect(screen.queryByTestId("memory-limit-panel")).toBeNull();
   });
 

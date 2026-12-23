@@ -232,9 +232,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
       "",
       `/a/${deck.id}/v/1/presenter#session=${VALID_PRESENTER_SESSION}`,
     );
-    const me = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "slides.enabled": true })),
-    );
+    const me = deferMe(() => HttpResponse.json(meWithFlags({})));
     const watcher = watchForNotFound();
     try {
       mount(`/a/${deck.id}/v/1/presenter`);
@@ -250,24 +248,6 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     } finally {
       watcher.disconnect();
     }
-  });
-
-  it("/a/:id/v/:v/presenter fails closed to Page not found when slides.enabled is false", async () => {
-    const id = fixtures.artifacts[0]?.id ?? "ArtFixture000001";
-    window.history.replaceState(
-      null,
-      "",
-      `/a/${id}/v/1/presenter#session=${VALID_PRESENTER_SESSION}`,
-    );
-
-    const meOff = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "slides.enabled": false })),
-    );
-    mount(`/a/${id}/v/1/presenter`);
-    await meOff.requested;
-    expect(screen.queryByText(/page not found/i)).toBeNull();
-    meOff.release();
-    await screen.findByRole("heading", { level: 1, name: "Page not found" });
   });
 
   it("/a/:id/v/:v/presenter fails closed to Page not found on 401 anonymous", async () => {
@@ -322,9 +302,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
       "",
       `/a/${id}/v/0/presenter#session=too-short`,
     );
-    const me = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "slides.enabled": true })),
-    );
+    const me = deferMe(() => HttpResponse.json(meWithFlags({})));
     mount(`/a/${id}/v/0/presenter`);
     await me.requested;
 

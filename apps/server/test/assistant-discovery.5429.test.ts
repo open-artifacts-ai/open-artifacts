@@ -25,7 +25,6 @@ const enabled = [
   "asks.system",
   "artifacts.streams",
   "artifacts.esigning",
-  "artifacts.attachments",
   "docs.enabled",
   "design.enabled",
   "folders.bulk_mcp_move",

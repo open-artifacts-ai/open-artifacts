@@ -336,7 +336,7 @@ describe("viewer shell", () => {
     await waitFor(() => expect(gets).toBeGreaterThan(before));
   });
 
-  it("exits presentation, stops intercepting keys, closes presenter channel, and disables slide frame when slides.enabled flips off mid-session", async () => {
+  it("exits presentation, stops intercepting keys, closes presenter channel, and disables slide frame when /me is lost mid-session", async () => {
     const deck = {
       ...fixtures.artifacts.find((a) => a.id === OWNED),
       format: "slides",
@@ -407,12 +407,7 @@ describe("viewer shell", () => {
     });
 
     server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "slides.enabled": true },
-        }),
-      ),
+      http.get("*/api/v1/me", () => HttpResponse.json(fixtures.me)),
       http.get(`*/api/v1/artifacts/${OWNED}`, () => HttpResponse.json(deck)),
       http.get(`*/api/v1/artifacts/${OWNED}/versions`, () =>
         HttpResponse.json(versions),
@@ -461,7 +456,7 @@ describe("viewer shell", () => {
       await waitFor(() => expect(channels).toHaveLength(1));
       expect(channels[0]?.closed).toBe(false);
 
-      // While presenting with slides.enabled=true, slide keys are intercepted.
+      // While presenting with a known viewer, slide keys are intercepted.
       slide.mockClear();
       const activeKey = new KeyboardEvent("keydown", {
         key: "ArrowRight",
@@ -471,17 +466,10 @@ describe("viewer shell", () => {
       expect(activeKey.defaultPrevented).toBe(true);
       expect(slide).toHaveBeenCalledWith("next", undefined);
 
-      // Flip slides.enabled from true -> false mid-session.
+      // Lose /me (knownViewer -> false) mid-session.
       slide.mockClear();
       act(() => {
-        lastClient.setQueryData<Me>(qk.me, (prev) =>
-          prev
-            ? {
-                ...prev,
-                flags: { ...prev.flags, "slides.enabled": false },
-              }
-            : prev,
-        );
+        lastClient.removeQueries({ queryKey: qk.me });
       });
 
       await waitFor(() =>
@@ -495,6 +483,7 @@ describe("viewer shell", () => {
       expect(disableSlides).toHaveBeenCalledOnce();
 
       // Slide keys are no longer intercepted or prevented.
+      slide.mockClear();
       for (const key of [
         "ArrowRight",
         "ArrowLeft",
@@ -518,7 +507,7 @@ describe("viewer shell", () => {
     }
   });
 
-  it("exits fullscreen if a pending requestFullscreen resolves after slides.enabled flips off", async () => {
+  it("exits fullscreen if a pending requestFullscreen resolves after /me is lost", async () => {
     const deck = {
       ...fixtures.artifacts.find((a) => a.id === OWNED),
       format: "slides",
@@ -568,12 +557,7 @@ describe("viewer shell", () => {
     });
 
     server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "slides.enabled": true },
-        }),
-      ),
+      http.get("*/api/v1/me", () => HttpResponse.json(fixtures.me)),
       http.get(`*/api/v1/artifacts/${OWNED}`, () => HttpResponse.json(deck)),
       http.get(`*/api/v1/artifacts/${OWNED}/versions`, () =>
         HttpResponse.json(versions),
@@ -623,16 +607,9 @@ describe("viewer shell", () => {
       expect(fsEl).toBeNull();
       expect(resolveFs).toBeDefined();
 
-      // Flip slides.enabled off while requestFullscreen() is still pending.
+      // Lose /me (knownViewer -> false) while requestFullscreen() is still pending.
       act(() => {
-        lastClient.setQueryData<Me>(qk.me, (prev) =>
-          prev
-            ? {
-                ...prev,
-                flags: { ...prev.flags, "slides.enabled": false },
-              }
-            : prev,
-        );
+        lastClient.removeQueries({ queryKey: qk.me });
       });
       await waitFor(() =>
         expect(viewer).not.toHaveAttribute("data-presenting"),

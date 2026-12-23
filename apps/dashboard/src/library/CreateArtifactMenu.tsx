@@ -719,7 +719,6 @@ function useCreateArtifactItems(
   props: CreateArtifactMenuSharedProps,
   onSelectClose: () => void,
 ) {
-  const slidesEnabled = useFlag("slides.enabled");
   const docsEnabled = useDocsCreationAllowed();
   const designEnabled = useOptionalFlag("design.enabled");
   const [docsGateOpen, setDocsGateOpen] = useState(false);
@@ -754,20 +753,18 @@ function useCreateArtifactItems(
         },
       });
     }
-    if (slidesEnabled) {
-      list.push({
-        id: "slides",
-        group: "primary",
-        iconClass: "slides",
-        icon: <SlidesSvg />,
-        name: "Slides",
-        hint: "Build a slide deck",
-        onSelect: () => {
-          onSelectClose();
-          void createSlides();
-        },
-      });
-    }
+    list.push({
+      id: "slides",
+      group: "primary",
+      iconClass: "slides",
+      icon: <SlidesSvg />,
+      name: "Slides",
+      hint: "Build a slide deck",
+      onSelect: () => {
+        onSelectClose();
+        void createSlides();
+      },
+    });
     if (designEnabled) {
       list.push({
         id: "design",
@@ -794,7 +791,6 @@ function useCreateArtifactItems(
     docsEnabled,
     onSelectClose,
     props.docs,
-    slidesEnabled,
   ]);
 
   const secondaryItems = useMemo<MenuItemDef[]>(() => {

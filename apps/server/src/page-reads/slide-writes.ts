@@ -4,7 +4,6 @@ import { artifacts } from "../db/schema.js";
 
 export const slidesFilterConditions = (
   format?: Format,
-  slidesEnabled = true,
   designEnabled = true,
 ): SQL[] =>
   format === "doc"
@@ -18,9 +17,7 @@ export const slidesFilterConditions = (
           ]
         : [sql`0`]
       : format === "slides"
-        ? slidesEnabled
-          ? [eq(artifacts.slides, 1)]
-          : [sql`0`]
+        ? [eq(artifacts.slides, 1)]
         : format
           ? [
               eq(artifacts.format, format),
@@ -28,9 +25,7 @@ export const slidesFilterConditions = (
               eq(artifacts.slides, 0),
               eq(artifacts.nativeDesign, 0),
             ]
-          : slidesEnabled
-            ? []
-            : [eq(artifacts.slides, 0)];
+          : [];
 /** Runs immediately after inserting a version, before its index job. */
 export const clearPreviousSlidesBodyStmt = (db: D1Database, id: string) =>
   db

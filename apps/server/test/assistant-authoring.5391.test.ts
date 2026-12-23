@@ -1039,7 +1039,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       ).ok,
     ).toBe(true);
   });
-  const deckFlags = `${on},slides.enabled=true`;
+  const deckFlags = on;
   const deck = (title = "Opening") => ({
     format: "slides",
     entry: "deck.html",
@@ -1054,9 +1054,8 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   });
   it("only exposes decks with the authoring and slides gates, rejecting incomplete bundles and upload handles", async () => {
     for (const flags of [
-      on,
-      "agents.hosted_ai=true,slides.enabled=true",
-      "slides.enabled=true,ai.guarded_authoring=true",
+      "agents.hosted_ai=true",
+      "ai.guarded_authoring=true",
       deckFlags,
     ]) {
       const ctx = context(actor, hosted, flags);
@@ -2066,7 +2065,6 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
   });
   it("denies records on attachment-only pages readable through a shared parent (#5429)", async () => {
     const { ctx, route, id, share, read, args } = await emptyRecord();
-    ctx.env.FLAG_OVERRIDES += ",artifacts.attachments=true";
     await share();
     const reservation = await api(
       app as never,
@@ -2882,40 +2880,21 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
       expect(JSON.stringify(denied)).not.toContain("slides.json");
     }
   });
-  it("shows a valid Slides example only with Slides enabled in the routed publisher (#5391)", async () => {
-    for (const enabled of [true, false]) {
-      const ctx = context(
-        other,
-        hosted,
-        enabled
-          ? publishFlags
-          : publishFlags.replace("slides.enabled=true", "slides.enabled=false"),
-      );
-      const tools = turnCatalog(
-        ctx,
-        await runtimeFlags(ctx.env, other),
-        [],
-      ).tools;
-      const description = tools.find(
-        (t) => t.function.name === "publish_artifact",
-      )?.function.description;
-      expect(description?.includes("slides.json")).toBe(enabled);
-      if (enabled) {
-        const example = deck("Intro").files["slides.json"];
-        expect(description).toContain(example);
-        expect(
-          SlidesManifestSchema.safeParse(JSON.parse(example)).success,
-        ).toBe(true);
-      } else {
-        const result = await executePublish(ctx, {
-          format: "slides",
-          title: "X",
-          files: { "slides.json": {} },
-        });
-        expect(result.ok).toBe(false);
-        expect(JSON.stringify(result)).not.toContain("slides.json");
-      }
-    }
+  it("shows a valid Slides example in the routed publisher (#5391)", async () => {
+    const ctx = context(other, hosted, publishFlags);
+    const tools = turnCatalog(
+      ctx,
+      await runtimeFlags(ctx.env, other),
+      [],
+    ).tools;
+    const description = tools.find(
+      (t) => t.function.name === "publish_artifact",
+    )?.function.description;
+    const example = deck("Intro").files["slides.json"];
+    expect(description).toContain(example);
+    expect(SlidesManifestSchema.safeParse(JSON.parse(example)).success).toBe(
+      true,
+    );
   });
   it.each([false, true])(
     "keeps a Slides description on create only (search=%s)",

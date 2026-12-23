@@ -742,7 +742,7 @@ export const SURFACES: readonly Surface[] = [
       ),
     ),
   },
-  // #4143: surgical inline text editing (gated behind artifacts.inline_edit).
+  // #4143: surgical inline text editing.
   rest(
     "rest inline-edit",
     "publish",
@@ -755,7 +755,7 @@ export const SURFACES: readonly Surface[] = [
       (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
-  // #4143 Slice 4: raw Edit Source escape hatch (gated behind artifacts.inline_edit).
+  // #4143 Slice 4: raw Edit Source escape hatch.
   rest(
     "rest inline-edit source",
     "publish",
@@ -768,7 +768,7 @@ export const SURFACES: readonly Surface[] = [
       (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
-  // #4232: manual Slides editing (gated behind slides.enabled + slides.manual_edit).
+  // #4232: manual Slides editing (gated behind slides.manual_edit).
   {
     ...rest(
       "rest slides edit",
@@ -1402,7 +1402,7 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
-  // #4363: a page's attachments (gated by artifacts.attachments). The list
+  // #4363: a page's attachments. The list
   // reads like the page; attaching and detaching edit it. Attaching the page
   // to itself stops at 400 bad_request after the access check; detaching a
   // page that isn't attached is a 204 that changes nothing.

@@ -34,27 +34,27 @@ const app = createApp();
 const FLAG_OFF_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: "slides.enabled=true,slides.live_present=false",
+  FLAG_OVERRIDES: "slides.live_present=false",
 } as Env;
 
 const FLAG_ON_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `slides.enabled=true,${SLIDES_LIVE_PRESENT_FLAG}=true`,
+  FLAG_OVERRIDES: `${SLIDES_LIVE_PRESENT_FLAG}=true`,
 } as Env;
 
 const HOSTED_FLAG_ON_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
   HOSTED: "1",
-  FLAG_OVERRIDES: `slides.enabled=true,${SLIDES_LIVE_PRESENT_FLAG}=true`,
+  FLAG_OVERRIDES: `${SLIDES_LIVE_PRESENT_FLAG}=true`,
 } as Env;
 
 const HOSTED_FLAG_OFF_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
   HOSTED: "1",
-  FLAG_OVERRIDES: `slides.enabled=true,${SLIDES_LIVE_PRESENT_FLAG}=false`,
+  FLAG_OVERRIDES: `${SLIDES_LIVE_PRESENT_FLAG}=false`,
 } as Env;
 
 const BASE_DECK_HTML = `<!doctype html>

@@ -134,7 +134,6 @@ const THREAD_AGENTS: ThreadAgent[] = [
 type Deps = {
   artifacts: ArtifactSummary[];
   me: {
-    flags?: { "asks.undo_send"?: boolean };
     user: { id: string; name: string | null; email: string };
   };
   err: (code: ErrorCode, message: string) => Response;
@@ -2325,7 +2324,6 @@ export function createCommentMock({
       return HttpResponse.json(MOCK_AGENTS);
     }),
     http.delete(answer, ({ params, request }) => {
-      if (!me.flags?.["asks.undo_send"]) return err("not_found", "Not found");
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
       if (bad) return bad;
       const c = list(String(params.id))
@@ -2428,7 +2426,6 @@ export function createCommentMock({
       if (c.ask.role !== "weigh") {
         c.ask.answer = { ...pick, yes: c.author.me };
         if (
-          me.flags?.["asks.undo_send"] &&
           !isImmediateAsk(c.ask) &&
           !c.ask.confirm &&
           !c.ask.options.some((o) => o.action)

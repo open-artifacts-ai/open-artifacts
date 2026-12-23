@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import {
   EXAMPLES_BY_ROLE,
@@ -11,14 +10,12 @@ import {
 export function useExamples(role: RoleId): ExampleDef[] {
   const me = useMe();
   const docs = me.status === "authed" && me.me.instance.docs === "on";
-  const slides = useFlag("slides.enabled");
   return useMemo(
     () =>
       EXAMPLES_BY_ROLE[role].map((ex): ExampleDef => {
         if (ex.thumb === "doc" && !docs) return { ...ex, format: "markdown" };
-        if (ex.thumb === "slides" && !slides) return { ...ex, format: "html" };
         return ex;
       }),
-    [docs, slides, role],
+    [docs, role],
   );
 }

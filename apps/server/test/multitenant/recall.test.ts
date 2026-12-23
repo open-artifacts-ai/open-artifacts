@@ -122,7 +122,7 @@ it("gates the hosted tick, all three drain stages, both searches and health befo
   // Default off despite both bindings and memory.enabled. No workspace
   // enrollment is allowed to switch on the shared AI resource.
   const a = await workspace(base, "ioff00000001", "saffron", {
-    flags: "memory.enabled,labs.early_access",
+    flags: "memory.enabled",
   });
   const { DB } = a.e;
   await DB.batch([

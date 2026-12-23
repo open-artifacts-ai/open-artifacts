@@ -1,7 +1,6 @@
 import {
   clampAlwaysOnCeiling,
   effectiveAlwaysOnLimit,
-  LABS_EARLY_ACCESS_FLAG,
   MEMORY_ALWAYS_ON_LIMIT_CONFIG,
   MEMORY_ALWAYS_ON_LIMIT_SETTING,
   MEMORY_FLAG,
@@ -27,8 +26,8 @@ import {
  *    malformed). Clamped into `[MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, hardMax]`.
  * 2. The workspace override: one D1 `settings` row
  *    (`memory_always_on_limit`), set by an Owner/Admin in Settings >
- *    Experimental. It applies only while `labs.early_access` and
- *    `memory.enabled` are both on (fail closed to the ceiling otherwise),
+ *    Experimental. It applies only while `memory.enabled`
+ *    is on (fail closed to the ceiling otherwise),
  *    and is clamped into `[min, ceiling]` when read, so a lowered Quonfig
  *    ceiling always wins.
  *
@@ -136,13 +135,13 @@ export type ResolvedAlwaysOnLimit = {
   ceiling: number;
   /** The stored workspace override, whether or not it applies now. */
   override: number | null;
-  /** Whether the override is in force (both flags on, one stored). */
+  /** Whether the override is in force (Memory on, one stored). */
   applied: boolean;
 };
 
 /** Whether the workspace layer may apply under these flags. */
 export const overrideAllowed = (flags: RuntimeFlags): boolean =>
-  flags[LABS_EARLY_ACCESS_FLAG] === true && flags[MEMORY_FLAG] === true;
+  flags[MEMORY_FLAG] === true;
 
 /**
  * Both layers for this request. Pass `flags` when the caller already

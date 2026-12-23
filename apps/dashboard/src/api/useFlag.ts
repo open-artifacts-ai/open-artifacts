@@ -55,6 +55,26 @@ export function useFlag(key: RuntimeFlagKey): boolean {
 }
 
 /**
+ * A viewer /me describes: what a retired flag's `useFlag` read still decided
+ * (#5334). False for signed out (401), embed mode and before /me loads, so
+ * the viewer keeps showing them what it did while the flag existed.
+ */
+export function useKnownViewer(): boolean {
+  const q = useMePassiveQuery();
+  if (isEmbed()) return false;
+  if (q.error instanceof ApiClientError && q.error.status === 401) return false;
+  return !!q.data;
+}
+
+/** `useKnownViewer` for a route: null while /me loads, so nothing flashes. */
+export function useKnownViewerState(): boolean | null {
+  const state = useMe();
+  const q = useMePassiveQuery();
+  if (state.status === "loading") return null;
+  return state.status === "authed" && !q.isError && q.error == null;
+}
+
+/**
  * Forward-compatible optional runtime flag reader for flags not yet in
  * `RuntimeFlagKey` (e.g. `design.enabled` before its PR merges). Strictly
  * fails closed (`false`) when absent or non-true.

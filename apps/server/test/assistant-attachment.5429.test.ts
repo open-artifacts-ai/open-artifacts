@@ -30,7 +30,7 @@ async function pair(hosted = false) {
   const e = {
     ...env,
     FLAG_OVERRIDES:
-      "ai.workspace_reads=true,artifacts.attachments=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
+      "ai.workspace_reads=true,agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true",
     HOSTED: hosted ? "1" : undefined,
     TIER: hosted ? "team" : undefined,
   } as Env;
@@ -376,7 +376,10 @@ it("denies missing flags, invalid targets, action injection and ambiguous labels
   expect((await f.propose("detach_artifact")).ok).toBe(false);
   expect(f.ctx.effects.workspaceWrites).toBeUndefined();
   const a = await f.stage("original label");
-  f.e.FLAG_OVERRIDES = flags.replace("attachments=true", "attachments=false");
+  f.e.FLAG_OVERRIDES = flags.replace(
+    "ai.guarded_authoring=true",
+    "ai.guarded_authoring=false",
+  );
   expect((await a.get()).status).toBe(404);
   expect((await a.answer()).status).toBe(404);
   expect(await f.read()).toBeUndefined();

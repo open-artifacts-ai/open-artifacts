@@ -82,13 +82,13 @@ export const R = {
     `/api/v1/resolve-slug/${seg(handle)}/${seg(slug)}`,
   /** POST CopyArtifactInput -> 201 ArtifactSummary (#3461). Any uncapped signed-in viewer+ can copy to a space they can publish to. */
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
-  /** POST InlineEditInput -> 200/201 InlineEditResult (#4143). Surgical inline text editing behind `artifacts.inline_edit` (owner/editor only). */
+  /** POST InlineEditInput -> 200/201 InlineEditResult (#4143). Surgical inline text editing (owner/editor only). */
   inlineEdit: (id: string) => `${A}/${seg(id)}/inline-edit`,
-  /** POST InlineEditSourceInput -> 200/201 InlineEditSourceResult (#4143 Slice 4). Raw source editing for HTML/bundles, Markdown, and code behind `artifacts.inline_edit` (interactive owner/editor only). */
+  /** POST InlineEditSourceInput -> 200/201 InlineEditSourceResult (#4143 Slice 4). Raw source editing for HTML/bundles, Markdown, and code (interactive owner/editor only). */
   inlineEditSource: (id: string) => `${A}/${seg(id)}/inline-edit/source`,
-  /** GET Upgrade: websocket (#4143 Slice 3). Real-time multi-editor sync & live presence room behind `artifacts.inline_edit` (interactive owner/editor only). */
+  /** GET Upgrade: websocket (#4143 Slice 3). Real-time multi-editor sync & live presence room (interactive owner/editor only). */
   inlineEditWs: (id: string) => `${A}/${seg(id)}/inline-edit/ws`,
-  /** POST SlidesEditInput -> 200/201 SlidesEditResult (#4232). Manual editing for native Slides behind `slides.enabled` + `slides.manual_edit` (interactive owner/editor only). */
+  /** POST SlidesEditInput -> 200/201 SlidesEditResult (#4232). Manual editing for native Slides behind `slides.manual_edit` (interactive owner/editor only). */
   slidesEdit: (id: string) => `${A}/${seg(id)}/slides/edit`,
   /** POST LivePresentationAction -> 200 LivePresentationResponse (#5256). Real-time Live Presentation control behind `slides.live_present` (owner/editor only). */
   presentation: (id: string) => `${A}/${seg(id)}/presentation`,
@@ -205,7 +205,7 @@ export const R = {
    */
   artifactPin: (id: string) => `${A}/${seg(id)}/pin`,
   /**
-   * #4363 attachments (404 while `artifacts.attachments` is off). GET ->
+   * #4363 attachments. GET ->
    * AttachmentList: the page's attachments, for anyone who can read the page
    * (an attachment the caller cannot open is a stub with no title or format).
    * POST AttachArtifactInput -> AttachmentItem (201 new, 200 already
@@ -441,7 +441,7 @@ export const R = {
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
   /** PUT LoginSeatLimitPut -> LoginSettings: the domain join's seat limit (owner only; audited settings.change). #2580 */
   loginSeatLimit: "/api/v1/settings/login/seat-limit",
-  /** #4308: GET -> EarlyAccessView; PATCH EarlyAccessPatch -> EarlyAccessView. Owner/Admin (403 admins_only otherwise); 404 while labs.early_access is off. Audited settings.early_access_updated; #4336 `memoryAlwaysOnLimit` audited settings.memory_always_on_limit_updated. */
+  /** #4308: GET -> EarlyAccessView; PATCH EarlyAccessPatch -> EarlyAccessView. Owner/Admin (403 admins_only otherwise); Audited settings.early_access_updated; #4336 `memoryAlwaysOnLimit` audited settings.memory_always_on_limit_updated. */
   settingsEarlyAccess: "/api/v1/settings/early-access",
   /**
    * GET -> Usage: today's (UTC) free-plan counts. Also `cpu_limit_hits`

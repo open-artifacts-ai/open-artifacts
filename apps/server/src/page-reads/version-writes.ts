@@ -92,7 +92,6 @@ import {
   refuseMemoryShape,
 } from "../services/memory-shape.js";
 import { noteReferralStep } from "../services/referral-qualify.js";
-import { isSlidesEnabled } from "../services/slides.js";
 import {
   assignArtifactSlug,
   ensureSlugOnRename,
@@ -534,11 +533,6 @@ export async function publishNative(
     );
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
-  if (
-    (input.format === "slides" || input.presenterNotes !== undefined) &&
-    !(await isSlidesEnabled(env, callerOf(user), ctx))
-  )
-    throw new ApiError("bad_request", "Slides are disabled on this install.");
   const restoredFrom = design?.restoredFrom;
   // An unpaid Solo is view-only. Restore has its own authorization policy.
   if (restoredFrom === undefined) refuseViewOnly(planOfMember(user));
@@ -714,11 +708,6 @@ export async function publishNative(
           "use_move",
           "folderId is only for a new page. Leave folderId out to publish a new version.",
           { path: "folderId", reason: "use_move" },
-        );
-      if (a.slides === 1 && !(await isSlidesEnabled(env, who, ctx)))
-        throw new ApiError(
-          "bad_request",
-          "Slides are disabled on this install.",
         );
       create = false;
       if (importKey !== undefined && importHit === null)
@@ -1071,11 +1060,8 @@ export async function publishNative(
         "sealed_folder",
         "Memory pages can't hold attachments or be attached",
       );
-    const { editableParent, requireAttachments } = await import(
-      "../services/attachments.js"
-    );
+    const { editableParent } = await import("../services/attachments.js");
     const who = callerOf(user);
-    await requireAttachments(env, who, ctx);
     await editableParent(env, who, attachIntent.parentId);
     const held = await db
       .prepare(
@@ -1836,11 +1822,6 @@ export async function restoreVersionWithOpts(
   if (!stored) throw notFound();
   const src = { ...stored, format: decodeVersionFormat(stored) };
   if (approval && src.format !== artifact.format) throw notFound();
-  if (
-    (src.format === "slides" || artifact.slides === 1) &&
-    !(await isSlidesEnabled(env, who, ctx))
-  )
-    throw new ApiError("bad_request", "Slides are disabled on this install.");
   if (sealed) {
     refuseMemoryShape({
       format: src.format,

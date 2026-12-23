@@ -72,12 +72,9 @@ const E = (over: Record<string, unknown> = {}): Env =>
 /** Self-hosted (no Quonfig): Early Access, Shared Memory and folders on. */
 const ON = (extra = "") =>
   E({
-    FLAG_OVERRIDES: `labs.early_access=true,memory.enabled=true,folders.enabled=true${extra ? `,${extra}` : ""}`,
+    FLAG_OVERRIDES: `memory.enabled=true,folders.enabled=true${extra ? `,${extra}` : ""}`,
   });
-const MEMORY_OFF = () =>
-  E({ FLAG_OVERRIDES: "labs.early_access=true,memory.enabled=false" });
-const LABS_OFF = () =>
-  E({ FLAG_OVERRIDES: "memory.enabled=true,folders.enabled=true" });
+const MEMORY_OFF = () => E({ FLAG_OVERRIDES: "memory.enabled=false" });
 
 const CONTEXTS: FlagContexts = {
   install: {
@@ -342,15 +339,9 @@ describe("Layer 2: the stored override", () => {
     expect(await readAlwaysOnOverride(env, { fresh: true })).toBe(30_000);
   });
 
-  it("applies only while labs.early_access and memory.enabled are both on", async () => {
+  it("applies only while memory.enabled is on", async () => {
     await storeOverride("10000");
     expect((await resolveMemoryAlwaysOnLimit(ON(), OWNER)).limit).toBe(10_000);
-    const off = await resolveMemoryAlwaysOnLimit(LABS_OFF(), OWNER);
-    expect(off).toMatchObject({
-      limit: DEFAULT,
-      applied: false,
-      override: 10_000,
-    });
     expect((await resolveMemoryAlwaysOnLimit(MEMORY_OFF(), OWNER)).limit).toBe(
       DEFAULT,
     );
@@ -359,7 +350,7 @@ describe("Layer 2: the stored override", () => {
   it("is clamped into [min, ceiling], so a lowered Quonfig ceiling wins", async () => {
     await storeOverride("90000");
     const e = HOSTED({
-      FLAG_OVERRIDES: "labs.early_access=true,memory.enabled=true",
+      FLAG_OVERRIDES: "memory.enabled=true",
     });
     const r = await resolveMemoryAlwaysOnLimit(e, OWNER, undefined, {
       fetchImpl: serve({ configs: [intConfig(50_000)] }),
@@ -401,20 +392,12 @@ describe("Settings > Experimental API (GET/PATCH early-access)", () => {
     });
   });
 
-  it("fails closed: no panel while memory.enabled is off, 404 while labs.early_access is off", async () => {
+  it("fails closed: no panel while memory.enabled is off", async () => {
     const v = await view(await api(app, PATH, owner, {}, MEMORY_OFF()));
     expect(v.memoryAlwaysOn).toBeUndefined();
     const r = await patch(owner, { memoryAlwaysOnLimit: 10_000 }, MEMORY_OFF());
     expect(r.status).toBe(400);
     expect(await storedOverride()).toBeNull();
-    const gone = await api(app, PATH, owner, {}, LABS_OFF());
-    expect(gone.status).toBe(404);
-    const gonePatch = await patch(
-      owner,
-      { memoryAlwaysOnLimit: 10_000 },
-      LABS_OFF(),
-    );
-    expect(gonePatch.status).toBe(404);
   });
 
   it("owner and admin may change it; a member gets 403 admins_only", async () => {
@@ -565,20 +548,6 @@ describe("enforcement: every path honors the effective limit", () => {
         null,
       ),
     ).rejects.toMatchObject({ code: "too_large" });
-    // With Early Access off the override does not apply: the default allows it.
-    const ok = await saveMemory(
-      LABS_OFF(),
-      user,
-      {
-        title: "Long rule",
-        summary: "Fits the default",
-        body: RULE_BODY,
-        alwaysOn: true,
-        confirmNew: true,
-      },
-      null,
-    );
-    expect(ok.alwaysOnProposal).toBeDefined();
   });
 
   it("the proposal card, folder meter and consent summary carry the workspace limit", async () => {
@@ -605,9 +574,6 @@ describe("enforcement: every path honors the effective limit", () => {
     expect(ask?.memoryProposal?.maxAlwaysOnChars).toBe(20_000);
     const detail = await memoryRoot(m.cookie);
     expect(detail.memory?.alwaysOnLimit).toBe(20_000);
-    // Without Early Access, the meter shows the install default again.
-    const plain = await memoryRoot(m.cookie, LABS_OFF());
-    expect(plain.memory?.alwaysOnLimit).toBe(DEFAULT);
   });
 
   it("lowering below usage keeps existing rules, blocks new ones, and keeps them loading", async () => {

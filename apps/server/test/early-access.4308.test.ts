@@ -1,5 +1,4 @@
-// #4308: workspace self-enrollment in Early Access. The labs.early_access
-// gate (404 off), Owner/Admin only (403 admins_only for members and guests),
+// #4308: workspace self-enrollment in Early Access. Owner/Admin only (403 admins_only for members and guests),
 // the curated beta catalog, PATCH validation and `requires` cascades, the
 // audit row, the 30s prefs cache (per D1 binding, replaced on write), and
 // the unified precedence offline (self-hosted, no QUONFIG_SDK_KEY) and
@@ -13,9 +12,18 @@ import {
   MeSchema,
   newId,
   R,
+  RUNTIME_FLAG_CATALOG,
   type RuntimeFlagKey,
 } from "@oa/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { createApp } from "../src/app.js";
 import { featuresOf } from "../src/billing/features.js";
 import type { Env } from "../src/env.js";
@@ -54,10 +62,22 @@ const E = (over: Record<string, unknown> = {}): Env =>
     ...over,
   }) as unknown as Env;
 
-/** Self-hosted (no Quonfig) with Early Access on. */
-const ON = (extra = "") =>
-  E({ FLAG_OVERRIDES: `labs.early_access=true${extra ? `,${extra}` : ""}` });
-const OFF = E();
+/** Self-hosted (no Quonfig). */
+const ON = (extra = "") => E(extra ? { FLAG_OVERRIDES: extra } : {});
+
+/**
+ * No shipped beta flag requires another since Slides went GA (#4805), so the
+ * dependency tests lend slides.manual_edit a parent for their own duration.
+ */
+const lendRequires = () => {
+  const entry = RUNTIME_FLAG_CATALOG["slides.manual_edit"] as {
+    requires?: readonly RuntimeFlagKey[];
+  };
+  entry.requires = ["design.enabled"];
+  onTestFinished(() => {
+    delete entry.requires;
+  });
+};
 
 const PATH = R.settingsEarlyAccess;
 
@@ -114,46 +134,7 @@ beforeEach(async () => {
   }
 });
 
-describe("labs.early_access off (the default)", () => {
-  it("is off in the compiled defaults", () => {
-    expect(DEFAULT_RUNTIME_FLAGS["labs.early_access"]).toBe(false);
-  });
-
-  it("GET and PATCH are 404 for the owner", async () => {
-    const g = await api(app, PATH, owner, {}, OFF);
-    expect(g.status).toBe(404);
-    expect((await errOf(g)).code).toBe("not_found");
-    const p = await patch(owner, { autoEnroll: true }, OFF);
-    expect(p.status).toBe(404);
-    expect(await storedPrefs()).toBeNull();
-  });
-
-  it("is 404 before 401 or 403 (members and anonymous callers)", async () => {
-    expect((await api(app, PATH, member, {}, OFF)).status).toBe(404);
-    expect((await api(app, PATH, null, {}, OFF)).status).toBe(404);
-  });
-
-  it("ignores stored opt-ins and reads no prefs at all", async () => {
-    await storePrefs({
-      autoEnroll: true,
-      enabled: ["slides.enabled"],
-      disabled: [],
-    });
-    const prepare = vi.spyOn(env.DB, "prepare");
-    try {
-      const flags = await runtimeFlags(OFF, OWNER_USER);
-      expect(flags).toEqual(DEFAULT_RUNTIME_FLAGS);
-      expect(
-        prepare.mock.calls.filter(([sql]) => String(sql).includes("settings")),
-      ).toEqual([]);
-    } finally {
-      prepare.mockRestore();
-    }
-    expect((await meFlags(owner, OFF))["slides.enabled"]).toBe(false);
-  });
-});
-
-describe("labs.early_access on: who may use it", () => {
+describe("who may use it", () => {
   it("lets the owner and an admin read it", async () => {
     await view(await api(app, PATH, owner, {}, ON()));
     await view(await api(app, PATH, admin, {}, ON()));
@@ -184,7 +165,6 @@ describe("the catalog (GET)", () => {
     expect(v.features.map((f) => f.key)).toEqual(earlyAccessFlagKeys());
     for (const internal of [
       "docs.enabled",
-      "labs.early_access",
       "analytics.mcp_tracking",
       "analytics.onboarding",
     ])
@@ -197,20 +177,20 @@ describe("the catalog (GET)", () => {
     }
     expect(
       v.features.find((f) => f.key === "slides.manual_edit")?.requires,
-    ).toEqual(["slides.enabled"]);
+    ).toEqual([]);
   });
 
   it("drops a flag once it graduates to GA (compiled on)", async () => {
     const flags = DEFAULT_RUNTIME_FLAGS as Record<string, boolean>;
-    const saved = flags["slides.enabled"];
-    flags["slides.enabled"] = true;
+    const saved = flags["design.enabled"];
+    flags["design.enabled"] = true;
     try {
       const v = await view(await api(app, PATH, owner, {}, ON()));
-      expect(v.features.map((f) => f.key)).not.toContain("slides.enabled");
-      const p = await patch(owner, { flags: { "slides.enabled": true } });
+      expect(v.features.map((f) => f.key)).not.toContain("design.enabled");
+      const p = await patch(owner, { flags: { "design.enabled": true } });
       expect(p.status).toBe(400);
     } finally {
-      flags["slides.enabled"] = saved;
+      flags["design.enabled"] = saved;
     }
   });
 
@@ -235,7 +215,6 @@ describe("PATCH: validation", () => {
   it.each([
     ["an internal flag", "analytics.mcp_tracking"],
     ["the internal Docs creation rollout", "docs.enabled"],
-    ["the Early Access gate itself", "labs.early_access"],
     ["an unknown key", "nope.enabled"],
   ])("rejects %s with 400 and writes nothing", async (_, key) => {
     const r = await patch(owner, { flags: { [key]: true } });
@@ -250,18 +229,20 @@ describe("PATCH: validation", () => {
   });
 
   it("rejects turning a flag on while turning off what it requires", async () => {
+    lendRequires();
     const r = await patch(owner, {
-      flags: { "slides.enabled": false, "slides.manual_edit": true },
+      flags: { "design.enabled": false, "slides.manual_edit": true },
     });
     expect(r.status).toBe(400);
     expect(await storedPrefs()).toBeNull();
   });
 
   it("rejects a flag the operator forced off", async () => {
-    const e = ON("slides.enabled=false");
+    lendRequires();
+    const e = ON("design.enabled=false");
     const r = await patch(owner, { flags: { "slides.manual_edit": true } }, e);
     expect(r.status).toBe(400);
-    expect((await errOf(r)).message).toContain("slides.enabled");
+    expect((await errOf(r)).message).toContain("design.enabled");
   });
 
   it("an empty patch changes nothing and writes no audit row", async () => {
@@ -281,6 +262,7 @@ const auditCount = async () =>
 
 describe("PATCH: self-hosted (offline) opt-in end to end", () => {
   it("enabling a dependent also enables what it requires, and /me shows both", async () => {
+    lendRequires();
     const e = ON();
     const v = await view(
       await patch(owner, { flags: { "slides.manual_edit": true } }, e),
@@ -290,20 +272,20 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
       enabled: true,
       choice: "on",
     });
-    expect(byKey["slides.enabled"]).toMatchObject({
+    expect(byKey["design.enabled"]).toMatchObject({
       enabled: true,
       choice: "on",
     });
     expect(await storedPrefs()).toEqual({
       autoEnroll: false,
-      enabled: ["slides.enabled", "slides.manual_edit"],
+      enabled: ["design.enabled", "slides.manual_edit"],
       disabled: [],
     });
     // Every member sees it, not only the admin who changed it.
     const flags = await meFlags(member, e);
-    expect(flags["slides.enabled"]).toBe(true);
+    expect(flags["design.enabled"]).toBe(true);
     expect(flags["slides.manual_edit"]).toBe(true);
-    expect(flags["design.enabled"]).toBe(false);
+    expect(flags["artifacts.streams"]).toBe(false);
   });
 
   it("writes one audit row with the changed flags", async () => {
@@ -329,14 +311,15 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
   });
 
   it("disabling a parent also turns off what requires it", async () => {
+    lendRequires();
     const e = ON();
     await view(
       await patch(owner, { flags: { "slides.manual_edit": true } }, e),
     );
     const v = await view(
-      await patch(owner, { flags: { "slides.enabled": false } }, e),
+      await patch(owner, { flags: { "design.enabled": false } }, e),
     );
-    for (const k of ["slides.enabled", "slides.manual_edit"]) {
+    for (const k of ["design.enabled", "slides.manual_edit"]) {
       expect(v.features.find((f) => f.key === k)).toMatchObject({
         enabled: false,
         choice: "off",
@@ -347,15 +330,16 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
   });
 
   it("a dependent stays off while what it requires is off", async () => {
+    lendRequires();
     // Stored by hand: only the dependent, with its parent opted out.
     await storePrefs({
       autoEnroll: false,
       enabled: ["slides.manual_edit"],
-      disabled: ["slides.enabled"],
+      disabled: ["design.enabled"],
     });
     const flags = await runtimeFlags(ON(), OWNER_USER);
     expect(flags["slides.manual_edit"]).toBe(false);
-    expect(flags["slides.enabled"]).toBe(false);
+    expect(flags["design.enabled"]).toBe(false);
   });
 
   it("autoEnroll turns on every beta feature except an explicit opt-out, never internal ones", async () => {
@@ -411,22 +395,22 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
     expect(featuresOf(ON())).toEqual(before);
   });
 
-  it("flows into the served skill (/skill/files.md) and its flags", async () => {
+  it("flows into the served skill (/skill.md) and its flags", async () => {
     const e = ON();
     const off = await fetchAndWait(
       worker as never,
-      new Request("https://app.localhost/skill/files.md"),
+      new Request("https://app.localhost/skill.md"),
       e,
     );
-    expect(await off.text()).not.toContain("native presentation decks");
-    await view(await patch(owner, { flags: { "slides.enabled": true } }, e));
-    expect((await skillRuntimeFlags(e))["slides.enabled"]).toBe(true);
+    expect(await off.text()).not.toContain("open-artifacts-memory");
+    await view(await patch(owner, { flags: { "memory.enabled": true } }, e));
+    expect((await skillRuntimeFlags(e))["memory.enabled"]).toBe(true);
     const on = await fetchAndWait(
       worker as never,
-      new Request("https://app.localhost/skill/files.md"),
+      new Request("https://app.localhost/skill.md"),
       e,
     );
-    expect(await on.text()).toContain("native presentation decks");
+    expect(await on.text()).toContain("open-artifacts-memory");
   });
 });
 
@@ -599,39 +583,37 @@ const hostedFlags = (e: Env, snapshot: FlagSnapshot) =>
   });
 
 describe("hosted: Quonfig precedence", () => {
-  const gateOn = boolConfig("labs.early_access", true);
-
   it("a plain default-off rule does not block self-enrollment", async () => {
     await storePrefs({
       autoEnroll: false,
-      enabled: ["slides.enabled"],
+      enabled: ["design.enabled"],
       disabled: [],
     });
     const r = await hostedFlags(HOSTED(), {
-      configs: [gateOn, boolConfig("slides.enabled", false)],
+      configs: [boolConfig("design.enabled", false)],
     });
-    expect(r.flags["slides.enabled"]).toBe(true);
-    expect(r.source["slides.enabled"]).toBe("workspace");
+    expect(r.flags["design.enabled"]).toBe(true);
+    expect(r.source["design.enabled"]).toBe("workspace");
   });
 
   it("an explicit kill switch forces the flag and its dependents off", async () => {
+    lendRequires();
     await storePrefs({
       autoEnroll: true,
-      enabled: ["slides.enabled", "slides.manual_edit"],
+      enabled: ["design.enabled", "slides.manual_edit"],
       disabled: [],
     });
     const r = await hostedFlags(HOSTED(), {
       configs: [
-        gateOn,
-        boolConfig("slides.enabled", false),
-        boolConfig("kill.slides.enabled", true),
+        boolConfig("design.enabled", false),
+        boolConfig("kill.design.enabled", true),
       ],
     });
-    expect(r.flags["slides.enabled"]).toBe(false);
-    expect(r.source["slides.enabled"]).toBe("kill");
+    expect(r.flags["design.enabled"]).toBe(false);
+    expect(r.source["design.enabled"]).toBe("kill");
     expect(r.flags["slides.manual_edit"]).toBe(false);
     // Other opted-in features stay on.
-    expect(r.flags["design.enabled"]).toBe(true);
+    expect(r.flags["artifacts.streams"]).toBe(true);
   });
 
   it("a kill switch can target one install only", async () => {
@@ -642,7 +624,6 @@ describe("hosted: Quonfig precedence", () => {
     });
     const snapshot: FlagSnapshot = {
       configs: [
-        gateOn,
         boolConfig("kill.memory.enabled", true, [
           {
             propertyName: "install.key",
@@ -667,38 +648,26 @@ describe("hosted: Quonfig precedence", () => {
       disabled: [],
     });
     const r = await hostedFlags(HOSTED(), {
-      configs: [gateOn, boolConfig("kill.memory.enabled", false)],
+      configs: [boolConfig("kill.memory.enabled", false)],
     });
     expect(r.flags["memory.enabled"]).toBe(true);
   });
 
   it("FLAG_OVERRIDES beats a kill switch", async () => {
     const r = await hostedFlags(
-      HOSTED({ FLAG_OVERRIDES: "slides.enabled=true" }),
-      { configs: [gateOn, boolConfig("kill.slides.enabled", true)] },
+      HOSTED({ FLAG_OVERRIDES: "design.enabled=true" }),
+      { configs: [boolConfig("kill.design.enabled", true)] },
     );
-    expect(r.flags["slides.enabled"]).toBe(true);
-    expect(r.source["slides.enabled"]).toBe("operator");
+    expect(r.flags["design.enabled"]).toBe(true);
+    expect(r.source["design.enabled"]).toBe("operator");
   });
 
   it("a Quonfig true turns a flag on with no opt-in, as a rollout", async () => {
     const r = await hostedFlags(HOSTED(), {
-      configs: [gateOn, boolConfig("artifacts.streams", true)],
+      configs: [boolConfig("artifacts.streams", true)],
     });
     expect(r.flags["artifacts.streams"]).toBe(true);
     expect(r.source["artifacts.streams"]).toBe("rollout");
-  });
-
-  it("with labs.early_access off in Quonfig, stored opt-ins are ignored", async () => {
-    await storePrefs({
-      autoEnroll: true,
-      enabled: ["slides.enabled"],
-      disabled: [],
-    });
-    const r = await hostedFlags(HOSTED(), {
-      configs: [boolConfig("labs.early_access", false)],
-    });
-    expect(r.flags["slides.enabled"]).toBe(false);
   });
 
   it.each(["analytics.mcp_tracking", "docs.enabled"] as const)(
@@ -709,7 +678,7 @@ describe("hosted: Quonfig precedence", () => {
         enabled: [key],
         disabled: [],
       });
-      const r = await hostedFlags(HOSTED(), { configs: [gateOn] });
+      const r = await hostedFlags(HOSTED(), { configs: [] });
       expect(r.flags[key]).toBe(false);
     },
   );
@@ -717,35 +686,32 @@ describe("hosted: Quonfig precedence", () => {
   it("fails closed when Quonfig is unreachable: no opt-ins apply", async () => {
     await storePrefs({
       autoEnroll: true,
-      enabled: ["slides.enabled"],
+      enabled: ["design.enabled"],
       disabled: [],
     });
     const down = (async () => new Response("no", { status: 503 })) as never;
-    const r = await runtimeFlagsDetailed(
-      HOSTED({ FLAG_OVERRIDES: "labs.early_access=true" }),
-      OWNER_USER,
-      undefined,
-      { fetchImpl: down, cache: fakeCache(), allowStale: false },
-    );
-    expect(r.flags["slides.enabled"]).toBe(false);
+    const r = await runtimeFlagsDetailed(HOSTED(), OWNER_USER, undefined, {
+      fetchImpl: down,
+      cache: fakeCache(),
+      allowStale: false,
+    });
+    expect(r.flags["design.enabled"]).toBe(false);
   });
 });
 
 describe("hosted: the API with a kill switch", () => {
   it("hides a killed flag from GET and refuses to enable it or a dependent", async () => {
+    lendRequires();
     const e = HOSTED();
     const snapshot: FlagSnapshot = {
-      configs: [
-        boolConfig("labs.early_access", true),
-        boolConfig("kill.slides.enabled", true),
-      ],
+      configs: [boolConfig("kill.design.enabled", true)],
     };
     // Warm this isolate's snapshot so the API reads it (no network in tests).
     await hostedFlags(e, snapshot);
     const v = await view(await api(app, PATH, owner, {}, e));
-    expect(v.features.map((f) => f.key)).not.toContain("slides.enabled");
+    expect(v.features.map((f) => f.key)).not.toContain("design.enabled");
     expect(v.features.map((f) => f.key)).toContain("slides.manual_edit");
-    for (const key of ["slides.enabled", "slides.manual_edit"]) {
+    for (const key of ["design.enabled", "slides.manual_edit"]) {
       const r = await patch(owner, { flags: { [key]: true } }, e);
       expect(r.status, key).toBe(400);
     }
@@ -766,7 +732,6 @@ describe("PostHog: labs_flag_toggled", () => {
 
   const posthogEnv = (over: Record<string, unknown> = {}) =>
     E({
-      FLAG_OVERRIDES: "labs.early_access=true",
       HOSTED: "1",
       POSTHOG_KEY: "phc_test",
       INSTALL_ID: "inst123",
@@ -774,6 +739,7 @@ describe("PostHog: labs_flag_toggled", () => {
     });
 
   it("sends one privacy-safe event per changed flag, with no PII", async () => {
+    lendRequires();
     await patchEarlyAccess(
       posthogEnv(),
       OWNER_USER,
@@ -796,7 +762,7 @@ describe("PostHog: labs_flag_toggled", () => {
       autoEnroll: b.properties.autoEnroll,
     }));
     expect(props).toEqual([
-      { flagKey: "slides.enabled", enabled: true, autoEnroll: true },
+      { flagKey: "design.enabled", enabled: true, autoEnroll: true },
       { flagKey: "slides.manual_edit", enabled: true, autoEnroll: true },
       { flagKey: null, enabled: true, autoEnroll: true },
     ]);

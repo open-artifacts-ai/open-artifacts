@@ -5,7 +5,6 @@ import {
   contentTypeFor,
   detectBinary,
   type Format,
-  INLINE_EDIT_FLAG,
   INLINE_EDIT_LIMITS,
   INLINE_EDIT_SOURCE_LIMITS,
   INLINE_TOO_LARGE_MESSAGE,
@@ -468,20 +467,10 @@ export function buildSignatureRequestCreateStmts(
   };
 }
 
-/** Whether `artifacts.inline_edit` is enabled for `who` (#4143). */
-export async function isInlineEditEnabled(
-  env: Env,
-  who: Caller,
-  ctx?: Ctx,
-): Promise<boolean> {
-  const flags = await runtimeFlags(env, flagUserOf(who), ctx);
-  return flags[INLINE_EDIT_FLAG] === true;
-}
-
 /**
  * Authorizes an inline edit request before reading/validating the JSON body.
- * - Flag off -> 404 (and for Slides when `requireSlidesManualEdit` is set,
- *   requires `slides.enabled && slides.manual_edit`, else 404)
+ * - For Slides when `requireSlidesManualEdit` is set, requires
+ *   `slides.manual_edit`, else 404
  * - Non-viewable / trashed artifact -> 404 (no existence oracle)
  * - Plan-locked editor/owner -> 403 plan_required / plan_read_only
  * - Signed-in viewer / commenter / capped guest -> 403 forbidden
@@ -495,7 +484,6 @@ export async function authorizeInlineEdit(
   ctx?: Ctx,
   opts?: { requireSlidesManualEdit?: boolean },
 ): Promise<PageProof<"view">> {
-  if (!(await isInlineEditEnabled(env, who, ctx))) throw notFound();
   const proof = await authorizePage(env, who, artifactId, "view");
   if (
     opts?.requireSlidesManualEdit &&

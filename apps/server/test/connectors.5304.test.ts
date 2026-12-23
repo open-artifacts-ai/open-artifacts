@@ -548,10 +548,13 @@ it.each([
     expect(decision).toMatchObject({
       ask: { answer: { optionId, yes: true } },
     });
-    const retract = await request(answer, "DELETE", undefined, alice.cookie, {
-      ...on,
-      FLAG_OVERRIDES: `${on.FLAG_OVERRIDES},asks.undo_send=true`,
-    });
+    const retract = await request(
+      answer,
+      "DELETE",
+      undefined,
+      alice.cookie,
+      on,
+    );
     expect(retract.status, await retract.text()).toBe(409);
     await request(answer, "POST", { optionId }, alice.cookie, routing);
     expect(calls).toEqual(optionId === "cancel" ? [] : ["send"]);

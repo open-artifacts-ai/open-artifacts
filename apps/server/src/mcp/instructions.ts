@@ -73,8 +73,6 @@ export type FormatFeatures = {
   docs?: boolean;
   /** New Docs creation rollout; false keeps existing-doc editing available. */
   docCreation?: boolean;
-  /** Native Slides (`format: "slides"`) via `slides.enabled`. */
-  slides?: boolean;
   /** First-party React runtime and import skill v2 via `artifacts.react_runtime`. */
   reactRuntime?: boolean;
   /** Private Memory is a separate MCP connection. */
@@ -93,11 +91,9 @@ export function docFormatLine(docs: boolean, creation = true): string {
   return "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline or review with suggestions. Prefer edit_doc for changes, and pass suggest: true when proposing edits to a human-authored doc rather than silently overwriting.\n";
 }
 
-/** Formats section bullet for Native Slides; empty when slides.enabled is off. */
-export function slidesFormatLine(slides: boolean): string {
-  if (!slides) return "";
-  return "- slides: native presentation decks for talks, pitch decks and walkthroughs (progressive builds and private editor-only presenter notes) instead of hand-rolling raw HTML decks. Pass explicit format: slides with the exported .html entry, root slides.json and its relative assets. slides.json is {schemaVersion:1,assets:string[],slides:[{id,title,text,alt:string[]}]}; slide array order determines deck order. At most 250 slides, 64 KiB for slides.json and 48,000 characters of slide title, text and alt combined. All bundle files are downloadable by viewers. Omit private data from them. Optional top-level presenterNotes maps slide IDs to speaker-note text; it is stored separately per version, readable by editors only, and never included in the bundle or search. Limit: 64 KiB total and 8,000 characters per note. Slides support whole-deck note comments.\n";
-}
+/** Formats section bullet for Native Slides. */
+export const SLIDES_FORMAT_LINE =
+  "- slides: native presentation decks for talks, pitch decks and walkthroughs (progressive builds and private editor-only presenter notes) instead of hand-rolling raw HTML decks. Pass explicit format: slides with the exported .html entry, root slides.json and its relative assets. slides.json is {schemaVersion:1,assets:string[],slides:[{id,title,text,alt:string[]}]}; slide array order determines deck order. At most 250 slides, 64 KiB for slides.json and 48,000 characters of slide title, text and alt combined. All bundle files are downloadable by viewers. Omit private data from them. Optional top-level presenterNotes maps slide IDs to speaker-note text; it is stored separately per version, readable by editors only, and never included in the bundle or search. Limit: 64 KiB total and 8,000 characters per note. Slides support whole-deck note comments.\n";
 
 /**
  * Compact format-selection & folder habits for core /skill.md (keeps worst-case
@@ -112,11 +108,9 @@ export function coreFormatHabits(f: FormatFeatures): string {
       "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)",
     );
   }
-  if (f.slides) {
-    formats.push(
-      "`slides` for decks/talks (`presenterNotes`) instead of raw HTML decks",
-    );
-  }
+  formats.push(
+    "`slides` for decks/talks (`presenterNotes`) instead of raw HTML decks",
+  );
   return `\n- Formats: ${formats.join("; ")}.\n- Folders: \`folderId\` or \`suggest_folder\`.`;
 }
 
@@ -134,16 +128,14 @@ export function instructionFormats(f: FormatFeatures): string {
       '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)',
     );
   }
-  if (f.slides) {
-    formats.push(
-      '"slides" for decks/talks (private presenterNotes) instead of raw HTML decks',
-    );
-  }
+  formats.push(
+    '"slides" for decks/talks (private presenterNotes) instead of raw HTML decks',
+  );
   return `Formats: ${formats.join("; ")}. folderId or suggest_folder files a page in a folder. Ask cards (add_comment with ask, or place_ask) record decisions without blocking a session.`;
 }
 
 const featureKey = (f: FormatFeatures): string =>
-  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}${f.slides ? 1 : 0}`;
+  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}`;
 
 /** PlanWords plus what the sections branch on (never a skill token). */
 export type PlanText = PlanWords & {
@@ -155,8 +147,6 @@ export type PlanText = PlanWords & {
   spaces?: boolean;
   /** Rendered line or {{token}} placeholder for flag-gated Collaborative Docs. */
   docFormat?: string;
-  /** Rendered line or {{token}} placeholder for flag-gated Native Slides. */
-  slidesFormat?: string;
 };
 
 /** Bytes as "N MB" when a whole MB, else as formatKb ("N KB", or exact bytes). */
@@ -201,7 +191,7 @@ ${p.docFormat ?? ""}- markdown: rendered with code highlighting and mermaid diag
 - pdf: an uploaded PDF document.
 - image: one PNG, JPEG, GIF, WebP or SVG image, shown as is. An image artifact is that one file; to combine images with text, publish html.
 - If format is omitted it is inferred from the entry file's extension: .html, .md, .pdf, .png, .jpg, .jpeg, .gif, .webp, .svg, or a known text file (source code, .txt, .csv, .log, config) as code. Any other name (LICENSE, .gitignore) publishes as code when the file is UTF-8 text; anything else (an archive) is refused with unsupported_format. HEIC photos are refused with unsupported_format: save them as JPEG first.
-${p.slidesFormat ?? ""}- The entry's content must fit its format: code, markdown and html are UTF-8 text, a pdf starts with %PDF, an image starts with its extension's signature (an .svg is UTF-8 text with an <svg> root), and an upload's contentType must match the image's extension. A mismatch is refused with binary_entry.
+${SLIDES_FORMAT_LINE}- The entry's content must fit its format: code, markdown and html are UTF-8 text, a pdf starts with %PDF, an image starts with its extension's signature (an .svg is UTF-8 text with an <svg> root), and an upload's contentType must match the image's extension. A mismatch is refused with binary_entry.
 - Search matches an image by its title and description, never its content.`,
   },
   publishing: {
@@ -352,7 +342,6 @@ ${renderSections(
       Boolean(features.docs),
       features.docCreation !== false,
     ),
-    slidesFormat: slidesFormatLine(Boolean(features.slides)),
   },
   (t) => t,
 )}

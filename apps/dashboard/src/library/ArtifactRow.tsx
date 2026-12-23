@@ -7,7 +7,6 @@ import type {
   PointerEvent,
   ReactNode,
 } from "react";
-import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { SyncedPill } from "../layout/DesktopWorkspace";
 import { SpaceMarker } from "../spaces/SpaceMarker";
@@ -120,9 +119,7 @@ export function ArtifactRow({
   onPointerCancel?: () => void;
   onClickCapture?: (e: MouseEvent<HTMLElement>) => void;
 }) {
-  const slidesOn = useFlag("slides.enabled");
-  const isSlides = a.format === "slides" && slidesOn;
-  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
+  const isSlides = a.format === "slides";
   const extraClass =
     (draggable ? " oa-dnd-draggable" : "") +
     (dragging ? " oa-dnd-dragging-src" : "") +
@@ -160,7 +157,7 @@ export function ArtifactRow({
             data-row-title-line=""
           >
             {controls}
-            <FormatIcon format={displayFormat} decorative={isSlides} />
+            <FormatIcon format={a.format} decorative={isSlides} />
             {isSlides && <span className="shrink-0">Slides</span>}
             <AppLink
               className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
@@ -196,7 +193,7 @@ export function ArtifactRow({
           className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1"
           data-row-title-cell=""
         >
-          <FormatIcon format={displayFormat} decorative={isSlides} />
+          <FormatIcon format={a.format} decorative={isSlides} />
           {isSlides && <span>Slides</span>}
           <div className="min-w-0 flex-1 overflow-hidden">
             <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">

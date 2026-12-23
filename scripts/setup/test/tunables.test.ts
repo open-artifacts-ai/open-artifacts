@@ -1066,11 +1066,11 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
     for (const ok of [
       "design.enabled",
       "design.enabled=true",
-      "design.enabled=true,slides.enabled=false",
-      "design.enabled,slides.enabled",
-      "design.enabled=1,slides.enabled=0",
-      "design.enabled=on,slides.enabled=off",
-      "design.enabled=yes,slides.enabled=no",
+      "design.enabled=true,memory.enabled=false",
+      "design.enabled,memory.enabled",
+      "design.enabled=1,memory.enabled=0",
+      "design.enabled=on,memory.enabled=off",
+      "design.enabled=yes,memory.enabled=no",
     ])
       expect(err("FLAG_OVERRIDES", ok), ok).toBeUndefined();
   });
@@ -1093,7 +1093,7 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
   it("resolveVars precedence: flag > state > live", () => {
     const r = resolveVars({
       flags: { FLAG_OVERRIDES: "design.enabled=true" },
-      state: { FLAG_OVERRIDES: "slides.enabled=true" },
+      state: { FLAG_OVERRIDES: "memory.enabled=true" },
       live: { FLAG_OVERRIDES: "library.pins=true" },
     });
     expect(r.values.FLAG_OVERRIDES).toBe("design.enabled=true");
@@ -1102,10 +1102,10 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
   it("resolveVars: state wins when no flag", () => {
     const r = resolveVars({
       flags: {},
-      state: { FLAG_OVERRIDES: "slides.enabled=true" },
+      state: { FLAG_OVERRIDES: "memory.enabled=true" },
       live: { FLAG_OVERRIDES: "library.pins=true" },
     });
-    expect(r.values.FLAG_OVERRIDES).toBe("slides.enabled=true");
+    expect(r.values.FLAG_OVERRIDES).toBe("memory.enabled=true");
   });
 
   it("resolveVars: live value kept when no flag or state", () => {
@@ -1121,7 +1121,7 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
   it("resolveVars: empty flag clears live and state", () => {
     const r = resolveVars({
       flags: { FLAG_OVERRIDES: "" },
-      state: { FLAG_OVERRIDES: "slides.enabled" },
+      state: { FLAG_OVERRIDES: "memory.enabled" },
       live: { FLAG_OVERRIDES: "design.enabled" },
     });
     expect(r.values.FLAG_OVERRIDES).toBe("");

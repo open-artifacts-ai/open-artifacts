@@ -331,8 +331,8 @@ function AskSlotCard({
       () =>
         answer.mutate(
           {
-            waitForServer: undo.enabled,
-            keepalive: undo.enabled,
+            waitForServer: true,
+            keepalive: true,
             thread: slot.threadId,
             comment: slot.commentId,
             optionId,

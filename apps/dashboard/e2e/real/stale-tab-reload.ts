@@ -1,12 +1,7 @@
 // #4951: same production bundle and real Worker fixtures in both modes.
 // Simulate a rolling release by changing just the response header. The
 // /me override lets CI exercise both rollout states on the same install.
-import {
-  INLINE_EDIT_FLAG,
-  R,
-  type RuntimeFlags,
-  STALE_TAB_RELOAD_FLAG,
-} from "@oa/shared";
+import { R, type RuntimeFlags, STALE_TAB_RELOAD_FLAG } from "@oa/shared";
 import type { Page } from "@playwright/test";
 import { FIELD_NOTES_HTML, FIELD_NOTES_MANIFEST } from "../fieldNotesDeck";
 import { expect, publishViaApi, signInAsPerson, test } from "./fixtures";
@@ -99,7 +94,7 @@ test("a real editor chunk 404 leaves Reload usable, a working source editor bloc
   page,
   member,
 }) => {
-  const setVersion = await rollout(page, true, { [INLINE_EDIT_FLAG]: true });
+  const setVersion = await rollout(page, true);
   setVersion(null);
   const { id } = await publishViaApi(member.pat, {
     title: "Example source",
@@ -227,7 +222,7 @@ test("an active Ask keeps focus and its undo window blocks Reload", async ({
   page,
   member,
 }) => {
-  const setVersion = await rollout(page, true, { "asks.undo_send": true });
+  const setVersion = await rollout(page, true);
   setVersion(null);
   const { id } = await publishViaApi(member.pat, {
     title: "Forecast",

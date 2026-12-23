@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessLevel,
-  ARTIFACT_ATTACHMENTS_FLAG,
   CapabilitiesSchema,
   type CapReason,
   DATA_EDITORS_ONLY_MESSAGE,
@@ -336,8 +335,7 @@ async function loadAccess(
  * #4363: read-only access to an attachment-only page through a live,
  * unarchived parent the caller can read (page-reads/attachments.ts), for a
  * caller with no access of their own. Never for a trashed or sealed page,
- * never for a Library page (attachment_only 0), and only while
- * `artifacts.attachments` is on (fail closed). The level is viewer and the
+ * never for a Library page (attachment_only 0). The level is viewer and the
  * access is marked `inherited`, so `can` allows reads only.
  */
 async function inheritedAccess(
@@ -353,8 +351,6 @@ async function inheritedAccess(
     row.sealed
   )
     return null;
-  const flags = await runtimeFlags(env, flagUserOf(c));
-  if (flags[ARTIFACT_ATTACHMENTS_FLAG] !== true) return null;
   if (!(await inheritsAttachmentRead(env, c, row.a.id))) return null;
   return {
     level: "viewer",

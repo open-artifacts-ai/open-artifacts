@@ -59,7 +59,7 @@ import { ApiClientError, api } from "../api/client";
 import { apiFetch } from "../api/dashboardBuild";
 import { useViewerPin } from "../api/pins";
 import { useDeleteArtifact, useVersionInfo } from "../api/queries";
-import { useFlag } from "../api/useFlag";
+import { useFlag, useKnownViewer } from "../api/useFlag";
 import { useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
@@ -141,7 +141,7 @@ export function TopNavV2({
   onAttachments,
 }: {
   embedded?: EmbeddedViewer;
-  /** #4505: opens the Attachments panel tab; present only when artifacts.attachments is on. */
+  /** #4505: opens the Attachments panel tab; present only for a signed-in viewer. */
   onAttachments?: () => void;
   inlineEdit?: { active: boolean; onToggle: () => void; disabled?: boolean };
   docSync?: ReactNode;
@@ -300,11 +300,12 @@ export function TopNavV2({
     ].join("|"),
   );
 
-  const slidesOn = useFlag("slides.enabled");
+  const knownViewer = useKnownViewer();
   const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
-  const iconFormat = rawFormat === "slides" && !slidesOn ? "html" : rawFormat;
+  const iconFormat =
+    rawFormat === "slides" && !knownViewer ? "html" : rawFormat;
   const entry = info?.entry;
 
   const next = viewerPath(artifact.id, explicitVersion ? version : undefined);

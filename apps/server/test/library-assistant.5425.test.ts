@@ -56,7 +56,7 @@ function model(...steps: (ToolCall[] | string)[]) {
   return { AI, inputs, tools };
 }
 
-const ON = `${HOSTED_AI_FLAG}=true,folders.enabled=true,slides.enabled=true`;
+const ON = `${HOSTED_AI_FLAG}=true,folders.enabled=true`;
 const envWith = (overrides: Partial<Env> = {}): Env =>
   ({
     ...(env as Env),
@@ -222,13 +222,13 @@ describe.each([
         await call(
           on({
             AI: undefined,
-            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,slides.enabled=false`,
+            FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
           }),
           alice,
           R.aiLibrary,
         ),
       ),
-    ).toEqual({ available: false, docs: true, slides: false });
+    ).toEqual({ available: false, docs: true, slides: true });
   });
 
   it("answers from pages the member can open and lists only those", async () => {
@@ -513,10 +513,15 @@ describe.each([
   it("refuses a format this install can't make, before any model call", async () => {
     const mock = model("unused");
     const res = await call(
-      on({ AI: mock.AI, FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true` }),
+      on({
+        AI: mock.AI,
+        HOSTED: undefined,
+        PLAN: "free",
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true`,
+      }),
       alice,
       R.aiLibrary,
-      { prompt: "Make slides", format: "slides" },
+      { prompt: "Write a doc", format: "doc" },
     );
     expect(res.status, await res.clone().text()).toBe(400);
     expect(mock.inputs).toHaveLength(0);

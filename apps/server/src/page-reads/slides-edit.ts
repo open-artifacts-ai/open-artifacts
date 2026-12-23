@@ -91,7 +91,7 @@ type CurrentSlidesVersionRow = {
 
 /**
  * Authorizes a manual Slides edit request before reading/validating the JSON body (#4232).
- * - Either `slides.enabled` or `slides.manual_edit` off -> 404
+ * - `slides.manual_edit` off -> 404
  * - Non-viewable / trashed artifact -> 404 (no existence oracle)
  * - Plan-locked editor/owner -> 403 plan_required / plan_read_only
  * - Signed-in viewer / commenter / capped guest -> 403 forbidden

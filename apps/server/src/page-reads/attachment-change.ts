@@ -25,7 +25,6 @@ async function eligible(env: Env, parent: Parent, child: Child) {
     allowStale: false,
   });
   return (
-    flags["artifacts.attachments"] &&
     flags["agents.hosted_ai"] &&
     flags["ai.tool_search"] &&
     flags["ai.guarded_authoring"] &&

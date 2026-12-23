@@ -17,7 +17,6 @@ const ACCESS: PaletteAccess = {
   canCreateFolder: true,
   docs: "on",
   foldersEnabled: true,
-  slidesEnabled: true,
   designEnabled: true,
   memoryEnabled: true,
 };
@@ -119,14 +118,11 @@ describe("access and flag gates", () => {
     expect(off).toContain("Go to Decisions");
   });
 
-  it("Slides and Design hits obey their flags", () => {
-    expect(formatVisible("slides", { ...ACCESS, slidesEnabled: false })).toBe(
-      false,
-    );
+  it("Design hits obey their flag", () => {
     expect(formatVisible("design", { ...ACCESS, designEnabled: false })).toBe(
       false,
     );
-    expect(formatVisible("doc", { ...ACCESS, slidesEnabled: false })).toBe(
+    expect(formatVisible("doc", { ...ACCESS, designEnabled: false })).toBe(
       true,
     );
   });
@@ -153,9 +149,6 @@ describe("access and flag gates", () => {
     ]);
     expect(quick({ ...ACCESS, docs: "needs_paid" })).not.toContain("New Doc");
     expect(quick({ ...ACCESS, docs: undefined })).not.toContain("New Doc");
-    expect(quick({ ...ACCESS, slidesEnabled: false })).not.toContain(
-      "New Slides",
-    );
     expect(quick({ ...ACCESS, designEnabled: false })).not.toContain(
       "New Design",
     );

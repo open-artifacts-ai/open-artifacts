@@ -29,11 +29,11 @@ installClock();
 const me = { kind: "user" as const, id: "me", name: "Me", me: true };
 const by = { ...me, id: "agent", name: "Planner", me: false };
 const id = "Cd5fGhJkLm6nPqRs";
-function mount(over: Partial<CommentAsk> = {}, enabled = true) {
+function mount(over: Partial<CommentAsk> = {}) {
   const client = makeQueryClient();
   const account = {
     ...fixtures.me,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "asks.undo_send": enabled },
+    flags: DEFAULT_RUNTIME_FLAGS,
   };
   client.setQueryData(qk.me, account);
   server.use(http.get("*" + R.me, () => HttpResponse.json(account)));
@@ -218,20 +218,12 @@ it("never marks a risky selection approved or shows the amber banner during grac
   expect(calls).toHaveLength(0);
 });
 
-it.each([true, false])(
-  "sends immediately for one-way cards or flag off (immediate %s)",
-  async (immediate) => {
-    const { first, pick, calls } = mount(
-      {
-        options: [
-          { id: immediate ? "send_signing_invites_abc" : "b", label: "Friday" },
-        ],
-      },
-      immediate,
-    );
-    pick();
-    expect(first.queryByText("Undo send")).toBeNull();
-    await settle();
-    expect(calls).toHaveLength(1);
-  },
-);
+it("sends immediately for one-way cards", async () => {
+  const { first, pick, calls } = mount({
+    options: [{ id: "send_signing_invites_abc", label: "Friday" }],
+  });
+  pick();
+  expect(first.queryByText("Undo send")).toBeNull();
+  await settle();
+  expect(calls).toHaveLength(1);
+});

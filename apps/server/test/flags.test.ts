@@ -114,7 +114,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "docs.enabled": false,
       "design.enabled": false,
       "design.html_artboards": false,
-      "slides.enabled": false,
       "slides.manual_edit": false,
       "slides.live_present": false,
       "comments.permalinks": false,
@@ -127,17 +126,14 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
       "inbox.slide_over_tray": false,
-      "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
       "analytics.onboarding": false,
-      "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
       "library.pins": false,
-      "artifacts.attachments": false,
       "share.panel_v2": false,
       "sharing.cross_instance": false,
       "artifacts.relink_agent": false,
@@ -156,9 +152,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "billing.grandfathered_pricing": false,
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
-      "asks.undo_send": false,
       "asks.decision_subscriptions": false,
-      "settings.theme_picker": false,
       "settings.directory": false,
       "agents.hosted_ai": false,
       "ai.connectors": false,
@@ -177,7 +171,6 @@ describe("finalizeFlags / offlineFlags", () => {
   it("keeps FLAG_OVERRIDES above the evaluation", () => {
     const out = finalizeFlags(E({ FLAG_OVERRIDES: "design.enabled=false" }), {
       ...DEFAULT_RUNTIME_FLAGS,
-      "slides.enabled": false,
       "design.enabled": true,
     });
     expect(out["design.enabled"]).toBe(false);
@@ -689,12 +682,12 @@ describe("GET /api/v1/me flags payload", () => {
       E({
         ENVIRONMENT: "dev",
         FLAG_OVERRIDES:
-          "agents.consolidated_view, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false, docs.suggesting_and_ask_bar=false, library.header_v2=false, inbox.search_v2=false, folders.enabled=false",
+          "agents.consolidated_view, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false, docs.suggesting_and_ask_bar=false, library.header_v2=false, inbox.search_v2=false, folders.enabled=false, asks.undo_send=false, settings.theme_picker=false, labs.early_access=false, artifacts.attachments=false, slides.enabled=false, artifacts.inline_edit=false",
       }),
     );
     expect(r.status).toBe(200);
     const raw = (await r.json()) as { flags: Record<string, unknown> };
-    // Wire-compat shim (#5464): all 8 removed GA flags stay pinned true on /me
+    // Wire-compat shim (#5464): all 14 removed flags stay pinned true on /me
     // for older browser/Electron tabs and shipped iOS builds, even if overridden.
     expect(raw.flags["artifacts.pdf_export"]).toBe(true);
     expect(raw.flags["library.dnd_context_menu"]).toBe(true);
@@ -704,12 +697,17 @@ describe("GET /api/v1/me flags payload", () => {
     expect(raw.flags["library.header_v2"]).toBe(true);
     expect(raw.flags["inbox.search_v2"]).toBe(true);
     expect(raw.flags["folders.enabled"]).toBe(true);
+    expect(raw.flags["asks.undo_send"]).toBe(true);
+    expect(raw.flags["settings.theme_picker"]).toBe(true);
+    expect(raw.flags["labs.early_access"]).toBe(true);
+    expect(raw.flags["artifacts.attachments"]).toBe(true);
+    expect(raw.flags["slides.enabled"]).toBe(true);
+    expect(raw.flags["artifacts.inline_edit"]).toBe(true);
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
       "design.enabled": false,
       "design.html_artboards": false,
-      "slides.enabled": false,
       "slides.manual_edit": false,
       "slides.live_present": false,
       "comments.permalinks": false,
@@ -722,17 +720,14 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
       "inbox.slide_over_tray": false,
-      "artifacts.inline_edit": false,
       "artifacts.viewer_presence": false,
       "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
       "analytics.onboarding": false,
-      "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
       "library.pins": false,
-      "artifacts.attachments": false,
       "share.panel_v2": false,
       "sharing.cross_instance": false,
       "artifacts.relink_agent": false,
@@ -751,9 +746,7 @@ describe("GET /api/v1/me flags payload", () => {
       "billing.grandfathered_pricing": false,
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
-      "asks.undo_send": false,
       "asks.decision_subscriptions": false,
-      "settings.theme_picker": false,
       "settings.directory": false,
       "agents.hosted_ai": false,
       "ai.connectors": false,

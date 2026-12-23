@@ -1171,11 +1171,7 @@ export function mountComments(app: AppType): void {
     } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
-    if (
-      !c.var.user ||
-      !(await runtimeFlags(c.env, c.var.user, execCtx(c)))["asks.undo_send"]
-    )
-      throw new ApiError("not_found", "Not found");
+    if (!c.var.user) throw new ApiError("not_found", "Not found");
     const { who, viewer } = await identity(
       c,
       id,

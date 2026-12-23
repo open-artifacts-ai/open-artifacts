@@ -1790,7 +1790,7 @@ it("accepts bounded slide reports only from the active sandboxed load", () => {
   expect(onSlideState).toHaveBeenCalledTimes(1);
 });
 
-it("ignores slide state, escape, and commands when slides.enabled is off", () => {
+it("ignores slide state, escape, and commands when slidesEnabled returns false", () => {
   const onSlideState = vi.fn();
   const onSlideEscape = vi.fn();
   let slidesOn = false;

@@ -480,10 +480,7 @@ describe("replace", () => {
         path,
         owner.cookie,
         { method: "DELETE" },
-        {
-          ...E,
-          FLAG_OVERRIDES: "asks.undo_send=true",
-        },
+        E,
       );
       expect(unsent.status).toBe(200);
       const same = where === "same";

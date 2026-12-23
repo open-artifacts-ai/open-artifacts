@@ -89,21 +89,12 @@ export async function consumeSlidesManifest(
   return parseSlidesManifest(await obj.arrayBuffer());
 }
 
-export const isSlidesEnabled = async (
-  env: Env,
-  caller: Caller,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<boolean> =>
-  (await runtimeFlags(env, flagUserOf(caller), ctx))["slides.enabled"];
-
-/** Manual editing on native Slides requires BOTH `slides.enabled` and `slides.manual_edit` (#4232). */
+/** Manual editing on native Slides requires `slides.manual_edit` (#4232). */
 export const isSlidesManualEditEnabled = async (
   env: Env,
   caller: Caller,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> => {
   const flags = await runtimeFlags(env, flagUserOf(caller), ctx);
-  return (
-    flags["slides.enabled"] === true && flags[SLIDES_MANUAL_EDIT_FLAG] === true
-  );
+  return flags[SLIDES_MANUAL_EDIT_FLAG] === true;
 };

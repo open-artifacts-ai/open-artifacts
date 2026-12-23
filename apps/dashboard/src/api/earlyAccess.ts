@@ -1,6 +1,6 @@
 // Settings > Experimental (#4308): the workspace's beta catalog and the
-// Owner/Admin change to it. GET/PATCH R.settingsEarlyAccess, 404 while
-// labs.early_access is off, 403 admins_only for members and guests.
+// Owner/Admin change to it. GET/PATCH R.settingsEarlyAccess,
+// 403 admins_only for members and guests.
 
 import {
   type EarlyAccessFeature,

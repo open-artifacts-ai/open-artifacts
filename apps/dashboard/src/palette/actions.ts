@@ -5,11 +5,9 @@ import { apiFetch } from "../api/dashboardBuild";
 import { toast } from "../layout/toast";
 import { effectiveTheme, saveTheme } from "../theme";
 
-export function toggleTheme(persist = true) {
+export function toggleTheme() {
   const next = effectiveTheme() === "dark" ? "light" : "dark";
-  if (!persist) {
-    document.documentElement.dataset.theme = next;
-  } else if (!saveTheme(next)) {
+  if (!saveTheme(next)) {
     toast({
       title: "Couldn’t save appearance. Your last choice is still active.",
       tone: "danger",

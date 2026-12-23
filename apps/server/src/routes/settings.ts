@@ -96,8 +96,8 @@ export function mountSettings(app: AppType): void {
     );
   });
 
-  // #4308: Settings -> Early Access. The route policy is the gate: 404
-  // while labs.early_access is off, then owner or admin (403 admins_only).
+  // #4308: Settings -> Early Access. The route policy is the gate: owner or
+  // admin (403 admins_only).
   app.get(R.settingsEarlyAccess, async (c) => {
     requireEarlyAccessAdmin(c);
     return c.json(
