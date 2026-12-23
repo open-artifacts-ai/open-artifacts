@@ -2,7 +2,6 @@ import {
   type Me,
   type Member,
   MemberInviteSchema,
-  MemberRemovedDetailsSchema,
   type Role,
 } from "@oa/shared";
 import {
@@ -13,7 +12,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -28,7 +26,6 @@ import { billingContext, errorCopy } from "../api/errorCopy";
 import { useLoginSettings } from "../api/loginSettings";
 import { SETUP, shortDate } from "../api/memberSetup";
 import {
-  useInviteMember,
   useMembers,
   usePatchMember,
   useRemoveMember,
@@ -37,9 +34,7 @@ import {
   useSetRestricted,
 } from "../api/queries";
 import { trialEndsOn, trialWouldStart } from "../api/trial";
-import { emailEnabled } from "../auth/emailEnabled";
 import { useFrozen } from "../auth/permissions";
-import { signInWith, useSignInDomains } from "../auth/reach";
 import { useMe } from "../auth/useMe";
 import { LoadError } from "../layout/LoadError";
 import { Modal } from "../layout/Modal";
@@ -65,12 +60,7 @@ import {
 } from "./departed";
 import { domainMarkWaiting } from "./domainJoin";
 import { EraseDialog } from "./EraseDialog";
-import {
-  InvitePeople,
-  inviteFailure,
-  inviteSent,
-  withPlanLink,
-} from "./InviteDialog";
+import { InviteOne, InvitePeople, withPlanLink } from "./InviteDialog";
 import { INVITE } from "./loginCopy";
 import { restrictionReason } from "./restriction";
 import { ThawBanner } from "./ThawBanner";
@@ -176,181 +166,12 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
     );
   // Until the server says whether it has them: never one dialog, then the other.
   if (login.isPending) return null;
-  return <OneInviteDialog onClose={onClose} />;
-}
-
-/** One address, on a server without #2520's login settings. */
-function OneInviteDialog({ onClose }: { onClose: () => void }) {
-  const state = useMe();
-  const me = state.status === "authed" ? state.me : null;
-  const sends = emailEnabled(me);
-  const spaces = hasFeature(me, "spaces");
-  const invite = useInviteMember();
-  const domains = useSignInDomains();
-  // #1836: the first invite starts the Team trial; the dialog says so.
-  // Decided when the dialog opens, so the date doesn't move under the owner.
-  const [trial] = useState(() =>
-    trialWouldStart(me) ? { endsOn: trialEndsOn() } : null,
-  );
-  const [email, setEmail] = useState("");
-  const [name, setName] = useState("");
-  const [role, setRole] = useState<Assignable>("member");
-  const [error, setError] = useState<string | null>(null);
-  // The address belongs to a removed member: offer Restore (parity 1).
-  const [removed, setRemoved] = useState<{
-    userId: string;
-    email: string;
-  } | null>(null);
-  const restore = useRestoreMember();
-  const busy = invite.isPending || restore.isPending;
-  const [added, setAdded] = useState<{
-    email: string;
-    emailed: boolean;
-    /** signIn "uncertain": they may not be able to sign in (warned inline). */
-    uncertain: boolean;
-    /** How they sign in, from the server (older servers omit it). */
-    with: string | null;
-  } | null>(null);
-  // Set synchronously: `isPending` only turns true on the next render, so two
-  // submits in one tick (a fast double Enter) would both pass that check.
-  const sending = useRef(false);
-  const submit = () => {
-    if (sending.current || invite.isPending) return;
-    const parsed = parseInviteEmail(email);
-    if (!parsed)
-      return setError(
-        "Enter a valid email address. Use plain letters and numbers, without accents.",
-      );
-    setError(null);
-    setRemoved(null);
-    sending.current = true;
-    invite.mutate(
-      { email: parsed, role, ...(name.trim() ? { name: name.trim() } : {}) },
-      {
-        onSettled: () => {
-          sending.current = false;
-        },
-        onSuccess: (r) => {
-          setAdded({
-            email: parsed,
-            emailed: r.emailed,
-            uncertain: r.signIn?.status === "uncertain",
-            with: signInWith(r.signInMethods),
-          });
-        },
-        onError: (e) => {
-          const gone =
-            e instanceof ApiClientError && e.code === "member_removed"
-              ? MemberRemovedDetailsSchema.safeParse(e.details)
-              : null;
-          if (gone?.success) return setRemoved({ ...gone.data, email: parsed });
-          setError(inviteFailure(e, parsed, domains, me));
-        },
-      },
-    );
-  };
-  if (added) return inviteSent(added, sends, onClose);
   return (
-    <Modal
-      // Closing mid-request would drop a refusal nobody sees (the invite's,
-      // or the Restore inside this dialog's).
-      onClose={busy ? () => {} : onClose}
-      title="Add a member"
-      description={
-        sends
-          ? `We'll email them a link to ${me?.instance.name}. They'll log in with a one-time code.`
-          : "Open Artifacts doesn't send invitations. Add their email here, then send them the login link yourself."
-      }
-      footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button disabled={invite.isPending} onClick={submit}>
-            {trial ? "Add member and start trial" : "Add member"}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id="oa-invite-form"
-        className="grid gap-[var(--oa-space-3)]"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <Input
-          type="text"
-          inputMode="email"
-          autoComplete="off"
-          aria-label="Email"
-          placeholder="name@example.com"
-          className="text-[length:var(--oa-text-sm)]"
-          value={email}
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? "oa-invite-error" : undefined}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-        <label htmlFor="oa-invite-name" className={muted}>
-          Name (optional)
-          <Input
-            id="oa-invite-name"
-            value={name}
-            maxLength={80}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        {removed && (
-          <div
-            role="alert"
-            className="grid gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)]"
-          >
-            <p className="m-0">
-              {removed.email} was removed. Restore them to bring back their
-              account and the {spaces && "personal "}artifacts you haven't
-              transferred. They come back with the access they had (no admin
-              role) and log in again.
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="justify-self-start"
-              disabled={restore.isPending}
-              onClick={() =>
-                restore.mutate(removed.userId, {
-                  onSuccess: () => {
-                    toast({
-                      title: `${removed.email} is restored. They can log in again.`,
-                      tone: "success",
-                    });
-                    onClose();
-                  },
-                  onError: (e) => {
-                    setRemoved(null);
-                    setError(restoreRefusal(e, removed.email, undefined, me));
-                  },
-                })
-              }
-            >
-              Restore {removed.email}
-            </Button>
-          </div>
-        )}
-        {error && (
-          <p id="oa-invite-error" role="alert" className={errorText}>
-            {withPlanLink(error)}
-          </p>
-        )}
-        <RoleSelect label="Role" value={role} onChange={setRole} />
-        {trial && (
-          <Notice tone="info" title="This starts your 30-day Team trial.">
-            Trial ends {trial.endsOn}.
-          </Notice>
-        )}
-      </form>
-    </Modal>
+    <InviteOne
+      parse={parseInviteEmail}
+      restoreCopy={(e, email) => restoreRefusal(e, email, undefined, me)}
+      onClose={onClose}
+    />
   );
 }
 

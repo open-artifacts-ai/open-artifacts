@@ -25,7 +25,6 @@ const SOLO: PlanView = {
   reason: "solo",
 };
 const NOTICE = "This starts your 30-day Team trial.";
-const START = "Add member and start trial";
 
 const pin = (iso: string) => {
   // Only Date is pinned: timers stay real so the app's async work still runs.
@@ -122,15 +121,11 @@ describe("trialEndsOn", () => {
 });
 
 describe("the invite dialog", () => {
-  it("names the trial, its end and the button when the trial never ran", async () => {
+  it("names the trial and its end when the trial never ran", async () => {
     pin("2026-11-09T12:00:00.000Z");
     const dialog = await openInvite(SOLO);
     expect(within(dialog).getByText(NOTICE)).toBeVisible();
     expect(within(dialog).getByText("Trial ends Dec 9, 2026.")).toBeVisible();
-    expect(within(dialog).getByRole("button", { name: START })).toBeEnabled();
-    expect(within(dialog).queryByRole("button", { name: "Add member" })).toBe(
-      null,
-    );
   });
 
   it("the trial date follows the clock", async () => {
@@ -139,14 +134,16 @@ describe("the invite dialog", () => {
     expect(within(dialog).getByText("Trial ends Dec 10, 2026.")).toBeVisible();
   });
 
-  it("the start button sends the same invite as Add member does", async () => {
+  it("sends the invite from the same dialog", async () => {
     pin("2026-11-09T12:00:00.000Z");
     const posts = calls("POST");
     const dialog = await openInvite(SOLO);
     fireEvent.change(within(dialog).getByLabelText("Email"), {
       target: { value: "ana@example.com" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: START }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Add 1 person" }),
+    );
     await waitFor(() =>
       expect(posts.some((p) => p.path.endsWith("/members"))).toBe(true),
     );
@@ -192,14 +189,18 @@ describe("the invite dialog", () => {
     fireEvent.change(within(dialog).getByLabelText("Email"), {
       target: { value: "ana@example.com" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: START }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Add 1 person" }),
+    );
     await waitFor(() =>
       expect(
         within(dialog).getByRole("button", { name: "Cancel" }),
       ).toBeDisabled(),
     );
     expect(within(dialog).getByText(NOTICE)).toBeVisible();
-    expect(within(dialog).getByRole("button", { name: START })).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Sending…" }),
+    ).toBeDisabled();
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     // The server's answer (an unmodelled error): the dialog settles, notice intact.
@@ -244,13 +245,14 @@ describe("the invite dialog", () => {
     });
     // The server starts the trial with the invite: /me reads it from now on.
     started = true;
-    fireEvent.click(within(dialog).getByRole("button", { name: START }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Add 1 person" }),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Add member" }));
     dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(within(dialog).queryByText(NOTICE)).toBe(null));
-    expect(within(dialog).queryByRole("button", { name: START })).toBe(null);
   });
 
   it("says nothing once the Team trial ran", async () => {
@@ -260,10 +262,6 @@ describe("the invite dialog", () => {
     });
     expect(within(dialog).queryByText(NOTICE)).toBe(null);
     expect(within(dialog).queryByText(/Trial ends/)).toBe(null);
-    expect(
-      within(dialog).getByRole("button", { name: "Add member" }),
-    ).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: START })).toBe(null);
   });
 
   it("says nothing on Team", async () => {
@@ -273,7 +271,6 @@ describe("the invite dialog", () => {
       reason: undefined,
     });
     expect(within(dialog).queryByText(NOTICE)).toBe(null);
-    expect(within(dialog).queryByRole("button", { name: START })).toBe(null);
   });
 
   it("says nothing on a paused Solo", async () => {
@@ -284,7 +281,6 @@ describe("the invite dialog", () => {
       reason: "solo_unpaid",
     });
     expect(within(dialog).queryByText(NOTICE)).toBe(null);
-    expect(within(dialog).queryByRole("button", { name: START })).toBe(null);
   });
 
   it("says nothing when billing is off (self-hosted)", async () => {
@@ -292,9 +288,6 @@ describe("the invite dialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByText(NOTICE)).toBe(null);
-    expect(
-      within(dialog).getByRole("button", { name: "Add member" }),
-    ).toBeInTheDocument();
   });
 });
 

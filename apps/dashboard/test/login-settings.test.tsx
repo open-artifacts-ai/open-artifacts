@@ -1,33 +1,21 @@
-// #2520: Settings > Login per state, the domain dialogs, the fresh login and
-// apply_pending, the invite dialog's rows per reach, and the first-invite
-// step, on the PROVISIONAL contract (OA Backend's draft:
-// src/api/loginSettings.ts; mocks in src/mockLogin.ts).
-import { R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
-import { LOGIN_SETTINGS, MEMBERS_REACH } from "../src/api/loginSettings";
+import { LOGIN_SETTINGS } from "../src/api/loginSettings";
 import {
   type LoginScenario,
   loginHandlers,
-  mockReach,
-  scenarioMethods,
   scenarioSettings,
 } from "../src/mockLogin";
 import { DOMAIN_AFTER_REAUTH_KEY, joinBody } from "../src/settings/domainJoin";
 import {
-  ACCESS_LINE,
-  CANT_LINE,
   DOMAIN_OFF,
   domainList,
-  EMAIL_CODE_LINE,
   LOGIN,
-  reachLine,
   SAVE,
   saveLine,
   seatPrice,
-  WORKSPACE_ONLY_LINE,
 } from "../src/settings/loginCopy";
 import { calls, installHarness, lastRedirect, mountHosted } from "./harness";
 
@@ -522,321 +510,10 @@ describe("the domain join", () => {
   });
 });
 
-describe("invite rows, per reach (OA Backend's mapping)", () => {
-  const on = scenarioSettings("owner-on");
-  const both = scenarioMethods("owner-on");
-  const noCodes = scenarioMethods("codes-off");
-  const noGoogle = scenarioMethods("no-google");
-  it.each([
-    [
-      "pat@acme.com",
-      both,
-      "At your domain. Logs in with Google or an email code.",
-    ],
-    ["pat@acme.com", noCodes, "At your domain. Logs in with Google."],
-    ["lee@gmail.com", both, "Logs in with Google."],
-    [
-      "sam@globex.io",
-      both,
-      "Outside your domain. Logs in with their own Google account or an email code.",
-    ],
-    ["sam@globex.io", noCodes, WORKSPACE_ONLY_LINE],
-    ["sam@globex.io", noGoogle, CANT_LINE],
-  ])("%s", (email, methods, line) => {
-    expect(reachLine(email, mockReach(on, methods, email).ways)).toBe(line);
-  });
-  it("gmail with codes: Google or an email code", () => {
-    expect(reachLine("lee@gmail.com", ["google", "email_code"])).toBe(
-      "Logs in with Google or an email code.",
-    );
-  });
-  // Every list OA Backend can return, for a domain address and an outside one.
-  it.each([
-    [[], "pat@acme.com", CANT_LINE],
-    [["google"], "pat@acme.com", "At your domain. Logs in with Google."],
-    [
-      ["google", "email_code"],
-      "pat@acme.com",
-      "At your domain. Logs in with Google or an email code.",
-    ],
-    [["email_code"], "sam@globex.io", EMAIL_CODE_LINE],
-    [["google_workspace"], "sam@globex.io", WORKSPACE_ONLY_LINE],
-    [
-      ["google_workspace", "google_after_code"],
-      "sam@globex.io",
-      "Outside your domain. Logs in with their own Google account or an email code.",
-    ],
-    [
-      ["google_workspace", "google_after_code", "email_code"],
-      "sam@globex.io",
-      "Outside your domain. Logs in with their own Google account or an email code.",
-    ],
-    // #4256: an Access-only install admits them through Cloudflare Access.
-    [["access"], "sam@globex.io", ACCESS_LINE],
-    [["access"], "pat@acme.com", ACCESS_LINE],
-    // Access next to Google or codes keeps the Google and code lines.
-    [
-      ["google", "access"],
-      "pat@acme.com",
-      "At your domain. Logs in with Google.",
-    ],
-    [["google_workspace", "access"], "sam@globex.io", WORKSPACE_ONLY_LINE],
-    [["email_code", "access"], "sam@globex.io", EMAIL_CODE_LINE],
-  ] as const)("ways %j", (ways, email, line) => {
-    expect(reachLine(email, ways)).toBe(line);
-  });
-  it("an Access install says Cloudflare Access, never Google (#4256)", () => {
-    expect(ACCESS_LINE).toBe("Logs in through Cloudflare Access.");
-    expect(reachLine("sam@globex.io", ["access"])).not.toContain("Google");
-  });
-  it("a codes-only instance says how they log in (a period, like the others)", () => {
-    expect(EMAIL_CODE_LINE).toBe("Logs in with an email code.");
-    expect(reachLine("sam@globex.io", ["email_code"])).not.toBeNull();
-  });
-});
-
 const openInvite = async (name = "Invite people") => {
   fireEvent.click(await screen.findByRole("button", { name }));
   return screen.findByRole("dialog");
 };
-const list = (dialog: HTMLElement, value: string) =>
-  fireEvent.change(within(dialog).getByRole("textbox", { name: "Email" }), {
-    target: { value },
-  });
-
-describe("the invite dialog", () => {
-  it("Invite people: each address with its line and pill; the header and Join as", async () => {
-    mountLogin("/settings/members", "owner-on");
-    const d = await openInvite();
-    expect(
-      within(d).getByRole("heading", { name: "Invite people" }),
-    ).toBeVisible();
-    expect(d).toHaveTextContent(
-      "They get an email with a link. Only the addresses you list can use it. An invite lasts 30 days.",
-    );
-    list(d, "pat@acme.com, sam@globex.io ");
-    expect(
-      await within(d).findByText(
-        "At your domain. Logs in with Google or an email code.",
-      ),
-    ).toBeVisible();
-    expect(
-      await within(d).findByText(
-        "Outside your domain. Logs in with their own Google account or an email code.",
-      ),
-    ).toBeVisible();
-    expect(within(d).getAllByText("member")).toHaveLength(2);
-    expect(within(d).getByText("Join as")).toBeVisible();
-    expect(
-      within(d).getByText(
-        "Members see team pages and can publish. Choose Guest to share single pages only.",
-      ),
-    ).toBeVisible();
-    expect(
-      within(d).getByText("You can make a member an admin after they join."),
-    ).toBeVisible();
-    expect(
-      within(d).getByRole("button", { name: "Send 2 invites" }),
-    ).toBeEnabled();
-    expect(d).not.toHaveTextContent("may not be able to log in");
-  });
-
-  it("Join as offers Member and Guest only", async () => {
-    mountLogin("/settings/members", "owner-on");
-    const d = await openInvite();
-    fireEvent.click(within(d).getByRole("combobox", { name: "Join as" }));
-    const opts = (await screen.findAllByRole("option")).map(
-      (o) => o.textContent,
-    );
-    expect(opts).toEqual(["Member", "Guest"]);
-  });
-
-  it("no Google route: that row can't log in and is held; the rest send", async () => {
-    mountLogin("/settings/members", "no-google");
-    const posts = calls("POST");
-    const d = await openInvite();
-    list(d, "sam@globex.io ");
-    expect(await within(d).findByText(CANT_LINE)).toBeVisible();
-    expect(within(d).getByText("can't log in")).toBeVisible();
-    expect(
-      within(d).getByRole("button", { name: "Send 0 invites" }),
-    ).toBeDisabled();
-    expect(posts.filter((c) => c.path === R.members)).toHaveLength(0);
-  });
-
-  // #4256: on an Access-only install the server answers ways ["access"]; each
-  // address says Cloudflare Access, is counted, and sends.
-  it("Access-only install: the Access line, no can't-log-in pill, every address sends", async () => {
-    mountHosted("/settings/members", true, undefined, [
-      http.get(`*${MEMBERS_REACH}`, () =>
-        HttpResponse.json({ ways: ["access"] }),
-      ),
-      ...loginHandlers(
-        "owner-on",
-        createHandlers({ hosted: true }),
-        () => false,
-      ),
-    ]);
-    const posts = calls("POST");
-    const d = await openInvite();
-    list(d, "pat@acme.com, sam@globex.io ");
-    expect(await within(d).findAllByText(ACCESS_LINE)).toHaveLength(2);
-    expect(within(d).queryByText(CANT_LINE)).toBeNull();
-    expect(within(d).queryByText("can't log in")).toBeNull();
-    const send = within(d).getByRole("button", { name: "Send 2 invites" });
-    expect(send).toBeEnabled();
-    fireEvent.click(send);
-    await waitFor(() =>
-      expect(
-        posts.filter((c) => c.path === R.members).map((c) => c.body),
-      ).toEqual([
-        { email: "pat@acme.com", role: "member" },
-        { email: "sam@globex.io", role: "member" },
-      ]),
-    );
-  });
-
-  it("codes off, outside: Google only if Workspace, still sendable", async () => {
-    mountLogin("/settings/members", "codes-off");
-    const posts = calls("POST");
-    const d = await openInvite();
-    list(d, "sam@globex.io ");
-    expect(await within(d).findByText(WORKSPACE_ONLY_LINE)).toBeVisible();
-    fireEvent.change(
-      within(d).getByRole("textbox", { name: "Name for sam@globex.io" }),
-      { target: { value: "Sam Rivera" } },
-    );
-    fireEvent.click(within(d).getByRole("button", { name: "Send 1 invite" }));
-    await waitFor(() =>
-      expect(
-        posts.filter((c) => c.path === R.members).map((c) => c.body),
-      ).toEqual([
-        { email: "sam@globex.io", role: "member", name: "Sam Rivera" },
-      ]),
-    );
-  });
-
-  it("removed (M1): the date, the pill and its own Restore; never sent", async () => {
-    mountLogin("/settings/members", "owner-on");
-    const posts = calls("POST");
-    const d = await openInvite();
-    list(d, "removed@acme.com sam@globex.io ");
-    expect(
-      await within(d).findByText(
-        "Removed on Nov 12. Restore them to let them back in.",
-      ),
-    ).toBeVisible();
-    expect(within(d).getByText("removed")).toBeVisible();
-    // Join as Guest never reaches a restore.
-    fireEvent.click(within(d).getByRole("combobox", { name: "Join as" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Guest" }));
-    fireEvent.click(
-      await within(d).findByRole("button", { name: "Send 1 invite" }),
-    );
-    await waitFor(() =>
-      expect(
-        posts.filter((c) => c.path === R.members).map((c) => c.body),
-      ).toEqual([{ email: "sam@globex.io", role: "guest" }]),
-    );
-    expect(posts.some((c) => c.path === R.memberRestore("u_removed"))).toBe(
-      false,
-    );
-    fireEvent.click(
-      within(d).getByRole("button", { name: "Restore removed@acme.com" }),
-    );
-    await waitFor(() =>
-      expect(posts.map((c) => c.path)).toContain(R.memberRestore("u_removed")),
-    );
-    const restore = posts.find((c) => c.path === R.memberRestore("u_removed"));
-    expect(restore?.body).toBeUndefined();
-  });
-
-  it("invite_unreachable from the server: the row turns to can't log in", async () => {
-    const { http, HttpResponse } = await import("msw");
-    mountHosted("/settings/members", true, undefined, [
-      http.post(`*${R.members}`, () =>
-        HttpResponse.json(
-          {
-            error: {
-              code: "invite_unreachable",
-              message:
-                "This address can't log in here with the login methods that are on.",
-              details: { field: "email", reason: "no_sign_in_method" },
-            },
-          },
-          { status: 400 },
-        ),
-      ),
-      ...loginHandlers(
-        "owner-on",
-        createHandlers({ hosted: true }),
-        () => false,
-      ),
-    ]);
-    const d = await openInvite();
-    list(d, "sam@globex.io ");
-    await within(d).findByText(/Outside your domain/);
-    fireEvent.click(within(d).getByRole("button", { name: "Send 1 invite" }));
-    expect(await within(d).findByText(CANT_LINE)).toBeVisible();
-    expect(within(d).getByText("can't log in")).toBeVisible();
-    // The row's own line, never the server's message.
-    expect(d).not.toHaveTextContent(
-      "This address can't log in here with the login methods that are on.",
-    );
-    expect(
-      within(d).getByRole("button", { name: "Send 0 invites" }),
-    ).toBeDisabled();
-  });
-
-  it("Join as Guest: the pills say guest and the invite asks for a guest", async () => {
-    mountLogin("/settings/members", "owner-on");
-    const posts = calls("POST");
-    const d = await openInvite();
-    list(d, "sam@globex.io ");
-    await within(d).findByText(/Outside your domain/);
-    fireEvent.click(within(d).getByRole("combobox", { name: "Join as" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Guest" }));
-    expect(await within(d).findByText("guest")).toBeVisible();
-    fireEvent.click(within(d).getByRole("button", { name: "Send 1 invite" }));
-    await waitFor(() =>
-      expect(
-        posts.filter((c) => c.path === R.members).map((c) => c.body),
-      ).toEqual([{ email: "sam@globex.io", role: "guest" }]),
-    );
-  });
-
-  it("no email sending: today's header, and the 30 days under it", async () => {
-    mountLogin("/settings/members", "no-email");
-    const d = await openInvite();
-    expect(d).toHaveTextContent(
-      "Open Artifacts doesn't send invitations. Add their email here, then send them the login link yourself.",
-    );
-    expect(within(d).getByText("An invite lasts 30 days.")).toBeVisible();
-  });
-
-  it("a bad address stays in the box with the error", async () => {
-    mountLogin("/settings/members", "owner-on");
-    const d = await openInvite();
-    list(d, "pat@acme.com nope ");
-    expect(
-      await within(d).findByText(
-        "Enter a valid email address. Use plain letters and numbers, without accents.",
-      ),
-    ).toBeVisible();
-    expect(within(d).getByRole("textbox", { name: "Email" })).toHaveValue(
-      "nope",
-    );
-  });
-
-  it("an older server: Add member, today's one-address dialog", async () => {
-    mountHosted("/settings/members");
-    const d = await openInvite("Add member");
-    expect(
-      within(d).getByRole("heading", { name: "Add a member" }),
-    ).toBeVisible();
-    expect(within(d).queryByText("Join as")).toBeNull();
-  });
-});
 
 describe("the first-invite step", () => {
   it("first invite, join off, provable, not seen: asks; Skip records it", async () => {
@@ -845,11 +522,11 @@ describe("the first-invite step", () => {
     const d = await openInvite();
     expect(
       within(d).getByRole("heading", {
-        name: "Who should be able to join Acme Artifacts?",
+        name: "Who can join Acme Artifacts?",
       }),
     ).toBeVisible();
     expect(d).toHaveTextContent(
-      "You can change this any time in Settings, Login.",
+      "You can change this later in Settings → Login.",
     );
     expect(
       within(d).getByRole("radio", { name: /Only people I invite/ }),
@@ -865,19 +542,32 @@ describe("the first-invite step", () => {
     );
   });
 
-  it("Continue with the domain: a fresh login first", async () => {
+  it("Continue with the domain: asks to confirm, then a fresh login", async () => {
     mountLogin("/settings/members", "first-invite");
     const d = await openInvite();
     fireEvent.click(
       within(d).getByRole("radio", {
-        name: /Anyone at acme.com, and people I invite/,
+        name: /Anyone at acme.com and people I invite/,
       }),
     );
+    const puts = calls("PUT");
     fireEvent.click(within(d).getByRole("button", { name: "Continue" }));
+    expect(d).toHaveTextContent(
+      "Confirm that anyone at acme.com can join as a member. This changes access for the entire workspace.",
+    );
+    expect(d).toHaveTextContent(
+      "Sign in again to verify your domain, then confirm the change.",
+    );
+    expect(puts).toHaveLength(0);
+    fireEvent.click(within(d).getByRole("button", { name: "Back" }));
+    fireEvent.click(within(d).getByRole("button", { name: "Continue" }));
+    fireEvent.click(
+      within(d).getByRole("button", { name: "Confirm domain join" }),
+    );
     await waitFor(() => expect(lastRedirect).toHaveBeenCalled());
   });
 
-  it("back from the login (L1): the domain picked again, nothing sent", async () => {
+  it("back from the login (L1): asks to confirm again, nothing sent", async () => {
     sessionStorage.setItem(
       DOMAIN_AFTER_REAUTH_KEY,
       JSON.stringify({
@@ -888,13 +578,13 @@ describe("the first-invite step", () => {
     const puts = calls("PUT");
     mountLogin("/settings/members", "first-invite", true);
     const d = await screen.findByRole("dialog", {
-      name: "Who should be able to join Acme Artifacts?",
+      name: "Who can join Acme Artifacts?",
     });
     expect(
-      await within(d).findByRole("radio", {
-        name: /Anyone at acme.com, and people I invite/,
-      }),
-    ).toBeChecked();
+      await within(d).findByRole("button", { name: "Confirm domain join" }),
+    ).toBeEnabled();
+    // They've just signed in again.
+    expect(d).not.toHaveTextContent("Sign in again");
     expect(puts).toHaveLength(0);
   });
 

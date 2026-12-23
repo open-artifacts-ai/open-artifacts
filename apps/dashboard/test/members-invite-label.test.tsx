@@ -52,10 +52,10 @@ it("no invite button to tap until the login settings answer; then it opens Invit
   expect(
     await screen.findByRole("dialog", { name: "Invite people" }),
   ).toBeInTheDocument();
-  expect(screen.queryByRole("dialog", { name: "Add a member" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Invite a member" })).toBeNull();
 });
 
-it("a server without login settings (404) gets Add member, which opens Add a member", async () => {
+it("a server without login settings (404) gets Add member, which opens Invite a member", async () => {
   mountHosted("/settings/members", true, undefined, [
     http.get(`*${LOGIN_SETTINGS}`, async () => {
       await delay(10);
@@ -75,6 +75,6 @@ it("a server without login settings (404) gets Add member, which opens Add a mem
   expect(screen.queryByRole("button", { name: "Invite people" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Add member" }));
   expect(
-    await screen.findByRole("dialog", { name: "Add a member" }),
+    await screen.findByRole("dialog", { name: "Invite a member" }),
   ).toBeInTheDocument();
 });

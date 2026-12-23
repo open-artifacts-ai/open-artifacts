@@ -33,21 +33,19 @@ test("adding a member confirms with the login link and copies it", {
   await page.goto("/settings/members");
   await page.getByRole("button", { name: "Add member" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("doesn't send invitations");
+  await expect(dialog).toContainText("Email is off.");
   await dialog.getByLabel("Email").fill("new.person@example.com");
-  await dialog.getByRole("button", { name: "Add member" }).click();
+  await dialog.getByRole("button", { name: "Add 1 person" }).click();
   await expect(
-    dialog.getByRole("heading", {
-      name: "new.person@example.com can now log in",
-    }),
+    dialog.getByRole("heading", { name: "Share the login link" }),
   ).toBeVisible();
-  const origin = new URL(baseURL ?? page.url()).origin;
-  await expect(dialog.getByRole("textbox", { name: "Login link" })).toHaveValue(
-    origin,
+  await expect(dialog.getByRole("listitem")).toContainText(
+    "new.person@example.com",
   );
-  await expect(dialog).toContainText(`They'll log in at ${origin}`);
-  await dialog.getByRole("button", { name: "Copy link" }).click();
-  await expect(dialog.getByRole("button", { name: /Copied/ })).toBeVisible();
+  const origin = new URL(baseURL ?? page.url()).origin;
+  await expect(dialog.getByText(origin, { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Copy" }).click();
+  await expect(dialog.getByText("Login link copied.")).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     origin,
   );

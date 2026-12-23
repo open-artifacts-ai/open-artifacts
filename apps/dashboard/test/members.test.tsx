@@ -1,12 +1,6 @@
 import { type Member, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { delay, HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { installHarness, mount, mountHosted, server } from "./harness";
@@ -99,7 +93,7 @@ describe("members", () => {
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: "  New.Person@Example.COM " },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 person" }));
     await waitFor(() => expect(posts.length).toBe(1));
     expect(posts[0]).toEqual({
       url: R.members,
@@ -115,15 +109,13 @@ describe("members", () => {
     fireEvent.change(within(dialog).getByLabelText("Email"), {
       target: { value: "new@example.com" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
-    expect(
-      await screen.findByRole("heading", {
-        name: "new@example.com can now log in",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Login link" })).toHaveValue(
-      location.origin,
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Add 1 person" }),
     );
+    expect(
+      await screen.findByRole("heading", { name: "Share the login link" }),
+    ).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(location.origin);
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -133,23 +125,11 @@ describe("members", () => {
     mount("/settings/members");
     fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
     fireEvent.change(await screen.findByLabelText("Email"), {
-      target: { value: "josé@example.com" },
+      target: { value: "josé@example.com " },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
     expect(await screen.findByText(/valid.*email/i)).toBeTruthy();
     expect(posts.length).toBe(0);
-  });
-
-  it("shows the server's conflict error on invite", async () => {
-    mount("/settings/members");
-    fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
-    fireEvent.change(await screen.findByLabelText("Email"), {
-      target: { value: owner.email },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    expect(
-      (await screen.findAllByText("Already a member")).length,
-    ).toBeGreaterThan(0);
   });
 
   it("an admin is never offered owner", async () => {
@@ -293,41 +273,15 @@ describe("members: failures and edge cases", () => {
     await rowOf(other.email);
   });
 
-  it("a failed invite toasts", async () => {
+  it("a refused invite says why beside the address, with no toast", async () => {
     mount("/settings/members");
     fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: owner.email },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    await waitFor(() =>
-      expect(screen.getAllByText("Already a member").length).toBe(2),
-    );
-  });
-
-  it("with spaces on, the invite's Restore offer says personal artifacts", async () => {
-    mountHosted("/settings/members", true, undefined, [
-      http.post(`*${R.members}`, () =>
-        HttpResponse.json(
-          {
-            error: {
-              code: "member_removed",
-              message: "This person was removed. Restore them instead.",
-              details: { userId: "gone1" },
-            },
-          },
-          { status: 409 },
-        ),
-      ),
-    ]);
-    fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
-    fireEvent.change(await screen.findByLabelText("Email"), {
-      target: { value: "gone@example.com" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Restore them to bring back their account and the personal artifacts you haven't transferred.",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 person" }));
+    expect(await screen.findByText("Already a member")).toBeVisible();
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
   it("the invite's Restore offer, refused by Workspace, says why", async () => {
@@ -362,16 +316,15 @@ describe("members: failures and edge cases", () => {
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: "gone@example.com" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    const offer = await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 person" }));
     fireEvent.click(
-      within(offer).getByRole("button", { name: "Restore gone@example.com" }),
+      await screen.findByRole("button", { name: "Restore gone@example.com" }),
     );
-    await waitFor(() =>
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "Removed by your Google Workspace. They come back if their Workspace account is restored.",
+    expect(
+      await screen.findByText(
+        "Restore this account in your organization’s directory.",
       ),
-    );
+    ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Restore gone@example.com" }),
     ).toBeNull();
@@ -401,26 +354,27 @@ describe("members: failures and edge cases", () => {
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: "gone@example.com" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    const offer = await screen.findByRole("alert");
-    expect(offer).toHaveTextContent(
-      "gone@example.com was removed. Restore them to bring back their account and the artifacts you haven't transferred. They come back with the access they had (no admin role) and log in again.",
-    );
-    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 person" }));
+    expect(
+      await screen.findByText(
+        "Removed. Restore prior access and untransferred pages, without an admin role.",
+      ),
+    ).toBeVisible();
     fireEvent.click(
-      within(offer).getByRole("button", { name: "Restore gone@example.com" }),
+      screen.getByRole("button", { name: "Restore gone@example.com" }),
     );
     await waitFor(() =>
       expect(posts.some((p) => p.url === R.memberRestore("gone1"))).toBe(true),
     );
     expect(
-      await screen.findByText(
-        "gone@example.com is restored. They can log in again.",
-      ),
-    ).toBeTruthy();
+      await screen.findByText("gone@example.com can sign in again."),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Access restored" }),
+    ).toBeVisible();
   });
 
-  it("inviting someone directory sync removed says Google Workspace brings them back, with no Restore", async () => {
+  it("inviting someone directory sync removed says where to restore them, with no Restore", async () => {
     server.use(
       http.post(`*${R.members}`, () =>
         HttpResponse.json(
@@ -434,12 +388,14 @@ describe("members: failures and edge cases", () => {
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: "synced@example.com" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Removed by your Google Workspace. They come back if their Workspace account is restored.",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 person" }));
+    expect(
+      await screen.findByText(
+        "Restore this account in your organization’s directory.",
+      ),
+    ).toBeVisible();
     expect(screen.queryByRole("button", { name: /^Restore/ })).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
   it("inviting a lapsed guest says to share with them, with no Restore", async () => {
@@ -456,48 +412,14 @@ describe("members: failures and edge cases", () => {
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: "old.guest@example.com" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "old.guest@example.com was a guest whose access lapsed. Share an artifact with them to bring them back.",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 person" }));
+    expect(
+      await screen.findByText(
+        "Guest access expired. Share a page to invite them back.",
+      ),
+    ).toBeVisible();
     expect(screen.queryByRole("button", { name: /^Restore/ })).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  it("Enter in the invite form submits it, once while pending", async () => {
-    let posts = 0;
-    let release: () => void = () => {};
-    const gate = new Promise<void>((r) => {
-      release = r;
-    });
-    server.use(
-      http.post(`*${R.members}`, async () => {
-        posts++;
-        await gate;
-        return HttpResponse.json({
-          ...mk("n1", "new@example.com", "member"),
-          emailed: false,
-        });
-      }),
-    );
-    mount("/settings/members");
-    fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
-    const input = await screen.findByLabelText("Email");
-    fireEvent.change(input, { target: { value: "new@example.com" } });
-    const form = input.closest("form") as HTMLFormElement;
-    // Two Enters before React re-renders: neither sees `isPending` yet.
-    act(() => {
-      fireEvent.submit(form);
-      fireEvent.submit(form);
-    });
-    await waitFor(() => expect(posts).toBeGreaterThanOrEqual(1));
-    // A third while the request is still in flight.
-    fireEvent.submit(form);
-    release();
-    await screen.findByRole("heading", {
-      name: "new@example.com can now log in",
-    });
-    expect(posts).toBe(1);
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
   it("marks the active tab on a trailing-slash or upper-case URL", async () => {

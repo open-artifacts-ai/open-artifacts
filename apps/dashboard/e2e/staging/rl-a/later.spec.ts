@@ -204,30 +204,37 @@ test("#800: inviting outside the login domain says how they would log in", async
   // from "Add member" to "Invite people" once the login settings load
   // (#2520), between a read of it and the click.
   const opened = page.getByRole("dialog", {
-    name: /^(Invite people|Add a member)$/,
+    name: /^(Invite people|Invite a member)$/,
   });
   await expect(opened).toBeVisible();
-  // "Invite people" on a server with #2520's login settings.
+  // "Invite people" on a server with #2520's login settings; its one field
+  // says "To" and how the listed addresses sign in (#5700).
   const rows =
     (await page.getByRole("dialog", { name: "Invite people" }).count()) > 0;
   if (rows) {
     const d = page.getByRole("dialog", { name: "Invite people" });
-    await d.getByRole("textbox", { name: "Email" }).fill(`${maybe} `);
-    const row = d.locator(`[data-address="${maybe}"]`);
-    // Codes on: Google Workspace or a code; codes off: Workspace only.
-    await expect(row).toContainText(
-      /Outside your domain\. Logs in with their own Google account or an email code\.|Logs in with Google, if their address is a Google Workspace account/,
+    await d.getByRole("textbox", { name: "To" }).fill(`${maybe} `);
+    await expect(d.locator(`[data-chip="${maybe}"]`)).toBeVisible();
+    // Codes on: an email code is one way in; codes off: Workspace only, said
+    // as the condition it is.
+    await expect(d).toContainText(
+      /email code\.|work account that supports organization sign-in/,
     );
     await expect(d).not.toContainText("may not be able to log in");
     return;
   }
-  // An older server: the one-address dialog, and no warning any more.
-  const d = page.getByRole("dialog", { name: "Add a member" });
+  // An older server: one address, and no warning any more.
+  const d = page.getByRole("dialog", { name: "Invite a member" });
   await d.getByRole("textbox", { name: "Email" }).fill(maybe);
-  await d.getByRole("button", { name: "Add member" }).click();
-  const sent = page.getByRole("dialog", { name: `Invite sent to ${maybe}` });
-  await expect(sent).toBeVisible();
-  await expect(sent).not.toContainText("may not be able to log in");
+  await d
+    .getByRole("button", { name: /^(Send 1 invite|Add 1 person)$/ })
+    .click();
+  await expect(
+    d.getByRole("heading", {
+      name: /^(Invite sent|Share the login link|Invites created)$/,
+    }),
+  ).toBeVisible();
+  await expect(d).not.toContainText("may not be able to log in");
 });
 
 // Cut (#1251): '#807: New space has "Add me as a manager", on by default'.
