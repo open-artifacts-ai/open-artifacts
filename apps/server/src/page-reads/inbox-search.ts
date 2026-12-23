@@ -79,7 +79,7 @@ type ReadOpts = {
 export async function readInboxUpdateRows(
   env: Env,
   who: UserCaller,
-  opts?: ReadOpts & { done?: boolean; read?: boolean },
+  opts?: ReadOpts & { done?: boolean; read?: boolean; limit?: number },
 ): Promise<InboxSearchUpdateRow[]> {
   requestCallerOf(who);
   const rows = await pageDb(env)
@@ -126,7 +126,8 @@ export async function readInboxUpdateRows(
       ),
     )
     .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
-    .limit(MAX_SEARCH_UPDATES);
+    // Callers pass the cap plus one to detect truncation; never unbounded.
+    .limit(Math.max(1, Math.min(opts?.limit ?? MAX_SEARCH_UPDATES, 5001)));
   return rows as InboxSearchUpdateRow[];
 }
 

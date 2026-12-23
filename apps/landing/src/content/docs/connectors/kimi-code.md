@@ -7,6 +7,8 @@ section: Connectors
 
 Use this guide for the `kimi` terminal command from [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) (`@moonshot-ai/kimi-code`). [Kimi Work](/docs/connectors/kimi-work/), the desktop app on macOS, has its own profile and its own setup. These steps were checked on Kimi Code 2.10.2.
 
+[Connect your workspace](#manual-setup) to publish pages. [Add the bus](#add-the-bus-and-skill) if you also want comment notices. An idle terminal waits for your next prompt.
+
 ## Manual setup
 
 Add the workspace server in `~/.kimi-code/mcp.json`. Create the file if missing. Merge the following entry into the existing `mcpServers` object and replace `artifacts.example.com` with your workspace host. If you set `KIMI_CODE_HOME`, use the `mcp.json` inside it.

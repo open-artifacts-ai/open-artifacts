@@ -1,28 +1,25 @@
 ---
 title: Built-in assistant and connectors
-description: Mention @Assistant in any comment thread and connect personal external tools with granular write permissions.
+description: Ask a question, draft a page or connect a personal tool.
 order: 12.5
 section: Guides
 ---
 
-Each workspace member gets a personal built-in assistant that runs with your own permissions and Private Memory. You can also attach personal external connectors so `@Assistant` can read from or act on tools you already use.
+When your workspace offers `@Assistant`, it works with your permissions. You can start in the Library or ask about a passage on a page.
+
+## Start in the Library
+
+If you see **Open Assistant**, ask a question or describe what to make in the same prompt. Try "Turn the launch notes into three slides for the team."
+
+Review the draft, destination and audience before choosing **Create Slides** in this example. In a shared space or folder, check who will see the page and confirm the audience. To change formats, select a format and choose **Redraft**. This runs another turn and may use credits. A view-only destination cannot accept a new page.
 
 ## Mention @Assistant in comments
 
-1. Open any page, doc, slide deck or file where you can comment.
-2. Select a passage or open a comment thread.
-3. Type `@Assistant`, write your request and post the comment.
-
-Your assistant replies directly in the thread and can read images attached to comments. To change or remove it from a thread, mention or reply as usual without tagging `@Assistant`.
+Select a passage and mention `@Assistant` in your comment. The reply appears in the thread. To leave a note without calling the agent, remove any explicit mention and check **Who is notified** before posting. Untick the agent and check the remaining recipients.
 
 ## Model and credits
 
-Open **Settings → Agents** (under **Your built-in assistant**) to view your assistant handle and active model.
-
-- **Hosted workspaces:** All models draw from one shared workspace credit pool. Owners and admins can check remaining credits on this card and compare allowances under **Settings → Plan and billing**.
-- **Self-hosted workspaces:** `@Assistant` runs directly on your self-hosted AI provider. Open Artifacts does not meter or bill self-hosted usage.
-
-Additional model choices and custom instructions appear on the card as coming soon.
+Open **Settings → Agents** to check your model. On hosted plans with individual allowances, check your available credits there. Ask the workspace owner about extra credits. A workspace limit can pause requests even with a positive balance. Self-hosted usage follows your configured provider's limits.
 
 ## Connect personal tools (Connectors)
 
@@ -39,7 +36,7 @@ Every connector belongs to you and lets you control permissions before `@Assista
 
 - **Read only:** Read tools run automatically. Write tools are blocked.
 - **Ask to write:** Read tools run automatically. Before any write tool runs, `@Assistant` posts an Ask card so you can approve or decline the action.
-- **Allow writes:** Both read and write tools run automatically.
+- **Allow writes:** Where available, this permits automatic writes. When unified tool search is enabled, review each connector write separately. **Approve once** applies only to the displayed request. Choose **Cancel** to decline it.
 
 Expand a connector to inspect its discovered tools and toggle individual tools on or off. On the **Your built-in assistant** card, use the connector chips to attach or detach a connected service for `@Assistant`.
 
