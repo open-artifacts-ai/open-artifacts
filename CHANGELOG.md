@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.628.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.0...v0.628.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **viewer:** let an untouched Slides deck reload, hold Reload only for unsaved edits ([#5685](https://github.com/open-artifacts-ai/open-artifacts/issues/5685)) ([#5693](https://github.com/open-artifacts-ai/open-artifacts/issues/5693)) ([59f7b1d](https://github.com/open-artifacts-ai/open-artifacts/commit/59f7b1d028e75af346801ff58634171d96518e38))
+
 ## [0.628.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.627.0...v0.628.0) (2026-12-23)
 
 
