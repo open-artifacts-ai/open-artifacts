@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.630.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.629.0...v0.630.0) (2026-12-23)
+
+
+### Features
+
+* **inbox:** add query-scoped bulk triage and total matching count ([#5708](https://github.com/open-artifacts-ai/open-artifacts/issues/5708) Slice 1) ([#5713](https://github.com/open-artifacts-ai/open-artifacts/issues/5713)) ([686d5f5](https://github.com/open-artifacts-ai/open-artifacts/commit/686d5f51236a62007f47573bdcf9990e1efb8175))
+
 ## [0.629.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.3...v0.629.0) (2026-12-23)
 
 
