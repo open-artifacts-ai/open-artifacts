@@ -124,8 +124,11 @@ const TOKENS_PER_IMAGE = 10_000;
 /** Size messages, tool schemas or a response without a tokenizer. Rounds high. */
 export function estimateTokens(value: unknown): number {
   let images = 0;
-  const text = JSON.stringify(value, (key, part) => {
-    if (key !== "image" || typeof part !== "string") return part;
+  const text = JSON.stringify(value, function (key, part) {
+    // `this` holds the key. Only an image part's own data counts as a picture.
+    const holder = this as { type?: unknown } | null;
+    if (key !== "image" || typeof part !== "string" || holder?.type !== "image")
+      return part;
     images += 1;
     return undefined;
   });

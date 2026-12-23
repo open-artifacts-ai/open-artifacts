@@ -441,7 +441,10 @@ it.each([
     const data = await r.json<HostedAiAskResult>();
     expect(r.status, JSON.stringify(data)).toBe(200);
     expect(data.toolCalls).toEqual(pair);
-    expect(steps[0].tools?.map((t) => t.function.name).slice(-2)).toEqual(pair);
+    expect(steps[0].tools?.map((t) => t.function.name).slice(-3)).toEqual([
+      ...pair,
+      "read_scratch",
+    ]);
     expect(steps[0].messages[0].content).toContain(c.slug);
     expect(steps[0].messages[0].content).not.toContain("inputSchema");
     expect(steps[1].messages.at(-1)?.content).toContain("inputSchema");

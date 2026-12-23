@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { MCP_OFFLOAD_CLIFF_BYTES, utf8Bytes } from "../src/mcp/size-budget.js";
-import { DIFF_MAX_BYTES, FIND_MAX_BYTES } from "../src/services/page-text.js";
+import { DIFF_MAX_BYTES } from "../src/services/page-text.js";
+import { FIND_PAGE_CHARS } from "../src/services/text-window.js";
 import { api, login, runIndex } from "./helpers.js";
 import {
   APP,
@@ -515,7 +516,7 @@ describe.each(readers)("$name text payloads", ({ wire: clientWire }) => {
     expect(textPayload.content).toContain("# Release Board");
     expect(textPayload.content).not.toContain(".noise { display: none; }");
 
-    // find: 4 KB cap stays enforced in content[0].text JSON
+    // find: the page budget stays enforced in content[0].text JSON
     const found = await rawToolCall(
       patToken,
       "get_artifact",
@@ -525,13 +526,14 @@ describe.each(readers)("$name text payloads", ({ wire: clientWire }) => {
     const { summary, payload: findPayload } = parseContentPayload<{
       content: string;
       matches: number;
+      nextCursor?: string;
     }>(found);
     expect(findPayload).toEqual(found.structuredContent);
     expect(findPayload.matches).toBe(80);
-    expect(summary).toContain("index.html 80 matches:");
-    expect(utf8Bytes(findPayload.content)).toBeLessThanOrEqual(FIND_MAX_BYTES);
+    expect(summary).toContain("index.html 80 matches (more: pass cursor):");
+    expect(findPayload.content.length).toBeLessThanOrEqual(FIND_PAGE_CHARS);
     expect(findPayload.content).toContain("zephyr-match-token");
-    expect(findPayload.content).toContain("truncated at 4 KB");
+    expect(findPayload.nextCursor).toBeTruthy();
 
     for (const [find, label] of [
       ["absent-marker", "0 matches"],

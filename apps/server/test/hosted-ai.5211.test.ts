@@ -449,7 +449,8 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         HOSTED_AI_DEFAULT_REASONING_EFFORT,
       );
       expect(mock.calls[0]?.options).toEqual({
-        gateway: { id: "oa-prod-gateway" },
+        gateway: { id: "oa-prod-gateway", skipCache: true },
+        extraHeaders: { "x-session-affinity": expect.any(String) },
       });
 
       // Verify attributed reply exists in the thread.
@@ -1294,7 +1295,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         directEnv,
       );
       expect(rOk.status).toBe(200);
-      expect(mock.calls[0]?.options).toBeUndefined();
+      expect(mock.calls[0]?.options).not.toHaveProperty("gateway");
 
       // Unbound env.AI returns 503 ai_unavailable with zero Cloudflare/Workers AI/D1/R2 branding.
       const unboundEnv = envWith({

@@ -221,7 +221,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "MCP server instructions (copy)",
     statements: {
-      'SECTIONS [9084607cce62] export const SECTIONS = { formats: { title: "Formats"...': 8,
+      'SECTIONS [c6e76fc8ac39] export const SECTIONS = { formats: { title: "Formats"...': 8,
       "renderSections [7f7e2d58c198] export const renderSections = ( p: PlanText, heading:...": 3,
       "RUNTIME_DOC [497c6b736187] export function RUNTIME_DOC( plan: Plan, skillUrl?: s...": 1,
       "RUNTIME_DOC [020d24624aff] let s = memo.get(key);": 1,
@@ -310,7 +310,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      "TOOL_GUIDES [e26ce338aee4] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
+      "TOOL_GUIDES [47f1bf11f06f] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
       "guideFor [ba1469a7deeb] let text = TOOL_GUIDES[name];": 1,
       "guideFor [91facd1cf242] if (text === undefined) return descriptionFor(name, s...": 1,
       "guideFor [e90fdfedb30a] text = text.replace(r.from, r.to);": 2,
@@ -328,8 +328,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "tools [f6fba1b7ad11] return `${sep}${DOC_TOOL_OPEN}${section}${DOC_TOOL_CL...": 1,
       "tools [cdbae0068eae] return `${sep}${section}`;": 1,
       "ASKS_SECTION [450c55ba89ff] const ASKS_SECTION = `## Asks - Ephemeral subagents n...": 1,
-      "renderSkillTemplate [f98205097ac5] export function renderSkillTemplate(spaces = true): s...": 1,
-      'renderSkillTemplate [4c8914fd1241] return `--- name: ${T("name")} description: "Open Art...': 2,
+      "renderSkillTemplate [5ed20d0be3fb] export function renderSkillTemplate(spaces = true): s...": 1,
+      'renderSkillTemplate [269ad02d0274] return `--- name: ${T("name")} description: "Open Art...': 2,
       "renderSkillPartTemplate [3aaf78affdb6] export function renderSkillPartTemplate( part: SkillP...": 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [d9306316d2f2] return `${header("Tools")}## Tools tools/list leaves ...': 1,
@@ -343,10 +343,10 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_TEMPLATE [cb8176f02a54] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [852a47f264f3] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
-      "SKILL_PART_TEMPLATES [721ce84ca752] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [b26c5ce670a2] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_TEMPLATE [87536393c42b] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [055bc490baf5] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_PART_TEMPLATES [56b90ba81e55] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [18815101ded4] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
     },
   },
   "mcp/skill.ts": {
@@ -414,7 +414,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "MCP tool descriptions (copy)",
     statements: {
-      'TOOL_DEFS [3d40dfe8fc99] export const TOOL_DEFS = [ { name: "design_create", i...': 24,
+      'TOOL_DEFS [dbcb4426a397] export const TOOL_DEFS = [ { name: "design_create", i...': 24,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
       "defOf [7f77464ff60a] if (!d) throw new Error(`unknown tool ${name}`);": 1,
       "defOf [c3e4c2326b21] return d as Extract<ToolDef, { name: N }>;": 1,

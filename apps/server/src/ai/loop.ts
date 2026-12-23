@@ -83,7 +83,9 @@ import { isMove, previewMove } from "./move-preview.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
 import { proposeDesignUndo, proposeRestore } from "./restore.js";
+import { readScratchTool, TurnScratch } from "./scratch.js";
 import { proposeSignature } from "./signature.js";
+import { READ_SCRATCH } from "./tool-catalog.js";
 import {
   localTools,
   routeTool,
@@ -95,6 +97,7 @@ import {
   collectTurnImages,
   executeHostedAiTool,
   type HostedAiToolContext,
+  type HostedAiToolOutcome,
   type HostedAiToolSideEffects,
   serializeToolResult,
   statusForTool,
@@ -251,6 +254,7 @@ function isLocalRead(name: string): boolean {
   return (
     isWorkspaceRead(name) ||
     [
+      READ_SCRATCH,
       "get_artifact",
       "list_artifacts",
       "search_artifacts",
@@ -472,6 +476,8 @@ export async function runHostedAiTurn(
 
   // Metering: self-hosted runs with zero billing gate; hosted enforces meter pre-flight reserve.
   const turnId = newId();
+  // Not the turn's id, which the credit ledger ties to a member.
+  const sessionAffinity = newId();
   let meter: HostedAiMeter | null = null;
   let reservationId: string | null = null;
   let originalReserve = 0;
@@ -603,6 +609,15 @@ export async function runHostedAiTurn(
     }
   };
 
+  // #5664: where this turn keeps results too large for its prompt. It lives in
+  // the member's own object and ends with the turn.
+  const scratch =
+    env.ASSISTANT_AGENT && !peer
+      ? new TurnScratch(env, { userId: user.id, turnId })
+      : null;
+  const deliver = async (name: string, outcome: HostedAiToolOutcome) =>
+    scratch ? scratch.deliver(name, outcome) : serializeToolResult(outcome);
+
   const startedAt = now();
   const agentAttr = hostedAiAgentAttr(model);
 
@@ -711,7 +726,12 @@ export async function runHostedAiTurn(
     images.flush(messages, prompt);
     const available = peer
       ? []
-      : (catalog?.tools ?? [...localTools(ctx, flags), ...remote.tools]);
+      : [
+          ...(catalog?.tools ?? [...localTools(ctx, flags), ...remote.tools]),
+          // Offered from the first request: adding it later would change the
+          // cached prompt prefix.
+          ...(scratch ? [readScratchTool] : []),
+        ];
     const tools = draft
       ? [
           ...available.filter((t) => isLocalRead(t.function.name)),
@@ -757,7 +777,7 @@ export async function runHostedAiTurn(
     ) => {
       const inputTokens = nextRequestTokens();
       const sent = messages.length;
-      const res = await invoke({ messages, model, ...input });
+      const res = await invoke({ messages, model, sessionAffinity, ...input });
       modelInvoked = true;
       ledger = recordStep(ledger, res, {
         inputTokens,
@@ -933,12 +953,14 @@ export async function runHostedAiTurn(
 
         // Preserve the model's original call ID and name in the response.
         // Apply every policy below to the resolved action instead.
-        const route = catalog
-          ? await routeTool(ctx, catalog, agent, tc).catch(() => ({
-              kind: "reply" as const,
-              content: "Tool unavailable.",
-            }))
-          : null;
+        const own = scratch && tc.name === READ_SCRATCH;
+        const route =
+          catalog && !own
+            ? await routeTool(ctx, catalog, agent, tc).catch(() => ({
+                kind: "reply" as const,
+                content: "Tool unavailable.",
+              }))
+            : null;
         const action =
           route?.kind === "local"
             ? { name: route.name, arguments: route.args }
@@ -958,7 +980,9 @@ export async function runHostedAiTurn(
         let content: string;
         // Enforce the draft tool set even if a model invents a call. A
         // successful create ends the turn before any further side effects.
-        if (route?.kind === "reply") {
+        if (own) {
+          content = serializeToolResult(await scratch.read(tc.arguments));
+        } else if (route?.kind === "reply") {
           content = route.content;
         } else if (
           library &&
@@ -1003,7 +1027,7 @@ export async function runHostedAiTurn(
               hitCap = true;
               break;
             }
-            content = serializeToolResult(result);
+            content = await deliver(action.name, result);
           }
         } else if (action.name === LIST || action.name === CALL) {
           const parsed = z
@@ -1045,6 +1069,7 @@ export async function runHostedAiTurn(
                         : undefined,
                   }
                 : undefined,
+              scratch?.lend(),
             );
             if (result.approval) {
               await postConnectorApproval(ctx, result.approval);
@@ -1060,7 +1085,8 @@ export async function runHostedAiTurn(
             if (action.name === CALL && result.content) afterRead = true;
           }
         } else if (isInstanceConfigTool(action.name)) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeInstanceConfigTool(
               ctx,
               action.name,
@@ -1080,7 +1106,7 @@ export async function runHostedAiTurn(
             action.arguments,
           );
           if (outcome.ok && action.name.startsWith("github_")) afterRead = true;
-          content = serializeToolResult(outcome);
+          content = await deliver(action.name, outcome);
         } else if (
           afterRead &&
           !isLocalRead(action.name) &&
@@ -1095,24 +1121,28 @@ export async function runHostedAiTurn(
           route?.kind === "local" &&
           (action.name === "restore_version" || action.name === "design_undo")
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             action.name === "restore_version"
               ? await proposeRestore(ctx, action.arguments)
               : await proposeDesignUndo(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "forget_memory") {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await proposeForget(ctx, action.arguments),
           );
         } else if (
           route?.kind === "local" &&
           action.name === STAGE_MEMORY_PROPOSALS_TOOL
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeMemoryStage(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "save_memory") {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeMemorySave(ctx, action.arguments),
           );
         } else if (action.name === "publish_artifact") {
@@ -1126,13 +1156,15 @@ export async function runHostedAiTurn(
             outcome.output.error === "bad_request"
           )
             rejectedDecks++;
-          content = serializeToolResult(outcome);
+          content = await deliver(action.name, outcome);
         } else if (route?.kind === "local" && isAccessName(action.name)) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await proposeAccess(ctx, action.name, action.arguments),
           );
         } else if (route?.kind === "local" && isTrashOperation(action.name)) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await proposeTrash(ctx, action.name, action.arguments),
           );
         } else if (
@@ -1140,7 +1172,8 @@ export async function runHostedAiTurn(
           (action.name === "request_signatures" ||
             action.name === "withdraw_signature_request")
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await proposeSignature(ctx, action.name, action.arguments),
           );
         } else if (
@@ -1148,67 +1181,80 @@ export async function runHostedAiTurn(
           (action.name === "attach_artifact" ||
             action.name === "detach_artifact")
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await proposeAttachment(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&
           (action.name === "withdraw_ask" || action.name === "remove_ask_slot")
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await proposeAskChange(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&
           action.name === "artifact_data_delete"
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await proposeRecordRemoval(ctx, action.arguments),
           );
         } else if (
           route?.kind === "local" &&
           action.name === "artifact_data_set"
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await createRecord(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "design_create") {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeDesignCreate(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "edit_doc") {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeDocEdit(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "add_comment") {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeAddComment(ctx, action.arguments, opts.triggerId),
           );
         } else if (route?.kind === "local" && isCommentTool(action.name)) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeCommentTool(ctx, action.name, action.arguments),
           );
         } else if (
           route?.kind === "local" &&
           action.name === "bus_role_propose"
         ) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await requestBusRole(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && isMove(action.name)) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await previewMove(ctx, action.name, action.arguments),
           );
         } else if (route?.kind === "local" && action.name === "set_status") {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeBusStatus(ctx, action.arguments),
           );
         } else if (route?.kind === "local" && isBusRead(action.name)) {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeBusRead(ctx, action.name, action.arguments),
           );
         } else {
-          content = serializeToolResult(
+          content = await deliver(
+            action.name,
             await executeHostedAiTool(ctx, action.name, action.arguments),
           );
         }
@@ -1451,5 +1497,7 @@ export async function runHostedAiTurn(
       }
     }
     throw err;
+  } finally {
+    await scratch?.end();
   }
 }

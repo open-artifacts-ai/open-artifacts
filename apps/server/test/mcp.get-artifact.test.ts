@@ -150,7 +150,8 @@ describe("get_artifact view, find, and sinceVersion (#3165)", () => {
       }),
     );
     expect(comboRes.matches).toBe(findRes.matches);
-    expect(comboRes.content).toBe(findRes.content);
+    expect(findRes.content).toContain("<h2>Quasar Telemetry</h2>");
+    expect(comboRes.content).toContain("## Quasar Telemetry");
 
     // 3. sinceVersion: publish v2 with a text change, and v3 with CSS-only change.
     const htmlV2 = buildStatusPageHtml({ billingStatus: "Resolved" });
@@ -260,7 +261,7 @@ describe("get_artifact view, find, and sinceVersion (#3165)", () => {
     expect(res.status).toBe(200);
     const skill = await res.text();
     expect(skill).toContain(
-      'Unless editing HTML, pass `view: "text"`, `find: "<words>"`, or `sinceVersion: n`.',
+      'To edit, `find: "<words>"`; to read, `view: "text"` or `sinceVersion: n`.',
     );
   });
 });

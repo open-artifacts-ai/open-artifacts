@@ -89,12 +89,17 @@ type Path = "direct" | "sdk";
 /** The sdk path crosses the real provider adapter, as in production. */
 function turn(
   AI: Ai,
-  opts: Partial<HostedAiTurnOptions> & { hosted?: boolean; path?: Path } = {},
+  opts: Partial<HostedAiTurnOptions> & {
+    hosted?: boolean;
+    path?: Path;
+    AI_GATEWAY_ID?: string;
+  } = {},
 ) {
-  const { hosted = false, path = "direct", ...rest } = opts;
+  const { hosted = false, path = "direct", AI_GATEWAY_ID, ...rest } = opts;
   const local = {
     ...env,
     AI,
+    AI_GATEWAY_ID,
     HOSTED: hosted ? "1" : undefined,
     FLAG_OVERRIDES: `agents.hosted_ai=true,ai.connectors=${path === "sdk"}`,
   } as Env;
@@ -369,6 +374,31 @@ describe("settlement", () => {
     expect(await meter.fundedMicroUsd(reservationId)).toBe(0);
   });
 
+  it("funds only a hold that settlement would still charge", async () => {
+    const meter = createHostedAiMeter(hosted);
+    const reserve = async () => {
+      const input = { userId: user.id, scopeId: scope() };
+      const { reservationId } = await meter.reserveTurn(input);
+      return reservationId;
+    };
+    const setState = (id: string | null, state: string) =>
+      env.DB.prepare(
+        "UPDATE ai_credit_reservations SET state = ?1 WHERE id = ?2",
+      )
+        .bind(state, id)
+        .run();
+    const held = await reserve();
+    expect(await meter.fundedMicroUsd(held)).toBe(50_000);
+    await setState(held, "expired");
+    expect(await meter.fundedMicroUsd(held)).toBeGreaterThan(0);
+    const released = await reserve();
+    await meter.releaseTurn(released);
+    expect(await meter.fundedMicroUsd(released)).toBe(0);
+    const settled = await reserve();
+    await setState(settled, "settled");
+    expect(await meter.fundedMicroUsd(settled)).toBe(0);
+  });
+
   it("has no funding limit without billing and none left for an unknown hold", async () => {
     const own = createHostedAiMeter({ ...env, HOSTED: undefined } as Env);
     expect(await own.fundedMicroUsd("any")).toBeNull();
@@ -420,6 +450,53 @@ describe("settlement", () => {
       usage: { inputTokens: 50_000, cachedInputTokens: 49_000 },
     });
     expect(releaseTurn).not.toHaveBeenCalled();
+  });
+});
+
+describe("provider prompt cache", () => {
+  type Options = {
+    gateway?: { id: string; skipCache?: boolean };
+    extraHeaders?: Record<string, string>;
+  };
+  /** The run options of every step of one two-step turn. */
+  async function optionsOf(path: Path, AI_GATEWAY_ID?: string) {
+    const options: Options[] = [];
+    const { AI } = scripted([reply]);
+    const run = AI.run.bind(AI) as (...args: unknown[]) => Promise<unknown>;
+    const spied = {
+      run: (model: string, input: object, opts: Options) => {
+        options.push(opts);
+        return run(model, input);
+      },
+    } as unknown as Ai;
+    await turn(spied, { path, AI_GATEWAY_ID });
+    expect(options).toHaveLength(2);
+    return options;
+  }
+
+  it.each(["direct", "sdk"] as const)(
+    "keeps one opaque session per turn on the %s path and never a stored response",
+    async (path) => {
+      const [first, second] = await optionsOf(path, "gw");
+      expect(first).toMatchObject({ gateway: { id: "gw", skipCache: true } });
+      expect(second).toEqual(first);
+      const session = first.extraHeaders?.["x-session-affinity"];
+      expect(session).toMatch(/^[A-Za-z0-9]{16}$/);
+      expect(user.id).not.toBe(session);
+      const [other] = await optionsOf(path, "gw");
+      expect(other.extraHeaders?.["x-session-affinity"]).not.toBe(session);
+    },
+  );
+
+  it("sends the same options on both paths, with and without a gateway", async () => {
+    for (const gateway of ["gw", undefined]) {
+      const [direct] = await optionsOf("direct", gateway);
+      const [sdk] = await optionsOf("sdk", gateway);
+      const session = { "x-session-affinity": expect.any(String) };
+      expect(sdk).toEqual({ ...direct, extraHeaders: session });
+      expect(direct.extraHeaders).toEqual(session);
+      expect(direct.gateway?.id).toBe(gateway);
+    }
   });
 });
 
@@ -485,4 +562,22 @@ describe("provider adapters", () => {
       expect(res.cacheUnreported).toBe(cacheUnreported);
     },
   );
+
+  it("names the turn's session to a provider that takes one", async () => {
+    const sent: { body: string; headers: Record<string, string> }[] = [];
+    const gateway = () => ({
+      run: async (entries: { query: unknown; headers: object }[]) => {
+        for (const { query, headers } of entries)
+          sent.push({ body: JSON.stringify(query), headers: { ...headers } });
+        return Response.json(openai());
+      },
+    });
+    await generateStep(
+      { ...env, AI: { gateway }, AI_GATEWAY_ID: "test" } as unknown as Env,
+      { ...input("gpt-6-luna"), sessionAffinity: "turn-session" },
+    );
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0].body).prompt_cache_key).toBe("turn-session");
+    expect(sent[0].headers["cf-aig-skip-cache"]).toBe("true");
+  });
 });

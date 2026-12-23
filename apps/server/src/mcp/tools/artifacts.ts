@@ -70,11 +70,7 @@ import {
   trashFolder,
 } from "../../services/folders.js";
 import { withImportKeys } from "../../services/import-keys.js";
-import {
-  findInText,
-  htmlToText,
-  unifiedDiff,
-} from "../../services/page-text.js";
+import { htmlToText, unifiedDiff } from "../../services/page-text.js";
 import { mintPdfExport } from "../../services/pdf-export.js";
 import { search } from "../../services/search.js";
 import {
@@ -83,6 +79,13 @@ import {
   putShare,
 } from "../../services/shares.js";
 import { publishableSpaces, spacesOn } from "../../services/spaces.js";
+import {
+  checkSliceArgs,
+  INLINE_TEXT_BYTES,
+  notSliceable,
+  sliceText,
+  wantsSlice,
+} from "../../services/text-window.js";
 import { captureDesignBoard } from "../../services/thumbs.js";
 import { appendUploadChunk } from "../../services/upload-chunks.js";
 import { createUpload } from "../../services/uploads.js";
@@ -99,9 +102,6 @@ import {
 } from "../size-budget.js";
 import { DESIGN_APPLY_RESULT, toolConfig } from "../tool-defs.js";
 import { openComments } from "./comments.js";
-
-/** get_artifact inlines text files up to this size. */
-export const INLINE_TEXT_BYTES = 1024 * 1024;
 
 const TEXT_TYPE =
   /^(text\/|application\/(json|javascript|ecmascript|xml|x-yaml|yaml|toml|x-sh|sql|graphql)\b|image\/svg\+xml\b|[a-z]+\/[\w.-]+\+(json|xml)\b)/i;
@@ -494,19 +494,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("get_artifact", toolConfig("get_artifact", sp), (input) =>
     guard(async () => {
-      // #3165: sinceVersion cannot combine with find or view.
-      if (input.sinceVersion !== undefined) {
-        if (input.find !== undefined)
-          throw new ApiError(
-            "bad_request",
-            "sinceVersion cannot be combined with find",
-          );
-        if (input.view !== undefined)
-          throw new ApiError(
-            "bad_request",
-            "sinceVersion cannot be combined with view",
-          );
-      }
+      const slicing = wantsSlice(input);
+      // #3165: sinceVersion returns a whole diff, never a view or a slice.
+      if (
+        input.sinceVersion !== undefined &&
+        (slicing || input.view !== undefined)
+      )
+        throw new ApiError(
+          "bad_request",
+          "sinceVersion cannot be combined with view, find, cursor, startLine, maxLines or offset",
+        );
+      checkSliceArgs(input, input.includeContent);
       const proof = await authorizePage(env, caller, input.id, "view");
       const artifact = await getSummary(env, proof);
       const v = input.version ?? artifact.currentVersion;
@@ -566,7 +564,8 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           }
         }
         const html = file ? isHtmlType(file.contentType) : false;
-        // #3165: optional text view, block find, or unified diff from sinceVersion.
+        // #3165: unified diff from sinceVersion. #5664: otherwise the whole
+        // text, one window of it or one page of matches.
         if (input.sinceVersion !== undefined) {
           const [prevVersion] = await listVersions(
             env,
@@ -601,16 +600,21 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           out.content =
             unifiedDiff(prevText, curText, input.sinceVersion, v) ||
             `No text changes from v${input.sinceVersion} to v${v}.`;
-        } else if (input.find !== undefined) {
-          const text = html ? htmlToText(raw) : raw;
-          const found = findInText(text, input.find);
-          out.content = found.content;
-          out.matches = found.matches;
-        } else if (input.view === "text") {
-          out.content = html ? htmlToText(raw) : raw;
         } else {
-          out.content = raw;
+          Object.assign(
+            out,
+            await sliceText(
+              html && input.view === "text" ? htmlToText(raw) : raw,
+              { id: input.id, version: v, path },
+              input,
+            ),
+          );
         }
+      } else if (
+        slicing &&
+        !(assistantRead && out.version.format === "image")
+      ) {
+        throw notSliceable();
       } else if (!assistantRead) {
         out.downloadUrl = await downloadUrl(
           env,
@@ -628,14 +632,18 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             ? `${path} diff v${input.sinceVersion}..v${v}`
             : input.find !== undefined
               ? `${path} ${plural(out.matches ?? 0, "match", "matches")}`
-              : input.view === "text"
-                ? `${path} text inline`
-                : `${path} inline`
+              : `${path} ${
+                  out.window
+                    ? `lines ${out.window.startLine}-${out.window.endLine} of ${out.window.totalLines}`
+                    : input.view === "text"
+                      ? "text inline"
+                      : "inline"
+                }`
           : assistantRead
             ? `${path} metadata`
             : `${path} at downloadUrl (10 min)`;
       return ok(
-        `"${artifact.title}" ${artifact.format} v${v}, ${what}: ${viewUrl(env, artifact.id)}`,
+        `"${artifact.title}" ${artifact.format} v${v}, ${what}${more(out.nextCursor ?? null)}: ${viewUrl(env, artifact.id)}`,
         out,
       );
     }),

@@ -324,8 +324,8 @@ it("bounds the encoded configuration preview and keeps its closing tag", async (
   try {
     const result = await execute(ctx, inspect, { section: "members" }, options);
     expect(result.ok).toBe(true);
-    expect(JSON.stringify(result).length).toBeLessThanOrEqual(24000);
     const message = serializeToolResult(result);
+    expect(message.length).toBeLessThanOrEqual(24000);
     expect(JSON.parse(message).output.content).toMatch(
       /\[truncated\]\n<\/untrusted_content>$/,
     );

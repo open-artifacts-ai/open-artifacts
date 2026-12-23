@@ -126,16 +126,32 @@ export function connectorTools(
   return { lines, tools };
 }
 
-export function untrusted(value: unknown) {
+export function untrusted(value: unknown, maxBytes = 15950) {
   const text = JSON.stringify(value ?? null)
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e");
   const bytes = new TextEncoder().encode(text);
   return (
     "<untrusted_content>" +
-    new TextDecoder().decode(bytes.subarray(0, 15950)) +
+    new TextDecoder().decode(bytes.subarray(0, maxBytes)) +
     "</untrusted_content>"
   );
+}
+
+/** A remote result as text to page through: its own words, or indented JSON. */
+export function remoteText(output: unknown) {
+  const { content, structuredContent } = (output ?? {}) as {
+    content?: { type?: unknown; text?: unknown }[];
+    structuredContent?: unknown;
+  };
+  if (
+    structuredContent === undefined &&
+    Array.isArray(content) &&
+    content.length &&
+    content.every((c) => c?.type === "text" && typeof c.text === "string")
+  )
+    return content.map((c) => c.text).join("\n");
+  return JSON.stringify(output ?? null, null, 2);
 }
 
 /** What the model sees of its limits. Each pair is used and allowed. Context

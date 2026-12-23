@@ -2,6 +2,7 @@ import {
   DOC_ENTRY,
   EditDocBodySchema,
   FormatSchema,
+  GetArtifactInputSchema,
   type HostedAiStatusPhase,
   IdSchema,
   type ListQuery,
@@ -22,6 +23,7 @@ import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { docToolInput } from "../mcp/doc-input.js";
 import { memoryTargets } from "../mcp/memory-guard.js";
+import { toWireSchema } from "../mcp/wire-schema.js";
 import {
   authorizePage,
   type RequestCaller,
@@ -56,6 +58,14 @@ import {
 } from "../services/memory.js";
 import { htmlToText } from "../services/page-text.js";
 import { search } from "../services/search.js";
+import {
+  checkSliceArgs,
+  INLINE_TEXT_BYTES,
+  notSliceable,
+  sliceText,
+  type TextSlice,
+  wantsSlice,
+} from "../services/text-window.js";
 import { assistant } from "./assistant-stub.js";
 import { EntryPatch, revisionAuthor } from "./authoring.js";
 import { BusSend, MAX_BUS_SENDS, sendParameters } from "./bus.js";
@@ -154,6 +164,10 @@ export type HostedAiToolContext = {
 export type HostedAiToolOutcome = {
   ok: boolean;
   output: Record<string, unknown> & { image?: ImageResult };
+  /** Already one bounded window (#5664), so it is never cut again. */
+  windowed?: true;
+  /** The whole result, when `output.content` holds only the start of it. */
+  full?: { source: string; data: unknown };
 };
 
 /** Maps each allowed tool to a user-facing live status phase and label. */
@@ -189,6 +203,8 @@ export function statusForTool(toolName: string): {
       return { phase: "searching_memory", label: "Searching memory..." };
     case "save_memory":
       return { phase: "searching_memory", label: "Saving to memory..." };
+    case "read_scratch":
+      return { phase: "thinking", label: "Reading saved results..." };
     case "get_artifact":
     case "get_comment_picture":
     case "list_comments":
@@ -220,19 +236,45 @@ export function wrapUntrustedContent(source: string, text: string): string {
 }
 
 /** Track clipping after escaping. A preview cannot authorize a later edit. */
-export function frameUntrustedContent(source: string, text: string) {
+export function frameUntrustedContent(
+  source: string,
+  text: string,
+  limit = MAX_TOOL_CONTENT_CHARS,
+) {
   // A later cut can remove a suffix and turn a prefix into a delimiter.
   const neutralized = text
     .replace(/<\/untrusted_content/gi, "&lt;/untrusted_content")
     .replace(/<untrusted_content/gi, "&lt;untrusted_content");
-  const clipped = neutralized.length > MAX_TOOL_CONTENT_CHARS;
-  const body = clipped
-    ? truncatedToolText(neutralized, MAX_TOOL_CONTENT_CHARS)
-    : neutralized;
+  const clipped = neutralized.length > limit;
+  const body = clipped ? truncatedToolText(neutralized, limit) : neutralized;
   const safeSource = source.replace(/["<>]/g, "");
   return {
     clipped,
     content: `<untrusted_content source="${safeSource}">\n${body}\n</untrusted_content>`,
+  };
+}
+
+/** One slice of a text (#5664) as tool output, with all of its text framed. */
+export function framedSlice(
+  source: string,
+  { content, search, ...rest }: Partial<TextSlice>,
+) {
+  const frame = (text: string) =>
+    frameUntrustedContent(source, text, Number.POSITIVE_INFINITY).content;
+  if (!search)
+    return {
+      ...rest,
+      ...(content === undefined ? {} : { content: frame(content) }),
+    };
+  // The hits carry the text of a search, each with its own position.
+  const { view, hasMore, hits } = search;
+  return {
+    ...rest,
+    search: {
+      view,
+      hasMore,
+      hits: hits.map((h) => ({ ...h, content: frame(h.content) })),
+    },
   };
 }
 
@@ -251,11 +293,12 @@ export function framedToolResult(
   for (;;) {
     const body =
       end === source.length ? source : truncatedToolText(source, end);
-    const outcome = {
-      ok: true,
-      output: { content: wrapUntrustedContent(toolName, body), ...metadata },
-    };
-    if (JSON.stringify(outcome).length <= MAX_TOOL_RESULT_CHARS) return outcome;
+    const { content, clipped } = frameUntrustedContent(toolName, body);
+    const outcome = { ok: true, output: { content, ...metadata } };
+    if (JSON.stringify(outcome).length <= MAX_TOOL_RESULT_CHARS)
+      return clipped || end < source.length
+        ? { ...outcome, full: { source: toolName, data } }
+        : outcome;
     if (!end) throw new ApiError("bad_request", "Result too large.");
     end = Math.floor(end * 0.75);
   }
@@ -266,6 +309,20 @@ const { $schema: _docSchema, ...docParameters } = z.toJSONSchema(docToolInput, {
   target: "draft-7",
   io: "input",
 });
+const GetArtifactArgs = GetArtifactInputSchema.omit({
+  activity: true,
+  sinceVersion: true,
+});
+const { $schema: _readSchema, ...readParameters } = z.toJSONSchema(
+  GetArtifactArgs,
+  { target: "draft-7", io: "input" },
+);
+const getArtifactParameters = toWireSchema(readParameters) as Record<
+  string,
+  unknown
+>;
+export const GET_ARTIFACT_SUMMARY =
+  "Read a page's metadata and its text or image content under the invoking user's permissions. Text is the exact source, up to 32 KB at a time: pass nextCursor back as cursor, or start at a startLine or offset. To edit part of a page, use find: it returns exact snippets with line numbers to use as edits. view: \"text\" strips HTML to prose.";
 export function hostedAiToolDefinitions(
   bus = true,
   mentionKey?: string,
@@ -315,34 +372,8 @@ export function hostedAiToolDefinitions(
       type: "function",
       function: {
         name: "get_artifact",
-        description:
-          "Read a page's metadata, text or image content under the invoking user's permissions.",
-        parameters: {
-          type: "object",
-          properties: {
-            id: { type: "string", description: "Page ID." },
-            version: {
-              type: "integer",
-              minimum: 1,
-              description: "Optional revision number (defaults to latest).",
-            },
-            path: {
-              type: "string",
-              description: "Optional file path inside the bundle.",
-            },
-            includeContent: {
-              type: "boolean",
-              description: "Include inline text content (default true).",
-            },
-            view: {
-              type: "string",
-              enum: ["raw", "text"],
-              description: "Use 'text' to extract readable text from HTML.",
-            },
-          },
-          required: ["id"],
-          additionalProperties: false,
-        },
+        description: GET_ARTIFACT_SUMMARY,
+        parameters: getArtifactParameters,
       },
     },
     {
@@ -563,14 +594,6 @@ export function hostedAiToolDefinitions(
     },
   ];
 }
-
-const GetArtifactArgs = z.strictObject({
-  id: IdSchema,
-  version: z.number().int().min(1).optional(),
-  path: z.string().min(1).max(256).optional(),
-  includeContent: z.boolean().optional(),
-  view: z.enum(["raw", "text"]).optional(),
-});
 
 const ListArtifactsArgs = z.strictObject({
   limit: z.number().int().min(1).max(50).optional(),
@@ -870,6 +893,7 @@ export async function executeHostedAiTool(
       }
       case "get_artifact": {
         const input = GetArtifactArgs.parse(rawArgs);
+        checkSliceArgs(input, input.includeContent);
         const proof = await authorizePage(
           ctx.env,
           ctx.caller,
@@ -884,9 +908,9 @@ export async function executeHostedAiTool(
         }
         const path = input.path ?? ver.entry;
         const file = ver.files.find((f) => f.path === path);
-        let content: string | undefined;
+        let slice: Partial<TextSlice> = {};
         let image: ImageResult | undefined;
-        if (input.includeContent !== false && file && ver.format === "image") {
+        if (input.includeContent && file && ver.format === "image") {
           image = await ctx.images.attach(
             `page ${input.id} version ${v}`,
             file.contentType,
@@ -907,30 +931,34 @@ export async function executeHostedAiTool(
             },
             () => recheck(ctx.env, input.id, ctx.caller),
           );
-        } else if (input.includeContent !== false && file) {
-          if (
+        } else if (input.includeContent && file) {
+          let text =
             page.format === "doc" &&
             v === page.currentVersion &&
             path === DOC_ENTRY
-          ) {
-            const live = await readLiveDocText(ctx.env, proof);
-            if (live !== null) {
-              content = wrapUntrustedContent(`doc:${page.id}`, live);
-            }
-          }
-          if (content === undefined && TEXT_TYPE.test(file.contentType)) {
-            const rawText = await (
+              ? await readLiveDocText(ctx.env, proof)
+              : null;
+          if (
+            text === null &&
+            TEXT_TYPE.test(file.contentType) &&
+            file.size <= INLINE_TEXT_BYTES
+          )
+            text = await (
               await readVersionFile(ctx.env, ctx.caller, input.id, v, path)
             ).body.text();
-            const text =
+          if (text !== null)
+            slice = await sliceText(
               input.view === "text" && HTML_TYPE.test(file.contentType)
-                ? htmlToText(rawText)
-                : rawText;
-            content = wrapUntrustedContent(`page:${page.id}/${path}`, text);
-          }
+                ? htmlToText(text)
+                : text,
+              { id: input.id, version: v, path },
+              input,
+            );
+          else if (wantsSlice(input)) throw notSliceable();
         }
         return {
           ok: true,
+          windowed: true,
           output: {
             id: page.id,
             title: wrapUntrustedContent(`page_title:${page.id}`, page.title),
@@ -948,7 +976,12 @@ export async function executeHostedAiTool(
             filesTruncated: ver.files.length > 20,
             visibility: page.visibility,
             url: appOrigin(ctx.env) + viewerPath(page.id),
-            ...(content !== undefined ? { content } : {}),
+            ...framedSlice(
+              page.format === "doc" && path === DOC_ENTRY
+                ? `doc:${page.id}`
+                : `page:${page.id}/${path}`,
+              slice,
+            ),
           },
         };
       }
@@ -1492,8 +1525,8 @@ export async function executeHostedAiTool(
 
 /** Serializes a tool result into a bounded JSON string safe for model tool messages. */
 export function serializeToolResult(outcome: HostedAiToolOutcome): string {
-  const json = JSON.stringify(outcome);
-  if (json.length <= MAX_TOOL_RESULT_CHARS) return json;
+  const json = JSON.stringify({ ok: outcome.ok, output: outcome.output });
+  if (outcome.windowed || json.length <= MAX_TOOL_RESULT_CHARS) return json;
   // Structured results may contain many separate trust frames. Neutralize
   // those inside a single complete preview, and measure after JSON escaping.
   const cursor = outcome.output.nextCursor;

@@ -2589,18 +2589,35 @@ export type Usage = z.infer<typeof UsageSchema>;
 
 // ---- MCP tool inputs/results ----
 
-export const GetArtifactInputSchema = z.strictObject({
-  id: IdSchema,
-  version: z.number().int().min(1).optional(),
-  path: z.string().optional(),
-  includeContent: z.boolean().default(true),
-  activity: z.string().max(PRESENCE_ACTIVITY_MAX).optional(),
-  // #3165: text view, search, and diff options for get_artifact.
-  view: z
-    .enum(["text"])
+/** One 32 KB window or one page of matches of a text (#5664). Shared by get_artifact and the Assistant's read_scratch. */
+export const TextSliceInputShape = {
+  startLine: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe("First line to read, from 1."),
+  maxLines: z
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("Most lines to return in one window."),
+  offset: z
+    .number()
+    .int()
+    .min(0)
     .optional()
     .describe(
-      'Set to "text" to read an HTML page as plain text without CSS or markup.',
+      "Character offset to read from, instead of startLine. For files with very long lines.",
+    ),
+  cursor: z
+    .string()
+    .max(512)
+    .optional()
+    .describe(
+      "nextCursor from the previous result. Repeat the other arguments except startLine and offset.",
     ),
   find: z
     .string()
@@ -2609,8 +2626,24 @@ export const GetArtifactInputSchema = z.strictObject({
     .max(500)
     .optional()
     .describe(
-      "Return only matching text blocks (case-insensitive) with context, capped at 4 KB.",
+      "Return only matches (case-insensitive), as exact snippets with line numbers and offsets. Continue with cursor.",
     ),
+};
+
+export const GetArtifactInputSchema = z.strictObject({
+  id: IdSchema,
+  version: z.number().int().min(1).optional(),
+  path: z.string().optional(),
+  includeContent: z.boolean().default(true),
+  activity: z.string().max(PRESENCE_ACTIVITY_MAX).optional(),
+  // #3165, #5664: view, window, search and diff options for get_artifact.
+  view: z
+    .enum(["raw", "text"])
+    .optional()
+    .describe(
+      'Default "raw": the exact source, also for find on HTML. "text" strips HTML to readable prose.',
+    ),
+  ...TextSliceInputShape,
   sinceVersion: z
     .number()
     .int()
@@ -2863,12 +2896,55 @@ export type ArtifactDataDeleteInput = z.infer<
   typeof ArtifactDataDeleteInputSchema
 >;
 
+/** Where a windowed `content` sits in the whole text (#5664). Lines count from 1, offsets are UTF-16 characters from 0, `endOffset` is exclusive. */
+export const TextWindowSchema = z.object({
+  /** "chars" when the window starts or ends inside a line. */
+  mode: z.enum(["lines", "chars"]),
+  view: z.enum(["raw", "text"]),
+  startLine: z.number().int(),
+  endLine: z.number().int(),
+  totalLines: z.number().int(),
+  startOffset: z.number().int(),
+  endOffset: z.number().int(),
+  totalChars: z.number().int(),
+  truncated: z.boolean(),
+  hasMore: z.boolean(),
+});
+export type TextWindow = z.infer<typeof TextWindowSchema>;
+
+/** One page of `find` matches (#5664). Each hit's `content` is the exact text at its offsets. */
+export const TextSearchSchema = z.object({
+  view: z.enum(["raw", "text"]),
+  query: z.string(),
+  hasMore: z.boolean(),
+  hits: z.array(
+    z.object({
+      /** Index of the hit's first match among all matches, from 0. */
+      matchIndex: z.number().int(),
+      /** Matches this hit covers: nearby ones share their context. */
+      matches: z.number().int(),
+      /** Line of the first match. */
+      line: z.number().int(),
+      startLine: z.number().int(),
+      endLine: z.number().int(),
+      startOffset: z.number().int(),
+      endOffset: z.number().int(),
+      content: z.string(),
+    }),
+  ),
+});
+export type TextSearch = z.infer<typeof TextSearchSchema>;
+
 export const GetArtifactResultSchema = z.object({
   artifact: ArtifactSummarySchema,
   version: VersionInfoSchema,
   content: z.string().optional(),
   downloadUrl: z.string().optional(),
   matches: z.number().int().min(0).optional(),
+  returnedMatches: z.number().int().min(0).optional(),
+  search: TextSearchSchema.optional(),
+  window: TextWindowSchema.optional(),
+  nextCursor: z.string().optional(),
   /** #4363: the page's attachments as the caller may see them (while `artifacts.attachments` is on). */
   attachments: z.array(AttachmentItemSchema).optional(),
 });

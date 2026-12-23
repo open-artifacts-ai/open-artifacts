@@ -1373,7 +1373,7 @@ export function createHostedAiMeter(
     ): Promise<number | null> {
       if (!billingOn(env) || !reservationId) return null;
       const reservation = await env.DB.prepare(
-        "SELECT member_limit_micro_usd FROM ai_credit_reservations WHERE id = ?1",
+        "SELECT member_limit_micro_usd FROM ai_credit_reservations WHERE id = ?1 AND state IN ('active', 'expired')",
       )
         .bind(reservationId)
         .first<{ member_limit_micro_usd: number | null }>();
