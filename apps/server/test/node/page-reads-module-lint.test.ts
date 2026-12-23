@@ -53,6 +53,7 @@ const API = [
   "reconcileTenantRecall",
   "embedUserWords",
   "tenantStores",
+  "titleIsOwn",
   "transferDoSnapshot",
   "enqueueXShare",
   "serveXShare",

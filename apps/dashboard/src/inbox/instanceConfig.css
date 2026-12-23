@@ -346,10 +346,11 @@
     bottom: 0;
     left: 0;
     right: 0;
-    transform: none;
+    /* Only the variables: DialogContent's own translate reads them. The CSS
+       minifier folds transform + translate into one transform, which then
+       adds to that translate and pushes the dialog off a phone. */
     --tw-translate-x: 0px;
     --tw-translate-y: 0px;
-    translate: 0px 0px;
     width: 100%;
     max-width: 100%;
     border-radius: 15px 15px 0 0;
@@ -361,10 +362,8 @@
     bottom: auto;
     left: 50%;
     right: auto;
-    transform: none;
     --tw-translate-x: -50%;
     --tw-translate-y: -50%;
-    translate: -50% -50%;
     width: calc(100vw - 28px);
     max-width: calc(100vw - 28px);
     border-radius: 8px;

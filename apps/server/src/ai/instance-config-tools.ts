@@ -65,6 +65,22 @@ export function instanceConfigToolDefinitions(
   });
 }
 
+/** Sections that hold only the caller's own values and fixed settings. */
+const OWN_SECTIONS: ReadonlySet<unknown> = new Set([
+  "profile",
+  "assistant",
+  "connectors",
+  "sharing",
+  "billing",
+]);
+
+/** The other sections return names and text that other people wrote. */
+export const readsOthersConfig = (
+  name: string,
+  args: Record<string, unknown>,
+): boolean =>
+  name === "inspect_instance_config" && !OWN_SECTIONS.has(args.section);
+
 /** Execute one OA Instance Config tool from @Assistant using the exact shared service handlers. */
 export async function executeInstanceConfigTool(
   ctx: HostedAiToolContext,

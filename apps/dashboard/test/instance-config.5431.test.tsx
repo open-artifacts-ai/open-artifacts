@@ -557,11 +557,14 @@ describe("InstanceConfigAskCard (Passkey SystemAsk)", () => {
         screen.getByText("Declined. No change was made."),
       ).toBeInTheDocument();
     });
-    expect(spy).toHaveBeenCalledWith({ queryKey: inboxKey });
-    expect(spy).toHaveBeenCalledWith({ queryKey: inboxSearchKeys.lists() });
-    expect(spy).toHaveBeenCalledWith({
-      queryKey: inboxSearchKeys.allFacets(),
-    });
+    // Marked stale without a refetch, which would remove the card before its
+    // receipt is read.
+    for (const queryKey of [
+      inboxKey,
+      inboxSearchKeys.lists(),
+      inboxSearchKeys.allFacets(),
+    ])
+      expect(spy).toHaveBeenCalledWith({ queryKey, refetchType: "none" });
     expect(spy).toHaveBeenCalledWith({ queryKey: qk.me, exact: true });
   });
 

@@ -24,6 +24,7 @@ import {
   viewBusReachProposal,
 } from "./bus.js";
 import { applyInstanceConfigOperation } from "./instance-config-apply.js";
+import { assertConfigCurrent } from "./instance-config-diff.js";
 import {
   decideStreamKeyRequest,
   REQUEST_TTL_MS,
@@ -67,6 +68,8 @@ export type SystemContext = {
    * secret only lives for the original form POST; never persist or return it. */
   roleSecret?: string;
   deferred?: boolean;
+  /** The verified Workspace domain of the approving login (#2520). */
+  sessionHd?: string | null;
 };
 
 /** The domain record can outlive a worker which committed the mutation
@@ -204,29 +207,10 @@ const configChange: Handler<
   if (pick === e.cancelOptionId) {
     return { rejected: true, operation: e.payload.operation };
   }
+  // Access first, then the one before/after pair the approval covers.
+  await assertConfigCurrent(env, c.user, e.payload);
   if (e.payload.connectorOp) {
     const op = e.payload.connectorOp;
-    const flags = await runtimeFlags(env, c.user, undefined, {
-      allowStale: false,
-    });
-    if (!flags[AI_CONNECTORS_FLAG]) {
-      throw new ApiError(
-        "not_found",
-        "Connectors are not enabled on this instance.",
-      );
-    }
-    const caller = callerOf(c.user);
-    if (
-      !orgCan(c.user, "mcp.connect", {
-        cap: capOfCaller(caller),
-        suspended: suspendedMember(c.user),
-      })
-    ) {
-      throw new ApiError(
-        "forbidden",
-        "You do not have permission to manage connectors.",
-      );
-    }
     if (!env.ASSISTANT_AGENT) {
       throw new ApiError(
         "ai_unavailable",
@@ -286,6 +270,8 @@ const configChange: Handler<
     e.payload.operation,
     e.payload.targetId,
     e.payload.patch,
+    undefined,
+    c.sessionHd,
   );
   return { applied: true, operation: e.payload.operation, result: applied };
 };
