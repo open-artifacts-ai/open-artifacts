@@ -2696,6 +2696,8 @@ function Viewer({
     freshUrl,
   ]);
   inlineReloadRef.current = (targetVersion?: number) => {
+    // Someone else's version replaces this one: nothing done here may land on it.
+    if (slides) slideObjectsRef.current?.discarded(null, null);
     setInlineSessionVer(null);
     setSlidesFrameTarget(null);
     lastLoadedSlidesFrameRevRef.current = 0;

@@ -102,6 +102,12 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
   const [steps, setSteps] = useState(0);
   /** Changes on the slide whose text could not be saved yet: written right after it. */
   const held = useRef<(() => boolean)[]>([]);
+  /** Goes up when the slide the waiting changes were made on is gone. */
+  const era = useRef(0);
+  const dropHeld = useCallback(() => {
+    era.current += 1;
+    held.current = [];
+  }, []);
   const beforeTyping = useRef<Snapshot | null>(null);
   const reselect = useRef<{ index: number; elId: string } | null>(null);
   const nudge = useRef<{
@@ -162,7 +168,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     (m: SlideEditFrameMessage) => {
       if (m.type === "slideEdit.ready") {
         dropWaiting();
-        held.current = [];
+        dropHeld();
         take(null);
         setEpoch((e) => e + 1);
         return;
@@ -177,7 +183,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       clearTimeout(w.timer);
       w.done(m);
     },
-    [dropWaiting, take],
+    [dropWaiting, dropHeld, take],
   );
 
   const live =
@@ -212,7 +218,9 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
 
   /** Write what is waiting, in order, once the slide's text is saved. */
   const drain = useCallback(async (): Promise<boolean> => {
-    if (!(await opts.current.flushText())) return false;
+    const ready = () =>
+      opts.current.enabled && opts.current.synced && !opts.current.locked;
+    if (!ready() || !(await opts.current.flushText()) || !ready()) return false;
     // One that cannot be placed reloads the slide: the rest went with it.
     return held.current.splice(0).every((write) => write());
   }, []);
@@ -229,8 +237,10 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
         decls: readonly SlideEditDecl[],
       ) => SlideObjectChange,
     ): Promise<boolean> => {
+      const made = era.current;
       const run = queue.current.then(async () => {
         const a = await answer;
+        if (era.current !== made) return false;
         if (a?.type !== "slideEdit.change" || !a.target) return false;
         const index = a.slideIndex;
         const change = changeOf(a.target, a.decls);
@@ -268,13 +278,13 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
     },
     [closeTyping, remember, drain, take],
   );
-  // The text was saved after all: what waited for it can follow.
+  // The text, or a failed save, went through after all: what waited can follow.
   const { deckHtml } = o.editor;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the deck changes when its text is saved
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the deck changes when its text is saved, and unlocks when a retry works
   useEffect(() => {
     if (held.current.length === 0) return;
     queue.current = queue.current.then(drain).catch(() => {});
-  }, [deckHtml]);
+  }, [deckHtml, locked]);
 
   /** Put the slide back as it was before an unfinished change. */
   const cancel = useCallback(() => {
@@ -445,7 +455,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
   const discarded = useCallback(
     (was: string | null, html: string | null) => {
       cancel();
-      held.current = [];
+      dropHeld();
       beforeTyping.current = null;
       reselect.current = null;
       setNotice(null);
@@ -465,7 +475,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       }
       setSteps(history.current.length);
     },
-    [cancel],
+    [cancel, dropHeld],
   );
   const canUndo =
     steps > 0 ||
@@ -477,8 +487,10 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
 
   // The next frame starts afresh: until it answers there is nothing to edit.
   useEffect(() => {
-    if (!synced) take(null);
-  }, [synced, take]);
+    if (synced) return;
+    take(null);
+    dropHeld();
+  }, [synced, take, dropHeld]);
 
   // A run of arrow keys cannot be saved over an unsettled save.
   useEffect(() => {
@@ -503,6 +515,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
   const slideIds = o.editor.deck?.slides.map((s) => s.id).join("\n") ?? "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: a different set of slides, or leaving Editing, ends the undo history
   useEffect(() => {
+    dropHeld();
     history.current = [];
     undone.current = [];
     setSteps(0);

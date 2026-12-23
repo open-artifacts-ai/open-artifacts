@@ -1387,7 +1387,7 @@ export function useSlidesEditor({
    * Drop unsaved slide changes and go back to the last saved deck (#5257). It is
    * put back at once from what is already here, so it works offline too.
    * Speaker notes typed meanwhile are not part of the slide change: they stay,
-   * and are still saved.
+   * and are still saved. When the notes are all that failed, they are what goes.
    */
   const discardUnsaved = useCallback(async (): Promise<void> => {
     const saved = (path: string) => {
@@ -1414,6 +1414,7 @@ export function useSlidesEditor({
     outdateFrame();
 
     if (notesLoadedRef.current && dirtyNotesRef.current) {
+      if (dropped.size === 0) typedNotesRef.current.clear();
       const next: PresenterNotes = { ...baseNotesRef.current };
       for (const [id, text] of typedNotesRef.current) {
         if (manifest && !manifest.slides.some((s) => s.id === id)) continue;
@@ -1448,7 +1449,7 @@ export function useSlidesEditor({
     if (!here) {
       // Nothing to go back to and the server did not answer: keep the change,
       // and the message with its Retry.
-      if (loadedRef.current.get(entryPath) === before)
+      if (dropped.size > 0 && loadedRef.current.get(entryPath) === before)
         dirtyFilesRef.current = dropped;
       else setError(null);
     }

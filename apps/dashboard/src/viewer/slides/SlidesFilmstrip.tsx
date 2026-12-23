@@ -110,18 +110,23 @@ export function SlidesFilmstrip({
   const strip = useRef<HTMLElement>(null);
   /** After a slide action the slide it left you on takes the keyboard. */
   const acted = useRef(false);
+  const stopWatching = useRef(() => {});
+  useEffect(() => () => stopWatching.current(), []);
   const focusActive = () =>
     list.current
       ?.querySelector<HTMLElement>('[data-active="true"] [data-slide-select]')
       ?.focus({ preventScroll: true });
   const act = (change: () => void) => {
+    stopWatching.current();
     acted.current = true;
     // Whatever the person does next decides where the keyboard is.
     const over = () => {
       acted.current = false;
+      stopWatching.current = () => {};
       window.removeEventListener("pointerdown", over, true);
       window.removeEventListener("keydown", over, true);
     };
+    stopWatching.current = over;
     window.addEventListener("pointerdown", over, true);
     window.addEventListener("keydown", over, true);
     setMoreId(null);

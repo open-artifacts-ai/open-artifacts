@@ -18,7 +18,8 @@ installHarness();
 const ID = "Cd5fGhJkLm6nPqRs";
 const manifest = FIELD_NOTES_MANIFEST as unknown as SlidesManifest;
 const NOTES = { tidal: "Start with the tide table." };
-const NEWER = FIELD_NOTES_HTML.replace(">Tidal forms<", ">Tidal studies<");
+/** The title is as it was, so a stale change to it would find its place. */
+const NEWER = FIELD_NOTES_HTML.replace("A coastal survey", "A harbour survey");
 
 /** The server: what it holds, and whether it can be reached. */
 let html: string;
@@ -91,7 +92,7 @@ async function open(over: { flushText?: () => Promise<boolean> } = {}) {
   };
   let x = 0;
   const hook = renderHook(
-    (p: { locked: boolean; synced?: boolean }) => {
+    (p: { locked: boolean; synced?: boolean; enabled?: boolean }) => {
       const editor = useSlidesEditor({
         artifactId: ID,
         version: 1,
@@ -103,7 +104,7 @@ async function open(over: { flushText?: () => Promise<boolean> } = {}) {
         sourceMode: false,
       });
       const objects = useSlideObjects({
-        enabled: true,
+        enabled: p.enabled ?? true,
         synced: p.synced ?? true,
         locked: p.locked,
         slideIndex: 0,
@@ -136,7 +137,11 @@ async function open(over: { flushText?: () => Promise<boolean> } = {}) {
       return { editor, objects };
     },
     {
-      initialProps: { locked: false } as { locked: boolean; synced?: boolean },
+      initialProps: { locked: false } as {
+        locked: boolean;
+        synced?: boolean;
+        enabled?: boolean;
+      },
     },
   );
   await waitFor(() => {
@@ -252,6 +257,26 @@ describe("undo and discard on the live slide (#5257)", () => {
     expect(html).toBe(FIELD_NOTES_HTML);
   });
 
+  it("drops the notes when they are all that could not be saved, so the deck unlocks", async () => {
+    const h = await open();
+    online = false;
+    act(() => editor(h).setSlideNote("tidal", "Ask about the harbour."));
+    await act(async () => {
+      expect(await editor(h).flush()).toBe(false);
+    });
+    expect(editor(h).error?.kind).toBe("error");
+    vi.useFakeTimers();
+    await discard(h);
+    // Nothing is left to fail again.
+    await act(async () => {
+      await vi.runAllTimersAsync();
+      expect(await editor(h).flush()).toBe(true);
+    });
+    expect(editor(h).error).toBeNull();
+    expect(editor(h).notes).toEqual(NOTES);
+    expect(saves).toHaveLength(0);
+  });
+
   it("never undoes over a newer version it had to load", async () => {
     const h = await open();
     await move(h);
@@ -315,5 +340,81 @@ describe("undo and discard on the live slide (#5257)", () => {
     await act(() => objects(h).undo());
     expect(editor(h).deckHtml).toContain("A harbour survey");
     expect(editor(h).deckHtml).not.toContain("translate: 10px");
+  });
+
+  it.each([
+    ["the frame is replaced", { locked: false, synced: false }],
+    ["Editing ends", { locked: false, enabled: false }],
+    ["a newer version is loaded", null],
+  ])("drops a held change when %s", async (_when, props) => {
+    let textSaved = false;
+    const h = await open({ flushText: async () => textSaved });
+    await move(h);
+    if (props) {
+      h.rerender(props);
+      h.rerender({ locked: false });
+    } else act(() => objects(h).discarded(null, null));
+    textSaved = true;
+    html = NEWER;
+    await act(async () => {
+      await editor(h).syncAfterExternalSave(2);
+      await objects(h).settle();
+    });
+    expect(editor(h).deckHtml).toBe(NEWER);
+    expect(saves).toHaveLength(0);
+  });
+
+  it("drops a change still being answered for the version that was replaced", async () => {
+    let release = (_ok: boolean) => {};
+    const h = await open({
+      flushText: () =>
+        new Promise<boolean>((r) => {
+          release = r;
+        }),
+    });
+    let both: Promise<unknown> = Promise.resolve();
+    act(() => {
+      both = Promise.all([objects(h).commit(), objects(h).commit()]);
+    });
+    await waitFor(() =>
+      expect(sent.filter((m) => m.type === "slideEdit.commit")).toHaveLength(2),
+    );
+    act(() => objects(h).discarded(null, null));
+    html = NEWER;
+    await act(async () => {
+      await editor(h).syncAfterExternalSave(2);
+      release(true);
+      await both;
+    });
+    expect(editor(h).deckHtml).toBe(NEWER);
+    expect(saves).toHaveLength(0);
+  });
+
+  it("holds a change made as a save failed, and writes it once the deck unlocks", async () => {
+    let release = (_ok: boolean) => {};
+    let wait = true;
+    const h = await open({
+      flushText: () =>
+        wait
+          ? new Promise<boolean>((r) => {
+              release = r;
+            })
+          : Promise.resolve(true),
+    });
+    let done: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      done = objects(h).commit();
+    });
+    // The failed save is reported while this change is on its way.
+    h.rerender({ locked: true });
+    wait = false;
+    await act(async () => {
+      release(true);
+      expect(await done).toBe(false);
+    });
+    expect(editor(h).deckHtml).toBe(FIELD_NOTES_HTML);
+    h.rerender({ locked: false });
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(html).toContain("translate: 10px");
   });
 });

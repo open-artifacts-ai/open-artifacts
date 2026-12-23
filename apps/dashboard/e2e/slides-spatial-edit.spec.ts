@@ -501,6 +501,54 @@ test("a newer version stops editing until it is loaded", async ({ page }) => {
   expect(saved[1]?.html).toContain(">Tidal studies<");
 });
 
+test("Reload latest after a text conflict brings nothing made before it", async ({
+  page,
+}) => {
+  const saved = await open(page, field);
+  const title = await selectTitle(page);
+  // Someone else saves while words are being typed.
+  await tools(page).getByRole("button", { name: "Edit text" }).click();
+  await expect(tools(page)).toContainText("Editing text");
+  await page.evaluate(async () => {
+    const w = window as unknown as {
+      __ieVer: number;
+      __ieHtml: string;
+      __ieManifest: unknown;
+      __oaPersistRichSlide(html: string, manifest: unknown): Promise<void>;
+    };
+    w.__ieVer += 1;
+    w.__ieHtml = w.__ieHtml.replace("A coastal survey", "A harbour survey");
+    await w.__oaPersistRichSlide(w.__ieHtml, w.__ieManifest);
+  });
+  expect(saved).toHaveLength(1);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Lost words");
+  await tools(page).getByRole("button", { name: "Done" }).click();
+  const reload = page.getByRole("button", { name: "Reload latest" });
+  await expect(reload).toBeVisible();
+  // The words are not saved, so neither is a move made after them.
+  const kicker = slide(page).getByText("FIELD STUDIES / 01");
+  const at = await middle(kicker);
+  await page.mouse.click(at.x, at.y);
+  await expectOutlineOn(page, kicker);
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(kicker).toHaveCSS("translate", "10px");
+  await reload.click();
+  await expect(slide(page).getByText("A harbour survey")).toBeVisible();
+  await expect(tools(page)).toBeVisible();
+  await expect(title).toHaveText("Tidal forms");
+  await expect(kicker).toHaveCSS("translate", "none");
+  await expect(undo(page)).toBeDisabled();
+  // The next change is the only one saved.
+  await selectTitle(page);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => saved.length).toBe(2);
+  expect(saved[1]?.html).toContain("A harbour survey");
+  expect(saved[1]?.html).toContain("translate: 1px");
+  expect(saved[1]?.html).not.toContain("translate: 10px");
+  expect(saved[1]?.html).not.toContain("Lost words");
+});
+
 test("filmstrip pictures follow edits and keep to the slides on screen", async ({
   page,
 }) => {
