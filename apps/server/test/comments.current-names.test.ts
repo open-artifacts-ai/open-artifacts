@@ -9,6 +9,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
+import { FACE_LOOKUP_MS } from "../src/services/bus.js";
 import {
   type DeliveryOutcome,
   installDelivery,
@@ -219,12 +220,12 @@ describe("a renamed agent shows its current name (#1889)", () => {
     expect(c?.author.linked).toBeFalsy();
   });
 
-  it("a slow hub gives the stored name quickly", async () => {
+  it("a hung hub gives the stored name at the face bound", async () => {
     const s = await scene("hang");
     await s.post({ mentions: [{ key: s.key }], ...ask(s.key) });
     const t0 = Date.now();
     const c = (await s.list(signedIn(s.other))).threads[0]?.comments[0];
-    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(Date.now() - t0).toBeLessThan(FACE_LOOKUP_MS + 1500);
     expect(c?.author.name).toBe("Runner");
     expect(c?.mentions?.[0]?.name).toBe("Runner");
     expect(c?.ask?.to[0]?.name).toBe("Runner");

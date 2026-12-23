@@ -22,7 +22,11 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { logInfo } from "../log.js";
-import type { StoredAgent, StoredIdentity } from "../runtime/comments-store.js";
+import type {
+  StoredAgent,
+  StoredFace,
+  StoredIdentity,
+} from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { appKindOf, productOf, shownName } from "./agent-display.js";
 import { shortMachine } from "./agent-usage.js";
@@ -498,17 +502,43 @@ function sortRoster(out: RosterAgent[]): RosterAgent[] {
   );
 }
 
+/** #5687: the face fields a row remembers, from any read of a linked holder. */
+export const storedFace = ({
+  product,
+  appKind,
+  animal,
+}: StoredFace): StoredFace => ({
+  ...(product ? { product } : {}),
+  ...(appKind ? { appKind } : {}),
+  ...(animal ? { animal } : {}),
+});
+
+/**
+ * #5687: what a write remembers of a role's holder. Null clears an older face:
+ * the role was read as vacant, or held by a live session that is not linked.
+ * Undefined keeps it: a session agent, or a read that learned nothing.
+ */
+const lastFaceOf = (a: RosterAgent): StoredFace | null | undefined => {
+  if (!roleIdFromKey(a.key)) return undefined;
+  if (a.linked) return storedFace(a);
+  return a.vacant || a.online ? null : undefined;
+};
+
 /** A roster agent as the comment store keeps it. */
 export const storedAgent = (
   a: RosterAgent,
   identity?: StoredIdentity | null,
-): StoredAgent => ({
-  kind: "agent",
-  key: a.key,
-  name: a.address.name,
-  owner: a.userId,
-  ...(identity ? { identity } : {}),
-});
+): StoredAgent => {
+  const lastFace = lastFaceOf(a);
+  return {
+    kind: "agent",
+    key: a.key,
+    name: a.address.name,
+    owner: a.userId,
+    ...(identity ? { identity } : {}),
+    ...(lastFace !== undefined ? { lastFace } : {}),
+  };
+};
 
 /** #2238: an asking agent's bus address and the identity it was verified as. */
 export type AskerAddress = BusAddress & {

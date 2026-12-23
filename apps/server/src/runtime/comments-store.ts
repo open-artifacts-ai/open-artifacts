@@ -153,7 +153,16 @@ export type StoredParty =
       name: string;
       owner: string;
       identity?: StoredIdentity;
+      /** #5687: a role's holder face when the row was written; null clears a participant's older one. */
+      lastFace?: StoredFace | null;
     };
+
+/** #5687: the linked face of a role's holder, shown only when its hub does not answer. */
+export type StoredFace = {
+  product?: string;
+  appKind?: string;
+  animal?: { id: string; color: number };
+};
 
 /** #1890: the bus identity of a named agent, resolved at write time from the owner's hub. Never a name: names can be reclaimed. */
 export type StoredIdentity = { identityId: string; kind: string };
@@ -249,6 +258,8 @@ export type StoredTarget = {
   state: string;
   owner?: string;
   identity?: StoredIdentity;
+  /** #5687: see StoredParty. */
+  lastFace?: StoredFace;
   /** #2577: the bus had this agent recorded as away when the notice was accepted to wait for it (comment_targets kind "away"). Only read while `state` is still queued. */
   away?: true;
 };
@@ -622,6 +633,7 @@ type TargetRow = {
   state: string;
   owner: string | null;
   identity: string | null;
+  lastFace: string | null;
 };
 
 type PickRow = {
@@ -778,7 +790,7 @@ function attachExtras(
   }
   const away = new Set<string>();
   for (const r of sql.exec<TargetRow>(
-    `select g.comment_id, g.kind, g.key, g.name, g.state, g.owner, g.identity
+    `select g.comment_id, g.kind, g.key, g.name, g.state, g.owner, g.identity, g.last_face as lastFace
      from comment_targets g
      where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
     ids,
@@ -834,6 +846,7 @@ function attachExtras(
       ...(r.identity && r.kind !== "asker"
         ? { identity: JSON.parse(r.identity) as StoredIdentity }
         : {}),
+      ...(r.lastFace ? { lastFace: JSON.parse(r.lastFace) as StoredFace } : {}),
     };
     if (r.kind === "reply") c.notified = [...(c.notified ?? []), t];
     else if (r.kind === "asked") c.asked = [...(c.asked ?? []), t];
@@ -1096,8 +1109,8 @@ export function insertExtras(
     );
   const put = (kind: "mention" | "asker" | "asked", p: StoredAgent) =>
     sql.exec(
-      `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
-       values (?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity, last_face)
+       values (?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
       commentId,
       threadId,
       kind,
@@ -1105,6 +1118,7 @@ export function insertExtras(
       p.name,
       p.owner,
       p.identity ? JSON.stringify(p.identity) : null,
+      p.lastFace ? JSON.stringify(p.lastFace) : null,
     );
   for (const m of x.mentions ?? []) put("mention", m);
   for (const m of x.asker ?? []) put("asker", m);
@@ -1588,6 +1602,14 @@ export function addParticipants(
         threadId,
         key,
       );
+    // #5687: the latest holder's face replaces the earlier one.
+    if (p.lastFace !== undefined)
+      sql.exec(
+        "update comment_participants set last_face = ? where thread_id = ? and key = ?",
+        p.lastFace ? JSON.stringify(p.lastFace) : null,
+        threadId,
+        key,
+      );
     if (p.readd) {
       if (isHosted) {
         const ownerHostedKeys = hostedAiKeysOf(sql, threadId, p.owner);
@@ -1621,6 +1643,7 @@ type ParticipantSql = {
   page: number;
   removed: number;
   identity: string | null;
+  lastFace: string | null;
   joinedAt?: string | null;
 };
 
@@ -1632,6 +1655,7 @@ const participantOfRow = (r: ParticipantSql): ParticipantRow => ({
   namespace: r.namespace,
   ...(r.page === 1 ? { page: true as const } : {}),
   ...(r.identity ? { identity: JSON.parse(r.identity) as StoredIdentity } : {}),
+  ...(r.lastFace ? { lastFace: JSON.parse(r.lastFace) as StoredFace } : {}),
   ...(r.joinedAt ? { joinedAt: r.joinedAt } : {}),
   removed: r.removed === 1,
 });
@@ -1645,7 +1669,7 @@ export function participantsOf(
   const out = new Map<string, ParticipantRow[]>();
   if (threadIds.length === 0) return out;
   for (const r of sql.exec<ParticipantSql & { thread_id: string }>(
-    `select p.thread_id, p.key, p.name, p.owner, p.namespace, p.page, p.removed, p.identity,
+    `select p.thread_id, p.key, p.name, p.owner, p.namespace, p.page, p.removed, p.identity, p.last_face as lastFace,
        coalesce(p.joined_at, (select min(c.created_at) from comments c where c.thread_id = p.thread_id)) as joinedAt
      from comment_participants p
      ${openOnly ? "join comment_threads t on t.id = p.thread_id and t.status = 'open'" : ""}
@@ -1762,8 +1786,8 @@ export function recordReplyTargets(
 ): void {
   for (const { p, state } of ts)
     sql.exec(
-      `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
-       values (?, ?, 'reply', ?, ?, ?, ?, ?)`,
+      `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity, last_face)
+       values (?, ?, 'reply', ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       p.key,
@@ -1771,6 +1795,7 @@ export function recordReplyTargets(
       state,
       p.owner,
       p.identity ? JSON.stringify(p.identity) : null,
+      p.lastFace ? JSON.stringify(p.lastFace) : null,
     );
 }
 
@@ -1809,7 +1834,7 @@ export function takeThreadReply(
   const out: StoredParticipant[] = [];
   const rows = sql
     .exec<ParticipantSql>(
-      `select key, name, owner, namespace, page, removed, identity,
+      `select key, name, owner, namespace, page, removed, identity, last_face as lastFace,
          coalesce(joined_at, (select min(c.created_at) from comments c where c.thread_id = p.thread_id)) as joinedAt
        from comment_participants p
        where thread_id = ? and removed = 0 order by key`,
@@ -1854,6 +1879,7 @@ export function takeThreadReply(
       owner: r.owner,
       namespace: r.namespace,
       ...(identity ? { identity } : {}),
+      ...(r.lastFace ? { lastFace: JSON.parse(r.lastFace) as StoredFace } : {}),
       ...(r.joinedAt ? { joinedAt: r.joinedAt } : {}),
     });
   }

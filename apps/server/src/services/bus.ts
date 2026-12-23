@@ -1011,7 +1011,7 @@ export async function agentFacesOf(
           await Promise.all(chunks.map((ids) => hub.namesOf(ids)))
         ).flat();
       })(),
-      lookupBounds.link,
+      lookupBounds.face,
     );
     for (const { identityId, ...face } of rows ?? []) out.set(identityId, face);
   } catch (e) {
@@ -1025,18 +1025,21 @@ export type { RoleFaceRow };
 /**
  * #3335: the current name and holder of `userId`'s own roles by role id, from
  * that member's hub only. Same bounds and fail-soft rules as `agentFacesOf`.
+ * `onMiss`: the hub was asked and did not answer (slow, failing or unbound),
+ * which an empty map alone cannot say: a role the answer lacks is gone.
  */
 export async function roleFacesOf(
   env: Env,
   userId: string,
   roleIds: string[],
+  onMiss?: () => void,
 ): Promise<Map<string, RoleFaceRow>> {
   const out = new Map<string, RoleFaceRow>();
   try {
     if (!busOn(env) || roleIds.length === 0) return out;
     const rows = await within(
       (async () => {
-        if (!(await hasConnectedMachine(env, userId))) return null;
+        if (!(await hasConnectedMachine(env, userId))) return [];
         const hub = busHub(env, userId);
         if (!hub || typeof hub.rolesOf === "undefined") return null;
         const chunks: string[][] = [];
@@ -1046,11 +1049,13 @@ export async function roleFacesOf(
           await Promise.all(chunks.map((ids) => hub.rolesOf(ids)))
         ).flat();
       })(),
-      lookupBounds.link,
+      lookupBounds.face,
     );
+    if (!rows) onMiss?.();
     for (const r of rows ?? []) out.set(r.roleId, r);
   } catch (e) {
     logError("bus_roles_lookup_failed", e);
+    onMiss?.();
   }
   return out;
 }
@@ -1229,12 +1234,24 @@ export async function agentsBusyOn(
 export const LINK_LOOKUP_MS = 300;
 
 /**
- * Production deadlines for identity lookups and credential link verdicts.
- * Tests can set the relevant bound to null to await the real hub response.
- * The test runner still bounds a hung RPC.
+ * #5687: how long a current agent or role face lookup waits, as
+ * PROOF_LOOKUP_MS does. A view is often read right after a delivery to the
+ * same hub, and 300 ms dropped the face of a live, linked role.
  */
-export const lookupBounds: { link: number | null; verdict: number | null } = {
+export const FACE_LOOKUP_MS = 1500;
+
+/**
+ * Production deadlines for identity lookups, face lookups and credential link
+ * verdicts. Tests can set the relevant bound to null to await the real hub
+ * response. The test runner still bounds a hung RPC.
+ */
+export const lookupBounds: {
+  link: number | null;
+  face: number | null;
+  verdict: number | null;
+} = {
   link: LINK_LOOKUP_MS,
+  face: FACE_LOOKUP_MS,
   verdict: LINK_VERDICT_MS,
 };
 

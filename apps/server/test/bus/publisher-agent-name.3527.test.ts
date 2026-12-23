@@ -29,7 +29,11 @@ import {
   softDelete,
   versionEvent,
 } from "../../src/services/artifacts.js";
-import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
+import {
+  FACE_LOOKUP_MS,
+  LINK_LOOKUP_MS,
+  lookupBounds,
+} from "../../src/services/bus.js";
 import {
   NAMES_OWNERS_MAX,
   resetNameClashCache,
@@ -66,9 +70,11 @@ describe("linked publisher agent name (#3527)", () => {
   // on a loaded runner that drops a face, so wait for the hub's real answer.
   beforeAll(() => {
     lookupBounds.link = null;
+    lookupBounds.face = null;
   });
   afterAll(async () => {
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
     await Promise.all(clients.map((c) => close(c)));
     for (const d of daemons) d.close();
   });

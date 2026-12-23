@@ -105,6 +105,7 @@ import {
   type StoredAgent,
   type StoredAsk,
   type StoredComment,
+  type StoredFace,
   type StoredIdentity,
   type StoredList,
   type StoredParticipant,
@@ -120,6 +121,7 @@ import {
   agentOwnedBy,
   type FaceViewer,
   forLine,
+  linkedFields,
   type NameClashes,
   nameClashes,
   partyIdentityFace,
@@ -132,6 +134,7 @@ import {
   currentRoleFacesFor,
   NAMES_OWNERS_MAX,
   NAMES_TTL_MS,
+  ownerScopedKey,
   resetAgentFaceCache,
 } from "./agent-faces.js";
 import {
@@ -193,6 +196,7 @@ import {
   roleKey,
   shortMachine,
   storedAgent,
+  storedFace,
   viewerRosterAgents,
 } from "./comment-agents.js";
 import {
@@ -617,6 +621,8 @@ type Ctx = {
   roles: Map<string, NonNullable<AgentFaceRow["intervals"]>>;
   /** #3335: `${owner}\n${roleId}` to the role's current name and holder, from its owner's hub. */
   roleFaces: Map<string, RoleFaceRow>;
+  /** #5687: the `${owner}\n${roleId}` pairs no hub answered for. */
+  roleMisses: Set<string>;
   /** Whether this install runs in hosted SaaS mode (`env.HOSTED === "1"`). */
   hosted?: boolean;
 };
@@ -844,6 +850,7 @@ async function ctxFor(
     comments: [],
   },
 ): Promise<Ctx> {
+  const roleMisses = new Set<string>();
   const [users, clash, faces, roleFaces] = await Promise.all([
     usersById(env, ids),
     agents ? allClashes(env) : Promise.resolve(new Map() as NameClashes),
@@ -851,7 +858,7 @@ async function ctxFor(
       ? currentNames(env, shown)
       : Promise.resolve(new Map<string, AgentFaceRow>()),
     agents
-      ? currentRoleFaces(env, shown)
+      ? currentRoleFaces(env, shown, roleMisses)
       : Promise.resolve(new Map<string, RoleFaceRow>()),
   ]);
   const names = new Map<string, string>();
@@ -860,7 +867,15 @@ async function ctxFor(
     if (f.name) names.set(id, f.name);
     if (f.intervals) roles.set(id, f.intervals);
   }
-  return { users, clash, names, roles, roleFaces, hosted: env.HOSTED === "1" };
+  return {
+    users,
+    clash,
+    names,
+    roles,
+    roleFaces,
+    roleMisses,
+    hosted: env.HOSTED === "1",
+  };
 }
 
 /**
@@ -874,6 +889,7 @@ async function currentRoleFaces(
     comments: StoredComment[];
     agents?: { key?: string; owner: string }[];
   },
+  misses: Set<string>,
 ): Promise<Map<string, RoleFaceRow>> {
   const byOwner = new Map<string, Set<string>>();
   const add = (owner: string | undefined, key: string | undefined) => {
@@ -890,7 +906,7 @@ async function currentRoleFaces(
     for (const p of c.ask?.to ?? [])
       if (p.kind === "agent") add(p.owner, p.key);
   }
-  return currentRoleFacesFor(env, byOwner);
+  return currentRoleFacesFor(env, byOwner, misses);
 }
 
 /**
@@ -1805,6 +1821,7 @@ const identityFace = (
     name: string;
     owner?: string;
     identity?: StoredIdentity;
+    lastFace?: StoredFace | null;
   },
   viewer: CommentViewer,
   users: Ctx,
@@ -1814,12 +1831,20 @@ const identityFace = (
 > => {
   if (!p.owner || outsider(viewer) || viewer.userId === null) return {};
   const rf = roleFaceOf(p, users);
-  const id =
-    p.key && roleIdFromKey(p.key)
-      ? rf?.holderIdentityId && rf.holderKind
-        ? { identityId: rf.holderIdentityId, kind: rf.holderKind }
-        : undefined
-      : p.identity;
+  const roleId = p.key ? roleIdFromKey(p.key) : undefined;
+  // #5687: the last-known face only when the hub did not answer. An answer
+  // (moved, vacant, unlinked or gone) always wins.
+  if (
+    roleId &&
+    p.lastFace &&
+    users.roleMisses.has(ownerScopedKey(p.owner, roleId))
+  )
+    return { linked: true, ...p.lastFace };
+  const id = roleId
+    ? rf?.holderIdentityId && rf.holderKind
+      ? { identityId: rf.holderIdentityId, kind: rf.holderKind }
+      : undefined
+    : p.identity;
   const isHosted =
     isHostedAiIdentity(id) ||
     (p.key !== undefined && isHostedAiParticipantKey(p.key));
@@ -3028,6 +3053,7 @@ async function authorParticipantWithKeys(
           name: role.role,
           owner: who.id,
           namespace: role.namespace,
+          lastFace: storedFace(linkedFields(id, false)),
         },
       ],
       keys: [...keys],

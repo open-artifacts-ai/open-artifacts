@@ -1067,6 +1067,18 @@ export class ArtifactRuntime extends DurableObject<Env> {
         );
       if (!pcols.some((c) => c.name === "identity"))
         sql.exec("alter table comment_participants add column identity text");
+      // #5687: a role's last-known holder face; null for older rows.
+      if (!pcols.some((c) => c.name === "last_face"))
+        sql.exec("alter table comment_participants add column last_face text");
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_targets')",
+          )
+          .toArray()
+          .some((c) => c.name === "last_face")
+      )
+        sql.exec("alter table comment_targets add column last_face text");
       // #3132: when the agent joined the thread (ISO); null for older rows.
       if (!pcols.some((c) => c.name === "joined_at"))
         sql.exec("alter table comment_participants add column joined_at text");

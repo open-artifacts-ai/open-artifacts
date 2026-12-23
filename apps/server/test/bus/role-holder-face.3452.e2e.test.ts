@@ -7,6 +7,7 @@ import { BUS_CAPS, LINK_PROOF_HEADER } from "@oa/bus-protocol";
 import {
   type ArtifactAgent,
   type ArtifactSummary,
+  type Comment,
   type CommentList,
   type CommentThread,
   type Member,
@@ -16,8 +17,13 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
+import type { RoleFaceRow } from "../../src/bus/roles.js";
 import { faceOf } from "../../src/services/agent-display.js";
-import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
+import {
+  FACE_LOOKUP_MS,
+  LINK_LOOKUP_MS,
+  lookupBounds,
+} from "../../src/services/bus.js";
 import { resetNameClashCache } from "../../src/services/comments.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -122,9 +128,11 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
   // (fail-soft), so this suite waits for the hub's answer instead of the clock.
   beforeAll(() => {
     lookupBounds.link = null;
+    lookupBounds.face = null;
   });
   afterAll(async () => {
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
     await Promise.all(clients.map((c) => close(c)));
   });
 
@@ -638,5 +646,292 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
     // Guest gets empty @ menu.
     expect(await rosterOf(pageId, guest.cookie)).toEqual([]);
     s.d.close();
+  });
+});
+
+type RolesOf = (real: () => Promise<RoleFaceRow[]>) => Promise<RoleFaceRow[]>;
+
+/** The pool's env with every hub's `rolesOf` replaced; all else is the real hub. */
+function envWithRolesOf(rolesOf: RolesOf) {
+  const bus = e.BUS_HUB as unknown as DurableObjectNamespace;
+  return {
+    ...e,
+    BUS_HUB: {
+      idFromName: (n: string) => bus.idFromName(n),
+      get: (id: DurableObjectId) => {
+        const stub = bus.get(id) as unknown as {
+          rolesOf: (ids: string[]) => Promise<RoleFaceRow[]>;
+        };
+        return new Proxy(stub, {
+          get(target, prop) {
+            if (prop === "rolesOf")
+              return (ids: string[]) => rolesOf(() => target.rolesOf(ids));
+            if (prop === "then") return undefined;
+            const v = Reflect.get(target, prop, target);
+            return typeof v === "function"
+              ? (...args: unknown[]) =>
+                  (v as (...a: unknown[]) => unknown)(...args)
+              : v;
+          },
+        });
+      },
+    },
+  };
+}
+
+const unreachable = () =>
+  envWithRolesOf(() => Promise.reject(new Error("hub unreachable")));
+
+describe("a role keeps its last-known face when the hub does not answer (#5687)", () => {
+  const clients: Awaited<ReturnType<typeof connect>>[] = [];
+  beforeAll(() => {
+    lookupBounds.link = null;
+    lookupBounds.face = null;
+  });
+  afterAll(async () => {
+    lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
+    await Promise.all(clients.map((c) => close(c)));
+  });
+
+  /** An owner's page, with a role held by a linked Claude Code session. */
+  async function rolePage() {
+    const owner = await member();
+    const { token } = await createPat(e, owner.userId, "face-miss");
+    const space = ns("face-miss");
+    const roleName = uniq("Product");
+    const open = (name: string, identityId: string, kind: string) =>
+      openSession({
+        userId: owner.userId,
+        pat: token,
+        machineLabel: "Laptop",
+        ref: uniq("ref"),
+        identityId,
+        name,
+        namespace: space,
+        kind,
+        chosen: true,
+        clients,
+      });
+    const s1 = await open(uniq("First"), crypto.randomUUID(), "claude-code");
+    const hub = await hubOf(owner.userId);
+    expect((await hub.putRole(space, roleName, s1.agentId)).ok).toBe(true);
+    await waitFor(s1.d, "renamed");
+    const made = await api(app, R.artifacts, owner.cookie, {
+      method: "POST",
+      body: {
+        title: "Role page",
+        format: "html",
+        content: "<p>x</p>",
+        comments: "everyone",
+      },
+    });
+    expect(made.status, await made.clone().text()).toBe(201);
+    const page = (await made.json()) as ArtifactSummary;
+    const roleKey = (await rosterOf(page.id, owner.cookie)).find(
+      (a) => a.name === roleName,
+    )?.key as string;
+    expect(roleKey).toMatch(/^role:/);
+
+    const call = async <T>(
+      path: string,
+      body?: unknown,
+      env: unknown = e,
+    ): Promise<T> => {
+      resetNameClashCache();
+      const r = await api(
+        app,
+        path,
+        owner.cookie,
+        body === undefined ? {} : { method: "POST", body },
+        env,
+      );
+      expect(r.status, await r.clone().text()).toBeLessThan(300);
+      return (await r.json()) as T;
+    };
+    const startThread = (mention: boolean, env?: unknown) =>
+      call<CommentThread>(
+        R.comments(page.id),
+        {
+          anchor: { kind: "note" },
+          body: "Please look",
+          notifyPageAgent: false,
+          ...(mention ? { mentions: [{ key: roleKey }] } : {}),
+        },
+        env,
+      );
+    const reply = (threadId: string, mention: boolean, env?: unknown) =>
+      call<Comment>(
+        R.commentReplies(page.id, threadId),
+        {
+          body: "And this",
+          ...(mention ? { mentions: [{ key: roleKey }] } : {}),
+        },
+        env,
+      );
+    const read = async (threadId: string, env?: unknown) => {
+      const list = await call<CommentList>(R.comments(page.id), undefined, env);
+      return list.threads.find((t) => t.id === threadId) as CommentThread;
+    };
+    const handTo = async (agentId: string | null) => {
+      const r = await api(app, R.busRoles, owner.cookie, {
+        method: "PUT",
+        body: { namespace: space, name: roleName, agentId },
+      });
+      expect(r.status, await r.clone().text()).toBe(200);
+    };
+    return {
+      owner,
+      page,
+      roleKey,
+      s1,
+      open,
+      startThread,
+      reply,
+      read,
+      handTo,
+    };
+  }
+
+  const faceFor = (identityId: string | undefined, product: string) => ({
+    linked: true,
+    product,
+    animal: faceOf(identityId as string),
+  });
+  const noFace = (party: object | undefined) => {
+    expect(party).toBeDefined();
+    expect(party).not.toHaveProperty("linked");
+    expect(party).not.toHaveProperty("animal");
+    expect(party).not.toHaveProperty("product");
+  };
+
+  it.each(["self-hosted", "hosted"])(
+    "the POST response and later reads keep the face of a mentioned role (%s)",
+    async (mode) => {
+      const t = await rolePage();
+      const face = faceFor(t.s1.identityId, "Claude Code");
+      const install = mode === "hosted" ? { HOSTED: "1", FEATURES: "bus" } : {};
+      const unreachable = () => ({
+        ...envWithRolesOf(() => Promise.reject(new Error("hub unreachable"))),
+        ...install,
+      });
+
+      const created = await t.startThread(true, unreachable());
+      expect(created.comments[0]?.mentions?.[0]).toMatchObject(face);
+      expect(created.agents?.[0]).toMatchObject(face);
+
+      const mentioned = await t.reply(created.id, true, unreachable());
+      expect(mentioned.mentions?.[0]).toMatchObject(face);
+
+      const plain = await t.reply(created.id, false, unreachable());
+      expect(plain.notified?.[0]).toMatchObject({ key: t.roleKey, ...face });
+
+      const later = await t.read(created.id, unreachable());
+      expect(later.agents?.[0]).toMatchObject(face);
+      expect(later.comments[0]?.mentions?.[0]).toMatchObject(face);
+      expect(later.comments[1]?.mentions?.[0]).toMatchObject(face);
+      expect(later.comments[2]?.notified?.[0]).toMatchObject(face);
+
+      // A lookup that never answers is a miss too, not only one that fails.
+      lookupBounds.face = 0;
+      try {
+        const hung = await t.read(created.id, {
+          ...envWithRolesOf(() => new Promise<never>(() => {})),
+          ...install,
+        });
+        expect(hung.agents?.[0]).toMatchObject(face);
+      } finally {
+        lookupBounds.face = null;
+      }
+      t.s1.d.close();
+    },
+  );
+
+  it("a live answer always wins: a new holder, a vacant role, a removed role", async () => {
+    const t = await rolePage();
+    const first = faceFor(t.s1.identityId, "Claude Code");
+    const created = await t.startThread(true);
+    expect(created.comments[0]?.mentions?.[0]).toMatchObject(first);
+
+    const s2 = await t.open(uniq("Second"), crypto.randomUUID(), "codex");
+    await t.handTo(s2.agentId);
+    const second = faceFor(s2.identityId, "Codex");
+    const moved = await t.read(created.id);
+    expect(moved.agents?.[0]).toMatchObject(second);
+    expect(moved.comments[0]?.mentions?.[0]).toMatchObject(second);
+
+    // Mentioned again after the move: the stored face moves with it.
+    await t.reply(created.id, true);
+    const missed = await t.read(created.id, unreachable());
+    expect(missed.agents?.[0]).toMatchObject(second);
+    expect(missed.comments[1]?.mentions?.[0]).toMatchObject(second);
+    expect(missed.comments[0]?.mentions?.[0]).toMatchObject(first);
+
+    // The hub answers without the role: it is gone, so no stored face.
+    const removed = await t.read(
+      created.id,
+      envWithRolesOf(async () => []),
+    );
+    noFace(removed.agents?.[0]);
+    noFace(removed.comments[0]?.mentions?.[0]);
+
+    await t.handTo(null);
+    const vacant = await t.read(created.id);
+    noFace(vacant.agents?.[0]);
+    noFace(vacant.comments[0]?.mentions?.[0]);
+
+    // Mentioned while vacant: the thread forgets the old holder.
+    await t.reply(created.id, true);
+    const after = await t.read(created.id, unreachable());
+    noFace(after.agents?.[0]);
+    noFace(after.comments[2]?.mentions?.[0]);
+    t.s1.d.close();
+    s2.d.close();
+  });
+
+  it("a role holder's own reply records its face", async () => {
+    const t = await rolePage();
+    const created = await t.startThread(false);
+    expect(created.agents).toBeUndefined();
+    if (!t.s1.mcp) throw new Error("expected linked mcp for s1");
+    const posted = await tool(t.s1.mcp, "add_comment", {
+      id: t.page.id,
+      threadId: created.id,
+      body: "On it.",
+    });
+    expect(posted.isError, JSON.stringify(posted.content)).toBeFalsy();
+    const later = await t.read(created.id, unreachable());
+    expect(later.agents?.[0]).toMatchObject({
+      key: t.roleKey,
+      ...faceFor(t.s1.identityId, "Claude Code"),
+    });
+    t.s1.d.close();
+  });
+
+  it("never shows the stored face to a guest", async () => {
+    const t = await rolePage();
+    const created = await t.startThread(true);
+    const guest = await member("guest");
+    await api(app, R.shares(t.page.id), t.owner.cookie, {
+      method: "PUT",
+      body: {
+        email: ((await getUser(e, guest.userId)) as Member).email,
+        role: "editor",
+      },
+    });
+    resetNameClashCache();
+    const r = await api(
+      app,
+      R.comments(t.page.id),
+      guest.cookie,
+      {},
+      unreachable(),
+    );
+    expect(r.status, await r.clone().text()).toBe(200);
+    const thread = ((await r.json()) as CommentList).threads.find(
+      (x) => x.id === created.id,
+    );
+    noFace(thread?.comments[0]?.mentions?.[0]);
+    t.s1.d.close();
   });
 });

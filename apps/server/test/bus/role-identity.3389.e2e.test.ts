@@ -28,7 +28,11 @@ import { createPat } from "../../src/auth/pat.js";
 import { OWNER_ORG_ID } from "../../src/bus/hub.js";
 import { migrateHub } from "../../src/bus/schema.js";
 import { publish } from "../../src/services/artifacts.js";
-import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
+import {
+  FACE_LOOKUP_MS,
+  LINK_LOOKUP_MS,
+  lookupBounds,
+} from "../../src/services/bus.js";
 import { resetNameClashCache } from "../../src/services/comments.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -125,9 +129,11 @@ describe("one identity per session (#3389, #3132)", () => {
   // on a loaded runner that drops a face, so wait for the hub's real answer.
   beforeAll(() => {
     lookupBounds.link = null;
+    lookupBounds.face = null;
   });
   afterAll(async () => {
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
     await Promise.all(clients.map((c) => close(c)));
   });
 
