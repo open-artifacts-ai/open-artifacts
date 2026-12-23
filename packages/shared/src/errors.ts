@@ -81,6 +81,7 @@ export const ERROR_CODES = [
   "billing_unavailable",
   "no_billing_customer",
   "subscription_exists",
+  "quote_mismatch",
   // Hosted Built-in Agents credit metering (#5212).
   "hosted_ai_credits_exhausted",
   // Referral invites (open-artifacts-cloud#862 Slice 3).
@@ -292,6 +293,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   no_billing_customer: 409,
   /** R.billingCheckout when billing already holds a live subscription; the server has re-read the plan. */
   subscription_exists: 409,
+  /** R.billingCheckout / R.billingAiCreditsCheckout when the offer's quote expired or no longer matches (#5702): nothing was charged; the server has re-read the offers. */
+  quote_mismatch: 409,
   /** Hosted Built-in Agents (#5212): monthly allowance + prepaid credits exhausted; details HostedAiCreditsExhaustedDetails. */
   hosted_ai_credits_exhausted: 402,
   /** R.referrals* while the platform can't be reached, answers something unknown, or has no invites for this instance. */

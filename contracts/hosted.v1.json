@@ -2819,6 +2819,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "billing.grandfathered_pricing": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "billing.referral_invites": {
       "defaultEnabled": false,
       "tier": "internal"

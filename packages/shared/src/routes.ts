@@ -451,7 +451,7 @@ export const R = {
    * limit 1000). Each is omitted when unavailable.
    */
   usage: "/api/v1/usage",
-  /** Hosted billing. POST BillingCheckoutInput -> BillingUrl (the Stripe Checkout page). Org owner or admin in an interactive cookie session only (a PAT, OAuth grant or MCP agent is 404; else 404); 404 off hosted; 503 billing_unavailable; 409 subscription_exists when billing already holds a live subscription. */
+  /** Hosted billing. POST BillingCheckoutInput -> BillingUrl (the Stripe Checkout page). Org owner or admin in an interactive cookie session only (a PAT, OAuth grant or MCP agent is 404; else 404); 404 off hosted; 503 billing_unavailable; 409 subscription_exists when billing already holds a live subscription; 409 quote_mismatch when the offer quote expired or changed. */
   billingCheckout: "/api/v1/billing/checkout",
   /** POST, no body (an older client's {} is read and ignored) -> BillingUrl (the Stripe Customer Portal). Same rules as billingCheckout. */
   billingPortal: "/api/v1/billing/portal",

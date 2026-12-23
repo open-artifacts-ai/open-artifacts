@@ -1,5 +1,6 @@
 import {
   ANALYTICS_ONBOARDING_FLAG,
+  GRANDFATHERED_PRICING_FLAG,
   InboxLaterBodySchema,
   InboxMuteBodySchema,
   InboxMuteKindSchema,
@@ -35,6 +36,7 @@ import { requireFreshReauth } from "../auth/reauth.js";
 import { clearSessionCookie } from "../auth/session.js";
 import { instanceFeatures, instanceSignIn } from "../auth/sign-in.js";
 import { creatorCount, monthOf } from "../billing/creators.js";
+import { pricingView } from "../billing/pricing.js";
 import { refreshPlan } from "../billing/store.js";
 import { connectAvailable } from "../directory/connect.js";
 import {
@@ -261,6 +263,9 @@ async function toMe(
         ? { soloCheckedOut: plan.soloCheckedOut }
         : {}),
       ...(details && plan.overageDue ? { overageDue: plan.overageDue } : {}),
+      ...(details && flags[GRANDFATHERED_PRICING_FLAG]
+        ? pricingView(plan.pricing)
+        : {}),
       graceUntil:
         details && plan.graceUntil !== null
           ? new Date(plan.graceUntil).toISOString()

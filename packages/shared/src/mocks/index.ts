@@ -16,4 +16,5 @@ export type { GithubMockOptions } from "./github.js";
 export * from "./handlers.js";
 export type { HostedMockOptions } from "./hosted.js";
 export type { PasskeyMockState } from "./passkeys.js";
+export * from "./pricing.js";
 export * from "./referrals.js";

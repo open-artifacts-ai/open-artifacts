@@ -3,7 +3,7 @@
 // and admins get a link to Plan and billing; everyone else is told whom to ask
 // (the copy). Sharing and reading still work, so the banner never hides a page.
 
-import type { Me } from "@oa/shared";
+import { GRANDFATHERED_PRICING_FLAG, type Me } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { readOnlyCopy } from "../api/errorCopy";
 import { AppLink } from "../library/AppLink";
@@ -22,7 +22,7 @@ export const SUPPORT_EMAIL = "hello@open-artifacts.com";
  * screens v6, decision 3): suspended is an operator's stop, so it is an email;
  * billing_unreachable is our outage, so there is nothing for the owner to do.
  */
-function ownerAction(reason: unknown) {
+function ownerAction(reason: unknown, priceFree: boolean) {
   if (reason === "billing_unreachable") return undefined;
   if (reason === "suspended")
     return (
@@ -35,7 +35,9 @@ function ownerAction(reason: unknown) {
       <AppLink href={PLAN_PAGE}>
         {reason === "lapsed" || reason === "payment_failed"
           ? "Manage billing"
-          : "Plan and billing"}
+          : priceFree && reason === "solo_unpaid"
+            ? "View plan"
+            : "Plan and billing"}
       </AppLink>
     </Button>
   );
@@ -61,6 +63,8 @@ export function PlanBanner({
       </div>
     ) : null;
   if (!billing?.readOnly) return overage;
+  // #5702: the paused banner names no price.
+  const priceFree = me?.flags?.[GRANDFATHERED_PRICING_FLAG] === true;
   return (
     <>
       {overage}
@@ -71,9 +75,9 @@ export function PlanBanner({
         <Notice
           tone="warning"
           compact
-          action={admin ? ownerAction(billing.reason) : undefined}
+          action={admin ? ownerAction(billing.reason, priceFree) : undefined}
         >
-          {readOnlyCopy(billing.reason, admin)}
+          {readOnlyCopy(billing.reason, admin, priceFree)}
         </Notice>
       </div>
     </>

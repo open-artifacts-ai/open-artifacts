@@ -5,7 +5,7 @@
 // All monetary amounts are stored and exchanged as exact integer micro-USD
 // ($1.00 = 1_000_000 micro-USD). Never floating-point money.
 import { z } from "zod";
-import { BillingTierSchema } from "./billing.js";
+import { BillingQuoteSchema, BillingTierSchema } from "./billing.js";
 
 /** Integer micro-USD per 1 US dollar ($1.00 = 1_000_000 micro-USD). */
 export const MICRO_USD_PER_USD = 1_000_000 as const;
@@ -128,6 +128,8 @@ export const AI_CREDIT_AUTO_RELOAD_BOUNDS = {
 /** POST R.billingAiCreditsCheckout body. */
 export const AiCreditsCheckoutInputSchema = z.strictObject({
   packUsd: AiCreditPackUsdSchema,
+  /** The confirmed offer's quote (#5702), as on R.billingCheckout. */
+  quote: BillingQuoteSchema.optional(),
 });
 export type AiCreditsCheckoutInput = z.infer<
   typeof AiCreditsCheckoutInputSchema
