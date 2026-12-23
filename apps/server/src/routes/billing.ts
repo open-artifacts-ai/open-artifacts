@@ -263,6 +263,9 @@ export function mountBilling(app: AppType): void {
       c,
       BillingCheckoutInputSchema,
     );
+    // Business is never on offer, so it has no quote to miss: it is refused below.
+    if (tier !== "business" || quote !== undefined)
+      await requireQuote(c, quote);
     // #2404: Business has no self-serve checkout, whatever the body says.
     // Existing Business subscriptions still use the portal.
     if (tier === "business")
@@ -280,7 +283,6 @@ export function mountBilling(app: AppType): void {
           "Solo can only be bought on a Solo or trial instance",
         );
     }
-    await requireQuote(c, quote);
     // Team and Business bill per member (#2580): a monthly subscription
     // starts at this instance's own counts (members and creators: billing
     // picks one by its own flag). A yearly one sends the client's seats

@@ -339,6 +339,18 @@ describe("POST /billing/checkout", () => {
     expect((await view(owner.cookie, ON)).offers?.revision).toBe("r2");
   });
 
+  it("flag off: a quote is a bad request before any plan rule", async () => {
+    await withBrokerProps({ props }, () =>
+      cachePlan({ ...PRICED, tier: "team", version: 6 } as never),
+    );
+    const res = await post(R.billingCheckout, solo, OFF);
+    expect(res.status).toBe(400);
+    const { quote: _, ...plain } = solo;
+    expect((await post(R.billingCheckout, plain, OFF)).status).toBe(409);
+    const business = { tier: "business", quote: "q" };
+    expect((await post(R.billingCheckout, business, OFF)).status).toBe(400);
+  });
+
   it("flag on: Business is still by contact, not an expired offer", async () => {
     const res = await post(R.billingCheckout, { tier: "business" }, ON);
     expect((await errOf(res)).code).toBe("business_contact_only");
