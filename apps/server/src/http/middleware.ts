@@ -41,7 +41,7 @@ import { directoryAlertEmail } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
-import type { SearchCredential } from "../page-reads/library-lookup.js";
+import type { SearchCredential } from "../page-reads/index.js";
 import { audit, userActor } from "../services/audit.js";
 import { directoryTenantAllowsSession } from "../services/directory.js";
 import { getSettings } from "../services/members.js";
