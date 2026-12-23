@@ -28,6 +28,11 @@ import {
 import { useTurnCredits, useTurnRefusal } from "../../api/personalCredits";
 import { useMe } from "../../auth/useMe";
 import { Markdown } from "../../viewer/comments/Markdown";
+import {
+  onViewportResize,
+  trackViewportVar,
+  useKeyboardOpen,
+} from "../../viewer/comments/viewport";
 import { FORMAT_LABEL, LibraryDraftPreview } from "./LibraryDraftPreview";
 import { useLibraryConversation } from "./useLibraryConversation";
 import { useRimPause } from "./useRimPause";
@@ -122,6 +127,38 @@ function useColumn() {
     : undefined;
 }
 
+/**
+ * #5709: a phone keyboard shrinks only the visual viewport. While the panel is
+ * open, publish the viewer's keyboard metrics and, with the keyboard up, keep
+ * the newest turn and the focused prompt in the room that is left.
+ */
+function useKeyboardRoom(
+  open: boolean,
+  trail: React.RefObject<HTMLDivElement | null>,
+  prompt: React.RefObject<HTMLTextAreaElement | null>,
+) {
+  const keyboard = useKeyboardOpen();
+  // Layout effects: tracking must hear the focus that opens the keyboard, and
+  // the scroll must read the panel after its new height applies.
+  useLayoutEffect(() => (open ? trackViewportVar() : undefined), [open]);
+  useLayoutEffect(() => {
+    if (!open || !keyboard) return;
+    const pin = () => {
+      const el = trail.current;
+      if (el) el.scrollTop = el.scrollHeight;
+      // Too short for everything (landscape): the panel itself scrolls.
+      const field = prompt.current;
+      const panel = field?.closest(".oa-lib-panel");
+      if (panel && document.activeElement === field)
+        panel.scrollTop = panel.scrollHeight;
+    };
+    pin();
+    // Registered after the tracker, so the new metrics are already published.
+    return onViewportResize(pin);
+  }, [open, keyboard, trail, prompt]);
+  return open && keyboard;
+}
+
 export function LibraryAssistant({
   destination,
   docs,
@@ -212,6 +249,7 @@ export function LibraryAssistant({
   const prompt = useRef<HTMLTextAreaElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
+  const keyboard = useKeyboardRoom(open, trail, prompt);
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to the newest part when the conversation changes
   useEffect(() => {
     const el = trail.current;
@@ -308,6 +346,7 @@ export function LibraryAssistant({
         <Dialog.Content
           className="oa-lib-panel"
           style={column}
+          data-keyboard={keyboard || undefined}
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
