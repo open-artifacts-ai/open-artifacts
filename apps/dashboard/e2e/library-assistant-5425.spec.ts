@@ -145,6 +145,66 @@ for (const [install, q] of INSTALLS) {
       );
     });
 
+    test("Pause border stills the rim on this device", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(page, `/?${ON}${q}`);
+      const pause = dialog(page).getByRole("button", { name: "Pause border" });
+      const resume = dialog(page).getByRole("button", {
+        name: "Resume border",
+      });
+      const closing = dialog(page).getByRole("button", { name: "Close" });
+      // A 28px face with a 44px touch height, clear of Close.
+      const box = await pause.boundingBox();
+      const next = await closing.boundingBox();
+      if (!box || !next) throw new Error("no header buttons");
+      await expect(pause).toHaveCSS("height", "28px");
+      expect(box.x + box.width).toBeLessThanOrEqual(next.x);
+      expect(
+        await pause.evaluate((el) => getComputedStyle(el, "::after").top),
+      ).toBe("-8px");
+      await pause.focus();
+      await page.keyboard.press("Enter");
+      await expect(resume).toBeFocused();
+      await closing.click();
+      await expect(pill(page)).toBeVisible();
+      expect(await motion(page)).toEqual([]);
+
+      await page.reload();
+      await expect(pill(page)).toBeVisible();
+      expect(await motion(page)).toEqual([]);
+      await pill(page).click();
+      await resume.click();
+      await closing.click();
+      await expect(pill(page)).toBeVisible();
+      expect(await motion(page)).toHaveLength(1);
+    });
+
+    test("reduced motion omits the pause control", async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await open(page, `/?${ON}${q}`);
+      await expect(
+        dialog(page).getByRole("button", { name: /border$/ }),
+      ).toHaveCount(0);
+      // The setting can change under an open panel.
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect(
+        dialog(page).getByRole("button", { name: "Pause border" }),
+      ).toBeVisible();
+    });
+
+    test("the panel header fits a 320px phone", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 700 });
+      await open(page, `/?${ON}${q}`);
+      const header = dialog(page).locator("header");
+      expect(
+        await header.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
+      await expect(header.getByRole("heading")).toHaveCSS("height", /^2/);
+      await expect(
+        header.getByRole("button", { name: "Close" }),
+      ).toBeInViewport({ ratio: 1 });
+    });
+
     for (const [scheme, face, edge] of [
       ["light", "rgb(255, 255, 255)", "rgb(56, 104, 208)"],
       ["dark", "rgb(37, 44, 65)", "rgb(168, 198, 255)"],
