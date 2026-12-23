@@ -27,13 +27,14 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Link, Lock } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { useAuthProviders } from "../../api/auth";
 import { ApiClientError } from "../../api/client";
 import { hasFeature, type ShareRecipient } from "../../api/contract";
 import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
+import { useConfirmedData } from "../../api/optimistic";
 import {
   qk,
   useDeleteShare,
@@ -67,6 +68,11 @@ import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
 import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
 import { ShareInheritanceNotice } from "../attachments/ShareInheritanceNotice";
+import {
+  type PermissionRequestsUi,
+  revealAndFocus,
+  usePermissionSave,
+} from "../permissionRequests";
 import { ReadableLink } from "./ReadableLink";
 import { AGENT_PERMISSION, ShareV2 } from "./ShareV2";
 import {
@@ -295,19 +301,32 @@ function RoleSelect({
 export function Share({
   artifact,
   usedCaps,
+  permissions,
   compact = false,
 }: {
   compact?: boolean;
   artifact: ArtifactSummary;
   /** #3037: the live data boxes this page's code has used (the frame's calls). */
   usedCaps?: ReadonlySet<keyof Capabilities>;
+  /** #5710: the permission prompt is on; Review and one-at-a-time saves. */
+  permissions?: PermissionRequestsUi;
 }) {
   const panelV2 = useFlag("share.panel_v2");
   const attachmentsOn = useFlag("artifacts.attachments");
   const inner = panelV2 ? (
-    <ShareV2 compact={compact} artifact={artifact} usedCaps={usedCaps} />
+    <ShareV2
+      compact={compact}
+      artifact={artifact}
+      usedCaps={usedCaps}
+      permissions={permissions}
+    />
   ) : (
-    <ShareV1 compact={compact} artifact={artifact} usedCaps={usedCaps} />
+    <ShareV1
+      compact={compact}
+      artifact={artifact}
+      usedCaps={usedCaps}
+      permissions={permissions}
+    />
   );
   return (
     <>
@@ -320,11 +339,13 @@ export function Share({
 function ShareV1({
   artifact,
   usedCaps,
+  permissions,
   compact = false,
 }: {
   compact?: boolean;
   artifact: ArtifactSummary;
   usedCaps?: ReadonlySet<keyof Capabilities>;
+  permissions?: PermissionRequestsUi;
 }) {
   const { id } = artifact;
   // #3037: only a page's own code can call the live data boxes.
@@ -511,8 +532,22 @@ function ShareV1({
       ),
     );
   // Turning db off keeps dataWriters as set: it shows again when db is back.
+  const perms = usePermissionSave(permissions, (p) => patch.mutateAsync(p));
+  // #5710: with the prompt on, the boxes show what the server has while a save is out.
+  const confirmed = useConfirmedData<ArtifactSummary>(qk.artifact(id));
+  const caps = permissions
+    ? (confirmed?.capabilities ?? artifact.capabilities)
+    : artifact.capabilities;
   const setCap = (k: (typeof CAPS)[number][0], on: boolean) =>
-    save({ capabilities: { [k]: on } });
+    permissions ? perms.toggle(k, on) : save({ capabilities: { [k]: on } });
+  // #5710: Review lands on the first requested checkbox.
+  const review = permissions?.review ?? 0;
+  const first = permissions?.requested[0];
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new Review moves focus
+  useEffect(() => {
+    if (!review || compact) return;
+    revealAndFocus(first ? document.getElementById(`oa-cap-${first}`) : null);
+  }, [review, compact]);
   const invite = () => {
     if (checkingHandle) return;
     const e = typed;
@@ -1097,8 +1132,8 @@ function ShareV1({
                 id={`oa-cap-${k}`}
                 describedBy={`oa-cap-${k}-hint`}
                 label={label}
-                checked={artifact.capabilities[k]}
-                disabled={!vis}
+                checked={caps[k]}
+                disabled={!vis || perms.saving}
                 onCheckedChange={(on) => setCap(k, on)}
               />
               <small id={`oa-cap-${k}-hint`} className="oa-muted">
@@ -1113,13 +1148,18 @@ function ShareV1({
                   className="oa-muted"
                 >
                   {used
-                    ? artifact.capabilities[k]
+                    ? caps[k]
                       ? "This page uses it."
                       : `This page asked for it. It's off.${k === "viewer" ? " Turning it on shows this page each viewer's name and email." : ""}`
                     : // The marks are calls seen this visit, not a promise about
                       // the page: a box used on a click or after a delay is not
                       // "unused", it just has not been used yet.
                       "Not used yet on this visit."}
+                </small>
+              )}
+              {permissions?.status?.key === k && (
+                <small role="status" className="oa-muted">
+                  {permissions.status.text}
                 </small>
               )}
             </div>
@@ -1131,16 +1171,25 @@ function ShareV1({
               id="oa-cap-agent"
               describedBy="oa-cap-agent-hint"
               label={AGENT_PERMISSION.name}
-              checked={artifact.capabilities.agent === true}
-              disabled={!vis}
-              onCheckedChange={(agent) => save({ capabilities: { agent } })}
+              checked={caps.agent === true}
+              disabled={!vis || perms.saving}
+              onCheckedChange={(agent) =>
+                permissions
+                  ? perms.toggle("agent", agent)
+                  : save({ capabilities: { agent } })
+              }
             />
             <small id="oa-cap-agent-hint" className="oa-muted">
               {AGENT_PERMISSION.desc}
             </small>
+            {permissions?.status?.key === "agent" && (
+              <small role="status" className="oa-muted">
+                {permissions.status.text}
+              </small>
+            )}
           </div>
         )}
-        {artifact.capabilities.db && (
+        {caps.db && (
           <div className="oa-cap">
             <p id="oa-share-writers" className="font-medium">
               Who can change the live data
@@ -1153,6 +1202,7 @@ function ShareV1({
                 aria-labelledby="oa-share-writers"
                 aria-describedby="oa-share-writers-hint"
                 value={artifact.dataWriters}
+                disabled={perms.saving}
                 onValueChange={(w) =>
                   w &&
                   w !== artifact.dataWriters &&

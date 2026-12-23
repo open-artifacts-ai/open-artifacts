@@ -787,6 +787,16 @@ const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore|merge)$/],
 ];
 
+/**
+ * #5711: what removing the workspace's own model key takes. A plan-capped owner
+ * or admin may still do it, under a suspension too: it only takes a secret
+ * back. The prompt route refuses them a save (ai/byok.ts).
+ */
+const BYOK_REMOVALS: ReadonlySet<string> = new Set([
+  `DELETE ${R.aiByok}`,
+  `POST ${R.aiByokChallenge}`,
+]);
+
 /** The billing routes a plan-capped owner or admin may still mutate. */
 const BILLING_MUTATIONS: ReadonlySet<string> = new Set([
   `POST ${R.billingCheckout}`,
@@ -848,6 +858,13 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
       BILLING_MUTATIONS.has(`${m} ${path}`) &&
       c.var.user &&
       orgCan(c.var.user, "billing.manage", { cap })
+    )
+      return next();
+    if (
+      cap === "plan" &&
+      BYOK_REMOVALS.has(`${m} ${path}`) &&
+      c.var.user &&
+      orgCan(c.var.user, "byok.remove", { cap })
     )
       return next();
     // Otherwise a clear 403 (the caller can see what they can't change),

@@ -412,6 +412,8 @@ const ADMIN_ACTIONS = new Set([
   "audit.read",
   "github.manage",
   "billing.manage",
+  // #5711: the plan cap keeps it (no matrix caller has that cap).
+  "byok.remove",
 ]);
 
 /**

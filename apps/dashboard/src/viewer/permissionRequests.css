@@ -1,0 +1,146 @@
+/* #5710, DoR KM84VGVaxBGjbJgC v3: the permission prompt row below the toolbar,
+   the gold dot on Share and the request count inside Share. Gold is the
+   warning ink the Ask pill already uses. */
+.oa-perm-cue,
+.oa-nav-share,
+[data-topnav-bar2],
+[data-topnav-mobile] {
+  --oa-perm-gold: #eab308;
+  --oa-perm-warm: light-dark(#fff8df, #342d1e);
+  --oa-perm-brown: light-dark(#64470a, #ffe39a);
+  --oa-perm-gold-ink: #281e09;
+}
+
+/* The live region stays mounted, empty it takes no space. */
+.oa-perm-cue {
+  flex: none;
+  container-type: inline-size;
+}
+.oa-perm-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  flex: none;
+  font-size: 12px;
+  background: var(--oa-perm-warm);
+  color: var(--oa-perm-brown);
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--oa-perm-gold) 40%, transparent);
+  & svg {
+    flex: none;
+  }
+  & .words {
+    flex: 1;
+    min-width: 0;
+  }
+  & b {
+    font-weight: 600;
+  }
+  & button {
+    position: relative;
+    flex: none;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--oa-border);
+    border-radius: 6px;
+    background: var(--oa-surface);
+    color: inherit;
+    font: 500 12px / 1 var(--oa-font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  & button:hover {
+    background: var(--oa-surface-2);
+  }
+  & button:focus-visible {
+    outline: 2px solid var(--oa-accent);
+    outline-offset: 2px;
+  }
+  & button.x {
+    width: 28px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--oa-text-2);
+    font:
+      18px / 1 system-ui,
+      sans-serif;
+  }
+  &.success {
+    background: var(--oa-accent-soft);
+    color: var(--oa-accent-fg);
+    border-bottom-color: transparent;
+  }
+}
+@container (max-width: 620px) {
+  .oa-perm-notice {
+    /* 46px with the 28px buttons and the border: padding, not a min-height. */
+    padding: 8px 10px 9px;
+    gap: 7px;
+    & .wide {
+      display: none;
+    }
+    & .words {
+      line-height: 1.3;
+    }
+    & button {
+      padding: 0 7px;
+    }
+    & button::after {
+      content: "";
+      position: absolute;
+      inset: -8px 0;
+    }
+    & button.x {
+      width: 26px;
+    }
+  }
+}
+
+/* Share: the dot is the only change to the toolbar. */
+.vbtn.share-calm {
+  position: relative;
+}
+.oa-perm-dot {
+  position: absolute;
+  right: -3px;
+  top: -3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--oa-perm-gold, #eab308);
+  box-shadow: 0 0 0 2px var(--oa-surface);
+  pointer-events: none;
+}
+
+/* Share: the count that jumps to the switches. */
+.oa-nav-share .oa-perm-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--oa-perm-warm);
+  color: var(--oa-perm-brown);
+  font: 500 12px / 1 var(--oa-font-sans);
+  cursor: pointer;
+  flex: none;
+  & b {
+    font-weight: 600;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--oa-accent);
+    outline-offset: 0;
+  }
+}
+
+/* The switch Review lands on, as in the design. */
+.oa-nav-share [data-permission-switch]:focus {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: 3px;
+}

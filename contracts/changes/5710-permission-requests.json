@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "packages/shared/test/flags.test.ts and apps/server/test/flags.test.ts cover the viewer.permission_requests default (false, internal tier, fail closed); apps/dashboard/test/permission-requests.5710.test.tsx covers flag-off and flag-on viewer behavior.",
+  "changes": ["add runtimeFlags viewer.permission_requests"]
+}

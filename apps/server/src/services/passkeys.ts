@@ -982,3 +982,23 @@ export const verifySystemAskPick = async (
     assertion,
     now,
   );
+
+/** #5711: one live prompt per member for a change to the workspace's model key. */
+const BYOK_SCOPE = "byok";
+
+export const byokChallenge = (
+  env: Env,
+  userId: string,
+  binding: string,
+  now = Date.now(),
+): Promise<PasskeyChallenge> =>
+  requestOptions(env, userId, "settings", BYOK_SCOPE, binding, now);
+
+export const verifyByok = (
+  env: Env,
+  userId: string,
+  binding: string,
+  assertion: unknown,
+  now = Date.now(),
+) =>
+  verifyForScope(env, userId, "settings", BYOK_SCOPE, binding, assertion, now);

@@ -118,6 +118,8 @@ export type OrgAction =
   | "members.manageAdmins"
   | "settings.read"
   | "settings.manage"
+  /** See the workspace's own model key settings and take the key back (#5711): owners and admins, the billing plan cap included. */
+  | "byok.remove"
   | "usage.read"
   /** Hosted billing: Checkout, Portal, the usage report and Me's billing details. Uncapped org owner or admin. */
   | "billing.manage"
@@ -668,12 +670,14 @@ export function orgCan(
   } = {},
 ): boolean {
   // Hosted billing's plan cap never locks the owner and admins out of
-  // paying (billing.manage) or out of seeing their instance (PLAN_ADMIN_READS
-  // on a read). Every write stays capped. Members get neither.
+  // paying (billing.manage), taking back a model key they stored
+  // (byok.remove) or seeing their instance (PLAN_ADMIN_READS on a read).
+  // Every other write stays capped. Members get none of it.
   if (
     opts.cap === "plan" &&
     ORG_ADMINS.includes(m.role) &&
     (action === "billing.manage" ||
+      action === "byok.remove" ||
       (opts.read === true && PLAN_ADMIN_READS.has(action)))
   )
     return true;

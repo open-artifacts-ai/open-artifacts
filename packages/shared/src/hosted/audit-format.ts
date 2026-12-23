@@ -151,6 +151,10 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "github.repo.access": "security",
   "github.grant": "security",
   "github.read": "agents",
+
+  // Bring your own model key (#5711)
+  "ai.byok.save": "security",
+  "ai.byok.remove": "security",
 };
 
 /** Every AuditAction belonging to `category` (for server SQL IN clauses). */
@@ -189,6 +193,11 @@ const TIER_NAMES: Record<string, string> = {
 };
 const tierLabel = (raw: string | null): string | null =>
   raw ? (TIER_NAMES[raw.toLowerCase()] ?? raw) : null;
+
+const byokProviderLabel = (e: AuditEvent): string =>
+  ({ openai: "OpenAI", anthropic: "Anthropic", openrouter: "OpenRouter" })[
+    str(e.detail?.provider) ?? ""
+  ] ?? "custom";
 
 const refOf = (e: AuditEvent, key: string): string | null =>
   str(e.display?.refs?.[key]);
@@ -989,6 +998,14 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     const repo = safeDisplayText(str(e.detail?.repo));
     return repo ? `Read ${what} in ${repo}` : `Read ${what}`;
   },
+  "ai.byok.save": (e) => {
+    const change = str(e.detail?.change);
+    const provider = byokProviderLabel(e);
+    if (change === "created") return `Added the ${provider} model key`;
+    if (change === "rotated") return `Replaced the ${provider} model key`;
+    return `Changed the ${provider} model key settings`;
+  },
+  "ai.byok.remove": (e) => `Removed the ${byokProviderLabel(e)} model key`,
 };
 
 /** One plain sentence for an audit event, identical on screen and in CSV. */

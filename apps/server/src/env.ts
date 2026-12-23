@@ -369,6 +369,19 @@ export interface Env {
   /** The sealing key's version, in the AD (install:version); default "1". */
   DIRECTORY_TOKEN_KEY_VERSION?: string;
   /**
+   * #5711: the key sealing a workspace's own model key at rest (32+ random
+   * characters; HKDF "oa:byok"). Unset: no model key can be saved.
+   */
+  BYOK_ENCRYPTION_KEY?: string;
+  /** Its version, part of the sealed value's additional data; default "1". */
+  BYOK_ENCRYPTION_KEY_VERSION?: string;
+  /**
+   * During a rotation: the key and version before this one. Values sealed
+   * under it still open, and are sealed again under the current one.
+   */
+  BYOK_ENCRYPTION_KEY_PREVIOUS?: string;
+  BYOK_ENCRYPTION_KEY_PREVIOUS_VERSION?: string;
+  /**
    * Self-host direct transport only: the install's own Google app for
    * directory consent. HOSTED=1 with either set resolves to no directory.
    */

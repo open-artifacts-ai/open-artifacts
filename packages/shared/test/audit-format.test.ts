@@ -601,6 +601,32 @@ describe("CSV export formatting and formula safety", () => {
     expect(row2).toContain(",'@SUM(A1:A2),");
   });
 
+  it("formats model key changes with the provider and never a key", () => {
+    const said = (
+      action: "ai.byok.save" | "ai.byok.remove",
+      detail: Record<string, unknown>,
+    ) =>
+      formatAuditSentence(
+        baseEvent({
+          action,
+          target: { type: "settings", id: "ai.byok" },
+          detail,
+        }),
+      );
+    expect(
+      said("ai.byok.save", { change: "created", provider: "anthropic" }),
+    ).toBe("Added the Anthropic model key");
+    expect(
+      said("ai.byok.save", { change: "rotated", provider: "openai" }),
+    ).toBe("Replaced the OpenAI model key");
+    expect(
+      said("ai.byok.save", { change: "updated", provider: "openrouter" }),
+    ).toBe("Changed the OpenRouter model key settings");
+    expect(said("ai.byok.remove", { provider: "custom" })).toBe(
+      "Removed the custom model key",
+    );
+  });
+
   it("formats github.read kinds and github.grant in plain English", () => {
     const cases: [string | undefined, string][] = [
       ["pr", "Read a GitHub pull request in acme/app"],

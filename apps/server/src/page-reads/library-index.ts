@@ -37,7 +37,7 @@ import { notSealedRaw } from "./sealed.js";
 
 /**
  * Keeps one vector per eligible Library page (#5705). Triggers (migration
- * 0133) note a page in library_search_changes in the transaction that changes
+ * 0134) note a page in library_search_changes in the transaction that changes
  * it; each cron tick moves those pages' source_seq and embeds what is behind.
  * A vector is served only while indexed_seq = source_seq and no change waits,
  * so a stale one is out of search at once and removed later through the

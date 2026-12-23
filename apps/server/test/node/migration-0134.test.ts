@@ -10,7 +10,7 @@ import {
 } from "../../scripts/migration-timing.ts";
 
 const directory = join(import.meta.dirname, "../../migrations");
-const target = "0133_library_search.sql";
+const target = "0134_library_search.sql";
 
 function migrated(seed: number) {
   const db = new DatabaseSync(":memory:");
