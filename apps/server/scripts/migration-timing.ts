@@ -118,6 +118,39 @@ export function seedRelease(db: DatabaseSync, scale = 1) {
     scale,
     rules: {
       ...RULES,
+      chat_messages: {
+        rows: () => Math.ceil(4000 * scale),
+        row(i, c) {
+          const page = c.artifacts[i % c.artifacts.length];
+          if (!page) return null;
+          return {
+            id: `msg${i}`,
+            artifact_id: page.id,
+            seq: i + 1,
+            author_kind: "user",
+            author_name: "Seed",
+            text: "Message",
+            created_at: 1,
+          };
+        },
+      },
+      chat_pictures: {
+        rows: () => Math.ceil(800 * scale),
+        row(i, c) {
+          const page = c.artifacts[i % c.artifacts.length];
+          if (!page) return null;
+          return {
+            id: `pic${i}`,
+            artifact_id: page.id,
+            message_id: `msg${i}`,
+            user_id: page.owner,
+            type: "image/png",
+            r2_key: `key${i}`,
+            bytes: 1,
+            created_at: 1,
+          };
+        },
+      },
       assistant_watches: {
         rows: () => watchCount,
         row(i, c) {
