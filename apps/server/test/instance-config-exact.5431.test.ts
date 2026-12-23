@@ -46,7 +46,7 @@ import { createSpace, putSpaceMember } from "../src/services/spaces.js";
 import { getProfile, getUser } from "../src/services/users.js";
 import { TEST_BROKER_KEY } from "./auth-helpers.js";
 import { insertFolder } from "./folder-fixtures.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { api, fetchAndWait, login, NO_CHARGE } from "./helpers.js";
 import { FakeAuthenticator } from "./passkey-helper.js";
 
 const app = createApp();
@@ -691,11 +691,11 @@ describe("Assistant turns", () => {
   };
   type Call = { name: string; arguments: Record<string, unknown> };
   const usage = { inputTokens: 10, cachedInputTokens: 0, outputTokens: 5 };
-  const meter = {
+  const meter: HostedAiMeter = {
     reserveTurn: async () => ({ allowed: true, reservationId: newId() }),
-    settleTurn: async () => {},
+    settleTurn: async () => NO_CHARGE,
     releaseTurn: async () => {},
-  } as unknown as HostedAiMeter;
+  };
 
   /** An install whose Assistant makes `calls` in order, one a step. */
   function scripted(calls: Call[], flags = FLAGS) {
