@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.623.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.623.0...v0.623.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **bus:** allow 0664 group-writable git worktree metadata on Linux ([#5675](https://github.com/open-artifacts-ai/open-artifacts/issues/5675)) ([#5676](https://github.com/open-artifacts-ai/open-artifacts/issues/5676)) ([029f4de](https://github.com/open-artifacts-ai/open-artifacts/commit/029f4dedcb1fac61f5bfa88ea68fc24db99f9a1f))
+
 ## [0.623.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.1...v0.623.0) (2026-12-22)
 
 
