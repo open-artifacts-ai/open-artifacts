@@ -1030,6 +1030,11 @@ export const InboxSearchQuerySchema = z.object({
   page: QueryInt(1, 1, INBOX_SEARCH_MAX_PAGE),
   limit: QueryInt(INBOX_SEARCH_DEFAULT_LIMIT, 1, INBOX_SEARCH_MAX_LIMIT),
   splitLiveAway: QueryOptionalBool,
+  /**
+   * #5708: hydrate the whole match set so `total` is exact. Without it, a
+   * `decisions` search may count unhydrated rows that hydration would drop.
+   */
+  exactTotal: QueryOptionalBool,
 });
 export type InboxSearchQuery = z.infer<typeof InboxSearchQuerySchema>;
 
@@ -1134,6 +1139,12 @@ export const InboxSearchResponseSchema = z.object({
   items: z.array(InboxSearchItemSchema),
   groups: z.array(InboxSearchPageGroupSchema).optional(),
   total: z.number().int().min(0),
+  /**
+   * #5708: false when `total` includes rows not yet hydrated (a `decisions`
+   * search windows hydration), so it can overcount. Send `exactTotal=1` to
+   * make it exact. Absent from older servers: treat as exact.
+   */
+  totalExact: z.boolean().optional(),
   page: z.number().int().min(1),
   pageSize: z.number().int().min(1),
   hasMore: z.boolean(),
