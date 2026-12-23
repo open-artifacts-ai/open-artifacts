@@ -14,9 +14,6 @@ const MAX_PROMPT_CHARS = 8_000;
 const RECENT_RESULTS = 4;
 const MAX_RESULT_CHARS = 3_000;
 
-/** Marks a call the loop answered itself, because the turn was over. */
-export const TURN_LIMIT_ERROR = "turn_limit_reached";
-
 export const FINISH_REQUEST: AiMessage = {
   role: "user",
   content:
@@ -95,13 +92,13 @@ export function receiptRequest(
   messages: readonly AiMessage[],
   prompt: string,
   receipts: readonly string[],
+  /** Results the loop wrote itself, for calls it never ran. */
+  skipped: ReadonlySet<AiMessage>,
 ): AiMessage[] {
   const clip = (text: string, limit: number) =>
     text.length > limit ? truncatedToolText(text, limit) : text;
   const results = messages
-    .flatMap((m) =>
-      "tool_call_id" in m && !m.content.includes(TURN_LIMIT_ERROR) ? [m] : [],
-    )
+    .flatMap((m) => ("tool_call_id" in m && !skipped.has(m) ? [m] : []))
     .slice(-RECENT_RESULTS)
     .map((m) =>
       wrapUntrustedContent(

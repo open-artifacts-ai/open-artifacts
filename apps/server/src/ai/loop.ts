@@ -120,7 +120,6 @@ import {
   receiptLines,
   receiptRequest,
   stopNote,
-  TURN_LIMIT_ERROR,
 } from "./turn-finish.js";
 import {
   type AiMessage,
@@ -836,6 +835,9 @@ export async function runHostedAiTurn(
         remoteWrites: trace.filter((entry) => entry.action === "write").length,
         named,
       });
+    const skipped = new Set<AiMessage>();
+    const shortRequest = () =>
+      receiptRequest(messages, prompt, receipts(), skipped);
     /** A closing reply is still owed. A draft would discard it, and a thread
      * the model already answered would never show it. */
     const owesReply = () =>
@@ -872,9 +874,7 @@ export async function runHostedAiTurn(
           cachedInputTokens: Math.min(last.cachedInputTokens, inputTokens),
           outputTokens: last.outputTokens,
         },
-        finishUsage(
-          estimateTokens(receiptRequest(messages, prompt, receipts())),
-        ),
+        finishUsage(estimateTokens(shortRequest())),
       ];
       return workOf(ahead) > workLeft() ? "token_budget" : creditStop(ahead);
     };
@@ -882,13 +882,20 @@ export async function runHostedAiTurn(
     const finish = async (): Promise<string> => {
       const msLeft = () => wallClockBudgetMs - (now() - startedAt);
       if (msLeft() < FINAL_SYNTHESIS_MIN_MS) return "";
-      const short = receiptRequest(messages, prompt, receipts());
+      const short = shortRequest();
       const options = [
-        {
-          // Append-only, so the cached prefix survives.
-          messages: [...messages, FINISH_REQUEST],
-          inputTokens: nextRequestTokens() + estimateTokens(FINISH_REQUEST),
-        },
+        // This provider refuses tool calls in the history of a request that
+        // offers no tools. The short request has none.
+        ...(limits.provider === "anthropic"
+          ? []
+          : [
+              {
+                // Append-only, so the cached prefix survives.
+                messages: [...messages, FINISH_REQUEST],
+                inputTokens:
+                  nextRequestTokens() + estimateTokens(FINISH_REQUEST),
+              },
+            ]),
         { messages: short, inputTokens: estimateTokens(short) },
       ];
       for (const { messages, inputTokens } of options) {
@@ -1058,7 +1065,7 @@ export async function runHostedAiTurn(
             }
             // Pair skipped tool_call with a synthetic tool response so a
             // follow-up synthesis call never fails schema validation.
-            messages.push({
+            const unrun: AiMessage = {
               role: "tool",
               tool_call_id: tc.id,
               name: tc.name,
@@ -1066,13 +1073,15 @@ export async function runHostedAiTurn(
                 serializeToolResult({
                   ok: false,
                   output: {
-                    error: TURN_LIMIT_ERROR,
+                    error: "turn_limit_reached",
                     message:
                       "Skipped because the turn limit was reached. Summarize the context gathered so far.",
                   },
                 }),
               ),
-            });
+            };
+            skipped.add(unrun);
+            messages.push(unrun);
             continue;
           }
           cutoffCommitsExecuted += 1;
