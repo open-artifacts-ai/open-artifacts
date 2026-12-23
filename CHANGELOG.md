@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.633.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.633.0...v0.633.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **library:** lift the Assistant panel above the phone keyboard ([#5709](https://github.com/open-artifacts-ai/open-artifacts/issues/5709)) ([#5736](https://github.com/open-artifacts-ai/open-artifacts/issues/5736)) ([037098a](https://github.com/open-artifacts-ai/open-artifacts/commit/037098adba8cd88b8d913e3a6e90c95eafe839da))
+
 ## [0.633.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.632.1...v0.633.0) (2026-12-23)
 
 
