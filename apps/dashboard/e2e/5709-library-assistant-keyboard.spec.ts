@@ -113,6 +113,14 @@ for (const [install, q] of INSTALLS) {
         await expect(prompt(page)).toBeFocused();
         await expectInside(page, 0, vp.kb);
 
+        // A later pan snaps back after the settle window has ended, with no
+        // event at all: the next keystroke re-reads the viewport.
+        await setVisualViewport(page, vp.kb, 120);
+        await page.clock.runFor(800);
+        await setVisualViewport(page, vp.kb, 0, false);
+        await prompt(page).pressSequentially("!");
+        await expectInside(page, 0, vp.kb);
+
         // Closing the keyboard puts the panel back where it was.
         await setVisualViewport(page, vp.height, 0);
         await page.clock.runFor(700);
@@ -123,18 +131,39 @@ for (const [install, q] of INSTALLS) {
           });
       });
 
+      test("does not depend on innerHeight matching the layout viewport", async ({
+        page,
+      }) => {
+        await open(page, q);
+        // Safari's toolbar leaves innerHeight 80px short of the fixed box.
+        await page.evaluate((height) => {
+          Object.defineProperty(window, "innerHeight", {
+            configurable: true,
+            value: height,
+          });
+        }, vp.height - 80);
+        await setVisualViewport(page, vp.kb, 0);
+        await page.clock.runFor(700);
+        await expectInside(page, 0, vp.kb);
+      });
+
       test("keeps the newest turn and a follow-up in view", async ({
         page,
       }) => {
         await open(page, q);
         await setVisualViewport(page, vp.kb, 0);
         await page.clock.runFor(700);
-        // A starter chip fills the prompt with the keyboard open.
+        // A starter chip fills the prompt with the keyboard open, after a
+        // silent snap-back that no event reported.
+        await setVisualViewport(page, vp.kb, 120);
+        await page.clock.runFor(800);
+        await setVisualViewport(page, vp.kb, 0, false);
         await dialog(page)
           .getByRole("button", { name: "What changed recently?" })
           .click();
         await expect(prompt(page)).toHaveValue("What changed recently?");
         await expect(prompt(page)).toBeFocused();
+        await expectInside(page, 0, vp.kb);
         await prompt(page).fill("Which color for Ask badges?");
         await prompt(page).press("Control+Enter");
         await page.clock.runFor(2000);

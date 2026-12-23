@@ -30,6 +30,7 @@ import { useMe } from "../../auth/useMe";
 import { Markdown } from "../../viewer/comments/Markdown";
 import {
   onViewportResize,
+  syncViewportVar,
   trackViewportVar,
   useKeyboardOpen,
 } from "../../viewer/comments/viewport";
@@ -299,9 +300,13 @@ export function LibraryAssistant({
   const suggestSlides = slides
     ? "Create slides about recent changes"
     : "Make a page about recent changes";
+  // A starter chip must not take focus from the composer: the blur would close
+  // the keyboard and can move the panel out from under the tap (#5709).
+  const keepFocus = (e: React.MouseEvent) => e.preventDefault();
   const fill = (text: string) => {
     setQ(text);
-    prompt.current?.focus();
+    prompt.current?.focus({ preventScroll: true });
+    syncViewportVar();
   };
 
   const viewOnly = `${
@@ -428,6 +433,7 @@ export function LibraryAssistant({
                 <button
                   type="button"
                   className="oa-lib-suggest"
+                  onMouseDown={keepFocus}
                   onClick={() => fill(follow)}
                 >
                   <Presentation aria-hidden="true" />
@@ -440,6 +446,7 @@ export function LibraryAssistant({
                 <button
                   type="button"
                   className="oa-lib-suggest"
+                  onMouseDown={keepFocus}
                   onClick={() => fill("What changed recently?")}
                 >
                   <CircleHelp aria-hidden="true" />
@@ -449,6 +456,7 @@ export function LibraryAssistant({
                 <button
                   type="button"
                   className="oa-lib-suggest"
+                  onMouseDown={keepFocus}
                   onClick={() => fill(suggestSlides)}
                 >
                   <Presentation aria-hidden="true" />
@@ -644,7 +652,13 @@ export function LibraryAssistant({
                 }
                 maxLength={HOSTED_AI_ASK_PROMPT_MAX}
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
+                // #5658: iOS can snap a pan back with no event, after the
+                // tracker's settle window. Typing and focus re-read it.
+                onFocus={() => syncViewportVar()}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  syncViewportVar();
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();

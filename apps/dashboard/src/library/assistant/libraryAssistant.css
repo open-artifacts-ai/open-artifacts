@@ -743,21 +743,28 @@ label.oa-lib-access {
 
 /*
  * #5709: with the on-screen keyboard up, sit above it and inside what is still
- * visible, using the viewer's --oa-kb and --oa-vvh. The gap under the panel
+ * visible, using the viewer's --oa-vv-bottom and --oa-vvh. Anchored from the
+ * top like the viewer's phone toolbar (#2753): `bottom` measures from a layout
+ * viewport that iOS can leave taller than innerHeight. The gap under the panel
  * keeps Send clear of iOS 26's floating accessory bar, and shrinks when the
  * screen is very short.
  */
 .oa-lib-panel[data-keyboard] {
   --oa-lib-clear: min(32px, var(--oa-vvh, 1dvh) * 12);
-  bottom: calc(var(--oa-kb, 0px) + var(--oa-lib-clear));
+  top: calc(var(--oa-vv-bottom, 100dvh) - var(--oa-lib-clear));
+  bottom: auto;
+  translate: -50% -100%;
   max-height: calc(
     var(--oa-vvh, 1dvh) *
     100 -
     var(--oa-lib-clear) -
-    max(8px, env(safe-area-inset-top))
+    max(8px, env(safe-area-inset-top, 0px))
   );
   overflow: auto;
   overscroll-behavior: contain;
+}
+.oa-lib-panel[data-keyboard] header {
+  flex: none;
 }
 .oa-lib-panel[data-keyboard] .oa-lib-trail {
   flex: 0 1 auto;
