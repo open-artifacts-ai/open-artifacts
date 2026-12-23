@@ -309,7 +309,11 @@ function replayTriage(state: PendingTriage) {
 }
 
 // A just-snoozed selection may have left every cached page before Undo.
-export type TriageInput = InboxBulkBody & { undoItems?: InboxSearchItem[] };
+// A matchQuery write (#5708) names no rows, so `localIds` names the loaded ones.
+export type TriageInput = InboxBulkBody & {
+  undoItems?: InboxSearchItem[];
+  localIds?: string[];
+};
 
 export function beginTriage(
   qc: QueryClient,
@@ -330,7 +334,7 @@ export function beginTriage(
     body.action === "snooze" ||
     body.action === "unsnooze" ||
     body.action === "withdraw";
-  const wanted = new Set(body.itemIds);
+  const wanted = new Set(body.itemIds ?? body.localIds);
   const targets = new Map<string, Target>();
   function collect(items: Target[]) {
     for (const i of items)
