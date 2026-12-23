@@ -341,6 +341,8 @@ export const SystemAskSchema = z.object({
       section: z.string(),
       operation: z.string(),
       targetId: z.string().nullable(),
+      targetLabel: z.string().optional(),
+      subject: z.string().optional(),
       before: z.record(z.string(), z.unknown()),
       after: z.record(z.string(), z.unknown()),
       reason: z.string(),

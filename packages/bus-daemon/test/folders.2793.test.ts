@@ -322,12 +322,13 @@ describe("folderHomeLookup (#2793 S2)", () => {
     writeFolders({ map: { ...map, [checkout]: "main" }, no: {}, seen: {} }, h);
     expect(look(nested)).toEqual({ instance: "main" });
 
-    // B1: untrusted (group-writable 0664) .git pointer or backlink must fail
-    // closed instead of silently defaulting to main.
+    // B1: untrusted (world-writable 0666) .git pointer or backlink must fail
+    // closed instead of silently defaulting to main. 0664 is covered in
+    // folders.worktree-umask.5675.test.ts.
     if (process.platform !== "win32") {
-      // Group-writable .git pointer with primary mapped to work or :none
+      // World-writable .git pointer with primary mapped to work or :none
       writeFolders({ map: { [primary]: NO_INSTANCE }, no: {}, seen: {} }, h);
-      chmodSync(pointer, 0o664);
+      chmodSync(pointer, 0o666);
       expect(resolveFolderHome(nested, h)).toEqual({
         unmapped: true,
         reason: "unusable",
@@ -343,8 +344,8 @@ describe("folderHomeLookup (#2793 S2)", () => {
         source: "explicit",
       });
 
-      // Trusted .git pointer + group-writable registry backlink
-      chmodSync(backlink, 0o664);
+      // Trusted .git pointer + world-writable registry backlink
+      chmodSync(backlink, 0o666);
       expect(resolveFolderHome(nested, h)).toEqual({
         unmapped: true,
         reason: "unusable",

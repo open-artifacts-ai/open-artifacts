@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.624.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.623.1...v0.624.0) (2026-12-23)
+
+
+### Features
+
+* **memory,analytics:** add recall_mode/hit_bucket MCP telemetry ([#5166](https://github.com/open-artifacts-ai/open-artifacts/issues/5166) Slice 1) ([#5678](https://github.com/open-artifacts-ai/open-artifacts/issues/5678)) ([517447a](https://github.com/open-artifacts-ai/open-artifacts/commit/517447a607b080794b9eed5f57d5e4b697ef0861))
+
+## [0.623.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.623.0...v0.623.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **bus:** allow 0664 group-writable git worktree metadata on Linux ([#5675](https://github.com/open-artifacts-ai/open-artifacts/issues/5675)) ([#5676](https://github.com/open-artifacts-ai/open-artifacts/issues/5676)) ([029f4de](https://github.com/open-artifacts-ai/open-artifacts/commit/029f4dedcb1fac61f5bfa88ea68fc24db99f9a1f))
+
+## [0.623.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.1...v0.623.0) (2026-12-22)
+
+
+### Features
+
+* **ai:** unify @Assistant turn accounting and split context/work budgets ([#5664](https://github.com/open-artifacts-ai/open-artifacts/issues/5664) Slice 1) ([#5672](https://github.com/open-artifacts-ai/open-artifacts/issues/5672)) ([0642b36](https://github.com/open-artifacts-ai/open-artifacts/commit/0642b36ca88d972b2316f154d3cb0d79abf04e4d))
+
 ## [0.622.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.0...v0.622.1) (2026-12-22)
 
 

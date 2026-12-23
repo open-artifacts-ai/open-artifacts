@@ -11,6 +11,7 @@ import { qk } from "../api/queries";
 import {
   fetchSystemAsk,
   obtainSystemAskPasskeyAssertion,
+  reauthUrlOf,
   submitSystemAskAnswer,
 } from "../api/systemAsks";
 import { useMePassiveQuery } from "../api/useFlag";
@@ -41,6 +42,8 @@ const FIELD_LABELS: Record<string, string> = {
   defaultVisibility: "Default visibility",
   publicLinks: "Public links",
   allowedDomains: "Allowed domains",
+  autoJoin: "Join by domain",
+  connected: "Connection",
   role: "Workspace role",
   spaceRole: "Space role",
   email: "Member email",
@@ -84,7 +87,9 @@ function redactSecretFields(value: unknown): unknown {
 }
 
 function formatDiffValue(key: string, value: unknown): string {
+  if (key === "spaceRole" && !value) return "No access";
   if (value === undefined || value === null || value === "") return "None";
+  if (key === "connected") return value ? "Connected" : "Not connected";
   if (typeof value === "boolean") return value ? "On" : "Off";
   if (typeof value === "number") {
     if (key === "monthlyCapMicroUsd") return `${formatUsd(value)} / month`;
@@ -128,6 +133,19 @@ export type InstanceConfigDiffRow = {
   wide: boolean;
 };
 
+function row(
+  key: string,
+  label: string,
+  before: string,
+  after: string,
+): InstanceConfigDiffRow {
+  const wide =
+    Math.max(before.length, after.length) > 19 ||
+    before.includes("\n") ||
+    after.includes("\n");
+  return { key, label, before, after, wide };
+}
+
 /**
  * Derive compact, plain-text before/after rows from a server-supplied
  * InstanceConfigDiff. Never exposes secret keys (recursively) and never renders HTML.
@@ -142,20 +160,27 @@ export function formatInstanceConfigDiffRows(
   const keys = Array.from(
     new Set([...Object.keys(beforeObj), ...Object.keys(afterObj)]),
   ).filter((k) => !SECRET_FIELD_NAMES_LOWER.has(k.toLowerCase()));
-  return keys.map((key) => {
+  // An invitation is one change: the address, and the role it offers.
+  if (diff.operation === "members.invite" && diff.subject)
+    return [
+      row(
+        "invite",
+        diff.subject,
+        "No invitation",
+        `Invite as ${String(afterObj.role)}`,
+      ),
+    ];
+  const changed = keys.filter(
+    (k) => JSON.stringify(beforeObj[k]) !== JSON.stringify(afterObj[k]),
+  );
+  return (changed.length > 0 ? changed : keys).map((key) => {
     const before = formatDiffValue(key, beforeObj[key]);
     const after = formatDiffValue(key, afterObj[key]);
-    const wide =
-      Math.max(before.length, after.length) > 19 ||
-      before.includes("\n") ||
-      after.includes("\n");
-    return {
-      key,
-      label: FIELD_LABELS[key] ?? key,
-      before,
-      after,
-      wide,
-    };
+    const label =
+      key === "spaceRole" && diff.subject
+        ? diff.subject
+        : (FIELD_LABELS[key] ?? key);
+    return row(key, label, before, after);
   });
 }
 
@@ -232,6 +257,14 @@ function statusMessage(state: CardState, detail?: string): string {
   }
 }
 
+/** The named target of the change, or the settings section it is in. */
+function targetOf(diff: InstanceConfigDiff | undefined): string {
+  if (!diff) return "Workspace";
+  if (diff.targetLabel) return diff.targetLabel;
+  if (diff.operation === "sharing.update_login_domains") return "Sign-in";
+  return SECTION_LABELS[diff.section] ?? diff.section;
+}
+
 export function InstanceConfigAskCard({
   systemAsk,
   now,
@@ -268,25 +301,20 @@ export function InstanceConfigAskCard({
     systemAsk.ask.options[1];
 
   const workspaceName = useMePassiveQuery().data?.instance?.name;
-  const sectionLabel = systemAsk.diff
-    ? (SECTION_LABELS[systemAsk.diff.section] ?? systemAsk.diff.section)
-    : "Workspace";
-  const targetId = systemAsk.diff?.targetId;
-  const subtitle = [
-    workspaceName,
-    sectionLabel,
-    targetId && targetId !== sectionLabel && targetId !== workspaceName
-      ? targetId
-      : null,
-  ]
+  const subtitle = [workspaceName, targetOf(systemAsk.diff)]
     .filter(Boolean)
     .join(" · ");
 
   const refreshInbox = () => {
-    void qc.invalidateQueries({ queryKey: inboxKey });
-    void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
-    void qc.invalidateQueries({ queryKey: inboxSearchKeys.allFacets() });
     void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+    // Keep the receipt on screen, as PrivateReview does: a refetch now would
+    // take this card away. The Inbox refreshes when it next opens.
+    for (const queryKey of [
+      inboxKey,
+      inboxSearchKeys.lists(),
+      inboxSearchKeys.allFacets(),
+    ])
+      void qc.invalidateQueries({ queryKey, refetchType: "none" });
   };
 
   async function handleApprove() {
@@ -314,7 +342,10 @@ export function InstanceConfigAskCard({
       );
       if (abortRef.current !== ac) return;
       if (!res.ok) {
-        if (res.reason === "cancelled") {
+        if (res.reauthUrl) {
+          // As in Settings: log in again, then come back to this card.
+          window.location.assign(res.reauthUrl);
+        } else if (res.reason === "cancelled") {
           setState("cancel");
         } else if (res.reason === "missing" || res.reason === "cooling") {
           setDetail(res.message);
@@ -350,7 +381,11 @@ export function InstanceConfigAskCard({
       refreshInbox();
     } catch (err) {
       if (abortRef.current !== ac) return;
-      if (err instanceof ApiClientError && err.status !== 0) {
+      const reauthUrl = reauthUrlOf(err);
+      if (reauthUrl) {
+        // The login aged out while the passkey prompt was open.
+        window.location.assign(reauthUrl);
+      } else if (err instanceof ApiClientError && err.status !== 0) {
         if (err.code === "no_passkey" || err.code === "passkey_cooling") {
           setDetail(err.message);
           setState("missing");

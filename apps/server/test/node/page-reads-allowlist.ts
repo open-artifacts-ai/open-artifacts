@@ -345,8 +345,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "SKILL_TEMPLATE [87536393c42b] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [055bc490baf5] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
-      "SKILL_PART_TEMPLATES [66e7e3b5308b] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [cf71dd510c45] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [56b90ba81e55] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [18815101ded4] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
     },
   },
   "mcp/skill.ts": {

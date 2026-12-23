@@ -246,6 +246,7 @@ export {
   loadPdfExportRow,
   type PdfExportRow,
   readableTitles,
+  titleIsOwn,
 } from "./titles.js";
 export {
   commitNativeVersion,

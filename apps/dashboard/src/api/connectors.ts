@@ -203,7 +203,9 @@ export async function createConnector(
 export const ConnectorHandoffViewSchema = z.object({
   name: z.string(),
   serverUrl: z.string(),
-  authType: z.enum(["bearer", "none"]),
+  authType: z.enum(["bearer", "header", "none"]),
+  /** The header an API key goes in, with authType "header". */
+  headerName: z.string().optional(),
   writePolicy: ConnectorWritePolicySchema,
   attachToAssistants: z.array(z.string()),
   expiresAt: z.string(),

@@ -29,6 +29,7 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import worker from "../src/index.js";
+import { instrumentMcpServer } from "../src/mcp/analytics.js";
 import { embedMemoryPages, memorySearch } from "../src/page-reads/index.js";
 import * as analyticsService from "../src/services/analytics.js";
 import {
@@ -103,6 +104,9 @@ const posthogBodies = (): CapturedPostHog[] =>
 
 const recallPostHogEvents = () =>
   posthogBodies().filter((b) => b.event === "memory_recall_telemetry");
+
+const mcpToolCallEvents = () =>
+  posthogBodies().filter((b) => b.event === "$mcp_tool_call");
 
 function parseRecallLogs(logSpy: ReturnType<typeof vi.spyOn>) {
   const out: Record<string, unknown>[] = [];
@@ -595,6 +599,27 @@ describe("#5166 end-to-end recall telemetry redaction across /mcp and /memory/mc
       clientProduct: "other",
     });
 
+    // The standard PostHog MCP event carries the two enums on memory_search
+    // only; load_memory and save_memory stay as they were.
+    const toolCalls = mcpToolCallEvents();
+    expect(
+      toolCalls.map(({ properties: p }) => [
+        p.$mcp_tool_name,
+        p.recall_mode,
+        p.hit_bucket,
+      ]),
+    ).toEqual([
+      ["save_memory", undefined, undefined],
+      ["load_memory", undefined, undefined],
+      ["memory_search", "hybrid", "1-3"],
+      ["memory_search", "hybrid", "1-3"],
+      ["memory_search", "keyword", "1-3"],
+    ]);
+    for (const { properties } of toolCalls.slice(0, 2)) {
+      expect("recall_mode" in properties).toBe(false);
+      expect("hit_bucket" in properties).toBe(false);
+    }
+
     // STRICT PRIVACY INVARIANT: zero query text, titles, summaries, bodies,
     // project keys, artifact IDs, emails, user IDs, or PAT labels in ANY
     // telemetry log or PostHog payload.
@@ -816,6 +841,12 @@ describe("#5166 end-to-end recall telemetry redaction across /mcp and /memory/mc
       expect(ev.properties.recall).toBe("none");
       expect(ev.properties.hitCount).toBe(0);
     }
+    // A failed call reports no recall on the standard MCP event either.
+    for (const { properties } of mcpToolCallEvents()) {
+      expect("recall_mode" in properties).toBe(false);
+      expect("hit_bucket" in properties).toBe(false);
+    }
+    expect(mcpToolCallEvents()).toHaveLength(5);
 
     const serialized = JSON.stringify([
       logs,
@@ -835,6 +866,95 @@ describe("#5166 end-to-end recall telemetry redaction across /mcp and /memory/mc
     ]) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+});
+
+describe("#5166 recall_mode and hit_bucket on $mcp_tool_call", () => {
+  /** Runs one instrumented tools/call that returns `result`. */
+  async function toolCall(
+    name: string,
+    result: Record<string, unknown>,
+    e: Env = hostedEnv(),
+  ) {
+    const handlers = new Map<string, (...a: unknown[]) => Promise<unknown>>([
+      ["tools/call", async () => ({ content: [], ...result })],
+    ]);
+    instrumentMcpServer(
+      {
+        server: {
+          _requestHandlers: handlers,
+          getClientVersion: () => undefined,
+          getNegotiatedProtocolVersion: () => undefined,
+        },
+      } as never,
+      {
+        env: e,
+        flags: {
+          ...DEFAULT_RUNTIME_FLAGS,
+          [ANALYTICS_MCP_TRACKING_FLAG]: true,
+        },
+        endpoint: MEMORY_MCP_PATH,
+        user: { id: "member-bucket", role: "member" },
+        agent: null,
+        exec: fakeCtx,
+      },
+    );
+    await handlers.get("tools/call")?.({ params: { name } });
+    await flushFakeCtx();
+    return mcpToolCallEvents().at(-1)?.properties;
+  }
+
+  const hits = (n: number) =>
+    Array.from({ length: n }, () => ({ title: "SECRET-HIT-TITLE" }));
+
+  it.each([
+    [0, "0"],
+    [1, "1-3"],
+    [3, "1-3"],
+    [4, "4+"],
+    [30, "4+"],
+  ])("buckets %i hit(s) as %s", async (count, bucket) => {
+    for (const recall of ["hybrid", "keyword"]) {
+      const props = await toolCall("memory_search", {
+        structuredContent: {
+          recall,
+          query: "SECRET-QUERY",
+          hits: hits(count),
+        },
+      });
+      expect(props).toMatchObject({ recall_mode: recall, hit_bucket: bucket });
+    }
+    expect(
+      JSON.stringify(posthogCalls().map(([, init]) => String(init.body))),
+    ).not.toContain("SECRET");
+  });
+
+  it("adds neither to other tools, failed searches, or unknown shapes", async () => {
+    const structuredContent = { recall: "hybrid", hits: hits(1) };
+    for (const [name, result] of [
+      ["load_memory", { structuredContent }],
+      ["memory_search", { isError: true, structuredContent }],
+      [
+        "memory_search",
+        { structuredContent: { recall: "SECRET-MODE", hits: "SECRET-HITS" } },
+      ],
+      ["memory_search", {}],
+    ] as const) {
+      const props = await toolCall(name, result);
+      expect(props?.$mcp_tool_name).toBe(name);
+      expect(props && "recall_mode" in props).toBe(false);
+      expect(props && "hit_bucket" in props).toBe(false);
+      expect(JSON.stringify(props)).not.toContain("SECRET");
+    }
+  });
+
+  it("sends nothing to PostHog on a self-hosted install", async () => {
+    await toolCall(
+      "memory_search",
+      { structuredContent: { recall: "hybrid", hits: hits(2) } },
+      hostedEnv({ HOSTED: undefined }),
+    );
+    expect(posthogCalls()).toHaveLength(0);
   });
 });
 

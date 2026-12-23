@@ -1,5 +1,4 @@
 import {
-  type DomainUnprovenDetails,
   EarlyAccessPatchSchema,
   LoginProviderPutSchema,
   LoginSeatLimitPutSchema,
@@ -23,15 +22,13 @@ import { execCtx } from "../http/middleware.js";
 import { userActor } from "../services/audit.js";
 import { earlyAccessView, patchEarlyAccess } from "../services/early-access.js";
 import {
-  firstUnproven,
-  loginEditable,
   loginSettings,
   markFirstInviteSeen,
   soloPlan,
 } from "../services/login.js";
-import { applyLoginChange } from "../services/login-apply.js";
+import { changeLoginDomains } from "../services/login-change.js";
 import { patchSettings, settingsView } from "../services/members.js";
-import { ensureSeatLimit, setSeatLimit } from "../services/seat-limit.js";
+import { setSeatLimit } from "../services/seat-limit.js";
 import { spacesOn } from "../services/spaces.js";
 import type { AppType } from "./index.js";
 import { requireManager } from "./members.js";
@@ -180,40 +177,7 @@ export function mountSettings(app: AppType): void {
         ),
       );
     }
-    const domain = firstUnproven(body.domains, c.var.sessionHd);
-    if (domain !== null) {
-      const details: DomainUnprovenDetails = { domain };
-      throw new ApiError(
-        "domain_unproven",
-        "Log in with Google as someone on that domain to add it.",
-        details,
-      );
-    }
-    if (soloPlan(planOfMember(user)) || !loginEditable(c.env))
-      throw new ApiError(
-        "apply_pending",
-        "This instance can't apply a login change yet; try again later.",
-      );
-    // #2580: turning the join on stores its seat limit BEFORE the platform
-    // is asked, so the join can never go live without it, even when the
-    // platform accepts and the answer is lost (login_unavailable). The
-    // owner's number, or the default (members + 10) when none is sent and
-    // none is stored. It stays stored whatever the platform answers: the
-    // limit only acts while the join is on, and a retry sends it again.
-    if (body.autoJoin) {
-      if (body.seatLimit !== undefined)
-        await setSeatLimit(c.env, body.seatLimit, userActor(user.id));
-      else await ensureSeatLimit(c.env);
-    }
-    // Hosted with the platform's gate: it applies the change (a redeploy in
-    // about a minute). Fails closed: a refusal is its reason, no answer is
-    // login_unavailable, and nothing else changes here either way.
-    await applyLoginChange(c.env, {
-      ownerUserId: user.id,
-      hd: (c.var.sessionHd ?? "").toLowerCase(),
-      domains: body.domains,
-      autoJoin: body.autoJoin,
-    });
+    await changeLoginDomains(c.env, user, c.var.sessionHd, body);
     return c.json(
       await loginSettings(c.env, user.id, c.var.sessionHd, planOfMember(user)),
     );

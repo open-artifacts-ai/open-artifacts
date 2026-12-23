@@ -20,7 +20,12 @@ import {
   TIER3_EXCLUDED_OPERATIONS,
 } from "@oa/shared";
 import { getAiCreditsView, updateAutoReloadConfig } from "../ai/credits.js";
-import { callerOf, capOfCaller, planOfMember } from "../auth/authz.js";
+import {
+  type Caller,
+  callerOf,
+  capOfCaller,
+  planOfMember,
+} from "../auth/authz.js";
 import {
   isAdminOrOwnerRole,
   isAdminRole,
@@ -35,6 +40,8 @@ import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { userActor } from "./audit.js";
+import { loginSettings, soloPlan } from "./login.js";
+import { changeLoginDomains, platformLoginDomains } from "./login-change.js";
 import {
   inviteMemberOutcome,
   listMembers,
@@ -47,12 +54,46 @@ import {
   createSpace,
   deleteSpaceMember,
   getSpace,
+  listSpaceCandidates,
   patchSpace,
   putSpaceMember,
   requireSpaces,
   spacesOn,
 } from "./spaces.js";
-import { getProfile, setDisplayName } from "./users.js";
+import { getProfile, getUser, setDisplayName } from "./users.js";
+
+/** One person's address and current role in a space, for its managers. */
+async function spaceMember(
+  env: Env,
+  caller: Caller,
+  spaceId: string,
+  userId: string,
+) {
+  const person = await getUser(env, userId);
+  const { items } = person
+    ? await listSpaceCandidates(env, caller, spaceId, {
+        q: person.email,
+        limit: 50,
+      })
+    : { items: [] };
+  const found = items.find((m) => m.id === userId);
+  if (!found) throw new ApiError("not_found", "User not found");
+  return found;
+}
+
+/** createSpace's own default, shown on the card when the request omits it. */
+const SPACE_PUBLIC_LINKS_DEFAULT = true;
+
+const sortedDomains = (domains: readonly string[]) =>
+  [...new Set(domains.map((d) => d.trim().toLowerCase()))].sort();
+
+const loginDomainsAfter = (
+  current: { domains: readonly string[]; autoJoin: boolean },
+  patch: InstanceConfigPatch,
+) => ({
+  domains: sortedDomains(patch.allowedDomains ?? current.domains),
+  autoJoin: patch.autoJoin ?? current.autoJoin,
+});
 
 /** Assistant preference row from D1 `assistant_prefs`. */
 type AssistantPrefsRow = {
@@ -179,6 +220,23 @@ async function requireHostedAiBillingEnabled(
   }
 }
 
+/** The feature an operation belongs to is on, checked apart from its target. */
+export async function requireConfigFeature(
+  env: Env,
+  user: Member,
+  operation: string,
+): Promise<void> {
+  switch (operation) {
+    case CONFIG_OP.SPACES_CREATE:
+    case CONFIG_OP.SPACES_UPDATE:
+    case CONFIG_OP.SPACES_SET_MEMBER:
+    case CONFIG_OP.SPACES_REMOVE_MEMBER:
+      return requireSpaces(env);
+    case CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD:
+      return requireHostedAiBillingEnabled(env, user);
+  }
+}
+
 export function assertCanPerformConfigOperation(
   user: Member,
   operation: string,
@@ -286,6 +344,14 @@ export function assertCanPerformConfigOperation(
         );
       }
       return;
+    case CONFIG_OP.SHARING_UPDATE_LOGIN_DOMAINS:
+      if (!orgCan(user, "login.manage", { cap })) {
+        throw new ApiError(
+          "forbidden",
+          "Only the workspace owner can change sign-in domains.",
+        );
+      }
+      return;
     case CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD:
       if (!orgCan(user, "billing.manage", { cap })) {
         throw new ApiError(
@@ -320,6 +386,7 @@ export async function validateAndComputeDiff(
   assertOperationSection(section, operation);
   const before: Record<string, unknown> = {};
   const after: Record<string, unknown> = {};
+  const labels: Pick<InstanceConfigDiff, "targetLabel" | "subject"> = {};
 
   switch (operation) {
     case CONFIG_OP.PROFILE_UPDATE: {
@@ -396,10 +463,10 @@ export async function validateAndComputeDiff(
       if (!patch.name) {
         throw new ApiError("bad_request", "Provide a space name.");
       }
-      before.space = null;
+      before.name = null;
+      before.publicLinks = null;
       after.name = parseSpaceName(patch.name);
-      if (patch.publicLinks !== undefined)
-        after.publicLinks = patch.publicLinks;
+      after.publicLinks = patch.publicLinks ?? SPACE_PUBLIC_LINKS_DEFAULT;
       break;
     }
     case CONFIG_OP.SPACES_UPDATE: {
@@ -409,6 +476,7 @@ export async function validateAndComputeDiff(
         throw new ApiError("bad_request", "Provide targetId for the space.");
       }
       const space = await getSpace(env, caller, targetId);
+      labels.targetLabel = space.name;
       if (patch.name === undefined && patch.publicLinks === undefined) {
         throw new ApiError(
           "bad_request",
@@ -434,9 +502,13 @@ export async function validateAndComputeDiff(
           "Provide targetId, patch.userId, and patch.spaceRole.",
         );
       }
-      await getSpace(env, caller, targetId);
-      before.userId = patch.userId;
-      after.userId = patch.userId;
+      const [space, member] = await Promise.all([
+        getSpace(env, caller, targetId),
+        spaceMember(env, caller, targetId, patch.userId),
+      ]);
+      labels.targetLabel = space.name;
+      labels.subject = member.email;
+      before.spaceRole = member.spaceRole;
       after.spaceRole = patch.spaceRole;
       break;
     }
@@ -446,9 +518,16 @@ export async function validateAndComputeDiff(
       if (!targetId || !patch.userId) {
         throw new ApiError("bad_request", "Provide targetId and patch.userId.");
       }
-      await getSpace(env, caller, targetId);
-      before.userId = patch.userId;
-      after.removed = true;
+      const [space, member] = await Promise.all([
+        getSpace(env, caller, targetId),
+        spaceMember(env, caller, targetId, patch.userId),
+      ]);
+      if (!member.spaceRole)
+        throw new ApiError("not_found", "They are not in this space.");
+      labels.targetLabel = space.name;
+      labels.subject = member.email;
+      before.spaceRole = member.spaceRole;
+      after.spaceRole = null;
       break;
     }
     case CONFIG_OP.MEMBERS_INVITE: {
@@ -465,7 +544,9 @@ export async function validateAndComputeDiff(
           "Cannot invite a new workspace owner through MCP.",
         );
       }
-      before.member = null;
+      labels.subject = patch.email;
+      before.email = null;
+      before.role = null;
       after.email = patch.email;
       after.role = patch.role;
       break;
@@ -501,6 +582,7 @@ export async function validateAndComputeDiff(
           "Only the workspace owner can change admin roles.",
         );
       }
+      labels.targetLabel = target.email;
       before.role = target.role;
       after.role = patch.role;
       break;
@@ -524,6 +606,40 @@ export async function validateAndComputeDiff(
         before.outsideSharing = current.outsideSharing ?? false;
         after.outsideSharing = patch.outsideSharing;
       }
+      break;
+    }
+    case CONFIG_OP.SHARING_UPDATE_LOGIN_DOMAINS: {
+      if (patch.allowedDomains === undefined && patch.autoJoin === undefined) {
+        throw new ApiError(
+          "bad_request",
+          "Provide allowedDomains or autoJoin to change sign-in domains.",
+        );
+      }
+      const plan = planOfMember(user);
+      if (soloPlan(plan))
+        throw new ApiError(
+          "forbidden",
+          "Changing sign-in domains is a Team feature.",
+          { reason: "plan_required" },
+        );
+      const current = await loginSettings(env, user.id, null, plan);
+      // Assistant turns hold no login gate, so whether the platform can apply
+      // it now is checked when the owner approves, in their own request.
+      if (!platformLoginDomains(env))
+        throw new ApiError(
+          "bad_request",
+          "Sign-in domains on this instance are set by its server configuration.",
+        );
+      if (current.applying)
+        throw new ApiError(
+          "apply_pending",
+          "An earlier change is still applying. Try again in a minute.",
+        );
+      const next = loginDomainsAfter(current, patch);
+      before.allowedDomains = sortedDomains(current.domains);
+      before.autoJoin = current.autoJoin;
+      after.allowedDomains = next.domains;
+      after.autoJoin = next.autoJoin;
       break;
     }
     case CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD: {
@@ -576,7 +692,7 @@ export async function validateAndComputeDiff(
       );
   }
 
-  return { section, operation, targetId, before, after, reason };
+  return { section, operation, targetId, ...labels, before, after, reason };
 }
 
 export async function applyInstanceConfigOperation(
@@ -586,6 +702,8 @@ export async function applyInstanceConfigOperation(
   targetId: string | null,
   patch: InstanceConfigPatch,
   exec?: Pick<ExecutionContext, "waitUntil">,
+  /** The approving login's verified Workspace domain, for sign-in domains. */
+  sessionHd?: string | null,
 ): Promise<Record<string, unknown>> {
   const caller = callerOf(user);
   const cap = capOfCaller(caller);
@@ -648,7 +766,7 @@ export async function applyInstanceConfigOperation(
       const space = await createSpace(env, caller, {
         name: parseSpaceName(patch.name ?? ""),
         allMembersRole: null,
-        publicLinks: patch.publicLinks ?? true,
+        publicLinks: patch.publicLinks ?? SPACE_PUBLIC_LINKS_DEFAULT,
         addMe: true,
       });
       return { space };
@@ -757,6 +875,14 @@ export async function applyInstanceConfigOperation(
         { spaces: spacesOn(env), by: userActor(user.id), ctx: exec },
       );
       return { settings: updated };
+    }
+    case CONFIG_OP.SHARING_UPDATE_LOGIN_DOMAINS: {
+      const next = loginDomainsAfter(
+        await loginSettings(env, user.id, null, planOfMember(user)),
+        patch,
+      );
+      await changeLoginDomains(env, user, sessionHd, next);
+      return { ...next, applying: true };
     }
     case CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD: {
       await requireHostedAiBillingEnabled(env, user, exec);

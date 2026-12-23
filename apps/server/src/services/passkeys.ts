@@ -23,6 +23,7 @@ import { passkeyAddedEmail, passkeyRemovedEmail } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { sha256Hex } from "../util/crypto.js";
 import { audit, userActor } from "./audit.js";
 import { getSettings } from "./members.js";
 
@@ -940,21 +941,35 @@ export const verifyPick = (
 /** Scope for WebAuthn passkey verification on a standalone SystemAsk (#5431). */
 export const systemAskScope = (id: string) => `system_ask:${id}`;
 
+/** #5431: the challenge covers the exact stored proposal (its diff included),
+ * so an assertion can never approve anything else. */
+const systemAskBinding = async (optionId: string, payloadJson: string) =>
+  `${optionId}:${await sha256Hex(payloadJson)}`;
+
 export async function systemAskChallenge(
   env: Env,
   userId: string,
   id: string,
   optionId: string,
+  payloadJson: string,
   now = Date.now(),
 ): Promise<PasskeyChallenge> {
-  return requestOptions(env, userId, "pick", systemAskScope(id), optionId, now);
+  return requestOptions(
+    env,
+    userId,
+    "pick",
+    systemAskScope(id),
+    await systemAskBinding(optionId, payloadJson),
+    now,
+  );
 }
 
-export const verifySystemAskPick = (
+export const verifySystemAskPick = async (
   env: Env,
   userId: string,
   id: string,
   optionId: string,
+  payloadJson: string,
   assertion: unknown,
   now = Date.now(),
 ) =>
@@ -963,7 +978,7 @@ export const verifySystemAskPick = (
     userId,
     "pick",
     systemAskScope(id),
-    optionId,
+    await systemAskBinding(optionId, payloadJson),
     assertion,
     now,
   );

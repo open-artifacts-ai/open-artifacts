@@ -4,6 +4,7 @@ import { artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
+import { pageGranteesRaw } from "./grants.js";
 import { callerShareOn, commentsReadableSql, readableSql } from "./guard.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -38,6 +39,46 @@ export async function readableTitles(
     for (const r of rows) out.set(r.id, r.title);
   }
   return out;
+}
+
+/**
+ * Whether only the caller could have written this page's title (#5431). A
+ * rename keeps no author, so it asks who could have made one: the page is not
+ * recorded as a copy, nobody else has published to it, and nobody else holds
+ * access or was given any in the time the audit log keeps. A folder shared in
+ * the same space counts for every page that is or was filed. When unsure it
+ * says no, which only costs a confirmation. The caller has already authorized
+ * the page.
+ */
+export async function titleIsOwn(
+  env: Env,
+  user: { id: string },
+  artifactId: string,
+): Promise<boolean> {
+  // page-read-ok: existence only, on one page the caller has authorized
+  const row = await env.DB.prepare(
+    `select 1 as ok from artifacts a
+      join spaces s on s.id = a.space_id and s.kind = 'personal'
+      where a.id = ?1 and a.owner_id = ?2 and a.copied_from_id is null
+        and not exists (select 1 from user_words_copy_origins o
+          where o.artifact_id = a.id)
+        and not exists (select 1 from versions v
+          where v.artifact_id = a.id and v.created_by is not a.owner_id)
+        and not exists (${pageGranteesRaw("?1")})
+        and not exists (select 1 from audit_events e
+          where e.target_type = 'artifact' and e.target_id = a.id
+            and (e.action in ('artifact.share', 'artifact.transfer')
+              or (e.action = 'artifact.move'
+                and json_extract(e.detail, '$.from') is not null)))
+        and not ((a.folder_id is not null or exists (select 1 from audit_events m
+            where m.target_type = 'artifact' and m.target_id = a.id
+              and m.action = 'artifact.move'))
+          and exists (select 1 from audit_events f
+            where f.space_id = a.space_id and f.action = 'folder.share'))`,
+  )
+    .bind(artifactId, user.id)
+    .first();
+  return row != null;
 }
 
 /**

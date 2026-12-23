@@ -438,6 +438,7 @@ export function instrumentMcpServer(
         if (opts.state) opts.state.handled = true;
         const durationMs = Date.now() - started;
         const isError = result?.isError === true;
+        const found = asRecord(result?.structuredContent);
         trackMcpToolCalled(
           opts.env,
           opts.flags,
@@ -452,6 +453,10 @@ export function instrumentMcpServer(
             clientProduct,
             authKind,
             protocolVersion: protocolVersionOf(server, extraCtx),
+            recall: asString(found?.recall),
+            hitCount: Array.isArray(found?.hits)
+              ? found.hits.length
+              : undefined,
           },
           opts.exec,
         );

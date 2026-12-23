@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "instance-config-exact.5431.test.ts covers the header handoff that the new nullable connector_handoffs.header_name column backs, stale and altered proposals, and sign-in domain approvals.",
+  "changes": ["add migrations 0131_connector_handoff_header.sql"]
+}
