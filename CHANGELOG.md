@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.624.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.623.1...v0.624.0) (2026-12-23)
+
+
+### Features
+
+* **memory,analytics:** add recall_mode/hit_bucket MCP telemetry ([#5166](https://github.com/open-artifacts-ai/open-artifacts/issues/5166) Slice 1) ([#5678](https://github.com/open-artifacts-ai/open-artifacts/issues/5678)) ([517447a](https://github.com/open-artifacts-ai/open-artifacts/commit/517447a607b080794b9eed5f57d5e4b697ef0861))
+
 ## [0.623.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.623.0...v0.623.1) (2026-12-23)
 
 
