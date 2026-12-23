@@ -981,23 +981,7 @@ export const useInviteMember = () => {
         qc.invalidateQueries({ queryKey: qk.members }),
         qc.invalidateQueries({ queryKey: qk.me }),
       ]),
-    // invite_unreachable: the dialog says why under the email field.
-    // member_removed: the dialog offers Restore; guest_lapsed: it says to share (parity 1).
-    onError: (e) => {
-      if (
-        e instanceof ApiClientError &&
-        (e.code === "invite_unreachable" ||
-          e.code === "member_removed" ||
-          e.code === "guest_lapsed" ||
-          e.code === "directory_managed" ||
-          // The dialog words a plan refusal itself (#1838); a toast with the
-          // server's text would say it a second, different way.
-          e.code.startsWith("plan_") ||
-          e.code === "billing_unavailable")
-      )
-        return;
-      failToast(e, "Couldn't send the invite.");
-    },
+    // No toast: the invite dialog says why beside each refused address.
   });
 };
 

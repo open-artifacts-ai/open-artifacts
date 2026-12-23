@@ -1,28 +1,20 @@
-// #2520, Design's screens C and D: the invite dialog lists each address with
-// how it will log in (from the server, PROVISIONAL api/loginSettings.ts), and
-// an owner's first invite asks who should be able to join. Without the login
-// settings (an older server), Members keeps its one-address dialog.
-import {
-  type Me,
-  type MemberInvite,
-  type MemberInviteResult,
-  MemberRemovedDetailsSchema,
-} from "@oa/shared";
+// #5700, Design's screens (5CqL3Uhj4zXPLvBs): one To field for every
+// recipient, one role, sign-in exceptions said once, and a retry of only the
+// failed invites. An owner's first invite first asks who should be able to
+// join (#2520, screen D). A server without the login settings gets the same
+// card for one address.
+import type { Me, MemberInvite } from "@oa/shared";
 import {
   Button,
-  Input,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@oa/ui/shadcn";
-import { useQueries } from "@tanstack/react-query";
-import { XIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
-import { hasFeature, InviteUnreachableDetailsSchema } from "../api/contract";
-import { billingContext, errorCopy } from "../api/errorCopy";
 import {
   type InviteReach,
   type LoginSettings,
@@ -33,25 +25,27 @@ import {
 import { useInviteMember, useMembers, useRestoreMember } from "../api/queries";
 import { trialEndsOn, trialWouldStart } from "../api/trial";
 import { emailEnabled } from "../auth/emailEnabled";
-import { inviteRefusedCopy, signInWith, useSignInDomains } from "../auth/reach";
+import { useSignInDomainList } from "../auth/reach";
 import { useMe } from "../auth/useMe";
-import { CopyLink } from "../layout/CopyLink";
 import { Modal } from "../layout/Modal";
-import { Notice } from "../layout/Notice";
 import { PLAN_PAGE } from "../layout/PlanBanner";
-import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
 import { joinBody, useDomainJoin } from "./domainJoin";
-import { Pill } from "./Login";
 import {
-  CANT_LINE,
-  FIRST_INVITE,
-  INVITE,
-  reachLine,
-  removedLine,
-  saveLine,
-} from "./loginCopy";
-import { errorText, muted } from "./ui";
+  type Delivery,
+  delivery,
+  entries,
+  type Flag,
+  isConditional,
+  isHeld,
+  LIST_MAX,
+  type Problem,
+  problemOf,
+  refusal,
+  signInHint,
+  unique,
+} from "./inviteList";
+import { domainList, FIRST_INVITE, INVITE, saveLine } from "./loginCopy";
 
 /**
  * "Choose a plan" in `text`, as a link to Plan and billing. Only the owner
@@ -72,80 +66,6 @@ export function withPlanLink(text: string) {
   );
 }
 
-/** A refused invite, worded (member_removed is the caller's: it offers Restore). */
-export const inviteFailure = (
-  e: unknown,
-  email: string,
-  domains: string,
-  me: Me | null,
-): string => {
-  // Directory sync removed them: it revives them when Workspace restores the account (Manager's ruling).
-  if (e instanceof ApiClientError && e.code === "directory_managed")
-    return "Removed by your Google Workspace. They come back if their Workspace account is restored.";
-  // A lapsed guest can't be restored: a new share brings them back.
-  if (e instanceof ApiClientError && e.code === "guest_lapsed")
-    return `${email} was a guest whose access lapsed. Share an artifact with them to bring them back.`;
-  // Nothing was created: Design's copy, not the server's message.
-  const refused =
-    e instanceof ApiClientError && e.code === "invite_unreachable"
-      ? InviteUnreachableDetailsSchema.safeParse(e.details)
-      : null;
-  if (refused?.success)
-    return inviteRefusedCopy(refused.data.reason, email, domains);
-  if (!(e instanceof ApiClientError)) return "Couldn't add.";
-  return e.code.startsWith("plan_") || e.code === "billing_unavailable"
-    ? errorCopy(e, e.message, { ...billingContext(me), refused: "invite" })
-    : e.message;
-};
-
-export type Sent = {
-  email: string;
-  emailed: boolean;
-  /** signIn "uncertain" (titled "Invite sent", emailed or not). */
-  uncertain: boolean;
-  /** How they sign in, from the server (older servers omit it). */
-  with: string | null;
-};
-
-/**
- * After one invite: who it went to, and the login link to pass on. A plain
- * function returning the Modal, so the dialog that sent it stays the same
- * element (focus and screen readers stay with it).
- */
-export function inviteSent(
-  { email, emailed, uncertain, with: method }: Sent,
-  sends: boolean,
-  onClose: () => void,
-) {
-  // location.origin is the app host, where sign-in starts.
-  const url = location.origin;
-  return (
-    <Modal
-      onClose={onClose}
-      title={
-        // Product (#2537): "Invite sent" when emailed, and for an uncertain
-        // invite (#800) emailed or not.
-        uncertain || emailed
-          ? `Invite sent to ${email}`
-          : `${email} can now log in`
-      }
-      description={
-        emailed
-          ? `They can also log in at ${url} with ${method ?? "a one-time code"}.`
-          : `Send them this link. They'll log in at ${url} with ${method ?? "a one-time code sent to that address"}.`
-      }
-      footer={<Button onClick={onClose}>Done</Button>}
-    >
-      {sends && !emailed && (
-        <p role="status" className={errorText}>
-          The email didn't send. Copy the link and share it yourself.
-        </p>
-      )}
-      <CopyLink link={url} label="Login link" />
-    </Modal>
-  );
-}
-
 const useMeOrNull = () => {
   const state = useMe();
   return state.status === "authed" ? state.me : null;
@@ -157,41 +77,33 @@ const JOIN_AS: { value: JoinAs; label: string }[] = [
   { value: "guest", label: "Guest" },
 ];
 
-/** Addresses in `raw` (commas, semicolons, spaces or new lines), and what didn't parse. */
-const split = (raw: string, parse: (v: string) => string | null) => {
-  const ok: string[] = [];
-  const bad: string[] = [];
-  for (const part of raw.split(/[\s,;]+/)) {
-    if (!part) continue;
-    const v = parse(part);
-    if (v) ok.push(v);
-    else bad.push(part);
-  }
-  return { ok, bad };
-};
+// The design's controls: 28px, with a 44px touch area on a phone.
+const TOUCH = "oa-touch-hit";
+const BUTTON = `h-[28px] rounded-[6px] px-[10px] text-[length:var(--oa-text-sm)] ${TOUCH}`;
+const SMALL = "m-0 text-[length:var(--oa-text-xs)]";
+const HINT = `${SMALL} text-muted-foreground`;
+const BOX = `${SMALL} rounded-[7px] px-[12px] py-[10px] [overflow-wrap:anywhere]`;
+const PLAIN_BOX = `${BOX} bg-[var(--oa-surface-2)]`;
+const INFO_BOX = `${BOX} bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]`;
+const GOOD_BOX = `${BOX} bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]`;
+const STACK = "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-[12px]";
 
-const BAD_ADDRESS =
-  "Enter a valid email address. Use plain letters and numbers, without accents.";
-/** At most this many addresses at once. */
-const LIST_MAX = 50;
+type InviteProps = {
+  parse: (raw: string) => string | null;
+  restoreCopy: (e: unknown, email: string) => string;
+  onClose: () => void;
+};
 
 /**
  * The invite dialog on a server with login settings. The owner's first invite
  * starts with who should be able to join (screen D: nobody invited yet, the
  * join off, a provable domain, and the server says it wasn't answered), then
- * the addresses (screen C).
+ * the addresses.
  */
 export function InvitePeople({
   settings,
-  parse,
-  restoreCopy,
-  onClose,
-}: {
-  settings: LoginSettings;
-  parse: (raw: string) => string | null;
-  restoreCopy: (e: unknown, email: string) => string;
-  onClose: () => void;
-}) {
+  ...props
+}: InviteProps & { settings: LoginSettings }) {
   const me = useMeOrNull();
   const owner = me?.user.role === "owner" && me.auth?.cap == null;
   const members = useMembers();
@@ -214,7 +126,7 @@ export function InvitePeople({
         settings={settings}
         domain={settings.provable}
         instance={me?.instance.name ?? ""}
-        onClose={onClose}
+        onClose={props.onClose}
         onNext={() => {
           setAnswered(true);
           // Recording it never holds the invite up; a failure asks again next time.
@@ -225,17 +137,17 @@ export function InvitePeople({
         }}
       />
     );
-  return (
-    <InviteList
-      me={me}
-      parse={parse}
-      restoreCopy={restoreCopy}
-      onClose={onClose}
-    />
-  );
+  return <InviteList me={me} domains={settings.domains} {...props} />;
 }
 
-/** Screen D: invite-only by default; the other option turns the join on. */
+/** The same card for one address, on a server without the login settings. */
+export function InviteOne(props: InviteProps) {
+  const me = useMeOrNull();
+  const domains = useSignInDomainList();
+  return <InviteList me={me} domains={domains} one {...props} />;
+}
+
+/** Screen D: invite-only by default; the other option asks, then turns the join on. */
 export function FirstInviteStep({
   settings,
   domain,
@@ -251,13 +163,18 @@ export function FirstInviteStep({
 }) {
   const join = useDomainJoin({ onDone: onNext });
   const [pick, setPick] = useState<"only" | "domain">("only");
-  // Back from the login: the domain is picked again; Continue confirms it.
+  const [confirming, setConfirming] = useState(false);
+  // Back from the login: asked again, nothing sent until confirmed.
   useEffect(() => {
-    if (join.resume) setPick("domain");
+    if (!join.resume) return;
+    setPick("domain");
+    setConfirming(true);
   }, [join.resume]);
   // domain_unproven: nothing offers to resend it.
   useEffect(() => {
-    if (join.locked) setPick("only");
+    if (!join.locked) return;
+    setPick("only");
+    setConfirming(false);
   }, [join.locked]);
   const name = useId();
   const option = (
@@ -267,448 +184,831 @@ export function FirstInviteStep({
     off = false,
   ) => (
     <label
-      className={`flex cursor-pointer items-start gap-[var(--oa-space-3)] rounded-md border p-[var(--oa-space-3)] ${pick === value ? "border-primary" : "border-border"}`}
+      className={`flex cursor-pointer items-start gap-[9px] rounded-[8px] border p-[12px] ${pick === value ? "border-[var(--oa-accent-fg)]" : "border-[var(--oa-border)]"}`}
     >
       <input
         type="radio"
         name={name}
         value={value}
         checked={pick === value}
-        disabled={join.busy || off}
+        disabled={off}
         onChange={() => setPick(value)}
-        className="mt-[3px] accent-[var(--oa-accent)]"
+        className="mt-[3px] accent-[var(--oa-accent-fg)]"
       />
-      <span className="grid min-w-0 gap-[2px]">
-        <b className="text-[length:var(--oa-text-sm)] font-medium [overflow-wrap:anywhere]">
-          {title}
-        </b>
-        <span className={muted}>{line}</span>
+      <span className="block min-w-0 [overflow-wrap:anywhere]">
+        <b className="block font-semibold">{title}</b>
+        <span className="block text-[length:var(--oa-text-xs)] text-[var(--oa-text-2)]">
+          {line}
+        </span>
       </span>
     </label>
   );
-  const note = saveLine(join.state, join.unproven, settings.provable);
+  const note = join.locked
+    ? null
+    : saveLine(join.state, join.unproven, settings.provable);
   return (
     <Modal
+      card
+      closeDisabled={join.busy}
       onClose={join.busy ? () => {} : onClose}
       title={FIRST_INVITE.title(instance)}
-      description={FIRST_INVITE.sub}
       footer={
-        <>
-          <Button variant="ghost" disabled={join.busy} onClick={onNext}>
-            {FIRST_INVITE.skip}
-          </Button>
-          <Button
-            disabled={join.busy}
-            onClick={() =>
-              pick === "domain"
-                ? join.change(joinBody(settings, true))
-                : onNext()
-            }
-          >
-            {FIRST_INVITE.next}
-          </Button>
-        </>
+        confirming ? (
+          <>
+            <Button
+              variant="ghost"
+              className={BUTTON}
+              disabled={join.busy}
+              onClick={() => setConfirming(false)}
+            >
+              {FIRST_INVITE.back}
+            </Button>
+            <Button
+              className={BUTTON}
+              disabled={join.busy}
+              onClick={() => join.change(joinBody(settings, true))}
+            >
+              {FIRST_INVITE.confirm}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="ghost" className={BUTTON} onClick={onNext}>
+              {FIRST_INVITE.skip}
+            </Button>
+            <Button
+              className={BUTTON}
+              onClick={() =>
+                pick === "domain" ? setConfirming(true) : onNext()
+              }
+            >
+              {FIRST_INVITE.next}
+            </Button>
+          </>
+        )
       }
     >
-      <fieldset className="m-0 grid gap-[var(--oa-space-2)] border-0 p-0">
-        <legend className="sr-only">{FIRST_INVITE.title(instance)}</legend>
-        {option("only", FIRST_INVITE.only, FIRST_INVITE.onlyLine)}
-        {option(
-          "domain",
-          FIRST_INVITE.domain(domain),
-          FIRST_INVITE.domainLine,
-          join.locked,
+      <div className={STACK}>
+        {confirming ? (
+          <>
+            <p className="m-0">{FIRST_INVITE.confirmLine(domain)}</p>
+            {/* Back from the login, they've just signed in again. */}
+            {!join.resume && <p className={INFO_BOX}>{FIRST_INVITE.reauth}</p>}
+          </>
+        ) : (
+          <>
+            <p className={`${SMALL} text-[var(--oa-text-2)]`}>
+              {FIRST_INVITE.sub}
+            </p>
+            <fieldset className="m-0 grid gap-[12px] border-0 p-0">
+              <legend className="sr-only">
+                {FIRST_INVITE.title(instance)}
+              </legend>
+              {option("only", FIRST_INVITE.only, FIRST_INVITE.onlyLine)}
+              {option(
+                "domain",
+                FIRST_INVITE.domain(domain),
+                FIRST_INVITE.domainLine,
+                join.locked,
+              )}
+            </fieldset>
+            {join.locked && (
+              <p role="alert" className="m-0 text-[var(--oa-danger)]">
+                {FIRST_INVITE.unproven(domain)}
+              </p>
+            )}
+          </>
         )}
-      </fieldset>
-      {note && (
-        <p
-          role={note.error ? "alert" : "status"}
-          className={`m-0 ${note.error ? errorText : muted}`}
-        >
-          {note.text}
-        </p>
-      )}
+        {note && (
+          <p
+            role={note.error ? "alert" : "status"}
+            className={`m-0 ${note.error ? "text-[var(--oa-danger)]" : HINT}`}
+          >
+            {note.text}
+          </p>
+        )}
+      </div>
     </Modal>
   );
 }
 
-/** Screen C: the addresses, each with how it will log in. */
+type Busy = "checking" | { at: number; of: number } | null;
+
 function InviteList({
   me,
+  domains,
+  one = false,
   parse,
   restoreCopy,
   onClose,
-}: {
+}: InviteProps & {
   me: Me | null;
-  parse: (raw: string) => string | null;
-  restoreCopy: (e: unknown, email: string) => string;
-  onClose: () => void;
+  /** The team's sign-in domains; empty when unknown. */
+  domains: readonly string[];
+  /** A server without the login settings: one address, a member. */
+  one?: boolean;
 }) {
   const sends = emailEnabled(me);
-  const spaces = hasFeature(me, "spaces");
-  const domains = useSignInDomains();
   const invite = useInviteMember();
   const restore = useRestoreMember();
+  const removedList = useMembers("removed");
+  const queryClient = useQueryClient();
   // #1836: decided when the dialog opens, so the date doesn't move under the owner.
   const [trial] = useState(() =>
     trialWouldStart(me) ? { endsOn: trialEndsOn() } : null,
   );
-  const [list, setList] = useState<string[]>([]);
-  const [names, setNames] = useState<Record<string, string>>({});
+  const [items, setItems] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
-  const [bad, setBad] = useState(false);
   const [role, setRole] = useState<JoinAs>("member");
-  const [failed, setFailed] = useState<Record<string, string>>({});
-  // A removed member's address (member_removed): Restore, as before (parity 1).
-  const [removed, setRemoved] = useState<Record<string, string>>({});
-  /** 400 invite_unreachable on send: the row turns to "can't log in". */
-  const [noWay, setNoWay] = useState<Record<string, true>>({});
-  const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState<Sent | null>(null);
+  const [flags, setFlags] = useState<Record<string, Flag>>({});
+  const [message, setMessage] = useState("");
+  const [results, setResults] = useState<[string, Delivery][]>([]);
+  const [restored, setRestored] = useState<string[]>([]);
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState<Busy>(null);
+  const [focus, setFocus] = useState(0);
+  // Set synchronously: state only changes on the next render.
   const sending = useRef(false);
-  const reach = useQueries({ queries: list.map(reachQuery) });
-  const reaches = new Map<string, InviteReach>();
-  list.forEach((email, i) => {
-    const d = reach[i]?.data;
-    if (d) reaches.set(email, d);
-  });
+  const entry = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const doneButton = useRef<HTMLButtonElement>(null);
+  const max = one ? 1 : LIST_MAX;
+  const locked = busy !== null || restore.isPending;
 
-  const commit = (raw = draft): string[] => {
-    const { ok, bad: rest } = split(raw, parse);
-    const next = [...list];
-    for (const v of ok) if (!next.includes(v)) next.push(v);
-    const capped = next.slice(0, LIST_MAX);
-    setList(capped);
-    setDraft(rest.join(" "));
-    setBad(rest.length > 0);
-    return capped;
+  const checked = one ? [] : items.filter((v) => parse(v));
+  const checks = useQueries({ queries: checked.map(reachQuery) });
+  const reaches = new Map<string, InviteReach>();
+  // Not answered yet: nothing is said about where these sit.
+  const unanswered = new Set(checked.filter((_, i) => checks[i]?.isPending));
+  checked.forEach((email, i) => {
+    const data = checks[i]?.data;
+    if (data) reaches.set(email, data);
+  });
+  const problem = (email: string, reach = reaches.get(email)) =>
+    problemOf(!!parse(email), flags[email], reach);
+
+  const all = unique([...items, ...entries(draft, parse)]);
+  const count = all.filter((v) => parse(v) && !isHeld(problem(v))).length;
+  const tooMany = all.length > max;
+  const invalid = all.some((v) => !parse(v));
+
+  // The field or, on the results, Done: after a send or an edit.
+  useEffect(() => {
+    if (!focus) return;
+    if (done) return doneButton.current?.focus();
+    // With its one address, the field is hidden: the chip takes focus.
+    const only =
+      one && box.current?.querySelector<HTMLElement>("[data-chip] button");
+    if (only) return only.focus();
+    entry.current?.focus();
+    // An edited address arrives selected.
+    entry.current?.select();
+  }, [focus, done, one]);
+  // The last chip stays in view as the box scrolls.
+  useEffect(() => {
+    if (items.length && box.current)
+      box.current.scrollTop = box.current.scrollHeight;
+  }, [items.length]);
+
+  /** The text becomes chips; null (and the text kept) when that's too many. */
+  const commit = (raw = draft): string[] | null => {
+    const typed = entries(raw, parse);
+    const next = unique([...items, ...typed]);
+    if (next.length > max) {
+      setDraft(raw);
+      setMessage("");
+      return null;
+    }
+    setMessage(
+      next.length < items.length + typed.length ? INVITE.duplicate : "",
+    );
+    setItems(next);
+    setDraft("");
+    return next;
   };
-  // Removed people, by address: Restore needs their id (OA Axe M1: never
-  // restored by sending; each has its own Restore).
-  const removedList = useMembers("removed");
-  const removedId = (email: string) =>
-    removed[email] ??
-    removedList.data?.find((m) => m.email === email && m.status === "removed")
-      ?.id;
-  const isRemoved = (email: string) =>
-    !!removed[email] || !!reaches.get(email)?.removed;
-  /** Can't log in here (the reach, or the server's invite_unreachable): held, the rest still go. UI only: the server refuses too. */
-  const cantIn = (email: string) =>
-    !!noWay[email] || reaches.get(email)?.ways.length === 0;
-  const held = (email: string) => cantIn(email) || isRemoved(email);
-  const pending = split(draft, parse).ok.filter((v) => !list.includes(v));
-  const count = list.filter((v) => !held(v)).length + pending.length;
+  /** A keyboard or paste commit: the hidden field hands focus to its chip. */
+  const add = (raw?: string) => {
+    if (commit(raw)?.length && one) setFocus((n) => n + 1);
+  };
+  const forget = (email: string) => setFlags(({ [email]: _, ...rest }) => rest);
+  const revise = (index: number, edit: boolean) => {
+    const email = items[index];
+    if (email === undefined || locked) return;
+    // A draft in the field becomes its own chip first.
+    const next = edit && draft.trim() ? commit() : items;
+    if (!next) return;
+    setItems(next.filter((v) => v !== email));
+    forget(email);
+    if (edit) setDraft(email);
+    setMessage("");
+    setFocus((n) => n + 1);
+  };
 
   const submit = async () => {
-    if (sending.current) return;
-    const all = commit();
-    const out = all.filter((v) => !held(v));
-    if (out.length === 0) return;
+    if (sending.current || restore.isPending) return;
+    const next = commit();
+    if (!next?.length || next.some((v) => !parse(v))) return;
     sending.current = true;
-    setBusy(true);
-    setFailed({});
-    const errors: Record<string, string> = {};
-    const gone: Record<string, string> = {};
-    const shut: Record<string, true> = {};
-    const done: string[] = [];
-    let last: Sent | null = null;
-    for (const email of out) {
+    const unchecked =
+      !one &&
+      next.some(
+        (v) => queryClient.getQueryData(reachQuery(v).queryKey) === undefined,
+      );
+    setBusy(unchecked ? "checking" : { at: 1, of: next.length });
+    // Every check is in before anything goes; a failed one holds nothing
+    // back (the server refuses too).
+    const known = await Promise.all(
+      next.map((v) =>
+        one
+          ? undefined
+          : queryClient.ensureQueryData(reachQuery(v)).catch(() => undefined),
+      ),
+    );
+    const out = next.filter((v, i) => !isHeld(problem(v, known[i])));
+    const sent: [string, Delivery][] = [];
+    const refused: Record<string, Flag> = {};
+    setFlags((f) =>
+      Object.fromEntries(
+        Object.entries(f).filter(([email]) => !out.includes(email)),
+      ),
+    );
+    for (const [i, email] of out.entries()) {
+      setBusy({ at: i + 1, of: out.length });
       try {
-        const res: MemberInviteResult = await invite.mutateAsync({
+        const res = await invite.mutateAsync({
           email,
-          ...(names[email]?.trim() ? { name: names[email].trim() } : {}),
-          // PROVISIONAL: "guest" is new to POST members (#2520).
-          role: role as MemberInvite["role"],
+          role: (one ? "member" : role) as MemberInvite["role"],
         });
-        last = {
-          email,
-          emailed: res.emailed,
-          uncertain: res.signIn?.status === "uncertain",
-          with: signInWith(res.signInMethods),
-        };
-        done.push(email);
+        sent.push([email, delivery(res, sends)]);
       } catch (e) {
-        const was =
-          e instanceof ApiClientError && e.code === "member_removed"
-            ? MemberRemovedDetailsSchema.safeParse(e.details)
-            : null;
-        if (was?.success) gone[email] = was.data.userId;
-        else if (e instanceof ApiClientError && e.code === "invite_unreachable")
-          shut[email] = true;
-        else errors[email] = inviteFailure(e, email, domains, me);
+        refused[email] = refusal(e, me);
       }
     }
     sending.current = false;
-    setBusy(false);
-    setFailed(errors);
-    setRemoved((r) => ({ ...r, ...gone }));
-    setNoWay((n) => ({ ...n, ...shut }));
-    const left = all.filter((v) => !done.includes(v));
-    setList(left);
-    if (done.length === 0) return;
-    if (left.length === 0 && done.length === 1 && last) return setSent(last);
-    toast({ title: INVITE.sent(done.length), tone: "success" });
-    if (left.length === 0) onClose();
+    setBusy(null);
+    const left = next.filter((v) => !sent.some(([email]) => email === v));
+    setItems(left);
+    setResults((r) => [...r, ...sent]);
+    setFlags((f) => ({ ...f, ...refused }));
+    setDone(left.length === 0);
+    setFocus((n) => n + 1);
   };
 
-  const restoreOne = (email: string) => {
-    const id = removedId(email);
-    if (!id)
-      return setFailed((f) => ({
-        ...f,
-        [email]: restoreCopy(undefined, email),
-      }));
+  /** A refused restore: what can't be tried again says so, without Restore. */
+  const restoreFlag = (
+    e: unknown,
+    email: string,
+    userId: string | undefined,
+  ): Flag => {
+    const was = refusal(e, me);
+    if (["directory", "lapsed", "plan"].includes(was.kind)) return was;
+    return {
+      kind: "restoreError",
+      userId,
+      text:
+        e instanceof ApiClientError && e.status < 500
+          ? restoreCopy(e, email)
+          : undefined,
+    };
+  };
+
+  const restoreOne = (email: string, userId: string | undefined) => {
+    // Set here, not by the next render: a second click restores nothing.
+    if (sending.current) return;
+    const id =
+      userId ??
+      removedList.data?.find(
+        (m) => m.email.toLowerCase() === email && m.status === "removed",
+      )?.id;
+    const failed = (e: unknown) =>
+      setFlags((f) => ({ ...f, [email]: restoreFlag(e, email, id) }));
+    if (!id) {
+      // So that "Try again" has a list to look in.
+      void removedList.refetch();
+      return failed(undefined);
+    }
+    sending.current = true;
     restore.mutate(id, {
-      onSuccess: () => {
-        toast({
-          title: `${email} is restored. They can log in again.`,
-          tone: "success",
-        });
-        setList((l) => l.filter((v) => v !== email));
-        setRemoved(({ [email]: _, ...r }) => r);
+      onSettled: () => {
+        sending.current = false;
       },
-      onError: (e) =>
-        setFailed((f) => ({ ...f, [email]: restoreCopy(e, email) })),
+      onSuccess: () => {
+        queryClient.removeQueries({ queryKey: reachQuery(email).queryKey });
+        const left = items.filter((v) => v !== email);
+        setItems(left);
+        forget(email);
+        setRestored((r) => [...r, email]);
+        setDone(left.length === 0 && !draft.trim());
+        setFocus((n) => n + 1);
+      },
+      onError: failed,
     });
   };
 
-  if (sent) return inviteSent(sent, sends, onClose);
+  const eligible = items.filter((v) => parse(v) && !isHeld(problem(v)));
+  const ways = eligible.flatMap((v) => {
+    const r = reaches.get(v);
+    return r ? [{ email: v, ways: r.ways }] : [];
+  });
+  const hint = one
+    ? INVITE.oneAtATime
+    : !items.length
+      ? INVITE.paste
+      : busy === "checking"
+        ? INVITE.checking
+        : !eligible.length
+          ? INVITE.select
+          : ways.length
+            ? signInHint(
+                ways.map((w) => w.ways),
+                sends,
+              )
+            : checks.some((c) => c.isFetching)
+              ? INVITE.checking
+              : sends
+                ? INVITE.lasts
+                : "";
+
+  const domainOf = (email: string) => email.slice(email.lastIndexOf("@") + 1);
+  const conditional = eligible.filter((v) => {
+    const r = reaches.get(v);
+    return r && isConditional(r.ways);
+  });
+  // No domain is assumed: unknown ones flag nothing.
+  const outside = domains.length
+    ? eligible.filter(
+        (v) =>
+          !unanswered.has(v) &&
+          !domains.includes(domainOf(v)) &&
+          !conditional.includes(v),
+      )
+    : [];
+  const note = (list: string[], says: string) =>
+    list.length > 0 && (
+      <p className={`${PLAIN_BOX} mt-[8px]`}>
+        {INVITE.outside(
+          list.length,
+          domainList(domains),
+          unique(list.map(domainOf)).join(", "),
+        )}
+        . {says}
+      </p>
+    );
+
+  const receipt = <Receipt results={results} link={location.origin} />;
+  const problems = items.flatMap((email, index) => {
+    const p = problem(email);
+    return p ? [{ email, index, p }] : [];
+  });
+  const label = one ? INVITE.email : INVITE.to;
 
   return (
     <Modal
-      onClose={busy || restore.isPending ? () => {} : onClose}
-      title={INVITE.title}
-      description={sends ? INVITE.header : INVITE.noEmail}
+      card
+      initialFocus={entry}
+      closeDisabled={locked}
+      onClose={locked ? () => {} : onClose}
+      title={
+        done ? doneTitle(results, sends) : one ? INVITE.oneTitle : INVITE.title
+      }
       footer={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            Cancel
+        done ? (
+          <Button ref={doneButton} className={BUTTON} onClick={onClose}>
+            {INVITE.done}
           </Button>
-          <Button disabled={busy || count === 0} onClick={() => void submit()}>
-            {INVITE.send(count)}
-          </Button>
-        </>
+        ) : (
+          <>
+            <Button
+              variant="ghost"
+              className={BUTTON}
+              disabled={locked}
+              onClick={onClose}
+            >
+              {INVITE.cancel}
+            </Button>
+            <Button
+              className={`${BUTTON} disabled:opacity-[.43]`}
+              disabled={locked || !count || tooMany || invalid}
+              onClick={() => void submit()}
+            >
+              {busy === "checking"
+                ? INVITE.checkingButton
+                : busy
+                  ? INVITE.sending
+                  : INVITE.submit(sends, count)}
+            </Button>
+          </>
+        )
       }
     >
-      <form
-        className="grid min-w-0 gap-[var(--oa-space-3)]"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (draft.trim()) commit();
-          else void submit();
-        }}
-      >
-        {/* Product: without email, the 30 days still shows, under the header. */}
-        {!sends && <p className={`m-0 ${muted}`}>{INVITE.lasts}</p>}
-        <Input
-          type="text"
-          inputMode="email"
-          autoComplete="off"
-          aria-label="Email"
-          placeholder="name@example.com"
-          className="text-[length:var(--oa-text-sm)]"
-          value={draft}
-          aria-invalid={bad}
-          aria-describedby={bad ? "oa-invite-bad" : undefined}
-          onChange={(e) => {
-            const v = e.target.value;
-            // A separator, or a pasted list: those addresses become rows.
-            if (/[\s,;]/.test(v)) commit(v);
-            else {
-              setDraft(v);
-              setBad(false);
-            }
-          }}
-          onBlur={() => {
-            if (draft.trim()) commit();
-          }}
-        />
-        {bad && (
-          <p id="oa-invite-bad" role="alert" className={`m-0 ${errorText}`}>
-            {BAD_ADDRESS}
-          </p>
-        )}
-        {list.length > 0 && (
-          <ul aria-label="Addresses" className="m-0 grid min-w-0 list-none p-0">
-            {list.map((email) => (
-              <AddressRow
-                key={email}
-                email={email}
-                name={names[email] ?? ""}
-                onName={(name) =>
-                  setNames((previous) => ({ ...previous, [email]: name }))
-                }
-                reach={reaches.get(email)}
-                role={role}
-                error={failed[email]}
-                cant={cantIn(email)}
-                removed={
-                  !isRemoved(email)
-                    ? null
-                    : {
-                        // The reach's date, else today's member_removed copy.
-                        line: reaches.get(email)?.removed
-                          ? removedLine(reaches.get(email)?.removed?.at ?? "")
-                          : `${email} was removed. Restore them to bring back their account and the ${spaces ? "personal " : ""}artifacts you haven't transferred. They come back with the access they had (no admin role) and log in again.`,
-                        restore: () => restoreOne(email),
-                        busy: restore.isPending,
+      <div className={STACK}>
+        {done ? (
+          <>
+            <Restored emails={restored} />
+            {results.length > 0 && receipt}
+          </>
+        ) : (
+          <>
+            <div className="min-w-0">
+              <label
+                htmlFor="oa-invite-entry"
+                className="mb-[6px] block font-medium"
+              >
+                {label}
+              </label>
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: a click on the empty part of the box; the keyboard is already in the field. */}
+              <div
+                ref={box}
+                className="flex max-h-[148px] min-h-[66px] cursor-text flex-wrap content-start items-center gap-[5px] overflow-auto rounded-[7px] border border-[var(--oa-border)] p-[7px] [scrollbar-width:thin] focus-within:border-[var(--oa-accent-fg)] focus-within:shadow-[0_0_0_2px_var(--oa-accent-soft)] max-[600px]:max-h-[176px] max-[600px]:min-h-[82px] max-[600px]:gap-x-[6px] max-[600px]:gap-y-[16px] max-[600px]:py-[9px]"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) entry.current?.focus();
+                }}
+              >
+                {items.map((email, index) => (
+                  <Chip
+                    key={email}
+                    email={email}
+                    problem={problem(email)}
+                    disabled={locked}
+                    onEdit={() => revise(index, true)}
+                    onRemove={() => revise(index, false)}
+                  />
+                ))}
+                <input
+                  ref={entry}
+                  id="oa-invite-entry"
+                  type="text"
+                  inputMode="email"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-describedby="oa-invite-hint oa-invite-message"
+                  aria-invalid={tooMany || invalid}
+                  disabled={locked}
+                  placeholder={
+                    items.length
+                      ? one
+                        ? ""
+                        : INVITE.another
+                      : INVITE.placeholder
+                  }
+                  className={`h-[24px] w-[124px] max-w-full flex-[1_1_124px] border-0 bg-transparent px-[3px] outline-none placeholder:text-muted-foreground max-[600px]:h-[28px] max-[600px]:text-[16px] ${one && items.length ? "not-focus:hidden" : ""}`}
+                  value={draft}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setMessage("");
+                    // A typed separator (phone keyboards send no key for it);
+                    // never while an input method is still composing.
+                    if (
+                      !(e.nativeEvent as InputEvent).isComposing &&
+                      /[\s,;]/.test(v)
+                    )
+                      add(v);
+                    else setDraft(v);
+                  }}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const field = e.currentTarget;
+                    add(
+                      // New lines as spaces: the field would drop them.
+                      (
+                        field.value.slice(0, field.selectionStart ?? 0) +
+                        e.clipboardData.getData("text") +
+                        field.value.slice(field.selectionEnd ?? 0)
+                      ).replace(/\s*[\r\n]+\s*/g, " "),
+                    );
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    const commits = ["Enter", " ", ",", ";", "Tab"].includes(
+                      e.key,
+                    );
+                    if (commits && draft.trim()) {
+                      // Tab goes on to the next control.
+                      if (e.key === "Tab") commit();
+                      else {
+                        e.preventDefault();
+                        add();
                       }
-                }
-                disabled={busy}
-                onRemove={() => setList((l) => l.filter((v) => v !== email))}
-              />
-            ))}
-          </ul>
+                    } else if (e.key === "Enter") e.preventDefault();
+                    else if (e.key === "Backspace" && !draft && items.length) {
+                      e.preventDefault();
+                      box.current
+                        ?.querySelector<HTMLElement>(
+                          "[data-chip]:last-of-type button",
+                        )
+                        ?.focus();
+                    }
+                  }}
+                />
+              </div>
+              <p id="oa-invite-hint" className={`${HINT} mt-[6px]`}>
+                {hint}
+              </p>
+              <p role="status" className="sr-only">
+                {items.length ? INVITE.listed(items.length) : ""}
+              </p>
+              <div aria-live="polite">
+                {problems.map(({ email, index, p }) => (
+                  <Issue
+                    key={email}
+                    email={email}
+                    problem={p}
+                    disabled={locked}
+                    // Its id comes from the removed list.
+                    finding={!p.userId && removedList.isPending}
+                    owner={me?.user.role === "owner"}
+                    onEdit={() => revise(index, true)}
+                    onRestore={() => restoreOne(email, p.userId)}
+                  />
+                ))}
+                {note(
+                  outside,
+                  role === "guest" ? INVITE.guestsSee : INVITE.membersSee,
+                )}
+                {note(conditional, INVITE.conditional)}
+              </div>
+              <p
+                id="oa-invite-message"
+                role="status"
+                className={`${SMALL} mt-[6px] ${tooMany ? "text-[var(--oa-danger)]" : "text-muted-foreground"}`}
+              >
+                {tooMany ? (one ? INVITE.oneOnly : INVITE.tooMany) : message}
+              </p>
+            </div>
+            {!sends && <p className={PLAIN_BOX}>{INVITE.emailOff}</p>}
+            {!one && (
+              <JoinAsField role={role} disabled={locked} onChange={setRole} />
+            )}
+            {trial && !results.length && (
+              <p className={INFO_BOX}>
+                <b className="font-semibold">{INVITE.trial}</b>
+                <br />
+                {INVITE.trialEnds(trial.endsOn)}
+              </p>
+            )}
+            {results.length > 0 && (
+              <p className={GOOD_BOX}>{INVITE.created(results.length)}</p>
+            )}
+            {results.some(([, status]) => status !== "Sent") && receipt}
+            <Restored emails={restored} />
+            {busy && busy !== "checking" && (
+              <p role="status" className={`${SMALL} text-[var(--oa-text-2)]`}>
+                {INVITE.progress(sends, busy.at, busy.of)}
+              </p>
+            )}
+          </>
         )}
-        <div className="grid gap-[var(--oa-space-1)]">
-          <span
-            id="oa-invite-join-as"
-            className="text-[length:var(--oa-text-sm)] font-medium"
-          >
-            {INVITE.joinAs}
-          </span>
-          <Select
-            value={role}
-            disabled={busy}
-            onValueChange={(v) => setRole(v as JoinAs)}
-          >
-            <SelectTrigger
-              aria-labelledby="oa-invite-join-as"
-              aria-describedby="oa-invite-join-as-line"
-              size="sm"
-              className="w-full text-[length:var(--oa-text-sm)]"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent position="popper">
-              {JOIN_AS.map((r) => (
-                <SelectItem
-                  key={r.value}
-                  value={r.value}
-                  className="text-[length:var(--oa-text-sm)]"
-                >
-                  {r.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <div id="oa-invite-join-as-line" className="grid gap-[2px]">
-            <p className={`m-0 ${muted}`}>{INVITE.joinAsLine}</p>
-            <p className={`m-0 ${muted}`}>{INVITE.adminLater}</p>
-          </div>
-        </div>
-        {trial && (
-          <Notice tone="info" title="This starts your 30-day Team trial.">
-            Trial ends {trial.endsOn}.
-          </Notice>
-        )}
-        {/* Enter submits the form; the footer's button is outside it. */}
-        <button type="submit" hidden tabIndex={-1} aria-hidden />
-      </form>
+      </div>
     </Modal>
   );
 }
 
-function AddressRow({
+const doneTitle = (results: [string, Delivery][], sends: boolean) => {
+  if (!results.length) return INVITE.accessRestored;
+  if (results.every(([, status]) => status === "Sent"))
+    return INVITE.sentTitle(results.length);
+  return sends ? INVITE.createdTitle : INVITE.shareTitle;
+};
+
+function Chip({
   email,
-  name,
-  onName,
-  reach,
-  cant,
-  role,
-  error,
-  removed,
+  problem,
   disabled,
+  onEdit,
   onRemove,
 }: {
   email: string;
-  name: string;
-  onName: (name: string) => void;
-  /** Undefined while the server hasn't answered. */
-  reach: InviteReach | undefined;
-  /** No way in (the reach, or invite_unreachable on send). */
-  cant: boolean;
-  role: JoinAs;
-  error: string | undefined;
-  /** A removed member: its own Restore, never sent (OA Axe M1). */
-  removed: { line: string; restore: () => void; busy: boolean } | null;
+  problem: Problem | null;
   disabled: boolean;
+  onEdit: () => void;
   onRemove: () => void;
 }) {
-  const line = removed
-    ? null
-    : cant
-      ? CANT_LINE
-      : reach
-        ? reachLine(email, reach.ways)
-        : null;
+  const tone = !problem
+    ? "bg-[var(--oa-bg)]"
+    : problem.kind === "removed" || problem.kind === "restoreError"
+      ? "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
+      : "bg-[var(--oa-danger-soft)] text-[var(--oa-danger)]";
+  const button = `${TOUCH} h-[24px] cursor-pointer border-0 bg-transparent p-0 hover:bg-[#80808020] disabled:cursor-default disabled:opacity-50 max-[600px]:h-[28px]`;
+  const remove = (e: { key: string; preventDefault: () => void }) => {
+    if (e.key !== "Delete") return;
+    e.preventDefault();
+    onRemove();
+  };
   return (
-    <li
-      data-address={email}
-      className="flex items-start gap-[var(--oa-space-2)] border-0 border-t border-border py-[var(--oa-space-2)] first:border-t-0"
+    <span
+      data-chip={email}
+      className={`flex min-h-[24px] max-w-full items-center gap-[2px] rounded-[5px] pl-[7px] text-[length:var(--oa-text-xs)] max-[600px]:min-h-[28px] ${tone}`}
     >
-      <div className="grid min-w-0 flex-1 gap-[2px]">
-        <span className="text-[length:var(--oa-text-sm)] [overflow-wrap:anywhere]">
+      <button
+        type="button"
+        title={email}
+        aria-label={INVITE.editLabel(email)}
+        disabled={disabled}
+        className={`${button} min-w-0 text-left`}
+        onClick={onEdit}
+        onKeyDown={remove}
+      >
+        <span className="block overflow-hidden text-ellipsis whitespace-nowrap">
           {email}
         </span>
-        {!cant && !removed && (
-          <label htmlFor={`oa-invite-name-${email}`} className={muted}>
-            Name (optional)
-            <Input
-              id={`oa-invite-name-${email}`}
-              aria-label={`Name for ${email}`}
-              value={name}
-              maxLength={80}
-              disabled={disabled}
-              onChange={(e) => onName(e.target.value)}
-            />
-          </label>
-        )}
-        {line && (
-          <p
-            className={`m-0 ${cant ? "text-[length:var(--oa-text-xs)] text-[var(--oa-warning)]" : muted}`}
-          >
-            {line}
-          </p>
-        )}
-        {removed && (
-          <div className="grid gap-[var(--oa-space-2)]">
-            <p className={`m-0 ${muted}`}>{removed.line}</p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="justify-self-start"
-              disabled={removed.busy}
-              onClick={removed.restore}
-            >
-              Restore {email}
-            </Button>
-          </div>
-        )}
-        {error && (
-          <p role="alert" className={`m-0 ${errorText}`}>
-            {withPlanLink(error)}
-          </p>
-        )}
-      </div>
-      {removed ? (
-        <Pill tone="plain">{INVITE.removedPill}</Pill>
-      ) : cant ? (
-        <Pill tone="warn">{INVITE.cantPill}</Pill>
-      ) : reach ? (
-        <Pill tone="plain">{role}</Pill>
-      ) : null}
-      <Button
+      </button>
+      <button
         type="button"
-        variant="ghost"
-        size="icon-sm"
         aria-label={INVITE.remove(email)}
         disabled={disabled}
+        className={`${button} w-[24px] flex-none font-[system-ui] text-[16px] leading-none max-[600px]:w-[29px]`}
         onClick={onRemove}
+        onKeyDown={remove}
       >
-        <XIcon aria-hidden="true" />
+        ×
+      </button>
+    </span>
+  );
+}
+
+/** An address that can't go as it is, why, and what to do. */
+function Issue({
+  email,
+  problem,
+  disabled,
+  finding,
+  owner,
+  onEdit,
+  onRestore,
+}: {
+  email: string;
+  problem: Problem;
+  disabled: boolean;
+  /** Restore's id is still loading. */
+  finding: boolean;
+  owner: boolean;
+  onEdit: () => void;
+  onRestore: () => void;
+}) {
+  const { kind, text } = problem;
+  const button = `${BUTTON} flex-none`;
+  let action: ReactNode = null;
+  if (kind === "removed" || kind === "restoreError")
+    action = (
+      <Button
+        type="button"
+        variant="outline"
+        className={button}
+        aria-label={INVITE.restoreLabel(email)}
+        disabled={disabled || finding}
+        onClick={onRestore}
+      >
+        {INVITE.restore}
       </Button>
-    </li>
+    );
+  else if (kind === "plan" && owner)
+    action = (
+      <Button asChild variant="outline" className={button}>
+        <AppLink href={PLAN_PAGE}>{INVITE.choosePlan}</AppLink>
+      </Button>
+    );
+  else if (kind === "invalid" || kind === "blocked")
+    action = (
+      <Button
+        type="button"
+        variant="outline"
+        className={button}
+        disabled={disabled}
+        onClick={onEdit}
+      >
+        {INVITE.edit}
+      </Button>
+    );
+  return (
+    <div className="mt-[8px] flex items-center justify-between gap-[8px] [overflow-wrap:anywhere] max-[600px]:py-[4px]">
+      <div
+        className={`min-w-0 text-[length:var(--oa-text-xs)] ${kind === "removed" ? "text-[var(--oa-text-2)]" : "text-[var(--oa-danger)]"}`}
+      >
+        <b className="font-semibold">{email}</b>
+        <br />
+        <span>{text}</span>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function JoinAsField({
+  role,
+  disabled,
+  onChange,
+}: {
+  role: JoinAs;
+  disabled: boolean;
+  onChange: (role: JoinAs) => void;
+}) {
+  return (
+    <div className="border-0 border-t border-solid border-[var(--oa-border)] pt-[12px]">
+      <div className="flex items-start justify-between gap-[8px] max-[600px]:items-center">
+        <b id="oa-invite-join-as" className="font-semibold">
+          {INVITE.joinAs}
+        </b>
+        <Select
+          value={role}
+          disabled={disabled}
+          onValueChange={(v) => onChange(v as JoinAs)}
+        >
+          <SelectTrigger
+            aria-labelledby="oa-invite-join-as"
+            aria-describedby="oa-invite-join-as-line"
+            size="sm"
+            className="w-[115px] rounded-[6px] border-[var(--oa-border)] px-[10px] text-[length:var(--oa-text-sm)] font-medium data-[size=sm]:h-[28px] max-[600px]:w-[102px] max-[600px]:data-[size=sm]:h-[30px]"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            {JOIN_AS.map((r) => (
+              <SelectItem
+                key={r.value}
+                value={r.value}
+                className="text-[length:var(--oa-text-sm)]"
+              >
+                {r.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <p
+        id="oa-invite-join-as-line"
+        className={`${HINT} mt-[6px] max-w-[280px]`}
+      >
+        {role === "member" ? INVITE.memberLine : INVITE.guestLine}
+      </p>
+    </div>
+  );
+}
+
+function Restored({ emails }: { emails: string[] }) {
+  return emails.map((email) => (
+    <p key={email} role="status" className={GOOD_BOX}>
+      {INVITE.restored(email)}
+    </p>
+  ));
+}
+
+/** Each delivery, what to do about it, and the login link (the origin only). */
+function Receipt({
+  results,
+  link,
+}: {
+  results: [string, Delivery][];
+  link: string;
+}) {
+  const [copied, setCopied] = useState("");
+  const left = results.filter(([, status]) => status !== "Sent");
+  const copy = () => {
+    const byHand = () => setCopied(INVITE.copyByHand);
+    if (!navigator.clipboard) return byHand();
+    navigator.clipboard
+      .writeText(link)
+      .then(() => setCopied(INVITE.copied), byHand);
+  };
+  return (
+    <>
+      <ul className="m-0 max-h-[160px] list-none overflow-auto p-0 [overflow-wrap:anywhere] max-[600px]:max-h-[136px]">
+        {results.map(([email, status]) => (
+          <li
+            key={email}
+            className="flex items-center justify-between gap-[8px] border-0 border-b border-solid border-[var(--oa-border)] py-[7px]"
+          >
+            <span className="min-w-0">{email}</span>
+            <b
+              className={`flex-none text-[length:var(--oa-text-xs)] font-semibold ${status === "Email failed" ? "text-[var(--oa-danger)]" : ""}`}
+            >
+              {status}
+            </b>
+          </li>
+        ))}
+      </ul>
+      <p className={`${SMALL} text-[var(--oa-text-2)]`}>
+        {left.length
+          ? `${left.some(([, s]) => s === "Unconfirmed") ? `${INVITE.unconfirmed} ` : ""}${INVITE.shareLine}`
+          : INVITE.signInLine}
+      </p>
+      <div>
+        <div className="mb-[6px] font-medium">{INVITE.linkLabel}</div>
+        <div className="flex items-center justify-between gap-[8px] rounded-[7px] border border-[var(--oa-border)] p-[8px] text-[length:var(--oa-text-xs)] [overflow-wrap:anywhere]">
+          <span className="min-w-0 select-all">{link}</span>
+          <Button
+            type="button"
+            variant="outline"
+            className={`${BUTTON} flex-none`}
+            onClick={copy}
+          >
+            {INVITE.copy}
+          </Button>
+        </div>
+        <p role="status" className={`${HINT} mt-[6px] empty:mt-0`}>
+          {copied}
+        </p>
+      </div>
+    </>
   );
 }

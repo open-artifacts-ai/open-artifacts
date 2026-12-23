@@ -292,7 +292,7 @@ it("the locked owner isn't read-only: controls stay enabled and refusals use the
   fireEvent.change(within(dialog).getByLabelText("Email"), {
     target: { value: "new@example.com" },
   });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add 1 person" }));
   await waitFor(() => expect(posts.length).toBe(1));
   const copy =
     "Your trial ended, so this instance is read-only until you pick a plan.";

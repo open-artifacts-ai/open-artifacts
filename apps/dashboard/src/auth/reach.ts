@@ -1,12 +1,8 @@
-// Who can sign in here (review items 11 and 37): Design's copy for a refused
-// invite and a share whose recipient can't sign in yet (#2520 dropped the
+// Who can sign in here (review items 11 and 37): Design's copy for a share
+// whose recipient can't sign in yet (#2520 dropped the
 // "may not be able to log in" warning). The server's messages are never shown for these.
 import { useAuthProviders } from "../api/auth";
-import {
-  type InviteUnreachableReason,
-  SIGN_IN_METHOD_ORDER,
-  type SignInProviderId,
-} from "../api/contract";
+import { SIGN_IN_METHOD_ORDER, type SignInProviderId } from "../api/contract";
 
 /** "a", "a or b", "a, b or c". */
 export const orList = (list: readonly string[]) =>
@@ -33,16 +29,6 @@ export function useSignInDomains(): string {
   const list = google?.id === "google" ? google.domains : [];
   return list.length ? orList(list) : ANY_DOMAIN;
 }
-
-/** 400 invite_unreachable, under the email field. */
-export const inviteRefusedCopy = (
-  reason: InviteUnreachableReason,
-  email: string,
-  domains: string,
-) =>
-  reason === "outside_domains"
-    ? `${email} can't log in here. Only addresses at ${domains} can. Use one of those addresses.`
-    : `No login method here fits ${email}. Use another address, or ask the owner to add a login method.`;
 
 // The email's phrases (server signInSentence), about the recipient.
 const METHOD_PHRASE: Record<SignInProviderId, string> = {

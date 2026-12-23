@@ -370,6 +370,14 @@ const TSX_MOBILE_HEIGHT_ALLOWLIST: readonly TsxAllowlistEntry[] = [
     category: "menu-or-choice-row",
     reason: "Version history list-row selection item on mobile",
   },
+  {
+    file: "apps/dashboard/src/settings/InviteDialog.tsx",
+    token: "max-[600px]:min-h-[82px]",
+    marker: "max-[600px]:max-h-[176px] max-[600px]:min-h-[82px]",
+    category: "input",
+    reason:
+      "The invite dialog's To field: a multi-line box of address chips (#5700)",
+  },
 ];
 
 const allowKey = (

@@ -147,14 +147,17 @@ describe("an invite the plan refuses (#1838)", () => {
     fireEvent.change(within(dialog).getByLabelText("Email"), {
       target: { value: "ana@example.com" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
-    const alert = await within(dialog).findByRole("alert");
-    expect(alert).toHaveTextContent(
-      "Inviting people is a team feature. Choose a plan to continue.",
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Add 1 person" }),
     );
+    expect(
+      await within(dialog).findByText(
+        "Inviting people is a team feature. Choose a plan to continue.",
+      ),
+    ).toBeVisible();
     // An owner's "Choose a plan" goes to Plan and billing.
     expect(
-      within(alert).getByRole("link", { name: "Choose a plan" }),
+      within(dialog).getByRole("link", { name: "Choose a plan" }),
     ).toHaveAttribute("href", "/settings/plan");
     expect(within(dialog).queryByText(/Spaces/)).toBeNull();
     // One message, in the dialog: no second toast with the server's wording.
@@ -290,7 +293,9 @@ describe("a refused restore (#1838)", () => {
     fireEvent.change(within(dialog).getByLabelText("Email"), {
       target: { value: "gus@outside.example" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Add 1 person" }),
+    );
     fireEvent.click(
       await within(dialog).findByRole("button", { name: /^Restore / }),
     );
@@ -313,11 +318,13 @@ describe("a refused restore (#1838)", () => {
         { status: 403 },
       ),
     );
-    const alert = await within(screen.getByRole("dialog")).findByText(
-      /Inviting people is a team feature\./,
-    );
     expect(
-      within(alert).getByRole("link", { name: "Choose a plan" }),
+      await within(screen.getByRole("dialog")).findByText(
+        /Inviting people is a team feature\./,
+      ),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByRole("link", { name: "Choose a plan" }),
     ).toHaveAttribute("href", "/settings/plan");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -338,7 +345,9 @@ describe("the invite dialog while the request is out (L1)", () => {
     fireEvent.change(within(dialog).getByLabelText("Email"), {
       target: { value: "ana@example.com" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Add 1 person" }),
+    );
     await waitFor(() =>
       expect(
         within(dialog).getByRole("button", { name: "Cancel" }),
@@ -360,8 +369,10 @@ describe("the invite dialog while the request is out (L1)", () => {
       ),
     );
     expect(
-      await within(screen.getByRole("dialog")).findByRole("alert"),
-    ).toHaveTextContent("Inviting people is a team feature.");
+      await within(screen.getByRole("dialog")).findByText(
+        /Inviting people is a team feature\./,
+      ),
+    ).toBeVisible();
     // Settled: Cancel works again.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

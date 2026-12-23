@@ -7,7 +7,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { orList, signInWith } from "../src/auth/reach";
-import { findVisibleToast, installHarness, mountHosted } from "./harness";
+import { installHarness, mountHosted } from "./harness";
 
 vi.mock("../src/viewer/bridge", () => ({
   createBridge: () => ({
@@ -107,40 +107,12 @@ const invite = async (email: string) => {
   fireEvent.change(within(dialog).getByLabelText("Email"), {
     target: { value: email },
   });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add 1 person" }));
   return dialog;
 };
 
 describe("invite reachability", () => {
-  it("outside_domains: the field error, no toast", async () => {
-    // #3184: with codes on every invite is reachable, so the server's
-    // refusal is stubbed to check the copy.
-    mountHosted("/settings/members", { providers: ["email"] }, undefined, [
-      http.post(`*${R.members}`, () =>
-        HttpResponse.json(
-          {
-            error: {
-              code: "invite_unreachable",
-              message: "server text",
-              details: { field: "email", reason: "outside_domains" },
-            },
-          },
-          { status: 400 },
-        ),
-      ),
-    ]);
-    const dialog = await invite("pat@elsewhere.org");
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "pat@elsewhere.org can't log in here. Only addresses at your login domains can. Use one of those addresses.",
-    );
-    expect(within(dialog).getByLabelText("Email")).toHaveAttribute(
-      "aria-invalid",
-      "true",
-    );
-    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
-  });
-
-  it("no_sign_in_method: the field error, no toast", async () => {
+  it("invite_unreachable: says so beside the address, no toast", async () => {
     mountHosted("/settings/members", true, undefined, [
       http.get("*/auth/providers", () =>
         HttpResponse.json({ mode: "direct", hosted: true, providers: [] }),
@@ -159,51 +131,25 @@ describe("invite reachability", () => {
       ),
     ]);
     const dialog = await invite("pat@example.com");
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "No login method here fits pat@example.com. Use another address, or ask the owner to add a login method.",
-    );
-    expect(screen.queryByText("server text")).toBeNull();
+    expect(
+      await within(dialog).findByText(
+        "No sign-in method is available for this address.",
+      ),
+    ).toBeVisible();
+    expect(dialog).not.toHaveTextContent("server text");
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
-  it("uncertain and emailed: still Invite sent to <email> (T19 on rl-a)", async () => {
-    mountHosted("/settings/members", true, undefined, [
-      http.post(`*${R.members}`, () =>
-        HttpResponse.json(
-          {
-            id: "Pt1aBcDeFgHjKmNp",
-            email: "pat@elsewhere.org",
-            name: null,
-            role: "member",
-            lastSeenAt: null,
-            status: "active",
-            emailed: true,
-            signIn: { status: "uncertain", reason: "outside_domains" },
-            signInMethods: ["google"],
-          },
-          { status: 201 },
-        ),
-      ),
-    ]);
-    const dialog = await invite("pat@elsewhere.org");
-    expect(
-      await within(dialog).findByText("Invite sent to pat@elsewhere.org"),
-    ).toBeVisible();
-    expect(screen.queryByText(/^Invitation sent/)).toBeNull();
-  });
-
-  it("uncertain: Invite sent to <email>, no warning (#2520 dropped it), no toast", async () => {
+  it("uncertain delivery reads Unconfirmed, with the login link", async () => {
     // Google on: outside the domain, only a Workspace secondary domain gets in.
     mountHosted("/settings/members");
     const dialog = await invite("pat@elsewhere.org");
-    expect(
-      await within(dialog).findByText("Invite sent to pat@elsewhere.org"),
-    ).toBeVisible();
+    expect(await within(dialog).findByText("Unconfirmed")).toBeVisible();
+    expect(dialog).toHaveTextContent(
+      "Delivery is unconfirmed for some addresses.",
+    );
+    expect(dialog).toHaveTextContent(location.origin);
     expect(dialog).not.toHaveTextContent("may not be able to log in");
-    expect(
-      within(dialog).getByRole("textbox", { name: "Login link" }),
-    ).toBeVisible();
-    expect(screen.queryByText("pat@elsewhere.org can now log in")).toBeNull();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 });

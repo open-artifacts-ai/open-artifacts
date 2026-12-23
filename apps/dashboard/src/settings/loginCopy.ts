@@ -1,6 +1,5 @@
 // #2520: Design's copy for Settings > Login, the domain dialogs, the invite
-// dialog's rows and the first-invite step, in one place. No server text.
-import type { LoginWay } from "../api/loginSettings";
+// dialog and the first-invite step, in one place. No server text.
 
 type Methods = { google: boolean; email: boolean };
 
@@ -166,76 +165,116 @@ export const saveLine = (
   return { text: d ? SAVE.unproven(d) : SAVE.personal, error: true };
 };
 
+const addresses = (n: number) => (n === 1 ? "1 address" : `${n} addresses`);
+const invites = (n: number) => (n === 1 ? "1 invite" : `${n} invites`);
+
+/** #5700: the copy of the design of record (5CqL3Uhj4zXPLvBs). */
 export const INVITE = {
   title: "Invite people",
+  /** A server without login settings. */
+  oneTitle: "Invite a member",
   button: "Invite people",
-  header:
-    "They get an email with a link. Only the addresses you list can use it. An invite lasts 30 days.",
-  noEmail:
-    "Open Artifacts doesn't send invitations. Add their email here, then send them the login link yourself.",
-  lasts: "An invite lasts 30 days.",
+  to: "To",
+  email: "Email",
+  placeholder: "name@example.com",
+  another: "Add another",
+  paste: "Paste a list or press Enter after each address. Up to 50.",
+  oneAtATime: "One address at a time on this server.",
+  checking: "Checking sign-in options…",
+  select: "Select an address to edit it.",
+  signIn: {
+    both: "Use organization sign-in or an email code.",
+    code: "Sign in with an email code.",
+    org: "Sign in through your organization.",
+    orgOnly: "Organization sign-in only.",
+  },
+  lasts: "Invites last 30 days.",
+  emailOff:
+    "Email is off. Add people here, then share the login link yourself. Invitations expire in 30 days.",
+  duplicate: "Duplicate addresses included once.",
+  tooMany: "Up to 50 at once. Shorten this list to continue.",
+  oneOnly: "Enter one address.",
+  listed: (n: number) => `${addresses(n)} on the list.`,
+  problems: {
+    invalid: "Enter a valid email address using plain letters and numbers.",
+    blocked: "No sign-in method is available for this address.",
+    restoreError: "Couldn’t restore access. Try again.",
+    retry: "Couldn’t create this invite. Try again.",
+    directory: "Restore this account in your organization’s directory.",
+    lapsed: "Guest access expired. Share a page to invite them back.",
+    plan: "Your plan limit has been reached.",
+  },
+  edit: "Edit",
+  restore: "Restore",
+  choosePlan: "Choose a plan",
+  /** `team` is empty when the team's domains are unknown. */
+  outside: (n: number, team: string, from: string) =>
+    `${addresses(n)}${team && ` outside ${team}`} · ${from}`,
+  membersSee: "Members can see team pages.",
+  guestsSee: "Only shared pages will be visible.",
+  conditional:
+    "These people need a work account that supports organization sign-in. Email codes are off.",
   joinAs: "Join as",
-  joinAsLine:
-    "Members see team pages and can publish. Choose Guest to share single pages only.",
-  adminLater: "You can make a member an admin after they join.",
-  send: (n: number) => (n === 1 ? "Send 1 invite" : `Send ${n} invites`),
-  sent: (n: number) => (n === 1 ? "1 invite sent" : `${n} invites sent`),
-  cantPill: "can't log in",
-  removedPill: "removed",
+  memberLine:
+    "Members can publish and see team pages. You can make them admins after they join.",
+  guestLine: "Guests can only access pages shared with them.",
+  trial: "This starts your 30-day Team trial.",
+  trialEnds: (date: string) => `Trial ends ${date}.`,
+  created: (n: number) =>
+    `${invites(n)} created. Only the remaining addresses are shown above.`,
+  restored: (email: string) => `${email} can sign in again.`,
+  progress: (sends: boolean, at: number, of: number) =>
+    `${sends ? "Sending" : "Adding"} ${at} of ${of}…`,
+  cancel: "Cancel",
+  done: "Done",
+  submit: (sends: boolean, n: number) => {
+    if (!n) return sends ? "Send" : "Add";
+    if (sends) return `Send ${invites(n)}`;
+    return n === 1 ? "Add 1 person" : `Add ${n} people`;
+  },
+  checkingButton: "Checking…",
+  sending: "Sending…",
+  accessRestored: "Access restored",
+  sentTitle: (n: number) => (n === 1 ? "Invite sent" : `${n} invites sent`),
+  shareTitle: "Share the login link",
+  createdTitle: "Invites created",
+  signInLine:
+    "They can sign in with their invited email address. Invitations expire in 30 days.",
+  unconfirmed: "Delivery is unconfirmed for some addresses.",
+  shareLine:
+    "Share the login link with anyone who needs it. Only invited addresses can use their invitation.",
+  linkLabel: "Login link",
+  copy: "Copy",
+  copied: "Login link copied.",
+  copyByHand: "Select the link and copy it manually.",
   remove: (email: string) => `Remove ${email}`,
+  editLabel: (email: string) => `Edit ${email}`,
+  restoreLabel: (email: string) => `Restore ${email}`,
 } as const;
 
-export const CANT_LINE =
-  "Can't log in here yet. Their Google account must be Gmail or Google Workspace.";
-export const WORKSPACE_ONLY_LINE =
-  "Logs in with Google, if their address is a Google Workspace account. Otherwise they can't log in while email codes are off.";
-
-/** A codes-only instance: the address logs in with an email code. */
-export const EMAIL_CODE_LINE = "Logs in with an email code.";
-
-/** An Access install (#4256): Cloudflare Access lets them in, not Google. */
-export const ACCESS_LINE = "Logs in through Cloudflare Access.";
-
-const GMAIL = new Set(["gmail.com", "googlemail.com"]);
-
-/**
- * The line under an address, from the server's ways (OA Backend's mapping):
- * null for a mix the draft doesn't produce.
- */
 /** "Nov 12": the day a member was removed. */
 const removedDay = (iso: string) =>
   new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
-export const removedLine = (at: string) =>
-  `Removed on ${removedDay(at)}. Restore them to let them back in.`;
-
-export const reachLine = (email: string, ways: readonly LoginWay[]) => {
-  if (ways.length === 0) return CANT_LINE;
-  const code = ways.includes("email_code");
-  if (ways.includes("google")) {
-    const gmail = GMAIL.has(email.slice(email.lastIndexOf("@") + 1));
-    const how = code ? "Google or an email code" : "Google";
-    return gmail
-      ? `Logs in with ${how}.`
-      : `At your domain. Logs in with ${how}.`;
-  }
-  if (ways.includes("google_workspace"))
-    return ways.includes("google_after_code")
-      ? "Outside your domain. Logs in with their own Google account or an email code."
-      : WORKSPACE_ONLY_LINE;
-  if (code) return EMAIL_CODE_LINE;
-  if (ways.includes("access")) return ACCESS_LINE;
-  return null;
-};
+/** `at` is missing when only the server's member_removed said so. */
+export const removedLine = (at?: string) =>
+  `Removed${at ? ` ${removedDay(at)}` : ""}. Restore prior access and untransferred pages, without an admin role.`;
 
 export const FIRST_INVITE = {
-  title: (instance: string) => `Who should be able to join ${instance}?`,
-  sub: "You can change this any time in Settings, Login.",
+  title: (instance: string) => `Who can join ${instance}?`,
+  sub: "You can change this later in Settings → Login.",
   only: "Only people I invite",
-  onlyLine: "You add addresses, from any company. Nobody else gets in.",
-  domain: (d: string) => `Anyone at ${d}, and people I invite`,
+  onlyLine: "Invite specific addresses from any company.",
+  domain: (d: string) => `Anyone at ${d} and people I invite`,
   domainLine:
-    "Colleagues join as members by logging in with Google. You log in again to confirm, and you are told each time someone joins.",
+    "Colleagues can sign in and join as members. You’ll be notified when someone joins.",
+  unproven: (d: string) =>
+    `We couldn’t verify ${d}. You can still invite people individually.`,
+  confirmLine: (d: string) =>
+    `Confirm that anyone at ${d} can join as a member. This changes access for the entire workspace.`,
+  reauth: "Sign in again to verify your domain, then confirm the change.",
   skip: "Skip for now",
   next: "Continue",
+  back: "Back",
+  confirm: "Confirm domain join",
 } as const;

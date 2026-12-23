@@ -24,7 +24,6 @@ Element.prototype.scrollIntoView ??= () => {};
 
 type Mode = "disabled" | "sent" | "failed";
 const MODES: Mode[] = ["disabled", "sent", "failed"];
-const INSTANCE = fixtures.me.instance.name;
 const FAILED = "The email didn't send. Copy the link and share it yourself.";
 
 /** Email on/off for the instance, and what invite/share responses report. */
@@ -77,7 +76,11 @@ describe("Add member dialog", () => {
     fireEvent.change(within(dialog).getByLabelText("Email"), {
       target: { value: "new@example.com" },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: /^(Send 1 invite|Add 1 person)$/,
+      }),
+    );
     await screen.findByRole("button", { name: "Done" });
     return screen.getByRole("dialog");
   };
@@ -88,37 +91,20 @@ describe("Add member dialog", () => {
       const dialog = await open();
       if (mode === "disabled")
         expect(dialog).toHaveTextContent(
-          "Open Artifacts doesn't send invitations. Add their email here, then send them the login link yourself.",
+          "Email is off. Add people here, then share the login link yourself.",
         );
-      else
-        expect(dialog).toHaveTextContent(
-          `We'll email them a link to ${INSTANCE}. They'll log in with a one-time code.`,
-        );
+      else expect(dialog).not.toHaveTextContent("Email is off.");
       const done = await add(dialog);
-      if (mode === "sent") {
-        expect(
-          within(done).getByRole("heading", {
-            name: "Invite sent to new@example.com",
-          }),
-        ).toBeInTheDocument();
-        expect(done).toHaveTextContent(
-          `They can also log in at ${location.origin} with a one-time code.`,
-        );
-      } else {
-        expect(
-          within(done).getByRole("heading", {
-            name: "new@example.com can now log in",
-          }),
-        ).toBeInTheDocument();
-        expect(done).toHaveTextContent(
-          `Send them this link. They'll log in at ${location.origin} with a one-time code sent to that address.`,
-        );
-      }
-      if (mode === "failed") expect(done).toHaveTextContent(FAILED);
-      else expect(done).not.toHaveTextContent(FAILED);
+      const [title, status] = {
+        disabled: ["Share the login link", "Share link"],
+        sent: ["Invite sent", "Sent"],
+        failed: ["Invites created", "Email failed"],
+      }[mode];
       expect(
-        within(done).getByRole("textbox", { name: "Login link" }),
-      ).toHaveValue(location.origin);
+        within(done).getByRole("heading", { name: title }),
+      ).toBeInTheDocument();
+      expect(within(done).getByText(status as string)).toBeVisible();
+      expect(done).toHaveTextContent(location.origin);
     });
 });
 

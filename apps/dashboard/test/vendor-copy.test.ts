@@ -14,7 +14,6 @@ const CLOUDFLARE_ACCESS_IDP_ALLOWLIST = new Set([
   "auth/ProviderIcon.tsx",
   "pages/SignIn.tsx",
   "settings/SignInMethods.tsx",
-  "settings/loginCopy.ts",
 ]);
 
 const FORBIDDEN_VENDOR_COPY =
