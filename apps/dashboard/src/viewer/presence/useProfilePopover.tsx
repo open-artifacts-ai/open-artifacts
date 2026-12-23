@@ -142,8 +142,8 @@ export function useProfilePopover<T>() {
         "aria-haspopup": "dialog" as const,
         "aria-controls": open ? id : undefined,
         onPointerEnter(e: React.PointerEvent<HTMLElement>) {
-          // Removing the layer "enters" whatever a resting mouse is over. Only
-          // a mouse that has moved since then is hovering.
+          // Removing the layer "enters" whatever a resting mouse is over, at
+          // the spot the layer last saw it. That is not a hover.
           const at = under.current;
           const resting =
             at &&
@@ -157,7 +157,11 @@ export function useProfilePopover<T>() {
           )
             show({ anchor: e.currentTarget, value: hover, pinned: false });
         },
-        onPointerLeave: leave,
+        onPointerLeave() {
+          // Gone from the trigger (not merely covered by the layer).
+          if (!open?.pinned) under.current = undefined;
+          leave();
+        },
         onClick(e: React.MouseEvent<HTMLElement>) {
           if (open?.anchor === e.currentTarget && open.pinned) close(true);
           else
@@ -184,7 +188,9 @@ export function useProfilePopover<T>() {
               onPointerEnter={track}
               onPointerMove={track}
               onPointerDown={(e) => {
-                e.preventDefault();
+                // Keeps a mouse press from moving focus. Never for touch or
+                // pen: WebKit then sends no click.
+                if (e.pointerType === "mouse") e.preventDefault();
                 e.stopPropagation();
               }}
               // Pointer only (Escape is the keyboard's way out). Closing on

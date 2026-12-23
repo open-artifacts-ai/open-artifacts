@@ -75,6 +75,7 @@ for (const [name, width, touch] of [
     for (const theme of ["light", "dark"] as const) {
       test(`one press on the artifact dismisses a pinned viewer popover, ${theme}`, async ({
         page,
+        browserName,
       }, info) => {
         await open(page, theme);
         const faces = page.locator(".vp-group");
@@ -104,13 +105,15 @@ for (const [name, width, touch] of [
 
         // A popover pinned over a face closes and stays closed. A mouse is left
         // resting on that face, which the layer's removal uncovers; that must
-        // not open its hover preview either.
+        // not open its hover preview either. Chromium "enters" the face then,
+        // so wait for it; WebKit sends nothing to a mouse that has not moved.
+        const uncovers = !touch && browserName === "chromium";
         const dismissOn = async (
           selector: string,
           dismiss = () => pressOn(selector),
         ) => {
           const face = faces.locator(selector).first();
-          if (!touch)
+          if (uncovers)
             await face.evaluate((el) => {
               delete el.dataset.uncovered;
               el.addEventListener(
@@ -122,7 +125,7 @@ for (const [name, width, touch] of [
               );
             });
           await dismiss();
-          if (!touch)
+          if (uncovers)
             await expect(face).toHaveAttribute("data-uncovered", "true");
           await expect(panel).toHaveCount(0);
         };

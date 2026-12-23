@@ -61,7 +61,7 @@ describe("profile popover dismissal", () => {
 
     // The layer outlives the press, so the click it ends in cannot land on
     // whatever is underneath.
-    expect(fireEvent.pointerDown(backdrop)).toBe(false);
+    fireEvent.pointerDown(backdrop);
     expect(panel()).toBeTruthy();
     expect(layer()).toBe(backdrop);
 
@@ -70,6 +70,24 @@ describe("profile popover dismissal", () => {
     expect(layer()).toBeNull();
     expect(face()).toHaveFocus();
     expect(parent).not.toHaveBeenCalled();
+  });
+
+  // WebKit sends no click for a touch whose pointerdown was cancelled.
+  it.each([
+    ["mouse", true],
+    ["touch", false],
+    ["pen", false],
+  ])("cancels a %s press on the layer: %s", (pointerType, cancelled) => {
+    render(<Profile />);
+    fireEvent.click(face());
+    const down = new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(down, "pointerType", { value: pointerType });
+    fireEvent(layer() as HTMLElement, down);
+    expect(down.defaultPrevented).toBe(cancelled);
+    expect(panel()).toBeTruthy();
   });
 
   it("has no layer under a hover preview", () => {
@@ -98,7 +116,12 @@ describe("profile popover dismissal", () => {
     dismiss();
     hover(at);
     expect(panel()).toBeNull();
-    hover({ clientX: 80, clientY: 20 });
+    // Chromium "enters" twice as the layer and the panel go.
+    hover(at);
+    expect(panel()).toBeNull();
+    // Once the mouse has left, the same spot is a real hover again.
+    pointer(face(), "pointerout", at);
+    hover(at);
     expect(panel()).toBeTruthy();
   });
 
