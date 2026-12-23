@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.634.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.633.1...v0.634.0) (2026-12-23)
+
+
+### Features
+
+* **ai:** store a workspace's own model key, with its API and turn guards ([#5711](https://github.com/open-artifacts-ai/open-artifacts/issues/5711)) ([#5735](https://github.com/open-artifacts-ai/open-artifacts/issues/5735)) ([7eba750](https://github.com/open-artifacts-ai/open-artifacts/commit/7eba7507a38123833c95571fbf9b9bf15dee702e))
+
 ## [0.633.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.633.0...v0.633.1) (2026-12-23)
 
 
