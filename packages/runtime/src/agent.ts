@@ -105,7 +105,13 @@ export function createAgent(bridge: Bridge): Agent {
       return (await bridge.call("agent.recent", {})).map(receive);
     },
     async request(request) {
-      check();
+      if (!bridge.agentEnabled()) {
+        bridge.agentAttempt();
+        throw new RuntimeError(
+          "capability_denied",
+          "Agent actions unavailable",
+        );
+      }
       let snapshot = receive(
         await review(bridge.call("agent.request", request)),
       );

@@ -98,6 +98,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "mobile.native_triage": false,
       "mobile.native_actions": false,
       "viewer.top_nav_v2": false,
+      "viewer.permission_requests": false,
       "app.command_palette": false,
       "app.stale_tab_reload": false,
       "billing.referral_invites": false,
