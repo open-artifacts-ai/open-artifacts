@@ -7,8 +7,6 @@ import {
   INBOX_BULK_MATCH_ACTIONS,
   INBOX_BULK_MATCH_MAX_ITEMS,
   INBOX_BULK_MAX_ITEMS,
-  INBOX_SEARCH_MAX_LIMIT,
-  INBOX_SEARCH_MAX_PAGE,
   type InboxBulkBody,
   type InboxBulkResponse,
   type InboxSnoozeUntil,
@@ -38,7 +36,7 @@ import { awayItem } from "./inbox-away.js";
 import { markRead } from "./inbox-items.js";
 import { laterUntil, laterWhen } from "./inbox-later.js";
 import { addMute, mutedSet } from "./inbox-mutes.js";
-import { searchInbox } from "./inbox-search.js";
+import { searchInboxMatchIds } from "./inbox-search.js";
 import type { SystemInboxAccess } from "./system-asks.js";
 import { instantAt, wall } from "./zone-time.js";
 
@@ -213,7 +211,14 @@ export async function bulkTriageInbox(
     throw new ApiError(
       "bad_request",
       `matchQuery does not support ${body.action}. Select items explicitly instead.`,
-      [{ code: INBOX_BULK_MATCH_ACTION_REFUSED_CODE, path: ["matchQuery"] }],
+      [
+        {
+          code: "custom",
+          path: ["matchQuery"],
+          message: `matchQuery does not support ${body.action}. Select items explicitly instead.`,
+          params: { code: INBOX_BULK_MATCH_ACTION_REFUSED_CODE },
+        },
+      ],
     );
   }
 
@@ -415,40 +420,18 @@ async function bulkTriageByMatchQuery(
 ): Promise<InboxBulkResponse> {
   const { nowMs, opts } = run;
   const excluded = new Set(body.excludedIds ?? []);
-  // Excluded rows can sit inside the window, so look past them.
-  const wanted = INBOX_BULK_MATCH_MAX_ITEMS + excluded.size;
 
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-  let total = 0;
-  for (let page = 1; page <= INBOX_SEARCH_MAX_PAGE; page++) {
-    const res = await searchInbox(
-      env,
-      who,
-      {
-        q: matchQuery.q,
-        scope: matchQuery.scope,
-        group: "date",
-        sort: "newest",
-        page,
-        limit: INBOX_SEARCH_MAX_LIMIT,
-        exactTotal: true,
-      },
-      { systemAsks: opts?.systemAsks, excludeMemory: opts?.excludeMemory },
-      nowMs,
-    );
-    total = res.total;
-    for (const item of res.items) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      ordered.push(item.id);
-    }
-    if (!res.hasMore || ordered.length >= wanted) break;
-  }
-
-  const excludedInWindow = ordered.filter((id) => excluded.has(id)).length;
-  const matchedIds = ordered.filter((id) => !excluded.has(id));
-  const matched = Math.max(matchedIds.length, total - excludedInWindow);
+  // One scan of the caller's own ACL-scoped search, newest first. Exclusions
+  // apply to the whole match set, so `matched` and `remaining` are exact.
+  const { ids } = await searchInboxMatchIds(
+    env,
+    who,
+    matchQuery,
+    { systemAsks: opts?.systemAsks, excludeMemory: opts?.excludeMemory },
+    nowMs,
+  );
+  const matchedIds = ids.filter((id) => !excluded.has(id));
+  const matched = matchedIds.length;
   const targets = matchedIds.slice(0, INBOX_BULK_MATCH_MAX_ITEMS);
 
   let updated = 0;

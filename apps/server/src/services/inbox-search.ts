@@ -1153,8 +1153,8 @@ async function gatherInboxCandidates(
     includeSnoozed?: boolean;
     /** #5708: scan deeper so the total is exact. */
     exactTotal?: boolean;
-    /** #5708: set when the update scan stopped at its row cap. */
-    scan?: { updatesTruncated: boolean };
+    /** #5708: set when a scan stopped at its cap with more rows behind it. */
+    scan?: { updatesTruncated: boolean; decisionsTruncated: boolean };
   },
   nowMs: number,
   outsider: boolean,
@@ -1211,7 +1211,8 @@ async function gatherInboxCandidates(
     needUpdates
       ? readInboxUpdateRows(env, caller, {
           ...opts,
-          limit: updatesLimit,
+          // One extra row tells an exactly-full scan from a capped one.
+          limit: updatesLimit + 1,
           done: filters?.is.includes("done"),
           read:
             filters?.is.includes("unread") || filters?.notIs.includes("read")
@@ -1226,8 +1227,10 @@ async function gatherInboxCandidates(
     needDecisions ? readHistory() : null,
   ]);
 
-  if (opts.scan && updateRows.length >= updatesLimit)
-    opts.scan.updatesTruncated = true;
+  if (updateRows.length > updatesLimit) {
+    updateRows.length = updatesLimit;
+    if (opts.scan) opts.scan.updatesTruncated = true;
+  }
 
   let raw: RawCandidate[] = [];
   const openInboxMap = new Map<string, { item: InboxItem; snoozed: boolean }>();
@@ -1349,8 +1352,12 @@ async function gatherInboxCandidates(
       seenDecisions.size >= DECISION_HISTORY_LIMIT ||
       batch >= MAX_DECISION_BATCHES ||
       filters?.is.includes("open")
-    )
+    ) {
+      // Older history is left behind (is:open never wants it).
+      if (decisions?.nextCursor && opts.scan && !filters?.is.includes("open"))
+        opts.scan.decisionsTruncated = true;
       break;
+    }
     raw = [];
     decisions = await readHistory(decisions.nextCursor);
   }
@@ -1953,10 +1960,12 @@ export async function searchInbox(
   query: Omit<InboxSearchQuery, "sort"> & { sort?: InboxSearchSort },
   opts: SearchOpts = {},
   nowMs = Date.now(),
+  /** @internal #5708: fill with every matching id and skip pagination. */
+  collect?: { ids: string[]; exact: boolean },
 ): Promise<InboxSearchResponse> {
   const parsed = parseInboxQuery(query.q);
   const outsider = isOutsiderViewer(caller);
-  const scan = { updatesTruncated: false };
+  const scan = { updatesTruncated: false, decisionsTruncated: false };
   const preFiltered = await gatherInboxCandidates(
     env,
     caller,
@@ -2191,6 +2200,26 @@ export async function searchInbox(
     }
 
     const total = matchedCandidates.length + unhydratedTail;
+    if (collect) {
+      // #5708: the full ACL-scoped match set, from this one scan, newest first.
+      collect.ids = [...new Set(matchedCandidates.map((c) => c.item.id))];
+      collect.exact =
+        unhydratedTail === 0 &&
+        !scan.updatesTruncated &&
+        !scan.decisionsTruncated;
+      return {
+        items: [],
+        total,
+        totalExact: collect.exact,
+        page: 1,
+        pageSize: 1,
+        hasMore: false,
+        scope: query.scope,
+        group: query.group,
+        sort: sortMode,
+        parsed,
+      };
+    }
     const page = query.page;
     const pageSize = query.limit;
     const offset = (page - 1) * pageSize;
@@ -2279,7 +2308,10 @@ export async function searchInbox(
       total,
       // #5708: an unhydrated tail can shrink once hydrated, and a capped update
       // scan hides older rows. `exactTotal=1` lifts both.
-      totalExact: unhydratedTail === 0 && !scan.updatesTruncated,
+      totalExact:
+        unhydratedTail === 0 &&
+        !scan.updatesTruncated &&
+        !scan.decisionsTruncated,
       page,
       pageSize,
       hasMore: offset + pageItems.length < total,
@@ -2293,6 +2325,40 @@ export async function searchInbox(
     loader.clearRawThreadCache();
     opts.onThreadLoader?.("after_phase2", loader);
   }
+}
+
+/**
+ * #5708: every id the caller's own ACL-scoped inbox search matches for `q` and
+ * `scope`, newest first, from a single scan (no pagination, no page hydration).
+ * Select-all bulk triage uses it so it never re-scans per page and never trusts
+ * client row ids. `exact` is false when a scan cap left older rows behind.
+ */
+export async function searchInboxMatchIds(
+  env: Env,
+  caller: MeCaller,
+  query: { q: string; scope: InboxSearchScope },
+  opts: SearchOpts = {},
+  nowMs = Date.now(),
+): Promise<{ ids: string[]; exact: boolean }> {
+  const collect = { ids: [] as string[], exact: true };
+  await searchInbox(
+    env,
+    caller,
+    {
+      q: query.q,
+      scope: query.scope,
+      group: "date",
+      sort: "newest",
+      page: 1,
+      limit: 1,
+      exactTotal: true,
+      splitLiveAway: false,
+    },
+    opts,
+    nowMs,
+    collect,
+  );
+  return collect;
 }
 
 function actorLabelOf(item: InboxSearchItem): string | null {

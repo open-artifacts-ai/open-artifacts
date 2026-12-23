@@ -126,7 +126,8 @@ export async function readInboxUpdateRows(
       ),
     )
     .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
-    .limit(opts?.limit ?? MAX_SEARCH_UPDATES);
+    // Callers pass the cap plus one to detect truncation; never unbounded.
+    .limit(Math.max(1, Math.min(opts?.limit ?? MAX_SEARCH_UPDATES, 5001)));
   return rows as InboxSearchUpdateRow[];
 }
 

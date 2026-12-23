@@ -34,15 +34,21 @@ const app = createApp();
 const E = env as unknown as Env;
 const tag = newId().slice(0, 6).toLowerCase();
 
-type U = { cookie: string; userId: string; member: Member; email: string };
+type U = {
+  cookie: string;
+  userId: string;
+  member: Member;
+  email: string;
+  pat: string;
+};
 
-async function mk(prefix: string): Promise<U> {
+async function mk(prefix: string, role: "member" | "guest" = "member") {
   const email = `${prefix}-${tag}@x.com`;
-  const l = await login(email, "member");
+  const l = await login(email, role);
   const member = await getUser(E, l.userId);
   if (!member) throw new Error("no user");
-  await createPat(E, l.userId, `${prefix}-full`);
-  return { ...l, member, email };
+  const pat = (await createPat(E, l.userId, `${prefix}-full`)).token;
+  return { ...l, member, email, pat };
 }
 
 async function mkPage(owner: U, title: string): Promise<string> {
@@ -573,21 +579,81 @@ describe("#5708 query-scoped bulk triage and exact search total", () => {
     expect((await bulk(bob, body)).status).toBe(200);
   });
 
-  it("requires authentication like other bulk triage", async () => {
-    const anon = await api(
+  it("is refused for anonymous callers (401), full PATs and guests (404) and touches nothing", async () => {
+    const user = await mk("m5708-authz");
+    const page = await mkPage(user, "Authz page");
+    const ids = await seedUpdates(user, aliceFrom, page, "authz", 2);
+    const body = { action: "done", matchQuery: { q: "", scope: "all" } };
+    const anon = await api(app, R.inboxBulk, null, { method: "POST", body }, E);
+    expect(anon.status).toBe(401);
+    const viaPat = await api(
       app,
       R.inboxBulk,
-      null,
-      {
-        method: "POST",
-        body: { action: "read", matchQuery: { q: "", scope: "all" } },
-      },
+      user.pat,
+      { method: "POST", body },
       E,
     );
-    expect(anon.status).toBe(401);
+    expect(viaPat.status).toBe(404);
+    const guest = await mk("m5708-guest", "guest");
+    const asGuest = await bulk(guest, body);
+    expect(asGuest.status).toBe(404);
+    expect((await states(ids)).every((s) => s.done_at === null)).toBe(true);
+  });
+
+  it("applies excludedIds across the whole match set, even past the 500-row window", async () => {
+    const user = await mk("m5708-excl-far");
+    const page = await mkPage(user, "Far exclusion page");
+    const total = INBOX_BULK_MATCH_MAX_ITEMS + 20;
+    const ids = await seedUpdates(user, aliceFrom, page, "farx", total);
+    // seedUpdates returns keys in order; index 0 is the oldest row, so these
+    // are the last rows a newest-first scan reaches.
+    const excluded = ids.slice(0, 3);
+    const q = { q: "farx is:unread", scope: "updates" as const };
+
+    const first = await bulkOk(user, {
+      action: "read",
+      matchQuery: q,
+      excludedIds: excluded,
+    });
+    expect(first).toMatchObject({
+      updated: INBOX_BULK_MATCH_MAX_ITEMS,
+      matched: total - 3,
+      remaining: 17,
+    });
+    const second = await bulkOk(user, {
+      action: "read",
+      matchQuery: q,
+      excludedIds: excluded,
+    });
+    expect(second).toMatchObject({ updated: 17, matched: 17, remaining: 0 });
+    const after = await states(ids);
+    expect(after.slice(0, 3).every((s) => s.read_at === null)).toBe(true);
+    expect(after.slice(3).every((s) => s.read_at !== null)).toBe(true);
   });
 
   describe("search total", () => {
+    it("is exact at exactly the 500-row scan cap and inexact one row past it", async () => {
+      const user = await mk("m5708-boundary");
+      const page = await mkPage(user, "Boundary page");
+      await seedUpdates(user, aliceFrom, page, "edge", 500);
+      const atCap = await search(user, {
+        scope: "updates",
+        q: "edge",
+        limit: 1,
+      });
+      expect(atCap).toMatchObject({ total: 500, totalExact: true });
+
+      await seedUpdates(user, aliceFrom, page, "edgeb", 1);
+      const past = await search(user, { scope: "updates", limit: 1 });
+      expect(past).toMatchObject({ total: 500, totalExact: false });
+      const exact = await search(user, {
+        scope: "updates",
+        limit: 1,
+        exactTotal: 1,
+      });
+      expect(exact).toMatchObject({ total: 501, totalExact: true });
+    });
+
     it("returns an exact total, totalExact and a hasMore that tracks the page", async () => {
       const user = await mk("m5708-total");
       const page = await mkPage(user, "Total page");
@@ -615,7 +681,11 @@ describe("#5708 query-scoped bulk triage and exact search total", () => {
       expect(p2).toMatchObject({ total: 30, totalExact: true, hasMore: false });
       expect(p2.items).toHaveLength(5);
 
-      // exactTotal is accepted on any tab and keeps the total exact.
+      // exactTotal is accepted on any tab and keeps the total exact, also with
+      // a non-empty Decisions tab (an open ask).
+      await mkAsk(page, user, "Total decision?");
+      const withAsk = await search(user, { scope: "decisions", q: "" });
+      expect(withAsk).toMatchObject({ total: 1, totalExact: true });
       const exact = await search(user, {
         scope: "decisions",
         q: "",
