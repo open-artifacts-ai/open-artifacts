@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.628.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.627.0...v0.628.0) (2026-12-23)
+
+
+### Features
+
+* **slides:** add real-iframe spatial editing overlays and scaled filmstrip thumbnails ([#5257](https://github.com/open-artifacts-ai/open-artifacts/issues/5257)) ([#5690](https://github.com/open-artifacts-ai/open-artifacts/issues/5690)) ([e5c9291](https://github.com/open-artifacts-ai/open-artifacts/commit/e5c92919453d6cfd16e47d845075a463d6e69f24))
+
 ## [0.627.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.626.0...v0.627.0) (2026-12-23)
 
 
