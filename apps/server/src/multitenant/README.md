@@ -19,6 +19,16 @@ Each install has **512 embedding inputs per UTC day**. Set `RECALL_DAILY_LIMIT` 
 
 At the cap, `/healthz`, `memory_search` and `list_user_decisions` with a query report `recall: "keyword"` for that install until 00:00 UTC. Pending work resumes on the next eligible tick. The Workers AI allowance pause still applies independently. Self-hosted installs opt in by binding both resources, default to 512 inputs per day with a configurable `RECALL_DAILY_LIMIT` that can exceed 512, and can disable recall with `FLAG_OVERRIDES=memory.semantic_recall=false`.
 
+### Library search
+
+`search.semantic_library` (default `false`) adds matches by meaning to Library search, `search_artifacts` and the assistant's page search. It uses the same two bindings and the same vector ledger as Memory recall and is otherwise separate: its own flag, counters (`lib:*`), pause (`library:paused_until`) and vector IDs (`l:`, metadata `s: "lib"`). Memory queries filter on `u`, which Library vectors do not carry.
+
+Each install may embed **3,072 pages per UTC day**. Imports and backfill may use 2,560 of them, so 512 stay for edits. Searches get 384 embeddings a day, and each person 10 a minute and 64 a day. Set `LIBRARY_DAILY_LIMIT` to lower the page limit. Zero stops indexing, larger integers clamp to 3,072 on hosted installs, and malformed values stop indexing. Over any limit, past 350 ms, or on any error, search answers from keywords. An install holds vectors for at most 10,000 pages.
+
+One vector covers a page: its title, description, a sample of its headings and its opening. The cron tick writes it, so a change is searchable by meaning after about two minutes. An edited, trashed or sealed page leaves search by meaning at once. Results are read under the caller's access before ranking, and access is checked again before they are returned.
+
+A platform inventory must accept `l:` IDs next to `m:` and `w:`. `purgeTenantRecall` removes all three.
+
 A failed or malformed pause read falls back to keywords. Decision search ranks keys and revisions. After fusion or fallback it reloads the member and MCP credential, then reads the surviving text under current page and comment permissions. A result that loses access during the lookup disappears from that response.
 
 ### Erasing vectors

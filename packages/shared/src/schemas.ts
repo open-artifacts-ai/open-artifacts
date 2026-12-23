@@ -952,6 +952,11 @@ export type TrashQuery = z.infer<typeof TrashQuerySchema>;
 
 export const SearchHitSchema = ArtifactSummarySchema.extend({
   snippet: z.string(),
+  /**
+   * #5705: how a hit was found, on results that fused both lists. Absent on
+   * keyword-only results, so those keep the shape older clients know.
+   */
+  matchKind: z.enum(["keyword", "semantic", "hybrid"]).optional(),
 });
 export type SearchHit = z.infer<typeof SearchHitSchema>;
 

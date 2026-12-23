@@ -23,15 +23,16 @@ type Write = {
 
 // Longer than a scheduled Worker invocation. A lost writer is an ambiguous
 // upsert: retire its ID before permitting the same ID to be used again.
-const LEASE_MS = 30 * 60 * 1000;
+export const LEASE_MS = 30 * 60 * 1000;
 const CRON_BATCH = 20; // Bounded untargeted background cron pass.
 // Vectorize deleteByIds accepts up to 1,000 IDs/call; 500 keeps getByIds
 // verification to <= 25 RPCs per pass while purging 10,000+ vectors well under
 // Cloudflare Workflows' 1,024-step limit.
 export const DELETE_BATCH = 500;
 const GET_BATCH = 20; // Vectorize getByIds limit.
-const UNFENCED = "not exists (select 1 from settings where key='recall:purge')";
-const OWNER_LIVE = "u.erased_at is null and u.erase_claimed_at is null";
+export const UNFENCED =
+  "not exists (select 1 from settings where key='recall:purge')";
+export const OWNER_LIVE = "u.erased_at is null and u.erase_claimed_at is null";
 const CURRENT = (r: string) =>
   `w.artifact_id=${r}.artifact_id and w.comment_id=${r}.comment_id and w.user_id=${r}.user_id and w.kind=${r}.kind`;
 
@@ -75,6 +76,39 @@ const LIVE_WORDS = `${INPUT}
     where not exists (select 1 from user_word_vector_deletes d where d.vector_id=i.vector_id)
       and ${UNFENCED})`;
 
+/** Upsert vectors whose IDs this token has leased. Returns the receipt. */
+export async function upsertLeased(
+  DB: D1Database,
+  index: Vectorize,
+  token: string,
+  vectors: VectorizeVector[],
+): Promise<string> {
+  try {
+    const receipt = await index.upsert(vectors);
+    if (!receipt?.mutationId) throw new Error("Missing upsert receipt");
+    return receipt.mutationId;
+  } catch (e) {
+    // Even a transport error can follow a committed remote write. Hold
+    // the writer lease just as we do after a crash. A retry must not delete
+    // or reuse this ID before the outstanding invocation has ended.
+    await DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
+        select vector_id from recall_vectors where lease=?`)
+      .bind(token)
+      .run();
+    throw e;
+  }
+}
+
+/** End the writer lease and record the receipt a later removal waits for. */
+export const releaseWritten = (
+  DB: D1Database,
+  token: string,
+  mutation: string,
+  at: number,
+) =>
+  DB.prepare(`update recall_vectors set lease=null,lease_until=null,
+    write_mutation=?1,write_at=?2 where lease=?3`).bind(mutation, at, token);
+
 export async function writeRecallVectors(
   { DB }: Store,
   index: Vectorize,
@@ -96,25 +130,14 @@ export async function writeRecallVectors(
     .all<{ vector_id: string }>();
   const claimed = new Set(rows.results.map((r) => r.vector_id));
   if (!claimed.size) return false;
-  let mutation: string;
-  try {
-    const receipt = await index.upsert(
-      batch
-        .filter((v) => claimed.has(v.id))
-        .map(({ id, values, metadata }) => ({ id, values, metadata })),
-    );
-    if (!receipt?.mutationId) throw new Error("Missing upsert receipt");
-    mutation = receipt.mutationId;
-  } catch (e) {
-    // Even a transport error can follow a committed remote write. Hold
-    // the writer lease just as we do after a crash. A retry must not delete
-    // or reuse this ID before the outstanding invocation has ended.
-    await DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
-        select vector_id from recall_vectors where lease=?`)
-      .bind(token)
-      .run();
-    throw e;
-  }
+  const mutation = await upsertLeased(
+    DB,
+    index,
+    token,
+    batch
+      .filter((v) => claimed.has(v.id))
+      .map(({ id, values, metadata }) => ({ id, values, metadata })),
+  );
   await DB.batch([
     ...(batch[0]?.word
       ? [
@@ -136,12 +159,7 @@ export async function writeRecallVectors(
           ),
         ]
       : []),
-    DB.prepare(`update recall_vectors set lease=null,lease_until=null,
-      write_mutation=?1,write_at=?2 where lease=?3`).bind(
-      mutation,
-      settleAfter(),
-      token,
-    ),
+    releaseWritten(DB, token, mutation, settleAfter()),
   ]);
   return claimed.size === batch.length;
 }
@@ -330,6 +348,11 @@ export async function drainRecallDeletes(
       )
         return true;
       const batch = target ? DELETE_BATCH : CRON_BATCH;
+      // The background pass gives Library vectors (#5705) a batch of their
+      // own, so a large re-index never delays the removal of a Memory note.
+      const lanes = target
+        ? [""]
+        : [" and r.kind is not 'lib'", " and r.kind='lib'"];
       // page-read-ok: own-rows expiration of the indexed notes, no content
       const [, , lease, , , removals] = await DB.batch<Pending>([
         DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
@@ -342,15 +365,14 @@ export async function drainRecallDeletes(
           limit ${batch}`).bind(clock),
         DB.prepare(`update recall_vectors set lease=?1,lease_until=?2,checked_at=?3,
           delete_at=case when lease like 'w:%' then ?3 else delete_at end
-          where vector_id in (
+          where ${lanes
+            .map(
+              (lane) => `vector_id in (
             select d.vector_id from user_word_vector_deletes d join recall_vectors r using(vector_id)
-            where (r.lease is null or r.lease_until<=?3) and ${predicate}
-            order by r.checked_at,d.vector_id limit ${batch})`).bind(
-          token,
-          clock + LEASE_MS,
-          clock,
-          ...args,
-        ),
+            where (r.lease is null or r.lease_until<=?3) and ${predicate}${lane}
+            order by r.checked_at,d.vector_id limit ${batch})`,
+            )
+            .join(" or ")}`).bind(token, clock + LEASE_MS, clock, ...args),
         DB.prepare(
           `delete from user_word_vector_deletes where vector_id in (${STILL_CURRENT})`,
         ).bind(token, now),

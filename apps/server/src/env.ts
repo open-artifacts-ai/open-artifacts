@@ -161,6 +161,12 @@ export interface Env {
   RECALL_INDEX?: Vectorize;
   /** Embedding inputs per install per UTC day (default 512, hosted maximum 512). */
   RECALL_DAILY_LIMIT?: string;
+  /**
+   * Library pages embedded per install per UTC day for search by meaning
+   * (default and hosted maximum 3072; services/library-search.ts). Separate
+   * from RECALL_DAILY_LIMIT. "0" stops indexing.
+   */
+  LIBRARY_DAILY_LIMIT?: string;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;
   /**

@@ -717,6 +717,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             ...input,
             maxBytes: explicit ? undefined : searchBudget,
             excludeMemory: true,
+            credential: t.credential,
           },
         );
         const hasOversized = page.items.some(

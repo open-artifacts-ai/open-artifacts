@@ -2143,6 +2143,47 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  // #5705: a page waiting to be indexed, so it holds no vector ID.
+  library_search_state: {
+    rows: (c) => c.artifacts.length,
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page
+        ? {
+            artifact_id: page.id,
+            source_seq: 1,
+            indexed_seq: 0,
+            projection_hash: null,
+            active_id: null,
+            priority: i % 2,
+            due_at: 0,
+            attempts: 0,
+          }
+        : null;
+    },
+  },
+  library_search_changes: {
+    rows: (c) => c.artifacts.length,
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page ? { artifact_id: page.id } : null;
+    },
+  },
+  library_search_cursors: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      return owner
+        ? {
+            id: `library-cursor-${i}`,
+            user_id: owner.id,
+            digest: "0".repeat(64),
+            results: '{"hits":[],"tail":false}',
+            expires_at: c.time(),
+          }
+        : null;
+    },
+  },
   // #5643: one open batch and one waiting proposal per member.
   memory_proposal_batches: {
     rows: (c) => c.users.length,

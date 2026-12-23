@@ -323,7 +323,8 @@
     "0129_drop_assistant_watches.sql": "non-additive",
     "0130_memory_proposals.sql": "additive-reviewed",
     "0131_connector_handoff_header.sql": "additive-reviewed",
-    "0132_drop_page_chat.sql": "non-additive"
+    "0132_drop_page_chat.sql": "non-additive",
+    "0133_library_search.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -2916,6 +2917,10 @@
       "tier": "internal"
     },
     "onboarding.inspiration_v1": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "search.semantic_library": {
       "defaultEnabled": false,
       "tier": "internal"
     },

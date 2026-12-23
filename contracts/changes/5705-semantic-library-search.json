@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Library search tests cover search.semantic_library off (exact keyword results, zero model or index calls, zero rows) and on, exact title and ID pinning, the 350 ms keyword fallback, access and credential loss during a search, trash, restore and purge, quotas isolated from Memory, and separate hosted workspaces. A migration test checks 0133 on empty and populated databases.",
+  "changes": [
+    "add migrations 0133_library_search.sql",
+    "add runtimeFlags search.semantic_library"
+  ]
+}

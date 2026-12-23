@@ -414,6 +414,13 @@ export {
   HAS_RECALL_VECTORS_SQL,
 } from "./recall-vectors.js";
 export { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
+export { decodeLibraryCursor, searchSlice } from "./library-fusion.js";
+export { indexLibrary } from "./library-index.js";
+export {
+  pageOpeningSql,
+  pageVectorSql,
+  stillReadable,
+} from "./library-lookup.js";
 export {
   isScopeCap,
   scopeCapStatements,

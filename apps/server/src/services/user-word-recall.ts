@@ -26,7 +26,7 @@ export const RECALL_DOCUMENT_PREFIX = "title: none | text: ";
  * The filterable metadata of every vector. The index needs these created
  * before the first vector is written; setup reads this list.
  *   u: the user id, a: the artifact id, t: the entry time in epoch ms,
- *   s: the source, "word" now ("page" is reserved for memory pages),
+ *   s: the source, "word", "page" for memory pages or "lib" for Library pages,
  *   fa: the asking agent as members see it (user_words.filter_agent),
  *   ga: the asking agent as guests see it (user_words.guest_agent).
  * An indexed string filters on its first 64 bytes only and an agent name can
@@ -225,7 +225,7 @@ export async function recallAccess(
       async embed(texts, onEmbed) {
         remaining = await reserveInputs(env.DB, texts.length, limit, day, now);
         onEmbed?.();
-        return embed(env, texts);
+        return embedTexts(env, texts);
       },
     };
   } catch (e) {
@@ -238,7 +238,7 @@ export async function recallMode(env: Env, now = Date.now()) {
   return (await recallAccess(env, now)).mode;
 }
 
-function nextMidnightUtc(now: number): number {
+export function nextMidnightUtc(now: number): number {
   const d = new Date(now);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
 }
@@ -266,7 +266,11 @@ export function isAllowanceError(e: unknown): boolean {
   );
 }
 
-async function embed(env: Env, texts: string[]): Promise<number[][]> {
+/** The bare model call. The caller reserves its own quota first. */
+export async function embedTexts(
+  env: Env,
+  texts: string[],
+): Promise<number[][]> {
   const ai = env.AI as unknown as Embedder | undefined;
   if (!ai) throw new Error("recall_unbound");
   const out = (await ai.run(RECALL_MODEL, {
