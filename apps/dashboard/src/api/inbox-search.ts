@@ -41,6 +41,8 @@ export type InboxSearchParams = {
   page: number;
   limit?: number;
   splitLiveAway?: boolean;
+  /** #5708: hydrate the whole match set so `total` is exact. */
+  exactTotal?: boolean;
 };
 
 export type InboxFacetsParams = {
@@ -71,6 +73,7 @@ export function buildInboxSearchUrl(params: InboxSearchParams): string {
   if (params.splitLiveAway !== undefined) {
     sp.set("splitLiveAway", params.splitLiveAway ? "1" : "0");
   }
+  if (params.exactTotal) sp.set("exactTotal", "1");
   return `${R.inboxSearch}?${sp.toString()}`;
 }
 
@@ -269,7 +272,7 @@ export function useDeleteInboxFilter() {
 
 /**
  * Bulk triage inbox items (`POST /api/v1/me/inbox/bulk`):
- * Reconciles up to 50 items across search, groups, the bell and badge counts.
+ * Reconciles loaded items across search, groups, the bell and badge counts.
  */
 export function useInboxBulkTriage() {
   const qc = useQueryClient();
@@ -279,7 +282,7 @@ export function useInboxBulkTriage() {
     TriageInput,
     ReturnType<typeof beginTriage>
   >({
-    mutationFn: ({ undoItems: _undoItems, ...body }) =>
+    mutationFn: ({ undoItems: _undoItems, localIds: _localIds, ...body }) =>
       api.send("POST", R.inboxBulk, body, InboxBulkResponseSchema),
     onMutate: (body) => beginTriage(qc, inboxSearchKeys.lists(), body),
     onSuccess: (res, _body, ctx) => ctx.reconcile(res),

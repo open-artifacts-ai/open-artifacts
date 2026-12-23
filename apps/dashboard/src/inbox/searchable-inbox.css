@@ -1184,6 +1184,45 @@
   display: contents;
 }
 
+/* #5708 select all matching (design 8XEtSP8EBb9fPXMf): the message directly
+   below the bulk action bar. */
+.oa-ib-match-banner {
+  background: var(--oa-accent-soft);
+  border-bottom: 1px solid var(--oa-divider);
+  padding: 4px 10px;
+  text-align: center;
+  line-height: 20px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--oa-text);
+  overflow-wrap: anywhere;
+}
+
+.oa-ib-match-link {
+  min-height: 30px;
+  padding: 0 3px;
+  border: 0;
+  background: none;
+  color: var(--oa-accent-fg);
+  font: 500 13px / 1.5 var(--oa-font-sans);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.oa-ib-match-cap {
+  display: block;
+}
+
+.oa-ib-notice-slot {
+  display: flow-root;
+}
+
+.oa-ib-match-link:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 1px;
+}
+
 .bulk-active .oa-ib-toolbar-left {
   flex: 1;
   justify-content: space-between;
@@ -2517,6 +2556,58 @@ button.oa-ib-datum:focus-visible {
   }
   .oa-ib-bulk-bar .oa-ib-bulk-icon svg.oa-ib-mob-only {
     display: block;
+  }
+  .oa-ib-bulk-bar:has(> .oa-ib-match-banner) {
+    flex-wrap: wrap;
+  }
+  .oa-ib-match-banner {
+    flex: 1 0 calc(100% + 16px);
+    margin: 0 -8px;
+    padding: 10px 12px 0;
+    border-top: 1px solid var(--oa-divider);
+    border-bottom: 0;
+  }
+  /* A 28px face in the design's 44px row, with a 44px touch target. */
+  .oa-ib-match-banner .oa-ib-match-link {
+    position: relative;
+    display: block;
+    margin: 8px auto;
+    min-height: 28px;
+  }
+  .oa-ib-match-banner .oa-ib-match-link::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+  .oa-ib-match-banner {
+    display: flex;
+    flex-direction: column;
+  }
+  .oa-ib-match-banner .oa-ib-match-link {
+    order: 1;
+  }
+  .oa-ib-match-cap {
+    padding-bottom: 2px;
+  }
+  /* The notice's place has scrolled off: hold it above the bulk bar. */
+  .oa-ib-notice-slot[data-pinned] > .oa-ib-bulk-banner {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(var(--oa-ib-bulk-h, env(safe-area-inset-bottom, 0px)) + 8px);
+    z-index: 41;
+    margin: 0;
+    box-shadow: var(--oa-shadow-2);
+  }
+  .oa-ib-notice-slot[data-pinned] > .oa-ib-bulk-banner.info {
+    background:
+      linear-gradient(var(--oa-accent-soft), var(--oa-accent-soft)),
+      var(--oa-surface);
+  }
+  .oa-ib-notice-slot[data-pinned] > .oa-ib-bulk-banner.error {
+    background:
+      linear-gradient(var(--oa-danger-soft), var(--oa-danger-soft)),
+      var(--oa-surface);
   }
   .oa-ib-bulk-bar.oa-ib-confirm {
     padding-top: 6px;
