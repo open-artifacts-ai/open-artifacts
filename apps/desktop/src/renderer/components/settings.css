@@ -33,6 +33,41 @@
     scrollbar-width: none;
   }
 }
+/* The native Desktop panel fills the dashboard's settings slot (#5703). Same
+   canvas as SettingsLayout so no seam shows, and room below the last card so
+   it never sits against the bottom edge. */
+html:has(body.settings-slot) {
+  background: var(--oa-bg);
+  /* The tokens set this per theme. Keep native scrollbars in step. */
+  color-scheme: light dark;
+}
+html[data-theme="light"]:has(body.settings-slot) {
+  color-scheme: light;
+}
+html[data-theme="dark"]:has(body.settings-slot) {
+  color-scheme: dark;
+}
+body.settings-slot {
+  margin: 0;
+  min-height: 100vh;
+  padding: 0 0 48px;
+  background: var(--oa-bg);
+  color: var(--oa-text);
+}
+/* The slot is already the dashboard's 880px measure. Fill it and line the
+   section tabs up with the Account / Workspace / Desktop tabs above: same
+   12px tab padding and 4px gap. */
+body.settings-slot .dsetup {
+  max-width: none;
+  padding-bottom: var(--oa-space-5);
+}
+body.settings-slot .dsetup .sections {
+  column-gap: var(--oa-space-1);
+  margin-top: 0;
+}
+body.settings-slot .dsetup .sections button {
+  padding: 0 var(--oa-space-3);
+}
 .settings-pane {
   min-width: 0;
   flex: 1;

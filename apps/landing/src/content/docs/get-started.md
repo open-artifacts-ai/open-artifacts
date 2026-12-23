@@ -7,6 +7,8 @@ section: Getting started
 
 <!-- Tutorial 1 video goes here when the recording is ready. -->
 
+Already have a workspace? [Connect Kimi Code in your terminal](/docs/connectors/kimi-code/) and continue at step 4, or [start in the Library](/docs/assistant/#start-in-the-library) if your workspace offers Assistant.
+
 ## 1. Download Desktop
 
 [Download Open Artifacts Desktop](/download/) for your computer, install it and open it. You'll also need an AI app such as Claude or Codex.

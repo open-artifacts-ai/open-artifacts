@@ -373,6 +373,8 @@ The workspace connection at `/mcp` also offers `memory_search` and `memory_read`
 
 When instance configuration tools are enabled, these tools inspect settings, manage personal connectors, and propose configuration changes scoped to your role.
 
+For example, ask "What are our current sharing settings?" Review the current and proposed values before approving a workspace change. Choose **Approve with passkey** or **Decline**. Enter connector secrets only in the browser handoff. If the result is uncertain, check the status before starting another request.
+
 - `inspect_instance_config`: reads current settings and patchable keys for one configuration `section` (`profile`, `assistant`, `connectors`, `spaces`, `members`, `sharing`, `billing`, or `audit`) with an optional `filter`, scoped to your role. Guests are refused, and members cannot read admin sections.
 - `manage_connectors`: manages personal connectors with `action` (list, start a browser OAuth flow, stage a custom connector for browser secret entry, toggle attachments or write policy, or disconnect). Never accepts API keys, bearer tokens, or custom headers.
 - `propose_instance_change`: applies reversible personal preference changes (`profile`, `notifications`, or `assistant`) when untainted, or stages a passkey-confirmed Ask card with an exact diff for workspace admin and billing changes or any write after reading untrusted content. Takes `section`, `operation`, `patch`, `reason`, `requestId`, and optional `targetId`.

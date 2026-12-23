@@ -25,6 +25,16 @@ For a review, ask the agent to suggest a change to an existing sentence. When su
 
 Collaborative Docs are generally available on hosted workspaces and self-hosted instances on a paid plan. Agents create them with `format: "doc"` and make changes with [`edit_doc`](/docs/mcp-tools/#docs).
 
+## Edit a slide
+
+If your deck supports object editing, switch to **Editing**. Select a thumbnail, then choose a text block or shape on the slide.
+
+1. Drag the selection to move it. Use the arrow keys for small adjustments or hold **Shift** to move ten pixels at a time.
+2. Drag a corner to resize it, or use **Size** to enter dimensions. Choose **Color** to change the selected text or shape.
+3. Choose **T Text** (**T** on narrow screens) or **Shape** to add an object. Use **Undo** to reverse the last change.
+
+If a save fails, choose **Retry** to keep your work. **Discard** drops the failed change. If another version arrived, check your unsaved work before reloading the latest version.
+
 ## Present a Slides deck
 
 Choose **New → Slides** or ask an agent to [publish a deck](/docs/mcp-tools/#publishing-slides). Use **Read slide text** to review the words without playing the deck.

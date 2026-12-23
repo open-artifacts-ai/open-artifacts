@@ -503,3 +503,72 @@ it("offers matching installers and a chooser for Macs with no chip hint", async 
     await page.close();
   }
 });
+
+it("sends the board deck section to slide editing, Kimi Code, connections and Assistant", async () => {
+  const page = await browser.newPage();
+  await page.goto(base.href);
+  const section = page.locator("section.statement");
+  expect(await section.locator(".say").textContent()).toBe(
+    "Your agent made a board deck. Ask for revenue by region in a comment. Then move the chart and resize it right on the slide.",
+  );
+  expect(await section.locator(".works").textContent()).toContain(
+    "Connect an agent you already use",
+  );
+  expect(await section.locator(".tray li").count()).toBe(6);
+  for (const [name, href] of [
+    ["How to edit a slide", "/docs/formats/#edit-a-slide"],
+    ["Kimi Code", "/docs/connectors/kimi-code/"],
+    ["All connections", "/docs/connect-agents/"],
+    ["Start with @Assistant", "/docs/assistant/#start-in-the-library"],
+  ] as const) {
+    const link = section.getByRole("link", { name });
+    expect(await link.getAttribute("href"), name).toBe(href);
+    expect((await page.request.get(new URL(href, base).href)).status()).toBe(
+      200,
+    );
+  }
+  expect(
+    await section
+      .locator(".kimi img")
+      .evaluate((img: HTMLImageElement) => img.naturalWidth),
+  ).toBeGreaterThan(0);
+  await page.close();
+});
+
+for (const { width, size } of [
+  { width: 1280, size: 52 },
+  { width: 390, size: 44 },
+  { width: 320, size: 44 },
+]) {
+  it(`fits the six agents and the Kimi Code link at ${width}px`, async () => {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    await page.goto(base.href);
+    const section = page.locator("section.statement");
+    const link = section.getByRole("link", { name: "Kimi Code" });
+    const box = await link.boundingBox();
+    expect([box?.width, box?.height]).toEqual([size, size]);
+    const tiles = await section.locator(".tray li").evaluateAll((items) =>
+      items.map((item) => {
+        const { top, right, left } = item.getBoundingClientRect();
+        return { top: Math.round(top), right, left };
+      }),
+    );
+    expect(tiles.every((t) => t.left >= 0 && t.right <= width)).toBe(true);
+    if (width >= 390) expect(new Set(tiles.map((t) => t.top)).size).toBe(1);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(width);
+    // Tab from the link before it, so the focus is a keyboard focus.
+    await section.getByRole("link", { name: "How to edit a slide" }).focus();
+    await page.keyboard.press("Tab");
+    expect(await link.evaluate((a) => a === document.activeElement)).toBe(true);
+    const label = link.locator("span");
+    await expect
+      .poll(() => label.evaluate((s) => getComputedStyle(s).opacity))
+      .toBe("1");
+    expect(await link.evaluate((a) => getComputedStyle(a).outlineStyle)).toBe(
+      "solid",
+    );
+    await page.close();
+  });
+}

@@ -18,6 +18,21 @@ export function effectiveTheme(): "light" | "dark" {
     : "light";
 }
 
+/**
+ * Desktop paints its own chrome and the native Settings panel. Tell it the
+ * choice. Browsers have no bridge, and an older Desktop lacks the method, so
+ * this does nothing there and never throws.
+ */
+function reportToDesktop(preference: ThemePreference) {
+  try {
+    const desktop = window.oaDesktop;
+    if (desktop?.isDesktop)
+      void desktop.reportThemePreference?.(preference).catch(() => {});
+  } catch {
+    // The page keeps its own theme either way.
+  }
+}
+
 function apply(preference: ThemePreference) {
   const root = document.documentElement;
   if (preference === "system") delete root.dataset.theme;
@@ -40,13 +55,16 @@ export function saveTheme(preference: ThemePreference): boolean {
     return false;
   }
   apply(preference);
+  reportToDesktop(preference);
   return true;
 }
 
 export function installThemeSync() {
   const sync = () => {
     try {
-      apply(normalize(localStorage.getItem(key)));
+      const preference = normalize(localStorage.getItem(key));
+      apply(preference);
+      reportToDesktop(preference);
     } catch {
       // Storage is unavailable. Leave the last applied choice in place.
     }
@@ -57,7 +75,12 @@ export function installThemeSync() {
     sync();
   };
   window.addEventListener("storage", onStorage);
+  // The bridge can arrive after this runs, and a reload injects it again.
+  window.addEventListener("oa-desktop-ready", sync);
   // Catch a change made in another tab while the bundle was loading.
   sync();
-  return () => window.removeEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("oa-desktop-ready", sync);
+  };
 }

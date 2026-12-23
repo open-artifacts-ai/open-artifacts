@@ -617,6 +617,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     updateDirtyTabs(tabs);
   }, []);
 
+  // The chrome document follows the resolved theme too, so its canvas and
+  // scrollbars match when Appearance differs from the OS.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    root.style.colorScheme = theme;
+  }, [theme]);
+
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!mq || typeof mq.addEventListener !== "function") return;
@@ -836,6 +844,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             rememberOutcome(payload.connector as ConnectorId, {
               status: phase,
             });
+          return;
+        }
+        if (
+          "theme" in payload &&
+          (payload.theme === "light" || payload.theme === "dark")
+        ) {
+          // Main resolved the dashboard Appearance against the OS.
+          setTheme(payload.theme);
           return;
         }
         if ("settingsClosed" in payload && payload.settingsClosed) {
