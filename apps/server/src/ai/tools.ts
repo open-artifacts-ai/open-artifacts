@@ -133,6 +133,8 @@ export type HostedAiToolSideEffects = {
   editedDocs: Array<{
     id: string;
     version: number;
+    /** Tracked suggestions only. The text itself did not change. */
+    suggested?: true;
   }>;
   savedMemories: number;
   /** #5425 Library turns: pages opened, and the unsaved preview. */
@@ -1141,7 +1143,11 @@ export async function executeHostedAiTool(
           body,
           ctx.exec,
         );
-        ctx.effects.editedDocs.push({ id: docId, version: res.version });
+        ctx.effects.editedDocs.push({
+          id: docId,
+          version: res.version,
+          ...(res.suggested ? { suggested: true as const } : {}),
+        });
         return {
           ok: true,
           output: res as unknown as Record<string, unknown>,

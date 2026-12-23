@@ -56,6 +56,19 @@ export function accountTurn(
   };
 }
 
+/** Add up raw counters, such as what is spent and what a request may cost. */
+export function sumUsage(
+  parts: readonly HostedAiTokenUsage[],
+): HostedAiTokenUsage {
+  const total = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  for (const part of parts) {
+    total.inputTokens += part.inputTokens;
+    total.cachedInputTokens += part.cachedInputTokens;
+    total.outputTokens += part.outputTokens;
+  }
+  return total;
+}
+
 export type TurnLedger = {
   /** Exactly what providers reported. The only figures that are ever billed. */
   reported: HostedAiTokenUsage;

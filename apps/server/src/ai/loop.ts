@@ -21,7 +21,7 @@ import { canConnect } from "../auth/agents.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
-import { ApiError } from "../http/errors.js";
+import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { STAGE_MEMORY_PROPOSALS_TOOL } from "../mcp/tool-defs.js";
 import {
@@ -29,7 +29,7 @@ import {
   pauseHostedAi,
   type RequestCaller,
 } from "../page-reads/index.js";
-import { busOn } from "../services/bus.js";
+import { busOn, within } from "../services/bus.js";
 import { getAssistantPrefs } from "../services/instance-config-apply.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { proposeAccess } from "./access.js";
@@ -110,13 +110,23 @@ import {
   EMPTY_LEDGER,
   estimateTokens,
   recordStep,
+  sumUsage,
   UNPRICED,
 } from "./turn-accounting.js";
+import {
+  FINISH_REQUEST,
+  fallbackReply,
+  NAMED_WRITES,
+  receiptLines,
+  receiptRequest,
+  stopNote,
+} from "./turn-finish.js";
 import {
   type AiMessage,
   type AiToolCall,
   invokeWorkersAiChat,
   type WorkersAiChatInput,
+  type WorkersAiChatResult,
 } from "./workers-ai.js";
 import { isWorkspaceRead } from "./workspace-reads.js";
 
@@ -130,6 +140,8 @@ export const DEFAULT_WALL_CLOCK_BUDGET_MS = 600_000;
 export const FINAL_SYNTHESIS_RESERVE_MS = 15_000;
 /** Tokens held back for the final tool-less synthesis reply. */
 const FINAL_SYNTHESIS_MAX_TOKENS = 1024;
+/** With less time than this left, the synthesis pass could not answer. */
+const FINAL_SYNTHESIS_MIN_MS = 3_000;
 /**
  * Default work budget per async DO turn (#5427): uncached input plus output,
  * summed over every step. Confirmed cache reads are free here (#5664). The
@@ -588,12 +600,18 @@ export async function runHostedAiTurn(
       });
   };
 
-  /** Funded credit for another step. The hold is an estimate made at admission,
-   * so once it is spent the live balance decides, not the hold. */
-  const creditStop = async (): Promise<HostedAiStoppedReason | null> => {
+  /** Funded credit for the usage `ahead`. The hold is an estimate made at
+   * admission, so past it the live balance decides, not the hold. */
+  const creditStop = async (
+    ahead: readonly HostedAiTokenUsage[],
+  ): Promise<HostedAiStoppedReason | null> => {
     if (!meter?.fundedMicroUsd || !reservationId) return null;
-    const { costMicroUsd } = spent();
-    if (costMicroUsd < originalReserve || costMicroUsd === 0) return null;
+    if (spent().costMicroUsd === 0) return null;
+    const { costMicroUsd } = accountTurn(
+      sumUsage([boundedUsage(ledger), ...ahead]),
+      rates,
+    );
+    if (costMicroUsd < originalReserve) return null;
     try {
       const funded = await meter.fundedMicroUsd({
         reservationId,
@@ -615,8 +633,19 @@ export async function runHostedAiTurn(
     env.ASSISTANT_AGENT && !peer
       ? new TurnScratch(env, { userId: user.id, turnId })
       : null;
-  const deliver = async (name: string, outcome: HostedAiToolOutcome) =>
-    scratch ? scratch.deliver(name, outcome) : serializeToolResult(outcome);
+  const named: string[] = [];
+  const deliver = async (name: string, outcome: HostedAiToolOutcome) => {
+    // A proposal succeeds too, but it has done nothing yet.
+    if (
+      outcome.ok &&
+      !outcome.output.status &&
+      Object.hasOwn(NAMED_WRITES, name)
+    )
+      named.push(NAMED_WRITES[name]);
+    return scratch
+      ? scratch.deliver(name, outcome)
+      : serializeToolResult(outcome);
+  };
 
   const startedAt = now();
   const agentAttr = hostedAiAgentAttr(model);
@@ -769,6 +798,21 @@ export async function runHostedAiTurn(
     const nextRequestTokens = () =>
       (counted ? ledger.lastInputTokens : estimateTokens(tools)) +
       estimateTokens(messages.slice(counted));
+    // The latest step's confirmed cache reads and its output. They project the
+    // next step. Without a cache counter, all of its prompt counts as new.
+    let last = { cachedInputTokens: 0, outputTokens: 0 };
+    const record = (res: WorkersAiChatResult, inputTokens: number) => {
+      const outputTokens =
+        res.content || res.toolCalls.length
+          ? estimateTokens([res.content, res.toolCalls])
+          : 0;
+      modelInvoked = true;
+      ledger = recordStep(ledger, res, { inputTokens, outputTokens });
+      last = {
+        cachedInputTokens: res.usage.cachedInputTokens,
+        outputTokens: res.usage.outputTokens || outputTokens,
+      };
+    };
     const step = async (
       input: Pick<
         WorkersAiChatInput,
@@ -778,27 +822,122 @@ export async function runHostedAiTurn(
       const inputTokens = nextRequestTokens();
       const sent = messages.length;
       const res = await invoke({ messages, model, sessionAffinity, ...input });
-      modelInvoked = true;
-      ledger = recordStep(ledger, res, {
-        inputTokens,
-        outputTokens:
-          res.content || res.toolCalls.length
-            ? estimateTokens([res.content, res.toolCalls])
-            : 0,
-      });
+      record(res, inputTokens);
       counted = sent;
       return res;
     };
-    /** Why another request may not be sent. Each limit applies on its own. */
-    const nextStepStop = async (
-      outputTokens: number = limits.outputTokens,
-    ): Promise<HostedAiStoppedReason | null> => {
+    const receipts = () =>
+      receiptLines({
+        effects,
+        origin: appOrigin(env),
+        artifactId,
+        sent: bus?.sent ?? 0,
+        remoteWrites: trace.filter((entry) => entry.action === "write").length,
+        named,
+      });
+    const skipped = new Set<AiMessage>();
+    const shortRequest = () =>
+      receiptRequest(messages, prompt, receipts(), skipped);
+    /** A closing reply is still owed. A draft would discard it, and a thread
+     * the model already answered would never show it. */
+    const owesReply = () =>
+      !draft &&
+      toolCallsExecuted > 0 &&
+      !effects.postedComments.some(
+        (c) =>
+          threadId && c.artifactId === artifactId && c.threadId === threadId,
+      );
+    /** The closing request drops the tools, so its prompt may miss the cache. */
+    const finishUsage = (inputTokens: number): HostedAiTokenUsage => ({
+      inputTokens,
+      cachedInputTokens: 0,
+      outputTokens: FINAL_SYNTHESIS_MAX_TOKENS,
+    });
+    const workOf = (ahead: readonly HostedAiTokenUsage[]) =>
+      accountTurn(sumUsage(ahead), rates).workTokens;
+    /**
+     * Why another step may not run. Each limit applies on its own. While a
+     * closing reply is owed, the step must also leave work and credit for one
+     * built from receipts, which stays small however long the history gets.
+     */
+    const nextStepStop = async (): Promise<HostedAiStoppedReason | null> => {
       if (workLeft() === 0) return "token_budget";
-      if (nextRequestTokens() + outputTokens > limits.contextTokens) {
+      const inputTokens = nextRequestTokens();
+      if (inputTokens + limits.outputTokens > limits.contextTokens) {
         contextFull = true;
         return "token_budget";
       }
-      return creditStop();
+      if (!owesReply()) return creditStop([]);
+      const ahead = [
+        {
+          inputTokens,
+          cachedInputTokens: Math.min(last.cachedInputTokens, inputTokens),
+          outputTokens: last.outputTokens,
+        },
+        finishUsage(estimateTokens(shortRequest())),
+      ];
+      return workOf(ahead) > workLeft() ? "token_budget" : creditStop(ahead);
+    };
+    /** One last reply without tools, or "" when none can be had safely. */
+    const finish = async (): Promise<string> => {
+      const msLeft = () => wallClockBudgetMs - (now() - startedAt);
+      if (msLeft() < FINAL_SYNTHESIS_MIN_MS) return "";
+      const short = shortRequest();
+      const options = [
+        // This provider refuses tool calls in the history of a request that
+        // offers no tools. The short request has none.
+        ...(limits.provider === "anthropic"
+          ? []
+          : [
+              {
+                // Append-only, so the cached prefix survives.
+                messages: [...messages, FINISH_REQUEST],
+                inputTokens:
+                  nextRequestTokens() + estimateTokens(FINISH_REQUEST),
+              },
+            ]),
+        { messages: short, inputTokens: estimateTokens(short) },
+      ];
+      for (const { messages, inputTokens } of options) {
+        const usage = finishUsage(inputTokens);
+        if (
+          inputTokens + usage.outputTokens > limits.contextTokens ||
+          workOf([usage]) > workLeft() ||
+          (await creditStop([usage])) !== null
+        )
+          continue;
+        await emitStatus("thinking", "Summarizing...", true);
+        // Read the clock last: the balance and the status took time too.
+        const ms = msLeft();
+        if (ms < FINAL_SYNTHESIS_MIN_MS) return "";
+        try {
+          const res = await within(
+            invoke({
+              messages,
+              model,
+              sessionAffinity,
+              tools: [],
+              reasoningEffort: "low",
+              maxTokens: FINAL_SYNTHESIS_MAX_TOKENS,
+            }),
+            ms,
+          );
+          if (!res) {
+            logWarn("hosted_ai_final_synthesis_timeout");
+            return "";
+          }
+          record(res, inputTokens);
+          steps += 1;
+          // Text beside a tool call is a preamble, not an answer.
+          return res.toolCalls.length || res.rejectedToolCall
+            ? ""
+            : res.content.trim();
+        } catch (err) {
+          logWarn("hosted_ai_final_synthesis_failed", err);
+          return "";
+        }
+      }
+      return "";
     };
     const metered = (text: string) =>
       agent
@@ -926,7 +1065,7 @@ export async function runHostedAiTurn(
             }
             // Pair skipped tool_call with a synthetic tool response so a
             // follow-up synthesis call never fails schema validation.
-            messages.push({
+            const unrun: AiMessage = {
               role: "tool",
               tool_call_id: tc.id,
               name: tc.name,
@@ -940,7 +1079,9 @@ export async function runHostedAiTurn(
                   },
                 }),
               ),
-            });
+            };
+            skipped.add(unrun);
+            messages.push(unrun);
             continue;
           }
           cutoffCommitsExecuted += 1;
@@ -1304,71 +1445,30 @@ export async function runHostedAiTurn(
       }
     }
 
-    // Graceful tool-less final synthesis pass: if we gathered tool results
-    // and hit the wall-clock/step limit before emitting a reply, make one
-    // final tool-less call at low reasoning effort so the user receives a
-    // real answer instead of a bare limit stub.
+    // A limit stopped the turn after tools ran but before a reply. Spend what
+    // was held back on one tool-less answer. Without one, the server reports
+    // what it recorded.
     if (
       !finalReply &&
-      toolCallsExecuted > 0 &&
-      (stoppedReason === "timeout" || stoppedReason === "max_steps") &&
-      (await nextStepStop(FINAL_SYNTHESIS_MAX_TOKENS)) === null
+      owesReply() &&
+      stoppedReason !== "completed" &&
+      stoppedReason !== "unavailable"
     ) {
-      await emitStatus("thinking", "Summarizing...", true);
-      messages.push({
-        role: "user",
-        content:
-          "You have reached the limit for this turn. Do NOT call any tools. Based strictly on the context and tool results already gathered above, write a concise, helpful final answer to the user's request. Note anything you could not finish.",
-      });
-      try {
-        const synth = await step({
-          tools: [],
-          reasoningEffort: "low",
-          maxTokens: FINAL_SYNTHESIS_MAX_TOKENS,
-        });
-        steps += 1;
-        if (synth.content.trim()) {
-          finalReply = synth.content.trim();
-          hasSubstantiveReply = true;
-        }
-      } catch (synthErr) {
-        logWarn("hosted_ai_final_synthesis_failed", synthErr);
-      }
+      finalReply = await finish();
+      if (finalReply) hasSubstantiveReply = true;
     }
 
-    if (!finalReply) {
-      const savedPage =
-        effects.published.length > 0 || effects.editedDocs.length > 0;
-      if (stoppedReason === "max_steps") {
-        finalReply = savedPage
-          ? `Saved your changes before reaching the step limit (${maxToolCalls} tool calls). Please follow up if you'd like me to continue.`
-          : `Reached the step limit (${maxToolCalls} tool calls) before finishing. Please follow up if you'd like me to continue.`;
-      } else if (stoppedReason === "timeout") {
-        finalReply = savedPage
-          ? "Saved your changes before reaching the time limit for this turn. Please follow up if you'd like me to continue."
-          : "Reached the time limit for this turn before finishing. Please follow up to continue.";
-      } else if (stoppedReason === "credit_exhausted") {
-        finalReply = savedPage
-          ? "Saved your changes, but AI credits ran out before I could finish."
-          : "AI credits ran out before I could finish this request.";
-      } else if (contextFull) {
-        finalReply = savedPage
-          ? "Saved your changes, but this request grew too large to finish in one turn."
-          : "This request is too large to finish in one turn. Try a smaller part of it.";
-      } else if (stoppedReason === "token_budget") {
-        finalReply = savedPage
-          ? "Saved your changes before reaching the token budget for this turn. Please follow up if you'd like me to continue."
-          : "Reached the token budget for this turn before finishing. Please follow up to continue.";
-      } else {
-        stoppedReason = "unavailable";
-        finalReply = "I couldn't finish this request. Please try again.";
-      }
-    } else if (stoppedReason === "max_steps") {
-      finalReply = `${finalReply}\n\n_(Stopped after reaching the ${maxToolCalls}-tool-call limit for this turn.)_`;
-    } else if (stoppedReason === "timeout") {
-      finalReply = `${finalReply}\n\n_(Stopped after reaching the time limit for this turn.)_`;
-    } else if (stoppedReason === "token_budget") {
-      finalReply = `${finalReply}\n\n_(Stopped after reaching the token budget for this turn.)_`;
+    const stop = () => ({
+      reason: stoppedReason,
+      toolCap: toolCallsExecuted >= maxToolCalls ? maxToolCalls : null,
+      contextFull,
+    });
+    if (finalReply) {
+      const note = stopNote(stop());
+      if (note) finalReply = `${finalReply}\n\n_(${note})_`;
+    } else {
+      if (stoppedReason === "completed") stoppedReason = "unavailable";
+      finalReply = fallbackReply(receipts(), stop());
     }
 
     if (meter && reservationId) {
