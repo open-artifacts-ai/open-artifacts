@@ -74,6 +74,8 @@ import {
   createBridge,
   type ReportedAskSlot,
   type ScrollPos,
+  type SlideEditCommand,
+  type SlideEditFrameMessage,
   type WelcomeGreet,
 } from "./bridge";
 import { Crumbs } from "./Crumbs";
@@ -178,6 +180,8 @@ import {
   type SlideState,
   type SlideTarget,
 } from "./slides";
+import { SlideNotice } from "./slides/SlideNotice";
+import { SlideObjectLayer } from "./slides/SlideObjectLayer";
 import { SlidesBottomBar } from "./slides/SlidesBottomBar";
 import { SlidesErrorBanner } from "./slides/SlidesErrorBanner";
 import { SlidesFilmstrip } from "./slides/SlidesFilmstrip";
@@ -188,8 +192,10 @@ import {
   parseSlideCanvas,
 } from "./slides/slideCanvasHtml";
 import { buildSlideEdit } from "./slides/slideSuggestions";
+import { useSlideObjects } from "./slides/useSlideObjects";
 import { useSlideSuggestions } from "./slides/useSlideSuggestions";
 import { useSlidesEditor } from "./slides/useSlidesEditor";
+import { useSlideThumbs } from "./slides/useSlideThumbs";
 import { TitleBar } from "./TitleBar";
 import { TopNavV2 } from "./TopNavV2";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
@@ -275,6 +281,8 @@ function displayedThreadsSig(threads: readonly CommentThread[]): string {
 }
 
 type Bridge = ReturnType<typeof createBridge>;
+/** #5257: a loaded slide frame that has not said it can draw slides by now cannot. */
+const SLIDE_READY_MS = 3_000;
 
 // One navigator and opener for every viewer, so the rate limit survives the
 // remount a navigation causes. `go` is the mounted viewer's router navigate.
@@ -549,7 +557,12 @@ function Viewer({
   const [slidesFrameTarget, setSlidesFrameTarget] = useState<{
     version: number;
     rev: number;
+    /** #5257: the editor's change count this load will show. */
+    frameRev: number;
   } | null>(null);
+  const [slidesLoadedFrameRev, setSlidesLoadedFrameRev] = useState(0);
+  const slidesLoadedFrameRevRef = useRef(0);
+  slidesLoadedFrameRevRef.current = slidesLoadedFrameRev;
   const lastLoadedSlidesFrameRevRef = useRef(0);
   const slidesOn = useFlag("slides.enabled");
   const slidesManualEditFlag = useFlag(SLIDES_MANUAL_EDIT_FLAG);
@@ -1205,6 +1218,12 @@ function Viewer({
   const [slideNotesOpen, setSlideNotesOpen] = useState(false);
   const [slideSourceMode, setSlideSourceMode] = useState(false);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
+  const selectedSlideIdxRef = useRef(0);
+  selectedSlideIdxRef.current = selectedSlideIdx;
+  /** The frame has had time to say it can draw its slides, whether or not it did (#5257). */
+  const [slidesFrameLoaded, setSlidesFrameLoaded] = useState(false);
+  const slidesSavedVersionRef = useRef(version);
+  slidesSavedVersionRef.current = Math.max(version, inlineSessionVer ?? 0);
   const [selectedCanvasElId, setSelectedCanvasElId] = useState<string | null>(
     null,
   );
@@ -1271,10 +1290,16 @@ function Viewer({
       }
       void slidesQc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
       void slidesQc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
-      if (meta.bundleChanged) {
+      // #5257: the frame that made a change already shows it; loading it again
+      // would only blink and lose the selection.
+      if (
+        meta.bundleChanged &&
+        meta.frameRev !== slidesLoadedFrameRevRef.current
+      ) {
         setSlidesFrameTarget((prev) => ({
           version: Math.max(prev?.version ?? 0, res.version),
           rev: (prev?.rev ?? 0) + 1,
+          frameRev: meta.frameRev,
         }));
         if (meta.targetSlideIndex !== undefined) {
           pendingGotoSlideRef.current = meta.targetSlideIndex;
@@ -1294,15 +1319,31 @@ function Viewer({
       ? slidesEditor.notes
       : null;
 
+  const slidesFrameRevRef = useRef(0);
+  slidesFrameRevRef.current = slidesEditor.frameRev;
+  const slideObjectsRef = useRef<ReturnType<typeof useSlideObjects> | null>(
+    null,
+  );
+  /** #5257: load the last saved deck into the frame again, on the same slide. */
+  const reloadSlideFrame = useCallback(() => {
+    pendingGotoSlideRef.current = selectedSlideIdxRef.current;
+    setSlidesFrameTarget((prev) => ({
+      version: Math.max(prev?.version ?? 0, slidesSavedVersionRef.current),
+      rev: (prev?.rev ?? 0) + 1,
+      frameRev: slidesFrameRevRef.current,
+    }));
+  }, []);
+
   const flushSlidesInlineThen = useCallback(
     (next: () => void, opts?: { waitForSync?: boolean }) => {
       const ie = slidesInlineEditRef.current;
+      const objects = slideObjectsRef.current;
       if (!ie?.active) {
-        if (opts?.waitForSync) {
+        if (opts?.waitForSync || objects?.canEdit) {
           if (slidesTransitionBusyRef.current) return;
           slidesTransitionBusyRef.current = true;
-          void slidesEditor
-            .waitForExternalSync()
+          void Promise.resolve(objects?.settle())
+            .then(() => slidesEditor.waitForExternalSync())
             .then(next)
             .finally(() => {
               slidesTransitionBusyRef.current = false;
@@ -1315,8 +1356,8 @@ function Viewer({
       if (slidesTransitionBusyRef.current) return;
       slidesTransitionBusyRef.current = true;
       slidesInlineAutoRef.current.exited = true;
-      void ie
-        .done()
+      void Promise.resolve(objects?.settle())
+        .then(() => ie.done())
         .then(async (ok) => {
           if (ok) {
             if (opts?.waitForSync) {
@@ -1338,14 +1379,15 @@ function Viewer({
   const flushSlidesInlineAndSync = useCallback(
     (mutate: () => void) => {
       const ie = slidesInlineEditRef.current;
-      if (!ie?.active) {
+      const objects = slideObjectsRef.current;
+      if (!ie?.active && !objects?.canEdit) {
         mutate();
         return;
       }
       if (slidesTransitionBusyRef.current) return;
       slidesTransitionBusyRef.current = true;
-      void ie
-        .flushAndSave()
+      void Promise.resolve(objects?.settle())
+        .then(() => (ie?.active ? ie.flushAndSave() : true))
         .then(async (ok) => {
           if (!ok) return;
           await slidesEditor.waitForExternalSync();
@@ -1469,6 +1511,7 @@ function Viewer({
 
   const selectSlide = useCallback(
     (index: number) => {
+      void slideObjectsRef.current?.settle();
       slidesInlineEditRef.current?.flushFrameOnly();
       setSelectedSlideIdx(index);
       slideTouchRef.current();
@@ -1663,6 +1706,73 @@ function Viewer({
   canInlineEditRef.current = slides
     ? slidesInlineIframeEligible
     : canInlineEdit && canDirectInlineFormat;
+  // #5257: objects on the real slide of a styled deck. A deck the visual canvas
+  // can draw, and Suggesting, keep their own tools.
+  const slideStageActive =
+    slides &&
+    slidesEditorEnabled &&
+    slideCanEdit &&
+    effectiveSlideMode === "editing" &&
+    !presentingSlides &&
+    !readingSlides &&
+    !slideSourceMode &&
+    !visualCanvasActive &&
+    slidesEditor.deckHtml !== null &&
+    slidesEditor.canEditCanvas;
+  const slideStageActiveRef = useRef(false);
+  slideStageActiveRef.current = slideStageActive;
+  const slideFrameSynced = slidesLoadedFrameRev === slidesEditor.frameRev;
+  const slideSaveBlocked =
+    slideStageActive &&
+    (slidesEditor.error?.kind === "error" ||
+      slidesEditor.error?.kind === "conflict");
+  const sendSlideEdit = useCallback(
+    (command: SlideEditCommand) => bridge.current?.slideEdit(command) ?? false,
+    [],
+  );
+  const slideObjects = useSlideObjects({
+    enabled: slideStageActive,
+    synced: slideFrameSynced,
+    locked: slideSaveBlocked,
+    slideIndex: safeSlideIdx,
+    editor: slidesEditor,
+    send: sendSlideEdit,
+    flushText: async () => {
+      const ie = slidesInlineEditRef.current;
+      const ok = ie?.active ? await ie.flushAndSave() : true;
+      await slidesEditor.waitForExternalSync();
+      return ok;
+    },
+    reloadFrame: reloadSlideFrame,
+  });
+  slideObjectsRef.current = slideObjects;
+  const slideFilmstripShown =
+    slides &&
+    slidesEditorEnabled &&
+    !presentingSlides &&
+    !readingSlides &&
+    !slideSourceMode &&
+    effectiveSlideMode !== "viewing";
+  const slideThumbs = useSlideThumbs({
+    enabled: slideFilmstripShown,
+    deck: slidesEditor.deck,
+    deckHtml: slidesEditor.deckHtml,
+    synced: slideFrameSynced,
+    epoch: slideObjects.epoch,
+    loaded: slidesFrameLoaded,
+    currentIndex: safeSlideIdx,
+    paused: slideObjects.typing || slideObjects.busy,
+    send: sendSlideEdit,
+  });
+  const onSlideEditRef = useRef<(m: SlideEditFrameMessage) => void>(() => {});
+  onSlideEditRef.current = (m) => {
+    slideObjects.onMessage(m);
+    slideThumbs.onMessage(m);
+  };
+  const discardSlideChange = useCallback(() => {
+    void slidesEditor.discardUnsaved().then(reloadSlideFrame);
+  }, [slidesEditor.discardUnsaved, reloadSlideFrame]);
+
   const selectedCanvasElement = useMemo(
     () =>
       visualCanvasActive && selectedCanvasElId
@@ -2000,6 +2110,11 @@ function Viewer({
   const [paintedKey, setPaintedKey] = useState(-1);
   const [loadedKey, setLoadedKey] = useState(-1);
   const painted = paintedKey === frame.key;
+  useEffect(() => {
+    if (!slides || loadedKey !== frame.key) return;
+    const t = setTimeout(() => setSlidesFrameLoaded(true), SLIDE_READY_MS);
+    return () => clearTimeout(t);
+  }, [slides, loadedKey, frame.key]);
   // The loader (#693): ready once this frame painted (its load event or hello;
   // hello follows load within milliseconds, and a page that never says hello
   // gets the slow notice, not an endless loader). It appears after
@@ -2545,6 +2660,7 @@ function Viewer({
       return;
     }
     lastLoadedSlidesFrameRevRef.current = slidesFrameTarget.rev;
+    setSlidesLoadedFrameRev(slidesFrameTarget.frameRev);
     reloading.current = true;
     helloSeen.current = false;
     fs.current.hello = false;
@@ -2570,6 +2686,7 @@ function Viewer({
     setInlineSessionVer(null);
     setSlidesFrameTarget(null);
     lastLoadedSlidesFrameRevRef.current = 0;
+    setSlidesLoadedFrameRev(slidesFrameRevRef.current);
     if (
       targetVersion !== undefined &&
       targetVersion > version &&
@@ -2680,6 +2797,8 @@ function Viewer({
         inlineEditRef.current.onFrameError(code, msg, leafId),
       onInlineEditErrorCleared: (leafId) =>
         inlineEditRef.current.onFrameErrorCleared(leafId),
+      slideEditEnabled: () => slideStageActiveRef.current,
+      onSlideEdit: (m) => onSlideEditRef.current(m),
       onInlineEditDirty: (dirty) => inlineEditRef.current.onFrameDirty(dirty),
       onInlineEditFocus: (leafId, locator) =>
         inlineEditRef.current.onFrameFocus(leafId, locator),
@@ -3055,9 +3174,13 @@ function Viewer({
   const loader = (
     <FrameLoader
       show={
-        !ready && (!!embedded || waitedKey === frame.key) && !slow && !renav
+        !ready &&
+        (!!embedded || waitedKey === frame.key) &&
+        !slow &&
+        !renav &&
+        !slideStageActive
       }
-      timedOut={timedOut}
+      timedOut={timedOut && !slideStageActive}
       embed={isEmbed()}
       onRetry={() => {
         // A frame that never loaded never cleared the reload guard.
@@ -3823,7 +3946,9 @@ function Viewer({
                       slidesEditor.deck && (
                         <SlidesFilmstrip
                           slides={slidesEditor.deck.slides}
-                          deckHtml={slidesEditor.deckHtml}
+                          thumb={slideThumbs.get}
+                          onInView={slideThumbs.setInView}
+                          locked={slideSaveBlocked}
                           currentIndex={Math.min(
                             selectedSlideIdx,
                             Math.max(0, slidesEditor.deck.slides.length - 1),
@@ -3842,7 +3967,7 @@ function Viewer({
                     <div className="oa-slides-stage-col">
                       <SlidesErrorBanner
                         error={
-                          slidesEditor.error ??
+                          (slideSaveBlocked ? null : slidesEditor.error) ??
                           (slidesInlineEdit.error
                             ? slidesInlineEdit.error
                             : null)
@@ -3889,6 +4014,7 @@ function Viewer({
                       <div
                         className="oa-slides-stage-area"
                         hidden={readingSlides}
+                        data-slide-stage={slideStageActive ? "" : undefined}
                       >
                         {/* No src prop: the bridge sets it (loadArtifactFrame). */}
                         <iframe
@@ -3896,17 +4022,43 @@ function Viewer({
                           ref={setEl}
                           className="oa-vframe"
                           data-painted={painted ? "" : undefined}
-                          hidden={
-                            readingSlides ||
-                            slideSourceMode ||
-                            visualCanvasActive
-                          }
+                          hidden={readingSlides || slideSourceMode}
+                          data-behind={visualCanvasActive ? "" : undefined}
+                          aria-hidden={visualCanvasActive || undefined}
                           onLoad={onFrameLoad}
                           title={artifact.title}
                           sandbox={SANDBOX}
                           referrerPolicy="no-referrer"
                           allow="clipboard-write"
                         />
+                        {slideStageActive && (
+                          <SlideObjectLayer
+                            objects={slideObjects}
+                            iframe={el}
+                          />
+                        )}
+                        {slideStageActive && !painted && (
+                          <div className="oa-slide-stage-note" role="status">
+                            {timedOut ? (
+                              <>
+                                <span>Slide preview unavailable.</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    reloading.current = false;
+                                    reload();
+                                  }}
+                                >
+                                  Retry
+                                </button>
+                              </>
+                            ) : (
+                              waitedKey === frame.key && (
+                                <span>Loading slide…</span>
+                              )
+                            )}
+                          </div>
+                        )}
                         {visualCanvasActive && currentSlideCanvas && (
                           <SlidesVisualCanvas
                             canvas={currentSlideCanvas}
@@ -4103,6 +4255,29 @@ function Viewer({
                             />
                           )}
                       </div>
+                      {slideFilmstripShown && (
+                        <SlideNotice
+                          error={slideSaveBlocked ? slidesEditor.error : null}
+                          saving={slidesEditor.flushing}
+                          notice={slideObjects.notice}
+                          thumbFailed={slideThumbs.failed}
+                          empty={
+                            slideObjects.canEdit &&
+                            slideObjects.state?.empty === true
+                          }
+                          onRetrySave={() => void slidesEditor.retry()}
+                          onDiscard={discardSlideChange}
+                          onReloadLatest={slidesEditor.reloadLatest}
+                          onUndo={() => void slideObjects.undo()}
+                          onOpenSource={() =>
+                            flushSlidesInlineThen(
+                              () => setSlideSourceMode(true),
+                              { waitForSync: true },
+                            )
+                          }
+                          onRetryThumbs={slideThumbs.retry}
+                        />
+                      )}
                       {!presentingSlides &&
                         !readingSlides &&
                         !slideSourceMode &&
@@ -4170,6 +4345,7 @@ function Viewer({
                         onOpenPresenter={openPresenter}
                         presenterError={presenterError}
                         deckOverride={slidesEditor.deck}
+                        locked={slideSaveBlocked}
                       />
                     </div>
                   </div>

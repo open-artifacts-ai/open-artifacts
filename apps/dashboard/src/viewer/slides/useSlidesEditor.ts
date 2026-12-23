@@ -68,7 +68,12 @@ export interface UseSlidesEditorOptions {
   onSaveStart?: () => () => void;
   onSaved?: (
     result: SlidesEditResult,
-    meta: { bundleChanged: boolean; targetSlideIndex?: number },
+    meta: {
+      bundleChanged: boolean;
+      targetSlideIndex?: number;
+      /** The `frameRev` this save covers. */
+      frameRev: number;
+    },
   ) => void;
   onNotesChanged?: (notes: PresenterNotes) => void;
   onReloadLatest?: (targetVersion?: number) => void;
@@ -207,6 +212,14 @@ export function useSlidesEditor({
   const manifestRevRef = useRef(0);
   const htmlRevRef = useRef(0);
   const notesRevRef = useRef(0);
+  // #5257: counts the changes the live slide frame did not make itself. A frame
+  // loaded at the current count shows exactly what the editor holds.
+  const frameRevRef = useRef(0);
+  const [frameRev, setFrameRev] = useState(0);
+  const outdateFrame = useCallback(() => {
+    frameRevRef.current += 1;
+    setFrameRev(frameRevRef.current);
+  }, []);
   const expectedVersionRef = useRef<number>(version);
   const expectedContentHashRef = useRef<string | null>(contentHash ?? null);
   const skipHashCheckRef = useRef(false);
@@ -475,6 +488,7 @@ export function useSlidesEditor({
     const manifestRevAtSend = manifestRevRef.current;
     const htmlRevAtSend = htmlRevRef.current;
     const notesRevAtSend = notesRevRef.current;
+    const frameRevAtSend = frameRevRef.current;
     const filesBatch = Array.from(dirtyFilesRef.current.entries()).map(
       ([path, content]) => ({ path, content }),
     );
@@ -607,6 +621,7 @@ export function useSlidesEditor({
           !hasNewerLocalEdits &&
           dirtyFilesRef.current.size === 0,
         targetSlideIndex: targetSlide,
+        frameRev: frameRevAtSend,
       });
       return true;
     } catch (err) {
@@ -696,7 +711,9 @@ export function useSlidesEditor({
       nextHtml: string,
       nextNotes: PresenterNotes,
       selectedIndex: number,
+      inFrame = false,
     ) => {
+      if (!inFrame) outdateFrame();
       const manifestText = `${JSON.stringify(nextDeck, null, 2)}\n`;
       const prevNotesCanonical = canonicalPresenterNotesJson(notesRef.current);
       const nextNotesCanonical = canonicalPresenterNotesJson(nextNotes);
@@ -748,7 +765,7 @@ export function useSlidesEditor({
       );
       void flushRef.current();
     },
-    [entryPath, updateLoaded],
+    [entryPath, updateLoaded, outdateFrame],
   );
 
   const addSlide = useCallback((): number | null => {
@@ -875,6 +892,8 @@ export function useSlidesEditor({
         curHtml: string,
         curNotes: PresenterNotes,
       ) => SlideCanvasMutationResult | null,
+      /** The live slide frame already shows this change (#5257). */
+      inFrame = false,
     ): SlideCanvasMutationResult | null => {
       if (!canEdit || !deckRef.current || deckHtmlRef.current === null) {
         return null;
@@ -897,6 +916,7 @@ export function useSlidesEditor({
         mutated.html,
         mutated.notes,
         mutated.selectedIndex,
+        inFrame,
       );
       return mutated;
     },
@@ -1178,6 +1198,7 @@ export function useSlidesEditor({
       } else if (path === entryPath) {
         htmlRevRef.current += 1;
       }
+      outdateFrame();
       setHasLocalSourceEdits(true);
       dirtyFilesRef.current.set(path, nextText);
       updateLoaded((next) => {
@@ -1189,7 +1210,7 @@ export function useSlidesEditor({
       setError((prev) => (prev?.kind === "error" ? null : prev));
       scheduleAutosave();
     },
-    [canEdit, entryPath, scheduleAutosave, updateLoaded],
+    [canEdit, entryPath, scheduleAutosave, updateLoaded, outdateFrame],
   );
 
   const retry = useCallback(async () => {
@@ -1351,6 +1372,18 @@ export function useSlidesEditor({
     if (pending) await pending;
   }, []);
 
+  /** Drop unsaved slide changes and go back to the last saved deck (#5257). */
+  const discardUnsaved = useCallback(async (): Promise<void> => {
+    localRevRef.current += 1;
+    manifestRevRef.current += 1;
+    htmlRevRef.current += 1;
+    clearTimeout(debounceTimerRef.current);
+    dirtyFilesRef.current.clear();
+    pendingTargetSlideRef.current = undefined;
+    setError(null);
+    await syncAfterExternalSave(expectedVersionRef.current);
+  }, [syncAfterExternalSave]);
+
   const canEditCanvas = useMemo(
     () =>
       Boolean(
@@ -1389,6 +1422,8 @@ export function useSlidesEditor({
     setSlideNote,
     syncAfterExternalSave,
     waitForExternalSync,
+    discardUnsaved,
+    frameRev,
     flush,
     retry,
     keepMine,

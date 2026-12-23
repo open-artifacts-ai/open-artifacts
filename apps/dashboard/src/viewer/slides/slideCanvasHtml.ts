@@ -1252,7 +1252,7 @@ function randomElementUuid(): string {
 }
 
 /** Generate a collision-free unique element ID with a full UUID so deleting and re-adding never reuses an old ID. */
-function uniqueRandomCanvasElementId(
+export function uniqueRandomCanvasElementId(
   prefix: string,
   used: ReadonlySet<string>,
 ): string {
@@ -1954,6 +1954,12 @@ function stripCssComments(css: string): string {
       i += 1;
       continue;
     }
+    // An escaped quote in a class name (`.before\\:content-\\[\\'\\'\\]`) opens nothing.
+    if (ch === "\\" && next !== undefined) {
+      out += ch + next;
+      i += 2;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       quote = ch;
       out += ch;
@@ -2036,6 +2042,10 @@ function findMatchingBrace(css: string, openIdx: number): number {
       if (ch === quote) quote = null;
       continue;
     }
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       quote = ch;
     } else if (ch === "{") {
@@ -2051,10 +2061,13 @@ function findMatchingBrace(css: string, openIdx: number): number {
 function extractCssStyleRules(css: string): {
   rules: ParsedCssStyleRule[];
   hasNonFontImport: boolean;
+  /** Some of it could not be read, so nothing is known about what it styles. */
+  unreadable: boolean;
 } {
   const cleaned = stripCssComments(css);
   const rules: ParsedCssStyleRule[] = [];
   let hasNonFontImport = false;
+  let unreadable = false;
 
   const parseBlock = (src: string, depth: number): void => {
     if (depth > 6) return;
@@ -2083,7 +2096,10 @@ function extractCssStyleRules(css: string): {
       if (nextBrace < 0) break;
       const prelude = src.slice(i, nextBrace).trim();
       const closeIdx = findMatchingBrace(src, nextBrace);
-      if (closeIdx < 0) break;
+      if (closeIdx < 0) {
+        unreadable = true;
+        break;
+      }
       const body = src.slice(nextBrace + 1, closeIdx);
       i = closeIdx + 1;
 
@@ -2107,7 +2123,7 @@ function extractCssStyleRules(css: string): {
   };
 
   parseBlock(cleaned, 0);
-  return { rules, hasNonFontImport };
+  return { rules, hasNonFontImport, unreadable };
 }
 
 function stripSimpleShellModifiers(rawSelector: string): string | null {
@@ -2376,10 +2392,10 @@ function isStylesheetDrivenDeck(
   // 2. Collect all inline <style> rules in document order.
   const allRules: ParsedCssStyleRule[] = [];
   for (const styleEl of Array.from(doc.querySelectorAll("style"))) {
-    const { rules, hasNonFontImport } = extractCssStyleRules(
+    const { rules, hasNonFontImport, unreadable } = extractCssStyleRules(
       styleEl.textContent ?? "",
     );
-    if (hasNonFontImport) return true;
+    if (hasNonFontImport || unreadable) return true;
     allRules.push(...rules);
   }
 
@@ -3177,6 +3193,8 @@ function syncManifestForSlide(
     editedNode?: Element;
     editedPreviousText?: string;
     deletedPreviousText?: string;
+    /** The title block is untouched: keep the title and list every other line as text (#5257). */
+    keepTitle?: boolean;
   },
 ): SlidesManifest {
   const existing = deck.slides[slideIndex];
@@ -3303,6 +3321,13 @@ function syncManifestForSlide(
         }
       }
     }
+  }
+
+  if (opts?.keepTitle) {
+    nextTitle = existing.title;
+    titleSource = textBlocks.find(
+      (b) => normalizeTitleText(b.text) === existingTitleNorm,
+    );
   }
 
   const bodyParts = textBlocks
@@ -3734,4 +3759,18 @@ export function deleteCanvasElementInDeck(
     slideId: ctx.parsed.slideId,
     selectedElementId: nextSelected,
   };
+}
+
+/** slides.json for one slide after text was added to or removed from its HTML (#5257). */
+export function syncSlideManifestText(
+  deck: SlidesManifest,
+  slideIndex: number,
+  slideNode: HTMLElement,
+  kind: "os-page" | "slide-elements",
+  titleRemoved = false,
+): SlidesManifest {
+  const root = resolveSlideContentRoot(slideNode, kind);
+  return syncManifestForSlide(deck, slideIndex, root, detectSlideBasis(root), {
+    keepTitle: !titleRemoved,
+  });
 }

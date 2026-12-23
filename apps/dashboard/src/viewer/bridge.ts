@@ -134,6 +134,10 @@ export interface BridgeOptions {
     leafId: string | null,
     locator?: InlineEditLocator | null,
   ) => void;
+  /** #5257: whether objects on the live slide may be changed right now (read live; fails closed). */
+  slideEditEnabled?: () => boolean;
+  /** #5257: slide object geometry, changes to save, and thumbnails from the frame. */
+  onSlideEdit?: (message: SlideEditFrameMessage) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -212,6 +216,19 @@ export interface BridgeOptions {
     at?: { x: number; y: number },
   ) => void;
 }
+
+/** #5257: what the slide frame reports about its objects. */
+export type SlideEditFrameMessage = Extract<
+  ArtifactToShell,
+  { type: `slideEdit.${string}` }
+>;
+/** #5257: what the shell asks of the slide frame. */
+export type SlideEditCommand =
+  Extract<ShellToArtifact, { type: `slideEdit.${string}` }> extends infer M
+    ? M extends { oa: 1 }
+      ? Omit<M, "oa">
+      : never
+    : never;
 
 /** A document's scroll offset and how far it could scroll. */
 export type ScrollPos = { top: number; max: number };
@@ -356,6 +373,8 @@ export function createBridge(opts: BridgeOptions) {
   let slidesActive = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
+  /** #5257: this frame said it can edit slide objects (an older runtime never does). */
+  let slideEditReady = false;
   let proposing = false;
   let cooldownUntil = 0;
   const agentEnabled = () =>
@@ -1120,6 +1139,19 @@ export function createBridge(opts: BridgeOptions) {
       case "inlineEdit.dirty":
         if (isInlineEditable()) opts.onInlineEditDirty?.(m.dirty);
         break;
+      case "slideEdit.ready":
+        if (!isSlides()) break;
+        slideEditReady = true;
+        opts.onSlideEdit?.(m);
+        break;
+      case "slideEdit.thumb":
+        if (isSlides() && slideEditReady) opts.onSlideEdit?.(m);
+        break;
+      case "slideEdit.state":
+      case "slideEdit.change":
+        if (isSlides() && slideEditReady && opts.slideEditEnabled?.())
+          opts.onSlideEdit?.(m);
+        break;
       case "inlineEdit.focus":
         if (isInlineEditable()) {
           opts.onInlineEditFocus?.(m.leafId, m.locator ?? null);
@@ -1381,6 +1413,17 @@ export function createBridge(opts: BridgeOptions) {
         afterText: patch.afterText,
         ...(patch.editorKey ? { editorKey: patch.editorKey } : {}),
       });
+    },
+    /** #5257: ask the slide frame to select, preview, change or draw. False when it cannot. */
+    slideEdit(command: SlideEditCommand): boolean {
+      if (disposed || !slideEditReady || !isSlides()) return false;
+      const harmless =
+        command.type === "slideEdit.thumb" ||
+        command.type === "slideEdit.cancel" ||
+        (command.type === "slideEdit.mode" && !command.active);
+      if (!harmless && !opts.slideEditEnabled?.()) return false;
+      reply({ oa: 1, ...command } as ShellToArtifact);
+      return true;
     },
     /** #4143 Slice 3: render remote collaborator focus outlines & name pills inside the frame. */
     setInlineEditRemoteFocus(editors: InlineEditRemoteFocusEntry[]) {

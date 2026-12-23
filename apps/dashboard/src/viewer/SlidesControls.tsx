@@ -53,6 +53,7 @@ export function SlidesControls({
   presenterError,
   live,
   deckOverride,
+  locked = false,
 }: {
   id: string;
   version: number;
@@ -70,6 +71,8 @@ export function SlidesControls({
   presenterError?: string | null;
   /** Optional live manifest override during manual Slides editing (#4232). */
   deckOverride?: SlidesManifest | null;
+  /** An unsaved slide change must be settled first: no moving, reading or presenting (#5257). */
+  locked?: boolean;
 }) {
   const [fetchedDeck, setFetchedDeck] = useState<SlidesManifest | null>(null);
   const deck = deckOverride ?? fetchedDeck;
@@ -116,8 +119,10 @@ export function SlidesControls({
   };
   const current =
     state && state.count === deck?.slides.length ? state : undefined;
-  const canPrevious = !!current && (current.index > 0 || current.step > 0);
+  const canPrevious =
+    !locked && !!current && (current.index > 0 || current.step > 0);
   const canNext =
+    !locked &&
     !!current &&
     (current.index < current.count - 1 || current.step < current.steps);
   const move = (command: "previous" | "next") => {
@@ -339,7 +344,7 @@ export function SlidesControls({
             ) : (
               <Control
                 label="Go live"
-                disabled={!live.ready || !!live.busy}
+                disabled={locked || !live.ready || !!live.busy}
                 onClick={() => {
                   onInteract();
                   if (!presenting) onPresent();
@@ -361,6 +366,7 @@ export function SlidesControls({
                       ? "alt"
                       : "extra"
                 }
+                disabled={locked}
                 label={reading ? "Back to slides" : "Read slide text"}
                 aria-expanded={reading}
                 onClick={() => {
@@ -386,6 +392,7 @@ export function SlidesControls({
             <Control
               ref={presentButton}
               className="ink extra"
+              disabled={locked}
               label={presenting ? "Exit presentation" : "Present"}
               onClick={() => {
                 onInteract();

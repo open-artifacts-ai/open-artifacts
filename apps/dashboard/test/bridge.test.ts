@@ -1712,6 +1712,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "setShortcuts",
         "setTheme",
         "slide",
+        "slideEdit",
       ].sort(),
     );
   });
@@ -2284,4 +2285,74 @@ describe("host-mediated agent actions (#5034)", () => {
       (window as { oaDesktop?: unknown }).oaDesktop = prevDesktop;
     }
   });
+});
+
+it("passes slide object messages only for a live deck that said it is ready, and edits only when allowed (#5257)", () => {
+  const onSlideEdit = vi.fn();
+  let allowed = false;
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: ART,
+    formatOf: () => "slides",
+    version: 1,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    slidesEnabled: () => true,
+    onSlideEdit,
+    slideEditEnabled: () => allowed,
+  });
+  live.push(bridge);
+  const thumb = {
+    oa: 1,
+    type: "slideEdit.thumb",
+    requestId: "t",
+    dataUrl: null,
+  };
+  const change = {
+    oa: 1,
+    type: "slideEdit.change",
+    requestId: "c",
+    slideIndex: 0,
+    target: null,
+    decls: [],
+  };
+  // An older runtime never says it is ready: nothing is asked of it.
+  send(thumb);
+  expect(onSlideEdit).not.toHaveBeenCalled();
+  expect(
+    bridge.slideEdit({ type: "slideEdit.thumb", requestId: "t", index: 0 }),
+  ).toBe(false);
+
+  send({ oa: 1, type: "slideEdit.ready" }, { source: window });
+  expect(onSlideEdit).not.toHaveBeenCalled();
+  send({ oa: 1, type: "slideEdit.ready" });
+  send(thumb);
+  send(change);
+  expect(onSlideEdit.mock.calls.map(([m]) => m.type)).toEqual([
+    "slideEdit.ready",
+    "slideEdit.thumb",
+  ]);
+  post.mockClear();
+  expect(
+    bridge.slideEdit({ type: "slideEdit.thumb", requestId: "t", index: 0 }),
+  ).toBe(true);
+  expect(bridge.slideEdit({ type: "slideEdit.mode", active: true })).toBe(
+    false,
+  );
+  expect(bridge.slideEdit({ type: "slideEdit.remove", requestId: "r" })).toBe(
+    false,
+  );
+  expect(post).toHaveBeenCalledTimes(1);
+
+  allowed = true;
+  send(change);
+  expect(onSlideEdit).toHaveBeenCalledTimes(3);
+  expect(bridge.slideEdit({ type: "slideEdit.remove", requestId: "r" })).toBe(
+    true,
+  );
+  bridge.dispose();
+  expect(bridge.slideEdit({ type: "slideEdit.cancel" })).toBe(false);
 });

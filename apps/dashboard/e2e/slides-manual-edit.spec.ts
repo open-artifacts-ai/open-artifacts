@@ -572,10 +572,9 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     await expect(page.locator("[data-slides-filmstrip]")).toBeVisible();
     await expect(page.locator("[data-slides-floating-bar]")).toBeVisible();
 
-    // Visual parity with DoR (/tmp/dor-4232-v3.html): per-slide miniature backgrounds, 6px padding (0px border), and soft-tinted Ask Agent pill
-    await expect(page.locator(".oa-slides-film-mini").nth(0)).toHaveCSS(
-      "background-color",
-      "rgb(11, 13, 18)",
+    // This deck's frame has no runtime to draw its slides (#5257): titles stand in.
+    await expect(page.locator(".oa-slides-film-pic").nth(1)).toHaveText(
+      "HSL Trap",
     );
     const lightVisuals = await page.evaluate(() => {
       const minis = Array.from(
@@ -596,9 +595,6 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
       const miniStyles = minis.map((m) => {
         const cs = getComputedStyle(m);
         return {
-          justify: cs.justifyContent,
-          bg: cs.backgroundColor,
-          color: cs.color,
           paddingTop: cs.paddingTop,
           paddingLeft: cs.paddingLeft,
           borderTopWidth: cs.borderTopWidth,
@@ -620,21 +616,9 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     });
     expect(lightVisuals.miniStyles).toHaveLength(3);
     expect(lightVisuals.miniStyles[0]).toMatchObject({
-      justify: "space-between",
-      bg: "rgb(11, 13, 18)",
-      color: "rgb(246, 243, 236)",
-      paddingTop: "6px",
-      paddingLeft: "6px",
+      paddingTop: "0px",
+      paddingLeft: "0px",
       borderTopWidth: "0px",
-    });
-    expect(lightVisuals.miniStyles[1]).toMatchObject({
-      bg: "rgb(15, 38, 54)",
-      color: "rgb(244, 239, 230)",
-    });
-    // Light slide (#f6f3ec) automatically gets dark contrasting ink (#111827)!
-    expect(lightVisuals.miniStyles[2]).toMatchObject({
-      bg: "rgb(246, 243, 236)",
-      color: "rgb(17, 24, 39)",
     });
     expect(lightVisuals.hasSnippet).toBe(false);
     expect(lightVisuals.askBg).toBe(lightVisuals.expectedSoft);

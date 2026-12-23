@@ -127,7 +127,10 @@ const STORAGE_PAGE = 500;
 /** storage.list() never follows more than this many pages. */
 const STORAGE_LIST_PAGES = 20;
 
-type SnapshotModule = { snapshot(): Promise<string | null> };
+type SnapshotModule = {
+  snapshot(): Promise<string | null>;
+  slideThumb?(page: HTMLElement, stage: HTMLElement): Promise<string | null>;
+};
 /** A content path's artifact-version prefix: /p/<id>/v<n>/ or /c/<token>/<id>/v<n>/. */
 const CONTENT_PREFIX_RE = /^\/(?:p|c\/[^/]+)\/[^/]+\/v\d+\//;
 
@@ -410,9 +413,10 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
     }
   }
 
+  const loadSnapshot = opts.loadSnapshot ?? lazy<SnapshotModule>(SNAPSHOT);
   const snapshot = async () => {
     try {
-      const mod = await (opts.loadSnapshot ?? lazy<SnapshotModule>(SNAPSHOT))();
+      const mod = await loadSnapshot();
       const dataUrl = await mod.snapshot();
       if (dataUrl) bridge.send({ oa: 1, type: "thumb.ready", dataUrl });
     } catch {
@@ -785,13 +789,19 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
       .then((s) => {
         stopIe();
         s.createAskSlots?.(bridge, opts.signal);
-        const ie = s.createInlineEdit?.(bridge, kind, opts.signal, {
-          get: () => api.theme,
-          on: (cb) => {
-            themeCbs.add(cb);
-            return () => themeCbs.delete(cb);
+        const ie = s.createInlineEdit?.(
+          bridge,
+          kind,
+          opts.signal,
+          {
+            get: () => api.theme,
+            on: (cb) => {
+              themeCbs.add(cb);
+              return () => themeCbs.delete(cb);
+            },
           },
-        });
+          loadSnapshot,
+        );
         if (ieMode) ie?.setActive(true);
       })
       .catch(stopIe);

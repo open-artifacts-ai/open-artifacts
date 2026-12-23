@@ -37,6 +37,10 @@ import {
   ThemeSchema,
 } from "./schemas.js";
 import {
+  SLIDE_EDIT_FRAME_MESSAGES,
+  SLIDE_EDIT_SHELL_MESSAGES,
+} from "./slide-edit.js";
+import {
   StreamActionIdSchema,
   StreamActionResultSchema,
   StreamFrameSchema,
@@ -78,7 +82,9 @@ export const PROTOCOL_ASK_SLOT_WHEEL = 14;
 export const PROTOCOL_INLINE_EDIT = 15;
 /** #5034: proposals and run events, only for opted-in v16 peers. */
 export const PROTOCOL_AGENT_ACTIONS = 16;
-export const PROTOCOL_VERSION = PROTOCOL_AGENT_ACTIONS;
+/** #5257: select, move, size, color, insert and delete objects on the real slide, and slide thumbnails. */
+export const PROTOCOL_SLIDE_EDIT = 17;
+export const PROTOCOL_VERSION = PROTOCOL_SLIDE_EDIT;
 export const ASK_SLOT_WHEEL_MAX = 10_000;
 const wheelDelta = z
   .number()
@@ -576,6 +582,7 @@ export const ArtifactToShellSchema = z.union([
       .nullable(),
     locator: InlineEditLocatorSchema.nullable().optional(),
   }),
+  ...SLIDE_EDIT_FRAME_MESSAGES,
 ]);
 export type ArtifactToShell = z.infer<typeof ArtifactToShellSchema>;
 
@@ -792,6 +799,7 @@ export const ShellToArtifactSchema = z.union([
       .array(InlineEditRemoteFocusEntrySchema)
       .max(INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom),
   }),
+  ...SLIDE_EDIT_SHELL_MESSAGES,
 ]);
 export type ShellToArtifact = z.infer<typeof ShellToArtifactSchema>;
 

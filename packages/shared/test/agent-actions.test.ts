@@ -25,7 +25,7 @@ describe("agent actions (#5034)", () => {
     expect(CapabilitiesPatchSchema.safeParse({ agent: "true" }).success).toBe(
       false,
     );
-    expect(PROTOCOL_VERSION).toBe(PROTOCOL_AGENT_ACTIONS);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(PROTOCOL_AGENT_ACTIONS);
     expect(PROTOCOL_AGENT_ACTIONS).toBe(16);
     for (const method of [
       "agent.status",
