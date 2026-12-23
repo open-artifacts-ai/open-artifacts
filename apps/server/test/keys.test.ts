@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  byokKey,
   CONTENT_KEY_LABELS,
   type ContentKeyLabel,
   contentKey,
@@ -33,7 +34,9 @@ describe("deriveKey", () => {
           ? contentKey(both, l)
           : l === "oa:directory-token"
             ? directoryKey(both)
-            : deriveKey(both, l),
+            : l === "oa:byok" || l === "oa:byok-confirm"
+              ? byokKey(both.SESSION_SECRET, l)
+              : deriveKey(both, l),
       ),
     );
     expect(new Set(ks).size).toBe(KEY_LABELS.length);
@@ -62,6 +65,8 @@ describe("deriveKey", () => {
       "oa:pdf-export",
       "oa:xshare-frame",
       "oa:directory-token",
+      "oa:byok",
+      "oa:byok-confirm",
     ]);
   });
 
@@ -123,6 +128,17 @@ describe("deriveKey", () => {
     ).resolves.toMatch(/^[A-Za-z0-9_-]+$/);
   });
 
+  test("refuses the oa:byok labels, so their keys only come from byokKey", async () => {
+    for (const l of ["oa:byok", "oa:byok-confirm"] as const)
+      await expect(
+        deriveKey(secret, l as unknown as Parameters<typeof deriveKey>[1]),
+      ).rejects.toThrow(`${l} is not a SESSION_SECRET label; use byokKey`);
+    for (const short of [undefined, "k".repeat(31)])
+      await expect(byokKey(short, "oa:byok")).rejects.toThrow(
+        "BYOK_ENCRYPTION_KEY must be at least 32 characters",
+      );
+  });
+
   test("refuses a label it does not know (an allowlist)", async () => {
     await expect(
       deriveKey(
@@ -134,7 +150,13 @@ describe("deriveKey", () => {
 
   test("session labels still derive and contentKey is unaffected", async () => {
     for (const l of KEY_LABELS) {
-      if (isContent(l) || l === "oa:directory-token") continue;
+      if (
+        isContent(l) ||
+        l === "oa:directory-token" ||
+        l === "oa:byok" ||
+        l === "oa:byok-confirm"
+      )
+        continue;
       await expect(deriveKey(secret, l)).resolves.toMatch(/^[A-Za-z0-9_-]+$/);
     }
     const c = { CONTENT_SIGNING_KEY: "c".repeat(32) };

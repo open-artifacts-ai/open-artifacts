@@ -42,18 +42,26 @@ import {
   billingActive,
   billingOn,
   CHECK_KEY,
+  type EffectivePlan,
   effectivePlan,
   PLAN_KEY,
   PlanCheckSchema,
   type PlanLock,
   parseStored,
-  planError,
   readPlan,
   TierAnswerSchema,
 } from "../billing/plan.js";
 import { memberCount } from "../billing/seats.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import {
+  assertNotSuspended,
+  DEFAULT_HOSTED_AI_RATE_LIMITS,
+  type HostedAiRateLimits,
+  throwIfTurnLimited,
+  turnTtlMs,
+  withinTurnLimits,
+} from "./admission.js";
 import {
   CONTINUATION_LIMIT,
   ContinuationLimit,
@@ -127,28 +135,6 @@ export const PLAN_MONTHLY_ALLOWANCE_MICRO_USD: Readonly<
   solo: { microUsd: 1_000_000, perMember: false },
   team: { microUsd: 2_000_000, perMember: true },
   business: { microUsd: 5_000_000, perMember: true },
-};
-
-/** Default burst & concurrency rate limits for hosted AI turns. */
-export interface HostedAiRateLimits {
-  readonly maxConcurrentPerUser: number;
-  readonly maxConcurrentPerWorkspace: number;
-  readonly maxTurnsPerUserPerWindow: number;
-  readonly maxTurnsPerWorkspacePerWindow: number;
-  readonly windowMs: number;
-  readonly reservationTtlMs: number;
-}
-
-export const MIN_RESERVATION_TTL_MS = 1_000;
-export const MAX_RESERVATION_TTL_MS = 660_000;
-
-export const DEFAULT_HOSTED_AI_RATE_LIMITS: HostedAiRateLimits = {
-  maxConcurrentPerUser: 3,
-  maxConcurrentPerWorkspace: 10,
-  maxTurnsPerUserPerWindow: 20,
-  maxTurnsPerWorkspacePerWindow: 60,
-  windowMs: 60_000,
-  reservationTtlMs: 180_000,
 };
 
 export const BYO_HARNESS_HINT =
@@ -265,7 +251,21 @@ export interface ResolvedCreditPlan {
   lock: PlanLock | null;
   suspended: boolean;
   allowanceEligible: boolean;
+  /**
+   * Solo only: billing's own answer says someone is paying (#5711). False for
+   * the solo that stands in before billing has answered, for the free month
+   * (a card on file or not), for one that ended unpaid and for one whose
+   * cancel has taken effect, whether or not billing has said so yet.
+   */
+  soloPaid: boolean;
 }
+
+/** Fails closed: a missing field is no proof. */
+const soloPaidOf = (plan: EffectivePlan | null, now: number): boolean =>
+  plan?.tier === "solo" &&
+  (plan.soloCheckedOut === true || (plan.interval ?? null) !== null) &&
+  (plan.soloTrialEndsAt ?? 0) <= now &&
+  (plan.cancelsAt ?? Number.POSITIVE_INFINITY) > now;
 
 /**
  * Resolve this hosted install's current billing tier, seat count, and status
@@ -318,7 +318,15 @@ export async function resolvePlanForCredits(
     const members = await memberCount(env);
     seatCount = Math.max(1, members);
   }
-  return { tier, seatCount, status, lock, suspended, allowanceEligible };
+  return {
+    tier,
+    seatCount,
+    status,
+    lock,
+    suspended,
+    allowanceEligible,
+    soloPaid: soloPaidOf(plan, now),
+  };
 }
 
 interface AccountRow {
@@ -398,6 +406,7 @@ export async function ensureScopeAndAllowance(
           lock: null,
           suspended: false,
           allowanceEligible: true,
+          soloPaid: false,
         }
       : await resolvePlanForCredits(env, now);
 
@@ -850,6 +859,17 @@ export function evaluateAutoReload(
   };
 }
 
+const WITHIN_LIMITS = withinTurnLimits({
+  scope: "?2",
+  user: "?3",
+  now: "?7",
+  windowStart: "?11",
+  maxUserActive: "?9",
+  maxWorkspaceActive: "?10",
+  maxUserWindow: "?12",
+  maxWorkspaceWindow: "?13",
+});
+
 // Keep legacy installs, non-seat plans and in-flight pre-rollout turns on
 // pooled accounting. The rate checks and ledger writes below are shared.
 const POOLED_RESERVATION = `
@@ -945,15 +965,7 @@ export function createHostedAiMeter(
         seatCountOverride: input.seatCountOverride,
       });
 
-      if (ensured.suspended) {
-        throw planError(
-          ensured.lock ?? {
-            mode: "readOnly",
-            tier: ensured.tier,
-            reason: "suspended",
-          },
-        );
-      }
+      assertNotSuspended(ensured);
 
       const memberLimit =
         PLAN_MONTHLY_ALLOWANCE_MICRO_USD[ensured.tier].perMember &&
@@ -963,14 +975,7 @@ export function createHostedAiMeter(
             : 0
           : null;
       const reservationId = `res_${newId()}`;
-      const ttlMs =
-        input.ttlMs !== undefined && Number.isFinite(input.ttlMs)
-          ? Math.min(
-              MAX_RESERVATION_TTL_MS,
-              Math.max(MIN_RESERVATION_TTL_MS, Math.floor(input.ttlMs)),
-            )
-          : limits.reservationTtlMs;
-      const expiresAt = now + ttlMs;
+      const expiresAt = now + turnTtlMs(input.ttlMs, limits);
       const windowStart = now - limits.windowMs;
 
       // Single atomic transaction: expire stale reservations, then insert a new
@@ -984,10 +989,7 @@ export function createHostedAiMeter(
         ).bind(now, scopeId),
         env.DB.prepare(
           `${memberLimit !== null ? MEMBER_RESERVATION : POOLED_RESERVATION}
-          AND (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?2 AND user_id = ?3 AND state = 'active' AND expires_at > ?7) < ?9
-          AND (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?2 AND state = 'active' AND expires_at > ?7) < ?10
-          AND (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?2 AND user_id = ?3 AND created_at >= ?11) < ?12
-          AND (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?2 AND created_at >= ?11) < ?13
+          AND ${WITHIN_LIMITS}
           RETURNING id, reserved_micro_usd`,
         ).bind(
           reservationId,
@@ -1038,56 +1040,11 @@ export function createHostedAiMeter(
       }
 
       // Diagnose the exact refusal reason cleanly (rate limit vs credit exhaustion).
-      const counts = await env.DB.prepare(
-        `SELECT
-          (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?1 AND user_id = ?2 AND state = 'active' AND expires_at > ?3) AS user_active,
-          (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?1 AND state = 'active' AND expires_at > ?3) AS ws_active,
-          (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?1 AND user_id = ?2 AND created_at >= ?4) AS user_window,
-          (SELECT COUNT(*) FROM ai_credit_reservations WHERE scope_id = ?1 AND created_at >= ?4) AS ws_window`,
-      )
-        .bind(scopeId, input.userId, now, windowStart)
-        .first<{
-          user_active: number;
-          ws_active: number;
-          user_window: number;
-          ws_window: number;
-        }>();
-
-      const retryAfterSec = String(
-        Math.max(1, Math.ceil(limits.windowMs / 1000)),
+      await throwIfTurnLimited(
+        env,
+        { scopeId, userId: input.userId, now },
+        limits,
       );
-      if ((counts?.user_active ?? 0) >= limits.maxConcurrentPerUser) {
-        throw new ApiError(
-          "rate_limited",
-          "Too many concurrent hosted AI requests for this user.",
-          { scope: "user", reason: "concurrent_limit" },
-          { "retry-after": "5" },
-        );
-      }
-      if ((counts?.ws_active ?? 0) >= limits.maxConcurrentPerWorkspace) {
-        throw new ApiError(
-          "rate_limited",
-          "Too many concurrent hosted AI requests for this workspace.",
-          { scope: "workspace", reason: "concurrent_limit" },
-          { "retry-after": "5" },
-        );
-      }
-      if ((counts?.user_window ?? 0) >= limits.maxTurnsPerUserPerWindow) {
-        throw new ApiError(
-          "rate_limited",
-          "Hosted AI turn rate limit reached for this user. Try again shortly.",
-          { scope: "user", reason: "burst_limit" },
-          { "retry-after": retryAfterSec },
-        );
-      }
-      if ((counts?.ws_window ?? 0) >= limits.maxTurnsPerWorkspacePerWindow) {
-        throw new ApiError(
-          "rate_limited",
-          "Hosted AI turn rate limit reached for this workspace. Try again shortly.",
-          { scope: "workspace", reason: "burst_limit" },
-          { "retry-after": retryAfterSec },
-        );
-      }
 
       if (memberLimit !== null) {
         const refusal = batch[2]?.results[0] as

@@ -168,6 +168,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "ai.guarded_authoring": false,
       "ai.tool_search": false,
       "ai.member_credits": false,
+      "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
     });
@@ -764,6 +765,7 @@ describe("GET /api/v1/me flags payload", () => {
       "ai.guarded_authoring": false,
       "ai.tool_search": false,
       "ai.member_credits": false,
+      "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
     });

@@ -3369,6 +3369,22 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "PATCH /api/v1/ai/github-reads": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
+  // #5711: each is refused by its body (or a stale revision) after every access rule.
+  "PUT /api/v1/ai/byok": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
+  "DELETE /api/v1/ai/byok": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
+  "POST /api/v1/ai/byok/challenge": {
+    real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
+  },
+  "POST /api/v1/ai/byok/test": {
+    real: {
+      req: () => ({ path: "", body: { apiKey: 1 } }),
+      allow: code("bad_request"),
+    },
+  },
   "POST /api/v1/ai/connectors": connectorProbe(
     { name: "Probe", serverUrl: "http://example.org", authType: "none" },
     "invalid_connector_url",
@@ -4378,6 +4394,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/memory/proposals/distill", org("mcp.connect")],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
+  ["GET /api/v1/ai/byok", org("byok.remove"), [200]],
+  ["PUT /api/v1/ai/byok", org("settings.manage")],
+  ["DELETE /api/v1/ai/byok", org("byok.remove")],
+  ["POST /api/v1/ai/byok/challenge", org("byok.remove")],
+  ["POST /api/v1/ai/byok/test", org("settings.manage")],
   ["GET /api/v1/ai/pdf/:id", org("mcp.connect")],
   ["GET /api/v1/ai/connectors", org("mcp.connect"), [200]],
   ["POST /api/v1/ai/connectors", org("mcp.connect")],

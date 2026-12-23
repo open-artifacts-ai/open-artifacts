@@ -103,6 +103,8 @@ import { z } from "zod";
  * `settings.directory`: Settings > Directory tab, `/settings/directory` route,
  * Google Workspace disconnect row, and directory sync/thaw banners (Refs #4838).
  * Off by default (fail closed) until `/api/v1/directory/connect` is fixed.
+ * `ai.byok`: a workspace's own model provider key (#5711), set by owners and
+ * admins. Off, the `/api/v1/ai/byok` routes 404 (fail closed).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -197,6 +199,8 @@ export const AI_WORKSPACE_READS_FLAG = "ai.workspace_reads" as const;
 export const AI_GUARDED_AUTHORING_FLAG = "ai.guarded_authoring" as const;
 export const AI_TOOL_SEARCH_FLAG = "ai.tool_search" as const;
 export const AI_MEMBER_CREDITS_FLAG = "ai.member_credits" as const;
+/** Runtime flag key for bringing your own model provider key (#5711). */
+export const AI_BYOK_FLAG = "ai.byok" as const;
 /** Runtime flag key for OA Instance Config MCP with default @Assistant access (#5431). */
 export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
 
@@ -258,6 +262,7 @@ export const RUNTIME_FLAGS = [
   AI_GUARDED_AUTHORING_FLAG,
   AI_TOOL_SEARCH_FLAG,
   AI_MEMBER_CREDITS_FLAG,
+  AI_BYOK_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
 ] as const;
@@ -338,6 +343,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_GUARDED_AUTHORING_FLAG]: false,
   [AI_TOOL_SEARCH_FLAG]: false,
   [AI_MEMBER_CREDITS_FLAG]: false,
+  [AI_BYOK_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
 };
@@ -406,6 +412,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_GUARDED_AUTHORING_FLAG]: z.boolean().default(false),
   [AI_TOOL_SEARCH_FLAG]: z.boolean().default(false),
   [AI_MEMBER_CREDITS_FLAG]: z.boolean().default(false),
+  [AI_BYOK_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
 });
@@ -586,6 +593,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_GUARDED_AUTHORING_FLAG]: { tier: "internal" },
   [AI_TOOL_SEARCH_FLAG]: { tier: "internal" },
   [AI_MEMBER_CREDITS_FLAG]: { tier: "internal" },
+  [AI_BYOK_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
 };
