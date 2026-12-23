@@ -90,6 +90,7 @@ import {
 } from "../services/thumbs.js";
 import {
   AGENT_RUN_SCHEMA,
+  type AgentRunActor,
   type AgentRunInput,
   AgentRuns,
 } from "./agent-runs.js";
@@ -841,6 +842,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .toArray().length
       )
         sql.exec("alter table comments add column deleted_at text");
+      // #5715: what an agent run asked for, and the thread that answered it.
+      if (
+        !sql
+          .exec(
+            "select 1 from pragma_table_info('agent_runs') where name = 'expect'",
+          )
+          .toArray().length
+      ) {
+        sql.exec("alter table agent_runs add column expect text");
+        sql.exec("alter table agent_runs add column thread_id text");
+      }
       if (
         !sql
           .exec(
@@ -1643,6 +1655,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     actor: string,
     outsider = false,
     touch?: AgentTouch,
+    by?: AgentRunActor,
   ): DataDoc {
     const result = this.writeDoc(
       dataName(collection, "collection"),
@@ -1651,6 +1664,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       actorOf(actor),
       outsider,
     ).doc;
+    this.answerAgentRunsByData(by);
     this.touchWith(touch);
     return result;
   }
@@ -1686,6 +1700,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     outsider = false,
     touch?: AgentTouch,
     expected?: DataDoc,
+    by?: AgentRunActor,
   ): DataDoc {
     // Compare and merge synchronously within this actor. A missing row
     // cannot become an upsert, even if a delete raced the Assistant.
@@ -1695,6 +1710,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         fail("conflict", "The record changed. Read it again.");
     }
     const result = this.merge(collection, id, patch, actor, outsider).doc;
+    this.answerAgentRunsByData(by);
     this.touchWith(touch);
     return result;
   }
@@ -1806,6 +1822,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     id: string,
     actor: string,
     touch?: AgentTouch,
+    by?: AgentRunActor,
   ): void {
     const c = dataName(collection, "collection");
     const i = dataName(id, "id");
@@ -1836,6 +1853,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           }),
         ),
       );
+    this.answerAgentRunsByData(by);
     this.touchWith(touch);
   }
 
@@ -3377,6 +3395,28 @@ export class ArtifactRuntime extends DurableObject<Env> {
     });
   }
 
+  /** Only a comment from a verified bus session can answer a run. */
+  private answerAgentRunsByComment(threadId: string, actor: StoredActor) {
+    const identity =
+      actor.kind === "user" ? actor.agent?.identity?.identityId : undefined;
+    if (!identity) return;
+    const now = this.now();
+    this.agentRuns.expire(now);
+    this.agentRuns.reply(
+      threadId,
+      { userId: actor.ref, identityId: identity },
+      now,
+    );
+  }
+
+  /** `by` is set only for a write made by a verified bus session. */
+  private answerAgentRunsByData(by?: AgentRunActor) {
+    if (!by) return;
+    const now = this.now();
+    this.agentRuns.expire(now);
+    this.agentRuns.dataWrite(by, now);
+  }
+
   async beginAgentRun(input: AgentRunInput) {
     const runs = this.agentRuns;
     const now = this.now();
@@ -3981,7 +4021,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (t.comments[0]) this.rememberMobile(a.mobile, t.id, t.comments[0].id);
       return t;
     });
-    if (!("replayed" in out)) this.broadcastComments();
+    if (!("replayed" in out)) {
+      this.broadcastComments();
+      this.answerAgentRunsByComment(out.id, a.actor);
+    }
     return this.indexedWords(out);
   }
 
@@ -4070,7 +4113,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
       touchThread(this.sql, a.threadId, now);
       return getComment(this.sql, a.threadId, c.id) as StoredComment;
     });
-    if (!("replayed" in out)) this.broadcastComments();
+    if (!("replayed" in out)) {
+      this.broadcastComments();
+      this.answerAgentRunsByComment(a.threadId, a.actor);
+    }
     return this.indexedWords(out);
   }
 

@@ -138,6 +138,7 @@ async function linked(
   ev: Env,
   visibility: "private" | "public" = "private",
   role = false,
+  db = false,
 ) {
   const u = await owner();
   const mach = await machine("Not a public laptop name", u.userId);
@@ -180,7 +181,11 @@ async function linked(
     const r = await tool(client, "publish_artifact", {
       ...(id
         ? { id }
-        : { title: "Calculator", visibility, capabilities: { agent: true } }),
+        : {
+            title: "Calculator",
+            visibility,
+            capabilities: { agent: true, db },
+          }),
       format: "html",
       content: id ? "<p>Result</p>" : "<button>Compute</button>",
     });
@@ -198,6 +203,7 @@ async function linked(
   const reconnect = () => openDaemon(mach.token, namespace, name);
   return {
     ...u,
+    client,
     token,
     namespace,
     name,
@@ -221,6 +227,40 @@ function observeNotices() {
   resources.push(() => installDelivery(old));
   return sent;
 }
+/** Another verified session of the same person, on the same hub. */
+async function otherAgent(ev: Env, userId: string) {
+  const mach = await machine("Another laptop", userId);
+  const bus = await openDaemon(mach.token, ns("unrelated"), "Unrelated");
+  const secret = "q".repeat(11) + crypto.randomUUID().replaceAll("-", "");
+  bus.send({
+    v: 1,
+    type: "link_bind",
+    id: "other-bind",
+    agent_ref: "calculator",
+    hash: await sha256Hex(secret),
+  } as never);
+  await waitFor(bus, "link_bound");
+  const { token } = await createPat(e, userId, "other");
+  const client = await connect(token, {
+    env: ev,
+    headers: { [LINK_PROOF_HEADER]: secret },
+  });
+  resources.push(() => close(client));
+  return client;
+}
+async function call(
+  client: Awaited<ReturnType<typeof connect>>,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  const r = await tool(client, name, args);
+  expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+  return r.structuredContent as { id: string; threadId?: string };
+}
+const receipts = async (ev: Env, id: string, cookie: string) =>
+  AgentActionsSchema.parse(
+    await read(await api(app, R.agentActions(id), cookie, {}, ev)),
+  ).runs;
 let ip = 1;
 async function socket(
   ev: Env,
@@ -865,6 +905,109 @@ describe.each([false, true])("agent actions (#5034) hosted=%s", (hosted) => {
           ),
         ).toBe(false);
       }
+    },
+  );
+
+  it.each(["a new thread", "a reply in a person's thread"] as const)(
+    "completes a reply run when the target agent posts %s, and on nobody else's comment (#5715)",
+    async (where) => {
+      const u = await linked(ev);
+      const unrelated = await otherAgent(ev, u.userId);
+      const frames = await socket(ev, u.id, u.cookie);
+      const run = AgentRunSchema.parse(
+        await read(
+          await post(ev, u.id, u.cookie, { label: "Explain", expect: "reply" }),
+          201,
+        ),
+      );
+      expect(run.state).toBe("delivered");
+      // A person, that person's token over REST, and another verified agent.
+      for (const who of [u.cookie, u.token])
+        await read(
+          await api(
+            app,
+            R.comments(u.id),
+            who,
+            {
+              method: "POST",
+              body: { body: "Not the agent", anchor: { kind: "note" } },
+            },
+            ev,
+          ),
+          201,
+        );
+      const thread = (await read(
+        await api(app, R.comments(u.id), u.cookie, {}, ev),
+      )) as { threads: { id: string }[] };
+      const personThread = thread.threads[0]?.id;
+      expect(personThread).toBeTruthy();
+      await call(unrelated, "add_comment", { id: u.id, body: "Unrelated" });
+      expect((await receipts(ev, u.id, u.cookie))[0]?.state).toBe("delivered");
+      const posted = await call(u.client, "add_comment", {
+        id: u.id,
+        body: "Here is why",
+        ...(where === "a new thread" ? {} : { threadId: personThread }),
+      });
+      const threadId =
+        where === "a new thread" ? posted.threadId : personThread;
+      expect(threadId).toBeTruthy();
+      const [done] = await receipts(ev, u.id, u.cookie);
+      expect(done).toMatchObject({
+        runId: run.runId,
+        state: "completed",
+        threadId,
+      });
+      expect(done).not.toHaveProperty("newVersion");
+      await eventually(() =>
+        expect(frames).toContainEqual({ type: "agent_run", run: done }),
+      );
+    },
+  );
+
+  it.each([
+    "artifact_data_set",
+    "artifact_data_update",
+    "artifact_data_delete",
+  ] as const)(
+    "completes a data run when the target agent calls %s, and on nobody else's write (#5715)",
+    async (name) => {
+      const u = await linked(ev, "private", false, true);
+      const unrelated = await otherAgent(ev, u.userId);
+      const doc = { id: u.id, collection: "forecast", docId: "q4" };
+      // Written before the request: not an answer to it.
+      await call(u.client, "artifact_data_set", { ...doc, data: { n: 1 } });
+      const frames = await socket(ev, u.id, u.cookie);
+      const run = AgentRunSchema.parse(
+        await read(
+          await post(ev, u.id, u.cookie, { label: "Refresh", expect: "data" }),
+          201,
+        ),
+      );
+      expect(run.state).toBe("delivered");
+      for (const who of [u.cookie, u.token])
+        await read(
+          await api(
+            app,
+            R.dataDoc(u.id, "forecast", "other"),
+            who,
+            { method: "PUT", body: { n: 2 } },
+            ev,
+          ),
+        );
+      await call(unrelated, "artifact_data_set", { ...doc, data: { n: 3 } });
+      await call(u.client, "add_comment", { id: u.id, body: "Working on it" });
+      expect((await receipts(ev, u.id, u.cookie))[0]?.state).toBe("delivered");
+      await call(u.client, name, {
+        ...doc,
+        ...(name === "artifact_data_set" ? { data: { n: 4 } } : {}),
+        ...(name === "artifact_data_update" ? { patch: { n: 4 } } : {}),
+      });
+      const [done] = await receipts(ev, u.id, u.cookie);
+      expect(done).toMatchObject({ runId: run.runId, state: "completed" });
+      expect(done).not.toHaveProperty("threadId");
+      await eventually(() =>
+        expect(frames).toContainEqual({ type: "agent_run", run: done }),
+      );
     },
   );
 });

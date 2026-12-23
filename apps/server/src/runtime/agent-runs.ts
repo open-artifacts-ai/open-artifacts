@@ -1,6 +1,8 @@
 import {
   AGENT_ACTION_COOLDOWN_MS,
   AGENT_RUN_LIMIT,
+  type AgentActionRequest,
+  type AgentReceipt,
   type AgentRun,
   agentRunDone,
   newId,
@@ -12,7 +14,7 @@ create table if not exists agent_runs (
   run_id text primary key, actor text not null, version integer not null,
   created integer not null, updated integer not null, state text not null,
   owner text not null, identity_id text not null, role_id text, linked_at integer,
-  client_key text, digest text, new_version integer,
+  client_key text, digest text, new_version integer, expect text, thread_id text,
   unique (actor, client_key)
 );`;
 
@@ -30,7 +32,11 @@ export type AgentRunInput = {
   linkedAt: number | null;
   clientKey?: string;
   digest?: string;
+  expect?: AgentActionRequest["expect"];
 };
+
+/** A verified bus session and its person. Never a name. */
+export type AgentRunActor = { userId: string; identityId: string };
 
 type Row = {
   run_id: string;
@@ -45,16 +51,18 @@ type Row = {
   linked_at: number | null;
   digest: string | null;
   new_version: number | null;
+  thread_id: string | null;
 };
 
 /** Explicit allowlist for the HTTP, WebSocket and iframe projection. */
-const snapshot = (r: Row): AgentRun => ({
+const snapshot = (r: Row): AgentReceipt => ({
   runId: r.run_id,
   version: r.version,
   state: r.state,
   createdAt: new Date(r.created).toISOString(),
   updatedAt: new Date(r.updated).toISOString(),
   ...(r.new_version === null ? {} : { newVersion: r.new_version }),
+  ...(r.thread_id === null ? {} : { threadId: r.thread_id }),
 });
 
 export type AgentRunStart =
@@ -103,8 +111,8 @@ export class AgentRuns {
     }
     const row = this.sql
       .exec<Row>(
-        `insert into agent_runs (run_id,actor,version,created,updated,state,owner,identity_id,role_id,linked_at,client_key,digest)
-       values (?,?,?,?,?,'queued',?,?,?,?,?,?) returning *`,
+        `insert into agent_runs (run_id,actor,version,created,updated,state,owner,identity_id,role_id,linked_at,client_key,digest,expect)
+       values (?,?,?,?,?,'queued',?,?,?,?,?,?,?) returning *`,
         newId(),
         a.actor,
         a.version,
@@ -116,6 +124,7 @@ export class AgentRuns {
         a.linkedAt,
         a.clientKey ?? null,
         a.digest ?? null,
+        a.expect ?? null,
       )
       .one();
     return { run: snapshot(row), replayed: false };
@@ -232,11 +241,8 @@ export class AgentRuns {
     return { run: this.emit(cancelled), owner: row.owner };
   }
 
-  publish(
-    version: number,
-    publisher: { userId: string; identityId: string },
-    now: number,
-  ) {
+  /** A new version answers any request made against an earlier one. */
+  publish(version: number, publisher: AgentRunActor, now: number) {
     // Names, human publishes, holds, and an unrelated agent on the same hub
     // are never evidence that this agent answered an action.
     const rows = this.sql
@@ -248,6 +254,37 @@ export class AgentRuns {
         publisher.userId,
         publisher.identityId,
         version,
+      )
+      .toArray();
+    for (const row of rows) this.emit(row);
+  }
+
+  /** A comment answers only a request that asked for a reply. */
+  reply(threadId: string, by: AgentRunActor, now: number) {
+    this.answer("reply", threadId, by, now);
+  }
+
+  /** A data write answers only a request that asked for data. */
+  dataWrite(by: AgentRunActor, now: number) {
+    this.answer("data", null, by, now);
+  }
+
+  private answer(
+    expected: "reply" | "data",
+    threadId: string | null,
+    by: AgentRunActor,
+    now: number,
+  ) {
+    const rows = this.sql
+      .exec<Row>(
+        `update agent_runs set state='completed', thread_id=?, updated=?
+       where expect=? and owner=? and identity_id=? and created<=? and state in ('delivered','working') returning *`,
+        threadId,
+        now,
+        expected,
+        by.userId,
+        by.identityId,
+        now,
       )
       .toArray();
     for (const row of rows) this.emit(row);
