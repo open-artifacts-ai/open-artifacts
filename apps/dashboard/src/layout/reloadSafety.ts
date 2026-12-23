@@ -62,6 +62,13 @@ export type ReloadState = {
 
 const WAITING: ReloadState = { hidden: true, blocked: null };
 
+// A preloaded or outgoing viewer layer is inert: nothing in it is the user's
+// work. Other inert things can be, like an Ask note scrolled out of view.
+const onLiveLayer = (selector: string) =>
+  Array.from(document.querySelectorAll(selector)).some(
+    (el) => !el.closest(".oa-vlayer[inert]"),
+  );
+
 export function reloadState(
   client: QueryClient,
   bar: HTMLElement,
@@ -107,14 +114,10 @@ export function reloadState(
   const hidden =
     box.left < (content?.left ?? 0) || box.top < (content?.top ?? 60);
 
-  if (
-    hasPendingWrites() ||
-    client.isMutating() ||
-    document.querySelector(SAVING)
-  )
+  if (hasPendingWrites() || client.isMutating() || onLiveLayer(SAVING))
     return { hidden, blocked: "saving" };
   if (
-    document.querySelector(DRAFT) ||
+    onLiveLayer(DRAFT) ||
     hasLostPosts() ||
     (viewer?.dataset.viewerArtifact &&
       hasCommentDraft(viewer.dataset.viewerArtifact, viewerId))

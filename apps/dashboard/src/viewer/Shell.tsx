@@ -1863,6 +1863,17 @@ function Viewer({
       slidesInlineEdit.saving ||
       slideSourceMode ||
       effectiveSlideMode === "editing");
+  // #5685: `slideEditBusy` holds live version swaps off for all of Editing.
+  // Reload only waits for work that is saving or not saved.
+  const slideSaving =
+    slidesEditor.flushing ||
+    slidesInlineEdit.flushing ||
+    slidesInlineEdit.saving;
+  const slideUnsaved =
+    slidesEditor.unsaved ||
+    slidesInlineEdit.unsaved ||
+    slideObjects.unsaved ||
+    slideObjects.typing;
   const busyActive = anyEditActive || slideEditBusy;
   const busyFlushing =
     anyEditFlushingAll || slidesEditor.flushing || slidesInlineEdit.flushing;
@@ -3383,13 +3394,13 @@ function Viewer({
           data-viewer-artifact={artifact.id}
           data-reload-guard={
             anyEditSaving ||
-            slidesEditor.flushing ||
+            slideSaving ||
             designState[0].busy ||
             designUploading ||
             designCommit.status === "saving"
               ? "saving"
               : anyEditActive ||
-                  slideEditBusy ||
+                  slideUnsaved ||
                   designDirty ||
                   designImages.some((selection) => selection?.retry)
                 ? "draft"

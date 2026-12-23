@@ -4,11 +4,18 @@ import {
   type SlidesEditInput,
   type SlidesManifest,
 } from "@oa/shared";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIELD_NOTES_HTML, FIELD_NOTES_MANIFEST } from "../e2e/fieldNotesDeck";
 import type { SlideEditCommand } from "../src/viewer/bridge";
+import { SlideObjectLayer } from "../src/viewer/slides/SlideObjectLayer";
 import { useSlideObjects } from "../src/viewer/slides/useSlideObjects";
 import { useSlidesEditor } from "../src/viewer/slides/useSlidesEditor";
 import { installHarness, server } from "./harness";
@@ -417,4 +424,58 @@ describe("undo and discard on the live slide (#5257)", () => {
     await waitFor(() => expect(saves).toHaveLength(1));
     expect(html).toContain("translate: 10px");
   });
+
+  it("counts a change as unsaved until the deck holding it is saved (#5685)", async () => {
+    let textSaved = false;
+    const h = await open({ flushText: async () => textSaved });
+    expect(objects(h).unsaved).toBe(false);
+    expect(editor(h).unsaved).toBe(false);
+
+    // Held behind text that could not be saved: nothing is in the deck yet.
+    await move(h);
+    expect(objects(h).unsaved).toBe(true);
+    expect(saves).toHaveLength(0);
+
+    textSaved = true;
+    online = false;
+    await act(() => objects(h).settle());
+    await waitFor(() => expect(editor(h).error?.kind).toBe("error"));
+    expect(objects(h).unsaved).toBe(false);
+    expect(editor(h).unsaved).toBe(true);
+
+    online = true;
+    await act(async () => {
+      await editor(h).retry();
+    });
+    expect(editor(h).unsaved).toBe(false);
+  });
+
+  it("counts a waiting arrow key and typed notes as unsaved (#5685)", async () => {
+    const h = await open();
+    vi.useFakeTimers();
+    act(() => objects(h).moveBy(1, 0));
+    expect(objects(h).unsaved).toBe(true);
+    act(() => objects(h).cancel());
+    expect(objects(h).unsaved).toBe(false);
+
+    act(() => editor(h).setSlideNote("tidal", "Ask about the harbour."));
+    expect(editor(h).unsaved).toBe(true);
+    // Discard drops notes that are the only change, so nothing is left.
+    await discard(h);
+    expect(editor(h).unsaved).toBe(false);
+  });
+});
+
+it("marks a drag on the live slide, so no notice offers Reload under it (#5685)", async () => {
+  const h = await open();
+  const view = render(<SlideObjectLayer objects={objects(h)} iframe={null} />);
+  const surface = view.container.querySelector(
+    "[data-slide-objects]",
+  ) as HTMLElement;
+  expect(surface).not.toHaveAttribute("data-dragging");
+  fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 0 });
+  fireEvent.pointerMove(surface, { pointerId: 1, clientX: 40 });
+  expect(surface).toHaveAttribute("data-dragging");
+  fireEvent.pointerCancel(surface, { pointerId: 1 });
+  expect(surface).not.toHaveAttribute("data-dragging");
 });

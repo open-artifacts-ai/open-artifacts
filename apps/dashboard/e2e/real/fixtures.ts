@@ -486,3 +486,12 @@ export const artifactFrame = (page: Page) =>
 /** macOS WebKit uses Option+Tab to include buttons in keyboard traversal. */
 export const controlTabKey = (browserName: string) =>
   browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+
+/** Slides save only from a person's own browser session (dev only, auth.ts ?fresh=1). */
+export async function signInAsPerson(page: Page, email: string) {
+  const q = new URLSearchParams({ email, fresh: "1", next: "/" });
+  const res = await page.request.get(`${APP}${AUTH.devLogin}?${q}`, {
+    maxRedirects: 0,
+  });
+  expect(res.status(), await res.text()).toBe(302);
+}

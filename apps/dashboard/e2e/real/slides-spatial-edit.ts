@@ -1,14 +1,21 @@
 // #5257 against a real server and the real content origin: the object overlay,
 // the versioned save, and pictures drawn from the published deck. Runs on a
 // self-hosted and a hosted install (e2e/hosted/slides-spatial-edit.spec.ts).
-import { AUTH, R } from "@oa/shared";
+import { R } from "@oa/shared";
 import type { Page } from "@playwright/test";
 import {
   BOX_STYLE,
   FIELD_NOTES_HTML,
   FIELD_NOTES_MANIFEST,
 } from "../fieldNotesDeck";
-import { APP, expect, freshEmail, loginAs, test } from "./fixtures";
+import {
+  APP,
+  expect,
+  freshEmail,
+  loginAs,
+  signInAsPerson,
+  test,
+} from "./fixtures";
 import { publishSlides } from "./publishSlides";
 
 const auth = (pat: string) => ({
@@ -62,15 +69,6 @@ async function stored(pat: string, id: string) {
     manifest: manifest as typeof FIELD_NOTES_MANIFEST,
     notes: (notes as { notes: Record<string, string> }).notes,
   };
-}
-
-/** Slides save only from a person's own browser session (dev only, auth.ts ?fresh=1). */
-async function signInAsPerson(page: Page, email: string) {
-  const q = new URLSearchParams({ email, fresh: "1", next: "/" });
-  const res = await page.request.get(`${APP}${AUTH.devLogin}?${q}`, {
-    maxRedirects: 0,
-  });
-  expect(res.status(), await res.text()).toBe(302);
 }
 
 const tools = (page: Page) =>

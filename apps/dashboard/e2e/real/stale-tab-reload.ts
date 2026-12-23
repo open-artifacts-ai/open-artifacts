@@ -5,11 +5,11 @@ import {
   INLINE_EDIT_FLAG,
   R,
   type RuntimeFlags,
-  SLIDES_MANUAL_EDIT_FLAG,
   STALE_TAB_RELOAD_FLAG,
 } from "@oa/shared";
 import type { Page } from "@playwright/test";
-import { expect, publishViaApi, test } from "./fixtures";
+import { FIELD_NOTES_HTML, FIELD_NOTES_MANIFEST } from "../fieldNotesDeck";
+import { expect, publishViaApi, signInAsPerson, test } from "./fixtures";
 import { mcpWithToken } from "./mcp-client";
 
 const hosted = process.env.OA_E2E_HOSTED === "1";
@@ -151,6 +151,76 @@ test("a real editor chunk 404 leaves Reload usable, a working source editor bloc
   await expect(update(page)).toContainText(
     "Finish your edits before reloading.",
   );
+});
+
+test("an untouched Slides deck in Editing leaves Reload usable, unsaved slide work holds it", async ({
+  page,
+  member,
+}) => {
+  await rollout(page);
+  const { id } = await publishViaApi(member.pat, {
+    title: "Field notes",
+    format: "slides",
+    entry: "index.html",
+    files: {
+      "index.html": FIELD_NOTES_HTML,
+      "slides.json": JSON.stringify(FIELD_NOTES_MANIFEST),
+    },
+  });
+  await signInAsPerson(page, member.email);
+  await page.goto(`/a/${id}`);
+  const tools = page.getByRole("toolbar", { name: "Slide objects" });
+  await expect(tools).toBeVisible();
+  await expect(reload(page)).toBeEnabled();
+
+  // A change on its way to the server, then one the server refused.
+  let refuse!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    refuse = resolve;
+  });
+  await page.route(
+    `**${R.slidesEdit(id)}`,
+    async (route) => {
+      await gate;
+      await route.fulfill({ status: 500, json: { error: "unavailable" } });
+    },
+    { times: 1 },
+  );
+  try {
+    await tools.getByRole("button", { name: "Insert shape" }).click();
+    await page.getByRole("button", { name: "Rectangle" }).click();
+    await expect(update(page)).toContainText("Waiting for changes to save.");
+    await expect(reload(page)).toBeDisabled();
+  } finally {
+    refuse();
+  }
+  await expect(update(page)).toContainText(
+    "Finish your edits before reloading.",
+  );
+  await expect(reload(page)).toBeDisabled();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(reload(page)).toBeEnabled();
+
+  // Text being typed on the slide itself.
+  const title = page.frameLocator("iframe.oa-vframe").locator("h1");
+  const box = await title.boundingBox();
+  if (!box) throw new Error("no title");
+  // The object layer lies over the frame, so this is a point, not a locator.
+  await page.mouse.dblclick(box.x + 30, box.y + box.height / 4);
+  await expect(tools).toContainText("Editing text");
+  // The notice stays out of the way while the slide has the keyboard.
+  await expect(update(page)).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Tidal notes");
+  await tools.getByRole("button", { name: "Done" }).click();
+  await expect(reload(page)).toBeEnabled();
+
+  // And what was typed is what a reload brings back.
+  await Promise.all([
+    page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame()),
+    reload(page).click(),
+  ]);
+  await expect(title).toHaveText("Tidal notes");
 });
 
 test("an active Ask keeps focus and its undo window blocks Reload", async ({
@@ -405,8 +475,7 @@ for (const width of [1280, 390]) {
           }),
         },
       });
-      // The plain viewer: a deck open in Editing holds Reload back.
-      await rollout(page, true, { [SLIDES_MANUAL_EDIT_FLAG]: false });
+      await rollout(page);
       await page.goto(`/a/${id}`);
       const controls = page.locator("nav.oa-slide-controls");
       const present = controls.getByRole("button", {

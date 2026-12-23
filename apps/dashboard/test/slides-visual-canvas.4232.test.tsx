@@ -7,6 +7,7 @@ import {
   type SlidesManifest,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
+import { QueryClient } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -16,6 +17,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reloadState } from "../src/layout/reloadSafety";
 import { SlidesVisualCanvas } from "../src/viewer/slides/SlidesVisualCanvas";
 import {
   addCanvasShapeElementInDeck,
@@ -697,7 +699,7 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
 
     // Switch mode pill to Viewing -> visual canvas and tools disappear completely
     const viewer = document.querySelector(".oa-viewer");
-    expect(viewer).toHaveAttribute("data-reload-guard", "draft");
+    expect(viewer).not.toHaveAttribute("data-reload-guard");
     const modePill = screen.getByRole("button", {
       name: "Slide mode: Editing",
     });
@@ -708,6 +710,85 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     );
     expect(document.querySelector("[data-slides-canvas-tools]")).toBeNull();
     expect(viewer).not.toHaveAttribute("data-reload-guard");
+  });
+
+  it("lets an untouched deck in Editing reload, and holds it for each unsaved edit (#5685)", async () => {
+    let answer: (res: Response | undefined) => void = () => {};
+    let held: Promise<Response | undefined> | undefined;
+    const { savedPayloads } = setupSlidesCanvasMock({ onSave: () => held });
+    mount(`/a/${SLIDE_DECK_ID}`);
+    const title = await waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>(
+          '[data-canvas-el-label="Title box"]',
+        );
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      },
+      { timeout: FIRST_LOAD_MS },
+    );
+    const viewer = document.querySelector(".oa-viewer") as HTMLElement;
+    const blockedBy = () =>
+      reloadState(new QueryClient(), document.createElement("section"), "me");
+    expect(
+      screen.getByRole("button", { name: "Slide mode: Editing" }),
+    ).toBeInTheDocument();
+    expect(viewer).not.toHaveAttribute("data-reload-guard");
+    expect(blockedBy().blocked).toBeNull();
+
+    // Words being typed on the canvas are nowhere else yet.
+    fireEvent.doubleClick(title);
+    const box = await screen.findByRole("textbox", { name: "Edit Title box" });
+    expect(box.closest("[data-reload-guard]")).toHaveAttribute(
+      "data-reload-guard",
+      "draft",
+    );
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(blockedBy().blocked).toBeNull();
+
+    // A save on its way holds as "saving"; one that failed stays a draft.
+    held = new Promise((resolve) => {
+      answer = resolve;
+    });
+    fireEvent.click(
+      document.querySelector("[data-slides-add-text]") as HTMLElement,
+    );
+    await waitFor(() => expect(savedPayloads).toHaveLength(1));
+    expect(viewer).toHaveAttribute("data-reload-guard", "saving");
+    await act(async () => {
+      answer(HttpResponse.json({ error: "nope" }, { status: 500 }));
+    });
+    await waitFor(() =>
+      expect(viewer).toHaveAttribute("data-reload-guard", "draft"),
+    );
+    expect(blockedBy().blocked).toBe("draft");
+  });
+
+  it("holds reload while typed speaker notes wait to save (#5685)", async () => {
+    const { savedPayloads } = setupSlidesCanvasMock({});
+    mount(`/a/${SLIDE_DECK_ID}`);
+    const viewer = await waitFor(
+      () => {
+        expect(
+          document.querySelector("[data-slides-visual-canvas]"),
+        ).not.toBeNull();
+        return document.querySelector(".oa-viewer") as HTMLElement;
+      },
+      { timeout: FIRST_LOAD_MS },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Notes/ }));
+    const notes = await screen.findByRole("textbox", {
+      name: "Speaker notes for slide 1",
+    });
+    await waitFor(() => expect(notes).toBeEnabled());
+    expect(viewer).not.toHaveAttribute("data-reload-guard");
+
+    fireEvent.change(notes, { target: { value: "Slow down here." } });
+    expect(viewer).toHaveAttribute("data-reload-guard", "draft");
+    await waitFor(() => expect(savedPayloads).toHaveLength(1));
+    await waitFor(() =>
+      expect(viewer).not.toHaveAttribute("data-reload-guard"),
+    );
   });
 
   it("editor uses + Text, + Shape, Color, Delete, Ask Agent element anchor chip, and silent auto-save (never shows Saving.../Saved)", async () => {

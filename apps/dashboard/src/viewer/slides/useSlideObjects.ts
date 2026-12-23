@@ -104,10 +104,19 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
   const held = useRef<(() => boolean)[]>([]);
   /** Goes up when the slide the waiting changes were made on is gone. */
   const era = useRef(0);
+  /** #5685: changes shown on the slide that the deck does not hold yet. */
+  const saving = useRef(0);
+  const [unsaved, setUnsaved] = useState(false);
+  const syncUnsaved = useCallback(() => {
+    setUnsaved(
+      saving.current > 0 || held.current.length > 0 || nudge.current !== null,
+    );
+  }, []);
   const dropHeld = useCallback(() => {
     era.current += 1;
     held.current = [];
-  }, []);
+    syncUnsaved();
+  }, [syncUnsaved]);
   const beforeTyping = useRef<Snapshot | null>(null);
   const reselect = useRef<{ index: number; elId: string } | null>(null);
   const nudge = useRef<{
@@ -222,8 +231,10 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       opts.current.enabled && opts.current.synced && !opts.current.locked;
     if (!ready() || !(await opts.current.flushText()) || !ready()) return false;
     // One that cannot be placed reloads the slide: the rest went with it.
-    return held.current.splice(0).every((write) => write());
-  }, []);
+    const done = held.current.splice(0).every((write) => write());
+    syncUnsaved();
+    return done;
+  }, [syncUnsaved]);
 
   /**
    * Save what the frame answers. It joins the queue before the answer is in, so
@@ -238,6 +249,8 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       ) => SlideObjectChange,
     ): Promise<boolean> => {
       const made = era.current;
+      saving.current += 1;
+      syncUnsaved();
       const run = queue.current.then(async () => {
         const a = await answer;
         if (era.current !== made) return false;
@@ -273,10 +286,15 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
         held.current.push(write);
         return drain();
       });
-      queue.current = run.catch(() => {});
+      queue.current = run
+        .catch(() => {})
+        .then(() => {
+          saving.current -= 1;
+          syncUnsaved();
+        });
       return run;
     },
-    [closeTyping, remember, drain, take],
+    [closeTyping, remember, drain, take, syncUnsaved],
   );
   // The text, or a failed save, went through after all: what waited can follow.
   const { deckHtml } = o.editor;
@@ -290,8 +308,9 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
   const cancel = useCallback(() => {
     clearTimeout(nudge.current?.timer);
     nudge.current = null;
+    syncUnsaved();
     opts.current.send({ type: "slideEdit.cancel" });
-  }, []);
+  }, [syncUnsaved]);
   const commit = useCallback((): Promise<boolean> => {
     if (!canEditRef.current) {
       cancel();
@@ -369,8 +388,9 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
         ...next,
         timer: setTimeout(() => void commit(), NUDGE_REST_MS),
       };
+      syncUnsaved();
     },
-    [preview, commit],
+    [preview, commit, syncUnsaved],
   );
   const insert = useCallback(
     async (kind: SlideInsertKind) => {
@@ -541,6 +561,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       state: live ? state : null,
       selected,
       typing,
+      unsaved,
       canEdit,
       busy,
       notice,
@@ -565,6 +586,7 @@ export function useSlideObjects(o: UseSlideObjectsOptions) {
       state,
       selected,
       typing,
+      unsaved,
       canEdit,
       busy,
       notice,
