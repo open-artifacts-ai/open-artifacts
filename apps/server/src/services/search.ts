@@ -27,7 +27,6 @@ import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import type { MemoryCredential } from "../mcp/memory-auth.js";
 import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
@@ -41,6 +40,7 @@ import {
   folderSubtreeSql,
   pageOpeningSql,
   pageVectorSql,
+  type SearchCredential,
   searchSlice,
   seedPageSearch,
   stillReadable,
@@ -700,7 +700,7 @@ export async function search(
     folderSpaceId?: string;
     excludeMemory?: boolean;
     /** The connection's credential, read again before fused results go out. */
-    credential?: MemoryCredential;
+    credential?: SearchCredential;
   },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")

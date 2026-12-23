@@ -1,5 +1,6 @@
 import { and, eq, type SQL, sql } from "drizzle-orm";
-import type { Caller } from "../auth/authz.js";
+import { type Caller, callerOf, capOfCaller } from "../auth/authz.js";
+import { isSessionRevoked } from "../auth/session.js";
 import { artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -21,6 +22,7 @@ import {
   pauseIfAllowance,
   reserveLibraryQuery,
 } from "../services/library-search.js";
+import { getUser, getUserWithEpoch } from "../services/users.js";
 import { listFilterSql } from "./authz-sql.js";
 import { pageDb } from "./db.js";
 import {
@@ -107,8 +109,11 @@ export async function semanticPages<T extends { vector: string | null }>(
     const at = (r: T) => rank.get(r.vector ?? "") ?? rank.size;
     return (await resolve([...rank.keys()])).sort((a, b) => at(a) - at(b));
   };
+  const pending = run();
+  // A call that finishes after the deadline has nothing awaiting it.
+  pending.catch(() => undefined);
   try {
-    const found = await Promise.race([run(), deadline]);
+    const found = await Promise.race([pending, deadline]);
     outcome = "ok";
     return found;
   } catch (e) {
@@ -130,6 +135,14 @@ export async function semanticPages<T extends { vector: string | null }>(
   }
 }
 
+/** Live credential proof carried into `stillReadable()` after remote calls. */
+export type SearchCredential =
+  | MemoryCredential
+  | { kind: "rest_pat"; tokenId: string }
+  | { kind: "rest_session"; sid: string; sessionEpoch: number };
+
+const unauthorized = () => new ApiError("unauthorized", "Login required");
+
 /**
  * Which of these pages the caller may open right now. Search by meaning waits
  * on two remote calls, so the member, the credential and each page's access
@@ -140,19 +153,49 @@ export async function stillReadable(
   env: Env,
   was: Caller,
   ids: string[],
-  opts: { excludeMemory?: boolean; credential?: MemoryCredential },
+  opts: { excludeMemory?: boolean; credential?: SearchCredential },
 ): Promise<Set<string>> {
   if (was.kind !== "user") return new Set();
   const { credential } = opts;
   const allow = { allowWorkspace: true };
-  const who = credential
-    ? callerFromFresh(
-        was,
-        await verifyMemoryReadCredential(env, was.user.id, credential, allow),
+  let who: Caller | null;
+  let guard: SQL | undefined;
+  if (credential?.kind === "rest_pat") {
+    const [fresh, tok] = await Promise.all([
+      getUser(env, was.user.id),
+      env.DB.prepare(
+        "select 1 as ok from tokens where id = ?1 and user_id = ?2 and revoked_at is null and scope <> 'stream'",
       )
-    : await callerNow(env, was);
-  if (who?.kind !== "user")
-    throw new ApiError("unauthorized", "Login required");
+        .bind(credential.tokenId, was.user.id)
+        .first<{ ok: number }>(),
+    ]);
+    if (!fresh || !tok || capOfCaller(callerOf(fresh)) === "restricted")
+      throw unauthorized();
+    who = callerFromFresh(was, fresh);
+    guard = sql`exists (select 1 from tokens tok where tok.id = ${credential.tokenId} and tok.user_id = ${was.user.id} and tok.revoked_at is null and tok.scope <> 'stream')
+      and exists (select 1 from users ur where ur.id = ${was.user.id} and ur.status = 'active' and not (ur.restricted_manual <> 0 or ur.restricted_sync <> 0))`;
+  } else if (credential?.kind === "rest_session") {
+    const [row, revoked] = await Promise.all([
+      getUserWithEpoch(env, was.user.id, { cookie: true }),
+      isSessionRevoked(env, credential.sid),
+    ]);
+    if (!row || revoked || row.sessionEpoch !== credential.sessionEpoch)
+      throw unauthorized();
+    who = callerFromFresh(was, row.user);
+    guard = sql`exists (select 1 from users us where us.id = ${was.user.id} and us.status = 'active' and us.session_epoch = ${credential.sessionEpoch})
+      and not exists (select 1 from revoked_sessions rs where rs.sid = ${credential.sid})`;
+  } else if (credential) {
+    who = callerFromFresh(
+      was,
+      await verifyMemoryReadCredential(env, was.user.id, credential, allow),
+    );
+    guard = sqlFromGuard(
+      memoryReadCredentialGuardSql(env, was.user.id, credential, allow),
+    );
+  } else {
+    who = await callerNow(env, was);
+  }
+  if (who?.kind !== "user") throw unauthorized();
   if (!ids.length) return new Set();
   const rows = await pageDb(env)
     .select({ id: artifacts.id })
@@ -166,11 +209,7 @@ export async function stillReadable(
         listFilterSql(who, "all"),
         opts.excludeMemory ? notSealedPageSql() : undefined,
         sameUserSql(who),
-        credential
-          ? sqlFromGuard(
-              memoryReadCredentialGuardSql(env, who.user.id, credential, allow),
-            )
-          : undefined,
+        guard,
       ),
     );
   return new Set(rows.map((r) => r.id));

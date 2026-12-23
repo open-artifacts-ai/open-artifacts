@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env.js";
 import { drainRecallDeletes } from "../src/page-reads/index.js";
 import { purgeNow, softDelete, undelete } from "../src/services/artifacts.js";
+import { RECALL_PAUSE_KEY } from "../src/services/user-word-recall.js";
 import { deferred, runIndex } from "./helpers.js";
 import {
   counter,
@@ -156,6 +157,23 @@ it("an import waits behind edits until its page was indexed once", async () => {
   expect(lib.ai.calls).toEqual([]);
 });
 
+it("a page whose creator was erased is settled once, not claimed forever", async () => {
+  const lib = library();
+  const id = await page(owner, RECIPE);
+  const set = (sql: string) =>
+    E.DB.prepare(`update users set ${sql} where id=?`).bind(owner.userId).run();
+  const now = Date.now();
+  await set("erase_claimed_at=1");
+  await indexLibrary(lib.e, now);
+  expect(await stateOf(id)).toMatchObject({ indexed_seq: 0 });
+  await set("erased_at=1");
+  await indexLibrary(lib.e, now + 11 * 60_000);
+  const state = await stateOf(id);
+  expect(state?.indexed_seq).toBe(state?.source_seq);
+  expect(lib.ai.calls).toEqual([]);
+  expect(vectorsOf(lib.index, id)).toEqual([]);
+});
+
 describe("removal", () => {
   it("trash removes the vector, restore makes a new one", async () => {
     const lib = library();
@@ -242,8 +260,8 @@ describe("quota", () => {
     const id = await page(owner, RECIPE);
     await E.DB.batch([
       E.DB.prepare(
-        "insert into settings(key,value) values('recall:paused_until','99999999999999')",
-      ),
+        "insert into settings(key,value) values(?,'99999999999999')",
+      ).bind(RECALL_PAUSE_KEY),
       E.DB.prepare(
         "insert into counters(key,n,day) values('recall:embeddings',512,?)",
       ).bind(new Date().toISOString().slice(0, 10)),
@@ -253,7 +271,7 @@ describe("quota", () => {
     expect(await counter("recall:embeddings")).toBe(512);
   });
 
-  it("a page the model refuses backs off and does not block the others", async () => {
+  it("a page the model refuses backs off, stops after MAX_ATTEMPTS, and does not block the others", async () => {
     const lib = library();
     const bad = await page(owner, { ...RECIPE, title: "Poison" });
     const good = await page(owner, { ...RECIPE, title: "Fine" });
@@ -265,6 +283,69 @@ describe("quota", () => {
     expect(vectorsOf(lib.index, good)).toHaveLength(1);
     expect(vectorsOf(lib.index, bad)).toEqual([]);
     expect(await stateOf(bad)).toMatchObject({ attempts: 2 });
+    // Attempt 3 hits MAX_ATTEMPTS and parks the row (indexed_seq === source_seq).
+    await indexLibrary(lib.e, now + 32 * 60_000);
+    const parked = await stateOf(bad);
+    expect(parked).toMatchObject({ attempts: 3 });
+    expect(parked?.indexed_seq).toBe(parked?.source_seq);
+    const calls = lib.ai.calls.length;
+    await indexLibrary(lib.e, now + 2 * 60 * 60_000);
+    expect(lib.ai.calls).toHaveLength(calls);
+  });
+
+  it("caps isolated retries per tick and coalesces writes across retry pages", async () => {
+    const lib = library(undefined, { PLAN: "free" });
+    const retryIds: string[] = [];
+    for (let i = 0; i < 8; i++)
+      retryIds.push(await page(owner, { ...RECIPE, title: `Retry ${i}` }));
+    // Put all 8 pages in retry state (attempts = 1, due now).
+    lib.ai.failWhen = () => true;
+    const now = Date.now();
+    await indexLibrary(lib.e, now);
+    for (const id of retryIds)
+      expect(await stateOf(id)).toMatchObject({ attempts: 1 });
+    lib.ai.failWhen = () => false;
+    lib.ai.calls.length = 0;
+    lib.index.upserts.length = 0;
+    let statements = 0;
+    const countedDb = new Proxy(E.DB, {
+      get(db, key) {
+        const v = Reflect.get(db, key);
+        if (key === "prepare") {
+          return (query: string) => {
+            statements++;
+            return db.prepare(query);
+          };
+        }
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    });
+    await indexLibrary({ ...lib.e, DB: countedDb }, now + 11 * 60_000);
+    // At most 4 isolated single-page retries run per tick, coalesced into 1 upsert.
+    expect(lib.ai.calls).toHaveLength(4);
+    expect(lib.index.upserts).toHaveLength(1);
+    expect(lib.index.upserts[0]).toHaveLength(4);
+    expect(statements).toBeLessThan(50);
+  });
+
+  it("a small remaining bulk budget does not throttle priority-0 edits", async () => {
+    const lib = library(undefined, { LIBRARY_DAILY_LIMIT: "6" });
+    // Enable trigger tracking first so newly created pages are priority-0 edits.
+    await indexLibrary(lib.e);
+    const today = new Date().toISOString().slice(0, 10);
+    await E.DB.prepare(
+      "insert into counters(key,n,day) values('lib:embed:bulk',4,?)",
+    )
+      .bind(today)
+      .run();
+    const edits: string[] = [];
+    for (let i = 0; i < 3; i++)
+      edits.push(await page(owner, { ...RECIPE, title: `Edit ${i}` }));
+    await indexLibrary(lib.e);
+    for (const id of edits) {
+      expect(await stateOf(id)).toMatchObject({ priority: 0 });
+      expect(vectorsOf(lib.index, id)).toHaveLength(1);
+    }
   });
 
   it("an index that refuses writes pauses the Library and leaves nothing behind", async () => {

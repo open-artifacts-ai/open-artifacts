@@ -419,6 +419,7 @@ export { indexLibrary } from "./library-index.js";
 export {
   pageOpeningSql,
   pageVectorSql,
+  type SearchCredential,
   stillReadable,
 } from "./library-lookup.js";
 export {

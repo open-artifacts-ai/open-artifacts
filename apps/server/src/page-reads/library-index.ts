@@ -59,6 +59,9 @@ const CHECK_AGAIN_MS = 60 * 60 * 1000;
 /** A claimed page is not taken again for this long, whatever became of the run. */
 const CLAIM_MS = 10 * 60 * 1000;
 const MAX_BACKOFF_MS = 24 * 60 * 60 * 1000;
+const MAX_ATTEMPTS = 3;
+/** Cap isolated single-page retries per tick to stay under the free-tier SQL cap. */
+const MAX_ISOLATED_RETRIES = 4;
 const WRITE_PAUSE_MS = 15 * 60 * 1000;
 /** 64 pages every 2 minutes on Workers Paid: 1,000 pages in about 32 minutes. */
 const BATCHES = { free: 1, paid: 4 } as const;
@@ -97,7 +100,8 @@ type SourceRow = VersionFormatStorage & {
   indexFailed: number | null;
   body: string | null;
   eligible: number;
-  ownerLive: number;
+  /** Of the page's owner; null: no such person. */
+  owner: "live" | "erasing" | "erased" | null;
   removing: number;
 };
 type Ready = SourceRow & { summary: string; newHash: string };
@@ -139,7 +143,9 @@ async function claimDue(
             v.text_indexed as textIndexed, v.index_failed as indexFailed,
             substr(f.body,1,${INDEX_INPUT_BYTES}) as body,
             (${ELIGIBLE("a")}) as eligible,
-            exists (select 1 from users u where u.id=a.owner_id and ${OWNER_LIVE}) as ownerLive,
+            (select case when u.erased_at is not null then 'erased'
+                when u.erase_claimed_at is not null then 'erasing' else 'live' end
+               from users u where u.id=a.owner_id) as owner,
             (s.active_id is not null and not ${KEPT("s.active_id")}) as removing
        from library_search_state s
        join artifacts a on a.id=s.artifact_id
@@ -226,20 +232,36 @@ async function retryLater(
   rows: { id: string; seq: number; attempts: number }[],
   now: number,
 ) {
+  for (const r of rows)
+    if (r.attempts + 1 >= MAX_ATTEMPTS)
+      logWarn("library_page_dropped", undefined, {
+        artifactId: r.id,
+        attempts: r.attempts + 1,
+      });
   await env.DB.prepare(
-    `update library_search_state as t set attempts=t.attempts+1, due_at=i.value->>'$.due'
+    `update library_search_state as t set attempts=t.attempts+1,
+       due_at=i.value->>'$.due',
+       indexed_seq=case when i.value->>'$.done' then t.source_seq else t.indexed_seq end
      from json_each(?1) i
      where t.artifact_id=i.value->>'$.id' and t.source_seq=i.value->>'$.seq'`,
   )
     .bind(
       JSON.stringify(
-        rows.map((r) => ({
-          id: r.id,
-          seq: r.seq,
-          due:
-            now +
-            Math.min(CLAIM_MS * 2 ** Math.min(r.attempts, 10), MAX_BACKOFF_MS),
-        })),
+        rows.map((r) => {
+          const done = r.attempts + 1 >= MAX_ATTEMPTS;
+          return {
+            id: r.id,
+            seq: r.seq,
+            done,
+            due: done
+              ? now
+              : now +
+                Math.min(
+                  CLAIM_MS * 2 ** Math.min(r.attempts, 10),
+                  MAX_BACKOFF_MS,
+                ),
+          };
+        }),
       ),
     )
     .run();
@@ -267,7 +289,11 @@ async function prepare(
         if (
           !row.eligible ||
           (format !== null && !FORMATS.has(format)) ||
-          row.indexFailed === 1
+          row.indexFailed === 1 ||
+          // A shared page outlives its erased creator, but a vector is on record
+          // under its owner: the page stays in keyword search only.
+          row.owner === null ||
+          row.owner === "erased"
         ) {
           retire.push({ id: row.id, seq: row.seq, done: true });
           return;
@@ -275,7 +301,8 @@ async function prepare(
         // The body in the search table is not this version's yet, or the owner
         // is being erased. The trigger makes the page due again when its text
         // lands or its owner changes; until then it only waits.
-        if (format === null || row.textIndexed !== 1 || !row.ownerLive) return;
+        if (format === null || row.textIndexed !== 1 || row.owner !== "live")
+          return;
         const summary = pageSummary({
           title: row.title,
           description: row.description,
@@ -542,23 +569,40 @@ export async function indexLibrary(env: Env, now = Date.now()): Promise<void> {
     );
     let bulk = limits.bulk - (usage.bulk ?? 0);
     let written = 0;
+    let retriesLeft = MAX_ISOLATED_RETRIES;
     for (let n = 0; n < BATCHES[workerPlanOf(env)]; n++) {
       const size = docs > 0 ? Math.min(BATCH, docs) : BATCH;
-      const rows = await claimDue(
+      // When bulk is smaller than the batch size, fill with edits first so a
+      // small remaining import budget never throttles priority-0 edits.
+      let rows = await claimDue(
         env,
         now,
-        // A batch that may hold imports never exceeds what is left for them.
-        bulk > 0 ? Math.min(size, bulk) : size,
-        docs <= 0 ? -1 : bulk <= 0 ? 0 : 1,
+        size,
+        docs <= 0 ? -1 : bulk <= 0 || bulk < size ? 0 : 1,
       );
+      if (docs > 0 && bulk > 0 && bulk < size && rows.length < size) {
+        const extra = await claimDue(
+          env,
+          now,
+          Math.min(size - rows.length, bulk),
+          1,
+        );
+        rows = [...rows, ...extra];
+      }
       if (!rows.length) break;
       const ready = await prepare(env, rows, now);
       const fit = docs > 0 ? ready : [];
-      // A page that failed before goes alone, so it cannot fail others.
-      const groups = [
-        fit.filter((r) => r.attempts === 0),
-        ...fit.filter((r) => r.attempts > 0).map((r) => [r]),
-      ].filter((g) => g.length);
+      // A page that failed before goes alone, so it cannot fail others, capped
+      // per tick so retries cannot fan out past the free-tier statement limit.
+      const fresh = fit.filter((r) => r.attempts === 0);
+      const retries = fit.filter((r) => r.attempts > 0).slice(0, retriesLeft);
+      retriesLeft -= retries.length;
+      const groups = [fresh, ...retries.map((r) => [r])].filter(
+        (g) => g.length,
+      );
+      let paused = false;
+      const toWrite: (Ready & { values: number[] })[] = [];
+      const toRetry: Ready[] = [];
       for (const group of groups) {
         const imports = group.filter((r) => r.priority === 1).length;
         docs -= group.length;
@@ -572,25 +616,36 @@ export async function indexLibrary(env: Env, now = Date.now()): Promise<void> {
             now,
           );
         } catch (e) {
-          if (e instanceof LibraryPaused) return;
+          if (e instanceof LibraryPaused) {
+            paused = true;
+            break;
+          }
           logWarn("library_embed_failed", e, { pages: group.length });
-          if (await pauseIfAllowance(env, e, now)) return;
-          await retryLater(env, group, now);
+          if (await pauseIfAllowance(env, e, now)) {
+            paused = true;
+            break;
+          }
+          toRetry.push(...group);
           continue;
         }
+        for (let i = 0; i < group.length; i++)
+          toWrite.push({
+            ...(group[i] as Ready),
+            values: vectors[i] as number[],
+          });
+      }
+      if (toRetry.length) await retryLater(env, toRetry, now);
+      if (toWrite.length) {
         try {
-          await writeLibraryVectors(
-            env,
-            index,
-            group.map((r, i) => ({ ...r, values: vectors[i] as number[] })),
-          );
-          written += group.length;
+          await writeLibraryVectors(env, index, toWrite);
+          written += toWrite.length;
         } catch (e) {
-          logWarn("library_write_failed", e, { pages: group.length });
+          logWarn("library_write_failed", e, { pages: toWrite.length });
           await pauseLibrary(env, now + WRITE_PAUSE_MS);
           return;
         }
       }
+      if (paused) return;
     }
     if (written) logInfo("library_indexed", { pages: written });
   } catch (e) {

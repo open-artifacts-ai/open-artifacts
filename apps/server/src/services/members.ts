@@ -1261,6 +1261,8 @@ const ERASE_WIPES = [
   `delete from bus_send_keys where user_id = ?1`,
   `delete from desktop_auth_codes where user_id = ?1`,
   `delete from reserved_artifacts where user_id = ?1`,
+  // #5705: the order of their recent Library searches (page IDs only).
+  `delete from library_search_cursors where user_id = ?1`,
   // #1218: the words they gave for forgetting a memory item (the users row
   // stays, so the cascade never fires), plus memory metadata and proposals.
   `delete from memory_forgets where user_id = ?1`,

@@ -117,7 +117,7 @@ export async function resetLibrary() {
       "delete from library_search_cursors",
       "delete from user_word_vector_deletes",
       "delete from recall_vectors",
-      "delete from settings where key like 'library:%' or key like 'recall:%'",
+      "delete from settings where key like 'library:%' or key like 'recall:%' or key='user_words_embed_paused_until'",
       "delete from counters where key like 'lib:%' or key like 'recall:%'",
     ].map((q) => env.DB.prepare(q)),
   );

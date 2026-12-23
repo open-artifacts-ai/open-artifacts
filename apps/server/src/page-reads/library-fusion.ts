@@ -180,11 +180,15 @@ async function librarySlice<T extends Row>(
       .map((r, i) => ({ r, at: i + 1 }))
       .filter(({ r }) => r.a.id !== text);
     const shown = [{ r: pinned, at: 0 }, ...rest].slice(0, limit);
-    const at = shown.at(-1)?.at ?? 0;
+    let at = shown.at(-1)?.at ?? 0;
+    // Advance past the pinned item if it sits at `at` (e.g. offset 0 when
+    // limit === 1, or offset 1 when `list[1]` is the pinned page).
+    while (at < list.length && list[at]?.a.id === text) at++;
+    const hasMore = list.slice(at).some((r) => r.a.id !== text);
     return {
       rows: shown,
       start: 0,
-      next: list.length > at ? at : null,
+      next: hasMore ? at : null,
       cursor: encodeOffset,
     };
   }

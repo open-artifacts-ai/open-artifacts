@@ -1,12 +1,15 @@
 import { env } from "cloudflare:workers";
-import { newId } from "@oa/shared";
+import { newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import { createPat } from "../src/auth/pat.js";
+import { revokeSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import { softDelete } from "../src/services/artifacts.js";
 import { search } from "../src/services/search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
-import { deferred } from "./helpers.js";
+import { api, deferred, login } from "./helpers.js";
 import {
   counter,
   ids,
@@ -216,33 +219,215 @@ describe("access", () => {
       .run();
     expect(ids(await searchPage(e, owner, QUERY))).toEqual([]);
   });
+
+  it("refuses REST search with 401 when a PAT is revoked mid-flight", async () => {
+    const { e, ai, recipe } = await indexed();
+    const { id: tokenId, token } = await createPat(E, owner.userId, "rest-pat");
+    const app = createApp();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+    const running = app.request(
+      `http://localhost${R.search}?q=${encodeURIComponent(QUERY)}`,
+      { headers: { authorization: `Bearer ${token}` } },
+      e,
+    );
+    await entered.promise;
+    await E.DB.prepare("update tokens set revoked_at=1 where id=?")
+      .bind(tokenId)
+      .run();
+    release.resolve();
+    const res = await running;
+    expect(res.status).toBe(401);
+    expect(await res.text()).not.toContain(recipe);
+  });
+
+  it("allows a read-only guest PAT on REST search, and refuses if restricted mid-flight", async () => {
+    const { e, ai, recipe } = await indexed();
+    const guest = await login(`lib-guest-${newId()}@example.org`, "guest");
+    await putShare(E, owner.member, recipe, {
+      email: (
+        await E.DB.prepare("select email from users where id=?")
+          .bind(guest.userId)
+          .first<{ email: string }>()
+      )?.email as string,
+      role: "viewer",
+    });
+    const { token } = await createPat(E, guest.userId, "guest-ro", "read");
+    const app = createApp();
+    const okRes = await app.request(
+      `http://localhost${R.search}?q=${encodeURIComponent(QUERY)}`,
+      { headers: { authorization: `Bearer ${token}` } },
+      e,
+    );
+    expect(okRes.status).toBe(200);
+    expect(((await okRes.json()) as { items: { id: string }[] }).items).toEqual(
+      [expect.objectContaining({ id: recipe })],
+    );
+
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+    const running = app.request(
+      `http://localhost${R.search}?q=${encodeURIComponent(QUERY)}`,
+      { headers: { authorization: `Bearer ${token}` } },
+      e,
+    );
+    await entered.promise;
+    await E.DB.prepare("update users set restricted_manual=1 where id=?")
+      .bind(guest.userId)
+      .run();
+    release.resolve();
+    const denied = await running;
+    expect(denied.status).toBe(401);
+  });
+
+  it("refuses REST search with 401 when the cookie session is revoked or its epoch bumps mid-flight", async () => {
+    const { e, ai, recipe } = await indexed();
+    const app = createApp();
+
+    // Case 1: session_epoch bumped mid-flight
+    {
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      ai.holdNext = {
+        entered: () => entered.resolve(),
+        release: release.promise,
+      };
+      const running = api(
+        app,
+        `${R.search}?q=${encodeURIComponent(QUERY)}`,
+        owner.cookie,
+        undefined,
+        e,
+      );
+      await entered.promise;
+      await E.DB.prepare(
+        "update users set session_epoch=session_epoch+1 where id=?",
+      )
+        .bind(owner.userId)
+        .run();
+      release.resolve();
+      const res = await running;
+      expect(res.status).toBe(401);
+      expect(await res.text()).not.toContain(recipe);
+    }
+
+    // Case 2: revoked_sessions tombstone added mid-flight for a fresh user session
+    const other = await person("lib-session-revoke");
+    await putShare(E, owner.member, recipe, {
+      email: other.member.email,
+      role: "viewer",
+    });
+    const otherRawCookie = other.cookie.split("=").slice(1).join("=");
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+    const running = api(
+      app,
+      `${R.search}?q=${encodeURIComponent(QUERY)}`,
+      other.cookie,
+      undefined,
+      e,
+    );
+    await entered.promise;
+    const revoked = await revokeSession(E, otherRawCookie);
+    expect(revoked).toEqual({ uid: other.userId });
+    release.resolve();
+    const res = await running;
+    expect(res.status).toBe(401);
+    expect(await res.text()).not.toContain(recipe);
+  });
+
+  it("refuses REST folder search with 401 when a PAT is revoked mid-flight", async () => {
+    const { e, ai } = await indexed();
+    const app = createApp();
+    const fRes = await api(
+      app,
+      R.folders,
+      owner.cookie,
+      { method: "POST", body: { name: "Recipes" } },
+      e,
+    );
+    expect(fRes.status).toBe(201);
+    const folderId = ((await fRes.json()) as { id: string }).id;
+    const inFolder = await page(owner, { ...RECIPE, folderId });
+    await indexLibrary(e);
+    const { id: tokenId, token } = await createPat(
+      E,
+      owner.userId,
+      "folder-pat",
+    );
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    ai.holdNext = {
+      entered: () => entered.resolve(),
+      release: release.promise,
+    };
+    const running = app.request(
+      `http://localhost${R.artifacts}?folderId=${encodeURIComponent(folderId)}&q=${encodeURIComponent(QUERY)}`,
+      { headers: { authorization: `Bearer ${token}` } },
+      e,
+    );
+    await entered.promise;
+    await E.DB.prepare("update tokens set revoked_at=1 where id=?")
+      .bind(tokenId)
+      .run();
+    release.resolve();
+    const res = await running;
+    expect(res.status).toBe(401);
+    expect(await res.text()).not.toContain(inFolder);
+  });
 });
 
 describe("falling back to keywords", () => {
   const words = "saffron paella";
-  it("answers at 350 ms when the model hangs", async () => {
-    const { e, ai, index, recipe } = await indexed();
-    const entered = deferred<void>();
-    ai.holdNext = {
-      entered: () => entered.resolve(),
-      release: new Promise<void>(() => {}),
-    };
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let done = false;
-    const running = search(e, callerOf(owner.member), words).then((r) => {
-      done = true;
-      return r;
-    });
-    await entered.promise;
-    vi.advanceTimersByTime(349);
-    await E.DB.prepare("select 1").run();
-    expect(done).toBe(false);
-    vi.advanceTimersByTime(1);
-    const found = await running;
-    expect(ids(found)).toEqual([recipe]);
-    expect(found.items[0]).not.toHaveProperty("matchKind");
-    expect(index.queries).toEqual([]);
-  });
+  it.each(["resolve", "reject"] as const)(
+    "answers at 350 ms without unhandled rejection when the late call %ss",
+    async (settle) => {
+      const { e, ai, index, recipe } = await indexed();
+      const entered = deferred<void>();
+      let resolveLate!: () => void;
+      let rejectLate!: (err: Error) => void;
+      const release = new Promise<void>((res, rej) => {
+        resolveLate = res;
+        rejectLate = rej;
+      });
+      ai.holdNext = {
+        entered: () => entered.resolve(),
+        release,
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let done = false;
+      const running = search(e, callerOf(owner.member), words).then((r) => {
+        done = true;
+        return r;
+      });
+      await entered.promise;
+      vi.advanceTimersByTime(349);
+      await E.DB.prepare("select 1").run();
+      expect(done).toBe(false);
+      vi.advanceTimersByTime(1);
+      const found = await running;
+      expect(ids(found)).toEqual([recipe]);
+      expect(found.items[0]).not.toHaveProperty("matchKind");
+      expect(index.queries).toEqual([]);
+      if (settle === "resolve") resolveLate();
+      else rejectLate(new Error("late remote failure"));
+      // Flush microtasks so any unhandled rejection from the late call surfaces.
+      await E.DB.prepare("select 1").run();
+      await Promise.resolve();
+    },
+  );
 
   it("answers when the index fails, and when the model does", async () => {
     const { e, ai, index, recipe } = await indexed();
@@ -328,5 +513,70 @@ describe("later pages", () => {
       await expect(
         search(lib.e, callerOf(who.member), q, c, 2),
       ).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("exact-ID pinning never emits a duplicate-producing nextCursor", async () => {
+    const lib = library();
+    const p1 = await page(owner, { title: "One", content: "alpha" });
+    await indexLibrary(lib.e);
+    // Single matching page (pinned is the only match) -> nextCursor must be null.
+    const solo = await searchPage(lib.e, owner, p1, "&limit=1");
+    expect(ids(solo)).toEqual([p1]);
+    expect(solo.nextCursor).toBeNull();
+
+    // Multiple pages sharing the ID text: walk every page and confirm zero repeats.
+    const p2 = await page(owner, { title: "Two", content: p1 });
+    const p3 = await page(owner, { title: "Three", content: p1 });
+    await indexLibrary(lib.e);
+    // Make p1 newer than p2 so p1 sits at index 0 in the keyword list; with limit=1
+    // cursor must advance past p1 at offset 0.
+    await E.DB.prepare("update artifacts set updated_at=? where id=?")
+      .bind(Date.now() + 60_000, p1)
+      .run();
+    const seen1: string[] = [];
+    let cur1: string | null = null;
+    do {
+      const r = await searchPage(
+        lib.e,
+        owner,
+        p1,
+        `&limit=1${cur1 ? `&cursor=${cur1}` : ""}`,
+      );
+      seen1.push(...ids(r));
+      cur1 = r.nextCursor;
+    } while (cur1);
+    expect(new Set(seen1).size).toBe(seen1.length);
+    expect(seen1.sort()).toEqual([p1, p2, p3].sort());
+
+    // Place p1 at index 1 (between p2 and p3) with limit=2.
+    const now = Date.now() + 120_000;
+    await E.DB.batch([
+      E.DB.prepare("update artifacts set updated_at=? where id=?").bind(
+        now + 2000,
+        p2,
+      ),
+      E.DB.prepare("update artifacts set updated_at=? where id=?").bind(
+        now + 1000,
+        p1,
+      ),
+      E.DB.prepare("update artifacts set updated_at=? where id=?").bind(
+        now,
+        p3,
+      ),
+    ]);
+    const seen2: string[] = [];
+    let cur2: string | null = null;
+    do {
+      const r = await searchPage(
+        lib.e,
+        owner,
+        p1,
+        `&limit=2${cur2 ? `&cursor=${cur2}` : ""}`,
+      );
+      seen2.push(...ids(r));
+      cur2 = r.nextCursor;
+    } while (cur2);
+    expect(new Set(seen2).size).toBe(seen2.length);
+    expect(seen2.sort()).toEqual([p1, p2, p3].sort());
   });
 });
