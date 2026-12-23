@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.628.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.1...v0.628.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **billing:** refresh the plan after Checkout, answer subscription_exists, read the portal body ([#5696](https://github.com/open-artifacts-ai/open-artifacts/issues/5696)) ([2238614](https://github.com/open-artifacts-ai/open-artifacts/commit/2238614fae94522b2ffba75cf324d5f7372a8a89))
+* **comments:** keep a role's avatar when its hub answers late ([#5687](https://github.com/open-artifacts-ai/open-artifacts/issues/5687)) ([#5698](https://github.com/open-artifacts-ai/open-artifacts/issues/5698)) ([5144d57](https://github.com/open-artifacts-ai/open-artifacts/commit/5144d5761610dc3135bca6e24a395516b3e6c405))
+* **viewer:** dismiss the viewer popover with a press on the artifact ([#5688](https://github.com/open-artifacts-ai/open-artifacts/issues/5688)) ([#5695](https://github.com/open-artifacts-ai/open-artifacts/issues/5695)) ([40beefb](https://github.com/open-artifacts-ai/open-artifacts/commit/40beefb45d52b364909cffe616eae35df424c2c1))
+
 ## [0.628.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.0...v0.628.1) (2026-12-23)
 
 
