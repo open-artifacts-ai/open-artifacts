@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.625.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.624.0...v0.625.0) (2026-12-23)
+
+
+### Features
+
+* **mcp,ai:** OA Instance Config MCP with default @Assistant access behind mcp.instance_config ([#5431](https://github.com/open-artifacts-ai/open-artifacts/issues/5431)) ([#5674](https://github.com/open-artifacts-ai/open-artifacts/issues/5674)) ([303306b](https://github.com/open-artifacts-ai/open-artifacts/commit/303306bf6aec9bf39e4a7ce625ba58363740cf17))
+
 ## [0.624.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.623.1...v0.624.0) (2026-12-23)
 
 
