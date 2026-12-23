@@ -78,6 +78,14 @@ type SearchOpts = {
   ) => void;
 };
 
+/** Update rows an inbox search scans by default (matches the facets scan). */
+const SEARCH_UPDATES_CAP = 500;
+/**
+ * Update rows scanned when a caller asks for an exact total (#5708): one
+ * select-all scan, never the default search or facets path.
+ */
+const EXACT_SEARCH_UPDATES_CAP = 5000;
+
 const STALE_MS = INBOX_STALE_DAYS * 24 * 60 * 60 * 1000;
 const OUTSIDER_COMMENT_CONCURRENCY = 6;
 
@@ -1141,7 +1149,13 @@ async function gatherInboxCandidates(
   env: Env,
   caller: MeCaller,
   scope: InboxSearchScope,
-  opts: SearchOpts & { includeSnoozed?: boolean },
+  opts: SearchOpts & {
+    includeSnoozed?: boolean;
+    /** #5708: scan deeper so the total is exact. */
+    exactTotal?: boolean;
+    /** #5708: set when the update scan stopped at its row cap. */
+    scan?: { updatesTruncated: boolean };
+  },
   nowMs: number,
   outsider: boolean,
   filterBatch: (
@@ -1189,11 +1203,15 @@ async function gatherInboxCandidates(
             : undefined,
       },
     });
+  const updatesLimit = opts.exactTotal
+    ? EXACT_SEARCH_UPDATES_CAP
+    : SEARCH_UPDATES_CAP;
   const [inbox, updateRows, failures, firstPage] = await Promise.all([
     inboxPromise,
     needUpdates
       ? readInboxUpdateRows(env, caller, {
           ...opts,
+          limit: updatesLimit,
           done: filters?.is.includes("done"),
           read:
             filters?.is.includes("unread") || filters?.notIs.includes("read")
@@ -1207,6 +1225,9 @@ async function gatherInboxCandidates(
     needUpdates && !needInbox ? machineFailures(env, caller) : [],
     needDecisions ? readHistory() : null,
   ]);
+
+  if (opts.scan && updateRows.length >= updatesLimit)
+    opts.scan.updatesTruncated = true;
 
   let raw: RawCandidate[] = [];
   const openInboxMap = new Map<string, { item: InboxItem; snoozed: boolean }>();
@@ -1935,6 +1956,7 @@ export async function searchInbox(
 ): Promise<InboxSearchResponse> {
   const parsed = parseInboxQuery(query.q);
   const outsider = isOutsiderViewer(caller);
+  const scan = { updatesTruncated: false };
   const preFiltered = await gatherInboxCandidates(
     env,
     caller,
@@ -1942,6 +1964,8 @@ export async function searchInbox(
     {
       ...opts,
       includeSnoozed: parsed.filters.is.includes("snoozed"),
+      exactTotal: query.exactTotal === true,
+      scan,
     },
     nowMs,
     outsider,
@@ -2088,7 +2112,8 @@ export async function searchInbox(
       query.scope === "decisions" &&
       !hasTextFilters &&
       !hasDeferredFilters &&
-      query.group !== "page"
+      query.group !== "page" &&
+      query.exactTotal !== true
     ) {
       const sorted = [...preFiltered].sort((a, b) => cmp(a.item, b.item));
       const offset = (query.page - 1) * query.limit;
@@ -2252,6 +2277,9 @@ export async function searchInbox(
       items: pageItems,
       ...(groups !== undefined ? { groups } : {}),
       total,
+      // #5708: an unhydrated tail can shrink once hydrated, and a capped update
+      // scan hides older rows. `exactTotal=1` lifts both.
+      totalExact: unhydratedTail === 0 && !scan.updatesTruncated,
       page,
       pageSize,
       hasMore: offset + pageItems.length < total,

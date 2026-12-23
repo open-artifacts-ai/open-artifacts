@@ -3,7 +3,12 @@
 // Reuses existing inbox-items (markRead), inbox-later (laterUntil),
 // inbox (tellAsker), inbox-mutes (addMute / mutedSet), and page-reads ACL queries.
 import {
+  INBOX_BULK_MATCH_ACTION_REFUSED_CODE,
+  INBOX_BULK_MATCH_ACTIONS,
+  INBOX_BULK_MATCH_MAX_ITEMS,
   INBOX_BULK_MAX_ITEMS,
+  INBOX_SEARCH_MAX_LIMIT,
+  INBOX_SEARCH_MAX_PAGE,
   type InboxBulkBody,
   type InboxBulkResponse,
   type InboxSnoozeUntil,
@@ -33,11 +38,19 @@ import { awayItem } from "./inbox-away.js";
 import { markRead } from "./inbox-items.js";
 import { laterUntil, laterWhen } from "./inbox-later.js";
 import { addMute, mutedSet } from "./inbox-mutes.js";
+import { searchInbox } from "./inbox-search.js";
 import type { SystemInboxAccess } from "./system-asks.js";
 import { instantAt, wall } from "./zone-time.js";
 
 /** Maximum bulk triage requests one user may issue per minute. */
 export const INBOX_BULK_WRITES_PER_MIN = 30;
+/**
+ * Maximum query-scoped (`matchQuery`) bulk requests one user may issue per
+ * minute (#5708). Each one re-runs the inbox search and can touch up to
+ * `INBOX_BULK_MATCH_MAX_ITEMS` rows, so it also spends a slot of
+ * `INBOX_BULK_WRITES_PER_MIN`.
+ */
+export const INBOX_BULK_MATCH_WRITES_PER_MIN = 6;
 /** Maximum future horizon allowed for explicit ISO snooze timestamps (1 year). */
 const MAX_SNOOZE_AHEAD_MS = 365 * 24 * 60 * 60_000;
 
@@ -157,6 +170,20 @@ async function notifySnoozedAsk(
   }
 }
 
+type BulkOpts = {
+  systemAsks?: SystemInboxAccess;
+  excludeMemory?: boolean;
+  nowMs?: number;
+  ctx?: Pick<ExecutionContext, "waitUntil">;
+};
+
+type BulkRun = {
+  nowMs: number;
+  snoozeUntilMs: number;
+  snoozeZone: string;
+  opts?: BulkOpts;
+};
+
 /**
  * Executes a bulk inbox triage action for the authenticated caller `who`.
  * Enforces per-user rate limiting, strict per-user ownership, and page-reads ACLs.
@@ -165,12 +192,7 @@ export async function bulkTriageInbox(
   env: Env,
   who: MeCaller,
   body: InboxBulkBody,
-  opts?: {
-    systemAsks?: SystemInboxAccess;
-    excludeMemory?: boolean;
-    nowMs?: number;
-    ctx?: Pick<ExecutionContext, "waitUntil">;
-  },
+  opts?: BulkOpts,
 ): Promise<InboxBulkResponse> {
   const nowMs = opts?.nowMs ?? Date.now();
 
@@ -182,16 +204,42 @@ export async function bulkTriageInbox(
     snoozeUntilMs = resolveSnoozeUntilMs(body.until, nowMs, snoozeZone);
   }
 
-  const minute = new Date(nowMs).toISOString().slice(0, 16);
+  // Mass mute and mass withdraw stay explicit and bounded (#5708). The body
+  // schema already refuses them; this keeps direct callers honest too.
   if (
-    (await takeAll(env, [
-      [`inbox_bulk:${who.user.id}`, INBOX_BULK_WRITES_PER_MIN, minute],
-    ])) !== -1
+    body.matchQuery !== undefined &&
+    !(INBOX_BULK_MATCH_ACTIONS as readonly string[]).includes(body.action)
   ) {
+    throw new ApiError(
+      "bad_request",
+      `matchQuery does not support ${body.action}. Select items explicitly instead.`,
+      [{ code: INBOX_BULK_MATCH_ACTION_REFUSED_CODE, path: ["matchQuery"] }],
+    );
+  }
+
+  const minute = new Date(nowMs).toISOString().slice(0, 16);
+  const caps: [string, number, string][] = [
+    [`inbox_bulk:${who.user.id}`, INBOX_BULK_WRITES_PER_MIN, minute],
+  ];
+  if (body.matchQuery !== undefined) {
+    caps.push([
+      `inbox_bulk_match:${who.user.id}`,
+      INBOX_BULK_MATCH_WRITES_PER_MIN,
+      minute,
+    ]);
+  }
+  if ((await takeAll(env, caps)) !== -1) {
     throw new ApiError(
       "rate_limited",
       "Too many bulk triage requests. Try again shortly.",
     );
+  }
+
+  const run: BulkRun = { nowMs, snoozeUntilMs, snoozeZone, opts };
+
+  // --------------------------------------------------------------- matchQuery mode
+  if (body.matchQuery !== undefined) {
+    return bulkTriageByMatchQuery(env, who, body, body.matchQuery, run);
   }
 
   // --------------------------------------------------------------- artifactId mode
@@ -257,12 +305,25 @@ export async function bulkTriageInbox(
   }
 
   // --------------------------------------------------------------- itemIds mode
-  const requestedIds = body.itemIds ?? [];
+  return bulkTriageByItemIds(env, who, body, body.itemIds ?? [], run);
+}
+
+/**
+ * Applies `body.action` to explicit `requestedIds`. Every id is re-resolved
+ * through the caller's ACL-scoped lookups, so a forged or stale id is skipped.
+ */
+async function bulkTriageByItemIds(
+  env: Env,
+  who: MeCaller,
+  body: InboxBulkBody,
+  requestedIds: readonly string[],
+  run: BulkRun,
+): Promise<InboxBulkResponse> {
+  const { nowMs, snoozeUntilMs, snoozeZone, opts } = run;
   const resolvedMap = await readInboxBulkTargetsByIds(env, who, requestedIds, {
     excludeMemory: opts?.excludeMemory,
     nowMs,
   });
-
   if (body.action === "withdraw")
     return applyWithdraw(
       env,
@@ -333,6 +394,99 @@ export async function bulkTriageInbox(
     resolvedMap,
     body.muteKind ?? "page",
   );
+}
+
+/**
+ * #5708: applies done, read, unread or snooze to every row the caller's own
+ * ACL-scoped `searchInbox` returns for `matchQuery`, minus `excludedIds`.
+ * Ids come from that search, never from the client, and each batch then goes
+ * through the same per-id ACL lookups as itemIds mode. Work is bounded to
+ * `INBOX_BULK_MATCH_MAX_ITEMS` rows in batches of `INBOX_BULK_MAX_ITEMS`.
+ */
+async function bulkTriageByMatchQuery(
+  env: Env,
+  who: MeCaller,
+  body: InboxBulkBody,
+  matchQuery: {
+    q: string;
+    scope: "all" | "needs_you" | "updates" | "decisions";
+  },
+  run: BulkRun,
+): Promise<InboxBulkResponse> {
+  const { nowMs, opts } = run;
+  const excluded = new Set(body.excludedIds ?? []);
+  // Excluded rows can sit inside the window, so look past them.
+  const wanted = INBOX_BULK_MATCH_MAX_ITEMS + excluded.size;
+
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  let total = 0;
+  for (let page = 1; page <= INBOX_SEARCH_MAX_PAGE; page++) {
+    const res = await searchInbox(
+      env,
+      who,
+      {
+        q: matchQuery.q,
+        scope: matchQuery.scope,
+        group: "date",
+        sort: "newest",
+        page,
+        limit: INBOX_SEARCH_MAX_LIMIT,
+        exactTotal: true,
+      },
+      { systemAsks: opts?.systemAsks, excludeMemory: opts?.excludeMemory },
+      nowMs,
+    );
+    total = res.total;
+    for (const item of res.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      ordered.push(item.id);
+    }
+    if (!res.hasMore || ordered.length >= wanted) break;
+  }
+
+  const excludedInWindow = ordered.filter((id) => excluded.has(id)).length;
+  const matchedIds = ordered.filter((id) => !excluded.has(id));
+  const matched = Math.max(matchedIds.length, total - excludedInWindow);
+  const targets = matchedIds.slice(0, INBOX_BULK_MATCH_MAX_ITEMS);
+
+  let updated = 0;
+  let skipped = 0;
+  let attempted = 0;
+  let updatedAt: string | undefined;
+  const updatedIds: string[] = [];
+  for (let i = 0; i < targets.length; i += INBOX_BULK_MAX_ITEMS) {
+    const batch = targets.slice(i, i + INBOX_BULK_MAX_ITEMS);
+    let res: InboxBulkResponse;
+    try {
+      res = await bulkTriageByItemIds(env, who, body, batch, run);
+    } catch (e) {
+      // Earlier batches are committed: report them rather than lose the count.
+      if (i === 0) throw e;
+      logWarn("inbox_bulk_match_partial", e);
+      break;
+    }
+    attempted += batch.length;
+    updated += res.updated;
+    skipped += res.skipped;
+    if (res.updatedAt && (!updatedAt || res.updatedAt > updatedAt))
+      updatedAt = res.updatedAt;
+    if (res.updatedIds) updatedIds.push(...res.updatedIds);
+    else if (res.updated >= batch.length) updatedIds.push(...batch);
+  }
+
+  return {
+    ok: true,
+    action: body.action,
+    updated,
+    affected: updated,
+    skipped,
+    matched,
+    remaining: Math.max(0, matched - attempted),
+    ...(updatedIds.length ? { updatedIds } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
 }
 
 async function applyWithdraw(

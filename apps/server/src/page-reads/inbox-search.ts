@@ -79,7 +79,7 @@ type ReadOpts = {
 export async function readInboxUpdateRows(
   env: Env,
   who: UserCaller,
-  opts?: ReadOpts & { done?: boolean; read?: boolean },
+  opts?: ReadOpts & { done?: boolean; read?: boolean; limit?: number },
 ): Promise<InboxSearchUpdateRow[]> {
   requestCallerOf(who);
   const rows = await pageDb(env)
@@ -126,7 +126,7 @@ export async function readInboxUpdateRows(
       ),
     )
     .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
-    .limit(MAX_SEARCH_UPDATES);
+    .limit(opts?.limit ?? MAX_SEARCH_UPDATES);
   return rows as InboxSearchUpdateRow[];
 }
 
