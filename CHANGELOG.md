@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.632.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.631.0...v0.632.0) (2026-12-23)
+
+
+### Features
+
+* **desktop,landing:** allow unsigned desktop-stable preview release and honest /download/ UX ([#5701](https://github.com/open-artifacts-ai/open-artifacts/issues/5701)) ([#5727](https://github.com/open-artifacts-ai/open-artifacts/issues/5727)) ([a9c0883](https://github.com/open-artifacts-ai/open-artifacts/commit/a9c08835ed373b03ca6be00757c4714c117a2ee8))
+* **inbox:** add Gmail-style Select all matching UI and cross-page bulk triage ([#5708](https://github.com/open-artifacts-ai/open-artifacts/issues/5708) Slice 2) ([#5729](https://github.com/open-artifacts-ai/open-artifacts/issues/5729)) ([8ffccc1](https://github.com/open-artifacts-ai/open-artifacts/commit/8ffccc1fb5637b6601f63abe719b59d430251483))
+* **library:** add 1px border shimmer every 8s to Library @Assistant pill ([#5719](https://github.com/open-artifacts-ai/open-artifacts/issues/5719)) ([#5728](https://github.com/open-artifacts-ai/open-artifacts/issues/5728)) ([2429524](https://github.com/open-artifacts-ai/open-artifacts/commit/242952465f5dfea00710a8d0d971dabac0dcc712))
+* **members:** redesign Invite people as single-field inline chip dialog ([#5700](https://github.com/open-artifacts-ai/open-artifacts/issues/5700)) ([#5730](https://github.com/open-artifacts-ai/open-artifacts/issues/5730)) ([e1505af](https://github.com/open-artifacts-ai/open-artifacts/commit/e1505af94c83e9db5426e59040c4638c78ecee07))
+
 ## [0.631.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.630.0...v0.631.0) (2026-12-23)
 
 
