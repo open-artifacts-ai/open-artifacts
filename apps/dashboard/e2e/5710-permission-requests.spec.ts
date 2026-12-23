@@ -10,6 +10,7 @@ import { expect, type Page, test } from "@playwright/test";
 const ID = "Cd5fGhJkLm6nPqRs";
 const ON = "viewer.top_nav_v2,share.panel_v2,viewer.permission_requests";
 const OFF = "viewer.top_nav_v2,share.panel_v2";
+const AGENT = `${ON},artifacts.agent_actions`;
 const HOSTS = [
   { name: "self", query: "" },
   { name: "hosted", query: "&hosted=1" },
@@ -24,11 +25,13 @@ const dist = join(process.cwd(), "../../packages/runtime/dist");
 const manifest = JSON.parse(
   readFileSync(join(dist, "runtime.manifest.json"), "utf8"),
 );
+const APP_ORIGIN = `http://localhost:${Number(process.env.OA_E2E_PORT) || 5199}`;
 const PAGE = `<!doctype html><meta name="oa-format" content="html">
+<meta name="oa-app-origin" content="${APP_ORIGIN}">
 <style>body{font:14px system-ui;margin:40px}button{margin:4px}</style>
 <script src="/_oa/runtime.js"></script>
 <h2>Launch checklist</h2><p>Keep track of what's ready for Friday.</p>
-<button id="vote">Save a vote</button><button id="who">Who is here</button>
+<button id="vote">Save a vote</button><button id="who">Who is here</button><button id="ask">Ask the agent</button>
 <output id="out"></output>
 <script>
 const done = (p) => p.then(() => out.textContent = "ok", (e) => out.textContent = e.code || e.message);
@@ -36,6 +39,7 @@ window.openArtifacts.ready.then(() => {
   const oa = window.openArtifacts;
   vote.onclick = () => done(oa.db.collection("votes").set("a", { n: 1 }));
   who.onclick = () => done(oa.viewer.get());
+  ask.onclick = () => done(oa.agent.request({ label: "Example" }));
   document.body.dataset.ready = "yes";
 });
 </script>`;
@@ -73,8 +77,68 @@ const prompt = (page: Page) => page.locator("[data-permission-prompt]");
 
 for (const host of HOSTS) {
   for (const size of SIZES) {
+    test(`the page API's agent.request raises the fourth request and still rejects (${host.name}-${size.name})`, async ({
+      page,
+    }) => {
+      const frame = await open(page, host, size, "light", AGENT);
+      await frame.getByRole("button", { name: "Save a vote" }).click();
+      await frame.getByRole("button", { name: "Who is here" }).click();
+      await expect(prompt(page)).toContainText("2 permissions requested");
+      // Status and history checks are looks, not requests: only this call is.
+      await frame.getByRole("button", { name: "Ask the agent" }).click();
+      await expect(frame.locator("#out")).toHaveText("capability_denied");
+      await expect(prompt(page)).toContainText("3 permissions requested");
+      await page.getByRole("button", { name: /^Share, / }).click();
+      const popover = page.getByRole("dialog", { name: "Share artifact" });
+      await popover
+        .getByRole("button", { name: /3 permissions requested/ })
+        .click();
+      await expect(
+        popover.getByRole("switch", { name: "Agent actions" }),
+      ).toHaveAttribute("aria-checked", "false");
+    });
+
     for (const theme of THEMES) {
       const tag = `${host.name}-${size.name}-${theme}`;
+
+      test(`Review brings the identity switch and its warning into the menu (${tag})`, async ({
+        page,
+      }) => {
+        const frame = await open(page, host, size, theme, ON);
+        await frame.getByRole("button", { name: "Who is here" }).click();
+        await expect(prompt(page)).toContainText(
+          "Page requests viewer names and emails",
+        );
+        await page.getByRole("button", { name: "Review" }).click();
+        const popover = page.getByRole("dialog", { name: "Share artifact" });
+        const identity = popover.getByRole("switch", {
+          name: "See who is viewing",
+        });
+        await expect(identity).toBeFocused();
+        const warning = popover.getByText(
+          "This page asked for viewer identity.",
+        );
+        await expect(warning).toBeVisible();
+        // The menu settles after it opens: the whole requested row, its trust
+        // warning included, ends up inside it.
+        await expect(async () => {
+          const menu = await popover.boundingBox();
+          const sw = await identity.boundingBox();
+          const note = await warning.boundingBox();
+          expect(menu && sw && note).toBeTruthy();
+          const top = (menu?.y ?? 0) - 1;
+          const bottom = (menu?.y ?? 0) + (menu?.height ?? 0) + 1;
+          for (const box of [sw, note]) {
+            expect(box?.y ?? -1).toBeGreaterThanOrEqual(top);
+            expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(
+              bottom,
+            );
+          }
+        }).toPass();
+        await page.screenshot({
+          path: test.info().outputPath(`identity-${tag}.png`),
+        });
+      });
 
       test(`no requests leaves the toolbar as it was (${tag})`, async ({
         page,
@@ -161,6 +225,15 @@ for (const host of HOSTS) {
         await expect(
           page.getByRole("button", { name: "Share, 1 permission requested" }),
         ).toBeVisible();
+        // The summary wraps under the heading inside the fixed-width menu.
+        const summary = popover.getByText("1 active · 1 requested");
+        await expect(summary).toBeVisible();
+        const menu = await popover.boundingBox();
+        // Its parent holds the chevron too.
+        const line = await summary.locator("..").boundingBox();
+        expect((line?.x ?? 0) + (line?.width ?? 0) + 8).toBeLessThanOrEqual(
+          (menu?.x ?? 0) + (menu?.width ?? 0),
+        );
         await shot("enabled");
         await popover.getByRole("button", { name: "Close share" }).click();
         await expect(popover).toHaveCount(0);

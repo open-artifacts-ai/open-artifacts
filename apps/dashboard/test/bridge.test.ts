@@ -268,6 +268,15 @@ describe("calls", () => {
     call("agent.request", { text: "Summarize" }, "c");
     await flush();
     expect(used).toEqual(["agent"]);
+    // Asked again with the grant on (and later revoked): it still reports, as
+    // db, storage and viewer do.
+    b.setArtifact({
+      ...ART,
+      capabilities: { ...ART.capabilities, agent: true },
+    });
+    call("agent.request", { text: "Summarize" }, "d");
+    await flush();
+    expect(used).toEqual(["agent", "agent"]);
   });
 
   it("capability_denied makes zero fetches", async () => {

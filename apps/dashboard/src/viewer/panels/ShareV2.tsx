@@ -30,6 +30,7 @@ import { ApiClientError } from "../../api/client";
 import { hasFeature, type ShareRecipient } from "../../api/contract";
 import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
+import { useConfirmedData } from "../../api/optimistic";
 import {
   qk,
   useDeleteShare,
@@ -282,15 +283,19 @@ function InteractivePermissions({
   permissions?: PermissionRequestsUi;
 }) {
   const onPage = artifact.format === "html";
+  // #5710: while a save is out the switches, tags and summary stay on what the
+  // server has, never on the optimistic edit.
+  const confirmed = useConfirmedData<ArtifactSummary>(qk.artifact(artifact.id));
+  const caps = ui
+    ? (confirmed?.capabilities ?? artifact.capabilities)
+    : artifact.capabilities;
   const permissions =
     useFlag("artifacts.agent_actions") && owner
       ? [...CAPS_V2, AGENT_PERMISSION]
       : CAPS_V2;
-  const activeCount = permissions.filter(
-    ({ key }) => artifact.capabilities[key],
-  ).length;
+  const activeCount = permissions.filter(({ key }) => caps[key]).length;
   const reqCount = permissions.filter(
-    ({ key }) => !artifact.capabilities[key] && usedCaps?.has(key),
+    ({ key }) => !caps[key] && usedCaps?.has(key),
   ).length;
   const shouldAutoExpand = activeCount > 0 || reqCount > 0;
   const review = ui?.review ?? 0;
@@ -330,7 +335,7 @@ function InteractivePermissions({
     <div className="rounded-[var(--oa-radius-lg)] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] overflow-hidden">
       <button
         type="button"
-        className="flex w-full items-center justify-between gap-[8px] border-0 bg-transparent px-[12px] py-[10px] text-left hover:bg-[var(--oa-sunken)]"
+        className={`flex w-full items-center justify-between gap-[8px] border-0 bg-transparent px-[12px] py-[10px] text-left hover:bg-[var(--oa-sunken)]${ui ? " flex-wrap gap-y-[3px]" : ""}`}
         aria-expanded={expanded}
         data-permission-section=""
         onClick={() => setExpanded(!expanded)}
@@ -338,9 +343,7 @@ function InteractivePermissions({
         <span className="text-[12px] font-semibold whitespace-nowrap">
           Interactive page permissions
         </span>
-        <span
-          className={`inline-flex flex-none items-center gap-[4px] text-[11px] text-muted-foreground whitespace-nowrap${ui ? " flex-wrap" : ""}`}
-        >
+        <span className="inline-flex flex-none items-center gap-[4px] text-[11px] text-muted-foreground whitespace-nowrap">
           <span>{summary}</span>
           {expanded ? (
             <ChevronDown className="size-3" />
@@ -355,7 +358,7 @@ function InteractivePermissions({
             Choose what this interactive page is allowed to save or see.
           </p>
           {permissions.map((cap) => {
-            const isOn = artifact.capabilities[cap.key] === true;
+            const isOn = caps[cap.key] === true;
             const isActive =
               isOn &&
               cap.key !== "agent" &&
@@ -436,7 +439,7 @@ function InteractivePermissions({
                         id="perm-db-writers"
                         className="h-[28px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12px] font-medium"
                         value={artifact.dataWriters}
-                        disabled={disabled}
+                        disabled={disabled || saving}
                         onChange={(e) =>
                           onSave({ dataWriters: e.target.value as DataWriters })
                         }

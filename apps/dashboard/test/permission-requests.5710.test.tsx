@@ -439,6 +439,12 @@ describe("interactive page permission prompt (#5710)", () => {
     await within(popover).findByText("Saving…");
     for (const s of within(popover).getAllByRole("switch"))
       expect(s).toBeDisabled();
+    // The menu stays on what the server has: still off, still requested,
+    // the summary agrees with the toolbar.
+    expect(db).toHaveAttribute("aria-checked", "false");
+    expect(within(popover).getAllByText("Requested")).toHaveLength(2);
+    expect(within(popover).queryByText("Active")).toBeNull();
+    expect(within(popover).getByText("2 requested")).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Share, 2 permissions requested" }),
     ).toBeInTheDocument();
@@ -453,6 +459,61 @@ describe("interactive page permission prompt (#5710)", () => {
     expect(sw("Shared page data")).toHaveAttribute("aria-checked", "true");
     expect(sw("Personal saved state")).toHaveAttribute("aria-checked", "false");
     expect(sw("Personal saved state")).toBeEnabled();
+  });
+
+  it("while a save is out the identity warning stays and shared data's writers choice is locked", async () => {
+    const state = open({ caps: { db: true } });
+    const release = holdPatch(state);
+    await share("Share");
+    await report("viewer", "db");
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const popover = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+    const identity = await within(popover).findByRole("switch", {
+      name: "See who is viewing",
+    });
+    const writers = within(popover).getByRole("combobox", {
+      name: "Who can update shared data?",
+    });
+    expect(writers).toBeEnabled();
+    fireEvent.click(identity);
+    await within(popover).findByText("Saving…");
+    expect(identity).toHaveAttribute("aria-checked", "false");
+    expect(identity).toHaveAccessibleDescription(
+      /This page asked for viewer identity/,
+    );
+    expect(writers).toBeDisabled();
+    release(200);
+    await within(popover).findByText("See who is viewing enabled.");
+    await waitFor(() => expect(writers).toBeEnabled());
+  });
+
+  it("Manage access collapses the menu after Review, and the count row comes back", async () => {
+    open();
+    await share("Share");
+    await report("db");
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const popover = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+    const manage = await within(popover).findByRole("button", {
+      name: /^Manage access/,
+    });
+    expect(manage).toHaveAttribute("aria-expanded", "true");
+    await within(popover).findByText("Add people");
+    fireEvent.click(manage);
+    expect(manage).toHaveAttribute("aria-expanded", "false");
+    expect(within(popover).queryByText("Add people")).toBeNull();
+    expect(
+      within(popover).getByRole("button", { name: /1 permission requested/ }),
+    ).toBeInTheDocument();
+    // Reviewing again opens it again.
+    fireEvent.click(
+      within(popover).getByRole("button", { name: /1 permission requested/ }),
+    );
+    await within(popover).findByText("Add people");
+    expect(manage).toHaveAttribute("aria-expanded", "true");
   });
 
   it("a failed save keeps the request and retries from the same switch", async () => {

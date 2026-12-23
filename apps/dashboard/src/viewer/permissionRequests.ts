@@ -129,8 +129,12 @@ export function usePermissionSave(
 }
 
 /**
- * Focus a switch and bring its card into the Share menu: only when the card
- * is cut off, it goes near the top, as in the design.
+ * Focus a switch and bring its whole card, trust warning included, into the
+ * Share menu. The menu is still settling when Review lands: the popover has
+ * not measured its available height and the people list may still be
+ * loading. So the card is brought in now and again each time the menu or
+ * anything between it and the card changes size, until the person scrolls or
+ * presses a key. Only a card that is cut off moves, to near the top.
  */
 export function revealAndFocus(target: HTMLElement | null | undefined) {
   if (!target) return;
@@ -138,10 +142,30 @@ export function revealAndFocus(target: HTMLElement | null | undefined) {
   const card = target.closest<HTMLElement>("[data-permission-card]") ?? target;
   const box = target.closest<HTMLElement>(".oa-nav-share");
   if (!box) return card.scrollIntoView?.({ block: "nearest" });
-  const c = card.getBoundingClientRect();
-  const b = box.getBoundingClientRect();
-  if (c.bottom > b.bottom || c.top < b.top + 12)
-    box.scrollTop += c.top - b.top - 12;
+  const reveal = () => {
+    if (!card.isConnected) return;
+    const c = card.getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    if (c.bottom > b.bottom || c.top < b.top + 12)
+      box.scrollTop += c.top - b.top - 12;
+  };
+  reveal();
+  if (typeof ResizeObserver === "undefined") return;
+  const STOP = ["wheel", "touchstart", "pointerdown", "keydown"];
+  const watch = new ResizeObserver(reveal);
+  const stop = () => {
+    watch.disconnect();
+    for (const type of STOP) box.removeEventListener(type, stop);
+  };
+  watch.observe(box);
+  for (
+    let el: HTMLElement | null = card;
+    el && el !== box;
+    el = el.parentElement
+  )
+    watch.observe(el);
+  for (const child of Array.from(box.children)) watch.observe(child);
+  for (const type of STOP) box.addEventListener(type, stop, { once: true });
 }
 
 /** Focus the switch for `key` (or the section when none is requested). */

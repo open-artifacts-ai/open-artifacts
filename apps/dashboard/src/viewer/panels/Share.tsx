@@ -34,6 +34,7 @@ import { ApiClientError } from "../../api/client";
 import { hasFeature, type ShareRecipient } from "../../api/contract";
 import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
+import { useConfirmedData } from "../../api/optimistic";
 import {
   qk,
   useDeleteShare,
@@ -532,6 +533,11 @@ function ShareV1({
     );
   // Turning db off keeps dataWriters as set: it shows again when db is back.
   const perms = usePermissionSave(permissions, (p) => patch.mutateAsync(p));
+  // #5710: with the prompt on, the boxes show what the server has while a save is out.
+  const confirmed = useConfirmedData<ArtifactSummary>(qk.artifact(id));
+  const caps = permissions
+    ? (confirmed?.capabilities ?? artifact.capabilities)
+    : artifact.capabilities;
   const setCap = (k: (typeof CAPS)[number][0], on: boolean) =>
     permissions ? perms.toggle(k, on) : save({ capabilities: { [k]: on } });
   // #5710: Review lands on the first requested checkbox.
@@ -1126,7 +1132,7 @@ function ShareV1({
                 id={`oa-cap-${k}`}
                 describedBy={`oa-cap-${k}-hint`}
                 label={label}
-                checked={artifact.capabilities[k]}
+                checked={caps[k]}
                 disabled={!vis || perms.saving}
                 onCheckedChange={(on) => setCap(k, on)}
               />
@@ -1142,7 +1148,7 @@ function ShareV1({
                   className="oa-muted"
                 >
                   {used
-                    ? artifact.capabilities[k]
+                    ? caps[k]
                       ? "This page uses it."
                       : `This page asked for it. It's off.${k === "viewer" ? " Turning it on shows this page each viewer's name and email." : ""}`
                     : // The marks are calls seen this visit, not a promise about
@@ -1165,7 +1171,7 @@ function ShareV1({
               id="oa-cap-agent"
               describedBy="oa-cap-agent-hint"
               label={AGENT_PERMISSION.name}
-              checked={artifact.capabilities.agent === true}
+              checked={caps.agent === true}
               disabled={!vis || perms.saving}
               onCheckedChange={(agent) =>
                 permissions
@@ -1183,7 +1189,7 @@ function ShareV1({
             )}
           </div>
         )}
-        {artifact.capabilities.db && (
+        {caps.db && (
           <div className="oa-cap">
             <p id="oa-share-writers" className="font-medium">
               Who can change the live data
@@ -1196,6 +1202,7 @@ function ShareV1({
                 aria-labelledby="oa-share-writers"
                 aria-describedby="oa-share-writers-hint"
                 value={artifact.dataWriters}
+                disabled={perms.saving}
                 onValueChange={(w) =>
                   w &&
                   w !== artifact.dataWriters &&

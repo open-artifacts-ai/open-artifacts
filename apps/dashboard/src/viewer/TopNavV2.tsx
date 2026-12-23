@@ -1221,10 +1221,14 @@ function ShareActions({
 }) {
   const review = permissions?.review ?? 0;
   const [expanded, setExpanded] = useState(review > 0);
-  // Review opens the whole access menu, where the switches are.
-  useEffect(() => {
+  // Review opens the whole access menu, where the switches are. Derived in the
+  // render, so no frame shows the switches inside the hidden compact menu, and
+  // Manage access can still collapse it afterwards.
+  const [seenReview, setSeenReview] = useState(review);
+  if (review !== seenReview) {
+    setSeenReview(review);
     if (review > 0) setExpanded(true);
-  }, [review]);
+  }
   // A request that arrives while Share is open opens the access menu in
   // place, unless an invite address is being typed.
   const requests = permissions?.requested.length ?? 0;
@@ -1238,7 +1242,6 @@ function ShareActions({
       at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement;
     if (!typing) setExpanded(true);
   }, [requests]);
-  const full = expanded || review > 0;
   const [label, description] = ACCESS(artifact.visibility, org, artifact.space);
   const summary = (
     <>
@@ -1266,7 +1269,7 @@ function ShareActions({
       ) : (
         <div className="access-summary">{summary}</div>
       )}
-      {canManageShare && !full && permissions?.requested.length ? (
+      {canManageShare && !expanded && permissions?.requested.length ? (
         <button
           type="button"
           className="oa-perm-link"
@@ -1281,7 +1284,7 @@ function ShareActions({
           artifact={artifact}
           usedCaps={usedCaps}
           permissions={permissions}
-          compact={!full}
+          compact={!expanded}
         />
       )}
       {!canManageShare && (
