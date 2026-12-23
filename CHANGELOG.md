@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.631.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.630.0...v0.631.0) (2026-12-23)
+
+
+### Features
+
+* **billing:** dynamic grandfathered subscription pricing display and bound checkout quotes ([#5702](https://github.com/open-artifacts-ai/open-artifacts/issues/5702)) ([#5721](https://github.com/open-artifacts-ai/open-artifacts/issues/5721)) ([fb23620](https://github.com/open-artifacts-ai/open-artifacts/commit/fb2362076e6671c9657ed48665f4311779d31bdb))
+
 ## [0.630.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.629.0...v0.630.0) (2026-12-23)
 
 
