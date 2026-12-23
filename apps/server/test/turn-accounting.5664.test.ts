@@ -198,7 +198,10 @@ describe.each([
     });
     expect(res.stoppedReason).toBe("token_budget");
     expect(inputs.length).toBeLessThan(30);
-    expect(res.accounting.workTokens).toBeGreaterThanOrEqual(60_000);
+    // The closing request is paid for out of the same budget, not on top.
+    expect(inputs.at(-1)?.tools).toBeUndefined();
+    expect(res.accounting.workTokens).toBeGreaterThan(40_000);
+    expect(res.accounting.workTokens).toBeLessThanOrEqual(60_000);
     expect(res.accounting.estimatedTokens).toBe(res.accounting.workTokens);
     const none = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
     expect(res.usage).toEqual(none);
@@ -207,7 +210,7 @@ describe.each([
 });
 
 describe("single request size", () => {
-  it("stops before a request that would not fit, with work budget to spare", async () => {
+  it("stops before a request that would not fit the window", async () => {
     const { AI, inputs } = scripted([
       {
         prompt_tokens: 930_000,
@@ -215,7 +218,8 @@ describe("single request size", () => {
         cached_input_tokens: 929_000,
       },
     ]);
-    const res = await turn(AI);
+    // Too little work is left for a closing reply, so the server writes it.
+    const res = await turn(AI, { tokenBudget: 1_500 });
     expect(res.stoppedReason).toBe("token_budget");
     expect(res.accounting.workTokens).toBe(1_010);
     expect(res.reply).toBe(

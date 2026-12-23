@@ -73,7 +73,11 @@ export async function executeDocEdit(
     const data = (await callRegisteredTool(server, "edit_doc", args))
       ?.structuredContent as EditDocResult | undefined;
     if (data?.id !== id || typeof data.version !== "number") return denied;
-    ctx.effects.editedDocs.push({ id, version: data.version });
+    ctx.effects.editedDocs.push({
+      id,
+      version: data.version,
+      ...(data.suggested ? { suggested: true as const } : {}),
+    });
     // A compact receipt keeps document excerpts and SDK notices out of the
     // model's trusted tool output. Read current text through get_artifact.
     const {

@@ -3082,13 +3082,14 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         let fakeNow = 10_000_000;
         const ai = makeMockAi((_c, idx) => {
           if (idx === 0) {
-            fakeNow += 130_000;
+            fakeNow += 108_000;
             return {
               choices: [
                 {
                   message: {
                     content: null,
-                    tool_calls: [1, 2, 3, 4].map((n) => ({
+                    // The first call runs before the turn is cut off.
+                    tool_calls: [1, 2, 3, 4, 5].map((n) => ({
                       id: `cmt_${n}`,
                       type: "function",
                       function: {
@@ -3118,7 +3119,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
             };
           }
           return {
-            choices: [{ message: { content: "Posted first three." } }],
+            choices: [{ message: { content: "Posted the first four." } }],
             usage: { prompt_tokens: 80, completion_tokens: 10 },
           };
         });
@@ -3132,7 +3133,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           }),
           user: aliceMember,
           caller: mintRequestCaller(callerOf(aliceMember)),
-          prompt: "Post four notes",
+          prompt: "Post five notes",
           entryPoint: "comment_mention",
           artifactId: alicePrivateId,
           wallClockBudgetMs: 120_000,
@@ -3141,9 +3142,9 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         });
 
         expect(res.stoppedReason).toBe("timeout");
-        expect(res.toolCalls).toHaveLength(MAX_CUTOFF_COMMIT_TOOLS);
+        expect(res.toolCalls).toHaveLength(1 + MAX_CUTOFF_COMMIT_TOOLS);
         expect(res.effects.postedComments).toHaveLength(
-          MAX_CUTOFF_COMMIT_TOOLS,
+          1 + MAX_CUTOFF_COMMIT_TOOLS,
         );
         expect(m.settled).toHaveLength(1);
         const synthMsgs = ai.calls[1]?.input.messages as Array<{
@@ -3155,7 +3156,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
           synthMsgs.some(
             (msg) =>
               msg.role === "tool" &&
-              msg.tool_call_id === "cmt_4" &&
+              msg.tool_call_id === "cmt_5" &&
               msg.content?.includes("turn_limit_reached"),
           ),
         ).toBe(true);
@@ -3248,7 +3249,7 @@ describe("Hosted built-in agent runtime (#5211)", () => {
         invoke: async () => {
           // Cross cutoff right after remote connector data is returned so the
           // follow-up publish_artifact enters the cutoff commit path with afterRead=true.
-          fakeNow += 130_000;
+          fakeNow += 108_000;
           return {
             content: "<untrusted_content>issue data</untrusted_content>",
           };
