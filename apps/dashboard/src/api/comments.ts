@@ -538,6 +538,16 @@ function viewerAuthor(qc: QueryClient, guest: boolean, guestName?: string) {
       } as const);
 }
 
+/** The face fields a roster or page agent shows while a post is in flight. */
+const pendingFace = (
+  a: Pick<ArtifactAgent, "linked" | "product" | "appKind" | "animal">,
+) => ({
+  ...(a.linked !== undefined ? { linked: a.linked } : {}),
+  ...(a.product ? { product: a.product } : {}),
+  ...(a.appKind ? { appKind: a.appKind } : {}),
+  ...(a.animal ? { animal: a.animal } : {}),
+});
+
 /** The mentions a post carries, named from the @ picker's list, each "queued" so it reads "sending" (HELD_AFTER_MS). */
 function pendingMentions(
   qc: QueryClient,
@@ -546,11 +556,17 @@ function pendingMentions(
 ) {
   if (!keys?.length) return undefined;
   const agents = qc.getQueryData<ArtifactAgent[]>(["comment-agents", id]);
-  return keys.map(({ key }) => ({
-    key,
-    name: agents?.find((a) => a.key === key)?.name ?? key,
-    delivery: "queued" as const,
-  }));
+  return keys.map(({ key }) => {
+    const a = agents?.find((x) => x.key === key);
+    return {
+      key,
+      name: a?.name ?? key,
+      ...(a?.owner ? { for: a.owner } : {}),
+      ...(a ? pendingFace(a) : {}),
+      ...(a?.hosted ? { hosted: a.hosted } : {}),
+      delivery: "queued" as const,
+    };
+  });
 }
 
 function pendingComment(
@@ -654,10 +670,7 @@ const pendingPageAgent = (a: PageAgent) => {
     key: a.key,
     name: a.name,
     ...(a.me ? {} : { for: a.for }),
-    ...(a.linked !== undefined ? { linked: a.linked } : {}),
-    ...(a.product ? { product: a.product } : {}),
-    ...(a.appKind ? { appKind: a.appKind } : {}),
-    ...(a.animal ? { animal: a.animal } : {}),
+    ...pendingFace(a),
   };
   return {
     agent: { ...face, canRemove: false } satisfies ThreadAgent,

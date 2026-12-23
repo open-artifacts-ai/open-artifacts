@@ -73,10 +73,13 @@ export async function currentAgentFaces(
 /**
  * #3335: current role names and holders for `(owner, roleId)` pairs, with the
  * same owner cap, per-isolate cache, and fail-soft behavior as `currentAgentFaces`.
+ * `misses` collects the pairs no hub answered for (slow, failing, or past the
+ * owner cap), keyed by `ownerScopedKey`.
  */
 export async function currentRoleFacesFor(
   env: Env,
   byOwner: Map<string, Set<string>>,
+  misses?: Set<string>,
 ): Promise<Map<string, RoleFaceRow>> {
   const rolesCache = rolesCacheFor(env);
   const out = new Map<string, RoleFaceRow>();
@@ -91,9 +94,15 @@ export async function currentRoleFacesFor(
       else need.set(owner, [...(need.get(owner) ?? []), id]);
     }
   }
+  const miss = (owner: string, ids: string[]) => {
+    for (const id of ids) misses?.add(ownerScopedKey(owner, id));
+  };
+  for (const [owner, ids] of [...need].slice(NAMES_OWNERS_MAX))
+    miss(owner, ids);
   await Promise.all(
     [...need].slice(0, NAMES_OWNERS_MAX).map(async ([owner, ids]) => {
-      for (const [id, face] of await roleFacesOf(env, owner, ids)) {
+      const faces = await roleFacesOf(env, owner, ids, () => miss(owner, ids));
+      for (const [id, face] of faces) {
         const k = ownerScopedKey(owner, id);
         out.set(k, face);
         if (rolesCache.size >= NAMES_CACHE_MAX) rolesCache.clear();

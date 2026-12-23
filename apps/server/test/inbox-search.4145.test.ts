@@ -25,7 +25,11 @@ import {
   makeFolder,
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
-import { LINK_LOOKUP_MS, lookupBounds } from "../src/services/bus.js";
+import {
+  FACE_LOOKUP_MS,
+  LINK_LOOKUP_MS,
+  lookupBounds,
+} from "../src/services/bus.js";
 import { agentRoster } from "../src/services/comment-agents.js";
 import type { CommentWho } from "../src/services/comments.js";
 import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
@@ -159,11 +163,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
 
   afterAll(() => {
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
   });
 
   beforeAll(async () => {
     // These are real hub lookups. The deadline is tested separately in #4904.
     lookupBounds.link = null;
+    lookupBounds.face = null;
     alice = await mk("alice");
     bob = await mk("bob");
     guest = await mk("guest", "guest");

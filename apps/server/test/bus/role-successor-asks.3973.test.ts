@@ -30,7 +30,11 @@ import { BusHub } from "../../src/bus/hub.js";
 import { roleForward } from "../../src/bus/roles.js";
 import type { Env } from "../../src/env.js";
 import { publish } from "../../src/services/artifacts.js";
-import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
+import {
+  FACE_LOOKUP_MS,
+  LINK_LOOKUP_MS,
+  lookupBounds,
+} from "../../src/services/bus.js";
 import {
   addThread,
   type CommentViewer,
@@ -179,10 +183,12 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
 
   beforeAll(() => {
     lookupBounds.link = null;
+    lookupBounds.face = null;
   });
 
   afterAll(async () => {
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
     await Promise.all(clients.map((c) => close(c)));
   });
 
@@ -1115,6 +1121,7 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     });
 
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
     vi.useFakeTimers();
     try {
       const pending = expect(
@@ -1133,6 +1140,7 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     } finally {
       vi.useRealTimers();
       lookupBounds.link = null;
+      lookupBounds.face = null;
       resolveHang();
     }
     expect(await askIndexCount(doc.id, ask.commentId)).toBeGreaterThan(0);

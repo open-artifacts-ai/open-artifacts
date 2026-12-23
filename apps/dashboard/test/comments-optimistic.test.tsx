@@ -36,6 +36,7 @@ import {
   overlayPending,
   useAnswerAsk,
   useDeleteComment,
+  useReply,
   useSetThreadStatus,
   useThreadAgent,
   useThreads,
@@ -340,6 +341,92 @@ describe("posting shows at once (user request)", () => {
       "srv-top",
       "n-existing",
       "t-inline",
+    ]);
+  });
+});
+
+describe("a mention being sent keeps the agent's face (#5687)", () => {
+  it("copies the face and the person from the picker's roster", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const face = {
+      linked: true,
+      product: "Claude Code",
+      animal: { id: "fox", color: 2 },
+    };
+    const base = { online: true, lastActiveAt: null, machine: null };
+    qc.setQueryData(
+      ["comment-agents", OWNED],
+      [
+        { ...base, ...face, key: "role:mine", name: "Product", owner: null },
+        {
+          ...base,
+          key: "agent:theirs",
+          name: "Bot (Ada)",
+          owner: "Ada",
+          linked: true,
+          appKind: "kiro",
+        },
+        {
+          ...base,
+          key: "hosted:assistant",
+          name: "Assistant",
+          hosted: true,
+        },
+      ],
+    );
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json(list([note("t1", [mine("c1", "root")])])),
+      ),
+      // Never answers: the reply stays in flight.
+      http.post(
+        `*${R.commentReplies(OWNED, "t1")}`,
+        () => new Promise<Response>(() => {}),
+      ),
+    );
+    const { result } = renderHook(
+      () => ({ reply: useReply(OWNED), threads: useThreads(OWNED, true) }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(result.current.threads.data).toBeDefined());
+    act(() =>
+      result.current.reply.mutate({
+        thread: "t1",
+        body: "hi",
+        mentions: [
+          { key: "role:mine" },
+          { key: "agent:theirs" },
+          { key: "hosted:assistant" },
+        ],
+      }),
+    );
+    await waitFor(() =>
+      expect(result.current.threads.data?.threads[0]?.comments).toHaveLength(2),
+    );
+    expect(
+      result.current.threads.data?.threads[0]?.comments[1]?.mentions,
+    ).toStrictEqual([
+      { key: "role:mine", name: "Product", ...face, delivery: "queued" },
+      {
+        key: "agent:theirs",
+        name: "Bot (Ada)",
+        for: "Ada",
+        linked: true,
+        appKind: "kiro",
+        delivery: "queued",
+      },
+      {
+        key: "hosted:assistant",
+        name: "Assistant",
+        hosted: true,
+        delivery: "queued",
+      },
     ]);
   });
 });

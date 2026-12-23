@@ -4,6 +4,7 @@
 // (fail-soft null), the null bound still returns the real reply.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FACE_LOOKUP_MS,
   LINK_LOOKUP_MS,
   lookupBounds,
   within,
@@ -28,6 +29,11 @@ describe("lookup bound (#2700)", () => {
   it("production keeps the 300 ms bound", () => {
     expect(LINK_LOOKUP_MS).toBe(300);
     expect(lookupBounds.link).toBe(LINK_LOOKUP_MS);
+  });
+
+  it("#5687: role and agent faces wait 1.5 s", () => {
+    expect(FACE_LOOKUP_MS).toBe(1500);
+    expect(lookupBounds.face).toBe(FACE_LOOKUP_MS);
   });
 
   it("the production bound gives up when the hub answers late", async () => {

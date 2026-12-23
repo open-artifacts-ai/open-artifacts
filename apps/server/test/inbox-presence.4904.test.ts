@@ -7,6 +7,7 @@ import type { StoredActor } from "../src/runtime/comments-store.js";
 import { NAMES_OF_MAX } from "../src/services/agent-usage.js";
 import {
   agentPresenceOf,
+  FACE_LOOKUP_MS,
   LINK_LOOKUP_MS,
   lookupBounds,
 } from "../src/services/bus.js";
@@ -88,9 +89,11 @@ describe("Inbox presence and the >7d drawer (#4904)", () => {
   beforeEach(() => {
     // Let real hub calls finish, even under CI load (#2700).
     lookupBounds.link = null;
+    lookupBounds.face = null;
   });
   afterEach(() => {
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
     vi.useRealTimers();
   });
 
@@ -295,6 +298,7 @@ describe("Inbox presence and the >7d drawer (#4904)", () => {
       },
     } as unknown as Env;
     lookupBounds.link = LINK_LOOKUP_MS;
+    lookupBounds.face = FACE_LOOKUP_MS;
     vi.useFakeTimers();
     try {
       const pending = search("", slow);

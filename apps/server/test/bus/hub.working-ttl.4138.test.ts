@@ -434,8 +434,9 @@ describe("working TTL over the wire (#4138)", () => {
       { ...identity, name, namespace },
     ]);
     // Wait for the real RPC, even on a loaded runner (#2700).
-    const bound = lookupBounds.link;
+    const { link: bound, face } = lookupBounds;
     lookupBounds.link = null;
+    lookupBounds.face = null;
     try {
       const id = newId();
       await seedNoticeArtifact(id);
@@ -542,6 +543,7 @@ describe("working TTL over the wire (#4138)", () => {
       expect(settled).not.toHaveProperty("busy");
     } finally {
       lookupBounds.link = bound;
+      lookupBounds.face = face;
       closeAll(d);
     }
   });
