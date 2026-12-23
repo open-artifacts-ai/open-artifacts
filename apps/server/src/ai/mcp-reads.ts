@@ -32,6 +32,7 @@ import { callRegisteredTool } from "./mcp-handler.js";
 import { forgetEmptyRecord, rememberEmptyRecord } from "./record-create.js";
 import type { CatalogTool } from "./tool-catalog.js";
 import {
+  framedSlice,
   frameUntrustedContent,
   type HostedAiToolContext,
   type HostedAiToolOutcome,
@@ -142,6 +143,35 @@ const denied: HostedAiToolOutcome = {
   },
 };
 
+// Codes only: the tool's own words may repeat what a page or a caller wrote.
+const readErrors: Record<string, string> = {
+  stale_cursor:
+    "The page changed, or the call differs from the one that returned this cursor. Read again without cursor.",
+  bad_request:
+    "Check the range. Use startLine or offset, not both and not past the end. find and cursor take neither. Only text files up to 1 MB have ranges.",
+};
+
+/** Page metadata, with as many bundle files as fit beside a window of text. */
+function pageMetadata(page: Record<string, unknown>) {
+  const { version } = GetArtifactResultSchema.pick({ version: true }).parse(
+    page,
+  );
+  const files = [...version.files];
+  for (;;) {
+    const filesOmitted = version.files.length - files.length;
+    const text = JSON.stringify({
+      ...page,
+      version: {
+        ...version,
+        files,
+        ...(filesOmitted ? { filesOmitted } : {}),
+      },
+    });
+    if (text.length <= 12_000 || !files.length) return text;
+    files.length = Math.floor(files.length * 0.75);
+  }
+}
+
 async function readImage(
   ctx: HostedAiToolContext,
   id: string,
@@ -154,8 +184,15 @@ async function readImage(
   if (version.format !== "image") return;
   // Never send SVG source to the model as text, even when the ordinary
   // MCP result includes a text representation of the image.
-  delete value.content;
-  delete value.matches;
+  for (const key of [
+    "content",
+    "window",
+    "matches",
+    "returnedMatches",
+    "search",
+    "nextCursor",
+  ])
+    delete value[key];
   if (args.includeContent === false) return;
   const file = version.files.find(
     (f) => f.path === (args.path ?? version.entry),
@@ -236,8 +273,14 @@ export async function executeMcpRead(
             assistantGithubGrant: external ? grant : undefined,
             sessionEpoch: fresh.sessionEpoch,
           });
-    const result = await callRegisteredTool(server, name, args);
-    if (!result) return denied;
+    let code = "";
+    const result = await callRegisteredTool(server, name, args, (c) => {
+      code = c;
+    });
+    if (!result) {
+      const message = name === "get_artifact" ? readErrors[code] : undefined;
+      return message ? { ok: false, output: { error: code, message } } : denied;
+    }
     const comments =
       name === "get_comment_picture" ||
       name === "list_comments" ||
@@ -374,6 +417,33 @@ export async function executeMcpRead(
     // associated metadata as well if access changed during the fetch.
     if (image && !image.attached) await verify();
     if (!image && !result.structuredContent) return denied;
+    if (name === "get_artifact") {
+      const {
+        content,
+        window,
+        matches,
+        returnedMatches,
+        search,
+        nextCursor,
+        ...page
+      } = GetArtifactResultSchema.loose().parse(data);
+      return {
+        ok: true,
+        windowed: true,
+        output: {
+          page: wrapUntrustedContent(name, pageMetadata(page)),
+          ...framedSlice(name, {
+            content,
+            window,
+            matches,
+            returnedMatches,
+            search,
+            nextCursor,
+          }),
+          image,
+        },
+      };
+    }
     const encoded = JSON.stringify(data);
     const nextCursor =
       typeof data.nextCursor === "string" && data.nextCursor.length <= 1024
@@ -385,14 +455,17 @@ export async function executeMcpRead(
       nextCursor,
       image,
     };
-    if (JSON.stringify(output).length > 23000)
+    const cut = JSON.stringify(output).length > 23000;
+    if (cut)
       output.content = wrapUntrustedContent(
         name,
         truncatedToolText(encoded, 9000),
       );
     else if (name === "list_comments" && !clipped)
       rememberComments(ctx, id, current.fresh.sessionEpoch, data.threads);
-    return { ok: true, output };
+    return clipped || cut
+      ? { ok: true, output, full: { source: name, data } }
+      : { ok: true, output };
   } catch {
     if (name === "artifact_data_get") {
       forgetEmptyRecord(ctx);

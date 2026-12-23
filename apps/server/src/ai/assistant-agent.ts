@@ -23,6 +23,7 @@ import { type Env, objectName } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { busOn } from "../services/bus.js";
+import type { SliceArgs } from "../services/text-window.js";
 import {
   BUS_ACK,
   BUS_ROUTE_TTL,
@@ -38,7 +39,12 @@ import {
   MAX_PEER_TURNS,
   MAX_TOTAL_PEER_TURNS,
 } from "./bus.js";
-import { catalog, catalogFor, untrusted } from "./connector-tools.js";
+import {
+  catalog,
+  catalogFor,
+  remoteText,
+  untrusted,
+} from "./connector-tools.js";
 import { runBusPeerTurn, trackHostedAiTask } from "./dispatch.js";
 import type { HostedAiStatusUpdate } from "./loop.js";
 import { generateStep } from "./provider.js";
@@ -49,6 +55,17 @@ import {
   RemoteClient,
   type RemoteTool,
 } from "./remote.js";
+import {
+  INLINE_CHARS,
+  notSaved,
+  SCRATCH_TTL_MS,
+  type ScratchOwner,
+  type ScratchRead,
+  ScratchTable,
+  type SpillReply,
+  scratchReply,
+  spill,
+} from "./scratch.js";
 import { connectorUrl, guardedFetch } from "./ssrf.js";
 import { connectorInventory, connectorSource } from "./tool-catalog.js";
 import { type LocalEntry, localEntry } from "./tool-routing.js";
@@ -318,6 +335,60 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       !!userId &&
       objectName(this.ctx, this.env) === `assistant:${userId}` &&
       !this.#kv.get("connectors:erased")
+    );
+  }
+
+  // #5664: large tool results of one running turn. Never part of an export,
+  // and gone when the turn ends or, if it never does, at the next sweep.
+  get #scratch() {
+    return new ScratchTable(this.ctx.storage);
+  }
+
+  async scratchPut(
+    userId: string,
+    turnId: string,
+    tool: string,
+    text: string,
+  ): Promise<SpillReply> {
+    if (!this.#isMember(userId)) return { error: "unavailable" };
+    // Before the row, so a result is not saved when its sweep cannot be.
+    await this.schedule(SCRATCH_TTL_MS / 1000, "sweepScratch", undefined, {
+      idempotent: true,
+    });
+    if (!this.#isMember(userId)) return { error: "unavailable" };
+    return this.#scratch.put(turnId, tool, text);
+  }
+
+  async scratchRead(
+    userId: string,
+    turnId: string,
+    input: SliceArgs & { ref: string },
+  ): Promise<ScratchRead> {
+    if (!this.#isMember(userId)) return notSaved();
+    return scratchReply(() => this.#scratch.read(turnId, input));
+  }
+
+  async scratchClear(userId: string, turnId: string) {
+    if (this.#isMember(userId)) this.#scratch.clear(turnId);
+  }
+
+  /** Alarm callback. */
+  async sweepScratch() {
+    // Not idempotent: that would match this very run, which is about to end.
+    if (this.#scratch.sweep())
+      await this.schedule(SCRATCH_TTL_MS / 1000, "sweepScratch");
+  }
+
+  /** A remote result for the model: whole when it fits, else saved. */
+  async #deliver(name: string, output: unknown, scratch?: ScratchOwner) {
+    if (!scratch) return untrusted(output);
+    const whole = untrusted(output, Number.POSITIVE_INFINITY);
+    if (whole.length <= INLINE_CHARS) return whole;
+    const { userId, turnId } = scratch;
+    return spill(
+      (tool, text) => this.scratchPut(userId, turnId, tool, text),
+      name,
+      remoteText(output),
     );
   }
 
@@ -591,6 +662,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       ]) {
         for (const [k] of this.#kv.list({ prefix })) this.#kv.delete(k);
       }
+      this.#scratch.erase();
       this.#kv.put("connectors:erased", true);
     });
     return true;
@@ -1031,6 +1103,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       /** #5425: a Library turn never writes, whatever the connector allows. */
       readOnly?: boolean;
     },
+    /** The turn that can hold a result too large for its prompt (#5664). */
+    scratch?: ScratchOwner,
   ): Promise<ToolReply> {
     const c = this.#all().find((c) => c.slug === slug && attached(c));
     if (c?.status !== "connected") {
@@ -1046,7 +1120,13 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       };
     }
     if (!request)
-      return { content: untrusted(c.tools.filter((t) => enabled(c, t))) };
+      return {
+        content: await this.#deliver(
+          `${c.slug}/tools`,
+          c.tools.filter((t) => enabled(c, t)),
+          scratch,
+        ),
+      };
     if (request.revision !== undefined && request.revision !== c.revision)
       return { error: "Connector changed. Search again." };
     const t = c.tools.find((t) => t.name === request.tool && enabled(c, t));
@@ -1108,7 +1188,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         };
       }
     }
-    return this.#execute(c, call);
+    return this.#execute(c, call, undefined, scratch);
   }
   // One lookup per comments page. Only the user's personal object holds
   // the input and definitive result. Status reads never contact a connector.
@@ -1225,6 +1305,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       allowFuture: boolean;
       beforeCall: () => void;
     },
+    scratch?: ScratchOwner,
   ): Promise<ToolReply> {
     try {
       return await this.#exclusive(c.id, async () => {
@@ -1260,7 +1341,11 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           if (output?.isError)
             return { error: "The connector could not complete this action." };
           return {
-            content: untrusted(output),
+            content: await this.#deliver(
+              `${current.slug}/${call.tool}`,
+              output,
+              scratch,
+            ),
             trace: {
               connectorName: current.name,
               action: call.access,

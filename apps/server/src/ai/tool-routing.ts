@@ -47,7 +47,11 @@ import {
   SearchInput,
   searchTools,
 } from "./tool-search.js";
-import { type HostedAiToolContext, hostedAiToolDefinitions } from "./tools.js";
+import {
+  GET_ARTIFACT_SUMMARY,
+  type HostedAiToolContext,
+  hostedAiToolDefinitions,
+} from "./tools.js";
 import { trashAvailable } from "./trash.js";
 import { isTrashOperation } from "./trash-target.js";
 import type { AiToolCall, AiToolDefinition } from "./workers-ai.js";
@@ -301,6 +305,8 @@ function localCatalog(
             "Prepare a PDF download for the signed-in requester only. Works for two hours while page access remains active.",
         },
       ];
+    if (t.name === "get_artifact" && localReadAvailable(env, flags, t))
+      return [{ ...t, summary: GET_ARTIFACT_SUMMARY }];
     if (usesMcpRead(t.name))
       return localReadAvailable(env, flags, t, ctx.githubGrant) ? [t] : [];
     const fn = handlers.get(t.name);

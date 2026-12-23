@@ -13,7 +13,7 @@ import {
   type WorkersAiChatResult,
 } from "./workers-ai.js";
 
-function modelFor(env: Env, id: string) {
+function modelFor(env: Env, id: string, sessionAffinity?: string) {
   const binding = env.AI;
   if (!binding || !isModel(id)) throw new Error("Model unavailable");
   const gateway = env.AI_GATEWAY_ID?.trim();
@@ -21,7 +21,7 @@ function modelFor(env: Env, id: string) {
     return createWorkersAI({
       binding,
       ...(gateway ? { gateway: { id: gateway, skipCache: true } } : {}),
-    })(id);
+    })(id, { sessionAffinity });
   }
   if (!gateway) throw new Error("Model unavailable");
   const transport = {
@@ -139,13 +139,16 @@ export async function generateStep(
     throw new Error("Unexpected system message");
   const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
   const result = await generateText({
-    model: modelFor(env, model),
+    model: modelFor(env, model, input.sessionAffinity),
     instructions,
     messages: history.map(message),
     tools,
     maxRetries: 0,
     providerOptions: {
       "workers-ai": { reasoning_effort: input.reasoningEffort ?? "high" },
+      ...(input.sessionAffinity
+        ? { openai: { promptCacheKey: input.sessionAffinity } }
+        : {}),
     },
     maxOutputTokens: input.maxTokens,
     repairToolCall: async ({ toolCall }) => {

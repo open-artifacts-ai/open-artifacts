@@ -1,7 +1,12 @@
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import {
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { assistant } from "../../src/ai/assistant-agent.js";
+import { SCRATCH_TTL_MS } from "../../src/ai/scratch.js";
 import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
 import { tenant } from "./fixture.js";
 
@@ -103,4 +108,32 @@ it("routes the same member's Assistant to the correct installation's bus", async
   expect(
     await a.sendBusMessage("same", { to: "Design", text: "Review" }),
   ).toMatchObject({ ok: false, error: "unknown_agent" });
+});
+
+it("keeps turn scratch inside one installation and sweeps it under its lease (#5664)", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const start = Date.now();
+    const at = (id: string) =>
+      assistant(withTenantEnv(env as unknown as SharedEnv, tenant(id)), "same");
+    const first = at("ia5664aaaaaa");
+    const second = at("ib5664bbbbbb");
+    const ref = "scratch:r1";
+    expect(
+      await first.scratchPut("same", "turn", "find", "private"),
+    ).toMatchObject({ ref });
+    expect(await first.scratchRead("same", "turn", { ref })).toMatchObject({
+      slice: { content: "private" },
+    });
+    expect(await second.scratchRead("same", "turn", { ref })).toMatchObject({
+      error: { code: "not_found" },
+    });
+    vi.setSystemTime(start + SCRATCH_TTL_MS + 1_000);
+    expect(await runDurableObjectAlarm(first)).toBe(true);
+    expect(await first.scratchRead("same", "turn", { ref })).toMatchObject({
+      error: { code: "not_found" },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -32,7 +32,10 @@ const memoryTools = {
 
 // Even a disabled local name requires explicit source selection before
 // it may be routed to a third party.
+/** The Assistant's own tool for large results of the current turn (#5664). */
+export const READ_SCRATCH = "read_scratch";
 export const reservedNames: ReadonlySet<string> = new Set([
+  READ_SCRATCH,
   "search_tools",
   "call_tool",
   ...TOOL_DEFS.map((t) => t.name),

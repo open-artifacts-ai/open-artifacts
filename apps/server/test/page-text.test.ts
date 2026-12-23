@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   DIFF_MAX_BYTES,
-  FIND_MAX_BYTES,
-  findInText,
   htmlToText,
   unifiedDiff,
 } from "../src/services/page-text.js";
@@ -62,60 +60,6 @@ describe("htmlToText", () => {
   it("handles quoted > in attributes, javascript links, and identical link text/href", () => {
     const html = `<p title="a > b"><a href="javascript:alert(1)">Click</a> and <a href="https://oa.test">https://oa.test</a></p>`;
     expect(htmlToText(html)).toBe("Click and https://oa.test");
-  });
-});
-
-describe("findInText", () => {
-  const sample = [
-    "# Overview",
-    "Line one",
-    "Line two with Alpha",
-    "Line three",
-    "Line four",
-    "Line five",
-    "Line six with alpha again",
-    "Line seven",
-  ].join("\n");
-
-  it("returns matching blocks with 1 block of context and ... separators", () => {
-    const res = findInText(sample, "ALPHA");
-    expect(res.matches).toBe(2);
-    expect(res.content).toBe(
-      [
-        "Line one",
-        "Line two with Alpha",
-        "Line three",
-        "...",
-        "Line five",
-        "Line six with alpha again",
-        "Line seven",
-      ].join("\n"),
-    );
-  });
-
-  it("merges overlapping or adjacent context windows without ...", () => {
-    const text = ["a", "hit1", "mid", "hit2", "b"].join("\n");
-    const res = findInText(text, "hit");
-    expect(res.matches).toBe(2);
-    expect(res.content).toBe(text);
-    expect(res.content).not.toContain("...");
-  });
-
-  it("returns empty string and 0 matches when nothing matches", () => {
-    expect(findInText(sample, "missing")).toEqual({ content: "", matches: 0 });
-  });
-
-  it("caps output at 4 KB with a truncation note", () => {
-    const lines = Array.from(
-      { length: 200 },
-      (_, i) => `row-${i}: needle ${"x".repeat(60)}`,
-    ).join("\n");
-    const res = findInText(lines, "needle");
-    expect(res.matches).toBe(200);
-    expect(
-      new TextEncoder().encode(res.content).byteLength,
-    ).toBeLessThanOrEqual(FIND_MAX_BYTES);
-    expect(res.content).toContain("truncated at 4 KB");
   });
 });
 

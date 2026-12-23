@@ -866,12 +866,16 @@ describe("Assistant workspace reads", () => {
         expect(catalog.allowed.has(name), name).toBe(true);
         const result = await executeMcpRead(ctx, name, input);
         expect(result.ok, name).toBe(true);
-        expect(result.output.content).toContain(
-          `<untrusted_content source="${name}">`,
+        const text = JSON.stringify(result.output);
+        expect(text).toContain(
+          JSON.stringify(`<untrusted_content source="${name}">`).slice(1, -1),
         );
-        expect(result.output.content).not.toContain("downloadUrl");
+        expect(text).not.toContain("downloadUrl");
         if (name === "get_artifact")
-          expect(result.output.content).toContain("Ready");
+          expect(result.output).toMatchObject({
+            matches: 1,
+            search: { hits: [{ content: expect.stringContaining("Ready") }] },
+          });
         if (name === "list_comments")
           expect(result.output.content).toContain("Pick the lighthouse");
         if (name === "artifact_data_get")

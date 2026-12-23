@@ -133,6 +133,11 @@ describe("turn accounting (#5664)", () => {
     expect(
       estimateTokens({ image: { type: "string", description: "x" } }),
     ).toBeLessThan(100);
+    // So is a string under that name anywhere but in an image part.
+    const text = "a".repeat(100_000);
+    for (const value of [{ image: text }, { type: "text", image: text }])
+      expect(estimateTokens(value)).toBeGreaterThan(40_000);
+    expect(estimateTokens({ image: "x" })).toBeLessThan(100);
   });
 
   it("leaves every model room for a whole work budget in one request", () => {

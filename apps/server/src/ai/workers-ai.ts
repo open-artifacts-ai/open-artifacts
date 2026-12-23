@@ -58,6 +58,9 @@ export type WorkersAiChatInput = {
   model?: string;
   reasoningEffort?: "low" | "medium" | "high";
   maxTokens?: number;
+  /** Opaque and the same for every step of a turn, so a provider can route the
+   * turn to the replica that holds its prompt prefix. Never identifies anyone. */
+  sessionAffinity?: string;
 };
 
 export type WorkersAiChatResult = {
@@ -276,7 +279,16 @@ export async function invokeWorkersAiChat(
       : {}),
   };
   const gatewayId = env.AI_GATEWAY_ID?.trim();
-  const options = gatewayId ? { gateway: { id: gatewayId } } : undefined;
+  // The same options provider.ts sends: never replay a stored response.
+  const options =
+    gatewayId || input.sessionAffinity
+      ? {
+          ...(gatewayId ? { gateway: { id: gatewayId, skipCache: true } } : {}),
+          ...(input.sessionAffinity
+            ? { extraHeaders: { "x-session-affinity": input.sessionAffinity } }
+            : {}),
+        }
+      : undefined;
   let raw: unknown;
   try {
     raw = options

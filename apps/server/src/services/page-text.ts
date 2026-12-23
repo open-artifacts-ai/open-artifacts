@@ -1,8 +1,7 @@
 import { decodeHTML } from "entities";
 
-// #3165: HTML-to-text view, block search, and unified line diff for get_artifact.
+// #3165: HTML-to-text view and unified line diff for get_artifact.
 
-export const FIND_MAX_BYTES = 4 * 1024;
 export const DIFF_MAX_BYTES = 8 * 1024;
 
 const SKIP_TAGS = new Set(["head", "style", "script", "noscript", "template"]);
@@ -315,48 +314,6 @@ function capBytes(s: string, maxBytes: number, note: string): string {
   const lastNl = cut.lastIndexOf("\n");
   const clean = lastNl > lo * 0.5 ? cut.slice(0, lastNl) : cut;
   return clean + note;
-}
-
-/**
- * Return blocks containing `needle` (case-insensitive), each with 1 block of
- * context before and after, separated by `...`. Output is capped at 4 KB.
- */
-export function findInText(
-  text: string,
-  needle: string,
-  maxBytes = FIND_MAX_BYTES,
-): { content: string; matches: number } {
-  const blocks = text
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim().length > 0);
-  const q = needle.toLowerCase();
-  const hits: number[] = [];
-  for (let i = 0; i < blocks.length; i++) {
-    if ((blocks[i] as string).toLowerCase().includes(q)) hits.push(i);
-  }
-  if (hits.length === 0) return { content: "", matches: 0 };
-
-  const windows: Array<{ start: number; end: number }> = [];
-  for (const idx of hits) {
-    const start = Math.max(0, idx - 1);
-    const end = Math.min(blocks.length - 1, idx + 1);
-    const prev = windows[windows.length - 1];
-    if (prev && start <= prev.end + 1) {
-      prev.end = Math.max(prev.end, end);
-    } else {
-      windows.push({ start, end });
-    }
-  }
-
-  const joined = windows
-    .map((w) => blocks.slice(w.start, w.end + 1).join("\n"))
-    .join("\n...\n");
-  const kb = Math.round(maxBytes / 1024);
-  return {
-    content: capBytes(joined, maxBytes, `\n... (truncated at ${kb} KB)`),
-    matches: hits.length,
-  };
 }
 
 type DiffOp = { kind: "=" | "-" | "+"; line: string };

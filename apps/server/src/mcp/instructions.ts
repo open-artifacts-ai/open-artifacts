@@ -236,7 +236,7 @@ ${p.slidesFormat ?? ""}- The entry's content must fit its format: code, markdown
   },
   reading: {
     title: "Reading",
-    body: () => `- get_artifact returns metadata and, for text files up to 1 MB, the content; otherwise a downloadUrl valid for 10 minutes.
+    body: () => `- get_artifact returns metadata and, for text files up to 1 MB, the content in windows of 32 KB (pass nextCursor back as cursor); otherwise a downloadUrl valid for 10 minutes.
 - list_artifacts, search_artifacts and list_versions page with cursor; restore_version publishes an old version again.`,
   },
   sharing: {
