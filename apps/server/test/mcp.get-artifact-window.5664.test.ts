@@ -9,6 +9,8 @@ import { WINDOW_CHARS } from "../src/services/text-window.js";
 import { login } from "./helpers.js";
 import { APP, callWorker, connect, E, textOf, tool } from "./mcp-helpers.js";
 
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 /** About 44 KB, with the part worth editing at the very end. */
 const rows = Array.from(
   { length: 560 },
@@ -201,6 +203,14 @@ describe.each([
     // Without a slice, both still offer the file itself.
     for (const args of [{ id, path: "blob.bin" }, { id: big }])
       expect((await get(args)).downloadUrl).toBeTruthy();
+    // Nor is an image, which only the Assistant reads whole.
+    const image = await publish({
+      format: "image",
+      entry: "p.png",
+      files: { "p.png": { base64: PNG } },
+    });
+    await refused({ id: image.id, find: "x" }, "bad_request");
+    expect((await get({ id: image.id })).downloadUrl).toBeTruthy();
     await refused({ id, startLine: 1, offset: 0 }, "bad_request");
     await refused({ id, startLine: 2 }, "bad_request");
   });

@@ -610,7 +610,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             ),
           );
         }
-      } else if (slicing && out.version.format !== "image") {
+      } else if (
+        slicing &&
+        !(assistantRead && out.version.format === "image")
+      ) {
         throw notSliceable();
       } else if (!assistantRead) {
         out.downloadUrl = await downloadUrl(
