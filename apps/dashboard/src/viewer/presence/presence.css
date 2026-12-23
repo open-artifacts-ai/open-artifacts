@@ -104,6 +104,19 @@
   height: 56%;
 }
 
+/* Under a pinned .vp-panel, over the artifact and the header. */
+.vp-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99;
+  -webkit-tap-highlight-color: transparent;
+}
+/* iOS sends a tap's click reliably only to what looks clickable. */
+@media (hover: none) {
+  .vp-backdrop {
+    cursor: pointer;
+  }
+}
 .vp-panel {
   position: fixed;
   z-index: 100;
