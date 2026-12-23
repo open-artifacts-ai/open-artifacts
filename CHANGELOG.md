@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.626.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.625.0...v0.626.0) (2026-12-23)
+
+
+### Features
+
+* **ai,mcp:** unified 32 KB windowed get_artifact, raw-default find, and DO SQLite turn scratchpad ([#5664](https://github.com/open-artifacts-ai/open-artifacts/issues/5664) Slices 2A+2B) ([#5682](https://github.com/open-artifacts-ai/open-artifacts/issues/5682)) ([6ce5db0](https://github.com/open-artifacts-ai/open-artifacts/commit/6ce5db094c4b42d9dd3a0745fbe5cd1ed35fc382))
+
+
+### Bug Fixes
+
+* **chat:** drop retired Page Chat D1 tables ([#4651](https://github.com/open-artifacts-ai/open-artifacts/issues/4651) Slice 2) ([#5342](https://github.com/open-artifacts-ai/open-artifacts/issues/5342)) ([50e33ee](https://github.com/open-artifacts-ai/open-artifacts/commit/50e33eeb53605a89cf2850876dcd5e202b8aa3d3))
+
 ## [0.625.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.624.0...v0.625.0) (2026-12-23)
 
 
