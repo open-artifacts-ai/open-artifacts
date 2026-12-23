@@ -220,3 +220,74 @@ describe("Desktop docs links", () => {
     expect(full).not.toContain("](/docs/");
   });
 });
+
+describe("Landing and docs refresh (#1457)", () => {
+  const html = (slug: string) => read(`docs/${slug}/index.html`);
+
+  it.each([
+    [
+      "assistant",
+      [
+        "Ask a question, draft a page or connect a personal tool.",
+        "## Start in the Library",
+        "If you see **Open Assistant**",
+        "check **Who is notified** before posting",
+        "A workspace limit can pause requests even with a positive balance.",
+        "**Approve once** applies only to the displayed request.",
+        "## Connect personal tools (Connectors)",
+      ],
+    ],
+    [
+      "connectors/kimi-code",
+      [
+        "[Connect your workspace](#manual-setup) to publish pages. [Add the bus](#add-the-bus-and-skill) if you also want comment notices. An idle terminal waits for your next prompt.",
+      ],
+    ],
+    [
+      "desktop",
+      [
+        "Using the `kimi` command? [Set up Kimi Code manually](https://open-artifacts.com/docs/connectors/kimi-code.md). The [Kimi Work desktop app](https://open-artifacts.com/docs/connectors/kimi-work.md) has separate settings.",
+      ],
+    ],
+    [
+      "formats",
+      [
+        "## Edit a slide",
+        "switch to **Editing**. Select a thumbnail",
+        "**Discard** drops the failed change.",
+      ],
+    ],
+    [
+      "get-started",
+      [
+        "Already have a workspace? [Connect Kimi Code in your terminal](https://open-artifacts.com/docs/connectors/kimi-code.md) and continue at step 4, or [start in the Library](https://open-artifacts.com/docs/assistant.md#start-in-the-library) if your workspace offers Assistant.",
+      ],
+    ],
+    [
+      "mcp-tools",
+      [
+        "Choose **Approve with passkey** or **Decline**. Enter connector secrets only in the browser handoff.",
+      ],
+    ],
+    [
+      "setup",
+      [
+        "# Self-host Open Artifacts",
+        "Set up a workspace on your own account and domain.",
+      ],
+    ],
+  ])("publishes the approved %s copy", (slug, lines) => {
+    const md = read(`docs/${slug}.md`);
+    for (const line of lines) expect(md).toContain(line);
+    expect(full).toContain(md);
+  });
+
+  it.each([
+    ["formats", "edit-a-slide"],
+    ["assistant", "start-in-the-library"],
+    ["connectors/kimi-code", "manual-setup"],
+    ["connectors/kimi-code", "add-the-bus-and-skill"],
+  ])("keeps the anchor %s#%s", (slug, anchor) => {
+    expect(html(slug)).toContain(`id="${anchor}"`);
+  });
+});
