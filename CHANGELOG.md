@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.633.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.632.1...v0.633.0) (2026-12-23)
+
+
+### Features
+
+* **viewer,share:** add interactive page permission request prompt and Share indicator ([#5710](https://github.com/open-artifacts-ai/open-artifacts/issues/5710)) ([#5716](https://github.com/open-artifacts-ai/open-artifacts/issues/5716)) ([80666d1](https://github.com/open-artifacts-ai/open-artifacts/commit/80666d11effc1bf905ac10426c8e900eb842ffcb))
+
 ## [0.632.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.632.0...v0.632.1) (2026-12-23)
 
 
