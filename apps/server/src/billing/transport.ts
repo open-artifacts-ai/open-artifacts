@@ -46,10 +46,22 @@ export type BillingRefusalCode =
 export const NO_CUSTOMER_CODE = "no_customer" as const;
 /** Billing's 409 from POST /checkout when the install already pays. */
 export const SUBSCRIPTION_EXISTS_CODE = "subscription_exists" as const;
+/**
+ * Billing's 409 from POST /checkout and /ai/topup-checkout when the offer's
+ * quote expired or no longer matches (#5702). Nothing was created or charged.
+ */
+export const QUOTE_MISMATCH_CODE = "quote_mismatch" as const;
 type RefusalCode =
   | BillingRefusalCode
   | typeof NO_CUSTOMER_CODE
-  | typeof SUBSCRIPTION_EXISTS_CODE;
+  | typeof SUBSCRIPTION_EXISTS_CODE
+  | typeof QUOTE_MISMATCH_CODE;
+/** The 409 codes each path may answer; any other 409 stays a plain failure. */
+const CONFLICTS: Partial<Record<string, readonly RefusalCode[]>> = {
+  [PORTAL_PATH]: [NO_CUSTOMER_CODE],
+  [CHECKOUT_PATH]: [SUBSCRIPTION_EXISTS_CODE, QUOTE_MISMATCH_CODE],
+  [AI_TOPUP_CHECKOUT_PATH]: [QUOTE_MISMATCH_CODE],
+};
 
 /** Nothing reached billing, or it answered with a failure we can't act on. */
 export class BillingUnavailableError extends Error {
@@ -58,8 +70,8 @@ export class BillingUnavailableError extends Error {
     public why: string,
     /**
      * Billing's own error code, set only for a non-gate 400 (BILLING_REFUSAL_CODES) or a
-     * /portal 409 (NO_CUSTOMER_CODE) whose small JSON body is exactly that
-     * code; else unset.
+     * 409 listed for the path (CONFLICTS) whose small JSON body is exactly
+     * that code; else unset.
      */
     public code?: RefusalCode,
   ) {
@@ -174,8 +186,7 @@ export async function billingCall(
     // the same signed body once.
     if (!refused && res.status === 503 && (await isRetry(res)))
       throw new BillingUnavailableError("retry");
-    // A 400's bad_month, /portal's 409 no_customer, or /checkout's 409
-    // subscription_exists: nothing else.
+    // A 400's bad_month, or a 409 the path may answer: nothing else.
     const allowed =
       refused || res.status === 400
         ? refused
@@ -183,11 +194,9 @@ export async function billingCall(
           : BAD_BODY_PATHS.includes(path)
             ? ([...BILLING_REFUSAL_CODES, "bad_body"] as const)
             : BILLING_REFUSAL_CODES
-        : res.status === 409 && path === PORTAL_PATH
-          ? [NO_CUSTOMER_CODE]
-          : res.status === 409 && path === CHECKOUT_PATH
-            ? [SUBSCRIPTION_EXISTS_CODE]
-            : [];
+        : res.status === 409
+          ? (CONFLICTS[path] ?? [])
+          : [];
     const code = allowed.length ? await refusalCode(res, allowed) : undefined;
     await res.body?.cancel().catch(() => {});
     throw new BillingUnavailableError(

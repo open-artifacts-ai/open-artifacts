@@ -14,6 +14,7 @@ import { z } from "zod";
 import { billingGate } from "../auth/broker-transport.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { type PlanPricing, pricingPart, TIER_PRICING } from "./pricing.js";
 
 // Self-serve billing, install side: the plan this install is on and what it
 // allows. One source (effectivePlan) for every check: the cap on every
@@ -94,6 +95,8 @@ export const TierAnswerSchema = z.object({
       months: z.array(z.string().regex(/^\d{4}-\d{2}$/)).min(1),
     })
     .nullish(),
+  /** The verified rate and the offers on sale (#5702): a bad one reads as absent. */
+  ...TIER_PRICING,
   version: z.number().int().nonnegative(),
   asOf: z.number().int().positive(),
 });
@@ -160,6 +163,8 @@ export type EffectivePlan = {
   renewsAt?: number | null;
   /** Absent when billing's answer carried none or null (nothing due). */
   overageDue?: { amountCents: number; months: string[] };
+  /** Billing's own pricing fields (#5702), when its answer carried any; nothing here moves access. */
+  pricing?: PlanPricing;
   graceUntil: number | null;
   readOnly: boolean;
   reason?: PlanReason;
@@ -234,6 +239,7 @@ export function effectivePlan(
     ...("overageDue" in base && base.overageDue
       ? { overageDue: base.overageDue }
       : {}),
+    ...(used ? pricingPart(used) : {}),
     graceUntil: base.graceUntil,
     readOnly: mode === "readOnly" || mode === "viewOnly",
     ...(reason ? { reason } : {}),

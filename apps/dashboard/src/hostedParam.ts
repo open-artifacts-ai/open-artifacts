@@ -1,5 +1,7 @@
 import {
   type MockOptions,
+  PRICED_AI_CREDITS,
+  PRICED_BILLING,
   REFERRALS_EMPTY,
   REFERRALS_MAXED,
   REFERRALS_PARTIAL,
@@ -286,6 +288,27 @@ const TOKENS: Record<string, HostedMockOptions> = {
       reason: "solo_unpaid",
     },
   },
+  // #5702 (with &flags=billing.grandfathered_pricing,agents.hosted_ai): one per
+  // cohort of the design, plus a quote refused at Checkout and a plan read
+  // that never answers.
+  ...Object.fromEntries(
+    Object.entries(PRICED_BILLING).map(([k, billing]) => [
+      k,
+      {
+        billing,
+        aiCredits: {
+          ...PRICED_AI_CREDITS,
+          planTier: billing.tier,
+          // An unpaid plan is granted nothing; its bought credits stay.
+          ...(billing.readOnly
+            ? { includedCredits: 0, includedRemainingCredits: 0 }
+            : {}),
+        },
+      },
+    ]),
+  ),
+  "quotes-expired": { quotesExpired: true },
+  "plan-read-hangs": { planReadHangs: true },
   team: { tier: "team" },
   business: { tier: "business" },
   frozen: { directory: "frozen" },
@@ -337,7 +360,8 @@ const TOKENS: Record<string, HostedMockOptions> = {
  * install with parity 2's notices, spaces off), guest-departed (the same, one
  * guest owner has left), spaces-on, workspace-change (the confirm
  * step for a different Google Workspace), break-glass and break-glass-stale
- * (the owner locked out by customer-mismatch, signed in fresh or not). Absent: the self-hosted mocks.
+ * (the owner locked out by customer-mismatch, signed in fresh or not), price-*
+ * (PRICED_BILLING, #5702), quotes-expired and plan-read-hangs. Absent: the self-hosted mocks.
  */
 export const parseHostedParam = (
   raw: string | null,

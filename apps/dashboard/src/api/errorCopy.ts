@@ -1,4 +1,8 @@
-import type { ErrorCode, Me } from "@oa/shared";
+import {
+  type ErrorCode,
+  GRANDFATHERED_PRICING_FLAG,
+  type Me,
+} from "@oa/shared";
 import { heicCopy, KINDS } from "../upload/openable";
 import { ApiClientError } from "./client";
 
@@ -48,9 +52,15 @@ const PLAN_LIMIT_NOUN: Record<string, string> = {
 
 /**
  * Why the instance is read-only (PlanReason), for the banner and the refusal
- * toast. `owner` swaps "ask your instance owner" for the action.
+ * toast. `owner` swaps "ask your instance owner" for the action. `priceFree`
+ * (`billing.grandfathered_pricing`, #5702) names no price: what restarting
+ * costs is on Plan and billing.
  */
-export const readOnlyCopy = (reason: unknown, owner: boolean): string => {
+export const readOnlyCopy = (
+  reason: unknown,
+  owner: boolean,
+  priceFree = false,
+): string => {
   switch (reason) {
     case "trial_ended":
       return owner
@@ -58,6 +68,8 @@ export const readOnlyCopy = (reason: unknown, owner: boolean): string => {
         : "Your trial ended, so this instance is read-only until the owner picks a plan.";
     case "solo_unpaid":
       // The view-only lock: publishing is paused.
+      if (priceFree)
+        return `Solo is paused. This workspace is read-only.${owner ? "" : " Ask a workspace admin."}`;
       return owner
         ? "Your Solo plan is paused. Keep publishing for $5/month or $50/year."
         : `Publishing is paused until this instance's Solo plan is paid. ${ASK}.`;
@@ -93,6 +105,7 @@ const planCopy = (
   owner: boolean,
   trialNeverRan: boolean,
   refused: ErrorContext["refused"],
+  priceFree: boolean,
 ): string | undefined => {
   const d = e.details as { reason?: unknown; limit?: unknown; max?: unknown };
   switch (e.code) {
@@ -109,7 +122,7 @@ const planCopy = (
         ? `${TEAM_FEATURE}. Choose a plan to continue.`
         : `${TEAM_FEATURE}. This instance is on Solo. Ask an owner to invite someone or choose a plan.`;
     case "plan_read_only":
-      return readOnlyCopy(d?.reason, owner);
+      return readOnlyCopy(d?.reason, owner, priceFree);
     case "plan_limit": {
       const raise = typeof d?.max === "number" && typeof d?.limit === "string";
       const what = raise
@@ -123,6 +136,8 @@ const planCopy = (
       return "Billing isn't reachable right now. Try again in a minute.";
     case "subscription_exists":
       return "Your subscription is already active.";
+    case "quote_mismatch":
+      return "This offer expired. No charge was made. Review the current offer and confirm it again.";
     case "no_billing_customer":
       return "Open Artifacts set up this plan for you, so there's nothing to pay or manage here.";
   }
@@ -149,6 +164,8 @@ export type ErrorContext = {
   owner?: boolean;
   /** A Solo instance whose trial never ran (trialEndsAt null): plan_required offers the trial. */
   trialNeverRan?: boolean;
+  /** `billing.grandfathered_pricing` is on: plan copy names no price (#5702). */
+  priceFree?: boolean;
   /**
    * What the caller attempted, for plan_required: its details carry no
    * feature. Absent reads as spaces (the original wording).
@@ -167,13 +184,14 @@ export type ErrorContext = {
  */
 export const billingContext = (
   me: Me | null | undefined,
-): Pick<ErrorContext, "owner" | "trialNeverRan"> => {
+): Pick<ErrorContext, "owner" | "trialNeverRan" | "priceFree"> => {
   // The same rule as the read-only banner: owners and admins reach Plan and
   // billing. Admins carry the plan cap under every lock, so the cap isn't asked.
   const owner = me?.user.role === "owner" || me?.user.role === "admin";
   const billing = me?.instance?.billing;
   return {
     owner,
+    ...(me?.flags?.[GRANDFATHERED_PRICING_FLAG] ? { priceFree: true } : {}),
     // A capped admin can't invite, so the copy never offers them the trial.
     ...(owner && billing && (me?.auth?.cap ?? null) === null
       ? {
@@ -206,6 +224,7 @@ export const errorCopy = (
     ctx?.owner === true,
     ctx?.trialNeverRan === true,
     ctx?.refused,
+    ctx?.priceFree === true,
   );
   if (plan) return plan;
   const d = e.details as { reason?: unknown; path?: unknown } | undefined;

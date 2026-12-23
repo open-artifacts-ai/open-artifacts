@@ -25,6 +25,7 @@ import {
 } from "@oa/ui/shadcn";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { businessContactHref } from "./businessContact";
+import { DIALOG, DIALOG_TITLE, OUTLINE, TOUCH } from "./OfferReview";
 import { muted } from "./ui";
 
 export type Column = "solo" | "team" | "business";
@@ -240,8 +241,9 @@ const parseSeats = (raw: string): number | null => {
 };
 
 /** The yearly seat count: yearly Team and Business bill a fixed number of creators. */
-function SeatStep({
+export function SeatStep({
   tier,
+  offer,
   initial,
   busy,
   onCancel,
@@ -249,6 +251,11 @@ function SeatStep({
   onContinue,
 }: {
   tier: "team" | "business";
+  /**
+   * #5702: the offer being bought ("Team · $100/creator/year"). Its total is
+   * confirmed in the review that follows, so this step names no list price.
+   */
+  offer?: string;
   initial: number;
   busy: boolean;
   onCancel: () => void;
@@ -262,11 +269,14 @@ function SeatStep({
   const seats = parseSeats(raw);
   const each = PLAN_PRICES[tier].year / 100;
   const showError = invalid && seats === null;
+  const outOfRange = `Enter a whole number from 1 to ${SEATS_MAX.toLocaleString("en-US")}.`;
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       {/* Phones: pinned near the top so the field stays above the keyboard. */}
       <DialogContent
-        className="max-sm:top-4 max-sm:translate-y-0"
+        className={`max-sm:top-4 max-sm:translate-y-0 ${offer ? DIALOG : ""}`}
+        showCloseButton={!offer}
+        {...(offer ? { "aria-describedby": undefined } : {})}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           input.current?.focus();
@@ -278,7 +288,7 @@ function SeatStep({
       >
         <form
           noValidate
-          className="grid gap-[var(--oa-space-2)]"
+          className={`grid ${offer ? "gap-[var(--oa-space-3)]" : "gap-[var(--oa-space-2)]"}`}
           onSubmit={(e) => {
             e.preventDefault();
             if (busy) return;
@@ -289,13 +299,17 @@ function SeatStep({
             onContinue(seats);
           }}
         >
-          <DialogHeader>
-            <DialogTitle>How many creators on {NAMES[tier]}?</DialogTitle>
-            <DialogDescription>
-              Creators are people who publish or edit live data. Viewers are
-              free. You can change this later in billing.
-            </DialogDescription>
-          </DialogHeader>
+          {offer ? (
+            <DialogTitle className={DIALOG_TITLE}>{offer}</DialogTitle>
+          ) : (
+            <DialogHeader>
+              <DialogTitle>How many creators on {NAMES[tier]}?</DialogTitle>
+              <DialogDescription>
+                Creators are people who publish or edit live data. Viewers are
+                free. You can change this later in billing.
+              </DialogDescription>
+            </DialogHeader>
+          )}
           <Label htmlFor="seat-count">Creators</Label>
           <Input
             id="seat-count"
@@ -317,30 +331,135 @@ function SeatStep({
           <p
             id="seat-help"
             role={showError ? "alert" : undefined}
-            className={`m-0 ${showError ? "text-[var(--oa-danger)]" : muted}`}
+            className={`m-0 empty:hidden ${showError ? "text-[var(--oa-danger)]" : muted}`}
           >
             {showError
-              ? `Enter a whole number from 1 to ${SEATS_MAX.toLocaleString("en-US")}.`
-              : seats !== null
-                ? `${seats.toLocaleString("en-US")} ${seats === 1 ? "creator" : "creators"} × $${each} = $${(seats * each).toLocaleString("en-US")} a year`
-                : "Whole numbers from 1 to 10,000."}
+              ? outOfRange
+              : offer
+                ? null
+                : seats !== null
+                  ? `${seats.toLocaleString("en-US")} ${seats === 1 ? "creator" : "creators"} × $${each} = $${(seats * each).toLocaleString("en-US")} a year`
+                  : "Whole numbers from 1 to 10,000."}
           </p>
-          <DialogFooter>
+          <DialogFooter
+            className={offer ? "flex-row flex-wrap sm:justify-start" : ""}
+          >
             <Button
               type="button"
               size="sm"
               variant="outline"
+              className={offer ? OUTLINE : ""}
               onClick={onCancel}
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={busy}>
-              Continue
+            <Button
+              type="submit"
+              size="sm"
+              className={offer ? TOUCH : ""}
+              disabled={busy}
+            >
+              {offer ? "Review total" : "Continue"}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The feature comparison and the per-creator billing note. It names no price. */
+export function FeatureTable({ column }: { column: Column }) {
+  return (
+    <>
+      <ScrollFade>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>
+                <span className="sr-only">Feature</span>
+              </TableHead>
+              {ORDER.map((c) => (
+                <TableHead
+                  key={c}
+                  aria-current={c === column ? "true" : undefined}
+                  className={`text-center ${c === "team" ? TINT : ""}`}
+                >
+                  {NAMES[c]}
+                  {c === column && (
+                    <span className="sr-only"> (your plan)</span>
+                  )}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {GROUPS.map((g) => (
+              <Fragment key={g.title}>
+                <TableRow>
+                  <TableHead
+                    scope="colgroup"
+                    colSpan={4}
+                    className="pt-[var(--oa-space-4)] text-[length:var(--oa-text-xs)] font-semibold text-muted-foreground"
+                  >
+                    {g.title}
+                  </TableHead>
+                </TableRow>
+                {g.rows.map((r) => (
+                  <TableRow key={r.row}>
+                    <TableHead
+                      scope="row"
+                      className="font-normal whitespace-normal"
+                    >
+                      {r.row}
+                    </TableHead>
+                    {ORDER.map((c) => {
+                      const text = r.cells?.[c];
+                      return (
+                        <TableCell
+                          key={c}
+                          className={`whitespace-normal text-center ${c === "team" ? TINT : ""}`}
+                        >
+                          {text ? (
+                            <span className="font-medium text-[var(--oa-success)] tabular-nums">
+                              {text}
+                            </span>
+                          ) : r.on?.includes(c) ? (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-[var(--oa-success)]"
+                              >
+                                ✓
+                              </span>
+                              <span className="sr-only">Included</span>
+                            </>
+                          ) : (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="text-muted-foreground"
+                              >
+                                —
+                              </span>
+                              <span className="sr-only">Not included</span>
+                            </>
+                          )}
+                        </TableCell>
+                      );
+                    })}
+                  </TableRow>
+                ))}
+              </Fragment>
+            ))}
+          </TableBody>
+        </Table>
+      </ScrollFade>
+      <p className={`m-0 ${muted}`}>
+        Team and Business bill per creator: people who publish or edit live data
+        in a month. Viewers are free.
+      </p>
+    </>
   );
 }
 
@@ -509,93 +628,7 @@ export function PlanCompare({
           onContinue={(seats) => upgrade(asking, seats)}
         />
       )}
-      <ScrollFade>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>
-                <span className="sr-only">Feature</span>
-              </TableHead>
-              {ORDER.map((c) => (
-                <TableHead
-                  key={c}
-                  aria-current={c === column ? "true" : undefined}
-                  className={`text-center ${c === "team" ? TINT : ""}`}
-                >
-                  {NAMES[c]}
-                  {c === column && (
-                    <span className="sr-only"> (your plan)</span>
-                  )}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {GROUPS.map((g) => (
-              <Fragment key={g.title}>
-                <TableRow>
-                  <TableHead
-                    scope="colgroup"
-                    colSpan={4}
-                    className="pt-[var(--oa-space-4)] text-[length:var(--oa-text-xs)] font-semibold text-muted-foreground"
-                  >
-                    {g.title}
-                  </TableHead>
-                </TableRow>
-                {g.rows.map((r) => (
-                  <TableRow key={r.row}>
-                    <TableHead
-                      scope="row"
-                      className="font-normal whitespace-normal"
-                    >
-                      {r.row}
-                    </TableHead>
-                    {ORDER.map((c) => {
-                      const text = r.cells?.[c];
-                      return (
-                        <TableCell
-                          key={c}
-                          className={`whitespace-normal text-center ${c === "team" ? TINT : ""}`}
-                        >
-                          {text ? (
-                            <span className="font-medium text-[var(--oa-success)] tabular-nums">
-                              {text}
-                            </span>
-                          ) : r.on?.includes(c) ? (
-                            <>
-                              <span
-                                aria-hidden="true"
-                                className="text-[var(--oa-success)]"
-                              >
-                                ✓
-                              </span>
-                              <span className="sr-only">Included</span>
-                            </>
-                          ) : (
-                            <>
-                              <span
-                                aria-hidden="true"
-                                className="text-muted-foreground"
-                              >
-                                —
-                              </span>
-                              <span className="sr-only">Not included</span>
-                            </>
-                          )}
-                        </TableCell>
-                      );
-                    })}
-                  </TableRow>
-                ))}
-              </Fragment>
-            ))}
-          </TableBody>
-        </Table>
-      </ScrollFade>
-      <p className={`m-0 ${muted}`}>
-        Team and Business bill per creator: people who publish or edit live data
-        in a month. Viewers are free.
-      </p>
+      <FeatureTable column={column} />
     </section>
   );
 }

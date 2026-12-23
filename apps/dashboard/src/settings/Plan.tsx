@@ -9,6 +9,7 @@ import {
   type BillingCheckoutInput,
   type BillingTier,
   BillingUrlSchema,
+  GRANDFATHERED_PRICING_FLAG,
   HOSTED_AI_FLAG,
   type PlanView,
   R,
@@ -32,6 +33,8 @@ import { businessContactHref } from "./businessContact";
 import { formatDate, formatShortDate } from "./date";
 import { InvitesSection } from "./Invites";
 import { type Column, PlanCompare } from "./PlanCompare";
+import { PricedPlan } from "./PricedPlan";
+import { boughtOffer } from "./pricing";
 import { muted, SettingsCard, STACK } from "./ui";
 
 /** The public docs page on leaving hosted (#2108). */
@@ -170,18 +173,29 @@ const PILL: Record<Status["tone"], string> = {
 /** The waits between re-reads while Stripe's webhook is still on its way. */
 export const CHECKOUT_RETRY_MS = [2_500, 4_000, 8_000];
 
-/** The paid plan has reached this instance: nothing left to wait for. */
-const checkoutSettled = (b: PlanView | null | undefined): boolean =>
-  !!b &&
-  b.status !== "lapsed" &&
-  (b.tier === "team" || b.tier === "business" || b.soloCheckedOut === true);
+/**
+ * The paid plan has reached this instance: nothing left to wait for. A Solo
+ * already paying looks settled before its change lands, so when this tab knows
+ * what was bought (#5702), that has to be there.
+ */
+const checkoutSettled = (b: PlanView | null | undefined): boolean => {
+  if (!b || b.status === "lapsed") return false;
+  const paid =
+    b.tier === "team" || b.tier === "business" || b.soloCheckedOut === true;
+  const bought = boughtOffer.read();
+  if (!paid || !bought) return paid;
+  return (
+    (bought.tier === "solo" || b.tier === bought.tier) &&
+    (!b.interval || b.interval === bought.interval)
+  );
+};
 
 /**
  * Back from Stripe Checkout (`?checkout=done`, #5694): the cached plan may
  * still say unpaid, so read it fresh, retry while it hasn't changed, then
  * drop the parameter.
  */
-function useCheckoutReturn(signedIn: boolean) {
+function useCheckoutReturn(signedIn: boolean): boolean {
   const client = useQueryClient();
   const navigate = useNavigate();
   const search = useRouterState({ select: (s) => s.location.searchStr });
@@ -202,6 +216,7 @@ function useCheckoutReturn(signedIn: boolean) {
         timer = window.setTimeout(() => void read(tries + 1), wait);
         return;
       }
+      boughtOffer.clear();
       // Everything else the plan gates (features, lists) reads again too.
       void client.invalidateQueries({ queryKey: qk.me });
       const params = new URLSearchParams(window.location.search);
@@ -219,17 +234,19 @@ function useCheckoutReturn(signedIn: boolean) {
       window.clearTimeout(timer);
     };
   }, [returning, client, navigate]);
+  return returning;
 }
 
 export function Plan() {
   // cloud#862 Slice 3: the owner's invites live on this page too.
   const invites = useReferralsOn();
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const priced = useFlag(GRANDFATHERED_PRICING_FLAG);
   useDocumentTitle(invites ? "Plan & Invites" : "Plan and billing");
   const state = useMe();
   const redirect = useRedirect();
   const client = useQueryClient();
-  useCheckoutReturn(state.status === "authed");
+  const returning = useCheckoutReturn(state.status === "authed");
   // Checkout and the portal answer a Stripe-hosted URL; we only open it.
   const go = useMutation({
     mutationFn: (to: Buy | "portal") =>
@@ -238,8 +255,12 @@ export function Plan() {
         : api.send("POST", R.billingCheckout, to, BillingUrlSchema),
     onSuccess: ({ url }) => redirect(url),
     onError: (e: unknown) => {
-      // Billing already has the subscription: show the plan as it is now.
-      if (e instanceof ApiClientError && e.code === "subscription_exists")
+      // Billing already has the subscription, or the offers page replaced this
+      // one under it (#5702): show the plan as it is now.
+      if (
+        e instanceof ApiClientError &&
+        (e.code === "subscription_exists" || e.code === "quote_mismatch")
+      )
         void client.invalidateQueries({ queryKey: qk.me });
       toast({
         title: errorCopy(e, "Billing isn't reachable right now."),
@@ -318,6 +339,37 @@ export function Plan() {
           PRICE_BY_INTERVAL[tierKey][billing.interval]
         : `${PRICE_BY_INTERVAL[tierKey][billing.interval]}, renews ${date(billing.renewsAt)}`
       : PRICE[billing.tier];
+  const leave = (
+    <p className={muted}>
+      <a
+        className="text-[var(--oa-accent-fg)] underline underline-offset-2"
+        href={LEAVE_HOSTED_URL}
+        target="_blank"
+        rel="noopener"
+      >
+        Leaving? Here&apos;s how.
+        <span className="sr-only"> (opens in new tab)</span>
+      </a>
+    </p>
+  );
+  // #5702: verified rates, current offers and quote-bound Checkout.
+  if (priced && me)
+    return (
+      <PricedPlan
+        me={me}
+        billing={billing}
+        name={ended ? "Trial ended" : NAME[billing.tier]}
+        column={column}
+        status={{ label: pill.label, className: PILL[pill.tone], note }}
+        operatorPlan={operatorPlan}
+        returning={returning}
+        busy={busy}
+        onPortal={() => go.mutate("portal")}
+        hostedAi={hostedAiOn}
+        invites={invites}
+        leave={leave}
+      />
+    );
   return (
     <div className={STACK}>
       <SettingsCard id="plan-card" title="Plan and billing">
@@ -426,17 +478,7 @@ export function Plan() {
             </span>
           )}
         </div>
-        <p className={muted}>
-          <a
-            className="text-[var(--oa-accent-fg)] underline underline-offset-2"
-            href={LEAVE_HOSTED_URL}
-            target="_blank"
-            rel="noopener"
-          >
-            Leaving? Here&apos;s how.
-            <span className="sr-only"> (opens in new tab)</span>
-          </a>
-        </p>
+        {leave}
       </SettingsCard>
       {/* #5213: AI credits meter, plan allowances, top-ups, auto-reload, and usage ledger. */}
       {hostedAiOn && <AiCreditsCard />}

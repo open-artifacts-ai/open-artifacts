@@ -2,10 +2,11 @@
 // the webhook lands; checkout's 409 subscription_exists says so and refetches;
 // the billing portal is posted with no body.
 
-import type { Me } from "@oa/shared";
+import type { Me, PlanView } from "@oa/shared";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { boughtOffer } from "../src/settings/pricing";
 import { installClock, settle } from "./clock";
 import {
   calls,
@@ -116,6 +117,53 @@ describe("Plan and billing: back from Checkout", () => {
     await screen.findByRole("heading", { name: "Plan and billing" });
     await settle(20_000);
     expect(t.forced()).toBe(0);
+  });
+});
+
+describe("back from a change the Solo already pays for (#5702)", () => {
+  /** A paying monthly Solo; the change lands on forced read `from`. */
+  function mountChange(landed: Partial<PlanView>, from: number) {
+    const gets = calls("GET");
+    const forced = () =>
+      gets.filter((c) => c.search.get("refreshPlan") === "1").length;
+    const router = mountHosted(
+      "/settings/plan?checkout=done",
+      { billing: PAID },
+      (m: Me) => ({
+        ...m,
+        instance: {
+          ...m.instance,
+          billing: {
+            ...PAID,
+            interval: "month",
+            ...(forced() >= from ? landed : {}),
+          },
+        },
+      }),
+    );
+    return { forced, search: () => router.state.location.searchStr };
+  }
+
+  for (const [bought, landed] of [
+    [{ tier: "solo", interval: "year" }, { interval: "year" }],
+    [{ tier: "team", interval: "month" }, { tier: "team" }],
+  ] as const)
+    it(`waits for ${bought.tier} by the ${bought.interval}, then forgets it`, async () => {
+      boughtOffer.save(bought);
+      const t = mountChange(landed, 2);
+      await waitFor(() => expect(t.forced()).toBe(1));
+      await settle();
+      expect(t.search()).toContain("checkout=done");
+      await settle(2_600);
+      await waitFor(() => expect(t.search()).not.toContain("checkout"));
+      expect(t.forced()).toBe(2);
+      expect(boughtOffer.read()).toBeUndefined();
+    });
+
+  it("settles at once when this tab bought nothing it knows of", async () => {
+    const t = mountChange({}, 99);
+    await waitFor(() => expect(t.search()).not.toContain("checkout"));
+    expect(t.forced()).toBe(1);
   });
 });
 

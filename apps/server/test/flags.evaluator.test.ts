@@ -102,6 +102,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "app.command_palette": false,
       "app.stale_tab_reload": false,
       "billing.referral_invites": false,
+      "billing.grandfathered_pricing": false,
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
       "asks.undo_send": false,

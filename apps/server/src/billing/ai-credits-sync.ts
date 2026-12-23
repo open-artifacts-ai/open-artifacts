@@ -38,6 +38,7 @@ import {
   AI_TOPUPS_PATH,
   BillingUnavailableError,
   billingCall,
+  QUOTE_MISMATCH_CODE,
 } from "./transport.js";
 
 /** Stripe's hosted Checkout pages: the only URLs topup checkout hands out. */
@@ -52,6 +53,13 @@ const AutoReloadAckSchema = z.object({
   ok: z.boolean().optional(),
   enabled: z.boolean().optional(),
 });
+
+/** The offer a person confirmed is no longer the one billing would charge (#5702). */
+export const quoteMismatch = () =>
+  new ApiError(
+    "quote_mismatch",
+    "This offer expired. No charge was made. Refresh and confirm it again.",
+  );
 
 const billingUnavailable = () =>
   new ApiError("billing_unavailable", "Billing is unavailable; try again");
@@ -68,6 +76,8 @@ export async function createAiTopupCheckout(
     packUsd: AiCreditPackUsd;
     userId: string;
     scopeId?: string;
+    /** The confirmed offer's quote: sent on as is, never dropped (#5702). */
+    quote?: string;
     now?: number;
   },
 ): Promise<AiCreditsCheckoutResponse> {
@@ -89,6 +99,7 @@ export async function createAiTopupCheckout(
         creditMicroUsd: pack.creditMicroUsd,
         userId: input.userId,
         scopeId: input.scopeId ?? DEFAULT_CREDIT_SCOPE,
+        ...(input.quote !== undefined ? { quote: input.quote } : {}),
       },
       now,
     );
@@ -102,6 +113,8 @@ export async function createAiTopupCheckout(
       packCredits: pack.packCredits,
     };
   } catch (e) {
+    if (e instanceof BillingUnavailableError && e.code === QUOTE_MISMATCH_CODE)
+      throw quoteMismatch();
     const why = e instanceof BillingUnavailableError ? e.why : "error";
     logWarn("billing_ai_topup_checkout_failed", undefined, { why });
     throw billingUnavailable();

@@ -5,6 +5,7 @@ import {
   BillingCheckoutInputSchema,
   type BillingUrl,
   type BillingUsage,
+  GRANDFATHERED_PRICING_FLAG,
   isAiCreditPackUsd,
   R,
 } from "@oa/shared";
@@ -28,6 +29,7 @@ import {
 import { orgCan } from "../auth/policy.js";
 import {
   createAiTopupCheckout,
+  quoteMismatch,
   syncAutoReloadToBilling,
   syncConfirmedAiTopups,
 } from "../billing/ai-credits-sync.js";
@@ -41,8 +43,10 @@ import {
   CHECKOUT_PATH,
   NO_CUSTOMER_CODE,
   PORTAL_PATH,
+  QUOTE_MISMATCH_CODE,
   SUBSCRIPTION_EXISTS_CODE,
 } from "../billing/transport.js";
+import { runtimeFlags } from "../flags/index.js";
 import { drainBody, jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { execCtx } from "../http/middleware.js";
@@ -179,9 +183,40 @@ async function stripeUrl(
         "Your subscription is already active.",
       );
     }
+    // The confirmed price is no longer on offer (#5702): read the offers
+    // again and say so. Never retried without the quote. No burst guard: a
+    // read just before this one holds the refused quote.
+    if (
+      e instanceof BillingUnavailableError &&
+      e.code === QUOTE_MISMATCH_CODE
+    ) {
+      await refreshPlan(c.env, Date.now(), { ctx: execCtx(c) });
+      throw quoteMismatch();
+    }
     const why = e instanceof BillingUnavailableError ? e.why : "error";
     logWarn("billing_url_failed", undefined, { route: path, why });
     throw unavailable();
+  }
+}
+
+/**
+ * `billing.grandfathered_pricing` decides whether a Checkout carries a quote
+ * (#5702). Off, a body with one is refused as the unknown key it was before,
+ * never charged with the quote dropped. On, a body without one is a page from
+ * before the flag, or one with no offer to confirm: nothing reaches billing,
+ * and the offers are read again as for a refused quote.
+ */
+async function requireQuote(
+  c: Parameters<typeof requireUser>[0],
+  quote: string | undefined,
+): Promise<void> {
+  const flags = await runtimeFlags(c.env, requireUser(c), execCtx(c));
+  const on = flags[GRANDFATHERED_PRICING_FLAG] === true;
+  if (!on && quote !== undefined)
+    throw new ApiError("bad_request", "Invalid request body");
+  if (on && quote === undefined) {
+    await refreshPlan(c.env, Date.now(), { ctx: execCtx(c) });
+    throw quoteMismatch();
   }
 }
 
@@ -224,10 +259,13 @@ export function mountBilling(app: AppType): void {
 
   app.post(R.billingCheckout, async (c) => {
     const user = requireBillingManager(c);
-    const { tier, interval, seats } = await jsonBody(
+    const { tier, interval, seats, quote } = await jsonBody(
       c,
       BillingCheckoutInputSchema,
     );
+    // Business is never on offer, so it has no quote to miss: it is refused below.
+    if (tier !== "business" || quote !== undefined)
+      await requireQuote(c, quote);
     // #2404: Business has no self-serve checkout, whatever the body says.
     // Existing Business subscriptions still use the portal.
     if (tier === "business")
@@ -269,7 +307,8 @@ export function mountBilling(app: AppType): void {
     }
     // Billing's /checkout body is { install, ts, plan } (Platform #858), plus
     // interval (month or year; required for solo), seats (yearly team or
-    // business), members (team or business) and creators (monthly team or business).
+    // business), members (team or business) and creators (monthly team or
+    // business), and the confirmed offer's quote (#5702), which binds the unit price.
     return c.json(
       await stripeUrl(c, CHECKOUT_PATH, {
         plan: tier,
@@ -277,6 +316,7 @@ export function mountBilling(app: AppType): void {
         ...(seats !== undefined ? { seats } : {}),
         ...(members !== undefined ? { members } : {}),
         ...(creators !== undefined ? { creators } : {}),
+        ...(quote !== undefined ? { quote } : {}),
       }),
     );
   });
@@ -324,13 +364,21 @@ export function mountBilling(app: AppType): void {
 
   app.post(R.billingAiCreditsCheckout, async (c) => {
     const user = requireHostedAiBillingManager(c);
-    const { packUsd } = await jsonBody(c, AiCreditsCheckoutInputSchema);
-    return c.json(
-      await createAiTopupCheckout(c.env, {
-        packUsd,
-        userId: user.id,
-      }),
-    );
+    const { packUsd, quote } = await jsonBody(c, AiCreditsCheckoutInputSchema);
+    await requireQuote(c, quote);
+    try {
+      return c.json(
+        await createAiTopupCheckout(c.env, {
+          packUsd,
+          userId: user.id,
+          ...(quote !== undefined ? { quote } : {}),
+        }),
+      );
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "quote_mismatch")
+        await refreshPlan(c.env, Date.now(), { ctx: execCtx(c) });
+      throw e;
+    }
   });
 
   app.post(R.billingAiCreditsSync, async (c) => {
