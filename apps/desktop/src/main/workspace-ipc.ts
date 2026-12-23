@@ -107,6 +107,10 @@ const request = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("pick") }),
   z.strictObject({
+    action: z.literal("theme"),
+    preference: z.enum(["system", "light", "dark"]),
+  }),
+  z.strictObject({
     action: z.literal("presenter"),
     url: z.string().url().max(4096),
   }),
@@ -125,6 +129,7 @@ export function registerWorkspaceIpc(opts: {
     rect: import("@oa/desktop-core").SettingsSlot | null,
   ): void;
   openPresenter?(sender: unknown, url: string): Promise<void>;
+  setTheme?(sender: unknown, preference: "system" | "light" | "dark"): void;
   navigateHistory?(
     sender: unknown,
     direction: "back" | "forward",
@@ -187,6 +192,8 @@ export function registerWorkspaceIpc(opts: {
         return opts.state();
       case "settings-slot":
         return opts.settingsSlot?.(event.sender, data.rect);
+      case "theme":
+        return opts.setTheme?.(event.sender, data.preference);
       case "settings":
         return opts.showPanel("settings");
       case "agents":

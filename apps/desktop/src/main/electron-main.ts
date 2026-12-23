@@ -63,6 +63,11 @@ import { sessionRevocations } from "./session-revocation.ts";
 import { startSignupHandoff } from "./signup-handoff.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
 import { tabSession } from "./tab-session.ts";
+import {
+  createThemeController,
+  type NativeThemeLike,
+  type ResolvedTheme,
+} from "./theme-preference.ts";
 import { createTrayWindow, type Rect } from "./tray-window.ts";
 import { createWorkspaceBus } from "./workspace-bus.ts";
 import { workspaceDocument } from "./workspace-document.ts";
@@ -189,6 +194,7 @@ export interface ElectronModuleLike {
   };
 
   clipboard?: { writeText(text: string): void };
+  nativeTheme?: NativeThemeLike;
   app: {
     isPackaged?: boolean;
     dock?: {
@@ -821,6 +827,14 @@ export async function bootElectronDesktop(
   const hiddenWindow = headless
     ? { show: false, paintWhenInitiallyHidden: true, focusable: false }
     : {};
+  // Applied before any window exists so every surface starts on the saved
+  // Appearance. The sink is set once the window and settings panel exist.
+  let themeSink: ((theme: ResolvedTheme) => void) | undefined;
+  const themeController = createThemeController({
+    nativeTheme: electron.nativeTheme,
+    file: join(userDataDir, "theme-preference"),
+    onChange: ({ theme }) => themeSink?.(theme),
+  });
   const mainWindow = new BrowserWindow({
     ...hiddenWindow,
     ...initialWindowBounds(electron.screen?.getPrimaryDisplay().workArea),
@@ -875,6 +889,14 @@ export async function bootElectronDesktop(
     panel.setBounds({ x: left, y: bounds.y + top, width: w, height: h });
     panel.setVisible(true);
   }
+  // Matches --oa-bg so the panel never flashes the wrong canvas.
+  const panelBackground = (theme: ResolvedTheme) =>
+    theme === "dark" ? "#131518" : "#eef0f3";
+  themeSink = (theme) => {
+    panel?.setBackgroundColor?.(panelBackground(theme));
+    if (!mainWindow.webContents.isDestroyed?.())
+      mainWindow.webContents.send("app:state-changed", { theme });
+  };
   function clearSlot(owner: unknown) {
     if (!slot || slot.owner !== owner) return;
     slot = undefined;
@@ -895,6 +917,7 @@ export async function bootElectronDesktop(
   setupChromeWindowGuards(mainWindow.webContents, {
     createSettingsWindow(options) {
       const child = new WebContentsView(options);
+      child.setBackgroundColor?.(panelBackground(themeController.theme()));
       child.setVisible(false);
       const wc = child.webContents;
       wc.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -1460,6 +1483,7 @@ export async function bootElectronDesktop(
     expectedSender: mainWindow.webContents,
     instanceConfigStore,
     windowHost: {
+      setTheme: (preference) => themeController.set(preference),
       settingsSlot(sender, rect) {
         if (!rect) return clearSlot(sender);
         slot = { owner: sender, rect };

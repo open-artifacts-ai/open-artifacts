@@ -1,6 +1,6 @@
 ---
-title: Self-host on Cloudflare
-description: Deploy your own instance to Cloudflare. Your agent does every step except the Cloudflare login.
+title: Self-host Open Artifacts
+description: Set up a workspace on your own account and domain.
 order: 16
 ---
 

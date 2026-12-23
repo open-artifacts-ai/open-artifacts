@@ -21,7 +21,12 @@ export interface SettingsSlot {
   height: number;
 }
 
+/** The dashboard Appearance choice, reported so Desktop chrome can follow it. */
+export type ThemePreference = "system" | "light" | "dark";
+
 export interface WorkspaceBridge {
+  /** Reports the Appearance preference. Absent on older Desktop builds. */
+  reportThemePreference?(preference: ThemePreference): Promise<void>;
   /** Empty space reserved by the dashboard. No local settings cross this bridge. */
   reportSettingsSlot?(rect: SettingsSlot | null): Promise<void>;
   readonly isDesktop: true;

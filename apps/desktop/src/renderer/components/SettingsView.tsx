@@ -34,13 +34,21 @@ export function useSettingsPortal(
         child = window.open("about:blank", "oa-native-settings");
         if (!child) throw new Error();
         const doc = child.document;
-        for (const source of document.querySelectorAll<HTMLLinkElement>(
-          'link[rel="stylesheet"]',
-        )) {
-          const link = doc.createElement("link");
-          link.rel = "stylesheet";
-          link.href = source.href;
-          doc.head.append(link);
+        // Packaged builds link stylesheets. The dev server injects <style>
+        // tags instead. Copy both, in document order, so they render alike.
+        for (const source of document.querySelectorAll<
+          HTMLLinkElement | HTMLStyleElement
+        >('link[rel="stylesheet"], style')) {
+          if (source instanceof HTMLLinkElement) {
+            const link = doc.createElement("link");
+            link.rel = "stylesheet";
+            link.href = source.href;
+            doc.head.append(link);
+          } else {
+            const style = doc.createElement("style");
+            style.textContent = source.textContent;
+            doc.head.append(style);
+          }
         }
         doc.body.className = "settings-slot";
         setTarget(doc.body);
@@ -59,8 +67,13 @@ export function useSettingsPortal(
       void settings("dismiss").catch(() => {});
     };
   }, [enabled, settings]);
+  // Both, so tokens and native scrollbars agree. Re-runs on every change.
   useEffect(() => {
-    if (target) target.ownerDocument.documentElement.dataset.theme = theme;
+    if (!target) return;
+    const root = target.ownerDocument.documentElement;
+    const resolved = theme === "dark" ? "dark" : "light";
+    root.dataset.theme = resolved;
+    root.style.colorScheme = resolved;
   }, [target, theme]);
   return enabled && settings && location.protocol === "app:" ? target : null;
 }

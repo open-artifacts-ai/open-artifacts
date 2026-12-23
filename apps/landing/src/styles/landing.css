@@ -1282,11 +1282,52 @@ a.sr:focus-visible {
   opacity: 1;
   transform: translate(-50%, 0);
 }
-.tray li.any {
-  width: auto;
-  padding: 0 16px;
-  font-size: 13.5px;
-  color: var(--t2);
+.works .tray li.kimi a {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 0;
+}
+.works .tray li.kimi a:focus-visible span {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.paths {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+  margin-top: 8px;
+}
+.paths a,
+.deck-guide {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+}
+.deck-guide {
+  margin-top: 10px;
+}
+.statement a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.statement a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+@media (max-width: 720px) {
+  .paths a,
+  .deck-guide {
+    min-height: 44px;
+  }
+  .paths {
+    column-gap: 16px;
+  }
 }
 
 /* ---------- Asks: the inbox, shot close ---------- */
@@ -3403,11 +3444,6 @@ a.sr:focus-visible {
     width: 44px;
     height: 44px;
   }
-  .tray li.any {
-    background: transparent;
-    padding: 0;
-    width: auto;
-  }
   .points p {
     font-size: 13px;
   }
@@ -3579,15 +3615,8 @@ a.sr:focus-visible {
     max-width: 22em;
   }
 }
-.tray li.any {
-  background: transparent;
-  padding-inline: 0;
-}
 .works .tray {
   max-width: none;
-}
-.works .tray li.any {
-  display: none;
 }
 @media (min-width: 721px) and (max-width: 1080px) {
   .hero-copy {
