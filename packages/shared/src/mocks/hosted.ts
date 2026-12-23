@@ -834,9 +834,10 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     });
   /** The server's answers to a Checkout quote (#5702), or null to go ahead. */
   const quoteRefusal = (quote: string | undefined): Response | null => {
-    if (quote === undefined) return null;
     if (!me.flags[GRANDFATHERED_PRICING_FLAG])
-      return err("bad_request", "Invalid request body");
+      return quote === undefined
+        ? null
+        : err("bad_request", "Invalid request body");
     const sold = [
       ...(billing.offers?.plans ?? []),
       ...(billing.offers?.packs ?? []),

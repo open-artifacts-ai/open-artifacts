@@ -93,10 +93,12 @@ test("plan pricing follows the install and the flag", async ({ page }) => {
   expect(stripe).toHaveLength(1);
   expect(stripe[0]).toMatch(/flat-year-r2$/);
 
-  // A quote billing never issued buys nothing.
-  const forged = await checkout(page, QUOTED);
-  expect(forged.status()).toBe(409);
-  expect((await forged.json()).error.code).toBe("quote_mismatch");
+  // A quote billing never issued buys nothing, and neither does none at all.
+  for (const body of [QUOTED, { tier: "solo", interval: "year" }]) {
+    const refused = await checkout(page, body);
+    expect(refused.status()).toBe(409);
+    expect((await refused.json()).error.code).toBe("quote_mismatch");
+  }
 
   // The verified rate is still there after a reload.
   await page.goto("/settings/plan");

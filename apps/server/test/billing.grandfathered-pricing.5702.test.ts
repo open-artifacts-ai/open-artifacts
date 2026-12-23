@@ -161,6 +161,17 @@ describe("the /tier answer", () => {
     }
   });
 
+  it("only a contract may come with no unit price", () => {
+    const parse = (basis: string) =>
+      TierAnswerSchema.parse({
+        ...base,
+        subscriptionPrice: { ...PRICE, basis, amountCents: null },
+      }).subscriptionPrice;
+    expect(parse("contract")).toMatchObject({ amountCents: null });
+    for (const basis of ["flat", "per_member", "per_creator"])
+      expect(parse(basis), basis).toBeUndefined();
+  });
+
   it("one bad offer drops that offer only", () => {
     const row = TierAnswerSchema.parse({
       ...base,
@@ -256,6 +267,21 @@ describe("GET /me", () => {
     expect(JSON.stringify(b)).not.toContain("q-");
   });
 
+  it("flag on: a contract with no unit price reaches the page as one", async () => {
+    await withBrokerProps({ props }, () =>
+      cachePlan({
+        ...PRICED,
+        tier: "business",
+        subscriptionPrice: { ...PRICE, basis: "contract", amountCents: null },
+        version: 6,
+      } as never),
+    );
+    expect((await view(owner.cookie, ON)).subscriptionPrice).toMatchObject({
+      basis: "contract",
+      amountCents: null,
+    });
+  });
+
   it("flag on: an unverified rate stays null, and older billing stays absent", async () => {
     await withBrokerProps({ props }, () =>
       cachePlan({ ...PRICED, subscriptionPrice: null, version: 6 } as never),
@@ -292,6 +318,31 @@ describe("POST /billing/checkout", () => {
     const { quote: _, ...plain } = solo;
     expect((await post(R.billingCheckout, plain, OFF)).status).toBe(200);
     expect(sent("/checkout")[0]).not.toHaveProperty("quote");
+  });
+
+  it("flag on: a checkout with no quote never reaches billing; fresh offers are read", async () => {
+    billing.s.row = {
+      ...PRICED,
+      offers: { ...OFFERS, revision: "r2" },
+    } as BillingRow;
+    for (const body of [
+      { tier: "solo", interval: "year" },
+      { tier: "team" },
+      { tier: "team", interval: "year", seats: 3 },
+    ]) {
+      const res = await post(R.billingCheckout, body, ON);
+      expect(res.status, JSON.stringify(body)).toBe(409);
+      expect((await errOf(res)).code).toBe("quote_mismatch");
+    }
+    expect(count("/checkout")).toBe(0);
+    expect(count("/tier")).toBe(3);
+    expect((await view(owner.cookie, ON)).offers?.revision).toBe("r2");
+  });
+
+  it("flag on: Business is still by contact, not an expired offer", async () => {
+    const res = await post(R.billingCheckout, { tier: "business" }, ON);
+    expect((await errOf(res)).code).toBe("business_contact_only");
+    expect(count("/tier")).toBe(0);
   });
 
   it("quote_mismatch: 409, the offers read again, and never retried", async () => {
@@ -357,6 +408,14 @@ describe("POST /billing/ai-credits/checkout", () => {
     expect(count("/ai/topup-checkout")).toBe(0);
     expect((await post(PATH, { packUsd: 10 }, OFF)).status).toBe(200);
     expect(sent("/ai/topup-checkout")[0]).not.toHaveProperty("quote");
+  });
+
+  it("flag on: a pack with no quote never reaches billing; fresh offers are read", async () => {
+    const res = await post(PATH, { packUsd: 10 }, ON);
+    expect(res.status).toBe(409);
+    expect((await errOf(res)).code).toBe("quote_mismatch");
+    expect(count("/ai/topup-checkout")).toBe(0);
+    expect(count("/tier")).toBe(1);
   });
 
   it("quote_mismatch: 409; any other 409 stays billing_unavailable", async () => {

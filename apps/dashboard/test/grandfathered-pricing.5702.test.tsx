@@ -7,11 +7,22 @@ import {
   PRICED_AI_CREDITS,
   PRICED_BILLING,
 } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { getResponse, type HttpHandler, HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { HostedAiCreditsExhaustedCard } from "../src/ai/HostedAiBits";
 import { ApiClientError } from "../src/api/client";
 import { billingContext, errorCopy, readOnlyCopy } from "../src/api/errorCopy";
+import { qk } from "../src/api/queries";
+import { RedirectProvider } from "../src/auth/redirect";
 import {
   planOffers,
   rateText,
@@ -20,7 +31,13 @@ import {
   reviewLead,
   trialText,
 } from "../src/settings/pricing";
-import { calls, installHarness, lastRedirect, mountHosted } from "./harness";
+import {
+  calls,
+  installHarness,
+  lastRedirect,
+  mountHosted,
+  server,
+} from "./harness";
 
 installHarness();
 globalThis.ResizeObserver ??= class {
@@ -49,6 +66,7 @@ function mountPlan(
     role?: "owner" | "member";
     path?: string;
     handlers?: HttpHandler[];
+    credits?: typeof PRICED_AI_CREDITS;
   } = {},
 ) {
   const read = typeof billing === "function" ? billing : () => billing;
@@ -56,7 +74,7 @@ function mountPlan(
   const gets = calls("GET");
   mountHosted(
     o.path ?? "/settings/plan",
-    { billing: read(), aiCredits: PRICED_AI_CREDITS },
+    { billing: read(), aiCredits: o.credits ?? PRICED_AI_CREDITS },
     (m: Me) => ({
       ...m,
       user: { ...m.user, role: o.role ?? "owner" },
@@ -213,6 +231,35 @@ describe("flag on: what the page says", () => {
     ).toBeVisible();
   });
 
+  it("a paused or lapsed plan promises no credits and no reset, and keeps its balance", async () => {
+    const none = {
+      ...PRICED_AI_CREDITS,
+      includedCredits: 0,
+      includedRemainingCredits: 0,
+    };
+    for (const c of ["price-paused", "price-team-lapsed"] as const) {
+      mountPlan(priced(c), { credits: none });
+      expect(await screen.findByText("No monthly allowance")).toBeVisible();
+      expect(screen.queryByText(/Resets/)).toBeNull();
+      expect(screen.queryByText("0 / 0 credits")).toBeNull();
+      expect(
+        screen.getByText("1,500 credits", {
+          selector: "[data-ai-credits-prepaid]",
+        }),
+      ).toBeVisible();
+      expect(
+        screen.queryByText("Solo includes 200 credits each month"),
+      ).toBeNull();
+      expect(
+        screen.queryAllByText("Restart Solo to get 200 credits each month."),
+      ).toHaveLength(c === "price-paused" ? 1 : 0);
+      cleanup();
+    }
+    mountPlan(priced("price-paused"), { credits: none, on: false });
+    expect(await screen.findByText("0 / 0 credits")).toBeVisible();
+    expect(screen.getByText(/Resets/)).toBeVisible();
+  });
+
   it("a member's paused banner has no link", async () => {
     mountPlan(priced("price-paused"), { path: "/", role: "member" });
     const banner = await screen.findByTestId("plan-banner");
@@ -367,6 +414,123 @@ describe("flag on: Checkout is bound to the confirmed offer", () => {
   });
 });
 
+describe("no Checkout without a quote", () => {
+  const without = (packs: number[]): PlanView => {
+    const b = priced("price-legacy");
+    const offers = b.offers as NonNullable<PlanView["offers"]>;
+    return {
+      ...b,
+      offers: {
+        ...offers,
+        packs: offers.packs.filter((p) => packs.includes(p.packUsd)),
+      },
+    };
+  };
+  /** The out-of-credits card, over a /me that is already loaded. */
+  function mountCard(
+    billing: PlanView,
+    o: { on?: boolean; compact?: boolean; canUpgrade?: boolean } = {},
+  ) {
+    const client = new QueryClient();
+    client.setQueryData(qk.me, {
+      flags: { "billing.grandfathered_pricing": o.on ?? true },
+      instance: { billing },
+    });
+    const posts = calls("POST");
+    server.use(ok("ai-credits/checkout"));
+    render(
+      <QueryClientProvider client={client}>
+        <RedirectProvider value={vi.fn()}>
+          <HostedAiCreditsExhaustedCard
+            hosted
+            canTopUp
+            canUpgrade={o.canUpgrade ?? true}
+            compact={o.compact}
+          />
+        </RedirectProvider>
+      </QueryClientProvider>,
+    );
+    return {
+      buys: () =>
+        screen
+          .queryAllByRole("button", { name: /^Buy/ })
+          .map((b) => b.textContent),
+      sent: () => posts.map((c) => c.body),
+    };
+  }
+
+  it("the out-of-credits card sells only the packs on offer, each with its quote", async () => {
+    const t = mountCard(without([24]));
+    expect(t.buys()).toEqual(["Buy 4,000 credits ($24)"]);
+    await press("Buy 4,000 credits ($24)");
+    await waitFor(() =>
+      expect(t.sent()).toEqual([{ packUsd: 24, quote: "quote_24" }]),
+    );
+  });
+
+  it("with no offer it has no Buy button and points at Plan and billing", () => {
+    const { offers: _, ...absent } = priced("price-legacy");
+    for (const b of [absent as PlanView, without([])])
+      for (const compact of [false, true]) {
+        const t = mountCard(b, { compact });
+        expect(t.buys()).toEqual([]);
+        expect(screen.queryByText(/Buy a credit pack/)).toBeNull();
+        expect(
+          screen.getByRole("link", { name: "Plan and billing" }),
+        ).toHaveAttribute("href", "/settings/plan");
+        cleanup();
+      }
+  });
+
+  it("flag off: the card keeps both list packs and sends no quote", async () => {
+    const t = mountCard(priced("price-legacy"), { on: false });
+    expect(t.buys()).toEqual([
+      "Buy 1,500 credits ($10)",
+      "Buy 4,000 credits ($24)",
+    ]);
+    await press("Buy 1,500 credits ($10)");
+    await waitFor(() => expect(t.sent()).toEqual([{ packUsd: 10 }]));
+  });
+
+  it("a page from before the flag: the refusal swaps in the current offers", async () => {
+    for (const [name, path] of [
+      ["Pay $5/month", "checkout"],
+      ["Buy 1,500 credits ($10)", "ai-credits/checkout"],
+    ] as const) {
+      let on = false;
+      const posts = calls("POST");
+      mountHosted(
+        "/settings/plan",
+        { billing: priced("price-trial"), aiCredits: PRICED_AI_CREDITS },
+        (m: Me) => ({
+          ...m,
+          user: { ...m.user, role: "owner" },
+          flags: {
+            ...m.flags,
+            "agents.hosted_ai": true,
+            "billing.grandfathered_pricing": on,
+          },
+          instance: { ...m.instance, billing: priced("price-trial") },
+        }),
+        [
+          http.post(`*/api/v1/billing/${path}`, () => {
+            on = true;
+            return HttpResponse.json(
+              { error: { code: "quote_mismatch", message: "x" } },
+              { status: 409 },
+            );
+          }),
+        ],
+      );
+      await press(name);
+      expect(await screen.findByText("Current offers")).toBeVisible();
+      expect(await button("Review Solo $5/month")).toBeVisible();
+      expect(posts).toHaveLength(1);
+      cleanup();
+    }
+  });
+});
+
 describe("the mock server", () => {
   it("answers as the server does: no pricing with the flag off", async () => {
     const read = async (flags: Record<string, boolean>) => {
@@ -383,13 +547,37 @@ describe("the mock server", () => {
       await read({ "billing.grandfathered_pricing": true }),
     ).toHaveProperty("offers");
   });
+
+  it("refuses a Checkout with no quote only with the flag on", async () => {
+    const buy = async (on: boolean) =>
+      (
+        (await getResponse(
+          createHandlers({
+            flags: { "billing.grandfathered_pricing": on },
+            hosted: { billing: priced("price-legacy") },
+          }),
+          new Request("http://localhost/api/v1/billing/checkout", {
+            method: "POST",
+            headers: {
+              cookie: "oa_session=test",
+              "content-type": "application/json",
+              "X-OA-Request": "1",
+            },
+            body: JSON.stringify({ tier: "solo", interval: "year" }),
+          }),
+        )) as Response
+      ).status;
+    expect(await buy(true)).toBe(409);
+    expect(await buy(false)).toBe(200);
+  });
 });
 
 describe("pricing text", () => {
   const legacy = priced("price-legacy");
-  const price = legacy.subscriptionPrice as NonNullable<
-    PlanView["subscriptionPrice"]
-  >;
+  const price = {
+    ...(legacy.subscriptionPrice as NonNullable<PlanView["subscriptionPrice"]>),
+    amountCents: 100,
+  };
 
   it("names units, odd amounts and intervals", () => {
     expect(rateText({ ...price, amountCents: 833 })).toBe("$8.33/month");
@@ -417,7 +605,7 @@ describe("pricing text", () => {
   it("a contract has no unit price, so nothing is shown or sold against it", () => {
     const b: PlanView = {
       ...legacy,
-      subscriptionPrice: { ...price, basis: "contract" },
+      subscriptionPrice: { ...price, basis: "contract", amountCents: null },
     };
     expect(renewalText(b)).toBe("");
     expect(planOffers(b)).toEqual([]);
@@ -441,17 +629,34 @@ describe("pricing text", () => {
     );
   });
 
-  it("a trial billing would charge at Checkout never promises its free days", () => {
+  it("an uncommitted trial says when the first payment is due, and never guesses", () => {
     const b = priced("price-trial");
-    const solo = planOffers(b).filter((o) => o.tier === "solo");
-    expect(trialText(b, solo)).toContain("Your free days stay intact.");
-    const now = solo.map((o) => ({ ...o, firstChargeAt: null }));
-    expect(trialText(b, now)).toBe(
-      "Free through Jan 14, 2027. Choose $5/month or $50/year at checkout to continue.",
+    const at = (firstChargeAt: string | null | undefined) =>
+      planOffers(b)
+        .filter((o) => o.tier === "solo")
+        .map((o) => ({ ...o, firstChargeAt }));
+    const free =
+      "Free through Jan 14, 2027. Choose $5/month or $50/year at checkout to continue.";
+    const due = "Your first payment is due at checkout.";
+    const text = (when: string | null | undefined) => {
+      const offers = at(when);
+      return [trialText(b, offers), ...offers.map((o) => reviewBody(b, o))];
+    };
+    const later =
+      "First charge Jan 15, 2027. You keep all remaining free days.";
+    expect(text(b.soloTrialEndsAt)).toEqual([
+      `${free} Your free days stay intact.`,
+      later,
+      later,
+    ]);
+    expect(text(null)).toEqual([`${free} ${due}`, due, due]);
+    const unknown = "Checkout shows the effective date and any adjustment.";
+    expect(text(undefined)).toEqual([free, unknown, unknown]);
+    // Only every offer charging now is said on the card.
+    const mixed = [at(null)[0], at(b.soloTrialEndsAt)[1]].flatMap((o) =>
+      o ? [o] : [],
     );
-    const [first] = now;
-    if (!first) throw new Error("no offer");
-    expect(reviewBody(b, first)).not.toContain("free days");
+    expect(trialText(b, mixed)).toBe(free);
   });
 
   it("per-member Team totals the typed yearly count, never a monthly guess", () => {

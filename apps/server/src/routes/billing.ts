@@ -200,18 +200,24 @@ async function stripeUrl(
 }
 
 /**
- * A quote only counts while `billing.grandfathered_pricing` is on (#5702). Off,
- * a body that carries one is refused as the unknown key it was before, never
- * charged with the quote dropped.
+ * `billing.grandfathered_pricing` decides whether a Checkout carries a quote
+ * (#5702). Off, a body with one is refused as the unknown key it was before,
+ * never charged with the quote dropped. On, a body without one is a page from
+ * before the flag, or one with no offer to confirm: nothing reaches billing,
+ * and the offers are read again as for a refused quote.
  */
-async function requireQuoteFlag(
+async function requireQuote(
   c: Parameters<typeof requireUser>[0],
   quote: string | undefined,
 ): Promise<void> {
-  if (quote === undefined) return;
   const flags = await runtimeFlags(c.env, requireUser(c), execCtx(c));
-  if (!flags[GRANDFATHERED_PRICING_FLAG])
+  const on = flags[GRANDFATHERED_PRICING_FLAG] === true;
+  if (!on && quote !== undefined)
     throw new ApiError("bad_request", "Invalid request body");
+  if (on && quote === undefined) {
+    await refreshPlan(c.env, Date.now(), { ctx: execCtx(c) });
+    throw quoteMismatch();
+  }
 }
 
 export function mountBilling(app: AppType): void {
@@ -257,7 +263,6 @@ export function mountBilling(app: AppType): void {
       c,
       BillingCheckoutInputSchema,
     );
-    await requireQuoteFlag(c, quote);
     // #2404: Business has no self-serve checkout, whatever the body says.
     // Existing Business subscriptions still use the portal.
     if (tier === "business")
@@ -275,6 +280,7 @@ export function mountBilling(app: AppType): void {
           "Solo can only be bought on a Solo or trial instance",
         );
     }
+    await requireQuote(c, quote);
     // Team and Business bill per member (#2580): a monthly subscription
     // starts at this instance's own counts (members and creators: billing
     // picks one by its own flag). A yearly one sends the client's seats
@@ -357,7 +363,7 @@ export function mountBilling(app: AppType): void {
   app.post(R.billingAiCreditsCheckout, async (c) => {
     const user = requireHostedAiBillingManager(c);
     const { packUsd, quote } = await jsonBody(c, AiCreditsCheckoutInputSchema);
-    await requireQuoteFlag(c, quote);
+    await requireQuote(c, quote);
     try {
       return c.json(
         await createAiTopupCheckout(c.env, {

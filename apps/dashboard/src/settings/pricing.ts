@@ -50,10 +50,14 @@ export const lastDay = (iso: string) => formatDate(Date.parse(iso) - 1);
  * The rate billing verified, when it can be shown: a contract has no single
  * unit price. Undefined is "not verified", which is never a list price.
  */
-export const verifiedRate = (b: PlanView): SubscriptionPrice | undefined =>
-  b.subscriptionPrice && b.subscriptionPrice.basis !== "contract"
-    ? b.subscriptionPrice
+export const verifiedRate = (
+  b: PlanView,
+): (SubscriptionPrice & { amountCents: number }) | undefined => {
+  const p = b.subscriptionPrice;
+  return p && p.basis !== "contract" && p.amountCents !== null
+    ? { ...p, amountCents: p.amountCents }
     : undefined;
+};
 
 const isSolo = (b: PlanView) => b.tier === "solo" || b.tier === "free";
 export const cancelScheduled = (b: PlanView) => future(b.cancelsAt);
@@ -133,10 +137,12 @@ export const renewalText = (b: PlanView): string => {
   return out.join(" ");
 };
 
+const DUE_NOW = "Your first payment is due at checkout.";
+
 /**
  * The no-card trial's line; its prices are the Solo offers on sale now. Near
- * the trial's end billing charges at Checkout (firstChargeAt null), so the free
- * days are only promised when every offer keeps them.
+ * the trial's end billing charges at Checkout (firstChargeAt null) and the line
+ * says so. An offer that doesn't say when it charges promises neither.
  */
 export const trialText = (b: PlanView, solo: PlanOffer[]): string =>
   [
@@ -146,7 +152,9 @@ export const trialText = (b: PlanView, solo: PlanOffer[]): string =>
       : "",
     solo.length && solo.every((o) => o.firstChargeAt)
       ? "Your free days stay intact."
-      : "",
+      : solo.length && solo.every((o) => o.firstChargeAt === null)
+        ? DUE_NOW
+        : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -203,5 +211,39 @@ export const reviewBody = (b: PlanView, o: PlanOffer): string => {
     return `Your current rate of ${rateText(p)} ends when you switch. You can’t return to that legacy rate. ${effect}`;
   if (o.firstChargeAt && soloTrialing(b))
     return `First charge ${formatDate(o.firstChargeAt)}. You keep all remaining free days.`;
+  if (o.firstChargeAt === null && soloState(b) === "trial") return DUE_NOW;
   return effect;
+};
+
+const BOUGHT = "oa:checkout-offer";
+type Bought = Pick<PlanOffer, "tier" | "interval">;
+/** The offer this tab took to Checkout, so its return waits for that plan. */
+export const boughtOffer = {
+  save: ({ tier, interval }: Bought) => {
+    try {
+      sessionStorage.setItem(BOUGHT, `${tier}.${interval}`);
+    } catch {
+      // Storage off: the return settles on any paid plan.
+    }
+  },
+  read: (): Bought | undefined => {
+    try {
+      const [tier, interval] = (sessionStorage.getItem(BOUGHT) ?? "").split(
+        ".",
+      );
+      return (tier === "solo" || tier === "team") &&
+        (interval === "month" || interval === "year")
+        ? { tier, interval }
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  clear: () => {
+    try {
+      sessionStorage.removeItem(BOUGHT);
+    } catch {
+      // Nothing was saved.
+    }
+  },
 };

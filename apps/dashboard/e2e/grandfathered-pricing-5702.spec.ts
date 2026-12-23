@@ -49,6 +49,10 @@ const COHORTS: [string, string][] = [
     "price-trial",
     "Free through Jan 14, 2027. Choose $5/month or $50/year at checkout to continue. Your free days stay intact.",
   ],
+  [
+    "price-trial-last-day",
+    "Free through Dec 23, 2026. Choose $5/month or $50/year at checkout to continue. Your first payment is due at checkout.",
+  ],
   ["price-paused", "Choose a current offer to restart Solo."],
   [
     "price-unavailable",

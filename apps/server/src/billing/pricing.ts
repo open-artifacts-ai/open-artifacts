@@ -29,8 +29,8 @@ const intervalCount = z.number().int().min(1).max(36);
 const lenient = <T extends z.ZodType>(schema: T) =>
   schema.optional().catch(undefined);
 
-const SubscriptionPriceWire = z.object({
-  amountCents,
+const SubscriptionPriceFields = z.object({
+  amountCents: amountCents.nullable(),
   currency,
   interval: BillingIntervalSchema,
   intervalCount,
@@ -53,6 +53,10 @@ const SubscriptionPriceWire = z.object({
   ),
   observedAt: ms,
 });
+/** Only a contract may come with no unit price; on any other basis it is unverified. */
+const SubscriptionPriceWire = SubscriptionPriceFields.refine(
+  (p) => p.basis === "contract" || p.amountCents !== null,
+);
 type SubscriptionPriceWire = z.infer<typeof SubscriptionPriceWire>;
 
 const offer = <I extends BillingInterval>(interval: I) =>

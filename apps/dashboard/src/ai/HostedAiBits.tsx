@@ -28,6 +28,7 @@ import { useMePassiveQuery } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
+import { money } from "../settings/pricing";
 import { PersonalModelFooter } from "./TurnCreditNotice";
 import "./hostedAi.css";
 import "./personalPicker.css";
@@ -349,17 +350,31 @@ export function HostedAiCreditsExhaustedCard({
   const checkout = useAiCreditsCheckout();
   const redirect = useRedirect();
 
-  // #5702: the pack's own quote goes with it when billing sent one. The server
-  // has already read the offers again after a refusal, so the next press is a
-  // fresh confirmation of the same button's price.
+  // #5702: with the flag on, only the packs billing offers are sold, at its
+  // price and with its quote; with none, Plan and billing is the way on. The
+  // server reads the offers again after a refusal, so the next press is a fresh
+  // confirmation of the price on the button.
   const client = useContext(QueryClientContext);
   const me = useMePassiveQuery().data;
-  const offers = me?.flags[GRANDFATHERED_PRICING_FLAG]
-    ? me.instance.billing?.offers?.packs
-    : undefined;
+  const packs: {
+    packUsd: AiCreditPackUsd;
+    credits: number;
+    price: string;
+    quote?: string;
+  }[] = me?.flags[GRANDFATHERED_PRICING_FLAG]
+    ? (me.instance.billing?.offers?.packs ?? []).map((o) => ({
+        packUsd: o.packUsd,
+        credits: o.credits,
+        price: money(o),
+        quote: o.quote,
+      }))
+    : AI_CREDIT_PACKS.map((p) => ({
+        packUsd: p.packUsd,
+        credits: p.packCredits,
+        price: `$${p.packUsd}`,
+      }));
 
-  const buyPack = (packUsd: AiCreditPackUsd) => {
-    const quote = offers?.find((o) => o.packUsd === packUsd)?.quote;
+  const buyPack = ({ packUsd, quote }: (typeof packs)[number]) => {
     checkout.mutate(
       { packUsd, ...(quote ? { quote } : {}) },
       {
@@ -428,31 +443,35 @@ export function HostedAiCreditsExhaustedCard({
       {!compact && (
         <p>
           You’ve used all {included.toLocaleString("en-US")} AI credits included
-          this month on {planName} (resets {resetLabel}). Buy a credit pack,
-          upgrade for more monthly credits, or connect your own local AI app for
-          free.
+          this month on {planName} (resets {resetLabel}).{" "}
+          {packs.length ? "Buy a credit pack, upgrade" : "Upgrade"} for more
+          monthly credits, or connect your own local AI app for free.
         </p>
       )}
       <div className="oa-ai-exhausted-actions">
         {canTopUp ? (
           <>
-            {AI_CREDIT_PACKS.map((pack, idx) => (
+            {packs.map((pack, idx) => (
               <Button
                 key={pack.packUsd}
                 size="sm"
                 variant={idx === 0 ? "default" : "outline"}
                 disabled={checkout.isPending}
-                onClick={() => buyPack(pack.packUsd)}
+                onClick={() => buyPack(pack)}
               >
                 {compact
-                  ? `Buy ${pack.packCredits.toLocaleString("en-US")} ($${pack.packUsd})`
-                  : `Buy ${pack.packCredits.toLocaleString("en-US")} credits ($${pack.packUsd})`}
+                  ? `Buy ${pack.credits.toLocaleString("en-US")} (${pack.price})`
+                  : `Buy ${pack.credits.toLocaleString("en-US")} credits (${pack.price})`}
               </Button>
             ))}
-            {canUpgrade && (
+            {(canUpgrade || !packs.length) && (
               <Button size="sm" variant="outline" asChild>
                 <AppLink href="/settings/plan">
-                  {compact ? "Upgrade" : "Upgrade plan"}
+                  {!packs.length
+                    ? "Plan and billing"
+                    : compact
+                      ? "Upgrade"
+                      : "Upgrade plan"}
                 </AppLink>
               </Button>
             )}

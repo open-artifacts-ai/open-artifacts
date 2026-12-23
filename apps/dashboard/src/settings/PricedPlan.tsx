@@ -38,6 +38,7 @@ import {
 } from "./OfferReview";
 import { type Column, FeatureTable, SeatStep } from "./PlanCompare";
 import {
+  boughtOffer,
   cancelScheduled,
   lastDay,
   legacyEnds,
@@ -104,8 +105,11 @@ function useFreshPricing(needed: boolean) {
 }
 
 type Buy = Pick<BillingCheckoutInput, "tier" | "interval" | "seats" | "quote">;
-const checkout = (body: Buy) =>
-  api.send("POST", R.billingCheckout, body, BillingUrlSchema);
+const checkout = async (body: Buy & Pick<PlanOffer, "tier" | "interval">) => {
+  const url = await api.send("POST", R.billingCheckout, body, BillingUrlSchema);
+  boughtOffer.save(body);
+  return url;
+};
 
 const NAMES = { solo: "Solo", team: "Team" } as const;
 

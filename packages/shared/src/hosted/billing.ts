@@ -84,7 +84,8 @@ export const BillingQuoteSchema = z.string().min(1).max(1024);
  * is apps/server/src/billing/pricing.ts.
  */
 export const SubscriptionPriceSchema = z.object({
-  amountCents,
+  /** null only on a contract, which has no single unit price. */
+  amountCents: amountCents.nullable(),
   currency,
   interval: BillingIntervalSchema,
   intervalCount,

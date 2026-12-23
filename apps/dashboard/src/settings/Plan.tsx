@@ -34,6 +34,7 @@ import { formatDate, formatShortDate } from "./date";
 import { InvitesSection } from "./Invites";
 import { type Column, PlanCompare } from "./PlanCompare";
 import { PricedPlan } from "./PricedPlan";
+import { boughtOffer } from "./pricing";
 import { muted, SettingsCard, STACK } from "./ui";
 
 /** The public docs page on leaving hosted (#2108). */
@@ -172,11 +173,22 @@ const PILL: Record<Status["tone"], string> = {
 /** The waits between re-reads while Stripe's webhook is still on its way. */
 export const CHECKOUT_RETRY_MS = [2_500, 4_000, 8_000];
 
-/** The paid plan has reached this instance: nothing left to wait for. */
-const checkoutSettled = (b: PlanView | null | undefined): boolean =>
-  !!b &&
-  b.status !== "lapsed" &&
-  (b.tier === "team" || b.tier === "business" || b.soloCheckedOut === true);
+/**
+ * The paid plan has reached this instance: nothing left to wait for. A Solo
+ * already paying looks settled before its change lands, so when this tab knows
+ * what was bought (#5702), that has to be there.
+ */
+const checkoutSettled = (b: PlanView | null | undefined): boolean => {
+  if (!b || b.status === "lapsed") return false;
+  const paid =
+    b.tier === "team" || b.tier === "business" || b.soloCheckedOut === true;
+  const bought = boughtOffer.read();
+  if (!paid || !bought) return paid;
+  return (
+    (bought.tier === "solo" || b.tier === bought.tier) &&
+    (!b.interval || b.interval === bought.interval)
+  );
+};
 
 /**
  * Back from Stripe Checkout (`?checkout=done`, #5694): the cached plan may
@@ -204,6 +216,7 @@ function useCheckoutReturn(signedIn: boolean): boolean {
         timer = window.setTimeout(() => void read(tries + 1), wait);
         return;
       }
+      boughtOffer.clear();
       // Everything else the plan gates (features, lists) reads again too.
       void client.invalidateQueries({ queryKey: qk.me });
       const params = new URLSearchParams(window.location.search);
@@ -242,8 +255,12 @@ export function Plan() {
         : api.send("POST", R.billingCheckout, to, BillingUrlSchema),
     onSuccess: ({ url }) => redirect(url),
     onError: (e: unknown) => {
-      // Billing already has the subscription: show the plan as it is now.
-      if (e instanceof ApiClientError && e.code === "subscription_exists")
+      // Billing already has the subscription, or the offers page replaced this
+      // one under it (#5702): show the plan as it is now.
+      if (
+        e instanceof ApiClientError &&
+        (e.code === "subscription_exists" || e.code === "quote_mismatch")
+      )
         void client.invalidateQueries({ queryKey: qk.me });
       toast({
         title: errorCopy(e, "Billing isn't reachable right now."),

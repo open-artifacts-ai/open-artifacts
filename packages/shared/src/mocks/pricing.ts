@@ -124,6 +124,15 @@ export const PRICED_BILLING = {
       ...TEAM,
     ]),
   },
+  /** The trial's last hours: billing charges at Checkout. */
+  "price-trial-last-day": {
+    ...SOLO,
+    soloTrialEndsAt: "2026-12-23T16:00:00.000Z",
+    hasCustomer: false,
+    hasPaymentMethod: false,
+    subscriptionPrice: null,
+    offers: offers([SOLO_MONTH, SOLO_YEAR, ...TEAM]),
+  },
   "price-paused": {
     ...SOLO,
     status: "lapsed",

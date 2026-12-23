@@ -12,6 +12,7 @@ import {
   microUsdToCredits,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -22,7 +23,9 @@ import {
   useAiCreditsCheckout,
   useAiCreditsSync,
 } from "../api/ai";
+import { ApiClientError } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
+import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
@@ -154,6 +157,7 @@ export function AiCreditsCard() {
   const [review, setReview] = useState<Review | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const creditsQ = useAiCredits(canManageBilling);
+  const client = useQueryClient();
   const checkout = useAiCreditsCheckout();
   const syncCredits = useAiCreditsSync();
   const syncCreditsMutate = syncCredits.mutate;
@@ -214,11 +218,15 @@ export function AiCreditsCard() {
       { packUsd },
       {
         onSuccess: ({ url }) => redirect(url),
-        onError: (e) =>
+        onError: (e) => {
+          // The flag came on under this page: show what is on sale now (#5702).
+          if (e instanceof ApiClientError && e.code === "quote_mismatch")
+            void client.invalidateQueries({ queryKey: qk.me });
           toast({
             title: errorCopy(e, "Couldn't open credit pack checkout."),
             tone: "danger",
-          }),
+          });
+        },
       },
     );
   };
@@ -241,6 +249,8 @@ export function AiCreditsCard() {
 
   const data =
     canManageBilling && !creditsQ.isError ? creditsQ.data : undefined;
+  // A paused or lapsed plan grants nothing, so nothing resets either (#5702).
+  const noAllowance = priced && data?.includedCredits === 0;
   const tier = me.instance.billing?.tier;
   const scoped =
     hostedAi &&
@@ -368,24 +378,32 @@ export function AiCreditsCard() {
                     <span className="oa-ai-meter-lbl">
                       Monthly included ({PLAN_DISPLAY_NAME[data.planTier]})
                     </span>
-                    <span
-                      className={`oa-ai-meter-val${data.includedRemainingCredits === 0 ? " zero" : ""}`}
-                      data-ai-credits-included=""
-                    >
-                      {data.includedRemainingCredits.toLocaleString("en-US")} /{" "}
-                      {data.includedCredits.toLocaleString("en-US")} credits
-                    </span>
+                    {!noAllowance && (
+                      <span
+                        className={`oa-ai-meter-val${data.includedRemainingCredits === 0 ? " zero" : ""}`}
+                        data-ai-credits-included=""
+                      >
+                        {data.includedRemainingCredits.toLocaleString("en-US")}{" "}
+                        / {data.includedCredits.toLocaleString("en-US")} credits
+                      </span>
+                    )}
                   </div>
-                  <div className="oa-ai-bar-track">
-                    <div
-                      className={`oa-ai-bar-fill${data.includedRemainingCredits === 0 ? " zero" : ""}`}
-                      style={{ width: `${includedPct}%` }}
-                    />
-                  </div>
-                  <div className="oa-ai-meter-sub">
-                    {formatCreditCount(data.includedRemainingCredits)} remaining
-                    · Resets {nextResetDateLabel(data.periodKey)}
-                  </div>
+                  {noAllowance ? (
+                    <div className="oa-ai-meter-sub">No monthly allowance</div>
+                  ) : (
+                    <>
+                      <div className="oa-ai-bar-track">
+                        <div
+                          className={`oa-ai-bar-fill${data.includedRemainingCredits === 0 ? " zero" : ""}`}
+                          style={{ width: `${includedPct}%` }}
+                        />
+                      </div>
+                      <div className="oa-ai-meter-sub">
+                        {formatCreditCount(data.includedRemainingCredits)}{" "}
+                        remaining · Resets {nextResetDateLabel(data.periodKey)}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="oa-ai-meter-box">
@@ -424,7 +442,11 @@ export function AiCreditsCard() {
                         Paused
                       </strong>
                     )}
-                    <span>Solo includes 200 credits each month</span>
+                    <span>
+                      {paused
+                        ? "Restart Solo to get 200 credits each month."
+                        : "Solo includes 200 credits each month"}
+                    </span>
                   </div>
                 )}
                 {!paused &&
