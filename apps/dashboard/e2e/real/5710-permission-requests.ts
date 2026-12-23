@@ -44,8 +44,16 @@ window.openArtifacts.ready.then(() => {
   mine.onclick = () => done(oa.storage.set("k", "v"));
   who.onclick = () => done(oa.viewer.get());
   ask.onclick = () => done(oa.agent.request({ label: "Example" }));
+  document.body.dataset.ready = "yes";
 });
 </script>`;
+
+/** The page's frame, once its buttons do something. */
+async function readyFrame(page: Page) {
+  const frame = artifactFrame(page);
+  await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
+  return frame;
+}
 
 const SIZES = [
   { name: "desktop", width: 1280, height: 800 },
@@ -111,7 +119,7 @@ test("a page asks for shared data and viewer identity: prompt, dot, Review, expl
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize(size);
       await page.goto(viewerPath(id));
-      const frame = artifactFrame(page);
+      const frame = await readyFrame(page);
       await expect(frame.locator("#vote")).toBeVisible();
       await expect(dot(page)).toHaveCount(0);
 
@@ -239,7 +247,7 @@ test("someone who can't change permissions sees no prompt and no dot", async ({
   const other = await ctx.newPage();
   await loginAs(other, reader, "member");
   await other.goto(viewerPath(id));
-  const frame = artifactFrame(other);
+  const frame = await readyFrame(other);
   await frame.getByRole("button", { name: "Save a vote" }).click();
   await expect(frame.locator("#out")).toHaveText("capability_denied");
   await frame.getByRole("button", { name: "Who is here" }).click();
@@ -269,7 +277,7 @@ for (const size of SIZES) {
       content: PAGE,
     });
     await page.goto(viewerPath(id));
-    const frame = artifactFrame(page);
+    const frame = await readyFrame(page);
     await frame.getByRole("button", { name: "Who is here" }).click();
     await expect(prompt(page)).toContainText(
       "Page requests viewer names and emails",
@@ -301,6 +309,57 @@ for (const size of SIZES) {
   });
 }
 
+// The same document keeps talking to the shell after a save, failed or not.
+for (const status of [500, 200]) {
+  test(`after a save answered ${status} the same frame's next call reaches the prompt`, async ({
+    page,
+    member,
+  }) => {
+    test.skip(!on, "needs viewer.permission_requests");
+    await mode(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { id } = await publishViaApi(member.pat, {
+      title: "Launch checklist",
+      format: "html",
+      content: PAGE,
+    });
+    if (status === 500)
+      await page.route(`**${R.artifact(id)}`, (route) =>
+        route.request().method() === "PATCH"
+          ? route.fulfill({
+              status,
+              json: { error: { code: "internal", message: "Boom" } },
+            })
+          : route.fallback(),
+      );
+    await page.goto(viewerPath(id));
+    const frame = await readyFrame(page);
+    const iframe = page.locator("iframe.oa-vframe");
+    await frame.getByRole("button", { name: "Save a vote" }).click();
+    await expect(prompt(page)).toContainText(
+      "Page requests shared data access",
+    );
+    const src = await iframe.getAttribute("src");
+    await page.getByRole("button", { name: "Review" }).click();
+    const popover = page.getByRole("dialog", { name: "Share artifact" });
+    await popover.getByRole("switch", { name: "Shared page data" }).click();
+    await expect(
+      popover.getByText(
+        status === 200 ? "Shared page data enabled." : /Couldn.t save/,
+      ),
+    ).toBeVisible();
+    await popover.getByRole("button", { name: "Close share" }).click();
+    await frame.getByRole("button", { name: "Who is here" }).click();
+    await expect(frame.locator("#out")).toHaveText("capability_denied");
+    await expect(prompt(page)).toContainText(
+      status === 200
+        ? "Page requests viewer names and emails"
+        : "2 permissions requested",
+    );
+    await expect(iframe).toHaveAttribute("src", src ?? "");
+  });
+}
+
 test("the page API's agent.request is the third request and still rejects", async ({
   page,
   member,
@@ -316,7 +375,7 @@ test("the page API's agent.request is the third request and still rejects", asyn
     content: PAGE,
   });
   await page.goto(viewerPath(id));
-  const frame = artifactFrame(page);
+  const frame = await readyFrame(page);
   await frame.getByRole("button", { name: "Save a vote" }).click();
   await frame.getByRole("button", { name: "Who is here" }).click();
   await expect(prompt(page)).toContainText("2 permissions requested");

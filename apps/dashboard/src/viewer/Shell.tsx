@@ -2212,6 +2212,11 @@ function Viewer({
   // that frame is another navigation and brings a dismissed notice back.
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
+  // Read through a ref: onRenavigated is a dependency of the bridge effect, and
+  // a second bridge on a loaded frame only changes the nonce in its URL, so the
+  // page never reloads and its calls go unanswered. A save must not rebuild it.
+  const liveRef = useRef(live);
+  liveRef.current = live;
   const compactDesign = useDesignViewport();
   const designCanEditBase = designCanEdit({
     shown,
@@ -2622,8 +2627,8 @@ function Viewer({
     // No bridge, so no hello: the slow notice would be wrong.
     clearTimeout(slowTimer.current);
     setSlow(false);
-    setRenav(live);
-  }, [live, markDirty]);
+    setRenav(liveRef.current);
+  }, [markDirty]);
   const frameKey = frame.key;
   const onHello = useCallback(() => {
     setPaintedKey(frameKey);

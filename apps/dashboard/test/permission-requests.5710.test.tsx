@@ -550,6 +550,37 @@ describe("interactive page permission prompt (#5710)", () => {
     ]);
   });
 
+  // A second bridge on the same frame only changes the nonce in its URL: the
+  // page never reloads, and every later call goes unanswered.
+  it.each([500, 200])(
+    "a save answered %i keeps the frame's bridge, so its next call still counts",
+    async (status) => {
+      const state = open();
+      const answer = holdPatch(state);
+      await share("Share");
+      await report("db");
+      const bridges = capReporters.length;
+      fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+      const popover = await screen.findByRole("dialog", {
+        name: "Share artifact",
+      });
+      fireEvent.click(
+        await within(popover).findByRole("switch", {
+          name: "Shared page data",
+        }),
+      );
+      await within(popover).findByText("Saving…");
+      answer(status);
+      await within(popover).findByText(
+        status === 200 ? "Shared page data enabled." : /Couldn’t save/,
+      );
+      fireEvent.click(
+        within(popover).getByRole("button", { name: "Close share" }),
+      );
+      expect(capReporters).toHaveLength(bridges);
+    },
+  );
+
   it("with Share closed, the server's answer shows as a quiet confirmation that clears", async () => {
     const state = open();
     const release = holdPatch(state);
