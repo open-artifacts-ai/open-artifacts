@@ -11,7 +11,7 @@ const seg = (s: string): string => {
 };
 
 export const R = {
-  /** GET -> Me; PATCH MePatch (`{ displayName }`) -> Me. Any signed-in user, guests included. */
+  /** GET -> Me; PATCH MePatch (`{ displayName }`) -> Me. Any signed-in user, guests included. GET `?refreshPlan=1` (hosted billing managers in a browser session, else ignored): reads the plan from billing first, at most every 2 s. */
   me: "/api/v1/me",
   /** GET -> SignInMethods (#3087 slice 7): the caller's linked identities plus "email" when eligible. Any signed-in user, guests included. */
   meSignInMethods: "/api/v1/me/sign-in-methods",
@@ -451,9 +451,9 @@ export const R = {
    * limit 1000). Each is omitted when unavailable.
    */
   usage: "/api/v1/usage",
-  /** Hosted billing. POST BillingCheckoutInput -> BillingUrl (the Stripe Checkout page). Org owner or admin in an interactive cookie session only (a PAT, OAuth grant or MCP agent is 404; else 404); 404 off hosted; 503 billing_unavailable. */
+  /** Hosted billing. POST BillingCheckoutInput -> BillingUrl (the Stripe Checkout page). Org owner or admin in an interactive cookie session only (a PAT, OAuth grant or MCP agent is 404; else 404); 404 off hosted; 503 billing_unavailable; 409 subscription_exists when billing already holds a live subscription. */
   billingCheckout: "/api/v1/billing/checkout",
-  /** POST {} -> BillingUrl (the Stripe Customer Portal). Same rules as billingCheckout. */
+  /** POST, no body (an older client's {} is read and ignored) -> BillingUrl (the Stripe Customer Portal). Same rules as billingCheckout. */
   billingPortal: "/api/v1/billing/portal",
   /** POST {} -> BillingUsage: this month's creator count, sent to billing now. Same rules as billingCheckout. */
   billingUsage: "/api/v1/billing/usage",

@@ -358,7 +358,7 @@ export async function sessionStillValid(
  */
 /** A guest while the guest cap is on, however they authenticated (session or PAT). */
 /** The request's user, and the page-reads caller minted for it (the only place one is minted for REST). */
-function setUser(c: Context<AppEnv>, user: Member | null): void {
+export function setUser(c: Context<AppEnv>, user: Member | null): void {
   c.set("user", user);
   c.set("caller", mintRequestCaller(callerOf(user)));
 }

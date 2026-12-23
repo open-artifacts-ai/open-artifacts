@@ -34,15 +34,18 @@ import {
 import { creatorCount, monthOf, sendUsage } from "../billing/creators.js";
 import { billingActive, billingOn } from "../billing/plan.js";
 import { memberCount } from "../billing/seats.js";
+import { refreshPlan } from "../billing/store.js";
 import {
   BillingUnavailableError,
   billingCall,
   CHECKOUT_PATH,
   NO_CUSTOMER_CODE,
   PORTAL_PATH,
+  SUBSCRIPTION_EXISTS_CODE,
 } from "../billing/transport.js";
-import { jsonBody } from "../http/body.js";
+import { drainBody, jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
+import { execCtx } from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import type { AppType } from "./index.js";
 
@@ -74,17 +77,21 @@ const unavailable = () =>
  * Hosted, the org owner or an admin (the plan cap included: they can always
  * pay), in an interactive cookie session (a PAT, OAuth grant or MCP agent
  * never opens Stripe or sends usage, whoever holds it, as erase and
- * directory disconnect); else 404 (route hidden).
+ * directory disconnect).
  */
-function requireBillingManager(c: Parameters<typeof requireUser>[0]) {
+export function isBillingManager(c: Parameters<typeof requireUser>[0]) {
   const user = requireUser(c);
-  if (
-    !billingActive(c.env) ||
-    !interactiveSession(c) ||
-    !orgCan(user, "billing.manage", { cap: capOfCaller(caller(c)) })
-  )
-    throw new ApiError("not_found", "Not found");
-  return user;
+  return (
+    billingActive(c.env) &&
+    interactiveSession(c) &&
+    orgCan(user, "billing.manage", { cap: capOfCaller(caller(c)) })
+  );
+}
+
+/** isBillingManager, else 404 (route hidden). */
+function requireBillingManager(c: Parameters<typeof requireUser>[0]) {
+  if (!isBillingManager(c)) throw new ApiError("not_found", "Not found");
+  return requireUser(c);
 }
 
 /**
@@ -158,6 +165,20 @@ async function stripeUrl(
         "no_billing_customer",
         "This plan has no billing account, so there is no portal to open",
       );
+    // Billing already takes money for this install and our cached plan may
+    // be behind (#5694): read it again now, then say so.
+    if (
+      path === CHECKOUT_PATH &&
+      e instanceof BillingUnavailableError &&
+      e.why === "http_409" &&
+      e.code === SUBSCRIPTION_EXISTS_CODE
+    ) {
+      await refreshPlan(c.env, Date.now(), { force: true, ctx: execCtx(c) });
+      throw new ApiError(
+        "subscription_exists",
+        "Your subscription is already active.",
+      );
+    }
     const why = e instanceof BillingUnavailableError ? e.why : "error";
     logWarn("billing_url_failed", undefined, { route: path, why });
     throw unavailable();
@@ -262,11 +283,13 @@ export function mountBilling(app: AppType): void {
 
   app.post(R.billingPortal, async (c) => {
     requireBillingManager(c);
+    await drainBody(c);
     return c.json(await stripeUrl(c, PORTAL_PATH, {}));
   });
 
   app.post(R.billingUsage, async (c) => {
     requireBillingManager(c);
+    await drainBody(c);
     try {
       const out: BillingUsage = await sendUsage(
         c.env,
@@ -312,6 +335,7 @@ export function mountBilling(app: AppType): void {
 
   app.post(R.billingAiCreditsSync, async (c) => {
     requireHostedAiBillingManager(c);
+    await drainBody(c);
     return c.json(await syncConfirmedAiTopups(c.env, { strict: true }));
   });
 

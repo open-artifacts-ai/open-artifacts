@@ -1,5 +1,5 @@
 import { type Me, R } from "@oa/shared";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
@@ -22,6 +22,21 @@ export type MeState =
   | { status: "breakGlass"; fresh: boolean }
   | { status: "error"; error: unknown }
   | { status: "authed"; me: Me };
+
+/**
+ * Reads /me with the plan read fresh from billing (#5694; billing managers
+ * only, at most every 2 s) and caches it. A plain /me already in flight is
+ * cancelled, so its older plan can't land on top.
+ */
+export async function refreshMePlan(
+  client: QueryClient,
+  signal?: AbortSignal,
+): Promise<Me> {
+  await client.cancelQueries({ queryKey: qk.me });
+  const me = await api.get(`${R.me}?refreshPlan=1`, DashboardMeSchema, signal);
+  client.setQueryData(qk.me, me);
+  return me;
+}
 
 /** A 401 means anonymous, even over stale data (expired session), except
     break_glass_required, the owner's way back in; other failures are `error`.

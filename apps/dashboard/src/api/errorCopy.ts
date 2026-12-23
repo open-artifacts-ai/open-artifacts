@@ -121,6 +121,8 @@ const planCopy = (
     }
     case "billing_unavailable":
       return "Billing isn't reachable right now. Try again in a minute.";
+    case "subscription_exists":
+      return "Your subscription is already active.";
     case "no_billing_customer":
       return "Open Artifacts set up this plan for you, so there's nothing to pay or manage here.";
   }

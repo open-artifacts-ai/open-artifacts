@@ -26,6 +26,8 @@ type Ctx = Pick<ExecutionContext, "waitUntil"> | undefined;
 
 /** On demand (not the scheduler tick), GET /tier runs at most this often. */
 export const ON_DEMAND_MS = 60_000;
+/** A forced read (back from Checkout): only a burst guard, so a loop can't hammer billing. */
+export const FORCE_MS = 2_000;
 
 /**
  * The cached answer, only when it is newer: a higher version, or the same
@@ -229,20 +231,21 @@ export async function recordFailure(env: Env, now: number): Promise<void> {
 
 /**
  * GET /tier and cache it. `onDemand`: at most once per ON_DEMAND_MS across
- * the instance (the claim); the scheduler tick always reads. Never throws:
+ * the instance (the claim); `force`: the same claim, FORCE_MS apart; the
+ * scheduler tick always reads. Never throws:
  * a failure is recorded and logged by category. No BILLING gate in this
  * invocation (billing inert): skipped, nothing recorded.
  */
 export async function refreshPlan(
   env: Env,
   now: number,
-  o: { onDemand?: boolean; ctx?: Ctx } = {},
+  o: { onDemand?: boolean; force?: boolean; ctx?: Ctx } = {},
 ): Promise<"stored" | "unchanged" | "skipped" | "failed"> {
   if (!billingActive(env)) return "skipped";
   try {
-    if (o.onDemand) {
+    if (o.onDemand || o.force) {
       const claimed = await env.DB.prepare(CLAIM)
-        .bind(now, now - ON_DEMAND_MS)
+        .bind(now, now - (o.force ? FORCE_MS : ON_DEMAND_MS))
         .first();
       if (!claimed) return "skipped";
     }

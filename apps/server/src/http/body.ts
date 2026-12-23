@@ -139,6 +139,17 @@ async function readStreamCapped(
   return out;
 }
 
+/**
+ * Reads a body the route ignores to its end, before it answers. Behind the
+ * shared gateway the body streams over RPC, and a response sent with it
+ * unread fails the request (#5694). Never throws.
+ */
+export async function drainBody(c: Context): Promise<void> {
+  await readCapped(c, JSON_BODY_MAX).catch(() =>
+    c.req.raw.body?.cancel().catch(() => {}),
+  );
+}
+
 /** readCapped + JSON.parse + schema; 413 past `max`, 400 on bad JSON or schema. */
 export async function cappedJson<T>(
   c: Context,
