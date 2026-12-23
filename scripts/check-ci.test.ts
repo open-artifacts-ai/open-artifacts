@@ -3631,3 +3631,58 @@ describe("desktop.yml Intel macOS build (#4270)", () => {
     );
   });
 });
+
+describe("landing-only dispatch of release-please", () => {
+  const { on, jobs } = wf("release-please.yml");
+  const dispatchJobs = Object.entries(jobs).filter(([, job]) =>
+    String((job as { if?: string }).if ?? "").includes("workflow_dispatch"),
+  );
+
+  it("declares a boolean landing_only input that defaults to false", () => {
+    expect(on.workflow_dispatch.inputs.landing_only).toMatchObject({
+      type: "boolean",
+      default: false,
+      required: false,
+    });
+    expect(on.workflow_dispatch.inputs.landing_only.description).toMatch(
+      /only open-artifacts\.com/,
+    );
+  });
+
+  it("skips the prod deploy on a landing-only dispatch, but not the landing deploy", () => {
+    expect(jobs["deploy-prod"].if).toContain(
+      "inputs.tag != '' && !inputs.landing_only",
+    );
+    expect(jobs["deploy-landing"].if).not.toContain("landing_only");
+    // The push path is unchanged.
+    expect(jobs["deploy-prod"].if).toContain(
+      "needs.release-please.outputs.release_created == 'true' ||",
+    );
+  });
+
+  it("lets nothing but deploy-landing and deploy-prod fire on a dispatch", () => {
+    expect(dispatchJobs.map(([name]) => name).sort()).toEqual([
+      "deploy-landing",
+      "deploy-prod",
+      "verify-release",
+    ]);
+    // verify-release only runs after a prod deploy that succeeded or failed, so
+    // a skipped prod deploy (landing-only) skips it by construction.
+    expect(jobs["verify-release"].needs).toContain("deploy-prod");
+    expect(jobs["verify-release"].if).toContain(
+      "(needs.deploy-prod.result == 'success' || needs.deploy-prod.result == 'failure')",
+    );
+    // Every other job requires a push or a release created by a push.
+    for (const [name, job] of Object.entries(jobs)) {
+      if (dispatchJobs.some(([n]) => n === name)) continue;
+      const cond = String((job as { if?: string }).if ?? "");
+      expect(
+        cond.includes("github.event_name == 'push'") ||
+          cond.includes("release_created == 'true'") ||
+          cond.includes("needs.pack-npm.result == 'success'") ||
+          cond.includes("needs.publish-npm.result == 'success'"),
+        name,
+      ).toBe(true);
+    }
+  });
+});

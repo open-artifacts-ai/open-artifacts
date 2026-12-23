@@ -8,6 +8,11 @@ on:
         description: Existing release tag whose landing site to (re)deploy
         required: true
         type: string
+      landing_only:
+        description: Rebuild and redeploy only open-artifacts.com; skip the hosted deploys
+        required: false
+        type: boolean
+        default: false
 # No workflow-wide grant: every job sets its own permissions (T3b).
 # No job has actions: write. cloud-pin-bump's App token can start workflows,
 # in the cloud repo only.
@@ -239,7 +244,7 @@ jobs:
       installed: ${{ steps.preflight.outputs.installed }}
       # 'true' when the migration guard held the deploy (prod stays on the old version).
       held: ${{ steps.migration.outputs.hold }}
-    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag != '' && !inputs.landing_only)) }}
     environment: production
     runs-on: ubuntu-latest
     permissions:

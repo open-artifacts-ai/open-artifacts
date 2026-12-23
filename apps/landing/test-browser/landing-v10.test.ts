@@ -378,7 +378,7 @@ it("offers eligible installers in place when a Mac withholds its chip", async ()
         await trigger.click();
         await dialog.waitFor();
         expect(await dialog.innerText()).toContain(
-          "On a Mac, check the chip or processor in About This Mac.",
+          "On a Mac, check About This Mac for your chip or processor.",
         );
         expect(
           await dialog

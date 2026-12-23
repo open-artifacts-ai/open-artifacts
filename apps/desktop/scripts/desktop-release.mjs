@@ -4,9 +4,12 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
+  desktopSigningMarker,
   installers,
   parseDesktopRelease,
+  parseDesktopSigning,
 } from "../../../packages/shared/dist/desktop-release.js";
 import { REPO_URL } from "../../../packages/shared/dist/meta.js";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
@@ -37,7 +40,45 @@ export function checkInstaller(dir, id, version) {
   ];
 }
 
-export function verifyRelease(release, files, version) {
+const strictBoolean = (env, key) => {
+  if (env[key] !== "true" && env[key] !== "false")
+    throw new Error(`${key} must be "true" or "false"`);
+  return env[key] === "true";
+};
+
+// Signing is declared by the workflow from the credentials it actually used.
+// Publishing stays strict by default: an unsigned platform needs the explicit
+// ALLOW_UNSIGNED opt-in, and a missing variable fails closed.
+export function signingFromEnv(env) {
+  const allow = env.ALLOW_UNSIGNED ?? "";
+  if (allow !== "" && allow !== "true" && allow !== "false")
+    throw new Error('ALLOW_UNSIGNED must be "true" or "false"');
+  const signing = {
+    mac: strictBoolean(env, "MAC_SIGNED") ? "signed" : "unsigned",
+    win: strictBoolean(env, "WIN_SIGNED") ? "signed" : "unsigned",
+  };
+  if (
+    allow !== "true" &&
+    (signing.mac === "unsigned" || signing.win === "unsigned")
+  )
+    throw new Error(
+      "Refusing to publish an unsigned desktop installer without ALLOW_UNSIGNED=true",
+    );
+  return signing;
+}
+
+// Human-readable status plus the machine-readable marker the site reads.
+export function releaseNotes(sha, signing) {
+  const unsigned =
+    "unsigned preview (verify the SHA-256 checksum before installing)";
+  const line = [
+    `macOS: ${signing.mac === "signed" ? "signed and notarized" : unsigned}.`,
+    `Windows: ${signing.win === "signed" ? "signed" : unsigned}.`,
+  ].join(" ");
+  return `Desktop build from ${sha}.\n\n${line}\n\n${desktopSigningMarker(signing)}`;
+}
+
+export function verifyRelease(release, files, version, signing) {
   const expected = new Map(files.map((file) => [file.name, file.digest]));
   const assets = release.assets.filter((asset) => expected.has(asset.name));
   if (
@@ -46,7 +87,12 @@ export function verifyRelease(release, files, version) {
       (a) =>
         a.state !== "uploaded" || a.digest !== `sha256:${expected.get(a.name)}`,
     ) ||
-    parseDesktopRelease({ ...release, assets })?.version !== version
+    parseDesktopRelease({ ...release, assets })?.version !== version ||
+    (signing &&
+      !isDeepStrictEqual(
+        parseDesktopRelease({ ...release, assets })?.signing,
+        signing,
+      ))
   )
     throw new Error("Desktop release does not match the verified installers");
 }
@@ -111,7 +157,9 @@ export async function publishRelease(
   sha,
   run = gh,
   pause = (ms) => delay(ms),
+  signing = { mac: "signed", win: "signed" },
 ) {
+  const notes = releaseNotes(sha, signing);
   const files = await releaseFiles(dir, version);
   const api = "repos/{owner}/{repo}/releases/";
   const idFor = (name) =>
@@ -139,7 +187,7 @@ export async function publishRelease(
     "--title",
     `Open Artifacts Desktop ${version}`,
     "--notes",
-    `Desktop build from ${sha}.`,
+    notes,
   );
   // gh release create prints a URL, and draft tag lookup can lag uploads.
   let id;
@@ -157,6 +205,7 @@ export async function publishRelease(
     !draft.draft ||
     draft.tag_name !== candidate ||
     draft.assets.length !== files.length ||
+    !isDeepStrictEqual(parseDesktopSigning(draft.body), signing) ||
     files.some(
       (file) =>
         !draft.assets.some(
@@ -191,7 +240,7 @@ export async function publishRelease(
       throw new Error(
         "Published desktop-stable release failed the download check",
       );
-    verifyRelease(live, files, version);
+    verifyRelease(live, files, version, signing);
   } catch (error) {
     const failures = [error];
     try {
@@ -231,7 +280,14 @@ if (
       throw new Error(
         "Expected the desktop release repository and a source commit",
       );
-    await publishRelease(releaseDir, version, SOURCE_SHA);
+    await publishRelease(
+      releaseDir,
+      version,
+      SOURCE_SHA,
+      undefined,
+      undefined,
+      signingFromEnv(process.env),
+    );
   } else {
     checkInstaller(join(releaseDir, target), target, version);
   }

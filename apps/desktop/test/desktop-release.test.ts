@@ -16,6 +16,8 @@ import {
   checkInstaller,
   publishRelease,
   releaseFiles,
+  releaseNotes,
+  signingFromEnv,
   verifyRelease,
 } from "../scripts/desktop-release.mjs";
 import {
@@ -338,6 +340,104 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
           status: 0,
           mode: "pfx",
         });
+      }
+    },
+  );
+
+  it("adds an allow_unsigned preview input that only relaxes the preflight requirements", () => {
+    const { inputs } = parse(yaml).on.workflow_dispatch;
+    expect(inputs.allow_unsigned).toMatchObject({
+      type: "boolean",
+      default: false,
+    });
+    expect(inputs.allow_unsigned.description).toMatch(/preview/i);
+    expect(inputs.allow_unsigned.description).toMatch(/unsigned/i);
+    expect(preflight.env.REQUIRE_MAC).toBe(
+      "${{ !inputs.allow_unsigned && (inputs.require_mac_signing || inputs.publish) }}",
+    );
+    expect(preflight.env.REQUIRE_WIN).toBe(
+      "${{ !inputs.allow_unsigned && (inputs.require_win_signing || inputs.publish) }}",
+    );
+    expect(Object.keys(preflight.env).sort()).not.toContain("ALLOW_UNSIGNED");
+    // Partial credentials fail regardless of the preview input.
+    expect(preflight.run).toContain('|| "$mac" == partial');
+    expect(preflight.run).toContain('|| "$pfx" == partial');
+  });
+
+  it("declares the achieved signing to the publisher and keeps strict publishing the default", () => {
+    const step = publishReleaseJob.steps.find((s: { env?: object }) =>
+      JSON.stringify(s.env ?? {}).includes("SOURCE_SHA"),
+    );
+    expect(step.env).toMatchObject({
+      MAC_SIGNED: "${{ needs.prepare.outputs.mac }}",
+      WIN_SIGNED: "${{ needs.prepare.outputs.win_mode != 'none' }}",
+      ALLOW_UNSIGNED: "${{ inputs.allow_unsigned }}",
+    });
+    expect(step.run).toBe(
+      "node apps/desktop/scripts/desktop-release.mjs --publish",
+    );
+  });
+
+  it("refreshes the landing site after publishing with a narrow, secret-free job", () => {
+    const refresh = jobs["refresh-landing"];
+    expect(refresh.needs).toEqual(["publish-release"]);
+    expect(refresh.if).toBe("inputs.publish == true");
+    expect(refresh.permissions).toEqual({ contents: "read", actions: "write" });
+    expect(refresh.environment).toBeUndefined();
+    expect(refresh["timeout-minutes"]).toBeLessThanOrEqual(10);
+    expect(JSON.stringify(refresh)).not.toContain("secrets.");
+    expect(JSON.stringify(refresh)).not.toContain("id-token");
+    expect(JSON.stringify(refresh)).not.toContain("continue-on-error");
+    expect(permissions).toEqual({ contents: "read" });
+    const [checkout, dispatch] = refresh.steps;
+    expect(checkout.with.ref).toBe("${{ github.sha }}");
+    expect(checkout.with["persist-credentials"]).toBe(false);
+    expect(dispatch.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      GH_REPO: "${{ github.repository }}",
+    });
+    expect(dispatch.run).toContain("scripts/ci/landing-refresh-tag.sh");
+    expect(dispatch.run).toContain(
+      'gh workflow run release-please.yml --ref main -f tag="$tag"',
+    );
+    expect(dispatch.run).toContain("::notice::");
+    expect(dispatch.run).toContain("-f landing_only=true");
+    expect(dispatch.run).toContain("--supports-signing");
+    expect(dispatch.run).toContain("predates unsigned-preview labeling");
+    // The honesty check runs before the dispatch.
+    expect(dispatch.run.indexOf("--supports-signing")).toBeLessThan(
+      dispatch.run.indexOf("gh workflow run"),
+    );
+    expect(dispatch.run).toContain("exit 0");
+  });
+
+  // Runs the real ubuntu-latest shell step. Preview runs with no credentials
+  // and nothing required still build unsigned rehearsals.
+  it.skipIf(process.platform === "win32")(
+    "builds unsigned when nothing is required and no credentials exist",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "oa-sign-none-"));
+      const output = join(dir, "output");
+      try {
+        writeFileSync(output, "");
+        const result = spawnSync("bash", ["-c", preflight.run], {
+          encoding: "utf8",
+          env: {
+            ...Object.fromEntries(
+              Object.keys(preflight.env).map((key) => [key, ""]),
+            ),
+            REQUIRE_MAC: "false",
+            REQUIRE_WIN: "false",
+            GITHUB_REF: "refs/heads/main",
+            GITHUB_OUTPUT: output,
+          },
+        });
+        expect(result.status).toBe(0);
+        const outputs = readFileSync(output, "utf8");
+        expect(outputs).toMatch(/^mac=false$/m);
+        expect(outputs).toMatch(/^win_mode=none$/m);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     },
   );
@@ -760,6 +860,9 @@ describe("desktop signing", () => {
   });
 });
 
+const marker = (mac: string, win: string) =>
+  `<!-- oa-desktop-signing: mac=${mac} win=${win} -->`;
+
 describe("desktop-stable promotion", () => {
   const dirs: string[] = [];
   afterEach(() => {
@@ -862,6 +965,7 @@ describe("desktop-stable promotion", () => {
         "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/" +
         name,
     }));
+    const signedBody = marker("signed", "signed");
     let candidate = "",
       fail = false,
       first = false,
@@ -883,10 +987,15 @@ describe("desktop-stable promotion", () => {
         });
       if (args[1] === "create") candidate = args[2];
       if (args[1].endsWith("/2"))
-        return JSON.stringify({ draft: true, tag_name: candidate, assets });
+        return JSON.stringify({
+          draft: true,
+          tag_name: candidate,
+          assets,
+          body: signedBody,
+        });
       if (args[1].endsWith("/desktop-stable") && fail)
         throw new Error("failed check");
-      return JSON.stringify({ ...release, id: 2, assets });
+      return JSON.stringify({ ...release, id: 2, assets, body: signedBody });
     });
     await publishRelease(dir, "1.2.3", "sha", run, pause);
     expect(pause).toHaveBeenCalledOnce();
@@ -959,4 +1068,341 @@ describe("desktop-stable promotion", () => {
       );
     }
   });
+
+  // A happy-path gh double. Draft and live releases echo the given bodies.
+  async function promotion(
+    bodies: { draft?: string; live?: string } = {},
+    signing?: { mac: "signed" | "unsigned"; win: "signed" | "unsigned" },
+  ) {
+    const { dir, release } = fixture();
+    const files = await releaseFiles(dir, "1.2.3");
+    const assets = files.map(({ name, digest }) => ({
+      ...release.assets[0],
+      name,
+      digest: `sha256:${digest}`,
+      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/${name}`,
+    }));
+    const declared = signing ?? { mac: "signed", win: "signed" };
+    const body = marker(declared.mac, declared.win);
+    let candidate = "";
+    const run = vi.fn((...args: string[]) => {
+      if (args[1] === "view")
+        return JSON.stringify({
+          databaseId: args[2] === "desktop-stable" ? 1 : 2,
+        });
+      if (args[1] === "create") candidate = args[2];
+      if (args[1].endsWith("/2"))
+        return JSON.stringify({
+          draft: true,
+          tag_name: candidate,
+          assets,
+          body: bodies.draft ?? body,
+        });
+      return JSON.stringify({
+        ...release,
+        id: 2,
+        assets,
+        body: bodies.live ?? body,
+      });
+    });
+    const notes = () => {
+      const create = run.mock.calls.find((c) => c[1] === "create") ?? [];
+      return create[create.indexOf("--notes") + 1] as string;
+    };
+    const patches = () =>
+      run.mock.calls.filter((c) => c.includes("PATCH")).map((c) => c[5]);
+    const publish = () =>
+      signing
+        ? publishRelease(dir, "1.2.3", "sha", run, async () => {}, signing)
+        : publishRelease(dir, "1.2.3", "sha", run, async () => {});
+    return { run, notes, patches, publish, release, assets, files };
+  }
+
+  it("defaults to signed on both platforms and writes the marker into the draft notes", async () => {
+    const { publish, notes, patches } = await promotion();
+    await publish();
+    expect(notes()).toBe(
+      [
+        "Desktop build from sha.",
+        "macOS: signed and notarized. Windows: signed.",
+        marker("signed", "signed"),
+      ].join("\n\n"),
+    );
+    expect(patches()).toEqual([
+      "tag_name=desktop-previous-1",
+      "tag_name=desktop-stable",
+    ]);
+  });
+
+  it.each([
+    [
+      { mac: "unsigned", win: "unsigned" },
+      "macOS: unsigned preview (verify the SHA-256 checksum before installing). Windows: unsigned preview (verify the SHA-256 checksum before installing).",
+    ],
+    [
+      { mac: "signed", win: "unsigned" },
+      "macOS: signed and notarized. Windows: unsigned preview (verify the SHA-256 checksum before installing).",
+    ],
+    [
+      { mac: "unsigned", win: "signed" },
+      "macOS: unsigned preview (verify the SHA-256 checksum before installing). Windows: signed.",
+    ],
+  ] as const)(
+    "publishes the declared status %j and verifies it live",
+    async (signing, line) => {
+      const { publish, notes, patches } = await promotion({}, signing);
+      await publish();
+      const text = notes();
+      expect(text).toBe(
+        `Desktop build from sha.\n\n${line}\n\n${marker(signing.mac, signing.win)}`,
+      );
+      expect(text).not.toMatch(/[\u2013\u2014]/);
+      expect(patches()).toEqual([
+        "tag_name=desktop-previous-1",
+        "tag_name=desktop-stable",
+      ]);
+    },
+  );
+
+  it("rolls back when the live release declares a different signing status", async () => {
+    for (const live of [
+      marker("signed", "unsigned"),
+      marker("unsigned", "signed"),
+      "Desktop build from sha.",
+      `${marker("signed", "signed")}\n${marker("signed", "signed")}`,
+    ]) {
+      const { publish, patches, run } = await promotion({ live });
+      await expect(publish()).rejects.toThrow(
+        /verified installers|download check/,
+      );
+      expect(patches()).toEqual([
+        "tag_name=desktop-previous-1",
+        "tag_name=desktop-stable",
+        expect.stringMatching(/^tag_name=desktop-candidate-/),
+        "tag_name=desktop-stable",
+      ]);
+      expect(run.mock.calls.at(-1)).toContain(
+        "repos/{owner}/{repo}/releases/1",
+      );
+    }
+    const { publish, patches } = await promotion(
+      { live: marker("signed", "signed") },
+      { mac: "signed", win: "unsigned" },
+    );
+    await expect(publish()).rejects.toThrow(/verified installers/);
+    expect(patches()).toHaveLength(4);
+  });
+
+  it("refuses a draft whose notes lack the declared signing before touching stable", async () => {
+    const { publish, patches } = await promotion({
+      draft: "Desktop build from sha.",
+    });
+    await expect(publish()).rejects.toThrow(/Incomplete desktop draft/);
+    expect(patches()).toEqual([]);
+  });
+
+  it("checks the live signing in verifyRelease only when one is declared", () => {
+    const { files, release } = fixture();
+    const live = { ...release, body: marker("signed", "unsigned") };
+    expect(() => verifyRelease(live, files, "1.2.3")).not.toThrow();
+    expect(() =>
+      verifyRelease(live, files, "1.2.3", { mac: "signed", win: "unsigned" }),
+    ).not.toThrow();
+    for (const signing of [
+      { mac: "signed", win: "signed" },
+      { mac: "unsigned", win: "unsigned" },
+    ])
+      expect(() => verifyRelease(live, files, "1.2.3", signing)).toThrow(
+        /verified installers/,
+      );
+    // A legacy release without the marker never satisfies a declaration.
+    expect(() =>
+      verifyRelease(release, files, "1.2.3", { mac: "signed", win: "signed" }),
+    ).toThrow(/verified installers/);
+  });
+
+  it("still rejects bad assets when a signing marker is present", () => {
+    for (const change of [
+      { digest: "sha256:bad" },
+      { browser_download_url: "https://example.com" },
+    ]) {
+      const { files, release } = fixture();
+      Object.assign(release.assets[4], change);
+      expect(() =>
+        verifyRelease(
+          { ...release, body: marker("signed", "signed") },
+          files,
+          "1.2.3",
+          { mac: "signed", win: "signed" },
+        ),
+      ).toThrow(/verified installers/);
+    }
+  });
+
+  it("derives signing from the workflow environment and fails closed", () => {
+    expect(signingFromEnv({ MAC_SIGNED: "true", WIN_SIGNED: "true" })).toEqual({
+      mac: "signed",
+      win: "signed",
+    });
+    expect(
+      signingFromEnv({
+        MAC_SIGNED: "true",
+        WIN_SIGNED: "true",
+        ALLOW_UNSIGNED: "false",
+      }),
+    ).toEqual({ mac: "signed", win: "signed" });
+    const allow = { ALLOW_UNSIGNED: "true" };
+    expect(
+      signingFromEnv({ MAC_SIGNED: "false", WIN_SIGNED: "false", ...allow }),
+    ).toEqual({ mac: "unsigned", win: "unsigned" });
+    expect(
+      signingFromEnv({ MAC_SIGNED: "true", WIN_SIGNED: "false", ...allow }),
+    ).toEqual({ mac: "signed", win: "unsigned" });
+    expect(
+      signingFromEnv({ MAC_SIGNED: "false", WIN_SIGNED: "true", ...allow }),
+    ).toEqual({ mac: "unsigned", win: "signed" });
+    for (const env of [
+      { MAC_SIGNED: "false", WIN_SIGNED: "true" },
+      { MAC_SIGNED: "true", WIN_SIGNED: "false" },
+      { MAC_SIGNED: "false", WIN_SIGNED: "false", ALLOW_UNSIGNED: "false" },
+      { MAC_SIGNED: "false", WIN_SIGNED: "false", ALLOW_UNSIGNED: "" },
+    ])
+      expect(() => signingFromEnv(env), JSON.stringify(env)).toThrow(
+        /without ALLOW_UNSIGNED=true/,
+      );
+    for (const env of [
+      {},
+      { MAC_SIGNED: "true" },
+      { WIN_SIGNED: "true" },
+      { MAC_SIGNED: "", WIN_SIGNED: "true" },
+      { MAC_SIGNED: "TRUE", WIN_SIGNED: "true" },
+      { MAC_SIGNED: "1", WIN_SIGNED: "true" },
+      { MAC_SIGNED: "true", WIN_SIGNED: "yes", ...allow },
+      { MAC_SIGNED: "true", WIN_SIGNED: "true", ALLOW_UNSIGNED: "yes" },
+    ])
+      expect(() => signingFromEnv(env), JSON.stringify(env)).toThrow(
+        /must be "true" or "false"/,
+      );
+  });
+
+  it("writes plain release notes without dashes or vendor names", () => {
+    for (const mac of ["signed", "unsigned"] as const)
+      for (const win of ["signed", "unsigned"] as const) {
+        const text = releaseNotes("abc", { mac, win });
+        expect(text).toContain(marker(mac, win));
+        expect(text).not.toMatch(/[\u2013\u2014]/);
+        expect(text).not.toMatch(/azure|apple|microsoft|github/i);
+      }
+    expect(() =>
+      releaseNotes("abc", { mac: "maybe", win: "signed" } as never),
+    ).toThrow(/mac/);
+  });
+});
+
+describe("landing refresh tag selection", () => {
+  const script = fileURLToPath(
+    new URL("../../../scripts/ci/landing-refresh-tag.sh", import.meta.url),
+  );
+  const pick = (releases: unknown) => {
+    const result = spawnSync("bash", [script, "-"], {
+      encoding: "utf8",
+      input: typeof releases === "string" ? releases : JSON.stringify(releases),
+    });
+    return { status: result.status, out: result.stdout.trim() };
+  };
+  const rel = (
+    tagName: string,
+    publishedAt: string,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    tagName,
+    publishedAt,
+    isDraft: false,
+    isPrerelease: false,
+    ...extra,
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "chooses the newest published stable server tag",
+    () => {
+      expect(
+        pick([
+          rel("v0.9.0", "2026-01-01T00:00:00Z"),
+          rel("v0.10.0", "2026-03-01T00:00:00Z"),
+          rel("v0.9.5", "2026-02-01T00:00:00Z"),
+        ]),
+      ).toEqual({ status: 0, out: "v0.10.0" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "ignores drafts, pre-releases, desktop channels and malformed tags",
+    () => {
+      expect(
+        pick([
+          rel("v1.0.0", "2026-01-01T00:00:00Z"),
+          rel("v2.0.0", "2026-06-01T00:00:00Z", { isDraft: true }),
+          rel("v2.0.1", "2026-06-02T00:00:00Z", { isPrerelease: true }),
+          rel("v2.0.2-rc.1", "2026-06-03T00:00:00Z"),
+          rel("desktop-stable", "2026-07-01T00:00:00Z"),
+          rel("desktop-candidate-1.2.3-9-1", "2026-07-02T00:00:00Z"),
+          rel("desktop-previous-1", "2026-07-03T00:00:00Z"),
+          rel("v3.0", "2026-07-04T00:00:00Z"),
+          rel("v3.0.0.1", "2026-07-05T00:00:00Z"),
+          rel("xv3.0.0", "2026-07-06T00:00:00Z"),
+          rel("v3.0.0\n", "2026-07-07T00:00:00Z"),
+        ]),
+      ).toEqual({ status: 0, out: "v1.0.0" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "prints nothing and succeeds when no stable tag exists",
+    () => {
+      expect(pick([])).toEqual({ status: 0, out: "" });
+      expect(
+        pick([
+          rel("desktop-stable", "2026-07-01T00:00:00Z"),
+          rel("v1.0.0", "2026-07-01T00:00:00Z", { isDraft: true }),
+        ]),
+      ).toEqual({ status: 0, out: "" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "fails on unreadable input instead of guessing",
+    () => {
+      expect(pick("not json").status).not.toBe(0);
+    },
+  );
+});
+
+describe("landing refresh honesty guard", () => {
+  const script = fileURLToPath(
+    new URL("../../../scripts/ci/landing-refresh-tag.sh", import.meta.url),
+  );
+  const supports = (source: string) =>
+    spawnSync("bash", [script, "--supports-signing"], {
+      encoding: "utf8",
+      input: source,
+    }).status;
+
+  it.skipIf(process.platform === "win32")(
+    "accepts a tag whose shared source declares per-platform signing",
+    () => {
+      expect(
+        supports(
+          "export const x = 1;\nconst m = /<!-- oa-desktop-signing:/;\n",
+        ),
+      ).toBe(0);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a tag that predates the signing declaration, and empty or missing input",
+    () => {
+      expect(supports("export const installers = [];\n")).toBe(1);
+      expect(supports("")).toBe(1);
+    },
+  );
 });

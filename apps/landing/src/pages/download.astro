@@ -1,79 +1,122 @@
 ---
 import { REPO_URL } from "@oa/shared";
-import Base from "../layouts/Base.astro";
-import { installers } from "../lib/desktop-release";
+import Footer from "../components/landing/Footer.astro";
+import HeroStage from "../components/landing/HeroStage.astro";
+import LandingNav from "../components/landing/LandingNav.astro";
+import PageHead from "../components/PageHead.astro";
+import type { InstallerId } from "../lib/desktop-release";
+import { device, icon } from "../lib/download-icons";
+import {
+  computerNames,
+  type DownloadRelease,
+  downloadView,
+  guideHtml,
+  statusHtml,
+} from "../lib/download-view";
 import { landingRelease, signup } from "../lib/landing";
+import "@oa/ui/fonts.css";
+import "../styles/landing.css";
 import "../styles/download.css";
 
-const release = await landingRelease();
+const verified = await landingRelease();
+const release: DownloadRelease | null = verified
+  ? {
+      version: verified.version,
+      notes: verified.notes,
+      downloads: Object.fromEntries(verified.downloads),
+    }
+  : null;
+// The first paint is the "computer not detected yet" state. The page script
+// replaces it as soon as the browser reports what it runs on.
+const view = downloadView(release, "unknown", "");
+// Without scripts the visitor still gets every installer and the first-open
+// steps for each system that ships unsigned.
+const preview = ["mac-arm64", "win-x64"].flatMap((id) => {
+  const group = id === "win-x64" ? ["win-x64"] : ["mac-arm64", "mac-x64"];
+  return group.some(
+    (member) =>
+      release?.downloads[member as InstallerId] &&
+      !release.downloads[member as InstallerId]?.signed,
+  )
+    ? [downloadView(release, id as InstallerId, id).guide]
+    : [];
+});
 const description =
   "One native app for your workspace, 1-click AI app connections, and automatic local folder sync.";
 ---
 
-<Base title="Download Open Artifacts for Desktop" description={description}>
-  <div class="dl-frame">
-    <section class="dl-hero" aria-labelledby="desktop-title">
-      <div class="dl-mark">
-        <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
-          <path fill="currentColor" d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"/>
-          <path fill="var(--oa-accent)" d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/>
-        </svg>
-      </div>
-      <h1 id="desktop-title">Open Artifacts for Desktop</h1>
-      <p>{description}</p>
-      <div class="dl-cards">
-        {installers.map(({id, label, description, action}) => {
-          const file = release?.downloads.get(id);
-          if (release && !file) return null;
-          return (
-            <div class="dl-card" data-installer={id}>
-              <div class="dl-name">
-                <strong>{label}</strong>
-                <span class="dl-pill" hidden>Detected</span>
-              </div>
-              <span class="dl-description">{description}</span>
-              {file ? (
-                <a class="dl-button" href={file.url} title={`SHA-256: ${file.sha256}`} aria-description={`SHA-256: ${file.sha256}`}>
-                  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.8M5 7.4L8 10.4l3-3M2.8 11.2v1.6a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1v-1.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <span>{action}</span>
-                </a>
-              ) : (
-                <button type="button" class="dl-button" disabled>Not available yet</button>
-              )}
+<!doctype html>
+<html lang="en" data-landing="v10">
+  <head>
+    <PageHead title="Download Open Artifacts for Desktop" description={description} />
+    <script is:inline src="/landing-init.js"></script>
+  </head>
+  <body class="dl-page">
+    <main class="tiles" id="main" data-release={JSON.stringify(release)}>
+      <section class="tile hero" id="top" aria-labelledby="desktop-title">
+        <div class="sky" aria-hidden="true"><div class="bend"></div><div class="grain"></div></div><div class="hero-ink"></div>
+        <LandingNav subpage />
+        <div class="hero-copy">
+          <h1 id="desktop-title">Open Artifacts<br />for Desktop</h1>
+          <p class="lead">Connect your agents, sync local folders and keep your workspace one click away.</p>
+          <div id="picker">
+            <button id="platform" class:list={{ unknown: !view.selected }} aria-haspopup="menu" aria-expanded="false" aria-controls="choices" hidden={view.none} set:html={view.platformLabel + icon("down")}></button>
+            <div id="choices" role="menu" aria-label="Choose your computer" hidden>
+              {view.available.map((id) => (
+                <button role="menuitemradio" aria-checked="false" data-k={id}>
+                  <Fragment set:html={device(id) + computerNames[id]} />
+                </button>
+              ))}
+              <p>On a Mac, check About This Mac for your chip or processor.</p>
             </div>
-          );
-        })}
+          </div>
+          <div class="cta">
+            <a class="btn btn-white" id="download" href={view.download?.href} hidden={!view.download}>Download <Fragment set:html={icon("download")} /></a>
+            <a class="btn btn-ghost" href={signup} target="_blank" rel="noopener">Open in browser</a>
+          </div>
+          <p class="plat" id="status" aria-live="polite" set:html={statusHtml(view.status)}></p>
+        </div>
+        <HeroStage />
+      </section>
+    </main>
+
+    <section id="info">
+      <div>
+        <h2 id="heading">{view.heading}</h2>
+        <p id="requirements">{view.requirements}</p>
+        <a id="hash" href={release ? release.notes : `${REPO_URL}/releases`} target="_blank" rel="noopener" hidden={view.none}>Release notes &amp; SHA-256 checksums ↗</a>
       </div>
-      <div class="dl-release">
-        {release ? (
-          <>
-            <span>Version {release.version} (Stable)</span><span aria-hidden="true">·</span>
-            <span>macOS signed &amp; notarized</span><span aria-hidden="true">·</span>
-            {release.downloads.has("win-x64") && <><span>Windows signed</span><span aria-hidden="true">·</span></>}
-            <a href={release.notes}>Release notes &amp; SHA-256 checksums</a>
-          </>
-        ) : (
-          <>
-            <span>Desktop downloads aren’t available yet.</span>
-            <a href={`${REPO_URL}/releases`}>Check GitHub Releases</a>
-          </>
-        )}
-        <span class="dl-browser">
-          <span aria-hidden="true">·</span>
-          <a href={signup}>Open in your browser</a>
-        </span>
-      </div>
+      <div id="guide" set:html={guideHtml(view.guide)}></div>
+      <noscript>
+        <div id="plain">
+          <b>Installers</b>
+          <ul>
+            {view.available.map((id) => {
+              const file = release?.downloads[id];
+              return file && (
+                <li>
+                  {/* The deploy check (scripts/ops/check-landing-dist) finds live installers by this class. */}
+                  <a class="dl-button" href={file.url} title={`SHA-256: ${file.sha256}`}>{computerNames[id]}</a>
+                  {!file.signed && " · Unsigned preview"}
+                </li>
+              );
+            })}
+          </ul>
+          {preview.length > 0 && (
+            <>
+              <b>{preview[0]?.title}</b>
+              <p>{preview[0]?.paragraphs[0]}</p>
+              {preview.map((guide) => <p>{guide.paragraphs[1]}</p>)}
+              <p>{preview[0]?.paragraphs[2]}</p>
+            </>
+          )}
+        </div>
+      </noscript>
     </section>
-  </div>
-</Base>
 
-<script>
-  import { desktopPlatform } from "../lib/desktop-platform";
-
-  const platform = await desktopPlatform(navigator);
-  if (platform) {
-    const card = document.querySelector(`[data-installer="${platform}"]`);
-    card?.classList.add("hi");
-    card?.querySelector(".dl-pill")?.removeAttribute("hidden");
-  }
-</script>
+    <Footer />
+    <script>
+      import "../components/landing/download-page.client";
+    </script>
+  </body>
+</html>

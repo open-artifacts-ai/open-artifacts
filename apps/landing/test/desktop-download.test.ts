@@ -6,9 +6,11 @@ import {
   parseDesktopRelease,
 } from "../src/lib/desktop-release";
 import {
+  downloadLinks,
+  landingDesktopRelease,
   landingRelease,
+  previewInstallers,
   resetLandingReleaseCache,
-  signedDesktopRelease,
 } from "../src/lib/landing";
 
 const releases = `${REPO_URL}/releases`;
@@ -193,41 +195,140 @@ describe("Desktop installer detection", () => {
   });
 });
 
-it("only promotes a Windows installer matching the signed build digest", () => {
-  const stable = parseDesktopRelease(release);
-  const winOnly = parseDesktopRelease({ ...release, assets: [windows] });
-  const macs = new Map([
-    [
-      "mac-arm64",
-      { url: arm.browser_download_url, sha256: arm.digest.slice(7) },
-    ],
-    [
-      "mac-x64",
-      { url: intel.browser_download_url, sha256: intel.digest.slice(7) },
-    ],
-  ]);
-  expect(signedDesktopRelease(null)).toBeNull();
-  expect(signedDesktopRelease(stable)?.downloads).toEqual(macs);
-  expect(signedDesktopRelease(stable, "")?.downloads).toEqual(macs);
-  expect(signedDesktopRelease(stable, "0".repeat(64))?.downloads).toEqual(macs);
-  expect(
-    signedDesktopRelease(stable, windows.digest.slice(7))?.downloads.get(
-      "win-x64",
-    ),
-  ).toEqual({
-    url: windows.browser_download_url,
-    sha256: windows.digest.slice(7),
+const marker = (declaration: string) =>
+  `Desktop build.\n\n<!-- oa-desktop-signing: ${declaration} -->`;
+const files = (id: "mac-arm64" | "mac-x64" | "win-x64", signed: boolean) => {
+  const file = { arm, intel, windows }[
+    { "mac-arm64": "arm", "mac-x64": "intel", "win-x64": "windows" }[id] as
+      | "arm"
+      | "intel"
+      | "windows"
+  ];
+  return [
+    id,
+    { url: file.browser_download_url, sha256: file.digest.slice(7), signed },
+  ] as const;
+};
+
+describe("Landing release selection", () => {
+  const winPin = windows.digest.slice(7);
+
+  it("only promotes a Windows installer matching the signed build digest", () => {
+    // Releases from before the signing declaration: macOS was always
+    // notarized, Windows is promoted only when its digest is pinned.
+    const stable = parseDesktopRelease(release);
+    const winOnly = parseDesktopRelease({ ...release, assets: [windows] });
+    expect(landingDesktopRelease(null)).toBeNull();
+    const macs = [files("mac-arm64", true), files("mac-x64", true)];
+    expect([...(landingDesktopRelease(stable)?.downloads ?? [])]).toEqual(macs);
+    expect([...(landingDesktopRelease(stable, "")?.downloads ?? [])]).toEqual(
+      macs,
+    );
+    expect([
+      ...(landingDesktopRelease(stable, "0".repeat(64))?.downloads ?? []),
+    ]).toEqual(macs);
+    expect(
+      landingDesktopRelease(stable, winPin)?.downloads.get("win-x64"),
+    ).toEqual(files("win-x64", true)[1]);
+    // An empty map is never returned for an unpromoted Windows-only release.
+    expect(landingDesktopRelease(winOnly)).toBeNull();
+    expect(landingDesktopRelease(winOnly, "0".repeat(64))).toBeNull();
+    expect(
+      landingDesktopRelease(winOnly, winPin)?.downloads.get("win-x64"),
+    ).toEqual(files("win-x64", true)[1]);
   });
-  // When only win-x64 is present and unsigned/mismatched, return null instead of an empty downloads map.
-  expect(signedDesktopRelease(winOnly)).toBeNull();
-  expect(signedDesktopRelease(winOnly, "0".repeat(64))).toBeNull();
-  expect(
-    signedDesktopRelease(winOnly, windows.digest.slice(7))?.downloads.get(
+
+  it.each([
+    ["mac=signed win=signed", "signed", "signed"],
+    ["mac=unsigned win=unsigned", "unsigned", "unsigned"],
+    ["mac=unsigned win=signed", "unsigned", "signed"],
+    ["mac=signed win=unsigned", "signed", "unsigned"],
+  ] as const)(
+    "reads signing per platform from the release declaration: %s",
+    (declaration, mac, win) => {
+      const parsed = parseDesktopRelease({
+        ...release,
+        body: marker(declaration),
+      });
+      const landing = landingDesktopRelease(parsed, winPin);
+      expect(landing?.version).toBe("1.2.3");
+      for (const id of ["mac-arm64", "mac-x64"] as const)
+        expect(landing?.downloads.get(id)?.signed).toBe(mac === "signed");
+      expect(landing?.downloads.get("win-x64")?.signed).toBe(win === "signed");
+      // The same digests are still verified before anything is offered.
+      expect(landing?.downloads.get("win-x64")?.sha256).toBe(winPin);
+    },
+  );
+
+  it("offers an unsigned Windows preview without a pinned digest but never a signed one", () => {
+    const unsigned = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=unsigned"),
+    });
+    expect(
+      landingDesktopRelease(unsigned)?.downloads.get("win-x64")?.signed,
+    ).toBe(false);
+    const signed = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=signed"),
+    });
+    // Declared signed, but the digest is not the pinned signed build.
+    expect(landingDesktopRelease(signed)?.downloads.has("win-x64")).toBe(false);
+    expect(
+      landingDesktopRelease(signed, "0".repeat(64))?.downloads.has("win-x64"),
+    ).toBe(false);
+    expect(
+      landingDesktopRelease(signed, winPin)?.downloads.has("win-x64"),
+    ).toBe(true);
+  });
+
+  it("keeps the signed state automatic: no landing change when signing arrives", () => {
+    const preview = landingDesktopRelease(
+      parseDesktopRelease({
+        ...release,
+        body: marker("mac=unsigned win=unsigned"),
+      }),
+    );
+    const shipped = landingDesktopRelease(
+      parseDesktopRelease({
+        ...release,
+        body: marker("mac=signed win=signed"),
+      }),
+      winPin,
+    );
+    expect(previewInstallers(preview)).toEqual([
+      "mac-arm64",
+      "mac-x64",
       "win-x64",
-    ),
-  ).toEqual({
-    url: windows.browser_download_url,
-    sha256: windows.digest.slice(7),
+    ]);
+    expect(previewInstallers(shipped)).toEqual([]);
+    expect(previewInstallers(null)).toEqual([]);
+  });
+
+  it("sends unsigned previews to /download/ first and signed installers straight to the file", () => {
+    const mixed = landingDesktopRelease(
+      parseDesktopRelease({
+        ...release,
+        body: marker("mac=unsigned win=signed"),
+      }),
+      winPin,
+    );
+    expect(downloadLinks(mixed)).toEqual({
+      "mac-arm64": "/download/?installer=mac-arm64",
+      "mac-x64": "/download/?installer=mac-x64",
+      "win-x64": windows.browser_download_url,
+    });
+    expect(previewInstallers(mixed)).toEqual(["mac-arm64", "mac-x64"]);
+    expect(downloadLinks(null)).toEqual({});
+  });
+
+  it("does not advertise a release with a malformed signing declaration", () => {
+    for (const body of [
+      "<!-- oa-desktop-signing: mac=maybe win=signed -->",
+      "<!-- oa-desktop-signing: mac=signed mac=unsigned -->",
+      "<!-- oa-desktop-signing: -->",
+    ])
+      expect(parseDesktopRelease({ ...release, body })).toBeNull();
   });
 });
 

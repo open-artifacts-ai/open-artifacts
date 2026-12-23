@@ -7,6 +7,7 @@ import { defineConfig } from "vitest/config";
 // still replaces the same .astro/content-assets.mjs.tmp in both builds.
 const builders = [
   "test-browser/analytics.test.ts",
+  "test-browser/download.test.ts",
   "test-browser/videos.test.ts",
 ];
 
