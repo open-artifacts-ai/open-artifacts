@@ -45,7 +45,7 @@ import { createSealedFolder, sealedRoot } from "../src/services/folders.js";
 import { saveMemory } from "../src/services/memory.js";
 import { createSpace, putSpaceMember } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, NO_CHARGE } from "./helpers.js";
 
 const on = `${HOSTED_AI_FLAG}=true,${AI_GUARDED_AUTHORING_FLAG}=true`;
 function context(
@@ -822,7 +822,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         };
       },
     );
-    const settleTurn = vi.fn(async () => {});
+    const settleTurn = vi.fn(async () => NO_CHARGE);
     const releaseTurn = vi.fn(async () => {});
     const turn = await runHostedAiTurn({
       env: { ...ctx.env, AI: { run } as unknown as Ai },
@@ -1583,7 +1583,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         now: () => clock,
         meter: {
           reserveTurn: async () => ({ allowed: true, reservationId: "res_p" }),
-          settleTurn: async () => {},
+          settleTurn: async () => NO_CHARGE,
           releaseTurn: async () => {},
         },
       });
@@ -1633,7 +1633,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         now: () => applyClock,
         meter: {
           reserveTurn: async () => ({ allowed: true, reservationId: "res_a" }),
-          settleTurn: async () => {},
+          settleTurn: async () => NO_CHARGE,
           releaseTurn: async () => {},
         },
       });
@@ -3072,7 +3072,7 @@ describe.each([false, true])("guarded authoring hosted=%s", (hosted) => {
         return { tool_calls: [invalid] };
       });
       nextStart += 120000;
-      const settleTurn = vi.fn(async () => {});
+      const settleTurn = vi.fn(async () => NO_CHARGE);
       const result = await runHostedAiTurn({
         env: { ...ctx.env, AI: { run: invoke } as unknown as Ai },
         user: ctx.user,

@@ -7,6 +7,7 @@ import type { Env } from "../env.js";
 import { isModel, models } from "./models.js";
 import {
   type AiMessage,
+  cacheEvidence,
   extractTokenUsage,
   type WorkersAiChatInput,
   type WorkersAiChatResult,
@@ -91,6 +92,28 @@ export function repairInput(input: string): string | null {
   }
 }
 
+// Two of the adapters turn a missing cache counter into 0. Their raw usage
+// still shows whether the provider sent one.
+function reportedCacheReads(
+  model: string,
+  reads: number | undefined,
+  raw: unknown,
+): number | undefined {
+  const provider = isModel(model) ? models[model].provider : "native";
+  if (provider === "native") return reads;
+  const usage = raw as
+    | {
+        cache_read_input_tokens?: unknown;
+        prompt_tokens_details?: { cached_tokens?: unknown } | null;
+      }
+    | undefined;
+  const sent =
+    provider === "anthropic"
+      ? usage?.cache_read_input_tokens
+      : usage?.prompt_tokens_details?.cached_tokens;
+  return sent == null ? undefined : reads;
+}
+
 /** One model step. The caller owns authorization, tool dispatch, limits and settlement. */
 export async function generateStep(
   env: Env,
@@ -114,8 +137,9 @@ export async function generateStep(
     instructions === undefined ? input.messages : input.messages.slice(1);
   if (history.some(({ role }) => role === "system"))
     throw new Error("Unexpected system message");
+  const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
   const result = await generateText({
-    model: modelFor(env, input.model ?? HOSTED_AI_DEFAULT_MODEL),
+    model: modelFor(env, model),
     instructions,
     messages: history.map(message),
     tools,
@@ -144,15 +168,21 @@ export async function generateStep(
           },
         ],
   );
-  const usage = result.totalUsage;
+  const { inputTokens, outputTokens, inputTokenDetails } = result.totalUsage;
+  const usage = {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens: reportedCacheReads(
+      model,
+      inputTokenDetails.cacheReadTokens,
+      result.usage.raw,
+    ),
+  };
   return {
     content: result.text,
     finishReason: result.finishReason,
-    usage: extractTokenUsage({
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
-      cachedInputTokens: usage.inputTokenDetails.cacheReadTokens,
-    }),
+    usage: extractTokenUsage(usage),
+    ...cacheEvidence(usage),
     toolCalls,
     ...(toolCalls.length !== result.toolCalls.length
       ? { rejectedToolCall: true as const }

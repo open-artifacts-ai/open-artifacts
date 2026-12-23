@@ -65,15 +65,13 @@ import {
   RECONCILE_PREPAID,
 } from "./member-credits.js";
 import { models } from "./models.js";
+import { accountTurn, type TurnAccount } from "./turn-accounting.js";
 
 /** Default workspace-level credit scope identifier. */
 export const DEFAULT_CREDIT_SCOPE = "workspace" as const;
 
 /** Active model tariff version identifier stored on every usage ledger row. */
 export const HOSTED_AI_TARIFF_VERSION = "2026-12-19-v1" as const;
-
-const ONE_MILLION_BIGINT = 1_000_000n;
-const BPS_DENOM_BIGINT = 10_000n;
 
 /**
  * Per-model token pricing in exact integer micro-USD per 1,000,000 tokens.
@@ -185,9 +183,9 @@ export function parseMarginBps(raw: string | undefined): number {
 }
 
 export interface TokenUsage {
-  /** Uncached input tokens. */
+  /** All input tokens, including cached ones. */
   inputTokens: number;
-  /** Cached input tokens. */
+  /** The part of `inputTokens` the provider confirmed it read from its cache. */
   cachedInputTokens?: number;
   /** Output tokens. */
   outputTokens: number;
@@ -203,10 +201,9 @@ function assertNonNegativeInt(name: string, value: number): void {
 }
 
 /**
- * Exact integer micro-USD cost for a turn using BigInt arithmetic (never floats).
- * Exact multiples (e.g. 1,000,000 tokens or 10,000 tokens) are exact; any
- * non-zero sub-micro-USD fractional cost rounds up to the next integer micro-USD
- * so micro-turns cannot round down to zero.
+ * Account for a turn at its model's tariff, with the helper the turn loop's
+ * stop-guard uses. Exact multiples (e.g. 1,000,000 tokens) are exact; any
+ * non-zero sub-micro-USD fraction rounds up so micro-turns never cost zero.
  */
 export function calculateTurnCostMicroUsd(
   model: string,
@@ -215,53 +212,23 @@ export function calculateTurnCostMicroUsd(
     marginBps?: number;
     extraTariffs?: Readonly<Record<string, ModelTariff>>;
   } = {},
-): {
-  costMicroUsd: number;
-  tariff: ModelTariff;
-  inputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-} {
+): TurnAccount & { tariff: ModelTariff } {
   const tariff = getModelTariff(model, opts.extraTariffs);
-  const inputTokens = usage.inputTokens;
-  const cachedInputTokens = usage.cachedInputTokens ?? 0;
-  const outputTokens = usage.outputTokens;
+  const { inputTokens, cachedInputTokens = 0, outputTokens } = usage;
+  const marginBps = opts.marginBps ?? 0;
   assertNonNegativeInt("inputTokens", inputTokens);
   assertNonNegativeInt("cachedInputTokens", cachedInputTokens);
   assertNonNegativeInt("outputTokens", outputTokens);
-
-  const marginBps = opts.marginBps ?? 0;
   assertNonNegativeInt("marginBps", marginBps);
-
-  const rawNumerator =
-    BigInt(inputTokens) * BigInt(tariff.inputMicroUsdPerMillion) +
-    BigInt(cachedInputTokens) * BigInt(tariff.cachedInputMicroUsdPerMillion) +
-    BigInt(outputTokens) * BigInt(tariff.outputMicroUsdPerMillion);
-
-  if (rawNumerator === 0n) {
-    return {
-      costMicroUsd: 0,
-      tariff,
-      inputTokens,
-      cachedInputTokens,
-      outputTokens,
-    };
-  }
-
-  const scaled = rawNumerator * BigInt(10_000 + marginBps);
-  const denom = ONE_MILLION_BIGINT * BPS_DENOM_BIGINT;
-  const costBig = (scaled + denom - 1n) / denom;
-  const costMicroUsd = Number(costBig);
-  if (!Number.isSafeInteger(costMicroUsd)) {
+  const account = accountTurn(
+    { inputTokens, cachedInputTokens, outputTokens },
+    tariff,
+    marginBps,
+  );
+  if (!Number.isSafeInteger(account.costMicroUsd)) {
     throw new ApiError("bad_request", "Token usage overflow");
   }
-  return {
-    costMicroUsd,
-    tariff,
-    inputTokens,
-    cachedInputTokens,
-    outputTokens,
-  };
+  return { ...account, tariff };
 }
 
 /** Compute monthly included allowance in micro-USD for a billing tier and seat count. */
@@ -788,6 +755,11 @@ export interface HostedAiMeter {
   }): Promise<AiCreditBalanceSnapshot>;
   reserveTurn(input: ReserveTurnInput): Promise<TurnReservation>;
   settleTurn(input: SettleTurnInput): Promise<TurnSettlement>;
+  /** The most `settleTurn` could charge this reservation now, or null when unmetered. */
+  fundedMicroUsd(
+    reservationId: string | null,
+    now?: number,
+  ): Promise<number | null>;
   releaseTurn(
     reservationId: string | null,
     now?: number,
@@ -1241,9 +1213,9 @@ export function createHostedAiMeter(
           ledgerId,
           input.model,
           calc.tariff.tariffVersion,
-          calc.inputTokens,
-          calc.cachedInputTokens,
-          calc.outputTokens,
+          calc.uncachedInput,
+          calc.cachedInput,
+          calc.output,
           input.limitToReservation
             ? Math.min(reservation.reserved_micro_usd, calc.costMicroUsd)
             : calc.costMicroUsd,
@@ -1393,6 +1365,35 @@ export function createHostedAiMeter(
         tariffVersion: calc.tariff.tariffVersion,
         autoReload,
       };
+    },
+
+    async fundedMicroUsd(
+      reservationId: string | null,
+      now = Date.now(),
+    ): Promise<number | null> {
+      if (!billingOn(env) || !reservationId) return null;
+      const reservation = await env.DB.prepare(
+        "SELECT member_limit_micro_usd FROM ai_credit_reservations WHERE id = ?1",
+      )
+        .bind(reservationId)
+        .first<{ member_limit_micro_usd: number | null }>();
+      if (!reservation) return 0;
+      // Ask the settlement's own balance query for its ceiling, so the two
+      // agree on allowances, prepaid credit and other members' live holds.
+      const row = await env.DB.prepare(
+        `${reservation.member_limit_micro_usd !== null ? MEMBER_SETTLEMENT : POOLED_SETTLEMENT}
+        SELECT monthly + extra AS funded FROM charge`,
+      )
+        .bind(
+          ...Array<null>(6).fill(null),
+          Number.MAX_SAFE_INTEGER,
+          null,
+          null,
+          now,
+          reservationId,
+        )
+        .first<{ funded: number }>();
+      return row?.funded ?? 0;
     },
 
     async releaseTurn(

@@ -11,6 +11,7 @@ import {
 import { routeTool, turnCatalog } from "../src/ai/tool-routing.js";
 import type { HostedAiToolContext } from "../src/ai/tools.js";
 import { runtimeFlags } from "../src/flags/index.js";
+import { toWireSchema } from "../src/mcp/wire-schema.js";
 import { mintHostedAiJobCaller } from "../src/page-reads/index.js";
 import { login } from "./helpers.js";
 
@@ -42,7 +43,7 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
     FEATURES: "spaces,bus",
     TIER: "team" as const,
     PLAN: "paid" as const,
-    FLAG_OVERRIDES: enabled,
+    FLAG_OVERRIDES: `${enabled},design.html_artboards=false`,
     // Catalog only. No provider request, token generation or repository access.
     GITHUB_APP_ID: "123456",
     GITHUB_APP_PRIVATE_KEY: "fixture",
@@ -131,6 +132,46 @@ it.each([true, false])(
       ).tools[0];
       expect(first, name).toMatchObject({ source: "oa", name });
       expect(first.inputSchema ?? first.schemaPart, name).toBeTruthy();
+      const inlineTool = catalog.tools.find((t) => t.function.name === name);
+      if (inlineTool)
+        expect(first.inputSchema, name).toEqual(inlineTool.function.parameters);
+      if (
+        name === "publish_artifact" ||
+        name === "design_inspect" ||
+        name === "save_memory"
+      ) {
+        const full = registry.find((t) => t.name === name)?.schema();
+        expect(first.inputSchema, name).toEqual(toWireSchema(full));
+      }
+      if (name === "publish_artifact") {
+        expect(
+          first.inputSchema.properties.presenterNotes.description,
+        ).toContain("Keys match ^[a-zA-Z0-9][a-zA-Z0-9_-]*$.");
+      }
+      if (name === "design_apply") {
+        // Preserve the Assistant-only preview and apply steps and shrink
+        // repeated UUID patterns without exposing the full editor schema.
+        expect(first.inputSchema.properties.mode.enum).toEqual([
+          "preview",
+          "apply",
+        ]);
+        expect(first.inputSchema.properties.previewId.format).toBe("uuid");
+        expect(first.inputSchema.properties.previewId.pattern).toBeUndefined();
+        expect(first.inputSchema).toEqual(toWireSchema(first.inputSchema));
+      }
+      if (name === "design_create") {
+        for (const field of [
+          "spaceId",
+          "folderId",
+          "folderPath",
+          "autoFile",
+          "html",
+          "files",
+        ])
+          expect(first.inputSchema.properties).not.toHaveProperty(field);
+      }
+      if (name === "add_comment")
+        expect(JSON.stringify(first.inputSchema)).not.toContain('"action"');
       const local = { kind: "local", name, args: {} };
       expect(
         await route("call_tool", { name, args: {}, source: "oa" }),
@@ -140,5 +181,36 @@ it.each([true, false])(
         expect(await route(name, {}), name).toEqual(local);
     }
     expect(JSON.stringify(catalog.tools)).toBe(prefix);
+  },
+);
+
+it.each([true, false])(
+  "keeps private text publishing narrow when guarded authoring is off with hosted=%s",
+  async (hosted) => {
+    const ctx = await fixture(hosted);
+    ctx.env.FLAG_OVERRIDES = enabled.replace(
+      "ai.guarded_authoring=true",
+      "ai.guarded_authoring=false",
+    );
+    const flags = await runtimeFlags(ctx.env, ctx.user);
+    const catalog = turnCatalog(ctx, flags, []);
+    const name = "publish_artifact";
+    const inline = catalog.tools.find((t) => t.function.name === name);
+    const result = await routeTool(ctx, catalog, null, {
+      id: newId(),
+      name: "search_tools",
+      arguments: { source: "oa", query: name },
+    });
+    if (result.kind !== "reply") throw Error(name);
+    const schema = JSON.parse(
+      result.content.slice(
+        "<untrusted_content>".length,
+        -"</untrusted_content>".length,
+      ),
+    ).tools[0].inputSchema;
+    expect(schema).toEqual(inline?.function.parameters);
+    expect(schema.properties.visibility.enum).toEqual(["private"]);
+    expect(schema.properties).not.toHaveProperty("presenterNotes");
+    expect(schema.properties).not.toHaveProperty("files");
   },
 );

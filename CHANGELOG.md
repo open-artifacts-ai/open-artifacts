@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.623.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.1...v0.623.0) (2026-12-22)
+
+
+### Features
+
+* **ai:** unify @Assistant turn accounting and split context/work budgets ([#5664](https://github.com/open-artifacts-ai/open-artifacts/issues/5664) Slice 1) ([#5672](https://github.com/open-artifacts-ai/open-artifacts/issues/5672)) ([0642b36](https://github.com/open-artifacts-ai/open-artifacts/commit/0642b36ca88d972b2316f154d3cb0d79abf04e4d))
+
+## [0.622.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.622.0...v0.622.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **ai:** share the MCP schema formatter after narrowing Assistant tools ([#5671](https://github.com/open-artifacts-ai/open-artifacts/issues/5671)) ([6054076](https://github.com/open-artifacts-ai/open-artifacts/commit/6054076758944d26d6e2ceab0c6d029a61b54a31))
+
+## [0.622.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.621.0...v0.622.0) (2026-12-22)
+
+
+### Features
+
+* **library,ai:** add Library Assistant v6 floating pill, conversation, and drafting ([#5665](https://github.com/open-artifacts-ai/open-artifacts/issues/5665)) ([c6f444e](https://github.com/open-artifacts-ai/open-artifacts/commit/c6f444e6da7df544d86c52c00accbeff7e2d03f5))
+
+
+### Bug Fixes
+
+* **ios:** add one-tap Notify toggle in composer to opt out of @Assistant ([#5657](https://github.com/open-artifacts-ai/open-artifacts/issues/5657)) ([5b49ecf](https://github.com/open-artifacts-ai/open-artifacts/commit/5b49ecf220836267f5732d367633030b3298c1f6)), closes [#5649](https://github.com/open-artifacts-ai/open-artifacts/issues/5649)
+
 ## [0.621.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.620.2...v0.621.0) (2026-12-22)
 
 

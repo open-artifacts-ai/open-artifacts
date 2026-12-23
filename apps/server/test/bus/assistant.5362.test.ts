@@ -19,7 +19,7 @@ import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
 import { mintHostedAiJobCaller } from "../../src/page-reads/index.js";
 import { listBusRoles, pendingRoleCards } from "../../src/services/bus.js";
-import { api, deferred } from "../helpers.js";
+import { api, deferred, NO_CHARGE } from "../helpers.js";
 import {
   daemon,
   e,
@@ -879,7 +879,7 @@ it("refuses unsolicited, threadless and expired replies without billing or spend
     reserveTurn: vi
       .fn()
       .mockResolvedValue({ allowed: true, reservationId: newId() }),
-    settleTurn: vi.fn(),
+    settleTurn: vi.fn(async () => NO_CHARGE),
     releaseTurn: vi.fn(),
   };
   registerHostedAiMeter(meter);
@@ -1068,7 +1068,7 @@ it.each([
         reserveTurn: vi
           .fn()
           .mockResolvedValue({ allowed: true, reservationId: newId() }),
-        settleTurn: vi.fn(),
+        settleTurn: vi.fn(async () => NO_CHARGE),
         releaseTurn: vi.fn(),
       },
     });
@@ -1176,7 +1176,7 @@ it("refuses exhausted credits before inference and never retries the charge", as
     .mockResolvedValue({ allowed: false, reason: "insufficient_credits" });
   registerHostedAiMeter({
     reserveTurn,
-    settleTurn: vi.fn(),
+    settleTurn: vi.fn(async () => NO_CHARGE),
     releaseTurn: vi.fn(),
   });
   await runInDurableObject(a, (instance) =>

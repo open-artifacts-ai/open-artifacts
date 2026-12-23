@@ -140,16 +140,17 @@ export async function executeAnswer(
     ],
   };
   // Bound a single text request by UTF-8 bytes plus the message envelope.
-  const inputTokens =
-    new TextEncoder().encode(JSON.stringify(input.messages)).length + 512;
-  const estimatedMicroUsd = calculateTurnCostMicroUsd(model, {
-    inputTokens,
-    outputTokens: 512,
-  }).costMicroUsd;
+  // The prompt is new, so none of it counts as cached.
+  const { workTokens, costMicroUsd: estimatedMicroUsd } =
+    calculateTurnCostMicroUsd(model, {
+      inputTokens:
+        new TextEncoder().encode(JSON.stringify(input.messages)).length + 512,
+      outputTokens: 512,
+    });
   const hosted = billingOn(env);
   if (
     now() >= task.expiresAt ||
-    inputTokens + 512 > task.tokensLeft ||
+    workTokens > task.tokensLeft ||
     (hosted && estimatedMicroUsd > task.microUsdLeft)
   )
     return post(expired);
@@ -230,15 +231,10 @@ export async function executeAnswer(
       const reservationId = reservation;
       // A settlement failure must not refund a completed inference.
       reservation = null;
-      const { inputTokens, cachedInputTokens, outputTokens } = result.usage;
       await meter.settleTurn({
         reservationId,
         model,
-        usage: {
-          inputTokens: Math.max(0, inputTokens - cachedInputTokens),
-          cachedInputTokens,
-          outputTokens,
-        },
+        usage: result.usage,
         limitToReservation: true,
         now: now(),
         metadata: { entryPoint: "ask_answer" },

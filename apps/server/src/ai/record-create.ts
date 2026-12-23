@@ -23,16 +23,13 @@ import {
 import { currentAuthor, unavailable } from "./author-access.js";
 import { recordFields } from "./data-authoring.js";
 import { callRegisteredTool } from "./mcp-handler.js";
-import { type CatalogTool, inlineParameters } from "./tool-catalog.js";
+import { type CatalogTool, schemaFor } from "./tool-catalog.js";
 import type { HostedAiToolContext, HostedAiToolOutcome } from "./tools.js";
 
 const input = ArtifactDataSetInputSchema.omit({ activity: true }).extend({
   data: recordFields,
   expectedVersion: z.int().min(1),
 });
-const schema = inlineParameters(
-  z.toJSONSchema(input, { target: "draft-7", io: "input" }),
-);
 const summary =
   "Create one new record on the current unshared personal page. First call artifact_data_get in this turn. Only if doc is null and pageVersion is returned, use that pageVersion as expectedVersion. Supply 1 to 8 top-level scalar fields, at most 4096 bytes total. Never replaces existing data.";
 
@@ -53,7 +50,14 @@ export function recordCreationTool(
   tool: CatalogTool,
 ): CatalogTool[] {
   return tool.registry === "mcp" && enabled(ctx, flags)
-    ? [{ ...tool, summary, description: summary, schema: () => schema }]
+    ? [
+        {
+          ...tool,
+          summary,
+          description: summary,
+          schema: () => schemaFor(input),
+        },
+      ]
     : [];
 }
 

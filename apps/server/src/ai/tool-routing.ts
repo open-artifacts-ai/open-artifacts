@@ -33,11 +33,11 @@ import { slideDescription, slidesOn } from "./slide-authoring.js";
 import {
   type CatalogTool,
   connectorSource,
-  inlineParameters,
   isInline,
   oaInventory,
   reservedNames,
   schemaFor,
+  wireParameters,
 } from "./tool-catalog.js";
 import {
   CALL_TOOL,
@@ -85,7 +85,7 @@ function localCatalog(
 ) {
   const { env } = ctx;
   const handlers = new Map(tools.map(({ function: fn }) => [fn.name, fn]));
-  return oaInventory({
+  const authorized = oaInventory({
     docs: docsAvailable(env, flags),
     spaces: spacesOn(env),
   }).flatMap((t): CatalogTool[] => {
@@ -314,6 +314,13 @@ function localCatalog(
       },
     ];
   });
+  // Project only after the Assistant-specific restrictions above. Keep
+  // discovery lazy and leave bus and external connector schemas untouched.
+  return authorized.map((t) =>
+    t.registry === "mcp" || t.registry === "memory"
+      ? { ...t, schema: () => wireParameters(t.schema()) }
+      : t,
+  );
 }
 
 export function turnCatalog(
@@ -337,13 +344,7 @@ export function turnCatalog(
           function: {
             name: t.name,
             description: t.summary,
-            parameters:
-              t.name === "save_memory" ||
-              t.name === "publish_artifact" ||
-              t.name === "edit_doc" ||
-              usesMcpRead(t.name)
-                ? inlineParameters(t.schema())
-                : t.schema(),
+            parameters: t.schema(),
           },
         }),
       ),
