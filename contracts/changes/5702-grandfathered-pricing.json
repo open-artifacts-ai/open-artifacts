@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "The flag defaults to false. Shared (flags, schemas), server (billing.grandfathered-pricing.5702, flags, json-shapes.snapshot) and dashboard (grandfathered-pricing.5702) tests cover it off and on, and an older billing answer without the pricing fields.",
+  "changes": ["add runtimeFlags billing.grandfathered_pricing"]
+}

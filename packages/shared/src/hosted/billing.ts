@@ -55,6 +55,92 @@ export const PlanReasonSchema = z.enum([
 ]);
 export type PlanReason = z.infer<typeof PlanReasonSchema>;
 
+/** How often a subscription or an offer bills. */
+export const BillingIntervalSchema = z.enum(["month", "year"]);
+export type BillingInterval = z.infer<typeof BillingIntervalSchema>;
+
+/**
+ * What one unit of a price is: the whole plan (flat), a member or a creator.
+ * contract is an agreement with no single unit price to show.
+ */
+export const PriceBasisSchema = z.enum([
+  "flat",
+  "per_member",
+  "per_creator",
+  "contract",
+]);
+export type PriceBasis = z.infer<typeof PriceBasisSchema>;
+
+/** Minor units of an ISO 4217 currency, never a float. */
+const amountCents = z.number().int().nonnegative();
+const currency = z.string().regex(/^[a-z]{3}$/i);
+const intervalCount = z.number().int().min(1).max(36);
+/** The opaque quote billing issued with an offer: sent back as is at Checkout. */
+export const BillingQuoteSchema = z.string().min(1).max(1024);
+
+/**
+ * The recurring price billing verified on this install's own subscription
+ * (#5702), never a list price. ISO times. The server's tolerant /tier parser
+ * is apps/server/src/billing/pricing.ts.
+ */
+export const SubscriptionPriceSchema = z.object({
+  amountCents,
+  currency,
+  interval: BillingIntervalSchema,
+  intervalCount,
+  basis: PriceBasisSchema,
+  quantity: z.number().int().positive(),
+  /** Bought at a price that is no longer on sale. */
+  legacy: z.boolean(),
+  /** End of the fixed transition window for a legacy rate; null is unknown. */
+  transitionEndsAt: z.string().nullable(),
+  currentPeriodEnd: z.string().nullable(),
+  /** Set only once the customer was told about the change. */
+  nextPrice: z
+    .object({
+      amountCents,
+      currency,
+      interval: BillingIntervalSchema,
+      intervalCount,
+      effectiveAt: z.string(),
+    })
+    .nullable(),
+});
+export type SubscriptionPrice = z.infer<typeof SubscriptionPriceSchema>;
+
+/** One plan offer as Me.instance.billing carries it. */
+export const PlanOfferSchema = z.object({
+  tier: z.enum(["solo", "team"]),
+  interval: BillingIntervalSchema,
+  amountCents,
+  currency,
+  basis: PriceBasisSchema,
+  quote: BillingQuoteSchema,
+  /** ISO; null is charged at Checkout; absent is unknown. */
+  firstChargeAt: z.string().nullable().optional(),
+});
+export type PlanOffer = z.infer<typeof PlanOfferSchema>;
+
+/** One AI credit pack offer as Me.instance.billing carries it. */
+export const AiPackOfferSchema = z.object({
+  // AiCreditPackUsd (ai-credits.ts imports this file).
+  packUsd: z.union([z.literal(10), z.literal(24)]),
+  amountCents,
+  currency,
+  credits: z.number().int().positive(),
+  quote: BillingQuoteSchema,
+});
+export type AiPackOffer = z.infer<typeof AiPackOfferSchema>;
+
+export const BillingOffersSchema = z.object({
+  revision: z.string(),
+  /** ISO; the quotes are refused after this. */
+  expiresAt: z.string(),
+  plans: z.array(PlanOfferSchema),
+  packs: z.array(AiPackOfferSchema),
+});
+export type BillingOffers = z.infer<typeof BillingOffersSchema>;
+
 /**
  * Me.instance.billing (hosted only; absent self-hosted and on older servers).
  * Everyone sees tier, readOnly and reason (the banner). status, trialEndsAt,
@@ -116,6 +202,15 @@ export const PlanViewSchema = z.object({
       months: z.array(z.string().regex(/^\d{4}-\d{2}$/)).min(1),
     })
     .optional(),
+  /**
+   * #5702, only with `billing.grandfathered_pricing` on, owner and admins only:
+   * the verified recurring rate (null or absent on a paying plan: unverified),
+   * whether a payment method is on file (by Checkout or the portal), and what
+   * is on sale now.
+   */
+  subscriptionPrice: SubscriptionPriceSchema.nullable().optional(),
+  hasPaymentMethod: z.boolean().optional(),
+  offers: BillingOffersSchema.optional(),
   /** Distinct creators this UTC calendar month so far (CREATOR definition). Owner and admins only. */
   creatorsThisMonth: z.number().int().nonnegative().optional(),
   /**
@@ -180,13 +275,17 @@ export const TRIAL_DAYS = 30;
  * count (1..10000); seats beyond that bill as overage at the monthly price.
  * The answer is BillingUrl, the Stripe Checkout page to open; nothing else.
  */
-export const BillingIntervalSchema = z.enum(["month", "year"]);
-export type BillingInterval = z.infer<typeof BillingIntervalSchema>;
 export const BillingCheckoutInputSchema = z
   .strictObject({
     tier: z.enum(["solo", "team", "business"]),
     interval: BillingIntervalSchema.optional(),
     seats: z.number().int().min(1).max(10_000).optional(),
+    /**
+     * The quote of the offer the person confirmed (#5702): billing charges
+     * that price or answers 409 quote_mismatch. Refused while
+     * `billing.grandfathered_pricing` is off.
+     */
+    quote: BillingQuoteSchema.optional(),
   })
   .superRefine((v, ctx) => {
     if (v.tier === "solo") {

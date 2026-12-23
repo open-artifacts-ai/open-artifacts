@@ -19,9 +19,14 @@
  * A successful verify signs the mock in as that address: an existing member,
  * a new member for MOCK_DOMAIN, else a guest (readOnly).
  */
-import { type HttpHandler, HttpResponse, http } from "msw";
+import { delay, type HttpHandler, HttpResponse, http } from "msw";
 import type { z } from "zod";
 import { type ErrorCode, INVITE_UNREACHABLE_MESSAGE } from "../errors.js";
+import { GRANDFATHERED_PRICING_FLAG } from "../flags.js";
+import {
+  AiCreditsCheckoutInputSchema,
+  type AiCreditsView,
+} from "../hosted/ai-credits.js";
 import {
   MembersQuerySchema,
   MoveArtifactInputSchema,
@@ -172,6 +177,12 @@ export type HostedMockOptions = {
   billing?: PlanView;
   /** POST R.billingCheckout / R.billingPortal / R.billingUsage answer 503 billing_unavailable. */
   billingDown?: boolean;
+  /** #5702: GET R.billingAiCredits answers this (default: no handler). */
+  aiCredits?: AiCreditsView;
+  /** #5702: Checkout refuses every quote with 409 quote_mismatch. */
+  quotesExpired?: boolean;
+  /** #5702: `/me?refreshPlan=1` never answers (the page keeps verifying). */
+  planReadHangs?: boolean;
   /**
    * cloud#862 Slice 3: the owner's referral invites (R.referrals*). Unset,
    * the routes 404 as with `billing.referral_invites` off; "down" answers 503
@@ -761,7 +772,17 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
   /** Me.instance.billing: the details for the owner and admins only. */
   const billingView = (): PlanView | undefined => {
     if (o.selfHosted) return undefined;
-    if (isAdmin()) return { ...billing };
+    // The server's rule (#5702): pricing only with the flag on, admins only.
+    const { subscriptionPrice, hasPaymentMethod, offers, ...base } = billing;
+    if (isAdmin()) {
+      if (!me.flags[GRANDFATHERED_PRICING_FLAG]) return base;
+      return {
+        ...base,
+        ...(subscriptionPrice !== undefined ? { subscriptionPrice } : {}),
+        ...(hasPaymentMethod !== undefined ? { hasPaymentMethod } : {}),
+        ...(offers ? { offers } : {}),
+      };
+    }
     const {
       creatorsThisMonth: _,
       yearlyTeamBusiness: __,
@@ -771,7 +792,7 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
       renewsAt: _renewsAt,
       overageDue: _____,
       ...rest
-    } = billing;
+    } = base;
     return {
       ...rest,
       status: null,
@@ -811,6 +832,19 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     HttpResponse.json({
       url: `https://checkout.stripe.com/c/pay/cs_test_mock_${kind}${suffix}`,
     });
+  /** The server's answers to a Checkout quote (#5702), or null to go ahead. */
+  const quoteRefusal = (quote: string | undefined): Response | null => {
+    if (quote === undefined) return null;
+    if (!me.flags[GRANDFATHERED_PRICING_FLAG])
+      return err("bad_request", "Invalid request body");
+    const sold = [
+      ...(billing.offers?.plans ?? []),
+      ...(billing.offers?.packs ?? []),
+    ].some((x) => x.quote === quote);
+    return o.quotesExpired || !sold
+      ? err("quote_mismatch", "This offer expired. No charge was made.")
+      : null;
+  };
   /** Snoozed now (#412): until is still ahead (server health.ts snoozedAt). */
   const snoozedNow = (h: HeldSweep) =>
     !!h.snoozedUntil && Date.parse(h.snoozedUntil) > Date.now();
@@ -1664,12 +1698,37 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     // fall through to the base handler.
     // -- self-serve billing: Checkout, Portal and the usage report (owner
     // and admins; others 404), and the plan refusal on invites.
+    // #5702: a forced plan read that never answers; otherwise the base /me.
+    http.get("*/api/v1/me", async ({ request }) => {
+      if (
+        o.planReadHangs &&
+        new URL(request.url).searchParams.has("refreshPlan")
+      )
+        await delay("infinite");
+      return undefined;
+    }),
+    http.get("*/api/v1/billing/ai-credits", ({ request }) =>
+      o.aiCredits && !c.isAnon(request) && isAdmin()
+        ? HttpResponse.json(o.aiCredits)
+        : undefined,
+    ),
+    http.post("*/api/v1/billing/ai-credits/checkout", async ({ request }) => {
+      if (!o.aiCredits || c.isAnon(request) || !isAdmin()) return undefined;
+      const r = await c.body(request, AiCreditsCheckoutInputSchema);
+      if (r.error) return r.error;
+      return (
+        quoteRefusal(r.data.quote) ??
+        billingUrl("checkout", `_ai_${r.data.packUsd}`)
+      );
+    }),
     http.post("*/api/v1/billing/checkout", async ({ request }) => {
       if (o.selfHosted || c.isAnon(request) || !isAdmin()) return notFound();
       const r = await c.body(request, BillingCheckoutInputSchema);
       if (r.error) return r.error;
       if (o.billingDown)
         return err("billing_unavailable", "Billing is unavailable");
+      const refused = quoteRefusal(r.data.quote);
+      if (refused) return refused;
       // Solo names its interval (the schema refuses a missing one); a yearly
       // Team or Business echoes its seats so the dashboard can show them.
       return billingUrl(

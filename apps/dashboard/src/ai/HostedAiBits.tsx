@@ -3,17 +3,28 @@ import {
   type AiCreditPackUsd,
   type AiModelCreditFamily,
   type BillingTier,
+  GRANDFATHERED_PRICING_FLAG,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   formatModelBadge,
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
   useAiCreditsCheckout,
 } from "../api/ai";
+import { ApiClientError } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
 import type { TurnCredits } from "../api/personalCredits";
+import { qk } from "../api/queries";
+import { useMePassiveQuery } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
@@ -338,16 +349,29 @@ export function HostedAiCreditsExhaustedCard({
   const checkout = useAiCreditsCheckout();
   const redirect = useRedirect();
 
+  // #5702: the pack's own quote goes with it when billing sent one. The server
+  // has already read the offers again after a refusal, so the next press is a
+  // fresh confirmation of the same button's price.
+  const client = useContext(QueryClientContext);
+  const me = useMePassiveQuery().data;
+  const offers = me?.flags[GRANDFATHERED_PRICING_FLAG]
+    ? me.instance.billing?.offers?.packs
+    : undefined;
+
   const buyPack = (packUsd: AiCreditPackUsd) => {
+    const quote = offers?.find((o) => o.packUsd === packUsd)?.quote;
     checkout.mutate(
-      { packUsd },
+      { packUsd, ...(quote ? { quote } : {}) },
       {
         onSuccess: ({ url }) => redirect(url),
-        onError: (e) =>
+        onError: (e) => {
+          if (e instanceof ApiClientError && e.code === "quote_mismatch")
+            void client?.invalidateQueries({ queryKey: qk.me });
           toast({
             title: errorCopy(e, "Couldn't open credit pack checkout."),
             tone: "danger",
-          }),
+          });
+        },
       },
     );
   };

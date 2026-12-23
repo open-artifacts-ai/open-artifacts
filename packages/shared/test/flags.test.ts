@@ -60,6 +60,7 @@ describe("runtime flag registry (#3947)", () => {
       "app.command_palette",
       "app.stale_tab_reload",
       "billing.referral_invites",
+      "billing.grandfathered_pricing",
       "folders.project_links",
       "folders.bulk_mcp_move",
       "asks.undo_send",
@@ -220,6 +221,13 @@ describe("runtime flag registry (#3947)", () => {
   });
   it("RuntimeFlagsSchema defaults billing.referral_invites to false when omitted (deploy skew)", () => {
     const { "billing.referral_invites": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+  it("RuntimeFlagsSchema defaults billing.grandfathered_pricing to false when omitted (deploy skew)", () => {
+    const { "billing.grandfathered_pricing": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,

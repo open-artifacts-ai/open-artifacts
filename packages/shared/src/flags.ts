@@ -91,6 +91,10 @@ import { z } from "zod";
  * strip (open-artifacts-cloud#862 Slice 3): six invites per owner that earn
  * free months. Hosted only, owner only. Off, the `/api/v1/referrals` routes
  * 404 and neither surface renders (fail closed).
+ * `billing.grandfathered_pricing`: the verified subscription rate, current
+ * offers and quote-bound Checkout on Settings > Plan and billing (#5702).
+ * Hosted only. Off, `/me` carries no pricing, a Checkout body with a quote is
+ * refused and the list-price UI is unchanged (fail closed).
  * `settings.directory`: Settings > Directory tab, `/settings/directory` route,
  * Google Workspace disconnect row, and directory sync/thaw banners (Refs #4838).
  * Off by default (fail closed) until `/api/v1/directory/connect` is fixed.
@@ -156,6 +160,9 @@ export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 export const STALE_TAB_RELOAD_FLAG = "app.stale_tab_reload" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
+/** Runtime flag key for verified subscription rates and quote-bound Checkout (#5702). */
+export const GRANDFATHERED_PRICING_FLAG =
+  "billing.grandfathered_pricing" as const;
 /**
  * Runtime flag key for linking folders to agent projects (bus namespaces) so
  * new pages file automatically (#4591). Off, filing is unchanged and the
@@ -228,6 +235,7 @@ export const RUNTIME_FLAGS = [
   APP_COMMAND_PALETTE_FLAG,
   STALE_TAB_RELOAD_FLAG,
   REFERRAL_INVITES_FLAG,
+  GRANDFATHERED_PRICING_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
   BULK_MCP_MOVE_FLAG,
   "asks.undo_send",
@@ -306,6 +314,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [APP_COMMAND_PALETTE_FLAG]: false,
   [STALE_TAB_RELOAD_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
+  [GRANDFATHERED_PRICING_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   [BULK_MCP_MOVE_FLAG]: false,
   "asks.undo_send": false,
@@ -372,6 +381,7 @@ export const RuntimeFlagsSchema = z.object({
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
+  [GRANDFATHERED_PRICING_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
   "asks.undo_send": z.boolean().default(false),
@@ -550,6 +560,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
+  [GRANDFATHERED_PRICING_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
   "asks.undo_send": { tier: "internal" },

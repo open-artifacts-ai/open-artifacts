@@ -2,7 +2,9 @@ import {
   AI_CREDIT_PACK_USD_VALUES,
   type AiCreditPackUsd,
   type AiCreditsLedgerEntry,
+  type AiPackOffer,
   type BillingTier,
+  GRANDFATHERED_PRICING_FLAG,
   getAiCreditPack,
   isAiCreditPackUsd,
   MICRO_USD_PER_AI_CREDIT,
@@ -11,7 +13,7 @@ import {
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   formatCreditCount,
   resolveHostedAiModelName,
@@ -25,6 +27,8 @@ import { useFlag } from "../api/useFlag";
 import { useRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
+import { OfferReview, OfferRow, type Review } from "../settings/OfferReview";
+import { packText, soloState } from "../settings/pricing";
 import { SettingsCard } from "../settings/ui";
 import { CreditAssignments } from "./CreditAssignments";
 import { HostedAiModelBadge } from "./HostedAiBits";
@@ -145,6 +149,10 @@ export function AiCreditsCard() {
 
   const hostedAi = useFlag("agents.hosted_ai");
   const memberCredits = useFlag("ai.member_credits");
+  // #5702: packs are sold as the offers billing sent, each with its own quote.
+  const priced = useFlag(GRANDFATHERED_PRICING_FLAG);
+  const [review, setReview] = useState<Review | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const creditsQ = useAiCredits(canManageBilling);
   const checkout = useAiCreditsCheckout();
   const syncCredits = useAiCreditsSync();
@@ -213,6 +221,22 @@ export function AiCreditsCard() {
           }),
       },
     );
+  };
+
+  const billing = me.instance.billing;
+  const paused = !!billing && soloState(billing) === "paused";
+  const reviewPack = (offer: AiPackOffer, from: HTMLElement) => {
+    if (!billing?.offers) return;
+    opener.current = from;
+    const { credits, price } = packText(offer);
+    setReview({
+      title: "Review credit purchase",
+      lead: `${credits} · ${price}`,
+      body: "One-time purchase. Your subscription stays the same.",
+      expiresAt: billing.offers.expiresAt,
+      buy: () =>
+        checkout.mutateAsync({ packUsd: offer.packUsd, quote: offer.quote }),
+    });
   };
 
   const data =
@@ -391,61 +415,94 @@ export function AiCreditsCard() {
               </div>
             )}
 
-            <div>
-              <div className="mb-1.5 text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
-                Monthly AI credits included by plan
+            {priced ? (
+              <div className="grid gap-[var(--oa-space-3)]">
+                {(tier === "solo" || paused) && (
+                  <div className="flex flex-wrap items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)]">
+                    {paused && (
+                      <strong className="text-[length:var(--oa-text-lg)] font-semibold">
+                        Paused
+                      </strong>
+                    )}
+                    <span>Solo includes 200 credits each month</span>
+                  </div>
+                )}
+                {!paused &&
+                  billing?.offers?.packs.map((offer) => {
+                    const { credits, price } = packText(offer);
+                    return (
+                      <OfferRow
+                        key={offer.packUsd}
+                        name={credits}
+                        price={price}
+                        label={`Review ${credits} ${price}`}
+                        onReview={(from) => reviewPack(offer, from)}
+                      />
+                    );
+                  })}
               </div>
-              <div className="oa-ai-tier-strip">
-                {PLAN_TILES.map((tile) => {
-                  const isCurrent =
-                    tile.tier === data.planTier ||
-                    (data.planTier === "trial" && tile.tier === "free");
-                  return (
-                    <div
-                      key={tile.tier}
-                      className={`oa-ai-tier-tile${isCurrent ? " cur" : ""}`}
-                    >
-                      <b>{tile.name}</b>
-                      <span>
-                        {tile.price}
-                        {isCurrent ? " · Current" : ""}
-                      </span>
-                      <strong>{tile.allowance}</strong>
-                      {tile.includedNote && <span>{tile.includedNote}</span>}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            ) : (
+              <>
+                <div>
+                  <div className="mb-1.5 text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+                    Monthly AI credits included by plan
+                  </div>
+                  <div className="oa-ai-tier-strip">
+                    {PLAN_TILES.map((tile) => {
+                      const isCurrent =
+                        tile.tier === data.planTier ||
+                        (data.planTier === "trial" && tile.tier === "free");
+                      return (
+                        <div
+                          key={tile.tier}
+                          className={`oa-ai-tier-tile${isCurrent ? " cur" : ""}`}
+                        >
+                          <b>{tile.name}</b>
+                          <span>
+                            {tile.price}
+                            {isCurrent ? " · Current" : ""}
+                          </span>
+                          <strong>{tile.allowance}</strong>
+                          {tile.includedNote && (
+                            <span>{tile.includedNote}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
 
-            <div className="oa-ai-topup-row">
-              <div>
-                <div className="text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)]">
-                  Prepaid AI credit packs
+                <div className="oa-ai-topup-row">
+                  <div>
+                    <div className="text-[length:var(--oa-text-sm)] font-semibold text-[var(--oa-text)]">
+                      Prepaid AI credit packs
+                    </div>
+                    <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+                      One-time purchase · Never expire · Work across all models
+                    </div>
+                  </div>
+                  <div className="oa-ai-topup-btns">
+                    {data.packs.map((pack) => (
+                      <Button
+                        key={pack.packUsd}
+                        size="sm"
+                        variant={
+                          pack.packUsd === AI_CREDIT_PACK_USD_VALUES[0]
+                            ? "default"
+                            : "outline"
+                        }
+                        disabled={checkout.isPending}
+                        onClick={() => buyPack(pack.packUsd)}
+                      >
+                        Buy {pack.packCredits.toLocaleString("en-US")} credits
+                        ($
+                        {pack.packUsd})
+                      </Button>
+                    ))}
+                  </div>
                 </div>
-                <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                  One-time purchase · Never expire · Work across all models
-                </div>
-              </div>
-              <div className="oa-ai-topup-btns">
-                {data.packs.map((pack) => (
-                  <Button
-                    key={pack.packUsd}
-                    size="sm"
-                    variant={
-                      pack.packUsd === AI_CREDIT_PACK_USD_VALUES[0]
-                        ? "default"
-                        : "outline"
-                    }
-                    disabled={checkout.isPending}
-                    onClick={() => buyPack(pack.packUsd)}
-                  >
-                    Buy {pack.packCredits.toLocaleString("en-US")} credits ($
-                    {pack.packUsd})
-                  </Button>
-                ))}
-              </div>
-            </div>
+              </>
+            )}
 
             <div className="oa-ai-autoreload-row">
               <div className="oa-ai-switch-wrap">
@@ -555,6 +612,13 @@ export function AiCreditsCard() {
           </>
         )}
       </div>
+      {review && (
+        <OfferReview
+          review={review}
+          onClose={() => setReview(null)}
+          onClosed={() => opener.current?.focus()}
+        />
+      )}
     </SettingsCard>
   );
 }

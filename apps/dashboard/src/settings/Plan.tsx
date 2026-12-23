@@ -9,6 +9,7 @@ import {
   type BillingCheckoutInput,
   type BillingTier,
   BillingUrlSchema,
+  GRANDFATHERED_PRICING_FLAG,
   HOSTED_AI_FLAG,
   type PlanView,
   R,
@@ -32,6 +33,7 @@ import { businessContactHref } from "./businessContact";
 import { formatDate, formatShortDate } from "./date";
 import { InvitesSection } from "./Invites";
 import { type Column, PlanCompare } from "./PlanCompare";
+import { PricedPlan } from "./PricedPlan";
 import { muted, SettingsCard, STACK } from "./ui";
 
 /** The public docs page on leaving hosted (#2108). */
@@ -181,7 +183,7 @@ const checkoutSettled = (b: PlanView | null | undefined): boolean =>
  * still say unpaid, so read it fresh, retry while it hasn't changed, then
  * drop the parameter.
  */
-function useCheckoutReturn(signedIn: boolean) {
+function useCheckoutReturn(signedIn: boolean): boolean {
   const client = useQueryClient();
   const navigate = useNavigate();
   const search = useRouterState({ select: (s) => s.location.searchStr });
@@ -219,17 +221,19 @@ function useCheckoutReturn(signedIn: boolean) {
       window.clearTimeout(timer);
     };
   }, [returning, client, navigate]);
+  return returning;
 }
 
 export function Plan() {
   // cloud#862 Slice 3: the owner's invites live on this page too.
   const invites = useReferralsOn();
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
+  const priced = useFlag(GRANDFATHERED_PRICING_FLAG);
   useDocumentTitle(invites ? "Plan & Invites" : "Plan and billing");
   const state = useMe();
   const redirect = useRedirect();
   const client = useQueryClient();
-  useCheckoutReturn(state.status === "authed");
+  const returning = useCheckoutReturn(state.status === "authed");
   // Checkout and the portal answer a Stripe-hosted URL; we only open it.
   const go = useMutation({
     mutationFn: (to: Buy | "portal") =>
@@ -318,6 +322,37 @@ export function Plan() {
           PRICE_BY_INTERVAL[tierKey][billing.interval]
         : `${PRICE_BY_INTERVAL[tierKey][billing.interval]}, renews ${date(billing.renewsAt)}`
       : PRICE[billing.tier];
+  const leave = (
+    <p className={muted}>
+      <a
+        className="text-[var(--oa-accent-fg)] underline underline-offset-2"
+        href={LEAVE_HOSTED_URL}
+        target="_blank"
+        rel="noopener"
+      >
+        Leaving? Here&apos;s how.
+        <span className="sr-only"> (opens in new tab)</span>
+      </a>
+    </p>
+  );
+  // #5702: verified rates, current offers and quote-bound Checkout.
+  if (priced && me)
+    return (
+      <PricedPlan
+        me={me}
+        billing={billing}
+        name={ended ? "Trial ended" : NAME[billing.tier]}
+        column={column}
+        status={{ label: pill.label, className: PILL[pill.tone], note }}
+        operatorPlan={operatorPlan}
+        returning={returning}
+        busy={busy}
+        onPortal={() => go.mutate("portal")}
+        hostedAi={hostedAiOn}
+        invites={invites}
+        leave={leave}
+      />
+    );
   return (
     <div className={STACK}>
       <SettingsCard id="plan-card" title="Plan and billing">
@@ -426,17 +461,7 @@ export function Plan() {
             </span>
           )}
         </div>
-        <p className={muted}>
-          <a
-            className="text-[var(--oa-accent-fg)] underline underline-offset-2"
-            href={LEAVE_HOSTED_URL}
-            target="_blank"
-            rel="noopener"
-          >
-            Leaving? Here&apos;s how.
-            <span className="sr-only"> (opens in new tab)</span>
-          </a>
-        </p>
+        {leave}
       </SettingsCard>
       {/* #5213: AI credits meter, plan allowances, top-ups, auto-reload, and usage ledger. */}
       {hostedAiOn && <AiCreditsCard />}
