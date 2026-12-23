@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.629.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.3...v0.629.0) (2026-12-23)
+
+
+### Features
+
+* **landing,docs:** refresh landing sections, Kimi Code setup, Assistant, Slides and config guides ([#1457](https://github.com/open-artifacts-ai/open-artifacts/issues/1457)) ([#5712](https://github.com/open-artifacts-ai/open-artifacts/issues/5712)) ([978e39f](https://github.com/open-artifacts-ai/open-artifacts/commit/978e39f183732001990708167f85dfee9d59b52a))
+
 ## [0.628.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.628.2...v0.628.3) (2026-12-23)
 
 
