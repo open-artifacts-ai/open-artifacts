@@ -989,6 +989,7 @@ export const RULES: Record<string, Rule> = {
         name: `Connector ${i}`,
         server_url: `https://mcp-${i}.example.com/mcp`,
         auth_type: i % 2 === 0 ? "bearer" : "none",
+        header_name: i % 4 === 1 ? "X-API-Key" : null,
         write_policy: i % 2 === 0 ? "ask_to_write" : "read_only",
         attach_to_assistants_json: '["hosted:assistant"]',
         state: "pending",

@@ -322,7 +322,8 @@
     "0128_ai_member_credits.sql": "additive-reviewed",
     "0129_drop_assistant_watches.sql": "non-additive",
     "0130_memory_proposals.sql": "additive-reviewed",
-    "0131_drop_page_chat.sql": "non-additive"
+    "0131_connector_handoff_header.sql": "additive-reviewed",
+    "0132_drop_page_chat.sql": "non-additive"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",

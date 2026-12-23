@@ -38,6 +38,7 @@ export const CONFIG_OP = {
   MEMBERS_INVITE: "members.invite",
   MEMBERS_SET_ROLE: "members.set_role",
   SHARING_UPDATE_SETTINGS: "sharing.update_settings",
+  SHARING_UPDATE_LOGIN_DOMAINS: "sharing.update_login_domains",
   BILLING_UPDATE_AUTO_RELOAD: "billing.update_auto_reload",
 } as const;
 
@@ -110,6 +111,7 @@ export const TIER2_OPERATIONS: ReadonlySet<string> = new Set([
   "members.invite",
   "members.set_role",
   "sharing.update_settings",
+  "sharing.update_login_domains",
   "billing.update_auto_reload",
 ]);
 
@@ -154,6 +156,7 @@ export const OPERATION_SECTION: Readonly<Record<string, string>> = {
   [CONFIG_OP.MEMBERS_INVITE]: "members",
   [CONFIG_OP.MEMBERS_SET_ROLE]: "members",
   [CONFIG_OP.SHARING_UPDATE_SETTINGS]: "sharing",
+  [CONFIG_OP.SHARING_UPDATE_LOGIN_DOMAINS]: "sharing",
   [CONFIG_OP.BILLING_UPDATE_AUTO_RELOAD]: "billing",
 };
 
@@ -161,6 +164,9 @@ const RequestIdSchema = z
   .string()
   .trim()
   .regex(/^[A-Za-z0-9_-]{8,64}$/);
+
+/** The name of an API key header. The key itself is only entered in a browser. */
+const HeaderNameSchema = z.string().regex(/^[a-zA-Z][\w-]{0,62}$/);
 
 const HandoffTokenSchema = z
   .string()
@@ -195,7 +201,8 @@ export const ManageConnectorsInputSchema = z.strictObject({
     .regex(/^[^\r\n]+$/)
     .optional(),
   serverUrl: z.string().trim().min(1).max(2048).optional(),
-  authType: z.enum(["bearer", "none"]).optional(),
+  authType: z.enum(["bearer", "header", "none"]).optional(),
+  headerName: HeaderNameSchema.optional(),
   writePolicy: ConnectorWritePolicySchema.optional(),
   attachToAssistants: z.array(ConnectorAssistantKeySchema).max(64).optional(),
   assistantKey: ConnectorAssistantKeySchema.optional(),
@@ -233,6 +240,8 @@ export const InstanceConfigPatchSchema = z.strictObject({
   // sharing
   defaultVisibility: z.enum(["private", "team"]).optional(),
   outsideSharing: z.boolean().optional(),
+  allowedDomains: z.array(z.string().trim().min(1).max(253)).max(20).optional(),
+  autoJoin: z.boolean().optional(),
   // billing (Offer v2 auto-reload packs: $10 | $24)
   autoReloadEnabled: z.boolean().optional(),
   packUsd: z
@@ -283,7 +292,7 @@ export const ConnectorHandoffCompleteSchema = z.strictObject({
     .optional(),
   customHeaders: z
     .record(
-      z.string().regex(/^[a-zA-Z][\w-]{0,62}$/),
+      HeaderNameSchema,
       z
         .string()
         .max(4096)
@@ -303,6 +312,10 @@ export const InstanceConfigDiffSchema = z.object({
   section: z.string(),
   operation: z.string(),
   targetId: z.string().nullable(),
+  /** What the target is called now (a space, connector or address). */
+  targetLabel: z.string().optional(),
+  /** The person a membership change is about. */
+  subject: z.string().optional(),
   before: z.record(z.string(), z.unknown()),
   after: z.record(z.string(), z.unknown()),
   reason: z.string(),

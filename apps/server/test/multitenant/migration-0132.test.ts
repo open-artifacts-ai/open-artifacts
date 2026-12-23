@@ -8,7 +8,7 @@ import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
 import migrations from "../../src/multitenant/migrations.gen.json";
 import { tenant } from "./fixture.js";
 
-const target = "0131_drop_page_chat.sql";
+const target = "0132_drop_page_chat.sql";
 const bindings = env as unknown as SharedEnv & {
   DEDICATED: D1Database;
   TEST_MIGRATIONS: D1Migration[];

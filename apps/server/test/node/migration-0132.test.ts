@@ -10,7 +10,7 @@ import {
 } from "../../scripts/migration-timing.ts";
 
 const directory = join(import.meta.dirname, "../../migrations");
-const target = "0131_drop_page_chat.sql";
+const target = "0132_drop_page_chat.sql";
 
 it.each([false, true])(
   "drops only the Page Chat tables and preserves artifacts (populated=%s)",
