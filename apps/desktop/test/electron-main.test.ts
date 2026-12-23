@@ -315,6 +315,57 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     },
   );
 
+  it("applies the saved Appearance before the window exists and pushes OS changes to the chrome (#5703)", async () => {
+    const mock = makeMockElectron();
+    writeFileSync(
+      join(mock.electron.app.getPath("userData"), "theme-preference"),
+      "dark",
+    );
+    const updated: Array<() => void> = [];
+    let osDark = false;
+    const nativeTheme = {
+      themeSource: "system" as "system" | "light" | "dark",
+      get shouldUseDarkColors() {
+        return nativeTheme.themeSource === "system"
+          ? osDark
+          : nativeTheme.themeSource === "dark";
+      },
+      on: (_event: "updated", fn: () => void) => updated.push(fn),
+    };
+    mock.electron.nativeTheme = nativeTheme;
+    const booted = await bootElectronDesktop(mock.electron);
+    try {
+      // Set before the chrome window is created, so its first paint matches.
+      expect(nativeTheme.themeSource).toBe("dark");
+      mock.webContentsObj.send.mockClear();
+      // A saved explicit choice ignores the OS.
+      osDark = true;
+      for (const fn of updated) fn();
+      expect(mock.webContentsObj.send).toHaveBeenCalledWith(
+        "app:state-changed",
+        { theme: "dark" },
+      );
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
+
+  it("starts on the OS theme when no Appearance was ever reported (#5703)", async () => {
+    const mock = makeMockElectron();
+    const nativeTheme = {
+      themeSource: "dark" as "system" | "light" | "dark",
+      shouldUseDarkColors: false,
+      on: () => {},
+    };
+    mock.electron.nativeTheme = nativeTheme;
+    const booted = await bootElectronDesktop(mock.electron);
+    try {
+      expect(nativeTheme.themeSource).toBe("system");
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
+
   it("preserves Windows Open With files in packaged and development launches", () => {
     const exe = "C:\\Program Files\\Open Artifacts\\Open Artifacts.exe";
     const file = "D:\\My Notes\\Board.md";

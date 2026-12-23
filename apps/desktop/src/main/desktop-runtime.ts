@@ -116,6 +116,8 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
 }
 
 export interface DesktopWindowHost {
+  /** The dashboard's Appearance choice. Main applies it to native theming. */
+  setTheme?(preference: import("@oa/desktop-core").ThemePreference): void;
   settingsSlot?(
     sender: unknown,
     rect: import("@oa/desktop-core").SettingsSlot | null,
@@ -1924,6 +1926,7 @@ export function createDesktopRuntime(
         opts.windowHost.settingsSlot?.(sender, rect);
       }
     },
+    setTheme: (_sender, preference) => opts.windowHost.setTheme?.(preference),
     navigateHistory: (sender, direction, source) => {
       const activeId = tabManager.getTabBarSnapshot().activeTabId;
       if (viewsByTabId.get(activeId)?.workspaceContents === sender) {

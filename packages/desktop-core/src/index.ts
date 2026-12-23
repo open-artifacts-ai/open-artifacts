@@ -72,6 +72,7 @@ export {
 export type {
   DesktopSidebarState,
   SettingsSlot,
+  ThemePreference,
   WorkspaceBridge,
 } from "./workspace.ts";
 export { resolveWorkspaceLink, type WorkspaceLink } from "./workspace-link.ts";
