@@ -1,12 +1,16 @@
 // #5708 Slice 2, design 8XEtSP8EBb9fPXMf v1: Gmail-style "Select all matching".
 import {
   INBOX_BULK_MATCH_MAX_ITEMS,
+  INBOX_QUERY_TYPE_VALUES,
   type InboxBulkAction,
   type InboxBulkResponse,
+  type InboxQueryTypeValue,
   type InboxSearchScope,
+  parseInboxQuery,
 } from "@oa/shared";
-import type { Ref } from "react";
+import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
+import { isDecisionSearch } from "./searchModel";
 
 /** Every row matching the view, minus the ones unticked since. */
 export type MatchSelection = {
@@ -16,6 +20,47 @@ export type MatchSelection = {
 };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
+
+const SCOPE_KINDS: Record<InboxSearchScope, readonly InboxQueryTypeValue[]> = {
+  all: INBOX_QUERY_TYPE_VALUES,
+  needs_you: ["ask", "request", "role"],
+  updates: ["mention", "reply", "comment", "share"],
+  decisions: ["ask"],
+};
+const DONE_KINDS: InboxQueryTypeValue[] = [
+  "mention",
+  "reply",
+  "comment",
+  "share",
+];
+const SNOOZE_KINDS: InboxQueryTypeValue[] = ["ask", "request"];
+
+/**
+ * What "every match" allows. The view decides, not the rows on this page,
+ * which say nothing about the pages not loaded.
+ */
+export function matchActions(q: string, scope: InboxSearchScope) {
+  const { filters } = parseInboxQuery(q);
+  const closed = isDecisionSearch(q) || filters.is.includes("done");
+  const kinds = SCOPE_KINDS[scope].filter(
+    (k) =>
+      (!filters.type.length || filters.type.includes(k)) &&
+      !filters.notType.includes(k),
+  );
+  return {
+    done: !closed && kinds.some((k) => DONE_KINDS.includes(k)),
+    snooze: !closed && kinds.some((k) => SNOOZE_KINDS.includes(k)),
+  };
+}
+
+/** Whether acted-on rows drop out, so a second pass reaches new ones. */
+function leavesView(action: InboxBulkAction, q: string) {
+  const { is, notIs } = parseInboxQuery(q).filters;
+  if (action === "done") return true;
+  if (action === "snooze") return !is.includes("snoozed");
+  if (action === "read") return is.includes("unread") || notIs.includes("read");
+  return action === "unread" && is.includes("done");
+}
 
 /** What the design calls the rows: results for a search, else by tab. */
 export function matchNoun(q: string, scope: InboxSearchScope) {
@@ -73,26 +118,90 @@ export function MatchBanner({
           Clear selection
         </button>
       )}
+      {excluded !== null && total - excluded > INBOX_BULK_MATCH_MAX_ITEMS && (
+        <span className="oa-ib-match-cap">
+          Only the newest {INBOX_BULK_MATCH_MAX_ITEMS} selected items will be
+          processed.
+        </span>
+      )}
     </div>
   );
 }
 
-export const matchProgress = (count: number) =>
-  `Updating ${fmt(count)} ${count === 1 ? "item" : "items"}…`;
+export const matchProgress = (count: number) => {
+  const n = Math.min(count, INBOX_BULK_MATCH_MAX_ITEMS);
+  return `Updating ${fmt(n)} ${n === 1 ? "item" : "items"}…`;
+};
 
-export function matchResult(res: InboxBulkResponse) {
+/** The result line, and whether "Select all again" would reach new rows. */
+export function matchResult(res: InboxBulkResponse, q: string) {
   const parts = [`${fmt(res.updated)} updated`];
   if (res.skipped) parts.push(`${fmt(res.skipped)} skipped`);
-  if (!res.remaining) return parts.join(" · ");
+  if (!res.remaining) return { message: parts.join(" · "), again: false };
   parts.push(`${fmt(res.remaining)} not reached`);
-  const cap = INBOX_BULK_MATCH_MAX_ITEMS;
-  // Done and Snooze leave the view, so a second pass reaches new rows.
-  // Read and unread rows stay, and the server takes the newest first again.
-  const more =
-    res.action === "done" || res.action === "snooze"
-      ? `One action covers ${cap} items. Select all again for the rest.`
-      : `One action covers the newest ${cap} items.`;
-  return `${parts.join(" · ")}. ${more}`;
+  const leaves = leavesView(res.action, q);
+  const hint =
+    res.action === "read" && !leaves
+      ? " Filter by Unread to reach older updates."
+      : "";
+  return {
+    message: `${parts.join(" · ")}.${hint}`,
+    again: leaves && res.updated > 0,
+  };
+}
+
+/** What a recovery did, from the counts the server confirmed. */
+export function recoveryResult(
+  action: "done" | "unread" | "unsnooze",
+  updated: number,
+  skipped: number,
+) {
+  if (action !== "unread" && !skipped) return "Changes undone.";
+  const verb = action === "unread" ? "reopened as unread" : "undone";
+  const rest = skipped ? ` · ${fmt(skipped)} skipped` : "";
+  return `${fmt(updated)} ${verb}${rest}.`;
+}
+
+/**
+ * On a phone, keeps a match notice in view once its place in the page has
+ * scrolled off. The slot holds that place while the notice is pinned.
+ */
+export function NoticeSlot({
+  pin,
+  children,
+}: {
+  pin: boolean;
+  children: ReactNode;
+}) {
+  const slot = useRef<HTMLDivElement>(null);
+  const [held, setHeld] = useState<number | null>(null);
+  useEffect(() => {
+    const el = slot.current;
+    if (!pin || !el || typeof IntersectionObserver !== "function") {
+      setHeld(null);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setHeld(entry && !entry.isIntersecting ? el.offsetHeight : null);
+      },
+      // The sticky app header covers the top of the viewport.
+      { rootMargin: "-56px 0px 0px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [pin]);
+  const pinned = pin && held !== null;
+  return (
+    <div
+      ref={slot}
+      className="oa-ib-notice-slot"
+      data-pinned={pinned || undefined}
+      style={pinned ? { height: held } : undefined}
+    >
+      {children}
+    </div>
+  );
 }
 
 /**

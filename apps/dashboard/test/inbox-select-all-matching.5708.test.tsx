@@ -8,7 +8,13 @@ import {
   R,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installHarness, lastClient, mount, server } from "./harness";
@@ -173,6 +179,34 @@ const exactSearches = (w: { searches: URL[] }) =>
   w.searches.filter((u) => u.searchParams.get("exactTotal") === "1");
 const inBar = (name: string | RegExp) =>
   within(bar()).queryByRole("button", { name });
+
+const changeSort = () => {
+  fireEvent.click(screen.getByRole("button", { name: /^Sort:/ }));
+  fireEvent.click($('[data-inbox-sort-option="unread"]'));
+};
+
+/** A Needs-you view whose whole page is `rows`, expanded to all matching. */
+async function expandNeedsYou(
+  rows: (n: number) => InboxSearchItem,
+  path = "/inbox",
+) {
+  const world = setup({
+    items: Array.from({ length: PAGE }, (_, i) => rows(i + 1)),
+  });
+  mount(path);
+  await screen.findByText("Update number 1");
+  fireEvent.click(header());
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^Select all 147 / }),
+  );
+  return world;
+}
+
+const mention = (n: number) => ({
+  ...request(n),
+  kind: "mention" as const,
+});
+const ask = (n: number) => ({ ...request(n), kind: "ask" as const });
 
 async function selectPage(path = "/inbox?scope=updates") {
   const router = mount(path);
@@ -374,6 +408,18 @@ describe("all-matching mode", () => {
     await waitFor(() => expect(offer()).toBeNull());
   });
 
+  it.each([
+    ["all-matching", true],
+    ["page", false],
+  ])("resets a %s selection when the sort changes", async (_, all) => {
+    setup();
+    await (all ? expand() : selectPage());
+    expect(bar()).not.toBeNull();
+    changeSort();
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(header()).not.toBeChecked();
+  });
+
   it("resets when the matching set changes under it", async () => {
     const world = setup();
     await expand();
@@ -433,7 +479,7 @@ describe("acting on every match", () => {
     release();
     await waitFor(() => expect(notice()).toHaveTextContent("147 updated"));
     expect(
-      within(notice()).getByRole("button", { name: "Undo" }),
+      within(notice()).getByRole("button", { name: "Reopen as unread" }),
     ).toBeInTheDocument();
   });
 
@@ -446,14 +492,27 @@ describe("acting on every match", () => {
     );
   });
 
-  it("says how many are left past the server's per-action limit", async () => {
-    setup({
+  it("discloses the 500 limit before acting, and only past it", async () => {
+    setup({ total: 501 });
+    await selectPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Select all 501 / }),
+    );
+    const cap = "Only the newest 500 selected items will be processed.";
+    expect(offer()).toHaveTextContent(cap);
+    fireEvent.click(rowBox("u_2"));
+    expect(offer()).not.toHaveTextContent(cap);
+  });
+
+  it("acts on 500, counts the rest and offers Select all again", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const world = setup({
       total: 12540,
-      reply: () => ({
-        updated: 500,
-        remaining: 12040,
-        updatedIds: ["u_1"],
-      }),
+      holdBulk: () => held,
+      reply: () => ({ updated: 500, remaining: 12040, updatedIds: ["u_1"] }),
     });
     await selectPage();
     fireEvent.click(
@@ -462,19 +521,28 @@ describe("acting on every match", () => {
       }),
     );
     expect(count()).toHaveTextContent("All 12,540 selected");
+    fireEvent.click(rowBox("u_2"));
     fireEvent.click(inBar("Done") as HTMLElement);
+    expect(notice()).toHaveTextContent("Updating 500 items…");
+    world.total = 12040;
+    release();
     await waitFor(() =>
-      expect(notice()).toHaveTextContent(
-        "500 updated · 12,040 not reached. One action covers 500 items. Select all again for the rest.",
-      ),
+      expect(notice()).toHaveTextContent("500 updated · 12,040 not reached."),
     );
+    expect(
+      within(notice()).getByRole("button", { name: "Reopen as unread" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(notice()).getByRole("button", { name: "Select all again" }),
+    );
+    // The unticked row stays unticked.
+    await waitFor(() => expect(count()).toHaveTextContent("12,039 selected"));
+    expect(notice()).toBeNull();
+    expect(world.bulk).toHaveLength(1);
   });
 
-  it("does not promise a second pass for Mark read", async () => {
-    setup({
-      total: 700,
-      reply: () => ({ updated: 500, remaining: 200 }),
-    });
+  it("points Mark read at the Unread filter instead", async () => {
+    setup({ total: 700, reply: () => ({ updated: 500, remaining: 200 }) });
     await selectPage();
     fireEvent.click(
       await screen.findByRole("button", { name: /^Select all 700 / }),
@@ -482,26 +550,53 @@ describe("acting on every match", () => {
     fireEvent.click(inBar("Mark read") as HTMLElement);
     await waitFor(() =>
       expect(notice()).toHaveTextContent(
-        "500 updated · 200 not reached. One action covers the newest 500 items.",
+        "500 updated · 200 not reached. Filter by Unread to reach older updates.",
       ),
     );
-    expect(notice().textContent).not.toContain("again");
-    expect(within(notice()).queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(
+      within(notice()).queryByRole("button", { name: "Select all again" }),
+    ).toBeNull();
+    expect(
+      within(notice()).queryByRole("button", { name: /Undo|Reopen/ }),
+    ).toBeNull();
   });
 
-  it("undoes Done in batches of 50 and restores the selection", async () => {
-    const ids = Array.from({ length: 120 }, (_, i) => `u_${i + 1}`);
+  it("offers Select all again for Mark read on the Unread filter", async () => {
+    setup({ total: 700, reply: () => ({ updated: 500, remaining: 200 }) });
+    await selectPage("/inbox?scope=updates&q=is%3Aunread");
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Select all 700 / }),
+    );
+    fireEvent.click(inBar("Mark read") as HTMLElement);
+    await waitFor(() =>
+      expect(notice()).toHaveTextContent("500 updated · 200 not reached."),
+    );
+    expect(notice()).not.toHaveTextContent("Filter by Unread");
+    expect(
+      within(notice()).getByRole("button", { name: "Select all again" }),
+    ).toBeInTheDocument();
+  });
+
+  const ids = Array.from({ length: 120 }, (_, i) => `u_${i + 1}`);
+  const reopen = async () => {
+    await expand();
+    fireEvent.click(rowBox("u_2"));
+    fireEvent.click(inBar("Done") as HTMLElement);
+    await waitFor(() => expect(notice()).toHaveTextContent("120 updated"));
+    expect(within(notice()).queryByRole("button", { name: "Undo" })).toBeNull();
+    fireEvent.click(
+      within(notice()).getByRole("button", { name: "Reopen as unread" }),
+    );
+  };
+
+  it("reopens Done rows as unread in batches of 50", async () => {
     const world = setup({
       reply: (body) =>
         body.action === "done"
           ? { updated: 120, updatedIds: ids }
           : { updated: body.itemIds?.length ?? 0 },
     });
-    await expand();
-    fireEvent.click(rowBox("u_2"));
-    fireEvent.click(inBar("Done") as HTMLElement);
-    await waitFor(() => expect(notice()).toHaveTextContent("120 updated"));
-    fireEvent.click(within(notice()).getByRole("button", { name: "Undo" }));
+    await reopen();
     await waitFor(() => expect(world.bulk).toHaveLength(4));
     expect(
       world.bulk.slice(1).map((b) => [b.action, b.itemIds?.length]),
@@ -510,8 +605,42 @@ describe("acting on every match", () => {
       ["unread", 50],
       ["unread", 20],
     ]);
-    await waitFor(() => expect(notice()).toHaveTextContent("Changes undone."));
+    await waitFor(() =>
+      expect(notice()).toHaveTextContent("120 reopened as unread."),
+    );
     await waitFor(() => expect(count()).toHaveTextContent("146 selected"));
+  });
+
+  it("reports the confirmed count when some rows are skipped", async () => {
+    setup({
+      reply: (body) =>
+        body.action === "done"
+          ? { updated: 120, updatedIds: ids }
+          : { updated: (body.itemIds?.length ?? 0) - 1, skipped: 1 },
+    });
+    await reopen();
+    await waitFor(() =>
+      expect(notice()).toHaveTextContent("117 reopened as unread · 3 skipped."),
+    );
+  });
+
+  it("reports what was reopened when a later batch is refused", async () => {
+    let batch = 0;
+    const world = setup({
+      reply: (body) => {
+        if (body.action === "done") return { updated: 120, updatedIds: ids };
+        return batch++ === 0
+          ? { updated: 50 }
+          : { status: 403, code: "forbidden" };
+      },
+    });
+    await reopen();
+    await waitFor(() =>
+      expect(notice()).toHaveTextContent(
+        "50 reopened as unread. The rest could not be reopened.",
+      ),
+    );
+    expect(world.bulk).toHaveLength(3);
   });
 
   it("snoozes every match and undoes with unsnooze", async () => {
@@ -562,6 +691,26 @@ describe("acting on every match", () => {
     });
   });
 
+  it("keeps the recovery notice when the restored total has drifted", async () => {
+    const world = setup({
+      reply: (body) =>
+        body.action === "done"
+          ? { updated: 2, updatedIds: ["u_1", "u_2"] }
+          : { updated: 2 },
+    });
+    await expand();
+    fireEvent.click(inBar("Done") as HTMLElement);
+    await waitFor(() => expect(notice()).toHaveTextContent("2 updated"));
+    world.total = 146;
+    fireEvent.click(
+      within(notice()).getByRole("button", { name: "Reopen as unread" }),
+    );
+    await waitFor(() => expect(world.bulk).toHaveLength(2));
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(notice()).toHaveTextContent("2 reopened as unread.");
+  });
+
   it("restores the selection when the server refuses", async () => {
     setup({ reply: () => ({ status: 403, code: "forbidden" }) });
     await expand();
@@ -609,4 +758,114 @@ describe("acting on every match", () => {
     expect(notice()).toBeNull();
     expect(world.bulk).toHaveLength(1);
   });
+});
+
+// What every match allows comes from the view, not from the 25 rows loaded.
+describe("actions offered for every match", () => {
+  const all = "/inbox?scope=all";
+
+  // The server marks only updates Done, and Needs you holds none.
+  it("offers Snooze and no Done on Needs you", async () => {
+    const world = await expandNeedsYou(request);
+    expect(inBar("Done")).toBeNull();
+    expect(inBar("Snooze")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "e" });
+    expect(world.bulk).toHaveLength(0);
+    expect(count()).toHaveTextContent("All 147 selected");
+  });
+
+  it("offers Done across tabs even when the page is all asks", async () => {
+    const world = await expandNeedsYou(ask, all);
+    expect(inBar("Done")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "e" });
+    await waitFor(() => expect(world.bulk).toHaveLength(1));
+  });
+
+  it("offers Snooze across tabs when the page is all mentions", async () => {
+    await expandNeedsYou(mention, all);
+    expect(inBar("Snooze")).not.toBeNull();
+  });
+
+  it.each(["type%3Aask", "type%3Arequest"])(
+    "offers no Done for %s",
+    async (q) => {
+      const world = await expandNeedsYou(request, `${all}&q=${q}`);
+      expect(inBar("Done")).toBeNull();
+      expect(inBar("Snooze")).not.toBeNull();
+      fireEvent.keyDown(window, { key: "e" });
+      expect(world.bulk).toHaveLength(0);
+    },
+  );
+
+  it("offers Done and no Snooze for mentions only", async () => {
+    await expandNeedsYou(mention, `${all}&q=type%3Amention`);
+    expect(inBar("Done")).not.toBeNull();
+    expect(inBar("Snooze")).toBeNull();
+    fireEvent.keyDown(window, { key: "h" });
+    expect($("[data-inbox-snooze-menu]")).toBeNull();
+  });
+
+  it("offers no Snooze on Updates, whatever is loaded", async () => {
+    setup({
+      items: Array.from({ length: PAGE }, (_, i) =>
+        update(i + 1, i === 0 ? { kind: "request" } : {}),
+      ),
+    });
+    await expand();
+    expect(inBar("Done")).not.toBeNull();
+    expect(inBar("Snooze")).toBeNull();
+  });
+
+  it("still reads the rows themselves for a page selection", async () => {
+    setup({
+      items: Array.from({ length: PAGE }, (_, i) => ask(i + 1)),
+      total: PAGE,
+    });
+    await selectPage("/inbox");
+    expect(inBar("Done")).toBeNull();
+    expect(inBar("Snooze")).not.toBeNull();
+  });
+});
+
+describe("feedback stays in view on a phone", () => {
+  it.each([
+    ["pins", true],
+    ["leaves", false],
+  ])(
+    "%s the notice when its place is offscreen (phone: %s)",
+    async (_, phone) => {
+      const watchers: ((e: { isIntersecting: boolean }[]) => void)[] = [];
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          constructor(cb: (e: { isIntersecting: boolean }[]) => void) {
+            watchers.push(cb);
+          }
+          observe() {}
+          disconnect() {}
+          unobserve() {}
+        },
+      );
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: phone && query === "(max-width: 640px)",
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+      }));
+      setup();
+      await expand();
+      fireEvent.click(inBar("Done") as HTMLElement);
+      await waitFor(() => expect(notice()).toHaveTextContent("147 updated"));
+      const offscreen = (isIntersecting: boolean) =>
+        act(() => {
+          for (const cb of watchers) cb([{ isIntersecting }]);
+        });
+      offscreen(false);
+      expect($("[data-pinned]") !== null).toBe(phone);
+      offscreen(true);
+      expect($("[data-pinned]")).toBeNull();
+    },
+  );
 });

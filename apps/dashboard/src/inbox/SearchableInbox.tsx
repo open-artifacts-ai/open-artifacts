@@ -122,9 +122,12 @@ import {
   isRefusal,
   MatchBanner,
   type MatchSelection,
+  matchActions,
   matchNoun,
   matchProgress,
   matchResult,
+  NoticeSlot,
+  recoveryResult,
   refusalMessage,
 } from "./selectAllMatching";
 import { resolveItemHref } from "./trayNavigation";
@@ -1033,8 +1036,12 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     null,
   );
   const [matchWrite, setMatchWrite] = useState<
-    { status: "pending"; count: number } | { status: "unknown" } | null
+    | { status: "pending"; count: number }
+    | { status: "unknown"; message?: string }
+    | null
   >(null);
+  /** "Select all again" waiting on a fresh total; holds the unticked ids. */
+  const [reselect, setReselect] = useState<ReadonlySet<string> | null>(null);
   const matchClearRef = useRef<HTMLButtonElement>(null);
   /** Bumped on a new view, so a late match write can't touch it. */
   const matchView = useRef(0);
@@ -1044,6 +1051,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     kind: "error" | "info";
     message: string;
     onUndo?: () => void;
+    /** Undo's label, when it doesn't put things back as they were. */
+    undoLabel?: string;
+    onSelectAgain?: () => void;
+    /** From a Select all matching write: kept in view on phones. */
+    match?: boolean;
     withdrawal?: "pending" | "success" | "partial" | "error";
     retryIds?: string[];
   } | null>(null);
@@ -1210,6 +1222,10 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const historySearch = isDecisionSearch(state.q);
   const doneSearch = parseInboxQuery(state.q).filters.is.includes("done");
   const searchScope = historySearch ? "all" : state.scope;
+  const matchCan = useMemo(
+    () => matchActions(state.q, searchScope),
+    [state.q, searchScope],
+  );
   const searchQuery = useInboxSearch(
     {
       q: state.q,
@@ -1624,7 +1640,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       limit: 1,
       exactTotal: true,
     },
-    mayOfferMatch || matchSelection !== null,
+    mayOfferMatch || matchSelection !== null || reselect !== null,
   );
   const exactTotal =
     !matchCount.isError &&
@@ -1637,14 +1653,14 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       ? exactTotal
       : null;
 
-  const clearSelection = useCallback(() => {
+  const clearSelection = useCallback((opts?: { keepNotice?: boolean }) => {
     setMatchSelection(null);
     selectedIdsRef.current = new Set();
     setSelectedIds(new Set());
     setSnoozeTarget(null);
     anchor.current = null;
     interaction.current++;
-    setBulkNotice(null);
+    if (!opts?.keepNotice) setBulkNotice(null);
   }, []);
 
   // A new view or account drops the all-matching selection. Paging keeps it.
@@ -1653,15 +1669,27 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     matchView.current++;
     setMatchSelection(null);
     setMatchWrite(null);
-  }, [state.q, state.scope, state.group, userId]);
+    setReselect(null);
+  }, [state.q, state.scope, state.group, state.sort, userId]);
   useEffect(() => {
     if (isTyping) setMatchSelection(null);
   }, [isTyping]);
   // The matching set changed, or we lost sight of it: start again.
   useEffect(() => {
     if (!matchSelection || matchCount.isFetching) return;
-    if (exactTotal !== matchSelection.total) clearSelection();
+    // A result or recovery notice still says what happened.
+    if (exactTotal !== matchSelection.total)
+      clearSelection({ keepNotice: true });
   }, [matchSelection, exactTotal, matchCount.isFetching, clearSelection]);
+
+  useEffect(() => {
+    if (!reselect || matchCount.isFetching) return;
+    setReselect(null);
+    // No fresh total: leave the notice, so it can be tried again.
+    if (exactTotal === null || exactTotal <= reselect.size) return;
+    setBulkNotice(null);
+    setMatchSelection({ total: exactTotal, excluded: reselect });
+  }, [reselect, exactTotal, matchCount.isFetching]);
 
   const setExcluded = useCallback(
     (excluded: Set<string>) => {
@@ -1688,7 +1716,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setSelectedIds(new Set());
     setSnoozeTarget(null);
     setBulkNotice(null);
-  }, [state.q, state.scope, state.group, state.page]);
+  }, [state.q, state.scope, state.group, state.page, state.sort]);
 
   // Clear focused row ID if that item disappears from visible rows (e.g. removed by Done/Snooze or group collapse).
   useEffect(() => {
@@ -1917,10 +1945,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     ) => {
       const view = matchView.current;
       setMatchWrite({ status: "pending", count: ids.length });
+      let updated = 0;
+      let skipped = 0;
       async function undo() {
         for (let i = 0; i < ids.length; i += INBOX_BULK_MAX_ITEMS) {
           const itemIds = ids.slice(i, i + INBOX_BULK_MAX_ITEMS);
-          await bulkTriage.mutateAsync({ action, itemIds, undoItems });
+          const res = await bulkTriage.mutateAsync({
+            action,
+            itemIds,
+            undoItems,
+          });
+          updated += res.updated;
+          skipped += res.skipped;
         }
       }
       void undo().then(
@@ -1928,19 +1964,36 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           if (view !== matchView.current) return;
           setMatchWrite(null);
           setMatchSelection(selection);
-          setBulkNotice({ kind: "info", message: "Changes undone." });
+          setBulkNotice({
+            kind: "info",
+            match: true,
+            message: recoveryResult(action, updated, skipped),
+          });
         },
         (err) => {
           if (view !== matchView.current) {
             toast({ title: formatBulkError(err), tone: "danger" });
             return;
           }
+          // Earlier batches are confirmed: say so.
+          const confirmed = updated
+            ? `${recoveryResult(action, updated, skipped)} `
+            : "";
           if (!isRefusal(err)) {
-            setMatchWrite({ status: "unknown" });
+            setMatchWrite({
+              status: "unknown",
+              message: `${confirmed}Status unknown.`,
+            });
             return;
           }
           setMatchWrite(null);
-          setBulkNotice({ kind: "error", message: formatBulkError(err) });
+          setBulkNotice({
+            kind: "error",
+            match: true,
+            message: confirmed
+              ? `${confirmed}The rest could not be ${action === "unread" ? "reopened" : "undone"}.`
+              : formatBulkError(err),
+          });
         },
       );
     },
@@ -1984,7 +2037,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         .mutateAsync({ ...body, localIds: loaded.map((i) => i.id) })
         .then(
           (res) => {
-            const message = matchResult(res);
+            const { message, again } = matchResult(res, state.q);
             if (view !== matchView.current) {
               toast({ title: message, tone: "neutral" });
               return;
@@ -1994,11 +2047,19 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             const ids = res.updatedIds ?? [];
             setBulkNotice({
               kind: "info",
+              match: true,
               message,
               ...(inverse && ids.length
                 ? {
                     onUndo: () => undoMatch(inverse, ids, loaded, selection),
+                    // Read state isn't restored, so it isn't an Undo.
+                    ...(inverse === "unread"
+                      ? { undoLabel: "Reopen as unread" }
+                      : {}),
                   }
+                : {}),
+              ...(again
+                ? { onSelectAgain: () => setReselect(selection.excluded) }
                 : {}),
             });
           },
@@ -2014,7 +2075,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             }
             setMatchWrite(null);
             setMatchSelection(selection);
-            setBulkNotice({ kind: "error", message: refusalMessage(err) });
+            setBulkNotice({
+              kind: "error",
+              match: true,
+              message: refusalMessage(err),
+            });
           },
         );
     },
@@ -2760,8 +2825,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         if (e.repeat || triageDisabled) return;
         if (matchSelection) {
           e.preventDefault();
-          if (!visibleRows.every((r) => r.kind === "ask"))
-            runBulkAction("done");
+          if (matchCan.done) runBulkAction("done");
           return;
         }
         const focusedRow = focusedRowIdRef.current
@@ -2786,6 +2850,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       if (e.key === "h") {
         if (e.repeat || triageDisabled) return;
+        if (matchSelection && !matchCan.snooze) return;
         if (matchSelection || selectedIdsRef.current.size > 0) {
           e.preventDefault();
           setSnoozeTarget({ kind: "bulk" });
@@ -2845,6 +2910,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     runBulkAction,
     triageDisabled,
     matchSelection,
+    matchCan,
   ]);
 
   const handleSelectView = (scope: InboxSearchScope) => {
@@ -3067,9 +3133,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     activeSavedFilter === null &&
     state.q.trim().length === 0;
   const bulkSnoozeOpen = snoozeTarget?.kind === "bulk";
-  const hasSnoozeableSelection = items.some(
-    (i) => (matchSelection || selectedIds.has(i.id)) && isSnoozeTarget(i),
-  );
+  const hasSnoozeableSelection = matchSelection
+    ? matchCan.snooze
+    : items.some((i) => selectedIds.has(i.id) && isSnoozeTarget(i));
   const handleSnoozeMenuKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
       if (
@@ -3134,11 +3200,17 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     | (NonNullable<typeof bulkNotice> & { busy?: boolean; refresh?: boolean })
     | null =
     matchWrite?.status === "pending"
-      ? { kind: "info", message: matchProgress(matchWrite.count), busy: true }
+      ? {
+          kind: "info",
+          match: true,
+          message: matchProgress(matchWrite.count),
+          busy: true,
+        }
       : matchWrite?.status === "unknown"
         ? {
             kind: "error",
-            message: "Status unknown.",
+            match: true,
+            message: matchWrite.message ?? "Status unknown.",
             busy: true,
             refresh: true,
           }
@@ -4315,73 +4387,87 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       </div>
 
       {shownNotice && (
-        <div
-          ref={bulkBanner}
-          role={shownNotice.kind === "error" ? "alert" : "status"}
-          data-inbox-bulk-error={shownNotice.kind === "error" ? "" : undefined}
-          data-inbox-bulk-notice={shownNotice.kind}
-          className={`oa-ib-bulk-banner ${shownNotice.kind}`}
-          data-withdrawal={shownNotice.withdrawal}
-        >
-          {shownNotice.withdrawal === "pending" && (
-            <Clock size={12} aria-hidden="true" />
-          )}
-          <span>{shownNotice.message}</span>
-          {shownNotice.onUndo && (
-            <button
-              type="button"
-              className="oa-ib-btn oa-ib-btn-xs"
-              onClick={() => {
-                shownNotice.onUndo?.();
-                setBulkNotice(null);
-              }}
-            >
-              Undo
-            </button>
-          )}
-          {shownNotice.refresh && (
-            <button
-              type="button"
-              className="oa-ib-btn oa-ib-btn-xs"
-              onClick={refreshAfterUnknown}
-            >
-              Refresh Inbox
-            </button>
-          )}
-          {shownNotice.withdrawal !== "pending" && !shownNotice.busy && (
-            <div className="oa-ib-bulk-banner-actions">
-              {shownNotice.retryIds && (
-                <button
-                  type="button"
-                  className="oa-ib-btn oa-ib-btn-xs"
-                  disabled={triageDisabled}
-                  onClick={() => {
-                    const ids = withdrawIds.filter((id) =>
-                      shownNotice.retryIds?.includes(id),
-                    );
-                    setBulkNotice(null);
-                    setSelectedIds(new Set(ids));
-                    if (ids.length) setConfirmKey(JSON.stringify([ids, ids]));
-                  }}
-                >
-                  Retry
-                </button>
-              )}
+        <NoticeSlot pin={isPhone && !!shownNotice.match}>
+          <div
+            ref={bulkBanner}
+            role={shownNotice.kind === "error" ? "alert" : "status"}
+            data-inbox-bulk-error={
+              shownNotice.kind === "error" ? "" : undefined
+            }
+            data-inbox-bulk-notice={shownNotice.kind}
+            className={`oa-ib-bulk-banner ${shownNotice.kind}`}
+            data-withdrawal={shownNotice.withdrawal}
+          >
+            {shownNotice.withdrawal === "pending" && (
+              <Clock size={12} aria-hidden="true" />
+            )}
+            <span>{shownNotice.message}</span>
+            {shownNotice.onUndo && (
               <button
                 type="button"
-                aria-label="Dismiss"
-                className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-                onClick={() => setBulkNotice(null)}
+                className="oa-ib-btn oa-ib-btn-xs"
+                onClick={() => {
+                  shownNotice.onUndo?.();
+                  setBulkNotice(null);
+                }}
               >
-                {shownNotice.withdrawal ? (
-                  <X size={14} aria-hidden="true" />
-                ) : (
-                  "Dismiss"
-                )}
+                {shownNotice.undoLabel ?? "Undo"}
               </button>
-            </div>
-          )}
-        </div>
+            )}
+            {shownNotice.onSelectAgain && (
+              <button
+                type="button"
+                className="oa-ib-btn oa-ib-btn-xs"
+                disabled={triageDisabled || reselect !== null}
+                onClick={shownNotice.onSelectAgain}
+              >
+                Select all again
+              </button>
+            )}
+            {shownNotice.refresh && (
+              <button
+                type="button"
+                className="oa-ib-btn oa-ib-btn-xs"
+                onClick={refreshAfterUnknown}
+              >
+                Refresh Inbox
+              </button>
+            )}
+            {shownNotice.withdrawal !== "pending" && !shownNotice.busy && (
+              <div className="oa-ib-bulk-banner-actions">
+                {shownNotice.retryIds && (
+                  <button
+                    type="button"
+                    className="oa-ib-btn oa-ib-btn-xs"
+                    disabled={triageDisabled}
+                    onClick={() => {
+                      const ids = withdrawIds.filter((id) =>
+                        shownNotice.retryIds?.includes(id),
+                      );
+                      setBulkNotice(null);
+                      setSelectedIds(new Set(ids));
+                      if (ids.length) setConfirmKey(JSON.stringify([ids, ids]));
+                    }}
+                  >
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Dismiss"
+                  className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                  onClick={() => setBulkNotice(null)}
+                >
+                  {shownNotice.withdrawal ? (
+                    <X size={14} aria-hidden="true" />
+                  ) : (
+                    "Dismiss"
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        </NoticeSlot>
       )}
 
       {/* Row 5: Single Clean List Container */}
@@ -4515,7 +4601,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   selected
                 </strong>
                 <div className="oa-ib-bulk-strip" data-inbox-bulk-strip="">
-                  {!historySearch && !doneSearch && !selectedAllAsks && (
+                  {(matchSelection
+                    ? matchCan.done
+                    : !historySearch && !doneSearch && !selectedAllAsks) && (
                     <button
                       type="button"
                       data-inbox-bulk-done=""
@@ -4627,7 +4715,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   title="Clear selection"
                   className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost oa-ib-bulk-icon oa-ib-bulk-clear"
                   disabled={triageDisabled}
-                  onClick={clearSelection}
+                  onClick={() => clearSelection()}
                 >
                   <X size={16} className="oa-ib-mob-only" aria-hidden="true" />
                   <span className="oa-ib-mob-sr">Clear</span>

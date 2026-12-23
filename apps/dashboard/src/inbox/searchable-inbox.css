@@ -1210,6 +1210,14 @@
   cursor: pointer;
 }
 
+.oa-ib-match-cap {
+  display: block;
+}
+
+.oa-ib-notice-slot {
+  display: flow-root;
+}
+
 .oa-ib-match-link:focus-visible {
   outline: 2px solid var(--oa-focus);
   outline-offset: 1px;
@@ -2570,6 +2578,36 @@ button.oa-ib-datum:focus-visible {
     content: "";
     position: absolute;
     inset: -8px 0;
+  }
+  .oa-ib-match-banner {
+    display: flex;
+    flex-direction: column;
+  }
+  .oa-ib-match-banner .oa-ib-match-link {
+    order: 1;
+  }
+  .oa-ib-match-cap {
+    padding-bottom: 2px;
+  }
+  /* The notice's place has scrolled off: hold it above the bulk bar. */
+  .oa-ib-notice-slot[data-pinned] > .oa-ib-bulk-banner {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(var(--oa-ib-bulk-h, env(safe-area-inset-bottom, 0px)) + 8px);
+    z-index: 41;
+    margin: 0;
+    box-shadow: var(--oa-shadow-2);
+  }
+  .oa-ib-notice-slot[data-pinned] > .oa-ib-bulk-banner.info {
+    background:
+      linear-gradient(var(--oa-accent-soft), var(--oa-accent-soft)),
+      var(--oa-surface);
+  }
+  .oa-ib-notice-slot[data-pinned] > .oa-ib-bulk-banner.error {
+    background:
+      linear-gradient(var(--oa-danger-soft), var(--oa-danger-soft)),
+      var(--oa-surface);
   }
   .oa-ib-bulk-bar.oa-ib-confirm {
     padding-top: 6px;

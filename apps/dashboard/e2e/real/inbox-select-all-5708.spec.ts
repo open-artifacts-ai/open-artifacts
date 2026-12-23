@@ -124,6 +124,7 @@ for (const width of [1280, 390]) {
     await expect(count).toHaveText(`${TOTAL - 1} selected`);
     await capture("excluded");
 
+    if (width === 390) await rows.nth(24).scrollIntoViewIfNeeded();
     const read = await bulk(() =>
       page.locator("[data-inbox-bulk-read]").click(),
     );
@@ -132,6 +133,7 @@ for (const width of [1280, 390]) {
     expect(read.body.excludedIds).toHaveLength(1);
     await expect(notice).toContainText(`${TOTAL - 1} updated`);
     await expect(badge).toHaveText("1");
+    await expect(notice).toBeInViewport({ ratio: 1 });
     await capture("read");
 
     // The reload proves the server, not the optimistic edit.
@@ -146,8 +148,8 @@ for (const width of [1280, 390]) {
     await expect(notice).toContainText(`${TOTAL} updated`);
     await expect(rows).toHaveCount(0);
     await capture("done");
-    await notice.getByRole("button", { name: "Undo" }).click();
-    await expect(notice).toContainText("Changes undone.");
+    await notice.getByRole("button", { name: "Reopen as unread" }).click();
+    await expect(notice).toContainText(`${TOTAL} reopened as unread.`);
     await expect(rows).toHaveCount(25);
     await expect(count).toHaveText(`All ${TOTAL} selected`);
     await capture("undone");
@@ -184,6 +186,24 @@ for (const width of [1280, 390]) {
     await notice.getByRole("button", { name: "Refresh Inbox" }).click();
     await expect(header).toBeEnabled();
     await expect(notice).toHaveCount(0);
+    // Past 500, the limit is stated before acting. 30 real rows, a larger total.
+    await page.unroute(`**${R.inboxBulk}`);
+    await page.route(`**${R.inboxSearch}?*`, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), total: 701 },
+      });
+    });
+    await page.goto(updates);
+    await expect(rows).toHaveCount(25);
+    await header.check();
+    await banner.getByRole("button", { name: /^Select all 701/ }).click();
+    await expect(banner).toContainText(
+      "Only the newest 500 selected items will be processed.",
+    );
+    await capture("cap");
+
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth - innerWidth,
