@@ -232,7 +232,11 @@ export function createApp(
       if (!c.env.QUONFIG_SDK_KEY && !c.env.FLAG_OVERRIDES) return;
       const enabled =
         c.var.staleTabReload ??
-        (await cachedRuntimeFlags(c.env, c.var.user))[STALE_TAB_RELOAD_FLAG];
+        (
+          await cachedRuntimeFlags(c.env, c.var.user, {
+            only: [STALE_TAB_RELOAD_FLAG],
+          })
+        )[STALE_TAB_RELOAD_FLAG];
       if (enabled) c.header("X-OA-Build", DASHBOARD_BUILD);
     }),
   );

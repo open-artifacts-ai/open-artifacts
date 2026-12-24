@@ -170,8 +170,11 @@ export async function signingInviteDecision(
   const requestId = pick.slice(SEND_PREFIX.length);
   if (!isId(requestId)) return;
   if (
-    (await runtimeFlags(env, flagUserOf(callerOf(user))))[ESIGNING_FLAG] !==
-    true
+    (
+      await runtimeFlags(env, flagUserOf(callerOf(user)), undefined, {
+        only: [ESIGNING_FLAG],
+      })
+    )[ESIGNING_FLAG] !== true
   )
     throw new ApiError("not_found", "Not found");
   const row = await env.DB.prepare(

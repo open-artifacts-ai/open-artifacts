@@ -33,6 +33,7 @@ test("an ordinary ask is unchanged", { tag: "@smoke" }, async ({ page }) => {
   const card = await open(page);
   await expect(card.locator("[data-passkey-hint]")).toHaveCount(0);
   await card.locator("[data-option=wide]").click();
+  await card.getByRole("button", { name: "Send now" }).click();
   await expect(
     card.locator("[data-option=wide] [data-decided-tag]"),
   ).toContainText("decided");

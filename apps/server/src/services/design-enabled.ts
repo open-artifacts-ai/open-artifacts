@@ -10,7 +10,11 @@ export const isDesignEnabled = async (
   caller: Caller,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> =>
-  (await runtimeFlags(env, flagUserOf(caller), ctx))["design.enabled"];
+  (
+    await runtimeFlags(env, flagUserOf(caller), ctx, {
+      only: ["design.enabled"],
+    })
+  )["design.enabled"];
 
 /** HTML Artboards need BOTH `design.enabled` and `design.html_artboards` (#4246). */
 export const isDesignHtmlArtboardsEnabled = async (
@@ -18,7 +22,9 @@ export const isDesignHtmlArtboardsEnabled = async (
   caller: Caller,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> => {
-  const flags = await runtimeFlags(env, flagUserOf(caller), ctx);
+  const flags = await runtimeFlags(env, flagUserOf(caller), ctx, {
+    only: ["design.enabled", DESIGN_HTML_ARTBOARDS_FLAG],
+  });
   return (
     flags["design.enabled"] === true &&
     flags[DESIGN_HTML_ARTBOARDS_FLAG] === true

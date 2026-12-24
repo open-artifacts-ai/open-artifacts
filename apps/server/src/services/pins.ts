@@ -36,8 +36,11 @@ export const isPinsEnabled = async (
   ctx?: Ctx,
 ): Promise<boolean> =>
   caller.kind === "user" &&
-  (await runtimeFlags(env, flagUserOf(caller), ctx))[LIBRARY_PINS_FLAG] ===
-    true;
+  (
+    await runtimeFlags(env, flagUserOf(caller), ctx, {
+      only: [LIBRARY_PINS_FLAG],
+    })
+  )[LIBRARY_PINS_FLAG] === true;
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const notFound = () => new ApiError("not_found", "Not found");

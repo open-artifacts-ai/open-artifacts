@@ -188,7 +188,7 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
         within(menu)
           .getAllByRole("menuitem")
           .map((el) => el.getAttribute("data-create-item")),
-      ).toEqual(["doc", "design", "upload", "folder"]);
+      ).toEqual(["doc", "slides", "design", "upload", "folder"]);
 
       fireEvent.click(item);
       await waitFor(() =>

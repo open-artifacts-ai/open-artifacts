@@ -1452,6 +1452,7 @@ describe("comments: actions", () => {
       "Versions",
       "Share",
       "Details",
+      "Attachments",
     ]);
   });
 

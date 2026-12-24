@@ -2976,6 +2976,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     (
       await runtimeFlags(this.env, user, this.ctx, {
         allowStale: false,
+        only: [SLIDES_LIVE_PRESENT_FLAG],
       })
     )[SLIDES_LIVE_PRESENT_FLAG] === true;
 

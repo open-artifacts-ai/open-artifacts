@@ -65,8 +65,12 @@ export async function isMemoryEnabled(
   user: FlagUser = ANON_FLAG_USER,
 ): Promise<boolean> {
   return (
-    (await runtimeFlags(env, user, ctx, { allowStale: false }))[MEMORY_FLAG] ===
-    true
+    (
+      await runtimeFlags(env, user, ctx, {
+        allowStale: false,
+        only: [MEMORY_FLAG],
+      })
+    )[MEMORY_FLAG] === true
   );
 }
 

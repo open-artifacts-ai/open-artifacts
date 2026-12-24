@@ -1505,14 +1505,20 @@ describe("placed ask cards answer-in-place (#2456 Phase 2)", () => {
       return c;
     });
 
-    // Click option -> immediately shows Decided before POST resolves.
+    // Click option -> holds in undo countdown; Send now starts POST (waitForServer: true).
     fireEvent.click(within(el).getByRole("button", { name: /Yes, Friday/ }));
+    expect(within(el).getByRole("status")).toHaveTextContent(/Sending in \d+s/);
+    fireEvent.click(within(el).getByRole("button", { name: "Send now" }));
     await waitFor(() =>
-      expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday"),
+      expect(
+        card("opt-slot")?.querySelector("section[data-sending]"),
+      ).not.toBeNull(),
     );
     expect(
-      card("opt-slot")?.querySelector("section[data-sending]"),
-    ).not.toBeNull();
+      within(card("opt-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    ).toBeDisabled();
 
     // Server refuses with 409 -> rolls back to open options and displays inline error.
     await act(async () => {
@@ -1531,14 +1537,21 @@ describe("placed ask cards answer-in-place (#2456 Phase 2)", () => {
       }),
     ).toBeEnabled();
 
-    // Retry succeeds -> reconciles directly from POST response even while GET refetch is blocked.
+    // Retry succeeds -> Send now reconciles directly from POST response even while GET refetch is blocked.
     fireEvent.click(
       within(card("opt-slot") as HTMLElement).getByRole("button", {
         name: /Yes, Friday/,
       }),
     );
+    fireEvent.click(
+      within(card("opt-slot") as HTMLElement).getByRole("button", {
+        name: "Send now",
+      }),
+    );
     await waitFor(() =>
-      expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday"),
+      expect(
+        card("opt-slot")?.querySelector("section[data-sending]"),
+      ).not.toBeNull(),
     );
     blockRefetch = true;
     await act(async () => {
@@ -1614,17 +1627,27 @@ describe("placed ask cards answer-in-place (#2456 Phase 2)", () => {
       expect(card("signoff-slot")).not.toBeNull();
     });
 
-    // Weigh-in click immediately shows "✓ Your view: Yes, Friday" before POST resolves.
+    // Weigh-in click holds in undo countdown; Send now starts POST (waitForServer: true).
     fireEvent.click(
       within(card("weigh-slot") as HTMLElement).getByRole("button", {
         name: /Yes, Friday/,
       }),
     );
+    fireEvent.click(
+      within(card("weigh-slot") as HTMLElement).getByRole("button", {
+        name: "Send now",
+      }),
+    );
     await waitFor(() =>
       expect(
-        card("weigh-slot")?.querySelector("[data-ask-slot-weighed]"),
-      ).toHaveTextContent("✓ Your view: Yes, Friday"),
+        card("weigh-slot")?.querySelector("section[data-sending]"),
+      ).not.toBeNull(),
     );
+    expect(
+      within(card("weigh-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    ).toBeDisabled();
 
     // #4510: a stored sign-off slot offers no Ready or Not yet button.
     const retired = card("signoff-slot") as HTMLElement;
@@ -1700,13 +1723,19 @@ describe("placed ask cards answer-in-place (#2456 Phase 2)", () => {
         name: /Yes, Friday/,
       });
     fireEvent.click(yesBtn());
+    fireEvent.click(
+      within(card("weigh-style") as HTMLElement).getByRole("button", {
+        name: "Send now",
+      }),
+    );
 
-    // While sending: picked option keeps full opacity (`disabled:opacity-100`).
+    // While sending (waitForServer: true): picked option stays pressed and disabled, without optimistic disabled:opacity-100.
     await waitFor(() => {
       expect(yesBtn()).toHaveAttribute("aria-pressed", "true");
       expect(yesBtn()).toBeDisabled();
     });
-    expect(yesBtn().className).toContain("disabled:opacity-100");
+    expect(yesBtn().className).toContain("disabled:opacity-60");
+    expect(yesBtn().className).not.toContain("disabled:opacity-100");
 
     // Once settled: `disabled:opacity-100` is removed so settled inline weigh-ins keep existing styling.
     settledPick = {

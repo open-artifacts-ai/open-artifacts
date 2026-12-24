@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createPat } from "../../src/auth/pat.js";
 import { injectRuntime } from "../../src/content/inject.js";
 import type { Env } from "../../src/env.js";
+import { readLabsPrefs } from "../../src/flags/labs.js";
 import worker from "../../src/index.js";
 import { purgeDeleted } from "../../src/services/artifacts.js";
 import {
@@ -130,6 +131,10 @@ describe("publish", () => {
   it("inline base64 at the limit: one R2 put per file, bounded D1 calls, one DO enqueue, no R2 read", async () => {
     const bytes = new Uint8Array(LIMITS.inlineBytes - 1024).fill(7);
     const { env: e, n } = counted();
+    // Warm the per-binding Early Access cache (30s TTL) so small and large
+    // compare warm-isolate publish costs identically.
+    await readLabsPrefs(e);
+    Object.assign(n, { d1: 0, r2: 0, r2Put: 0, do: 0 });
     await publish(e, {
       title: "inline",
       files: {
@@ -223,7 +228,9 @@ describe("reads", () => {
     expect(page.items).toHaveLength(25);
     expect(page.nextCursor).toBeTruthy();
     expect(n.r2 + n.do).toBe(0);
-    expect(n.d1).toBeLessThanOrEqual(3);
+    // The 3 baseline D1 calls plus 1 cached labs_flags read for design.enabled
+    // (beta; counted() creates a fresh D1 proxy, mimicking a cold isolate).
+    expect(n.d1).toBeLessThanOrEqual(4);
   });
 
   it("list 25 with an open ask on every card for me: the waiting mark adds one D1 read, no R2/DO, one hub call at most (#2512)", async () => {
@@ -244,9 +251,10 @@ describe("reads", () => {
     };
     expect(page.items.every((i) => (i.asksForYou ?? 0) === 1)).toBe(true);
     expect(n.r2 + n.do).toBe(0);
-    // The three of a plain list, plus the one read of my asks (and the
-    // connected-machine check that stops before any hub).
-    expect(n.d1).toBeLessThanOrEqual(5);
+    // The 4 of a plain list (incl. the cached labs_flags read for
+    // design.enabled), plus the one read of my asks (and the connected-machine
+    // check that stops before any hub).
+    expect(n.d1).toBeLessThanOrEqual(6);
   });
 
   it("search: constant D1 calls, no R2/DO", async () => {
@@ -254,7 +262,9 @@ describe("reads", () => {
     const r = await call(e, "/api/v1/search?q=budget");
     expect(r.status).toBe(200);
     expect(n.r2 + n.do).toBe(0);
-    expect(n.d1).toBeLessThanOrEqual(3);
+    // The 3 baseline D1 calls plus 1 cached labs_flags read for design.enabled
+    // (beta; counted() creates a fresh D1 proxy, mimicking a cold isolate).
+    expect(n.d1).toBeLessThanOrEqual(4);
   });
 });
 

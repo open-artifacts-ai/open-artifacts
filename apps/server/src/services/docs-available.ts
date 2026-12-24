@@ -32,7 +32,10 @@ export const docsCreationEnabled = async (
 ): Promise<boolean> => {
   if (!docCreationOpen(env)) return false;
   if (workerPlanOf(env) === "paid") return true;
-  return (await runtimeFlags(env, user, ctx, { allowStale: false }))[
-    "docs.enabled"
-  ];
+  return (
+    await runtimeFlags(env, user, ctx, {
+      allowStale: false,
+      only: ["docs.enabled"],
+    })
+  )["docs.enabled"];
 };
