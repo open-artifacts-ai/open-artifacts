@@ -503,6 +503,89 @@ describe("OaApiClient (PAT mode -> /api/v1/*)", () => {
     expect(artifactPost?.visibility).toBe("private");
     expect(artifactPost?.folderId).toBe("fld_captures");
   });
+
+  it("paginates nextCursor, recovers from 409 create race, and treats create 404 as null", async () => {
+    // 1) Pagination finds Captures on page 2
+    const pagedClient = new OaApiClient({
+      instanceUrl: "https://oa.example.com",
+      accessToken: "oa_pat_tok",
+      authMode: "pat",
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.includes("cursor=page2")) {
+          return new Response(
+            JSON.stringify({
+              items: [{ id: "fld_p2", name: "Captures", parentId: null }],
+              nextCursor: null,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "fld_p1", name: "Work", parentId: null }],
+            nextCursor: "page2",
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    expect((await pagedClient.resolveOrCreateCapturesFolder())?.id).toBe(
+      "fld_p2",
+    );
+
+    // 2) 409 Conflict re-lists once and returns winner
+    let listCount = 0;
+    const raceClient = new OaApiClient({
+      instanceUrl: "https://oa.example.com",
+      accessToken: "oa_pat_tok",
+      authMode: "pat",
+      fetchFn: async (input, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "GET") {
+          listCount += 1;
+          return new Response(
+            JSON.stringify({
+              items:
+                listCount === 1
+                  ? []
+                  : [{ id: "fld_winner", name: "Captures", parentId: null }],
+              nextCursor: null,
+            }),
+            { status: 200 },
+          );
+        }
+        if (method === "POST" && String(input).endsWith("/api/v1/folders")) {
+          return new Response(JSON.stringify({ message: "Already exists" }), {
+            status: 409,
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    expect((await raceClient.resolveOrCreateCapturesFolder())?.id).toBe(
+      "fld_winner",
+    );
+    expect(listCount).toBe(2);
+
+    // 3) Create 404 degrades gracefully to null
+    const disabledCreateClient = new OaApiClient({
+      instanceUrl: "https://oa.example.com",
+      accessToken: "oa_pat_tok",
+      authMode: "pat",
+      fetchFn: async (_input, init) => {
+        if ((init?.method ?? "GET") === "GET") {
+          return new Response(JSON.stringify({ items: [], nextCursor: null }), {
+            status: 200,
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(
+      await disabledCreateClient.resolveOrCreateCapturesFolder(),
+    ).toBeNull();
+  });
 });
 
 describe("OaApiClient (OAuth 2.1 mode -> POST /mcp JSON-RPC 2.0)", () => {

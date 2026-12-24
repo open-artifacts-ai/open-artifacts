@@ -438,41 +438,45 @@ function registerContextMenus(): void {
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  registerContextMenus();
-});
+if (typeof chrome !== "undefined" && chrome.runtime?.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => {
+    registerContextMenus();
+  });
+}
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === CONTEXT_MENU_IDS.publishLocalFolder) {
-    void openInNextTab(chrome.runtime.getURL("folder-picker.html"), tab);
-    return;
-  }
-
-  if (info.menuItemId === CONTEXT_MENU_IDS.captureSelection) {
-    if (info.selectionText) {
-      void captureSelection(info.selectionText, info.pageUrl, tab).catch(
-        (err: unknown) => {
-          console.error(
-            "[Open Artifacts] Selection capture failed:",
-            err instanceof Error ? err.message : String(err),
-          );
-        },
-      );
+if (typeof chrome !== "undefined" && chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === CONTEXT_MENU_IDS.publishLocalFolder) {
+      void openInNextTab(chrome.runtime.getURL("folder-picker.html"), tab);
+      return;
     }
-    return;
-  }
 
-  if (info.menuItemId === CONTEXT_MENU_IDS.capturePage && tab) {
-    void captureTab(tab).catch((err: unknown) => {
-      console.error(
-        "[Open Artifacts] Page capture failed:",
-        err instanceof Error ? err.message : String(err),
-      );
-    });
-  }
-});
+    if (info.menuItemId === CONTEXT_MENU_IDS.captureSelection) {
+      if (info.selectionText) {
+        void captureSelection(info.selectionText, info.pageUrl, tab).catch(
+          (err: unknown) => {
+            console.error(
+              "[Open Artifacts] Selection capture failed:",
+              err instanceof Error ? err.message : String(err),
+            );
+          },
+        );
+      }
+      return;
+    }
 
-async function clipTabAsMarkdown(
+    if (info.menuItemId === CONTEXT_MENU_IDS.capturePage && tab) {
+      void captureTab(tab).catch((err: unknown) => {
+        console.error(
+          "[Open Artifacts] Page capture failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      });
+    }
+  });
+}
+
+export async function clipTabAsMarkdown(
   tab: chrome.tabs.Tab,
   options: {
     folderId?: string | null;
@@ -551,9 +555,10 @@ async function clipTabAsMarkdown(
           mode: clipPayload.mode,
         });
 
-  const existingMapping = options.publishAsNew
-    ? null
-    : await getUrlArtifactMapping(instance.url, tabUrl);
+  const existingMapping =
+    options.publishAsNew || clipped.mode === "selection"
+      ? null
+      : await getUrlArtifactMapping(instance.url, tabUrl);
   const existingArtifactId = existingMapping?.artifactId;
   const bytes = new TextEncoder().encode(clipped.markdown);
 
@@ -646,117 +651,251 @@ async function captureVisibleScreenshot(
   return { ...result, url: safeResultUrl };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  const msg = message as BackgroundMessage | undefined;
-  if (!msg || typeof msg !== "object" || !("type" in msg)) {
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_NOTE_CHARS = 2000;
+
+/**
+ * Verifies a `chrome.runtime.onMessage` sender originates strictly from an
+ * extension page (popup/options) belonging to this extension ID — never from
+ * a content script (`sender.tab` set) or an external extension/origin.
+ */
+export function isTrustedExtensionSender(
+  sender: chrome.runtime.MessageSender | undefined,
+  runtimeId: string,
+  extensionBaseUrl: string,
+): boolean {
+  if (!sender || typeof sender !== "object") return false;
+  if (!runtimeId || sender.id !== runtimeId) return false;
+  if (sender.tab !== undefined) return false;
+  if (typeof sender.url !== "string" || !extensionBaseUrl) return false;
+  return sender.url.startsWith(extensionBaseUrl);
+}
+
+function validateOptionalFolderId(
+  value: unknown,
+): string | null | undefined | symbol {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value === "string" && SAFE_ID_RE.test(value)) return value;
+  return INVALID_MESSAGE;
+}
+
+const INVALID_MESSAGE = Symbol("invalid_message");
+
+/**
+ * Validates runtime shape and field bounds of messages sent to the MV3
+ * background service worker. Returns `null` for unknown or malformed payloads.
+ */
+export function parseBackgroundMessage(raw: unknown): BackgroundMessage | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === "CAPTURE_ACTIVE_TAB") {
+    const folderId = validateOptionalFolderId(obj.folderId);
+    if (folderId === INVALID_MESSAGE) return null;
+    if (
+      obj.publishAsNew !== undefined &&
+      typeof obj.publishAsNew !== "boolean"
+    ) {
+      return null;
+    }
+    return {
+      type: "CAPTURE_ACTIVE_TAB",
+      ...(folderId !== undefined
+        ? { folderId: folderId as string | null }
+        : {}),
+      ...(obj.publishAsNew !== undefined
+        ? { publishAsNew: obj.publishAsNew }
+        : {}),
+    };
+  }
+  if (obj.type === "CLIP_MARKDOWN") {
+    const folderId = validateOptionalFolderId(obj.folderId);
+    if (folderId === INVALID_MESSAGE) return null;
+    if (
+      obj.selectionOnly !== undefined &&
+      typeof obj.selectionOnly !== "boolean"
+    ) {
+      return null;
+    }
+    if (
+      obj.publishAsNew !== undefined &&
+      typeof obj.publishAsNew !== "boolean"
+    ) {
+      return null;
+    }
+    if (
+      obj.note !== undefined &&
+      (typeof obj.note !== "string" || obj.note.length > MAX_NOTE_CHARS)
+    ) {
+      return null;
+    }
+    return {
+      type: "CLIP_MARKDOWN",
+      ...(folderId !== undefined
+        ? { folderId: folderId as string | null }
+        : {}),
+      ...(obj.selectionOnly !== undefined
+        ? { selectionOnly: obj.selectionOnly }
+        : {}),
+      ...(obj.note !== undefined ? { note: obj.note } : {}),
+      ...(obj.publishAsNew !== undefined
+        ? { publishAsNew: obj.publishAsNew }
+        : {}),
+    };
+  }
+  if (obj.type === "CAPTURE_SCREENSHOT") {
+    const folderId = validateOptionalFolderId(obj.folderId);
+    if (folderId === INVALID_MESSAGE) return null;
+    return {
+      type: "CAPTURE_SCREENSHOT",
+      ...(folderId !== undefined
+        ? { folderId: folderId as string | null }
+        : {}),
+    };
+  }
+  if (obj.type === "START_OAUTH") {
+    if (
+      typeof obj.instanceId !== "string" ||
+      !SAFE_ID_RE.test(obj.instanceId)
+    ) {
+      return null;
+    }
+    return { type: "START_OAUTH", instanceId: obj.instanceId };
+  }
+  return null;
+}
+
+if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (
+      !isTrustedExtensionSender(
+        sender,
+        chrome.runtime.id,
+        chrome.runtime.getURL(""),
+      )
+    ) {
+      sendResponse({
+        ok: false,
+        error: "Unauthorized message sender.",
+      } satisfies BackgroundResponse);
+      return false;
+    }
+
+    const msg = parseBackgroundMessage(message);
+    if (!msg) {
+      sendResponse({
+        ok: false,
+        error: "Invalid background message payload.",
+      } satisfies BackgroundResponse);
+      return false;
+    }
+
+    if (msg.type === "CLIP_MARKDOWN") {
+      void (async () => {
+        try {
+          const [tab] = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          if (!tab) {
+            throw new Error("No active tab found.");
+          }
+          const data = await clipTabAsMarkdown(tab, {
+            folderId: msg.folderId,
+            selectionOnly: msg.selectionOnly,
+            note: msg.note,
+            publishAsNew: msg.publishAsNew,
+          });
+          sendResponse({
+            ok: true,
+            data,
+          } satisfies BackgroundResponse<PublishResult>);
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          } satisfies BackgroundResponse);
+        }
+      })();
+      return true;
+    }
+
+    if (msg.type === "CAPTURE_SCREENSHOT") {
+      void (async () => {
+        try {
+          const [tab] = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          if (!tab) {
+            throw new Error("No active tab found.");
+          }
+          const data = await captureVisibleScreenshot(tab, {
+            folderId: msg.folderId,
+          });
+          sendResponse({
+            ok: true,
+            data,
+          } satisfies BackgroundResponse<PublishResult>);
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          } satisfies BackgroundResponse);
+        }
+      })();
+      return true;
+    }
+
+    if (msg.type === "CAPTURE_ACTIVE_TAB") {
+      void (async () => {
+        try {
+          const [tab] = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          if (!tab) {
+            throw new Error("No active tab found.");
+          }
+          const data = await captureTab(tab, {
+            folderId: msg.folderId,
+            publishAsNew: msg.publishAsNew,
+          });
+          sendResponse({
+            ok: true,
+            data,
+          } satisfies BackgroundResponse<PublishResult>);
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          } satisfies BackgroundResponse);
+        }
+      })();
+      return true;
+    }
+
+    if (msg.type === "START_OAUTH") {
+      void (async () => {
+        try {
+          const instances = await listInstances();
+          const target = instances.find((i) => i.id === msg.instanceId);
+          if (!target) {
+            throw new Error("Instance not found.");
+          }
+          const auth = await signInWithOAuth(target.url);
+          await updateInstanceAuth(target.id, auth);
+          sendResponse({ ok: true } satisfies BackgroundResponse);
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          } satisfies BackgroundResponse);
+        }
+      })();
+      return true;
+    }
+
     return undefined;
-  }
-
-  if (msg.type === "CLIP_MARKDOWN") {
-    void (async () => {
-      try {
-        const [tab] = await chrome.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
-        if (!tab) {
-          throw new Error("No active tab found.");
-        }
-        const data = await clipTabAsMarkdown(tab, {
-          folderId: msg.folderId,
-          selectionOnly: msg.selectionOnly,
-          note: msg.note,
-          publishAsNew: msg.publishAsNew,
-        });
-        sendResponse({
-          ok: true,
-          data,
-        } satisfies BackgroundResponse<PublishResult>);
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        } satisfies BackgroundResponse);
-      }
-    })();
-    return true;
-  }
-
-  if (msg.type === "CAPTURE_SCREENSHOT") {
-    void (async () => {
-      try {
-        const [tab] = await chrome.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
-        if (!tab) {
-          throw new Error("No active tab found.");
-        }
-        const data = await captureVisibleScreenshot(tab, {
-          folderId: msg.folderId,
-        });
-        sendResponse({
-          ok: true,
-          data,
-        } satisfies BackgroundResponse<PublishResult>);
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        } satisfies BackgroundResponse);
-      }
-    })();
-    return true;
-  }
-
-  if (msg.type === "CAPTURE_ACTIVE_TAB") {
-    void (async () => {
-      try {
-        const [tab] = await chrome.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
-        if (!tab) {
-          throw new Error("No active tab found.");
-        }
-        const data = await captureTab(tab, {
-          folderId: msg.folderId,
-          publishAsNew: msg.publishAsNew,
-        });
-        sendResponse({
-          ok: true,
-          data,
-        } satisfies BackgroundResponse<PublishResult>);
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        } satisfies BackgroundResponse);
-      }
-    })();
-    return true;
-  }
-
-  if (msg.type === "START_OAUTH") {
-    void (async () => {
-      try {
-        const instances = await listInstances();
-        const target = instances.find((i) => i.id === msg.instanceId);
-        if (!target) {
-          throw new Error("Instance not found.");
-        }
-        const auth = await signInWithOAuth(target.url);
-        await updateInstanceAuth(target.id, auth);
-        sendResponse({ ok: true } satisfies BackgroundResponse);
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        } satisfies BackgroundResponse);
-      }
-    })();
-    return true;
-  }
-
-  return undefined;
-});
+  });
+}

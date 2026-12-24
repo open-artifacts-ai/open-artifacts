@@ -118,6 +118,34 @@ describe("quick-capture core", () => {
         },
       }),
     ).toBeNull();
+
+    // Enforces UTF-8 byte cap (multi-byte emoji exceeds byte cap before UTF-16 length)
+    const multiByte = "😀".repeat(300_000); // 600k UTF-16 code units, 1.2 MB UTF-8
+    const clipped = readClipboardCapture({ readText: () => multiByte });
+    expect(clipped?.kind).toBe("text");
+    if (clipped?.kind === "text") {
+      expect(Buffer.byteLength(clipped.content, "utf8")).toBeLessThanOrEqual(
+        1024 * 1024,
+      );
+    }
+  });
+
+  it("escapes Markdown note HTML, percent-encodes URL destinations, and strips token fragments", () => {
+    expect(sanitizeCaptureUrl("https://example.com/a#api_key=leak")).toBe(
+      "https://example.com/a",
+    );
+    const out = buildQuickCaptureMarkdown(
+      {
+        kind: "url",
+        content: "https://example.com/p(1)?x=1",
+        title: "A\u2028B",
+        note: "<img onerror=alert(1)>",
+      },
+      "2026-12-24T04:00:00.000Z",
+    );
+    expect(out.markdown).not.toContain("\u2028");
+    expect(out.markdown).toContain("\\<img onerror=alert(1)\\>");
+    expect(out.markdown).toContain("(https://example.com/p%281%29?x=1)");
   });
 
   it("registers, triggers, reconfigures, handles conflicts non-fatally, and unregisters on dispose", () => {

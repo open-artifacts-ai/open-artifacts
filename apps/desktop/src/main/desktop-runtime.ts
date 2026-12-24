@@ -2748,7 +2748,6 @@ export function createDesktopRuntime(
     }
     const origin = signedInOrigin();
     if (!origin) {
-      opts.windowHost.focus();
       throw new Error("Sign in to use Quick Capture.");
     }
     let clipboardPreview: QuickCapturePayload | null = null;

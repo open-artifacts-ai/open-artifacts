@@ -559,8 +559,9 @@ export class OaApiClient {
 
   /**
    * Resolves an existing top-level folder matching `folderName` (default `"Captures"`),
-   * creating it if absent. Returns `null` when folders are disabled (404) or OAuth mode
-   * cannot enumerate top-level folders safely.
+   * paginating `nextCursor` (bounded) and creating it if absent. On `409 Conflict`
+   * (concurrent create race), re-lists once to resolve the winner. Returns `null`
+   * when folders are disabled (`404`) or OAuth mode cannot enumerate top-level folders safely.
    */
   async resolveOrCreateCapturesFolder(
     folderName = DEFAULT_CAPTURES_FOLDER_NAME,
@@ -569,31 +570,65 @@ export class OaApiClient {
       return null;
     }
     const target = folderName.trim().toLowerCase();
-    const res = await this.authedFetch("/api/v1/folders?limit=100", {
-      method: "GET",
-    });
-    if (res.status === 404) {
+    const findExisting = async (): Promise<FolderItem | null | "disabled"> => {
+      let cursor: string | null = null;
+      const MAX_PAGES = 20;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const query = cursor
+          ? `/api/v1/folders?limit=100&cursor=${encodeURIComponent(cursor)}`
+          : "/api/v1/folders?limit=100";
+        const res = await this.authedFetch(query, { method: "GET" });
+        if (res.status === 404) {
+          return "disabled";
+        }
+        if (!res.ok) {
+          throw await toApiError("Failed to resolve Captures folder", res);
+        }
+        const data = (await res.json()) as {
+          items?: FolderItem[];
+          folders?: FolderItem[];
+          nextCursor?: string | null;
+        };
+        const list = Array.isArray(data.items)
+          ? data.items
+          : Array.isArray(data.folders)
+            ? data.folders
+            : [];
+        const existing = list.find(
+          (f) => f.kind !== "sealed" && f.name.trim().toLowerCase() === target,
+        );
+        if (existing) {
+          return existing;
+        }
+        const next =
+          typeof data.nextCursor === "string" && data.nextCursor.trim()
+            ? data.nextCursor.trim()
+            : null;
+        if (!next || next === cursor) {
+          return null;
+        }
+        cursor = next;
+      }
       return null;
-    }
-    if (!res.ok) {
-      throw await toApiError("Failed to resolve Captures folder", res);
-    }
-    const data = (await res.json()) as {
-      items?: FolderItem[];
-      folders?: FolderItem[];
     };
-    const list = Array.isArray(data.items)
-      ? data.items
-      : Array.isArray(data.folders)
-        ? data.folders
-        : [];
-    const existing = list.find(
-      (f) => f.kind !== "sealed" && f.name.trim().toLowerCase() === target,
-    );
-    if (existing) {
-      return existing;
+
+    const initial = await findExisting();
+    if (initial === "disabled") return null;
+    if (initial) return initial;
+
+    try {
+      return await this.createFolder(folderName);
+    } catch (err) {
+      if (err instanceof OaApiError && err.status === 404) {
+        return null;
+      }
+      if (err instanceof OaApiError && err.status === 409) {
+        const retried = await findExisting();
+        if (retried === "disabled") return null;
+        if (retried) return retried;
+      }
+      throw err;
     }
-    return this.createFolder(folderName);
   }
 
   /**

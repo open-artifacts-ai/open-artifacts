@@ -2227,6 +2227,7 @@ export async function bootElectronDesktop(
       void runtimeRef?.openQuickCapture().catch(() => {});
     },
     {
+      enabled: !headless,
       onError: (reason) => {
         logDesktop(busHome, `quick-capture shortcut ${reason}`);
       },

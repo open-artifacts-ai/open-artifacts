@@ -5,7 +5,7 @@ import {
   QUICK_CAPTURE_FOLDER_NAME,
   type QuickCapturePayload,
 } from "@oa/desktop-core";
-import { R } from "@oa/shared";
+import { LIMITS, R } from "@oa/shared";
 import { artifactUrl } from "./desktop-feed.ts";
 
 export interface SaveQuickCaptureInput {
@@ -56,7 +56,15 @@ function classifyCaptureHttpError(status: number, context: string): Error {
 
 function isSameOriginUrl(origin: string, candidate: string): boolean {
   try {
-    return new URL(origin).origin === new URL(candidate).origin;
+    const base = new URL(origin);
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    return base.origin === parsed.origin;
   } catch {
     return false;
   }
@@ -68,47 +76,72 @@ async function resolveOrCreateCapturesFolder(
   fetchFn: typeof fetch,
   folderName: string = QUICK_CAPTURE_FOLDER_NAME,
 ): Promise<string | null> {
-  const listRes = await fetchFn(
-    new URL(`${R.folders}?limit=100`, origin).href,
-    {
-      method: "GET",
-      redirect: "error",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-      signal: AbortSignal.timeout(15_000),
-    },
-  );
-  if (listRes.status === 404) {
-    return null;
-  }
-  if (!listRes.ok) {
-    throw classifyCaptureHttpError(listRes.status, "Could not list folders");
-  }
-  const body = (await listRes.json()) as {
-    items?: FolderRecord[];
-    folders?: FolderRecord[];
-  };
-  const folders = Array.isArray(body.items)
-    ? body.items
-    : Array.isArray(body.folders)
-      ? body.folders
-      : [];
   const target = folderName.trim().toLowerCase();
-  const match = folders.find(
-    (f) =>
-      f.kind !== "sealed" &&
-      typeof f.id === "string" &&
-      typeof f.name === "string" &&
-      f.name.trim().toLowerCase() === target,
-  );
-  if (match && typeof match.id === "string") {
-    return match.id;
-  }
+  const findExisting = async (): Promise<string | null | "disabled"> => {
+    let cursor: string | null = null;
+    const MAX_PAGES = 20;
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const url = new URL(R.folders, origin);
+      url.searchParams.set("limit", "100");
+      if (cursor) url.searchParams.set("cursor", cursor);
+      const listRes = await fetchFn(url.href, {
+        method: "GET",
+        credentials: "omit",
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (listRes.status === 404) {
+        return "disabled";
+      }
+      if (!listRes.ok) {
+        throw classifyCaptureHttpError(
+          listRes.status,
+          "Could not list folders",
+        );
+      }
+      const body = (await listRes.json()) as {
+        items?: FolderRecord[];
+        folders?: FolderRecord[];
+        nextCursor?: string | null;
+      };
+      const folders = Array.isArray(body.items)
+        ? body.items
+        : Array.isArray(body.folders)
+          ? body.folders
+          : [];
+      const match = folders.find(
+        (f) =>
+          f.kind !== "sealed" &&
+          typeof f.id === "string" &&
+          typeof f.name === "string" &&
+          f.name.trim().toLowerCase() === target,
+      );
+      if (match && typeof match.id === "string") {
+        return match.id;
+      }
+      const next =
+        typeof body.nextCursor === "string" && body.nextCursor.trim()
+          ? body.nextCursor.trim()
+          : null;
+      if (!next || next === cursor) {
+        return null;
+      }
+      cursor = next;
+    }
+    return null;
+  };
+
+  const initial = await findExisting();
+  if (initial === "disabled") return null;
+  if (initial) return initial;
 
   const createRes = await fetchFn(new URL(R.folders, origin).href, {
     method: "POST",
+    credentials: "omit",
     redirect: "error",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -121,6 +154,11 @@ async function resolveOrCreateCapturesFolder(
   if (createRes.status === 404) {
     return null;
   }
+  if (createRes.status === 409) {
+    const retried = await findExisting();
+    if (retried === "disabled") return null;
+    return retried;
+  }
   if (!createRes.ok) {
     throw classifyCaptureHttpError(
       createRes.status,
@@ -129,6 +167,75 @@ async function resolveOrCreateCapturesFolder(
   }
   const created = (await createRes.json()) as FolderRecord;
   return typeof created.id === "string" ? created.id : null;
+}
+
+async function uploadFileViaSignedUrl(args: {
+  origin: string;
+  token: string;
+  fetchFn: typeof fetch;
+  path: string;
+  bytes: Uint8Array;
+  contentType: string;
+  errorContext: string;
+}): Promise<{ artifactId: string; uploadId: string }> {
+  const sha256 = createHash("sha256").update(args.bytes).digest("hex");
+  const initRes = await args.fetchFn(new URL(R.uploads, args.origin).href, {
+    method: "POST",
+    credentials: "omit",
+    redirect: "error",
+    headers: {
+      Authorization: `Bearer ${args.token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      path: args.path,
+      size: args.bytes.byteLength,
+      contentType: args.contentType,
+      sha256,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!initRes.ok) {
+    throw classifyCaptureHttpError(
+      initRes.status,
+      `Could not start ${args.errorContext} upload`,
+    );
+  }
+  const createdUpload = (await initRes.json()) as {
+    uploadId?: unknown;
+    artifactId?: unknown;
+    url?: unknown;
+  };
+  if (
+    typeof createdUpload.uploadId !== "string" ||
+    typeof createdUpload.artifactId !== "string" ||
+    typeof createdUpload.url !== "string" ||
+    !isSameOriginUrl(args.origin, createdUpload.url)
+  ) {
+    throw new Error("Invalid upload reservation response.");
+  }
+
+  const copy = new Uint8Array(args.bytes.byteLength);
+  copy.set(args.bytes);
+  const putRes = await args.fetchFn(createdUpload.url, {
+    method: "PUT",
+    credentials: "omit",
+    redirect: "error",
+    headers: { "Content-Type": args.contentType },
+    body: copy,
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!putRes.ok) {
+    throw classifyCaptureHttpError(
+      putRes.status,
+      `Could not upload ${args.errorContext}`,
+    );
+  }
+  return {
+    artifactId: createdUpload.artifactId,
+    uploadId: createdUpload.uploadId,
+  };
 }
 
 /**
@@ -159,7 +266,6 @@ export async function saveQuickCapture(
 
   if (input.payload.kind === "image") {
     const bytes = normalizeQuickCaptureImage(input.payload.imageDataUrl);
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
     const stamp = capturedAt
       .replace(/[:.]/g, "-")
       .replace(/[^0-9A-Za-z-]/g, "")
@@ -170,64 +276,22 @@ export async function saveQuickCapture(
       200,
     );
 
-    const initRes = await fetchFn(new URL(R.uploads, origin).href, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        path: filename,
-        size: bytes.byteLength,
-        contentType: "image/png",
-        sha256,
-      }),
-      signal: AbortSignal.timeout(15_000),
+    const uploaded = await uploadFileViaSignedUrl({
+      origin,
+      token,
+      fetchFn,
+      path: filename,
+      bytes,
+      contentType: "image/png",
+      errorContext: "screenshot",
     });
-    if (!initRes.ok) {
-      throw classifyCaptureHttpError(
-        initRes.status,
-        "Could not start screenshot upload",
-      );
-    }
-    const createdUpload = (await initRes.json()) as {
-      uploadId?: unknown;
-      artifactId?: unknown;
-      url?: unknown;
-    };
-    if (
-      typeof createdUpload.uploadId !== "string" ||
-      typeof createdUpload.artifactId !== "string" ||
-      typeof createdUpload.url !== "string" ||
-      !isSameOriginUrl(origin, createdUpload.url)
-    ) {
-      throw new Error("Invalid upload reservation response.");
-    }
-
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const putRes = await fetchFn(createdUpload.url, {
-      method: "PUT",
-      redirect: "error",
-      headers: { "Content-Type": "image/png" },
-      body: copy,
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!putRes.ok) {
-      throw classifyCaptureHttpError(
-        putRes.status,
-        "Could not upload screenshot",
-      );
-    }
 
     const body: Record<string, unknown> = {
-      id: createdUpload.artifactId,
+      id: uploaded.artifactId,
       title,
       format: "image",
       entry: filename,
-      files: { [filename]: { uploadId: createdUpload.uploadId } },
+      files: { [filename]: { uploadId: uploaded.uploadId } },
       visibility: "private",
       message: "Quick capture screenshot",
     };
@@ -235,6 +299,7 @@ export async function saveQuickCapture(
 
     const commitRes = await fetchFn(new URL(R.artifacts, origin).href, {
       method: "POST",
+      credentials: "omit",
       redirect: "error",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -278,17 +343,46 @@ export async function saveQuickCapture(
   }
 
   const formatted = buildQuickCaptureMarkdown(input.payload, capturedAt);
-  const body: Record<string, unknown> = {
-    title: formatted.title,
-    format: "markdown",
-    content: formatted.markdown,
-    visibility: "private",
-    message: `Quick capture (${input.payload.kind})`,
-  };
+  const mdBytes = Buffer.from(formatted.markdown, "utf8");
+  let body: Record<string, unknown>;
+  if (mdBytes.byteLength > LIMITS.inlineBytes) {
+    const filename = "capture.md";
+    const uploaded = await uploadFileViaSignedUrl({
+      origin,
+      token,
+      fetchFn,
+      path: filename,
+      bytes: new Uint8Array(
+        mdBytes.buffer,
+        mdBytes.byteOffset,
+        mdBytes.byteLength,
+      ),
+      contentType: "text/markdown; charset=utf-8",
+      errorContext: "capture",
+    });
+    body = {
+      id: uploaded.artifactId,
+      title: formatted.title,
+      format: "markdown",
+      entry: filename,
+      files: { [filename]: { uploadId: uploaded.uploadId } },
+      visibility: "private",
+      message: `Quick capture (${input.payload.kind})`,
+    };
+  } else {
+    body = {
+      title: formatted.title,
+      format: "markdown",
+      content: formatted.markdown,
+      visibility: "private",
+      message: `Quick capture (${input.payload.kind})`,
+    };
+  }
   if (folderId) body.folderId = folderId;
 
   const response = await fetchFn(new URL(R.artifacts, origin).href, {
     method: "POST",
+    credentials: "omit",
     redirect: "error",
     headers: {
       Authorization: `Bearer ${token}`,

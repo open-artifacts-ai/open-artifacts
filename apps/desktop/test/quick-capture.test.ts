@@ -209,4 +209,153 @@ describe("Desktop Quick Capture IPC & save path", () => {
       ).rejects.toThrow(new RegExp(`HTTP ${status}`));
     }
   });
+
+  it("routes >128 KB Markdown captures through signed upload with credentials: 'omit'", async () => {
+    const seen: Array<{
+      method: string;
+      url: string;
+      credentials?: RequestCredentials;
+      auth: string | null;
+    }> = [];
+    const bigText = "a".repeat(150 * 1024);
+    const saved = await saveQuickCapture({
+      origin: "https://oa.example.com",
+      token: "oa_pat_desktop",
+      capturedAt: "2026-12-24T04:00:00.000Z",
+      payload: { kind: "text", content: bigText, folderId: "fld_cap" },
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        seen.push({
+          method,
+          url,
+          credentials: init?.credentials,
+          auth: new Headers(init?.headers).get("Authorization"),
+        });
+        if (method === "POST" && url.endsWith("/api/v1/uploads")) {
+          return new Response(
+            JSON.stringify({
+              uploadId: "up_md_1",
+              artifactId: "art_md_1",
+              url: "https://oa.example.com/api/v1/uploads/up_md_1",
+            }),
+            { status: 201 },
+          );
+        }
+        if (method === "PUT") {
+          return new Response(null, { status: 204 });
+        }
+        if (method === "POST" && url.endsWith("/api/v1/artifacts")) {
+          const body = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
+          expect(body.id).toBe("art_md_1");
+          expect(body.entry).toBe("capture.md");
+          expect(body.files).toEqual({
+            "capture.md": { uploadId: "up_md_1" },
+          });
+          expect(body.content).toBeUndefined();
+          expect(body.visibility).toBe("private");
+          return new Response(
+            JSON.stringify({
+              id: "art_md_1",
+              version: 1,
+              url: "https://oa.example.com/a/art_md_1",
+              title: "Big",
+            }),
+            { status: 201 },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    expect(saved.id).toBe("art_md_1");
+    expect(seen.map((s) => s.method)).toEqual(["POST", "PUT", "POST"]);
+    expect(seen.every((s) => s.credentials === "omit")).toBe(true);
+    expect(seen[1]?.auth).toBeNull();
+  });
+
+  it("paginates nextCursor, recovers from 409 folder race, and rejects credentialed upload URLs", async () => {
+    let listCalls = 0;
+    const saved = await saveQuickCapture({
+      origin: "https://oa.example.com",
+      token: "oa_pat_desktop",
+      payload: { kind: "text", content: "race test" },
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.includes("/api/v1/folders")) {
+          listCalls += 1;
+          if (listCalls === 1) {
+            return new Response(
+              JSON.stringify({
+                items: [{ id: "fld_1", name: "Work" }],
+                nextCursor: "p2",
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("cursor=p2") && listCalls === 2) {
+            return new Response(
+              JSON.stringify({ items: [], nextCursor: null }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              items: [{ id: "fld_winner", name: "Captures" }],
+              nextCursor: null,
+            }),
+            { status: 200 },
+          );
+        }
+        if (method === "POST" && url.endsWith("/api/v1/folders")) {
+          return new Response("conflict", { status: 409 });
+        }
+        if (method === "POST" && url.endsWith("/api/v1/artifacts")) {
+          const body = JSON.parse(String(init?.body)) as Record<
+            string,
+            unknown
+          >;
+          expect(body.folderId).toBe("fld_winner");
+          return new Response(
+            JSON.stringify({
+              id: "art_race",
+              version: 1,
+              url: "https://oa.example.com/a/art_race",
+            }),
+            { status: 201 },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    expect(saved.folderId).toBe("fld_winner");
+
+    await expect(
+      saveQuickCapture({
+        origin: "https://oa.example.com",
+        token: "oa_pat_desktop",
+        payload: {
+          kind: "image",
+          imageDataUrl: SAMPLE_PNG_DATA_URL,
+          folderId: "fld_cap",
+        },
+        fetchFn: async (_input, init) => {
+          if (init?.method === "POST") {
+            return new Response(
+              JSON.stringify({
+                uploadId: "up_bad",
+                artifactId: "art_bad",
+                url: "https://user:pass@oa.example.com/api/v1/uploads/up_bad",
+              }),
+              { status: 201 },
+            );
+          }
+          return new Response(null, { status: 204 });
+        },
+      }),
+    ).rejects.toThrow(/Invalid upload reservation/i);
+  });
 });

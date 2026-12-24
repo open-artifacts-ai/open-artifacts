@@ -87,11 +87,45 @@ export function sanitizeCaptureUrl(raw: string): string {
   parsed.search = next.toString();
   if (
     parsed.hash &&
-    /(?:access_token|id_token|token|code|state|session)=/i.test(parsed.hash)
+    /(?:access_token|id_token|refresh_token|token|api_key|apikey|secret|jwt|auth|password|sig|signature|code|state|session)=/i.test(
+      parsed.hash,
+    )
   ) {
     parsed.hash = "";
   }
   return parsed.toString();
+}
+
+function encodeMarkdownUrl(url: string): string {
+  return (
+    url
+      .replaceAll("(", "%28")
+      .replaceAll(")", "%29")
+      .replaceAll("<", "%3C")
+      .replaceAll(">", "%3E")
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: percent-encode ASCII control chars in Markdown URL destination
+      .replace(/[\s\u0000-\u001f\u007f]+/g, (ch) => encodeURIComponent(ch))
+  );
+}
+
+function utf8ByteLength(text: string): number {
+  return Buffer.byteLength(text, "utf8");
+}
+
+function truncateToUtf8Bytes(text: string, maxBytes: number): string {
+  if (utf8ByteLength(text) <= maxBytes) return text;
+  let end = Math.min(text.length, maxBytes);
+  while (end > 0 && utf8ByteLength(text.slice(0, end)) > maxBytes) {
+    // Back off proportionally for multi-byte chars.
+    const excess = utf8ByteLength(text.slice(0, end)) - maxBytes;
+    end = Math.max(0, end - Math.max(1, Math.ceil(excess / 3)));
+  }
+  // Avoid leaving an unpaired trailing high surrogate.
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
 }
 
 export function formatQuickCaptureAccelerator(
@@ -168,16 +202,25 @@ const SafeOptionalSourceUrl = z
   })
   .optional();
 
+const SafeTextContent = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    (s) => utf8ByteLength(s) <= MAX_QUICK_CAPTURE_TEXT_BYTES,
+    `Capture text exceeds the ${MAX_QUICK_CAPTURE_TEXT_BYTES / (1024 * 1024)} MB UTF-8 byte limit`,
+  );
+
 export const QuickCapturePayloadSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("text"),
-    content: z.string().trim().min(1).max(MAX_QUICK_CAPTURE_TEXT_BYTES),
+    content: SafeTextContent,
     sourceUrl: SafeOptionalSourceUrl,
     ...BaseQuickCaptureFields,
   }),
   z.strictObject({
     kind: z.literal("note"),
-    content: z.string().trim().min(1).max(MAX_QUICK_CAPTURE_TEXT_BYTES),
+    content: SafeTextContent,
     sourceUrl: SafeOptionalSourceUrl,
     ...BaseQuickCaptureFields,
   }),
@@ -219,7 +262,15 @@ export const QuickCapturePayloadSchema = z.discriminatedUnion("kind", [
 export type QuickCapturePayload = z.infer<typeof QuickCapturePayloadSchema>;
 
 function yamlString(value: string): string {
-  return JSON.stringify(value.replace(/[\r\n]+/g, " ").trim());
+  const scrubbed = value
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip control and line-separator chars before JSON quoting
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .trim();
+  return JSON.stringify(scrubbed);
+}
+
+function escapeMarkdownText(text: string): string {
+  return text.replace(/([\\`*_[\]<>])/g, "\\$1");
 }
 
 /**
@@ -257,11 +308,12 @@ export function buildQuickCaptureMarkdown(
   const sections = [frontmatter];
   if (payload.note?.trim()) {
     sections.push(
-      `> **Note:** ${payload.note.trim().replace(/\r?\n/g, "\n> ")}`,
+      `> **Note:** ${escapeMarkdownText(payload.note.trim()).replace(/\r?\n/g, "\n> ")}`,
     );
   }
   if (payload.kind === "url" && sourceUrl) {
-    sections.push(`[${sourceUrl}](${sourceUrl})`);
+    const label = sourceUrl.replaceAll("[", "\\[").replaceAll("]", "\\]");
+    sections.push(`[${label}](${encodeMarkdownUrl(sourceUrl)})`);
   } else {
     sections.push(payload.content.trim());
   }
@@ -315,10 +367,10 @@ export function readClipboardCapture(
       if (typeof raw !== "string") return null;
       const trimmed = raw.trim();
       if (!trimmed) return null;
-      if (trimmed.length > MAX_QUICK_CAPTURE_TEXT_BYTES) {
+      if (utf8ByteLength(trimmed) > MAX_QUICK_CAPTURE_TEXT_BYTES) {
         return {
           kind: "text",
-          content: trimmed.slice(0, MAX_QUICK_CAPTURE_TEXT_BYTES),
+          content: truncateToUtf8Bytes(trimmed, MAX_QUICK_CAPTURE_TEXT_BYTES),
         };
       }
       if (!/[\r\n]/.test(trimmed) && /^https?:\/\//i.test(trimmed)) {

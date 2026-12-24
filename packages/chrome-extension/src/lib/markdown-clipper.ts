@@ -154,14 +154,40 @@ export function sanitizeCaptureSourceUrl(raw: string): string {
     next.append(k, v);
   }
   parsed.search = next.toString();
-  // Strip fragments that may carry OAuth tokens or ephemeral client state.
+  // Strip fragments that may carry OAuth tokens or ephemeral client secrets.
   if (
     parsed.hash &&
-    /(?:access_token|id_token|token|code|state|session)=/i.test(parsed.hash)
+    /(?:access_token|id_token|refresh_token|token|api_key|apikey|secret|jwt|auth|password|sig|signature|code|state|session)=/i.test(
+      parsed.hash,
+    )
   ) {
     parsed.hash = "";
   }
   return parsed.toString();
+}
+
+/**
+ * Percent-encodes characters that can break out of a Markdown `[label](url)` or
+ * `![alt](url)` destination (`(`, `)`, `<`, `>`, and ASCII whitespace/control chars).
+ */
+function encodeMarkdownUrl(url: string): string {
+  return (
+    url
+      .replaceAll("(", "%28")
+      .replaceAll(")", "%29")
+      .replaceAll("<", "%3C")
+      .replaceAll(">", "%3E")
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: percent-encode ASCII control chars in Markdown URL destination
+      .replace(/[\s\u0000-\u001f\u007f]+/g, (ch) => encodeURIComponent(ch))
+  );
+}
+
+function backtickFence(content: string, minLen: number): string {
+  let maxRun = 0;
+  for (const m of content.matchAll(/`+/g)) {
+    if (m[0].length > maxRun) maxRun = m[0].length;
+  }
+  return "`".repeat(Math.max(minLen, maxRun + 1));
 }
 
 /**
@@ -232,11 +258,15 @@ function decodeHtmlEntities(input: string): string {
 }
 
 function yamlString(value: string): string {
-  return JSON.stringify(value.replace(/[\r\n]+/g, " ").trim());
+  const scrubbed = value
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip control and line-separator chars before JSON quoting
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .trim();
+  return JSON.stringify(scrubbed);
 }
 
 function escapeMarkdownText(text: string): string {
-  return text.replace(/([\\`*_[\]])/g, "\\$1");
+  return text.replace(/([\\`*_[\]<>])/g, "\\$1");
 }
 
 function normalizeWhitespace(text: string): string {
@@ -248,12 +278,14 @@ function isHiddenByAttrs(attrs: Record<string, string>): boolean {
   if ((attrs["aria-hidden"] ?? "").trim().toLowerCase() === "true") {
     return true;
   }
-  const style = (attrs.style ?? "").toLowerCase().replace(/\s+/g, "");
+  const style = (attrs.style ?? "")
+    .toLowerCase()
+    .replace(/!important/g, "")
+    .replace(/\s+/g, "");
   if (
-    style.includes("display:none") ||
-    style.includes("visibility:hidden") ||
-    style.includes("opacity:0;") ||
-    style.endsWith("opacity:0")
+    /(?:^|;)display:none(?:;|$)/.test(style) ||
+    /(?:^|;)visibility:hidden(?:;|$)/.test(style) ||
+    /(?:^|;)opacity:0(?:\.0+)?(?:;|$)/.test(style)
   ) {
     return true;
   }
@@ -269,8 +301,14 @@ function isTrackingPixelAttrs(attrs: Record<string, string>): boolean {
   let w = parseDim(attrs.width);
   let h = parseDim(attrs.height);
   const style = attrs.style ?? "";
-  const sw = /(?:^|;)\s*width\s*:\s*(\d+(?:\.\d+)?)px/i.exec(style);
-  const sh = /(?:^|;)\s*height\s*:\s*(\d+(?:\.\d+)?)px/i.exec(style);
+  const sw =
+    /(?:^|;)\s*width\s*:\s*(\d+(?:\.\d+)?)(?:px)?\s*(?:!important)?\s*(?:;|$)/i.exec(
+      style,
+    );
+  const sh =
+    /(?:^|;)\s*height\s*:\s*(\d+(?:\.\d+)?)(?:px)?\s*(?:!important)?\s*(?:;|$)/i.exec(
+      style,
+    );
   if (w === null && sw) w = Number.parseFloat(sw[1]);
   if (h === null && sh) h = Number.parseFloat(sh[1]);
   if ((w !== null && w <= 1) || (h !== null && h <= 1)) {
@@ -278,6 +316,8 @@ function isTrackingPixelAttrs(attrs: Record<string, string>): boolean {
   }
   return false;
 }
+
+const MAX_HTML_NESTING_DEPTH = 128;
 
 interface HtmlNode {
   kind: "element" | "text";
@@ -472,7 +512,11 @@ function parseSanitizedHtml(html: string): HtmlNode {
     stack[stack.length - 1].children.push(node);
     i = j;
 
-    if (!selfClosing && !VOID_TAGS.has(tag)) {
+    if (
+      !selfClosing &&
+      !VOID_TAGS.has(tag) &&
+      stack.length < MAX_HTML_NESTING_DEPTH
+    ) {
       stack.push(node);
     }
   }
@@ -483,10 +527,17 @@ function parseSanitizedHtml(html: string): HtmlNode {
 function findFirstElement(
   node: HtmlNode,
   predicate: (n: HtmlNode) => boolean,
+  opts: { allowSkipTag?: string } = {},
 ): HtmlNode | null {
-  if (node.kind === "element" && predicate(node)) return node;
+  if (node.kind === "element") {
+    if (isHiddenByAttrs(node.attrs)) return null;
+    if (predicate(node)) return node;
+    if (SKIP_SUBTREE_TAGS.has(node.tag) && node.tag !== opts.allowSkipTag) {
+      return null;
+    }
+  }
   for (const child of node.children) {
-    const found = findFirstElement(child, predicate);
+    const found = findFirstElement(child, predicate, opts);
     if (found) return found;
   }
   return null;
@@ -580,8 +631,16 @@ function renderInline(
       case "samp": {
         const codeText = collectRawText(node).replace(/\r?\n/g, " ");
         if (codeText) {
-          const fence = codeText.includes("`") ? "``" : "`";
-          out += `${fence}${codeText}${fence}`;
+          const fence = backtickFence(codeText, 1);
+          const padded =
+            codeText.startsWith("`") ||
+            codeText.endsWith("`") ||
+            (codeText.startsWith(" ") &&
+              codeText.endsWith(" ") &&
+              codeText.trim().length > 0)
+              ? ` ${codeText} `
+              : codeText;
+          out += `${fence}${padded}${fence}`;
         }
         break;
       }
@@ -591,7 +650,7 @@ function renderInline(
           ? resolveSafeHttpHref(node.attrs.href, baseUrl)
           : null;
         if (href && label) {
-          out += `[${label}](${href})`;
+          out += `[${label}](${encodeMarkdownUrl(href)})`;
         } else if (label) {
           out += label;
         }
@@ -603,10 +662,10 @@ function renderInline(
           ? resolveSafeHttpHref(node.attrs.src, baseUrl)
           : null;
         if (!src) break;
-        const alt = normalizeWhitespace(node.attrs.alt ?? "")
-          .trim()
-          .replace(/[[\]]/g, "");
-        out += `![${alt}](${src})`;
+        const alt = escapeMarkdownText(
+          normalizeWhitespace(node.attrs.alt ?? "").trim(),
+        );
+        out += `![${alt}](${encodeMarkdownUrl(src)})`;
         break;
       }
       default:
@@ -757,7 +816,7 @@ function renderBlocks(nodes: HtmlNode[], baseUrl: string | null): string {
         const lang = detectCodeLanguage(node);
         const rawCode = collectRawText(node).replace(/^\n+|\n+$/g, "");
         if (rawCode) {
-          const fence = rawCode.includes("```") ? "````" : "```";
+          const fence = backtickFence(rawCode, 3);
           blocks.push(`${fence}${lang}\n${rawCode}\n${fence}`);
         }
         break;
@@ -803,10 +862,10 @@ function renderBlocks(nodes: HtmlNode[], baseUrl: string | null): string {
           : null;
         if (src) {
           flushInline();
-          const alt = normalizeWhitespace(node.attrs.alt ?? "")
-            .trim()
-            .replace(/[[\]]/g, "");
-          blocks.push(`![${alt}](${src})`);
+          const alt = escapeMarkdownText(
+            normalizeWhitespace(node.attrs.alt ?? "").trim(),
+          );
+          blocks.push(`![${alt}](${encodeMarkdownUrl(src)})`);
         }
         break;
       }
@@ -874,7 +933,11 @@ function buildFrontmatter(meta: {
   ];
   const parts = [lines.join("\n")];
   if (meta.note?.trim()) {
-    parts.push(`> **Note:** ${meta.note.trim().replace(/\r?\n/g, "\n> ")}`);
+    const escapedNote = escapeMarkdownText(meta.note.trim()).replace(
+      /\r?\n/g,
+      "\n> ",
+    );
+    parts.push(`> **Note:** ${escapedNote}`);
   }
   return parts.join("\n\n");
 }
@@ -932,7 +995,9 @@ export function clipHtmlToMarkdown(
   if (bodyMarkdown) {
     sections.push(bodyMarkdown);
   } else if (options.selectionText?.trim()) {
-    sections.push(options.selectionText.trim());
+    sections.push(
+      escapeMarkdownText(options.selectionText.replace(/\r\n?/g, "\n").trim()),
+    );
   }
   const markdown = `${sections.join("\n\n")}\n`;
   const byteLength = enforceByteCap(markdown, maxBytes);
@@ -973,7 +1038,7 @@ export function clipSelectionToMarkdown(
     throw new Error("Selection text is empty.");
   }
 
-  const quoted = trimmed
+  const quoted = escapeMarkdownText(trimmed)
     .split("\n")
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n");

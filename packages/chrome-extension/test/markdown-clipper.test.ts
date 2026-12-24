@@ -144,12 +144,88 @@ describe("clipHtmlToMarkdown (zero-DOM-XSS clipper)", () => {
 
   it("escapes YAML frontmatter values against newline injection", () => {
     const result = clipHtmlToMarkdown("<p>Body</p>", {
-      pageTitle: 'Title"\nvisibility: public\nfoo: "bar',
-      sourceUrl: "https://example.com/safe",
+      pageTitle: 'Title"\nvisibility: public\u2028foo: "bar',
+      sourceUrl: "https://example.com/safe#jwt=secret",
       capturedAt: "2026-12-24T04:00:00.000Z",
     });
+    expect(result.sourceUrl).toBe("https://example.com/safe");
     expect(result.markdown).toContain("visibility: private");
     expect(result.markdown).not.toMatch(/^visibility: public$/m);
+    expect(result.markdown).not.toContain("\u2028");
+  });
+
+  it("escapes entity-encoded HTML angle brackets across body, note, and selection captures", () => {
+    const bodyRes = clipHtmlToMarkdown(
+      "<main><p>&lt;script&gt;alert(1)&lt;/script&gt;</p></main>",
+      {
+        sourceUrl: "https://example.com/enc",
+        note: "<img src=x onerror=alert(1)>",
+      },
+    );
+    expect(bodyRes.markdown).toContain("\\<script\\>alert(1)\\</script\\>");
+    expect(bodyRes.markdown).toContain("\\<img src=x onerror=alert(1)\\>");
+
+    const selRes = clipSelectionToMarkdown("<script>alert(1)</script>", {
+      sourceUrl: "https://example.com/enc",
+    });
+    expect(selRes.markdown).toContain("> \\<script\\>alert(1)\\</script\\>");
+  });
+
+  it("skips hidden <article> and <svg><title> in selectMainNode and extractTitle", () => {
+    const html = `
+      <html>
+        <body>
+          <svg><title>SVG Icon Title</title></svg>
+          <article hidden><h1>Hidden decoy</h1><p>Secret decoy</p></article>
+          <article><h1>Real Article</h1><p>Visible content</p></article>
+        </body>
+      </html>
+    `;
+    const result = clipHtmlToMarkdown(html, {
+      sourceUrl: "https://example.com/real",
+    });
+    expect(result.title).toBe("Real Article");
+    expect(result.markdown).toContain("Visible content");
+    expect(result.markdown).not.toContain("Secret decoy");
+    expect(result.markdown).not.toContain("SVG Icon Title");
+  });
+
+  it("percent-encodes parentheses, angle brackets, and whitespace in Markdown links and images", () => {
+    const html = `
+      <main>
+        <p><a href="https://example.com/a(1)b<c>">Link</a></p>
+        <img src="https://example.com/img (1).png" alt="a[b]" width="200" height="200" />
+      </main>
+    `;
+    const result = clipHtmlToMarkdown(html, {
+      sourceUrl: "https://example.com/",
+    });
+    expect(result.markdown).toContain(
+      "[Link](https://example.com/a%281%29b%3Cc%3E)",
+    );
+    expect(result.markdown).toContain(
+      "![a\\[b\\]](https://example.com/img%20%281%29.png)",
+    );
+  });
+
+  it("dynamically sizes code fences, handles !important/unitless hidden styles, and bounds deep nesting", () => {
+    const html = `
+      <main>
+        <p style="opacity: 0.0 !important">Invisible</p>
+        <img src="https://tracker.example/t.png" style="width:0;height:0" />
+        <p>Use <code>\`inner\`</code></p>
+        <pre><code>\`\`\`\nconst x = 1;\n\`\`\`</code></pre>
+        ${"<div>".repeat(200)}Deep${"</div>".repeat(200)}
+      </main>
+    `;
+    const result = clipHtmlToMarkdown(html, {
+      sourceUrl: "https://example.com/code",
+    });
+    expect(result.markdown).not.toContain("Invisible");
+    expect(result.markdown).not.toContain("tracker.example");
+    expect(result.markdown).toContain("`` `inner` ``");
+    expect(result.markdown).toContain("````\n```\nconst x = 1;\n```\n````");
+    expect(result.markdown).toContain("Deep");
   });
 
   it("enforces maxBytes payload cap", () => {
