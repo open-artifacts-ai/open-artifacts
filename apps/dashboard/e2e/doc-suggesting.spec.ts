@@ -103,10 +103,14 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(card.locator(".oa-sug-del")).toHaveText("Thursday");
       await expect(card.locator(".oa-sug-ins")).toHaveText("Friday");
 
-      // Filter tabs reflect Suggestions (1).
-      await expect(page.locator("[data-rfilter='suggestions']")).toContainText(
-        "Suggestions (1)",
-      );
+      // Flat-shelf filter pills reflect the active suggestion alongside the 1 open note.
+      const filters = page.getByRole("group", { name: "Filter comments" });
+      await expect(
+        filters.getByRole("button", { name: "All (2)" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        filters.getByRole("button", { name: "Resolved (1)" }),
+      ).toBeVisible();
 
       // Post a threaded reply on the suggestion card.
       const replyInput = card.locator("input.oa-sug-reply-in");
@@ -125,28 +129,28 @@ for (const scheme of ["light", "dark"] as const) {
       ).toBeHidden();
 
       // Accept commits "Friday" and removes "Thursday" in one atomic transaction,
-      // moving the resolved session card into the Resolved bucket (hidden until Show resolved).
+      // moving the resolved session card into the Resolved bucket (hidden under All).
       await card.getByRole("button", { name: "Accept" }).click();
       await expect(page.locator("[data-suggestion-card]")).toHaveCount(0);
       await expect(
         page.locator("[data-suggestion-resolved='accepted']"),
       ).toHaveCount(0);
-      await expect(page.locator("[data-rfilter='suggestions']")).toContainText(
-        "Suggestions (0)",
-      );
+      await expect(
+        filters.getByRole("button", { name: "All (1)" }),
+      ).toHaveAttribute("aria-pressed", "true");
       await expect(editor.locator("ins.oa-sug-ins")).toHaveCount(0);
       await expect(editor.locator("del.oa-sug-del")).toHaveCount(0);
       await expect(editor).toContainText("Friday");
       await expect(editor).not.toContainText("Thursday");
 
-      // Clicking Show resolved reveals the accepted card with an Accepted pill + Undo button.
+      // Switching to the Resolved filter reveals the accepted card with an Accepted pill + Undo.
       // (LANDING fixture seeds 1 resolved standalone note, plus this accepted suggestion card
       // whose paired reply thread stays attached rather than double-counting as 3.)
-      const showResolved = page.getByRole("button", {
-        name: "Show resolved (2)",
+      const resolvedPill = filters.getByRole("button", {
+        name: "Resolved (2)",
       });
-      await expect(showResolved).toBeVisible();
-      await showResolved.click();
+      await expect(resolvedPill).toBeVisible();
+      await resolvedPill.click();
       await expect(
         page.locator("[data-suggestion-resolved='accepted']"),
       ).toHaveCount(1);
@@ -158,50 +162,61 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(editor.locator("del.oa-sug-del")).toHaveText("Thursday");
       await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
       await expect(page.locator("[data-suggestion-resolved]")).toHaveCount(0);
-      await expect(page.locator("[data-rfilter='suggestions']")).toContainText(
-        "Suggestions (1)",
-      );
+      await expect(
+        filters.getByRole("button", { name: "All (2)" }),
+      ).toBeVisible();
+      await expect(
+        filters.getByRole("button", { name: "Resolved (1)" }),
+      ).toBeVisible();
 
-      // Accept again (with Show resolved already toggled on), then verify Ctrl/Cmd+Z
-      // in the editor also restores the active card.
+      // Switch back to All, accept again, then verify Ctrl/Cmd+Z in the editor
+      // also restores the active card.
+      await filters.getByRole("button", { name: "All (2)" }).click();
+      await expect(card).toBeVisible();
       await card.getByRole("button", { name: "Accept" }).click();
       await expect(
-        page.locator("[data-suggestion-resolved='accepted']"),
-      ).toHaveCount(1);
+        filters.getByRole("button", { name: "Resolved (2)" }),
+      ).toBeVisible();
       await editor.click();
       const mod = process.platform === "darwin" ? "Meta" : "Control";
       await page.keyboard.press(`${mod}+z`);
       await expect(editor.locator("del.oa-sug-del")).toHaveText("Thursday");
       await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
+      await expect(card).toBeVisible();
       await expect(page.locator("[data-suggestion-resolved]")).toHaveCount(0);
 
       // Reject restores "Thursday" and deletes "Friday", retaining a Rejected + Undo card
-      // in the Resolved section.
+      // in the Resolved filter. (Matches /^Resolved \(/ after editor Mod+Z above,
+      // which leaves the earlier resolved paired reply thread untouched.)
       await page
         .locator("[data-suggestion-card]")
         .first()
         .getByRole("button", { name: "Reject" })
         .click();
+      await expect(editor).toContainText("Thursday");
+      await expect(editor).not.toContainText("Friday");
+      await filters.getByRole("button", { name: /^Resolved \(/ }).click();
       await expect(
         page.locator("[data-suggestion-resolved='rejected']"),
       ).toHaveCount(1);
       await expect(card).toContainText("Rejected");
-      await expect(editor).toContainText("Thursday");
-      await expect(editor).not.toContainText("Friday");
-      // Undo from Rejected restores the suggestion, then Reject once more and hide resolved.
+      // Undo from Rejected restores the suggestion, then Reject once more and switch back to All.
       await card.getByRole("button", { name: "Undo" }).click();
       await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
+      await filters.getByRole("button", { name: "All (2)" }).click();
       await card.getByRole("button", { name: "Reject" }).click();
+      await expect(editor).toContainText("Thursday");
+      await expect(editor).not.toContainText("Friday");
+      await expect(page.locator("[data-suggestion-card]")).toHaveCount(0);
+      await expect(
+        filters.getByRole("button", { name: /^Resolved \(/ }),
+      ).toBeVisible();
+      await filters.getByRole("button", { name: /^Resolved \(/ }).click();
       await expect(
         page.locator("[data-suggestion-resolved='rejected']"),
       ).toHaveCount(1);
-      await expect(editor).toContainText("Thursday");
-      await expect(editor).not.toContainText("Friday");
-      await page.getByRole("button", { name: "Hide resolved" }).click();
+      await filters.getByRole("button", { name: "All (1)" }).click();
       await expect(page.locator("[data-suggestion-card]")).toHaveCount(0);
-      await expect(
-        page.getByRole("button", { name: /^Show resolved \(/ }),
-      ).toBeVisible();
 
       // Switch to Viewing mode: editor becomes non-editable.
       await modePill.click();
