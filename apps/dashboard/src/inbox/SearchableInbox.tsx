@@ -3022,7 +3022,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const showMemoryBatch =
     state.scope === "needs_you" &&
     !historySearch &&
-    !state.q.trim() &&
+    (!state.q.trim() || currentPresetId === "approvals") &&
     memoryProposalItem.active;
   const memoryBatchCount = showMemoryBatch ? memoryProposalItem.count : 0;
   const canPrev = state.page > 1 && !hasSettledEmpty;

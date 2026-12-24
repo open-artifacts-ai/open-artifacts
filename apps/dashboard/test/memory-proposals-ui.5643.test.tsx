@@ -566,6 +566,21 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
     expect(screen.queryByText("0 waiting")).toBeNull();
     expect(screen.queryByText("Settled")).toBeNull();
     expect(screen.queryByText("Nothing is waiting on you.")).toBeNull();
+
+    // Switching to Approvals pill keeps the private batch visible with no Settled/0 results.
+    const approvalsBtn = screen.getByRole("button", { name: /Approvals\s*1/i });
+    fireEvent.click(approvalsBtn);
+    expect(await screen.findByText("4 suggested memories")).toBeVisible();
+    expect(screen.getByText("1 waiting")).toBeVisible();
+    expect(screen.queryByText("0 results")).toBeNull();
+    expect(screen.queryByText("Settled")).toBeNull();
+
+    // Switching back to All pill also keeps the private batch visible.
+    const allBtn = screen.getByRole("button", { name: /^All\s*1/i });
+    fireEvent.click(allBtn);
+    expect(await screen.findByText("4 suggested memories")).toBeVisible();
+    expect(screen.getByText("1 waiting")).toBeVisible();
+    expect(screen.queryByText("Settled")).toBeNull();
   });
 
   it("blocks new import entry when pending proposals already exist", async () => {
