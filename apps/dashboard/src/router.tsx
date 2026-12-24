@@ -7,6 +7,7 @@ import {
   InboxSearchGroupSchema,
   InboxSearchScopeSchema,
   InboxSearchSortSchema,
+  KNOWLEDGE_GRAPH_FLAG,
   OwnerIdsSchema,
   type Role,
   SETTINGS_DIRECTORY_FLAG,
@@ -53,6 +54,7 @@ import type { Scope } from "./library/useLibraryQuery";
 import { parseLibraryView } from "./library/viewPreference";
 import { MemoryImportFlow } from "./memory-import/MemoryImportFlow";
 import { MemoryProposalReview } from "./memory-import/MemoryProposalReview";
+import { EntityTimelinePage } from "./pages/EntityTimelinePage";
 import { NoAccess } from "./pages/NoAccess";
 import { NotFound } from "./pages/NotFound";
 import { RenderError } from "./pages/RenderError";
@@ -281,6 +283,16 @@ function MemoryReviewRoute() {
   return <MemoryProposalReview />;
 }
 const memoryReview = route("/memory/review", MemoryReviewRoute);
+
+/** #5718 Slice 2: /entities/:entityId timeline, strictly gated behind knowledge.graph. */
+function EntityTimelineRoute() {
+  const on = useFlagState(KNOWLEDGE_GRAPH_FLAG);
+  const { entityId } = useParams({ strict: false }) as { entityId: string };
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  return <EntityTimelinePage key={entityId} entityId={entityId} />;
+}
+const entityTimeline = route("/entities/$entityId", EntityTimelineRoute);
 
 const folder = (path: string) =>
   createRoute({
@@ -777,6 +789,7 @@ const routeTree = root.addChildren([
   memory,
   memoryImport,
   memoryReview,
+  entityTimeline,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/preferences", [...ADMINS, "member"], "/", Preferences),

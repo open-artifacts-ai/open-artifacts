@@ -31,6 +31,7 @@ import {
   syncViewportVar,
   trackViewportVar,
 } from "../comments/viewport";
+import { ConnectionsPanel } from "../connections/ConnectionsPanel";
 import { TXT } from "../ui";
 import { Details } from "./Details";
 import { Share } from "./Share";
@@ -43,6 +44,7 @@ export const PANEL_TABS = [
   "share",
   "details",
   "attachments",
+  "connections",
 ] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 export const isPanelTab = (t: unknown): t is PanelTab =>
@@ -55,6 +57,7 @@ const LABELS: Record<PanelTab, string> = {
   details: "Details",
   comments: "Comments",
   attachments: "Attachments",
+  connections: "Connections",
 };
 
 /** Focus moved in on open is programmatic, so :focus-visible may not match. */
@@ -127,6 +130,10 @@ export function SidePanel({
   commentsCount,
   usedCaps,
   attachmentsEnabled = false,
+  connectionsEnabled = false,
+  outsider = false,
+  hosted = false,
+  canManageChannelRules = false,
   flat = false,
   onLatest,
 }: {
@@ -148,12 +155,20 @@ export function SidePanel({
   returnFocus?: () => HTMLElement | null | undefined;
   /** #4363: show the Attachments tab (signed-in viewers only). */
   attachmentsEnabled?: boolean;
+  /** #5718: show the Connections panel (strictly gated behind knowledge.graph). */
+  connectionsEnabled?: boolean;
+  outsider?: boolean;
+  hosted?: boolean;
+  canManageChannelRules?: boolean;
   flat?: boolean;
   onLatest?: () => void;
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
+  const phone = usePhone();
   const sheet = useCommentsSheet(flat, tab);
+  const connSheet =
+    flat && phone && tab === "connections" && connectionsEnabled;
   const attachmentsQuery = useAttachments(
     artifact.id,
     attachmentsEnabled && authed,
@@ -164,7 +179,9 @@ export function SidePanel({
       ? comments !== undefined
       : t === "attachments"
         ? attachmentsEnabled && authed
-        : authed && (t !== "properties" || properties !== undefined),
+        : t === "connections"
+          ? connectionsEnabled && authed
+          : authed && (t !== "properties" || properties !== undefined),
   );
   // #2381: Decisions joins the row after Comments under 960px (wider, the comments body has its own tabs).
   const wide = useWide();
@@ -247,6 +264,7 @@ export function SidePanel({
       // Below 960px the panel covers the frame unless it is a phone sheet.
       className="relative flex w-[var(--oa-comments-w)] flex-none flex-col overflow-hidden border-0 border-l border-l-[var(--oa-border)] bg-card outline-none max-[959.98px]:absolute max-[959.98px]:inset-0 max-[959.98px]:z-10 max-[959.98px]:w-auto max-[959.98px]:border-l-0"
       data-flat-shelf={flat ? "" : undefined}
+      data-conn-sheet={connSheet ? "" : undefined}
       data-sheet-height={sheet.height}
       data-shelf-keyboard={sheet.keyboard}
       onFocusCapture={(e) => {
@@ -276,9 +294,14 @@ export function SidePanel({
       {flat ? (
         <FlatShelf
           sheet={sheet.active}
+          connSheet={connSheet}
           {...{
             artifact,
             version,
+            authed,
+            outsider,
+            hosted,
+            canManageChannelRules,
             comments,
             properties,
             commentsCount,
@@ -444,6 +467,21 @@ export function SidePanel({
                 </ScrollArea>
               </TabsContent>
             )}
+            {connectionsEnabled && authed && (
+              <TabsContent
+                value="connections"
+                className="flex min-h-0 flex-col"
+              >
+                <ConnectionsPanel
+                  artifact={artifact}
+                  authed={authed}
+                  outsider={outsider}
+                  hosted={hosted}
+                  canManageChannelRules={canManageChannelRules}
+                  onClose={onClose}
+                />
+              </TabsContent>
+            )}
           </Tabs>
         </>
       )}
@@ -451,7 +489,7 @@ export function SidePanel({
   );
   return (
     <>
-      {sheet.active && <SheetBackdrop flat onClose={onClose} />}
+      {(sheet.active || connSheet) && <SheetBackdrop flat onClose={onClose} />}
       {panel}
     </>
   );
@@ -459,8 +497,13 @@ export function SidePanel({
 
 function FlatShelf({
   sheet,
+  connSheet = false,
   artifact,
   version,
+  authed = true,
+  outsider = false,
+  hosted = false,
+  canManageChannelRules = false,
   comments,
   properties,
   commentsCount,
@@ -472,8 +515,13 @@ function FlatShelf({
   onLatest,
 }: {
   sheet: boolean;
+  connSheet?: boolean;
   artifact: ArtifactSummary;
   version: number;
+  authed?: boolean;
+  outsider?: boolean;
+  hosted?: boolean;
+  canManageChannelRules?: boolean;
   comments?: ReactNode;
   properties?: ReactNode;
   commentsCount?: number;
@@ -484,6 +532,19 @@ function FlatShelf({
   tabs: PanelTab[];
   onLatest?: () => void;
 }) {
+  if (tab === "connections" && tabs.includes("connections")) {
+    return (
+      <ConnectionsPanel
+        artifact={artifact}
+        authed={authed}
+        outsider={outsider}
+        hosted={hosted}
+        canManageChannelRules={canManageChannelRules}
+        sheet={connSheet}
+        onClose={onClose}
+      />
+    );
+  }
   const close = (
     <button
       type="button"
