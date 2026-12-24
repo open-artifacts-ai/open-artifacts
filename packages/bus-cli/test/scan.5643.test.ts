@@ -220,4 +220,43 @@ describe("oa-bus scan (#5643)", () => {
     expect(code).toBe(1);
     expect(err).toContain("nowhere");
   });
+
+  it("supports --harnesses and --transcripts-only and rejects bad harness names", async () => {
+    const userHome = tree({
+      ".claude/CLAUDE.md": "- global-rule-hidden\n",
+      ".claude/projects/p/a.jsonl": session,
+      ".codex/sessions/2026/06/20/r.jsonl": `${JSON.stringify({
+        type: "response_item",
+        timestamp: at,
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Always keep codex-only." }],
+        },
+      })}\n`,
+    });
+    const cwd = tree({ "AGENTS.md": "- ws-rule-hidden\n" });
+    const ok = await run(
+      ["--memories", "--harnesses", "codex", "--transcripts-only", "--json"],
+      cwd,
+      userHome,
+    );
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain("codex-only");
+    expect(ok.out).not.toContain("Friday");
+    expect(ok.out).not.toContain("global-rule-hidden");
+    expect(ok.out).not.toContain("ws-rule-hidden");
+
+    const bad = await run(["--memories", "--harnesses", "nope"], cwd, userHome);
+    expect(bad.code).toBe(2);
+    expect(bad.err).toContain("nope");
+
+    const wrongMode = await run(["--artifacts", "--transcripts-only"], cwd);
+    expect(wrongMode.code).toBe(2);
+
+    const help = await run(["--help"]);
+    expect(help.out).toContain("--harnesses");
+    expect(help.out).toContain("--transcripts-only");
+    expect(help.out).not.toContain("--stage");
+  });
 });

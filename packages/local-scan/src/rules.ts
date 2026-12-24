@@ -44,27 +44,37 @@ function inWorkspace(workspace: string): string[] {
   return found;
 }
 
-function atHome(home: string): string[] {
-  const projects = join(home, ".claude", "projects");
-  return [
-    join(home, ".claude", "CLAUDE.md"),
-    join(home, ".codex", "AGENTS.md"),
-    join(home, ".gemini", "GEMINI.md"),
-    join(home, ".pi", "agent", "AGENTS.md"),
-    join(home, ".kimi-code", "AGENTS.md"),
-    join(home, ".config", "opencode", "AGENTS.md"),
-    ...entries(projects)
-      .filter((e) => e.isDirectory())
-      .slice(0, 200)
-      .map((e) => join(projects, e.name, "memory", "MEMORY.md")),
-  ];
+function atHome(home: string, selectedHarnesses?: readonly string[]): string[] {
+  const allow = selectedHarnesses ? new Set(selectedHarnesses) : undefined;
+  const want = (harness: string) => !allow || allow.has(harness);
+  const paths: string[] = [];
+  if (want("claude-code")) {
+    paths.push(join(home, ".claude", "CLAUDE.md"));
+    const projects = join(home, ".claude", "projects");
+    for (const e of entries(projects)
+      .filter((x) => x.isDirectory())
+      .slice(0, 200)) {
+      paths.push(join(projects, e.name, "memory", "MEMORY.md"));
+    }
+  }
+  if (want("codex")) paths.push(join(home, ".codex", "AGENTS.md"));
+  if (want("gemini-cli")) paths.push(join(home, ".gemini", "GEMINI.md"));
+  if (want("pi")) paths.push(join(home, ".pi", "agent", "AGENTS.md"));
+  if (want("kimi-code")) paths.push(join(home, ".kimi-code", "AGENTS.md"));
+  if (want("opencode"))
+    paths.push(join(home, ".config", "opencode", "AGENTS.md"));
+  return paths;
 }
 
 /** Whether `path` is inside `root` (both resolved). */
 const within = (root: string, path: string) =>
   path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 
-export function ruleFiles(home: string, workspace?: string): RuleFile[] {
+export function ruleFiles(
+  home: string,
+  workspace?: string,
+  selectedHarnesses?: readonly string[],
+): RuleFile[] {
   const seen = new Set<string>();
   const out: RuleFile[] = [];
   const add = (path: string, root: string, fromWorkspace: boolean) => {
@@ -84,6 +94,7 @@ export function ruleFiles(home: string, workspace?: string): RuleFile[] {
   if (workspace && repo)
     for (const path of inWorkspace(workspace)) add(path, repo, true);
   const own = real(home);
-  if (own) for (const path of atHome(home)) add(path, own, false);
+  if (own)
+    for (const path of atHome(home, selectedHarnesses)) add(path, own, false);
   return out;
 }

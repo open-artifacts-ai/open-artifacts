@@ -9,6 +9,7 @@ import {
   type DesktopAuthIssue,
   type HardenedWebPreferences,
   normalizeInstanceOrigin,
+  type QuickCapturePayload,
   resolveWorkspaceLink,
 } from "@oa/desktop-core";
 import {
@@ -65,6 +66,7 @@ import {
 } from "./ipc-router.ts";
 import type { DesktopWebSessionCookie } from "./oauth-loopback.ts";
 import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
+import { saveQuickCapture } from "./quick-capture.ts";
 import {
   createTabManager,
   type DesktopTabSummary,
@@ -248,6 +250,8 @@ export interface DesktopRuntimeOptions {
   restartConnectorAppFn?: (
     id: ConnectorId,
   ) => Promise<RestartConnectorAppResult>;
+  /** Optional clipboard capture reader invoked when Quick Capture opens. */
+  readClipboardCapture?: () => QuickCapturePayload | null;
   flushDirtyTabs?: (dirtyTabs: readonly DesktopTabSummary[]) => Promise<void>;
   /**
    * Optional static override for Quonfig `desktop.local_sync`. When omitted,
@@ -304,6 +308,11 @@ export interface DesktopRuntime {
   closeTab(id: string): Promise<boolean>;
   handleCloseAttempt(): Promise<QuitGuardDecision>;
   handleTrayAction(itemId: string): Promise<void>;
+  openQuickCapture(): Promise<{
+    ok: boolean;
+    clipboardPreview: QuickCapturePayload | null;
+  }>;
+  quickSave(payload: QuickCapturePayload): Promise<unknown>;
   refreshTrayMenu(): void;
   pollFeed(): void;
 }
@@ -2724,7 +2733,62 @@ export function createDesktopRuntime(
         return { ok: true };
       },
     },
+    capture: {
+      openQuickCapture: () => openQuickCapture(),
+      quickSave: (payload) => quickSave(payload),
+    },
   });
+
+  async function openQuickCapture(): Promise<{
+    ok: boolean;
+    clipboardPreview: QuickCapturePayload | null;
+  }> {
+    if (stopped) {
+      return { ok: false, clipboardPreview: null };
+    }
+    const origin = signedInOrigin();
+    if (!origin) {
+      throw new Error("Sign in to use Quick Capture.");
+    }
+    let clipboardPreview: QuickCapturePayload | null = null;
+    try {
+      clipboardPreview = opts.readClipboardCapture?.() ?? null;
+    } catch {
+      clipboardPreview = null;
+    }
+    opts.windowHost.focus();
+    opts.windowHost.sendToChrome("app:state-changed", {
+      screen: "quick-capture",
+      clipboardPreview,
+    });
+    return { ok: true, clipboardPreview };
+  }
+
+  async function quickSave(payload: QuickCapturePayload) {
+    const generation = signInGeneration;
+    const origin = signedInOrigin();
+    if (!origin) {
+      throw new Error("Sign in to save a quick capture.");
+    }
+    const token = await getStoredSessionToken();
+    if (
+      !token ||
+      generation !== signInGeneration ||
+      origin !== signedInOrigin()
+    ) {
+      throw new Error("Sign in to save a quick capture.");
+    }
+    const saved = await saveQuickCapture({
+      origin,
+      token,
+      payload,
+      fetchFn: opts.fetchFn ?? fetch,
+    });
+    if (generation !== signInGeneration || origin !== signedInOrigin()) {
+      throw new Error("Session changed during capture.");
+    }
+    return saved;
+  }
 
   let creating = false;
   async function openSettingsScope(
@@ -2778,6 +2842,8 @@ export function createDesktopRuntime(
       show("workspace");
     } else if (itemId === "quick-open" || itemId === "agents") {
       show(itemId === "agents" ? "connectors" : itemId);
+    } else if (itemId === "quick-capture") {
+      await openQuickCapture();
     } else if (itemId === "needs-decision") {
       const first = feed?.decisions()[0];
       if (first) feed?.select(first.id);
@@ -2847,6 +2913,8 @@ export function createDesktopRuntime(
     closeTab,
     handleCloseAttempt,
     handleTrayAction,
+    openQuickCapture,
+    quickSave,
     pollFeed: () => {
       void feed?.poll();
     },

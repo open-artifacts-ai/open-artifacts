@@ -5,6 +5,7 @@ import {
   CHROME_ORIGIN_HOST,
   normalizeInstanceOrigin,
 } from "./origins.ts";
+import { QuickCapturePayloadSchema } from "./quick-capture.ts";
 
 export type DesktopAuthIssue =
   | "expired"
@@ -102,6 +103,8 @@ export const DESKTOP_IPC_CHANNELS = [
   "app:restart-to-update",
   "app:quit-decision",
   "app:set-view-visible",
+  "capture:open-quick-capture",
+  "capture:quick-save",
   "window:minimize",
   "window:maximize",
   "window:close",
@@ -315,6 +318,7 @@ function schemaForChannel(
     case "app:status":
     case "app:check-updates":
     case "app:restart-to-update":
+    case "capture:open-quick-capture":
     case "window:minimize":
     case "window:maximize":
     case "window:close":
@@ -392,5 +396,7 @@ function schemaForChannel(
       return QuitDecisionPayload;
     case "app:set-view-visible":
       return ViewVisiblePayload;
+    case "capture:quick-save":
+      return QuickCapturePayloadSchema;
   }
 }

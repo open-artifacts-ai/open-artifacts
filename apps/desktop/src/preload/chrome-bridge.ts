@@ -3,6 +3,7 @@ import type {
   ConnectorDocsId,
   ConnectorId,
   DesktopIpcChannel,
+  QuickCapturePayload,
   WorkspaceAction,
 } from "@oa/desktop-core";
 
@@ -111,6 +112,10 @@ export interface ChromeDesktopApi {
     readonly minimize: () => Promise<unknown>;
     readonly maximize: () => Promise<unknown>;
     readonly close: () => Promise<unknown>;
+  };
+  readonly capture?: {
+    readonly openQuickCapture: () => Promise<unknown>;
+    readonly quickSave: (payload: QuickCapturePayload) => Promise<unknown>;
   };
   readonly events?: {
     readonly onQuitGuard: (listener: (payload: unknown) => void) => () => void;
@@ -276,6 +281,11 @@ export function createChromeBridge(
       minimize: () => invoke("window:minimize", {}),
       maximize: () => invoke("window:maximize", {}),
       close: () => invoke("window:close", {}),
+    }),
+    capture: Object.freeze({
+      openQuickCapture: () => invoke("capture:open-quick-capture", {}),
+      quickSave: (payload: QuickCapturePayload) =>
+        invoke("capture:quick-save", payload as Record<string, unknown>),
     }),
     events: Object.freeze({
       onQuitGuard: (listener: (payload: unknown) => void) =>

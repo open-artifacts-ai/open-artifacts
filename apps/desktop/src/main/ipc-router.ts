@@ -8,6 +8,7 @@ import {
   type DesktopIpcChannel,
   type DesktopLoadError,
   IpcValidationError,
+  type QuickCapturePayload,
   validateIpcRequest,
   type WorkspaceAction,
 } from "@oa/desktop-core";
@@ -131,6 +132,10 @@ export interface DesktopIpcHandlers {
     minimize(): unknown;
     maximize(): unknown;
     close(): unknown;
+  };
+  readonly capture?: {
+    openQuickCapture(): Promise<unknown> | unknown;
+    quickSave(payload: QuickCapturePayload): Promise<unknown>;
   };
 }
 
@@ -359,6 +364,12 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
           (validated as { visible: boolean }).visible,
           (validated as { tabBackdrop?: boolean }).tabBackdrop,
         );
+      case "capture:open-quick-capture":
+        if (!opts.capture) throw new Error("Quick Capture unavailable");
+        return opts.capture.openQuickCapture();
+      case "capture:quick-save":
+        if (!opts.capture) throw new Error("Quick Capture unavailable");
+        return opts.capture.quickSave(validated as QuickCapturePayload);
       case "window:minimize":
         return opts.window.minimize();
       case "window:maximize":

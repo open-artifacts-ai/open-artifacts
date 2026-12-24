@@ -576,6 +576,7 @@ describe("ask cards in page slots (#2426 B)", () => {
     fireEvent.click(
       await within(panel).findByRole("button", { name: /Yes, Friday/ }),
     );
+    fireEvent.click(within(panel).getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(2));
     fireEvent.click(within(panel).getByRole("button", { name: "Resolve" }));
 
@@ -753,6 +754,7 @@ describe("ask cards in page slots (#2426 B)", () => {
     fireEvent.click(
       await within(panel).findByRole("button", { name: /Yes, Friday/ }),
     );
+    fireEvent.click(within(panel).getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(answered).toBe(true));
     fireEvent.click(within(panel).getByRole("button", { name: "Resolve" }));
     await waitFor(() => expect(resolved).toBe(true));
@@ -1204,6 +1206,7 @@ describe("placed ask cards answer-in-place (#2456 Phase 2)", () => {
 
     // Clicking posts to the canonical ask on HOME and immediately refreshes the card.
     fireEvent.click(yesBtn);
+    fireEvent.click(within(el).getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(answeredBody).toEqual({ optionId: "yes" }));
     await waitFor(() =>
       expect(card("runbook")?.textContent).toContain("✓ Decided: Yes, Friday"),
@@ -1450,6 +1453,7 @@ describe("placed ask cards answer-in-place (#2456 Phase 2)", () => {
     });
 
     fireEvent.click(within(el).getByRole("button", { name: /Yes, Friday/ }));
+    fireEvent.click(within(el).getByRole("button", { name: "Send now" }));
     await waitFor(() =>
       expect(el.querySelector("[data-ask-slot-error]")).not.toBeNull(),
     );

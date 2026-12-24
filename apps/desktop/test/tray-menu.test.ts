@@ -22,6 +22,7 @@ describe("native macOS Menu Bar & Windows 11 System Tray menu model (Edge-States
     expect(ids).toContain("needs-decision");
     expect(ids).toContain("open-workspace");
     expect(ids).toContain("quick-open");
+    expect(ids).toContain("quick-capture");
     expect(ids).toContain("new-doc");
     expect(ids).toContain("toggle-pause");
     expect(ids).toContain("settings");
@@ -32,6 +33,12 @@ describe("native macOS Menu Bar & Windows 11 System Tray menu model (Edge-States
     );
     expect(macMenu.find((i) => i.id === "quick-open")?.accelerator).toBe(
       "Cmd+K",
+    );
+    expect(macMenu.find((i) => i.id === "quick-capture")?.label).toBe(
+      "Quick Capture",
+    );
+    expect(macMenu.find((i) => i.id === "quick-capture")?.accelerator).toBe(
+      "Cmd+Shift+O",
     );
     expect(macMenu.find((i) => i.id === "quit")?.accelerator).toBe("Cmd+Q");
     expect(macMenu.find((i) => i.id === "toggle-pause")?.label).toBe(
@@ -53,6 +60,9 @@ describe("native macOS Menu Bar & Windows 11 System Tray menu model (Edge-States
     expect(winMenu.find((i) => i.id === "needs-decision")).toBeUndefined();
     expect(winMenu.find((i) => i.id === "quick-open")?.accelerator).toBe(
       "Ctrl+K",
+    );
+    expect(winMenu.find((i) => i.id === "quick-capture")?.accelerator).toBe(
+      "Ctrl+Shift+O",
     );
     expect(winMenu.find((i) => i.id === "quit")?.accelerator).toBe("Alt+F4");
     expect(winMenu.find((i) => i.id === "toggle-pause")?.label).toBe(

@@ -200,6 +200,7 @@ export function createTrayWindow(
         "quit",
         "open-workspace",
         "quick-open",
+        "quick-capture",
         "settings",
         "agents",
         "new-doc",

@@ -1,7 +1,7 @@
 import { symlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { scanMemories } from "../src/index.ts";
+import { scanMemories, scanMemoriesWithReport } from "../src/index.ts";
 import { tree, write } from "./tree.ts";
 
 const NOW = new Date("2026-06-30T00:00:00Z");
@@ -509,6 +509,174 @@ describe("scanMemories", () => {
     expect(r.signals[0]?.text).toContain("opencodeland");
     expect(r.provenance.harnesses).toEqual([
       { harness: "opencode", sessions: 1, files: 1 },
+    ]);
+  });
+
+  it("filters selected harnesses before reading disk and skips rule files with transcriptsOnly", async () => {
+    const h = home();
+    write(h, { ".claude/CLAUDE.md": "- global-home-rule\n" });
+    const ws = tree({ "AGENTS.md": "- workspace-rule\n" });
+    const r = await scanMemoriesWithReport({
+      home: h,
+      workspace: ws,
+      now: NOW,
+      env: {},
+      harnesses: ["codex"],
+      transcriptsOnly: true,
+    });
+    const all = r.packet.signals.map((s) => s.text).join("\n");
+    expect(all).toContain("codexland");
+    expect(all).not.toContain("claudeland");
+    expect(all).not.toContain("global-home-rule");
+    expect(all).not.toContain("workspace-rule");
+    expect(r.stats.transcriptsOnly).toBe(true);
+    expect(r.stats.ruleFilesRead).toBe(0);
+    expect(r.sources.map((s) => s.harness)).toEqual(["codex"]);
+  });
+
+  it("filters home rule files by selected harnesses even when transcriptsOnly is false", async () => {
+    const h = home();
+    write(h, {
+      ".codex/AGENTS.md": "- codex-home-rule\n",
+      ".claude/CLAUDE.md": "- claude-home-rule\n",
+      ".claude/projects/p/memory/MEMORY.md": "- claude-memory-rule\n",
+      ".gemini/GEMINI.md": "- gemini-home-rule\n",
+    });
+    const r = await scanMemoriesWithReport({
+      home: h,
+      now: NOW,
+      env: {},
+      harnesses: ["codex"],
+      transcriptsOnly: false,
+    });
+    const all = r.packet.signals.map((s) => s.text).join("\n");
+    expect(all).toContain("codex-home-rule");
+    expect(all).not.toContain("claude-home-rule");
+    expect(all).not.toContain("claude-memory-rule");
+    expect(all).not.toContain("gemini-home-rule");
+    expect(r.stats.ruleFilesRead).toBe(1);
+  });
+
+  it("reports SQLITE_BUSY locked OpenCode database explicitly instead of silently empty", async () => {
+    const sqlite = await import("node:sqlite").catch(() => undefined);
+    if (!sqlite) return;
+    const h = tree({ ".local/share/opencode/.keep": "" });
+    const dbPath = join(h, ".local/share/opencode/opencode.db");
+    const db = new sqlite.DatabaseSync(dbPath);
+    db.exec(
+      "create table session_message (session_id text, type text, time_created integer, data text)",
+    );
+    db.prepare("insert into session_message values (?, ?, ?, ?)").run(
+      "s1",
+      "user",
+      Date.parse(at),
+      JSON.stringify({ text: "Never rebase in lockedland." }),
+    );
+    // Hold an exclusive write transaction lock on a separate connection.
+    db.exec("BEGIN EXCLUSIVE");
+    try {
+      const locked = await scanMemoriesWithReport({
+        home: h,
+        now: NOW,
+        env: {},
+        harnesses: ["opencode"],
+        transcriptsOnly: true,
+      });
+      expect(locked.sources).toEqual([
+        expect.objectContaining({
+          harness: "opencode",
+          status: "locked",
+          reason: expect.stringMatching(/SQLITE_BUSY/i),
+        }),
+      ]);
+      expect(locked.packet.signals).toEqual([]);
+    } finally {
+      db.exec("ROLLBACK");
+      db.close();
+    }
+    const unlocked = await scanMemoriesWithReport({
+      home: h,
+      now: NOW,
+      env: {},
+      harnesses: ["opencode"],
+      transcriptsOnly: true,
+    });
+    expect(unlocked.sources[0]?.status).toBe("read");
+    expect(unlocked.packet.signals[0]?.text).toContain("lockedland");
+  });
+
+  it("clusters numeric case variants, preserves negation, detects Spanish preferences, and balances across apps", async () => {
+    const noisyClaude = Array.from({ length: 40 }, (_, i) =>
+      claude(`Always generate the monthly status report for case ${1000 + i}.`),
+    );
+    const h = tree({
+      ".claude/projects/p/noisy.jsonl": jsonl(
+        ...noisyClaude,
+        claude("Always deploy on Friday."),
+        claude("Never deploy on Friday."),
+      ),
+      ".codex/sessions/2026/06/20/es.jsonl": jsonl({
+        type: "response_item",
+        timestamp: at,
+        payload: {
+          type: "message",
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "Prefiero respuestas cortas en español.",
+            },
+          ],
+        },
+      }),
+    });
+    const r = await scanMemoriesWithReport({
+      home: h,
+      now: NOW,
+      env: {},
+      transcriptsOnly: true,
+    });
+    const textsList = r.packet.signals.map((s) => s.text);
+    const caseMatches = textsList.filter((t) =>
+      t.includes("monthly status report for case"),
+    );
+    // 40 numeric variants collapsed into 1 cluster.
+    expect(caseMatches).toHaveLength(1);
+    // Opposite/negated rules remain separate.
+    expect(textsList).toContain("Always deploy on Friday.");
+    expect(textsList).toContain("Never deploy on Friday.");
+    // Spanish preference captured and balanced with Claude.
+    expect(textsList).toContain("Prefiero respuestas cortas en español.");
+    expect(r.packet.provenance.harnesses.map((x) => x.harness).sort()).toEqual([
+      "claude-code",
+      "codex",
+    ]);
+  });
+
+  it("keeps identical sentences in distinct repos scoped rather than widening to global", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repoA = tree({ "f.txt": "a" });
+    const repoB = tree({ "f.txt": "b" });
+    for (const [repo, url] of [
+      [repoA, "https://github.com/acme/repo-a.git"],
+      [repoB, "https://github.com/acme/repo-b.git"],
+    ] as const) {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["remote", "add", "origin", url], { cwd: repo });
+    }
+    const h = tree({
+      ".claude/projects/p/a.jsonl": jsonl(
+        claude("Always run integration tests before push.", { cwd: repoA }),
+      ),
+      ".claude/projects/p/b.jsonl": jsonl(
+        claude("Always run integration tests before push.", { cwd: repoB }),
+      ),
+    });
+    const r = await scan(h);
+    const projects = r.signals.map((s) => s.project).sort();
+    expect(projects).toEqual([
+      "github.com/acme/repo-a",
+      "github.com/acme/repo-b",
     ]);
   });
 });
