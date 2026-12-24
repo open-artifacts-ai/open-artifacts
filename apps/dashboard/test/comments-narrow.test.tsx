@@ -399,6 +399,7 @@ describe("the gold border follows [data-needs-you] (#2503 review)", () => {
     expect(needs(p)).toBeTruthy();
     // The weigh-in pick.
     fireEvent.click(within(p).getByRole("button", { name: /List only/ }));
+    fireEvent.click(within(p).getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(posted).toBe(true));
     await waitFor(() => expect(needs(p)).toBeNull());
   });
@@ -459,6 +460,7 @@ describe("the gold border follows [data-needs-you] (#2503 review)", () => {
     const p = await openPanel();
     expect(needs(p)).toBeTruthy();
     fireEvent.click(within(p).getByRole("button", { name: /List only/ }));
+    fireEvent.click(within(p).getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(needs(p)).toBeNull());
   });
 });
