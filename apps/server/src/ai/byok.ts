@@ -1,4 +1,5 @@
 import {
+  AI_BYOK_FLAG,
   BYOK_CATALOG,
   type ByokChallengeInput,
   type ByokDeleteInput,
@@ -10,6 +11,7 @@ import {
   type ByokTestResult,
   type Member,
   type PasskeyChallenge,
+  type RuntimeFlags,
 } from "@oa/shared";
 import { callerOf, capOfCaller, planOfMember } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
@@ -21,6 +23,7 @@ import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { audit, userActor } from "../services/audit.js";
 import { byokChallenge, verifyByok } from "../services/passkeys.js";
+import { getUser } from "../services/users.js";
 import {
   admitTurn,
   assertNotSuspended,
@@ -35,9 +38,12 @@ import {
   openByokKey,
   sealByokKey,
 } from "./byok-crypto.js";
-import { byokEndpoint } from "./byok-endpoint.js";
+import { ByokTransportError, byokEndpoint } from "./byok-endpoint.js";
 import { probeByok } from "./byok-probe.js";
 import { DEFAULT_CREDIT_SCOPE, resolvePlanForCredits } from "./credits.js";
+import { isEligibleForHostedAi } from "./eligibility.js";
+import { isModel, models } from "./models.js";
+import type { ByokRouteMeta } from "./workers-ai.js";
 
 // The workspace's own model key (#5711): who may use one, the saved
 // credential, and Test Connection. The key goes in and never comes out: no
@@ -447,6 +453,130 @@ export type ByokCredential = {
   revision: number;
   fallbackToOaCredits: boolean;
 };
+
+/** Metadata-only route for a turn running on the workspace's own key. */
+export type ByokRoute = ByokRouteMeta;
+
+export const BYOK_DEFAULT_CONTEXT_TOKENS = 128_000;
+export const BYOK_DEFAULT_OUTPUT_TOKENS = 16_384;
+
+/** Context window, output cap, and vision capability for a BYOK route. */
+export function byokModelLimits(route: Pick<ByokRoute, "provider" | "model">): {
+  vision: boolean;
+  provider: ByokProvider;
+  contextTokens: number;
+  outputTokens: number;
+} {
+  if (isModel(route.model)) {
+    const m = models[route.model];
+    return {
+      vision: m.vision,
+      provider: route.provider,
+      contextTokens: m.contextTokens,
+      outputTokens: m.outputTokens,
+    };
+  }
+  const lower = route.model.toLowerCase();
+  const vision =
+    route.provider === "anthropic" ||
+    route.provider === "openai" ||
+    (route.provider === "openrouter" &&
+      /(?:claude|gpt-|gemini|vision|\bvl\b)/.test(lower));
+  return {
+    vision,
+    provider: route.provider,
+    contextTokens: BYOK_DEFAULT_CONTEXT_TOKENS,
+    outputTokens: BYOK_DEFAULT_OUTPUT_TOKENS,
+  };
+}
+
+/**
+ * Resolves whether a turn should use the workspace's own key BEFORE admission.
+ * Returns null immediately (zero DB reads) when `ai.byok` is off.
+ * Returns null (failing closed to OA path) when no live key exists or when the
+ * hosted plan is ineligible (e.g. downgraded to Free/Trial with a stale row).
+ * Never decrypts the key.
+ */
+export async function resolveByokRoute(
+  env: Env,
+  flags: Partial<RuntimeFlags> | null | undefined,
+  now = Date.now(),
+): Promise<ByokRoute | null> {
+  if (flags?.[AI_BYOK_FLAG] !== true) return null;
+  const row = await readRow(env);
+  if (!isLive(row)) return null;
+  const elig = await byokEligibility(env, now);
+  if (!elig.eligible) return null;
+  return {
+    payer: "byok",
+    provider: row.provider,
+    endpoint: row.endpoint,
+    model: row.model,
+    revision: row.revision,
+    fallbackToOaCredits: row.fallback_to_oa_credits === 1,
+  };
+}
+
+/**
+ * Re-verifies active team membership, plan eligibility, and exact credential
+ * revision/provider/endpoint immediately before a BYOK provider call.
+ */
+export async function assertByokRouteCurrent(
+  env: Env,
+  route: ByokRoute,
+  userId: string,
+  now = Date.now(),
+): Promise<LiveRow> {
+  const user = await getUser(env, userId);
+  if (!user || !isEligibleForHostedAi(env, user)) {
+    throw new ByokTransportError("membership_revoked");
+  }
+  const elig = await byokEligibility(env, now);
+  if (!elig.eligible) {
+    throw new ByokTransportError("plan_inactive");
+  }
+  const row = await readRow(env);
+  if (
+    !isLive(row) ||
+    row.revision !== route.revision ||
+    row.provider !== route.provider ||
+    row.endpoint !== route.endpoint
+  ) {
+    throw new ByokTransportError("credential_changed");
+  }
+  return row;
+}
+
+/**
+ * Rechecks membership, plan eligibility and credential revision, then opens
+ * the saved key strictly inside the provider transport right before the call.
+ */
+export async function loadByokCredentialForRoute(
+  env: Env,
+  route: ByokRoute,
+  userId: string,
+  now = Date.now(),
+): Promise<ByokCredential> {
+  const row = await assertByokRouteCurrent(env, route, userId, now);
+  let apiKey: string;
+  try {
+    apiKey = await openByokKey(env, contextOf(row), row.key_ciphertext);
+  } catch {
+    throw new ByokTransportError(
+      "invalid_key",
+      undefined,
+      "The saved workspace model key cannot be read. Ask a workspace admin to enter it again.",
+    );
+  }
+  return {
+    provider: row.provider,
+    endpoint: row.endpoint,
+    model: row.model,
+    apiKey,
+    revision: row.revision,
+    fallbackToOaCredits: row.fallback_to_oa_credits === 1,
+  };
+}
 
 /** The saved credential with its key opened, or null when none is saved. Throws when it can't be opened. */
 export async function loadByokCredential(

@@ -22,7 +22,7 @@ import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { logWarn } from "../log.js";
+import { logInfo, logWarn } from "../log.js";
 import { STAGE_MEMORY_PROPOSALS_TOOL } from "../mcp/tool-defs.js";
 import {
   authorizePage,
@@ -34,12 +34,24 @@ import { getAssistantPrefs } from "../services/instance-config-apply.js";
 import { loadAlwaysOnForInstructions } from "../services/memory.js";
 import { proposeAccess } from "./access.js";
 import { isAccessName } from "./access-target.js";
+import { endTurn, type TurnAdmission } from "./admission.js";
 import { postConnectorApproval } from "./approval.js";
 import { proposeAskChange } from "./ask-change.js";
 import { assistant } from "./assistant-stub.js";
 import { proposeAttachment } from "./attachment.js";
 import { executeBusRead, executeBusStatus, isBusRead } from "./bus-reads.js";
 import { requestBusRole } from "./bus-role.js";
+import {
+  admitByokTurn,
+  type ByokRoute,
+  byokModelLimits,
+  resolveByokRoute,
+} from "./byok.js";
+import {
+  byokErrorCanFallback,
+  byokErrorToApiError,
+  unwrapByokError,
+} from "./byok-endpoint.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
@@ -48,7 +60,11 @@ import {
 } from "./credits.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import { assistantGithubRevision } from "./github-grant.js";
-import { hostedAiAgentAttr, hostedAiAttributionLabel } from "./identity.js";
+import {
+  hostedAiAgentAttr,
+  hostedAiAttributionLabel,
+  hostedAiByokAttributionLabel,
+} from "./identity.js";
 import { TurnImages } from "./images.js";
 import {
   executeInstanceConfigTool,
@@ -80,6 +96,7 @@ import {
 } from "./meter-types.js";
 import { isModel, models } from "./models.js";
 import { isMove, previewMove } from "./move-preview.js";
+import { generateStep } from "./provider.js";
 import { createRecord } from "./record-create.js";
 import { proposeRecordRemoval } from "./record-delete.js";
 import { proposeDesignUndo, proposeRestore } from "./restore.js";
@@ -125,6 +142,8 @@ import {
   type AiMessage,
   type AiToolCall,
   invokeWorkersAiChat,
+  type StepFailure,
+  type StepOutcome,
   type WorkersAiChatInput,
   type WorkersAiChatResult,
 } from "./workers-ai.js";
@@ -257,6 +276,8 @@ export type HostedAiTurnResult = {
   };
   /** What the meter really charged. Absent when nothing was settled. */
   settlement?: HostedAiMeterSettlement;
+  /** Who paid for this turn: OA credits, workspace key, or OA fallback from BYOK. */
+  payer?: "oa" | "byok" | "oa_fallback";
   effects: HostedAiToolSideEffects;
   connectorTrace?: ConnectorTrace;
   connectorPrompt?: ConnectorPrompt;
@@ -363,6 +384,7 @@ export function createDefaultCreditsMeter(
           usage: input.usage,
           now: now(),
           metadata: {
+            ...(input.metadata ?? {}),
             turnId: input.turnId,
             steps: input.steps,
             stoppedReason: input.stoppedReason,
@@ -425,24 +447,27 @@ export async function runHostedAiTurn(
     );
   }
 
-  if (!env.AI || typeof env.AI.run !== "function") {
+  const peer = entryPoint === "bus_peer";
+  const flags = canConnect(user)
+    ? await runtimeFlags(env, user, exec, { allowStale: false })
+    : null;
+  const byokRoute = await resolveByokRoute(env, flags, now());
+  const oaAvailable = Boolean(env.AI && typeof env.AI.run === "function");
+  if (!byokRoute && !oaAvailable) {
     throw new ApiError(
       "ai_unavailable",
       "Hosted AI is currently unavailable on this instance.",
     );
   }
 
-  const peer = entryPoint === "bus_peer";
-  const flags =
-    !peer && canConnect(user)
-      ? await runtimeFlags(env, user, exec, { allowStale: false })
-      : null;
-  const enabled = Boolean(env.ASSISTANT_AGENT && flags?.[AI_CONNECTORS_FLAG]);
+  const enabled = Boolean(
+    !peer && env.ASSISTANT_AGENT && flags?.[AI_CONNECTORS_FLAG],
+  );
   const agent = enabled ? assistant(env, user.id) : null;
   // #5431: the member's own Assistant settings. A model chosen for this
   // request wins, and only the connected path can run the other models.
   const configOn = Boolean(
-    flags?.[HOSTED_AI_FLAG] && flags[MCP_INSTANCE_CONFIG_FLAG],
+    !peer && flags?.[HOSTED_AI_FLAG] && flags[MCP_INSTANCE_CONFIG_FLAG],
   );
   const prefs = configOn
     ? await getAssistantPrefs(env, user.id).catch((e: unknown) => {
@@ -450,24 +475,27 @@ export async function runHostedAiTurn(
         return null;
       })
     : null;
-  const model =
-    opts.model ?? (agent ? prefs?.model : undefined) ?? HOSTED_AI_DEFAULT_MODEL;
-  const attribution = hostedAiAttributionLabel(model, hosted);
+  let activeByok: ByokRoute | null = byokRoute;
+  let fellBackFromByok: {
+    provider: ByokRoute["provider"];
+    revision: number;
+    errorKind: string;
+    status?: number;
+  } | null = null;
+  let model = activeByok
+    ? activeByok.model
+    : (opts.model ??
+      (agent ? prefs?.model : undefined) ??
+      HOSTED_AI_DEFAULT_MODEL);
+  let attribution = activeByok
+    ? hostedAiByokAttributionLabel(activeByok.model)
+    : hostedAiAttributionLabel(model, hosted);
   if (
-    (agent && !isModel(model)) ||
-    (!agent && model !== HOSTED_AI_DEFAULT_MODEL && isModel(model))
+    !activeByok &&
+    ((agent && !isModel(model)) ||
+      (!agent && model !== HOSTED_AI_DEFAULT_MODEL && isModel(model)))
   )
     throw new ApiError("ai_unavailable", "Model unavailable.");
-  const invoke = async (input: WorkersAiChatInput) => {
-    if (!agent) return invokeWorkersAiChat(env, input);
-    const result = await agent.step(input);
-    if (!result)
-      throw new ApiError(
-        "ai_unavailable",
-        "The assistant could not complete this request.",
-      );
-    return result;
-  };
   const trace: ConnectorTrace = [];
   let connectorPrompt: ConnectorPrompt | undefined;
 
@@ -486,15 +514,30 @@ export async function runHostedAiTurn(
     }
   }
 
-  // Metering: self-hosted runs with zero billing gate; hosted enforces meter pre-flight reserve.
+  // Admission & metering:
+  // - Active eligible BYOK route: admitTurn (suspension + atomic concurrency/rate
+  //   caps, 0 OA credits held).
+  // - OA route on self-hosted: no billing gate.
+  // - OA route on hosted: reserve OA credits pre-flight.
   const turnId = newId();
   // Not the turn's id, which the credit ledger ties to a member.
   const sessionAffinity = newId();
+  const admissionTtlMs = Math.max(
+    180_000,
+    Math.min(660_000, wallClockBudgetMs + 60_000),
+  );
+  let byokAdmission: TurnAdmission | null = null;
   let meter: HostedAiMeter | null = null;
   let reservationId: string | null = null;
   let originalReserve = 0;
 
-  if (hosted) {
+  if (activeByok) {
+    byokAdmission = await admitByokTurn(env, {
+      userId: user.id,
+      now: now(),
+      ttlMs: admissionTtlMs,
+    });
+  } else if (hosted) {
     meter =
       opts.meter !== undefined
         ? opts.meter
@@ -511,7 +554,7 @@ export async function runHostedAiTurn(
       turnId,
       estimatedMaxTokens: tokenBudget,
       entryPoint,
-      ttlMs: Math.max(180_000, Math.min(660_000, wallClockBudgetMs + 60_000)),
+      ttlMs: admissionTtlMs,
       ...(artifactId ? { artifactId } : {}),
     });
     if (!reserved.allowed) {
@@ -553,11 +596,34 @@ export async function runHostedAiTurn(
   };
 
   // One helper accounts for the stop-guard here and for settlement in the
-  // credit ledger. Limits also count bounds for missing counters. Billing
-  // only ever sees what the provider reported.
-  let ledger = EMPTY_LEDGER;
-  const rates = isModel(model) ? getModelTariff(model) : UNPRICED;
-  const spent = () => accountTurn(boundedUsage(ledger), rates);
+  // credit ledger. BYOK and OA steps are tracked separately so OA credits are
+  // never charged for tokens already processed by the workspace's own provider.
+  let byokLedger = EMPTY_LEDGER;
+  let oaLedger = EMPTY_LEDGER;
+  const totalLedger = () => ({
+    reported: sumUsage([byokLedger.reported, oaLedger.reported]),
+    estimated: {
+      inputTokens:
+        byokLedger.estimated.inputTokens + oaLedger.estimated.inputTokens,
+      outputTokens:
+        byokLedger.estimated.outputTokens + oaLedger.estimated.outputTokens,
+    },
+    cacheReported: byokLedger.cacheReported && oaLedger.cacheReported,
+    lastInputTokens: activeByok
+      ? byokLedger.lastInputTokens
+      : oaLedger.lastInputTokens,
+  });
+  const currentLimits = () =>
+    activeByok
+      ? byokModelLimits(activeByok)
+      : models[isModel(model) ? model : HOSTED_AI_DEFAULT_MODEL];
+  const currentRates = () =>
+    activeByok ? UNPRICED : isModel(model) ? getModelTariff(model) : UNPRICED;
+  const oaRates = () => (isModel(model) ? getModelTariff(model) : UNPRICED);
+  const spent = () => ({
+    workTokens: accountTurn(boundedUsage(totalLedger()), UNPRICED).workTokens,
+    costMicroUsd: accountTurn(boundedUsage(oaLedger), oaRates()).costMicroUsd,
+  });
   const workLeft = () => Math.max(0, tokenBudget - spent().workTokens);
   let steps = 0;
   let toolCallsExecuted = 0;
@@ -572,10 +638,144 @@ export async function runHostedAiTurn(
     editedDocs: [],
     savedMemories: 0,
   };
-  let modelInvoked = false;
+  let byokModelInvoked = false;
+  let oaModelInvoked = false;
   let settled = false;
   let settlement: HostedAiMeterSettlement | undefined;
   let contextFull = false;
+  let counted = 0;
+
+  const endByokAdmission = async () => {
+    if (!byokAdmission) return;
+    const id = byokAdmission.id;
+    byokAdmission = null;
+    await endTurn(env, id, now()).catch((e) =>
+      logWarn("byok_turn_end_failed", e),
+    );
+  };
+
+  const switchToOaFallback = async (
+    failure: StepFailure["error"],
+  ): Promise<boolean> => {
+    if (
+      !activeByok ||
+      !activeByok.fallbackToOaCredits ||
+      !failure.canFallback ||
+      fellBackFromByok !== null ||
+      !hosted ||
+      !oaAvailable
+    ) {
+      return false;
+    }
+    const fallbackMeter =
+      opts.meter !== undefined
+        ? opts.meter
+        : (getHostedAiMeter() ?? createDefaultCreditsMeter(env, now));
+    if (!fallbackMeter) return false;
+    const prevByok = activeByok;
+    // Release the BYOK slot before reserving the OA slot so one turn never
+    // consumes two concurrency/rate-limit slots.
+    await endByokAdmission();
+    const reserved = await fallbackMeter.reserveTurn({
+      userId: user.id,
+      model: HOSTED_AI_DEFAULT_MODEL,
+      turnId,
+      estimatedMaxTokens: tokenBudget,
+      entryPoint,
+      ttlMs: admissionTtlMs,
+      ...(artifactId ? { artifactId } : {}),
+    });
+    if (!reserved.allowed) {
+      throw new ApiError(
+        reserved.reason === "insufficient_credits"
+          ? "insufficient_credits"
+          : "ai_unavailable",
+        reserved.message ??
+          (reserved.reason === "insufficient_credits"
+            ? "Insufficient AI credits to run this request."
+            : "Hosted AI metering is temporarily unavailable."),
+      );
+    }
+    fellBackFromByok = {
+      provider: prevByok.provider,
+      revision: prevByok.revision,
+      errorKind: failure.kind,
+      ...(failure.status !== undefined ? { status: failure.status } : {}),
+    };
+    activeByok = null;
+    model = HOSTED_AI_DEFAULT_MODEL;
+    attribution = hostedAiAttributionLabel(model, hosted);
+    meter = fallbackMeter;
+    reservationId = reserved.reservationId;
+    originalReserve = reserved.reservedMicroUsd ?? 0;
+    counted = 0;
+    return true;
+  };
+
+  const invokeOaStep = async (
+    input: WorkersAiChatInput,
+  ): Promise<WorkersAiChatResult> => {
+    const oaInput = { ...input, model };
+    if (!agent) return invokeWorkersAiChat(env, oaInput);
+    const result: StepOutcome | null = await agent.step(oaInput);
+    if (!result || ("ok" in result && result.ok === false)) {
+      throw new ApiError(
+        "ai_unavailable",
+        result && "error" in result
+          ? result.error.message
+          : "The assistant could not complete this request.",
+      );
+    }
+    return result;
+  };
+
+  const invoke = async (
+    input: WorkersAiChatInput,
+  ): Promise<WorkersAiChatResult> => {
+    if (!activeByok) return invokeOaStep(input);
+    const byokInput: WorkersAiChatInput = {
+      ...input,
+      model: activeByok.model,
+      byok: activeByok,
+      userId: user.id,
+    };
+    let result: StepOutcome | null;
+    if (agent) {
+      result = await agent.step(byokInput);
+    } else {
+      try {
+        result = await generateStep(env, byokInput);
+      } catch (err) {
+        const mapped = unwrapByokError(err);
+        if (!mapped) throw err;
+        result = {
+          ok: false,
+          error: {
+            kind: mapped.kind,
+            ...(mapped.status !== undefined ? { status: mapped.status } : {}),
+            message: mapped.message,
+            canFallback: byokErrorCanFallback(mapped),
+          },
+        };
+      }
+    }
+    if (!result || ("ok" in result && result.ok === false)) {
+      const failure: StepFailure["error"] =
+        result && "error" in result
+          ? result.error
+          : {
+              kind: "provider_error",
+              message:
+                "The workspace model provider had an error. Try again shortly.",
+              canFallback: true,
+            };
+      if (await switchToOaFallback(failure)) {
+        return invokeOaStep(input);
+      }
+      throw byokErrorToApiError(failure);
+    }
+    return result;
+  };
 
   const settle = async (reason: HostedAiStoppedReason): Promise<void> => {
     if (!meter || !reservationId) return;
@@ -584,9 +784,22 @@ export async function runHostedAiTurn(
       userId: user.id,
       model,
       turnId,
-      usage: ledger.reported,
+      usage: oaLedger.reported,
       steps,
       stoppedReason: reason,
+      ...(fellBackFromByok
+        ? {
+            metadata: {
+              payer: "oa_fallback",
+              byokProvider: fellBackFromByok.provider,
+              byokRevision: fellBackFromByok.revision,
+              byokErrorKind: fellBackFromByok.errorKind,
+              ...(fellBackFromByok.status !== undefined
+                ? { byokStatus: fellBackFromByok.status }
+                : {}),
+            },
+          }
+        : {}),
     });
     settled = true;
     if (settlement.shortfallMicroUsd > 0)
@@ -608,8 +821,8 @@ export async function runHostedAiTurn(
     if (!meter?.fundedMicroUsd || !reservationId) return null;
     if (spent().costMicroUsd === 0) return null;
     const { costMicroUsd } = accountTurn(
-      sumUsage([boundedUsage(ledger), ...ahead]),
-      rates,
+      sumUsage([boundedUsage(oaLedger), ...ahead]),
+      oaRates(),
     );
     if (costMicroUsd < originalReserve) return null;
     try {
@@ -688,7 +901,10 @@ export async function runHostedAiTurn(
             ),
           }
         : undefined;
-    const images = new TurnImages(model);
+    const images = new TurnImages(
+      model,
+      activeByok ? byokModelLimits(activeByok).vision : undefined,
+    );
     const ctx: HostedAiToolContext = {
       env,
       user,
@@ -793,10 +1009,8 @@ export async function runHostedAiTurn(
     // Size of the next request: the last prompt as the provider counted it,
     // schemas and images included, plus an estimate of what was added since.
     // History is append-only, so everything before `counted` is unchanged.
-    const limits = models[isModel(model) ? model : HOSTED_AI_DEFAULT_MODEL];
-    let counted = 0;
     const nextRequestTokens = () =>
-      (counted ? ledger.lastInputTokens : estimateTokens(tools)) +
+      (counted ? totalLedger().lastInputTokens : estimateTokens(tools)) +
       estimateTokens(messages.slice(counted));
     // The latest step's confirmed cache reads and its output. They project the
     // next step. Without a cache counter, all of its prompt counts as new.
@@ -806,8 +1020,13 @@ export async function runHostedAiTurn(
         res.content || res.toolCalls.length
           ? estimateTokens([res.content, res.toolCalls])
           : 0;
-      modelInvoked = true;
-      ledger = recordStep(ledger, res, { inputTokens, outputTokens });
+      if (activeByok) {
+        byokModelInvoked = true;
+        byokLedger = recordStep(byokLedger, res, { inputTokens, outputTokens });
+      } else {
+        oaModelInvoked = true;
+        oaLedger = recordStep(oaLedger, res, { inputTokens, outputTokens });
+      }
       last = {
         cachedInputTokens: res.usage.cachedInputTokens,
         outputTokens: res.usage.outputTokens || outputTokens,
@@ -854,7 +1073,7 @@ export async function runHostedAiTurn(
       outputTokens: FINAL_SYNTHESIS_MAX_TOKENS,
     });
     const workOf = (ahead: readonly HostedAiTokenUsage[]) =>
-      accountTurn(sumUsage(ahead), rates).workTokens;
+      accountTurn(sumUsage(ahead), currentRates()).workTokens;
     /**
      * Why another step may not run. Each limit applies on its own. While a
      * closing reply is owed, the step must also leave work and credit for one
@@ -863,7 +1082,8 @@ export async function runHostedAiTurn(
     const nextStepStop = async (): Promise<HostedAiStoppedReason | null> => {
       if (workLeft() === 0) return "token_budget";
       const inputTokens = nextRequestTokens();
-      if (inputTokens + limits.outputTokens > limits.contextTokens) {
+      const lim = currentLimits();
+      if (inputTokens + lim.outputTokens > lim.contextTokens) {
         contextFull = true;
         return "token_budget";
       }
@@ -882,11 +1102,16 @@ export async function runHostedAiTurn(
     const finish = async (): Promise<string> => {
       const msLeft = () => wallClockBudgetMs - (now() - startedAt);
       if (msLeft() < FINAL_SYNTHESIS_MIN_MS) return "";
+      const lim = currentLimits();
       const short = shortRequest();
+      const noToolCallHistory =
+        lim.provider === "anthropic" ||
+        (activeByok?.provider === "openrouter" &&
+          activeByok.model.toLowerCase().includes("anthropic/"));
       const options = [
         // This provider refuses tool calls in the history of a request that
         // offers no tools. The short request has none.
-        ...(limits.provider === "anthropic"
+        ...(noToolCallHistory
           ? []
           : [
               {
@@ -901,7 +1126,7 @@ export async function runHostedAiTurn(
       for (const { messages, inputTokens } of options) {
         const usage = finishUsage(inputTokens);
         if (
-          inputTokens + usage.outputTokens > limits.contextTokens ||
+          inputTokens + usage.outputTokens > lim.contextTokens ||
           workOf([usage]) > workLeft() ||
           (await creditStop([usage])) !== null
         )
@@ -939,19 +1164,21 @@ export async function runHostedAiTurn(
       }
       return "";
     };
-    const metered = (text: string) =>
-      agent
+    const metered = (text: string) => {
+      const lim = currentLimits();
+      return agent
         ? `${text}\n${turnMeter({
             steps: [steps, maxSteps],
             tools: [toolCallsExecuted, maxToolCalls],
             context: [
               nextRequestTokens() + estimateTokens(text),
-              limits.contextTokens - limits.outputTokens,
+              lim.contextTokens - lim.outputTokens,
             ],
             workLeft: [workLeft(), tokenBudget],
             ms: [now() - startedAt, wallClockBudgetMs],
           })}`
         : text;
+    };
     let afterRead = false;
     // Settings need a stricter test than page edits: once anything another
     // person or page could have written is in context, a settings change
@@ -1492,7 +1719,7 @@ export async function runHostedAiTurn(
           reason: "timeout_empty_reply",
         });
         settled = true;
-      } else if (!modelInvoked) {
+      } else if (!oaModelInvoked) {
         await meter.releaseTurn({
           reservationId,
           userId: user.id,
@@ -1503,6 +1730,22 @@ export async function runHostedAiTurn(
       } else {
         await settle(stoppedReason);
       }
+    }
+
+    if (byokModelInvoked && byokRoute) {
+      logInfo("byok_turn_usage", {
+        provider: byokRoute.provider,
+        model: byokRoute.model,
+        revision: byokRoute.revision,
+        entryPoint,
+        payer: fellBackFromByok ? "oa_fallback" : "byok",
+        steps,
+        stoppedReason,
+        inputTokens: byokLedger.reported.inputTokens,
+        cachedInputTokens: byokLedger.reported.cachedInputTokens,
+        outputTokens: byokLedger.reported.outputTokens,
+        workTokens: accountTurn(byokLedger.reported, UNPRICED).workTokens,
+      });
     }
 
     // Only the last ordinary Ask in the initiating thread can resume a turn.
@@ -1535,7 +1778,7 @@ export async function runHostedAiTurn(
             artifactId,
             "comments.write",
           );
-          const cost = accountTurn(ledger.reported, rates).costMicroUsd;
+          const cost = accountTurn(oaLedger.reported, oaRates()).costMicroUsd;
           await pauseHostedAi(
             env,
             proof,
@@ -1559,6 +1802,7 @@ export async function runHostedAiTurn(
     }
     await emitStatus("done", "Done", false);
 
+    const ledger = totalLedger();
     return {
       reply: finalReply,
       ...(trace.length ? { connectorTrace: trace } : {}),
@@ -1576,13 +1820,14 @@ export async function runHostedAiTurn(
         cacheReported: ledger.cacheReported,
       },
       ...(settlement ? { settlement } : {}),
+      payer: fellBackFromByok ? "oa_fallback" : activeByok ? "byok" : "oa",
       effects,
     };
   } catch (err) {
     await emitStatus("error", "Stopped", false);
     if (meter && reservationId && !settled) {
       try {
-        if (modelInvoked) {
+        if (oaModelInvoked) {
           await settle("unavailable");
         } else {
           await meter.releaseTurn({
@@ -1598,6 +1843,7 @@ export async function runHostedAiTurn(
     }
     throw err;
   } finally {
+    await endByokAdmission();
     await scratch?.end();
   }
 }

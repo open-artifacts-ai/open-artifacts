@@ -318,8 +318,17 @@ describe.each([
     vi.spyOn(AssistantAgent.prototype, "step").mockImplementation(
       async (input) => {
         const res = await generateStep(local, input);
-        // As the real step does: a provider failure leaves the object as null.
-        return failed ? null : res;
+        // As the real step does: a provider failure returns a sanitized failure.
+        return failed
+          ? {
+              ok: false,
+              error: {
+                kind: "provider_error",
+                message: "The assistant could not complete this request.",
+                canFallback: false,
+              },
+            }
+          : res;
       },
     );
     const result = await runHostedAiTurn({

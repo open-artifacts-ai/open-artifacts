@@ -12,6 +12,7 @@ import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { mintHostedAiJobCaller } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
+import { resolveByokRoute } from "./byok.js";
 
 export const MAX_BUS_SENDS = 3;
 export const MAX_BUS_HOPS = 2;
@@ -94,13 +95,14 @@ export type BusAdmission =
   | "hop_limit";
 
 export async function busCaller(env: Env, userId: string, extended = false) {
-  if (!env.ASSISTANT_AGENT || !busOn(env) || !env.AI?.run) return null;
+  if (!env.ASSISTANT_AGENT || !busOn(env)) return null;
   const auth = await mintHostedAiJobCaller(env, userId);
   if (!auth || !canConnect(auth.user)) return null;
   const flags = await runtimeFlags(env, auth.user, undefined, {
     allowStale: false,
   });
-  return flags[HOSTED_AI_FLAG] && (!extended || flags[AI_TOOL_SEARCH_FLAG])
-    ? auth
-    : null;
+  if (!flags[HOSTED_AI_FLAG] || (extended && !flags[AI_TOOL_SEARCH_FLAG]))
+    return null;
+  if (!env.AI?.run && !(await resolveByokRoute(env, flags))) return null;
+  return auth;
 }

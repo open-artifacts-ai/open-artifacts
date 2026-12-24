@@ -568,17 +568,30 @@ export async function executeHostedAiCommentReplyJob(args: {
         err.code === "hosted_ai_credits_exhausted" ||
         err.code === "ai_unavailable")
     ) {
+      const details = err.details as
+        | { canTopUp?: boolean; payer?: string }
+        | undefined;
       privateDenial =
         err.code === "hosted_ai_credits_exhausted" &&
-        (err.details as { canTopUp?: boolean } | undefined)?.canTopUp === false;
+        details?.canTopUp === false;
       replyText =
         err.code === "ai_unavailable"
-          ? "Assistant is temporarily unavailable. Try again in a moment."
+          ? details?.payer === "byok"
+            ? err.message
+            : "Assistant is temporarily unavailable. Try again in a moment."
           : privateDenial
             ? "Assistant couldn’t complete this request."
             : "There are not enough AI credits for this request. Check the workspace balance before trying again.";
+    } else if (err instanceof ApiError && err.code === "ssrf_blocked") {
+      replyText = err.message;
+    } else if (err instanceof ApiError && err.code === "plan_read_only") {
+      replyText = err.message;
     } else if (err instanceof ApiError && err.code === "rate_limited") {
-      replyText = "Too many requests. Wait a minute and try again.";
+      const details = err.details as { scope?: string } | undefined;
+      replyText =
+        details?.scope === "byok"
+          ? err.message
+          : "Too many requests. Wait a minute and try again.";
     } else {
       logWarn(
         "hosted_ai_comment_reply_failed",
