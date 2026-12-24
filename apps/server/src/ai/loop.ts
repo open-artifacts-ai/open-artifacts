@@ -302,6 +302,11 @@ function isLocalRead(name: string): boolean {
   );
 }
 
+/** #5429: bus tools allowed on Library turns (one-way coordination, no page mutations). */
+function isLibraryBusTool(name: string): boolean {
+  return name === "list_agents" || name === "send_message";
+}
+
 export function isHostedInstall(env: Env): boolean {
   return env.HOSTED === "1";
 }
@@ -917,14 +922,16 @@ export async function runHostedAiTurn(
     const draft = entryPoint === "draft" ? opts.draftTarget : undefined;
     const servers =
       agent && entryPoint !== "draft" ? await agent.servers() : [];
-    // #5425: a Library turn reads and previews. It never writes.
+    // #5425: a Library turn reads, previews, and may coordinate via one-way bus
+    // messages (#5429). It never mutates pages or uses replace_key.
     const library = entryPoint === "library";
     const bus =
-      !library && flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
+      flags?.[HOSTED_AI_FLAG] && env.ASSISTANT_AGENT && busOn(env)
         ? {
             attempts: 0,
             sent: 0,
             replace: !!(
+              !library &&
               artifactId &&
               threadId &&
               !peer &&
@@ -1033,6 +1040,7 @@ export async function runHostedAiTurn(
             ...available.filter(
               (t) =>
                 isLocalRead(t.function.name) ||
+                isLibraryBusTool(t.function.name) ||
                 t.function.name === LIST ||
                 t.function.name === CALL,
             ),
@@ -1388,6 +1396,7 @@ export async function runHostedAiTurn(
         } else if (
           library &&
           !isLocalRead(action.name) &&
+          !isLibraryBusTool(action.name) &&
           action.name !== LIST &&
           action.name !== CALL
         ) {

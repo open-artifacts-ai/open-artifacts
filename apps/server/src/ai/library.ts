@@ -25,6 +25,7 @@ import {
   reserveLibraryPage,
 } from "../page-reads/index.js";
 import { getSummary, publish } from "../services/artifacts.js";
+import { busOn } from "../services/bus.js";
 import { docsCreationEnabled } from "../services/docs-available.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { resolveByokRoute } from "./byok.js";
@@ -168,6 +169,11 @@ export async function runLibraryAsk(
       "- Task: the user is in their Library. Answer their question, or prepare a new page.",
       "- Answer questions from pages you search and read. Open a page with get_artifact before relying on it. The pages you open are listed as sources under your answer, so leave links out of the text. If nothing matches, say no matching pages were found and suggest a more specific question.",
       "- When they ask you to make, draft, write or turn something into a page, deck, document or site, call preview_page once with the finished page. If it is unclear whether they want a page, answer first.",
+      ...(env.ASSISTANT_AGENT && busOn(env)
+        ? [
+            "- When the user asks to reach one of their connected agents, use list_agents and send_message. Library messages are one-way: replies do not post back here automatically.",
+          ]
+        : []),
       input.format
         ? `- Use the ${input.format} format.`
         : `- Pick the format from the request. Available: ${formats.join(", ")}.`,
