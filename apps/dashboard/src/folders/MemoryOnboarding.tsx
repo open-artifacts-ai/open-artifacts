@@ -5,6 +5,7 @@ import { useOnboardingEvents } from "../api/onboardingEvents";
 import { useFrozen } from "../auth/permissions";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { PAGE } from "../library/ui";
+import { MemoryProposalBanner } from "../memory-import/MemoryProposalBanner";
 import { McpSetup, MEMORY_MCP_ANCHOR } from "../settings/McpSetup";
 import {
   useInDesktop,
@@ -42,6 +43,11 @@ export function MemoryOnboarding() {
               ? "Memory keeps your preferences, standing rules, and project context synced across every agent session. Start with one sentence, and you can edit, move, or remove memories here anytime."
               : "Save preferences and project context once. Your connected agents can use them in future sessions."}
           </p>
+        </div>
+
+        {/* #5643 Slice 3B: private proposals / import entry (renders nothing when flag is off). */}
+        <div className="mb-3 empty:hidden">
+          <MemoryProposalBanner showEntry />
         </div>
 
         {me &&

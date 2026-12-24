@@ -8,7 +8,8 @@
     "types": ["vite/client"],
     "paths": {
       "@oa/shared": ["../../packages/shared/src/index.ts"],
-      "@oa/shared/*": ["../../packages/shared/src/*"]
+      "@oa/shared/*": ["../../packages/shared/src/*"],
+      "@oa/local-scan/browser": ["../../packages/local-scan/src/browser.ts"]
     }
   },
   "include": ["src", "test", "e2e", "vite.config.ts", "playwright.config.ts"]

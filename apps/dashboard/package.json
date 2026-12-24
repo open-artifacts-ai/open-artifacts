@@ -58,6 +58,7 @@
     "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
     "@oa/doc-schema": "workspace:*",
+    "@oa/local-scan": "workspace:*",
     "@oa/shared": "workspace:*",
     "@oa/ui": "workspace:*",
     "@tanstack/react-query": "^5.104.4",

@@ -80,6 +80,12 @@ export default defineConfig({
         find: /^@oa\/shared\/(.*)$/,
         replacement: `${fileURLToPath(new URL("../../packages/shared/src", import.meta.url))}/$1`,
       },
+      {
+        find: /^@oa\/local-scan\/browser$/,
+        replacement: fileURLToPath(
+          new URL("../../packages/local-scan/src/browser.ts", import.meta.url),
+        ),
+      },
     ],
   },
   server: {

@@ -34,6 +34,7 @@ import { useMemorySetup } from "../settings/useMemorySetup";
 import { Tip } from "../viewer/comments/threadAgents";
 import "../library/dndContextMenu.css";
 import "./memoryUi.css";
+import { MemoryProposalBanner } from "../memory-import/MemoryProposalBanner";
 import { DragGhostPill } from "./DragGhostPill";
 import { getTransparentDragImage } from "./FolderDndContext";
 import { MemoryConnect } from "./MemoryConnect";
@@ -881,6 +882,9 @@ export function MemoryFolderView({
           </div>
           <MemoryConnect />
         </div>
+
+        {/* #5643 Slice 3B: private proposals / import entry (renders nothing when flag is off). */}
+        {scope === "global" && isOwner && <MemoryProposalBanner showEntry />}
 
         {/* Capacity / Always-on meter */}
         {scope === "global" ? (
