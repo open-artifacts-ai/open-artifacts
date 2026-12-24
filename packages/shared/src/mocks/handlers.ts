@@ -1375,7 +1375,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   );
   return [
     ...pre,
-    ...byokMock.handlers,
     ...libraryAssistantMock(
       () => me.flags,
       () => artifacts,
@@ -3081,6 +3080,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         headers: { "content-type": "application/x-ndjson; charset=utf-8" },
       });
     }),
+    ...byokMock.handlers,
     http.post("*/auth/logout", () => noContent()),
   ];
 }

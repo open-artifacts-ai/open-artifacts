@@ -412,6 +412,20 @@ const MOBILE_HEIGHT_ALLOWLIST: readonly AllowlistEntry[] = [
     reason: "Genuine text input (>= 16px iOS anti-zoom field)",
   },
   {
+    file: "apps/dashboard/src/ai/hostedAi.css",
+    selector: ".oa-byok-field input",
+    property: "min-height",
+    category: "input",
+    reason: "Genuine BYOK text input (>= 16px iOS anti-zoom field, #5711)",
+  },
+  {
+    file: "apps/dashboard/src/ai/hostedAi.css",
+    selector: ".oa-byok-field select",
+    property: "min-height",
+    category: "input",
+    reason: "Genuine BYOK select control (>= 16px iOS anti-zoom field, #5711)",
+  },
+  {
     file: "apps/dashboard/src/folders/project-links.css",
     selector: ".project-links .search-input",
     property: "min-height",
