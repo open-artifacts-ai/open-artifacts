@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.642.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.641.0...v0.642.0) (2026-12-24)
+
+
+### Features
+
+* **dashboard:** silently auto-reload stale tabs behind dashboard.auto_reload ([#5739](https://github.com/open-artifacts-ai/open-artifacts/issues/5739)) ([#5754](https://github.com/open-artifacts-ai/open-artifacts/issues/5754)) ([24dfdaa](https://github.com/open-artifacts-ai/open-artifacts/commit/24dfdaa918e3ee0e7a90e9309752a5adfacf816b))
+
 ## [0.641.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.640.0...v0.641.0) (2026-12-24)
 
 
