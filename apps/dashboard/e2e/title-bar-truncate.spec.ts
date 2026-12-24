@@ -107,6 +107,44 @@ for (const width of [1280, 1024] as const) {
       page,
     }) => {
       await page.setViewportSize({ width, height: 800 });
+      const expectedTitle =
+        !mode.editable && width === 1280
+          ? `${LONG_TITLE} - Supplemental Architecture Review Notes and Verification Appendix`
+          : LONG_TITLE;
+      if (!mode.editable && width === 1280) {
+        await page.addInitScript(
+          ({ id, title }) => {
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const res = await origFetch(input, init);
+              const url =
+                typeof input === "string"
+                  ? input
+                  : input instanceof URL
+                    ? input.href
+                    : input.url;
+              if (
+                (!init?.method || init.method.toUpperCase() === "GET") &&
+                url.includes(`/api/v1/artifacts/${id}`) &&
+                new URL(url, location.origin).pathname ===
+                  `/api/v1/artifacts/${id}`
+              ) {
+                const json = (await res.clone().json()) as Record<
+                  string,
+                  unknown
+                >;
+                return new Response(JSON.stringify({ ...json, title }), {
+                  status: res.status,
+                  statusText: res.statusText,
+                  headers: res.headers,
+                });
+              }
+              return res;
+            };
+          },
+          { id: ARTIFACT_ID, title: expectedTitle },
+        );
+      }
       await page.goto(mode.url);
 
       const bar = page.locator("[data-topnav-bar2]").first();
@@ -163,7 +201,7 @@ for (const width of [1280, 1024] as const) {
       await titleTarget.hover();
       const tooltip = page.locator('[data-slot="tooltip-content"]').first();
       await expect(tooltip).toBeVisible();
-      await expect(tooltip).toContainText(LONG_TITLE);
+      await expect(tooltip).toContainText(expectedTitle);
       if (mode.editable) {
         await expect(tooltip).toContainText("Click to rename");
       } else {

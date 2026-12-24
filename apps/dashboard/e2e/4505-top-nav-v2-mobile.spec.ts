@@ -197,3 +197,63 @@ test.describe("compact touch controls (#5337)", () => {
     });
   }
 });
+
+test.describe("390px touch view-only cue", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("tap opens and keeps the view-only tooltip open after settling, then dismisses on second tap, outside tap, and Escape", async ({
+    page,
+  }) => {
+    const settle = () =>
+      page.waitForFunction(() =>
+        document
+          .getAnimations()
+          .every(
+            (a) =>
+              a.playState !== "running" ||
+              a.effect?.getComputedTiming().iterations === Infinity,
+          ),
+      );
+
+    await page.goto(`/a/${ID}?hosted=1&mock=contractor-live`);
+    const mobileBar = page.locator("[data-topnav-mobile]");
+    const cue = mobileBar.locator("[data-view-only-cue]");
+    const tooltip = page.getByRole("tooltip", {
+      name: "You can view this, but you can't change its data.",
+    });
+
+    await expect(cue).toBeVisible();
+    await expect(cue).toHaveAccessibleName("Restricted");
+    await settle();
+
+    // First tap opens and stays open after animation settlement.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", /open/);
+    await expect(tooltip).toBeVisible();
+
+    // Second tap dismisses.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", "closed");
+    await expect(tooltip).toHaveCount(0);
+
+    // Outside tap (on the header title, outside the badge) dismisses.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", /open/);
+    await mobileBar.locator("h1").tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", "closed");
+    await expect(tooltip).toHaveCount(0);
+
+    // Escape dismisses.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", /open/);
+    await page.keyboard.press("Escape");
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", "closed");
+    await expect(tooltip).toHaveCount(0);
+  });
+});

@@ -109,6 +109,99 @@ type Command = {
   onSelect: () => void;
 };
 
+function VisibilityCue({
+  visibility,
+  org,
+  iconOnly,
+  viewOnly,
+}: {
+  visibility: ArtifactSummary["visibility"];
+  org: string;
+  iconOnly?: boolean;
+  viewOnly: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const badge = (
+    <VisibilityBadge visibility={visibility} org={org} iconOnly={iconOnly} />
+  );
+  useEffect(() => {
+    if (!pinned) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && triggerRef.current?.contains(target)) return;
+      if (
+        target instanceof Element &&
+        target.closest('[role="tooltip"], [data-slot="tooltip-content"]')
+      )
+        return;
+      setPinned(false);
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setPinned(false);
+      setOpen(false);
+    };
+    const onWindowBlur = () => {
+      setPinned(false);
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [pinned]);
+  if (!viewOnly) return badge;
+  return (
+    <TooltipProvider>
+      <Tooltip
+        open={open}
+        onOpenChange={(next) => {
+          if (pinned && !next) return;
+          setOpen(next);
+        }}
+      >
+        <TooltipTrigger asChild>
+          <button
+            ref={triggerRef}
+            type="button"
+            data-view-only-cue=""
+            className="inline-flex shrink-0 cursor-default items-center rounded-sm border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            onPointerDown={(e) => {
+              // Stop Radix TooltipTrigger from closing on touch/click press before onClick toggles pinned.
+              if (e.pointerType === "touch" || e.pointerType === "pen")
+                e.preventDefault();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              setPinned((was) => {
+                const next = !was;
+                setOpen(next);
+                return next;
+              });
+            }}
+            onBlur={() => {
+              setPinned(false);
+              setOpen(false);
+            }}
+          >
+            {badge}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" collisionPadding={8}>
+          You can view this, but you can't change its data.
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 export function TopNavV2({
   embedded,
   artifact,
@@ -225,7 +318,6 @@ export function TopNavV2({
     authed && (!!artifact.space || artifact.access !== "owner")
       ? ownAccessLabel(artifact)
       : null;
-  const [viewOnlyOpen, setViewOnlyOpen] = useState(false);
   const memoryEnabled = useFlag("memory.enabled");
   const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
   const canManageShare =
@@ -1022,10 +1114,11 @@ export function TopNavV2({
               {artifact.title}
             </h1>
           )}
-          <VisibilityBadge
+          <VisibilityCue
             visibility={artifact.visibility}
             org={org}
             iconOnly
+            viewOnly={viewOnly}
           />
         </div>
         {phone && live}
@@ -1116,35 +1209,12 @@ export function TopNavV2({
           )}
           {!phone && !editingTitle && docSync}
           {!phone && embedded && versionChip}
-          {viewOnly ? (
-            <TooltipProvider>
-              <Tooltip open={viewOnlyOpen} onOpenChange={setViewOnlyOpen}>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    data-view-only-cue=""
-                    className="inline-flex shrink-0 cursor-default items-center rounded-sm border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                    onClick={() => setViewOnlyOpen((o) => !o)}
-                  >
-                    <VisibilityBadge
-                      visibility={artifact.visibility}
-                      org={org}
-                      iconOnly={!!embedded}
-                    />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" collisionPadding={8}>
-                  You can view this, but you can't change its data.
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          ) : (
-            <VisibilityBadge
-              visibility={artifact.visibility}
-              org={org}
-              iconOnly={!!embedded}
-            />
-          )}
+          <VisibilityCue
+            visibility={artifact.visibility}
+            org={org}
+            iconOnly={!!embedded}
+            viewOnly={viewOnly}
+          />
           {pin?.pinned && !phone && !embedded && <PinnedBadge />}
           {!embedded && publisher && (
             <PublisherLine

@@ -432,3 +432,70 @@ it("in a space, a viewer who can't write data sees one label: Viewer, with the d
     ),
   ).toBeVisible();
 });
+
+it("mobile TopNavV2 exposes the view-only cue on its icon-only visibility badge with tap and dismiss", async () => {
+  mountHosted(`/a/${arts[0].id}`, true, undefined, [
+    handler({
+      access: "viewer",
+      can: guestCan,
+      capabilities: live,
+      space: eng,
+    }),
+  ]);
+  const mobileBar = await waitFor(() => {
+    const el = document.querySelector(
+      "[data-topnav-mobile]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  const mobileCue = await waitFor(() => {
+    const el = mobileBar.querySelector(
+      "[data-view-only-cue]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  expect(mobileCue.tagName).toBe("BUTTON");
+  expect(mobileCue).toBeVisible();
+  // Icon-only geometry on mobile: label stays sr-only, preserving accessible name.
+  expect(mobileCue).toHaveAccessibleName("Restricted");
+  expect(mobileCue.querySelector(".sr-only")?.textContent).toBe("Restricted");
+  const visibleClone = mobileCue.cloneNode(true) as HTMLElement;
+  for (const el of visibleClone.querySelectorAll(".sr-only")) el.remove();
+  expect(visibleClone.textContent?.trim() ?? "").toBe("");
+  fireEvent.click(mobileCue);
+  expect(
+    (
+      await screen.findAllByText(
+        "You can view this, but you can't change its data.",
+      )
+    )[0],
+  ).toBeInTheDocument();
+  // Tap again dismisses the tooltip.
+  fireEvent.click(mobileCue);
+  await waitFor(() =>
+    expect(
+      screen.queryAllByText(
+        "You can view this, but you can't change its data.",
+      ),
+    ).toHaveLength(0),
+  );
+  // Tap open, then blur dismisses.
+  fireEvent.click(mobileCue);
+  expect(
+    (
+      await screen.findAllByText(
+        "You can view this, but you can't change its data.",
+      )
+    )[0],
+  ).toBeInTheDocument();
+  fireEvent.blur(mobileCue);
+  await waitFor(() =>
+    expect(
+      screen.queryAllByText(
+        "You can view this, but you can't change its data.",
+      ),
+    ).toHaveLength(0),
+  );
+});
