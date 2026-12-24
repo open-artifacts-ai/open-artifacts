@@ -54,6 +54,7 @@ describe("runtime flag registry (#3947)", () => {
       "viewer.permission_requests",
       "app.command_palette",
       "app.stale_tab_reload",
+      "dashboard.auto_reload",
       "billing.referral_invites",
       "billing.grandfathered_pricing",
       "folders.project_links",
@@ -225,6 +226,13 @@ describe("runtime flag registry (#3947)", () => {
   });
   it("RuntimeFlagsSchema defaults billing.grandfathered_pricing to false when omitted (deploy skew)", () => {
     const { "billing.grandfathered_pricing": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+  it("RuntimeFlagsSchema defaults dashboard.auto_reload to false when omitted (deploy skew)", () => {
+    const { "dashboard.auto_reload": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,

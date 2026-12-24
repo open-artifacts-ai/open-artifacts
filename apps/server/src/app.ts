@@ -1,4 +1,9 @@
-import { AUTH, STALE_TAB_RELOAD_FLAG, workerPlanOf } from "@oa/shared";
+import {
+  AUTH,
+  DASHBOARD_AUTO_RELOAD_FLAG,
+  STALE_TAB_RELOAD_FLAG,
+  workerPlanOf,
+} from "@oa/shared";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { withBrokerProps } from "./auth/broker-transport.js";
@@ -230,13 +235,14 @@ export function createApp(
       await next();
       if (!c.var.user || c.res.status === 101) return;
       if (!c.env.QUONFIG_SDK_KEY && !c.env.FLAG_OVERRIDES) return;
-      const enabled =
-        c.var.staleTabReload ??
-        (
-          await cachedRuntimeFlags(c.env, c.var.user, {
-            only: [STALE_TAB_RELOAD_FLAG],
-          })
-        )[STALE_TAB_RELOAD_FLAG];
+      let enabled = c.var.staleTabReload;
+      if (enabled === undefined) {
+        const flags = await cachedRuntimeFlags(c.env, c.var.user, {
+          only: [STALE_TAB_RELOAD_FLAG, DASHBOARD_AUTO_RELOAD_FLAG],
+        });
+        enabled =
+          flags[STALE_TAB_RELOAD_FLAG] || flags[DASHBOARD_AUTO_RELOAD_FLAG];
+      }
       if (enabled) c.header("X-OA-Build", DASHBOARD_BUILD);
     }),
   );

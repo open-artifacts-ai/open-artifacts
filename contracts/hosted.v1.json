@@ -2889,6 +2889,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "dashboard.auto_reload": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "design.enabled": {
       "defaultEnabled": false,
       "tier": "beta"
