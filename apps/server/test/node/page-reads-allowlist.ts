@@ -207,7 +207,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [d29a20cc28a9] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [da6893a9a965] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {

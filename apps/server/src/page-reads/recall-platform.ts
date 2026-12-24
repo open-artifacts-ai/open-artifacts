@@ -36,7 +36,7 @@ export async function reconcileTenantRecall(
       (id) =>
         !id.startsWith(prefix) ||
         id.length > 64 ||
-        !/^(?:m|w):[a-zA-Z0-9_-]+$/.test(id.slice(prefix.length)),
+        !/^(?:l|m|w):[a-zA-Z0-9_-]+$/.test(id.slice(prefix.length)),
     )
   )
     throw new Error("Invalid recall inventory");

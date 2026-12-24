@@ -119,6 +119,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
+      "search.semantic_library": false,
     });
   });
 

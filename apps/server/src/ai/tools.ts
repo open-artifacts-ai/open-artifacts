@@ -26,6 +26,7 @@ import { memoryTargets } from "../mcp/memory-guard.js";
 import { toWireSchema } from "../mcp/wire-schema.js";
 import {
   authorizePage,
+  mintHostedAiJobCaller,
   type RequestCaller,
   readLiveDocText,
   recheck,
@@ -1017,15 +1018,25 @@ export async function executeHostedAiTool(
 
       case "search_artifacts": {
         const input = SearchArtifactsArgs.parse(rawArgs);
+        const fresh = await mintHostedAiJobCaller(ctx.env, ctx.user.id);
+        if (!fresh) throw new ApiError("unauthorized", "Login required");
         const result = await search(
           ctx.env,
-          ctx.caller,
+          fresh.caller,
           input.q,
           input.cursor,
           input.limit ?? 10,
           undefined,
           undefined,
-          { excludeMemory: true, maxBytes: 12_000 },
+          {
+            excludeMemory: true,
+            maxBytes: 12_000,
+            credential: {
+              kind: "assistant_read",
+              userId: fresh.user.id,
+              sessionEpoch: fresh.sessionEpoch,
+            },
+          },
         );
         return {
           ok: true,

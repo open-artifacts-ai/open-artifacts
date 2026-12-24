@@ -45,6 +45,8 @@ const READS: Record<string, string> = {
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
   "services/user-word-recall.ts: recallEnabled":
     "fail closed (#4992): hosted installs also require the semantic recall rollout flag before using either binding",
+  "services/library-search.ts: libraryDailyLimits":
+    "tightens (#5705): hosted installs cannot raise the Library's daily embedding budget above 3072",
   "services/user-word-recall.ts: dailyLimit":
     "tightens (#5311): hosted installs cannot raise the daily embedding budget above 512",
   "auth/config.ts: codesAvailable":

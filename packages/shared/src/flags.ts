@@ -105,6 +105,9 @@ import { z } from "zod";
  * Off by default (fail closed) until `/api/v1/directory/connect` is fixed.
  * `ai.byok`: a workspace's own model provider key (#5711), set by owners and
  * admins. Off, the `/api/v1/ai/byok` routes 404 (fail closed).
+ * `search.semantic_library`: Library search by meaning next to keywords (#5705).
+ * Off, no page is embedded, no vector is queried and search is keyword only
+ * (fail closed). It also needs the AI and RECALL_INDEX bindings.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -203,6 +206,8 @@ export const AI_MEMBER_CREDITS_FLAG = "ai.member_credits" as const;
 export const AI_BYOK_FLAG = "ai.byok" as const;
 /** Runtime flag key for OA Instance Config MCP with default @Assistant access (#5431). */
 export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
+/** Runtime flag key for Library search by meaning, fused with keywords (#5705). */
+export const SEMANTIC_LIBRARY_FLAG = "search.semantic_library" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -265,6 +270,7 @@ export const RUNTIME_FLAGS = [
   AI_BYOK_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
+  SEMANTIC_LIBRARY_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -346,6 +352,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_BYOK_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
+  [SEMANTIC_LIBRARY_FLAG]: false,
 };
 
 /**
@@ -415,6 +422,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_BYOK_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
+  [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -596,6 +604,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_BYOK_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
+  [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

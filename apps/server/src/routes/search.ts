@@ -1,7 +1,7 @@
 import { OwnerCandidateQuerySchema, R, SearchQuerySchema } from "@oa/shared";
 import { caller, interactiveSession } from "../auth/authz.js";
 import { ApiError } from "../http/errors.js";
-import { execCtx } from "../http/middleware.js";
+import { execCtx, restSearchCredential } from "../http/middleware.js";
 import { withPins } from "../services/pins.js";
 import { search, searchOwners } from "../services/search.js";
 import type { AppType } from "./index.js";
@@ -43,7 +43,11 @@ export function mountSearch(app: AppType): void {
       q.data.limit,
       q.data.spaceId,
       q.data.agentVia,
-      { ...q.data, excludeMemory: !interactiveSession(c) },
+      {
+        ...q.data,
+        excludeMemory: !interactiveSession(c),
+        credential: restSearchCredential(c),
+      },
     );
     // #3929: `pinned` and `pinnedAt` on each hit while library.pins is on.
     await withPins(c.env, who, page.items, execCtx(c));

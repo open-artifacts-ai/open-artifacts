@@ -21,6 +21,7 @@ import {
   drainRecallDeletes,
   embedMemoryPages,
   embedUserWords,
+  indexLibrary,
   reconcileUserWords,
   sweepSupersededInlineEditKeys,
 } from "./page-reads/index.js";
@@ -63,10 +64,13 @@ import { drainSharing } from "./services/xshare-out.js";
  * any pause from the previous stage before touching the index. */
 async function embedRecall(env: Env): Promise<void> {
   if (env.RECALL_INDEX) await drainRecallDeletes(env);
-  if (!(await recallEnabled(env))) return;
-  await reconcileUserWords(env);
-  await embedUserWords(env);
-  await embedMemoryPages(env);
+  if (await recallEnabled(env)) {
+    await reconcileUserWords(env);
+    await embedUserWords(env);
+    await embedMemoryPages(env);
+  }
+  // Library pages (#5705) last: their own flag, quota and pause.
+  await indexLibrary(env);
 }
 
 /**
