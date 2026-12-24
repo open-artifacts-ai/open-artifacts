@@ -6,6 +6,7 @@ import type { Env } from "../src/env.js";
 import app from "../src/index.js";
 
 const fetcher = app as unknown as Parameters<typeof api>[0];
+
 import {
   cleanupArtifactGraph,
   getArtifactBacklinks,
@@ -345,5 +346,303 @@ describe("Knowledge Graph Slice 1 (#5718)", () => {
     );
     expect(putOn.status).toBe(200);
     expect(await putOn.json()).toMatchObject({ enabled: true });
+  });
+
+  // ------------------------------------------------------- R2 security & bugs
+
+  it("blocks reserved folder: keys, enforces kind consistency, and keeps stored displayName", async () => {
+    const owner = await makeUser("kgr2a");
+    const other = await makeUser("kgr2b");
+    const a = await makeArtifact(owner.user, "Alpha");
+    const b = await makeArtifact(other.user, "Beta");
+
+    // Client-supplied folder: prefix is rejected.
+    await expect(
+      tagArtifactEntity(E, owner.caller, a.id, {
+        kind: "project",
+        canonicalKey: "folder:some-private-folder",
+        displayName: "Probe",
+        source: "explicit",
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    // Unknown prefix is rejected.
+    await expect(
+      tagArtifactEntity(E, owner.caller, a.id, {
+        kind: "project",
+        canonicalKey: "secret:xyz",
+        displayName: "Probe",
+        source: "explicit",
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    // First write establishes canonical kind & displayName.
+    const first = await tagArtifactEntity(E, owner.caller, a.id, {
+      kind: "company",
+      canonicalKey: "domain:stable.example",
+      displayName: "Stable Corp",
+      source: "explicit",
+    });
+    expect(first.displayName).toBe("Stable Corp");
+
+    // Second write by another user cannot overwrite displayName or change kind.
+    const second = await tagArtifactEntity(E, other.caller, b.id, {
+      kind: "company",
+      canonicalKey: "domain:stable.example",
+      displayName: "Poisoned Name",
+      source: "explicit",
+    });
+    expect(second.displayName).toBe("Stable Corp");
+
+    await expect(
+      tagArtifactEntity(E, other.caller, b.id, {
+        kind: "person",
+        canonicalKey: "domain:stable.example",
+        displayName: "Wrong Kind",
+        source: "explicit",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("refuses anonymous GET /entities on public artifacts and restricts suggested/dismissed to editors", async () => {
+    const owner = await makeUser("kgr2pub", "pubco.example");
+    const viewer = await makeUser("kgr2view", "reader.example");
+    const art = await makeArtifact(owner.user, "Public Doc");
+    const onEnv = kgEnv(true);
+
+    await E.DB.prepare(
+      "update artifacts set visibility = 'public' where id = ?",
+    )
+      .bind(art.id)
+      .run();
+    await putShare(E, owner.user, art.id, {
+      email: viewer.email,
+      role: "viewer",
+    });
+    await indexArtifactGraph(E, art.id, {
+      bodyText: "Contact ceo@pubco.example",
+    });
+    await tagArtifactEntity(E, owner.caller, art.id, {
+      kind: "company",
+      displayName: "Pending.example",
+      source: "capture_ai",
+    });
+    const dismissed = await tagArtifactEntity(E, owner.caller, art.id, {
+      kind: "company",
+      displayName: "Dismissed.example",
+      source: "capture_ai",
+    });
+    await reviewArtifactEntity(
+      E,
+      owner.caller,
+      art.id,
+      dismissed.entityId,
+      "dismissed",
+    );
+
+    // Anonymous caller MUST get 401 (no owner/commenter email PII leak!).
+    const anonRes = await api(
+      fetcher,
+      `/api/v1/artifacts/${art.id}/entities`,
+      null,
+      undefined,
+      onEnv,
+    );
+    expect(anonRes.status).toBe(401);
+
+    // Read-only viewer gets confirmed entities ONLY (never suggested/dismissed).
+    const viewerRes = await api(
+      fetcher,
+      `/api/v1/artifacts/${art.id}/entities?includeSuggested=true&includeDismissed=true`,
+      viewer.cookie,
+      undefined,
+      onEnv,
+    );
+    expect(viewerRes.status).toBe(200);
+    const viewerBody = (await viewerRes.json()) as {
+      entities: Array<{ status: string }>;
+    };
+    expect(viewerBody.entities.every((e) => e.status === "confirmed")).toBe(
+      true,
+    );
+
+    // Owner/editor sees confirmed + suggested + dismissed when requested.
+    const ownerRes = await api(
+      fetcher,
+      `/api/v1/artifacts/${art.id}/entities?includeSuggested=true&includeDismissed=true`,
+      owner.cookie,
+      undefined,
+      onEnv,
+    );
+    expect(ownerRes.status).toBe(200);
+    const ownerBody = (await ownerRes.json()) as {
+      entities: Array<{ status: string }>;
+    };
+    const statuses = new Set(ownerBody.entities.map((e) => e.status));
+    expect(statuses.has("suggested")).toBe(true);
+    expect(statuses.has("dismissed")).toBe(true);
+  });
+
+  it("hides comment backlinks, comment-derived entities, and lineage thread IDs when comments are disabled", async () => {
+    const owner = await makeUser("kgr2c1", "cmtowner.example");
+    const commenter = await makeUser("kgr2c2", "cmtguest.example");
+    const target = await makeArtifact(owner.user, "Target Page");
+    const source = await makeArtifact(owner.user, "Source With Comments");
+    await putShare(E, owner.user, target.id, {
+      email: commenter.email,
+      role: "editor",
+    });
+    await putShare(E, owner.user, source.id, {
+      email: commenter.email,
+      role: "editor",
+    });
+
+    await indexCommentGraph(E, {
+      artifactId: source.id,
+      threadId: "t-sec",
+      commentId: "c-sec",
+      body: `Mentions /a/${target.id} and secret@cmtdomain.example`,
+      authorEmail: commenter.email,
+      authorName: "Commenter",
+    });
+    await linkSupersedesDecision(E, owner.caller, source.id, {
+      targetArtifactId: target.id,
+      linkKind: "supersedes_decision",
+      sourceThreadId: "t-src",
+      sourceCommentId: "c-src",
+      targetThreadId: "t-dst",
+      targetCommentId: "c-dst",
+    });
+
+    // Disable comments on source artifact.
+    await E.DB.prepare("update artifacts set comments = 0 where id = ?")
+      .bind(source.id)
+      .run();
+
+    const bl = await getArtifactBacklinks(E, owner.caller, target.id);
+    expect(bl.backlinks.some((b) => b.linkKind === "comment_ref")).toBe(false);
+    // Lineage source comment/thread IDs must be scrubbed when source comments are disabled.
+    expect(bl.supersededBy[0]?.sourceThreadId).toBeNull();
+    expect(bl.supersededBy[0]?.sourceCommentId).toBeNull();
+    // Target still has comments enabled.
+    expect(bl.supersededBy[0]?.targetThreadId).toBe("t-dst");
+
+    const ents = await getArtifactEntities(E, owner.caller, source.id);
+    expect(
+      ents.entities.some((e) => e.canonicalKey === "domain:cmtdomain.example"),
+    ).toBe(false);
+  });
+
+  it("extracts HTML <a href> internal links, escapes LIKE %, avoids ACL shadowing, and handles % in entity refs", async () => {
+    const owner = await makeUser("kgr2html");
+    const other = await makeUser("kgr2shad");
+    const target = await makeArtifact(owner.user, "HTML Target");
+    const htmlPage = await makeArtifact(owner.user, "HTML Source");
+
+    // Raw HTML link extracted via linkText even when bodyText stripped tags.
+    await indexArtifactGraph(E, htmlPage.id, {
+      bodyText: "Click here",
+      linkText: `<p><a href="/a/${target.id}">Click here</a></p>`,
+    });
+    const bl = await getArtifactBacklinks(E, owner.caller, target.id);
+    expect(bl.backlinks.some((b) => b.sourceArtifactId === htmlPage.id)).toBe(
+      true,
+    );
+
+    // ACL shadowing: other user has a private entity with identical displayName.
+    const privArt = await makeArtifact(other.user, "Private");
+    await tagArtifactEntity(E, other.caller, privArt.id, {
+      kind: "company",
+      canonicalKey: "domain:private-shadow.example",
+      displayName: "Phoenix",
+      source: "explicit",
+    });
+    await tagArtifactEntity(E, owner.caller, target.id, {
+      kind: "company",
+      canonicalKey: "domain:readable-shadow.example",
+      displayName: "Phoenix",
+      source: "explicit",
+    });
+    const tl = await getEntityTimeline(E, owner.caller, "Phoenix");
+    expect(tl.entity.canonicalKey).toBe("domain:readable-shadow.example");
+    expect(tl.items[0]?.artifactId).toBe(target.id);
+
+    // LIKE escaping: searching q="%" must NOT match unrelated entities.
+    const pctList = await listEntities(E, owner.caller, { q: "%" });
+    expect(pctList.entities).toEqual([]);
+
+    // Malformed % in URL path param does not throw 500 (no double decodeURIComponent).
+    const onEnv = kgEnv(true);
+    const badPctRes = await api(
+      fetcher,
+      "/api/v1/entities/100%25/timeline",
+      owner.cookie,
+      undefined,
+      onEnv,
+    );
+    expect(badPctRes.status).toBe(404);
+  });
+
+  it("paginates listEntities with cursor, preserves manual rows on soft-delete cleanup, and denies restricted channel rules", async () => {
+    const owner = await makeUser("kgr2pg");
+    const art = await makeArtifact(owner.user, "Paged Source");
+    const oldArt = await makeArtifact(owner.user, "Paged Target");
+
+    await tagArtifactEntity(E, owner.caller, art.id, {
+      kind: "company",
+      canonicalKey: "domain:page1.example",
+      displayName: "Page 1",
+      source: "explicit",
+    });
+    await tagArtifactEntity(E, owner.caller, art.id, {
+      kind: "company",
+      canonicalKey: "domain:page2.example",
+      displayName: "Page 2",
+      source: "explicit",
+    });
+    const p1 = await listEntities(E, owner.caller, { limit: 1 });
+    expect(p1.entities).toHaveLength(1);
+    expect(p1.nextCursor).toBeTruthy();
+    const p2 = await listEntities(E, owner.caller, {
+      limit: 1,
+      cursor: p1.nextCursor ?? undefined,
+    });
+    expect(p2.entities).toHaveLength(1);
+    expect(p2.entities[0]?.id).not.toBe(p1.entities[0]?.id);
+
+    // preserveManual keeps supersedes_decision & explicit rows while dropping auto rows.
+    await indexArtifactGraph(E, art.id, { bodyText: `Links /a/${oldArt.id}` });
+    await linkSupersedesDecision(E, owner.caller, art.id, {
+      targetArtifactId: oldArt.id,
+      linkKind: "supersedes_decision",
+    });
+    await cleanupArtifactGraph(E, art.id, { preserveManual: true });
+    const keptLineage = await E.DB.prepare(
+      "select count(*) as n from artifact_links where source_artifact_id = ? and link_kind = 'supersedes_decision'",
+    )
+      .bind(art.id)
+      .first<{ n: number }>("n");
+    const droppedAuto = await E.DB.prepare(
+      "select count(*) as n from artifact_links where source_artifact_id = ? and link_kind = 'artifact_ref'",
+    )
+      .bind(art.id)
+      .first<{ n: number }>("n");
+    expect(keptLineage).toBe(1);
+    expect(droppedAuto).toBe(0);
+
+    // Restricted member cannot read or write channel rules.
+    const restricted = await makeUser("kgr2rest");
+    await E.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(restricted.user.id)
+      .run();
+    const onEnv = kgEnv(true);
+    const chRes = await api(
+      fetcher,
+      "/api/v1/graph/rules/channel/general",
+      restricted.cookie,
+      undefined,
+      onEnv,
+    );
+    expect(chRes.status).toBe(404);
   });
 });

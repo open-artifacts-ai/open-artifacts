@@ -862,6 +862,14 @@ export async function moveArtifactFolder(
     throw e;
   }
 
+  // #5718: refresh folder entity tag on move (zero DB queries when knowledge.graph is off).
+  {
+    const { maybeIndexArtifactGraph } = await import(
+      "../services/knowledge-graph.js"
+    );
+    await maybeIndexArtifactGraph(env, artifactId);
+  }
+
   return getSummary(env, who, artifactId);
 }
 

@@ -686,6 +686,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
   }),
   [`GET ${ARTS}/entities`]: art("view", {
+    ...signedIn,
     runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
   }),
   [`POST ${ARTS}/entities`]: art("publish", {

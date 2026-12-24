@@ -55,6 +55,7 @@ export async function indexPageVersion(
     .first<IndexRow>();
   if (!row || row.cv !== version) return;
   let body = "";
+  let linkText: string | undefined;
   const format = decodeVersionFormat(row);
   const pdf = format === "pdf";
   const files = JSON.parse(row.manifest) as ManifestEntry[];
@@ -140,7 +141,25 @@ export async function indexPageVersion(
             : undefined,
         )
       : null;
-    if (obj) body = await extractText(format, obj.body);
+    if (obj) {
+      // #5718: keep raw HTML for link extraction before stripping tags when knowledge.graph is on.
+      if (
+        format === "html" &&
+        ("FLAG_OVERRIDES" in env || "QUONFIG" in env || "ENVIRONMENT" in env)
+      ) {
+        const { knowledgeGraphEnabled } = await import(
+          "../services/knowledge-graph.js"
+        );
+        if (await knowledgeGraphEnabled(env as Env)) {
+          linkText = await obj.text();
+          body = await extractText(format, linkText);
+        } else {
+          body = await extractText(format, obj.body);
+        }
+      } else {
+        body = await extractText(format, obj.body);
+      }
+    }
   }
   const guard = [artifactId, version] as const;
   // page-read-ok: system FTS indexing job
@@ -178,6 +197,7 @@ export async function indexPageVersion(
     );
     await maybeIndexArtifactGraph(env as Env, artifactId, {
       bodyText: body,
+      linkText,
       version,
     });
   }

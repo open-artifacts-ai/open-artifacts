@@ -18,8 +18,9 @@ import {
   type Caller,
   capOfCaller,
   planOfMember,
+  suspendedMember,
 } from "../auth/authz.js";
-import { can, isGuestRole, orgCan } from "../auth/policy.js";
+import { can, capsReads, isGuestRole, orgCan } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
@@ -46,24 +47,24 @@ import { openFolder } from "./folder-access.js";
 const notFound = () => new ApiError("not_found", "Not found");
 
 /**
- * Evaluates the install-level `knowledge.graph` Quonfig flag. Fail closed:
- * returns `false` unless explicitly enabled. Zero DB queries when off.
+ * Evaluates the `knowledge.graph` Quonfig flag for `caller` (or anonymous for
+ * background hooks), requesting only that key. Fail closed: returns `false`
+ * unless explicitly enabled. Zero DB queries when off.
  */
 export async function knowledgeGraphEnabled(
   env: Env,
+  caller: Caller = { kind: "anonymous" },
   fresh = false,
 ): Promise<boolean> {
-  const flags = await runtimeFlags(
-    env,
-    flagUserOf({ kind: "anonymous" }),
-    undefined,
-    fresh ? { allowStale: false } : undefined,
-  );
+  const flags = await runtimeFlags(env, flagUserOf(caller), undefined, {
+    only: [KNOWLEDGE_GRAPH_FLAG],
+    ...(fresh ? { allowStale: false } : {}),
+  });
   return flags[KNOWLEDGE_GRAPH_FLAG] === true;
 }
 
-async function requireGraphEnabled(env: Env): Promise<void> {
-  if (!(await knowledgeGraphEnabled(env))) {
+async function requireGraphEnabled(env: Env, caller: Caller): Promise<void> {
+  if (!(await knowledgeGraphEnabled(env, caller))) {
     throw new ApiError(
       "not_found",
       "Knowledge graph is not enabled on this instance.",
@@ -77,7 +78,7 @@ export async function getBacklinks(
   artifactId: string,
   opts?: { limit?: number; cursor?: string },
 ): Promise<ArtifactBacklinksResponse> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorize(env, caller, artifactId, "view");
   return getArtifactBacklinksRaw(env, caller, artifactId, opts);
 }
@@ -88,7 +89,7 @@ export async function createSupersedesLink(
   sourceArtifactId: string,
   input: LinkArtifactInput,
 ): Promise<LineageLinkItem> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorize(env, caller, sourceArtifactId, "publish");
   return linkSupersedesDecisionRaw(env, caller, sourceArtifactId, input);
 }
@@ -99,7 +100,7 @@ export async function removeSupersedesLink(
   sourceArtifactId: string,
   targetArtifactId: string,
 ): Promise<void> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorize(env, caller, sourceArtifactId, "publish");
   await unlinkSupersedesDecisionRaw(
     env,
@@ -115,8 +116,29 @@ export async function getEntitiesForArtifact(
   artifactId: string,
   opts?: { includeSuggested?: boolean; includeDismissed?: boolean },
 ): Promise<ArtifactEntitiesResponse> {
-  await requireGraphEnabled(env);
-  return getArtifactEntitiesRaw(env, caller, artifactId, opts);
+  await requireGraphEnabled(env, caller);
+  await authorize(env, caller, artifactId, "view");
+  // Suggested/dismissed entity rows are editor-only; read-only viewers see confirmed only.
+  let canEdit = false;
+  if (opts?.includeSuggested || opts?.includeDismissed) {
+    try {
+      await authorize(env, caller, artifactId, "publish");
+      canEdit = true;
+    } catch (e) {
+      if (
+        e instanceof ApiError &&
+        (e.code === "forbidden" || e.code === "not_found")
+      ) {
+        canEdit = false;
+      } else {
+        throw e;
+      }
+    }
+  }
+  return getArtifactEntitiesRaw(env, caller, artifactId, {
+    includeSuggested: canEdit && !!opts?.includeSuggested,
+    includeDismissed: canEdit && !!opts?.includeDismissed,
+  });
 }
 
 export async function tagEntityOnArtifact(
@@ -125,7 +147,7 @@ export async function tagEntityOnArtifact(
   artifactId: string,
   input: TagEntityInput,
 ): Promise<ArtifactEntityItem> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorize(env, caller, artifactId, "publish");
   return tagArtifactEntityRaw(env, caller, artifactId, input);
 }
@@ -137,7 +159,7 @@ export async function reviewEntityOnArtifact(
   entityId: string,
   status: "confirmed" | "dismissed",
 ): Promise<ArtifactEntityItem> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorize(env, caller, artifactId, "publish");
   return reviewArtifactEntityRaw(env, caller, artifactId, entityId, status);
 }
@@ -148,7 +170,7 @@ export async function untagEntityOnArtifact(
   artifactId: string,
   entityId: string,
 ): Promise<void> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorize(env, caller, artifactId, "publish");
   await untagArtifactEntityRaw(env, caller, artifactId, entityId);
 }
@@ -158,7 +180,7 @@ export async function listGraphEntities(
   caller: Caller,
   opts?: { kind?: EntityKind; q?: string; limit?: number; cursor?: string },
 ): Promise<ListEntitiesResponse> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   return listEntitiesRaw(env, caller, opts);
 }
 
@@ -174,11 +196,11 @@ export async function readEntityTimeline(
     cursor?: string;
   },
 ): Promise<EntityTimelineResponse> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   return getEntityTimelineRaw(env, caller, entityRef, opts);
 }
 
-async function authorizeRuleScope(
+export async function authorizeRuleScope(
   env: Env,
   caller: Caller,
   scopeKind: KgAutoExtractScopeKind,
@@ -186,6 +208,8 @@ async function authorizeRuleScope(
   write: boolean,
 ): Promise<void> {
   if (caller.kind !== "user") throw notFound();
+  const suspended = suspendedMember(caller.user);
+  const cap = capOfCaller(caller);
   if (scopeKind === "folder") {
     const access = await openFolder(env, caller, scopeId, {
       excludeMemory: true,
@@ -193,28 +217,28 @@ async function authorizeRuleScope(
     if (
       write &&
       !can(access.level, "publish", {
-        cap: capOfCaller(caller),
+        cap,
         personal: access.personal,
         anonymous: false,
         dataWriters: "viewers",
         plan: planOfMember(caller.user)?.lock?.mode ?? null,
-        suspended: false,
+        suspended,
       })
     ) {
       throw new ApiError("forbidden", "You need edit access to this folder.");
     }
     return;
   }
-  // Channel scope rules are workspace-member readable, admin/owner writable.
-  if (isGuestRole(caller.user.role)) throw notFound();
+  // Channel scope rules are non-guest, non-read-capped member readable; admin/owner writable.
+  if (isGuestRole(caller.user.role) || capsReads(cap)) throw notFound();
   if (
     write &&
-    !orgCan(caller.user, "settings.manage", { cap: capOfCaller(caller) })
+    !orgCan(caller.user, "settings.manage", {
+      cap,
+      suspended,
+    })
   ) {
-    throw new ApiError(
-      "forbidden",
-      "Only workspace owners or admins can change channel rules.",
-    );
+    throw notFound();
   }
 }
 
@@ -224,7 +248,7 @@ export async function readAutoExtractRule(
   scopeKind: KgAutoExtractScopeKind,
   scopeId: string,
 ): Promise<KgAutoExtractRule> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorizeRuleScope(env, caller, scopeKind, scopeId, false);
   return getKgAutoExtractRuleRaw(env, scopeKind, scopeId);
 }
@@ -236,7 +260,7 @@ export async function updateAutoExtractRule(
   scopeId: string,
   enabled: boolean,
 ): Promise<KgAutoExtractRule> {
-  await requireGraphEnabled(env);
+  await requireGraphEnabled(env, caller);
   await authorizeRuleScope(env, caller, scopeKind, scopeId, true);
   return setKgAutoExtractRuleRaw(env, caller, scopeKind, scopeId, enabled);
 }
@@ -250,7 +274,7 @@ export async function updateAutoExtractRule(
 export async function maybeIndexArtifactGraph(
   env: Env,
   artifactId: string,
-  opts?: { bodyText?: string; version?: number },
+  opts?: { bodyText?: string; linkText?: string; version?: number },
 ): Promise<void> {
   try {
     if (!(await knowledgeGraphEnabled(env))) return;
@@ -321,14 +345,19 @@ export async function maybeRemoveCommentGraph(
   }
 }
 
-/** Safely cleans up an artifact's graph rows on trash/archive when `knowledge.graph` is ON. */
+/**
+ * Safely cleans up an artifact's graph rows on trash/archive when `knowledge.graph` is ON.
+ * Pass `preserveManual: true` on soft-delete/archive to keep human lineage, explicit,
+ * and dismissed rows intact for restore/unarchive.
+ */
 export async function maybeCleanupArtifactGraph(
   env: Env,
   artifactId: string,
+  opts?: { preserveManual?: boolean },
 ): Promise<void> {
   try {
     if (!(await knowledgeGraphEnabled(env))) return;
-    await cleanupArtifactGraphRaw(env, artifactId);
+    await cleanupArtifactGraphRaw(env, artifactId, opts);
   } catch (e) {
     logError("kg_cleanup_artifact_failed", e, { artifactId });
   }

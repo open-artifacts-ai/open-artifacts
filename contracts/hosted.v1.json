@@ -1142,7 +1142,8 @@
       "auth": "artifact",
       "runtimeFlags": [
         "knowledge.graph"
-      ]
+      ],
+      "signedIn": true
     },
     "GET /api/v1/artifacts/:id/events": {
       "action": "events",
@@ -3138,8 +3139,7 @@
       "auth": "artifact"
     },
     "get_backlinks": {
-      "action": "view",
-      "auth": "artifact",
+      "auth": "user",
       "runtimeFlags": [
         "knowledge.graph"
       ]
@@ -3308,8 +3308,7 @@
       "auth": "user"
     },
     "tag_entity": {
-      "action": "publish",
-      "auth": "artifact",
+      "auth": "user",
       "runtimeFlags": [
         "knowledge.graph"
       ]

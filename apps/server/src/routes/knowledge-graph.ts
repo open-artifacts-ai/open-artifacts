@@ -15,6 +15,7 @@ import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
 import {
+  authorizeRuleScope,
   createSupersedesLink,
   getBacklinks,
   getEntitiesForArtifact,
@@ -152,7 +153,7 @@ export function mountKnowledgeGraph(app: AppType): void {
       }
     }
     return c.json(
-      await readEntityTimeline(c.env, caller(c), decodeURIComponent(ref), {
+      await readEntityTimeline(c.env, caller(c), ref, {
         kinds,
         since: c.req.query("since") || undefined,
         before: c.req.query("before") || undefined,
@@ -186,6 +187,8 @@ export function mountKnowledgeGraph(app: AppType): void {
     const scopeId = c.req.param("scopeId");
     if (!scopeId || scopeId.length > 128)
       throw new ApiError("not_found", "Not found");
+    // Authorize before parsing body so unauthorized callers always receive 404 (no body validation oracle).
+    await authorizeRuleScope(c.env, caller(c), kindParsed.data, scopeId, true);
     const input = await cappedJson(
       c,
       SetKgAutoExtractRuleInputSchema,

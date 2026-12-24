@@ -4,6 +4,7 @@
 import {
   AttachArtifactInputSchema,
   HostedAiDraftInputSchema,
+  LinkArtifactInputSchema,
   PlaceAskBodySchema,
   PublishInputSchema,
   SitePutSchema,
@@ -23,6 +24,7 @@ import ai from "../src/routes/ai.ts?raw";
 import artifacts from "../src/routes/artifacts.ts?raw";
 import attachments from "../src/routes/attachments.ts?raw";
 import comments from "../src/routes/comments.ts?raw";
+import knowledgeGraph from "../src/routes/knowledge-graph.ts?raw";
 import sites from "../src/routes/sites.ts?raw";
 import uploads from "../src/routes/uploads.ts?raw";
 
@@ -265,6 +267,7 @@ const BODY_SCHEMAS: Record<string, Z> = {
   "POST /api/v1/artifacts": PublishInputSchema,
   "POST /api/v1/design": schemaOf("design_create"),
   "POST /api/v1/artifacts/:id/attachments": AttachArtifactInputSchema,
+  "POST /api/v1/artifacts/:id/links": LinkArtifactInputSchema,
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
   "PUT /api/v1/sites/:host": SitePutSchema,
@@ -316,6 +319,7 @@ describe("memory guard route classification (#1218)", () => {
       "POST /api/v1/artifacts": artifacts,
       "POST /api/v1/design": artifacts,
       "POST /api/v1/artifacts/:id/attachments": attachments,
+      "POST /api/v1/artifacts/:id/links": knowledgeGraph,
       "PUT /api/v1/artifacts/:id/ask-slots/:key": comments,
       "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
         comments,

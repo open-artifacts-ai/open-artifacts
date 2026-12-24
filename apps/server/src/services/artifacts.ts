@@ -1903,7 +1903,10 @@ export async function patch(
       const { maybeCleanupArtifactGraph } = await import(
         "./knowledge-graph.js"
       );
-      await maybeCleanupArtifactGraph(env, id);
+      await maybeCleanupArtifactGraph(env, id, { preserveManual: true });
+    } else if (p.archived === false) {
+      const { maybeIndexArtifactGraph } = await import("./knowledge-graph.js");
+      await maybeIndexArtifactGraph(env, id);
     }
   }
   if (
@@ -2217,7 +2220,7 @@ export async function softDelete(
   if (res[0]?.meta.changes) opts.decision?.onTrash?.(now);
   if (res[0]?.meta.changes) {
     const { maybeCleanupArtifactGraph } = await import("./knowledge-graph.js");
-    await maybeCleanupArtifactGraph(env, id);
+    await maybeCleanupArtifactGraph(env, id, { preserveManual: true });
   }
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id, env);

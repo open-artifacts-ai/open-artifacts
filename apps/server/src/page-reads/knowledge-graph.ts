@@ -53,6 +53,14 @@ const MAX_LIMIT = 100;
 const MAX_AUTO_LINKS_PER_SOURCE = 200;
 const MAX_AUTO_ENTITIES_PER_ARTIFACT = 100;
 
+/** Prefixes allowed on client-supplied canonicalKey values (`folder:` is strictly server-owned). */
+const ALLOWED_CLIENT_KEY_PREFIXES = new Set([
+  "domain:",
+  "project:",
+  "email:",
+  "name:",
+]);
+
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 const clampLimit = (limit?: number): number => {
@@ -60,9 +68,12 @@ const clampLimit = (limit?: number): number => {
   return Math.max(1, Math.min(MAX_LIMIT, Math.trunc(limit)));
 };
 
+/** Escapes SQLite LIKE metacharacters (`\`, `%`, `_`) for use with `ESCAPE '\'`. */
+const escapeLike = (s: string): string => s.replace(/[\\%_]/g, "\\$&");
+
 const notFound = () => new ApiError("not_found", "Not found");
 
-/** Encodes a simple (timestamp, id) cursor as base64url. */
+/** Encodes a simple (timestamp, key) cursor as base64url. */
 function encodeCursor(at: number, id: string): string {
   return btoa(`${at}:${id}`)
     .replace(/\+/g, "-")
@@ -87,6 +98,13 @@ function decodeCursor(cursor?: string): { at: number; id: string } | null {
 }
 
 /**
+ * Gate for comment-derived entities (`source = 'auto_commenter'`):
+ * hidden whenever artifact comments are disabled or caller cannot read comments.
+ */
+const commentEntityGateSql = (c: Caller): SQL =>
+  sql`(${artifactEntities.source} <> 'auto_commenter' or (${artifacts.comments} = 1 and ${commentsReadableSql(c)}))`;
+
+/**
  * Verifies the target artifact is live, unarchived, non-sealed, and readable by `c`.
  * Returns null if missing, trashed, archived, sealed, or unreadable (fail closed).
  */
@@ -99,6 +117,8 @@ async function readableLiveGraphArtifact(
   folderId: string | null;
   spaceId: string | null;
   ownerId: string;
+  commentsEnabled: boolean;
+  commentsReadable: boolean;
 } | null> {
   const [row] = await pageDb(env)
     .select({
@@ -106,6 +126,11 @@ async function readableLiveGraphArtifact(
       folderId: artifacts.folderId,
       spaceId: artifacts.spaceId,
       ownerId: artifacts.ownerId,
+      comments: artifacts.comments,
+      commentsOk:
+        sql<number>`case when ${commentsReadableSql(c)} then 1 else 0 end`.as(
+          "comments_ok",
+        ),
     })
     .from(artifacts)
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
@@ -120,11 +145,27 @@ async function readableLiveGraphArtifact(
       ),
     )
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  return {
+    id: row.id,
+    folderId: row.folderId,
+    spaceId: row.spaceId,
+    ownerId: row.ownerId,
+    commentsEnabled: row.comments === 1,
+    commentsReadable: row.comments === 1 && row.commentsOk === 1,
+  };
 }
 
+type StoredEntity = {
+  id: string;
+  kind: EntityKind;
+  canonicalKey: string;
+  displayName: string;
+};
+
 /**
- * Upserts a canonical entity by `canonical_key` and returns its `id`.
+ * Upserts a canonical entity by `canonical_key` and returns the STORED row.
+ * Rejects kind mismatches on conflict and never overwrites existing display_name.
  */
 async function ensureEntity(
   env: Env,
@@ -134,14 +175,20 @@ async function ensureEntity(
     displayName: string;
     now: number;
   },
-): Promise<string> {
+): Promise<StoredEntity> {
   const existing = await env.DB.prepare(
-    "select id, display_name from entities where canonical_key = ?1",
+    "select id, kind, canonical_key as canonicalKey, display_name as displayName from entities where canonical_key = ?1",
   )
     .bind(input.canonicalKey)
-    .first<{ id: string; display_name: string }>();
+    .first<StoredEntity>();
   if (existing) {
-    return existing.id;
+    if (existing.kind !== input.kind) {
+      throw new ApiError(
+        "conflict",
+        `Entity key ${input.canonicalKey} already exists with kind '${existing.kind}'.`,
+      );
+    }
+    return existing;
   }
   const id = newId();
   await env.DB.prepare(
@@ -152,12 +199,18 @@ async function ensureEntity(
     .bind(id, input.kind, input.canonicalKey, input.displayName, input.now)
     .run();
   const row = await env.DB.prepare(
-    "select id from entities where canonical_key = ?1",
+    "select id, kind, canonical_key as canonicalKey, display_name as displayName from entities where canonical_key = ?1",
   )
     .bind(input.canonicalKey)
-    .first<{ id: string }>();
+    .first<StoredEntity>();
   if (!row) throw new Error("Failed to upsert entity");
-  return row.id;
+  if (row.kind !== input.kind) {
+    throw new ApiError(
+      "conflict",
+      `Entity key ${input.canonicalKey} already exists with kind '${row.kind}'.`,
+    );
+  }
+  return row;
 }
 
 /**
@@ -221,13 +274,30 @@ async function filterValidGraphTargets(
 }
 
 /**
- * Removes all graph rows for an artifact (outgoing links, incoming links, and
- * entity links). Used on trash, archive, and sealed-folder moves.
+ * Removes graph rows for an artifact.
+ * When `opts.preserveManual` is true (trash/archive), keeps manual
+ * `supersedes_decision`, `explicit`, and `dismissed` rows so restore/unarchive
+ * never loses human decisions (all read queries still filter `deleted_at is null`
+ * and `archived = 0`). Hard deletes and sealed-folder moves wipe everything.
  */
 export async function cleanupArtifactGraph(
   env: Pick<Env, "DB">,
   artifactId: string,
+  opts?: { preserveManual?: boolean },
 ): Promise<void> {
+  if (opts?.preserveManual) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `delete from artifact_links
+         where source_artifact_id = ?1 and link_kind <> 'supersedes_decision'`,
+      ).bind(artifactId),
+      env.DB.prepare(
+        `delete from artifact_entities
+         where artifact_id = ?1 and status <> 'dismissed' and source <> 'explicit'`,
+      ).bind(artifactId),
+    ]);
+    return;
+  }
   await env.DB.batch([
     env.DB.prepare(
       "delete from artifact_links where source_artifact_id = ?1 or target_artifact_id = ?1",
@@ -258,11 +328,19 @@ export async function removeCommentGraph(
  * deterministic entities (owner, non-consumer email domains, folder, v1 bus
  * project namespace, and mentioned exact email addresses/domains) for a live,
  * non-archived, non-sealed artifact. Zero LLM calls.
+ *
+ * Pass `opts.linkText` (e.g., raw HTML before tag stripping) so `<a href="/a/...">`
+ * links are preserved during extraction.
  */
 export async function indexArtifactGraph(
   env: Env,
   artifactId: string,
-  opts?: { bodyText?: string; version?: number; now?: number },
+  opts?: {
+    bodyText?: string;
+    linkText?: string;
+    version?: number;
+    now?: number;
+  },
 ): Promise<void> {
   const now = opts?.now ?? Date.now();
   const [art] = await pageDb(env)
@@ -284,18 +362,27 @@ export async function indexArtifactGraph(
     .where(eq(artifacts.id, artifactId))
     .limit(1);
 
-  if (!art || art.deletedAt !== null || art.archived !== 0 || art.sealed) {
+  if (!art || art.sealed) {
+    // Missing or moved into a sealed Memory folder: wipe all graph rows.
     await cleanupArtifactGraph(env, artifactId);
     return;
   }
+  if (art.deletedAt !== null || art.archived !== 0) {
+    // Soft-deleted or archived: prune auto rows, preserve manual lineage/explicit/dismissed.
+    await cleanupArtifactGraph(env, artifactId, { preserveManual: true });
+    return;
+  }
 
-  // 1. Extract and sync `artifact_ref` links (body + title + description).
+  // 1. Extract and sync `artifact_ref` links (title + description + raw linkText + bodyText).
   const combined = [
     art.title,
     art.description ?? "",
     opts?.bodyText ?? "",
   ].join("\n");
-  const extractedLinks = extractInternalLinks(combined);
+  const linkSource = opts?.linkText
+    ? `${art.title}\n${art.description ?? ""}\n${opts.linkText}`
+    : combined;
+  const extractedLinks = extractInternalLinks(linkSource);
   const slugTargets = await resolveSlugRefs(env, extractedLinks.slugRefs);
   const validTargets = await filterValidGraphTargets(
     env,
@@ -390,7 +477,8 @@ export async function indexArtifactGraph(
     }
   }
 
-  // Folder -> project entity (non-sealed live folder only).
+  // Folder -> project entity (non-sealed live folder only). Prune stale `auto_folder` rows on move.
+  let activeFolderKey: string | null = null;
   if (art.folderId) {
     const [folderRow] = await pageDb(env)
       .select({ id: folders.id, name: folders.name, kind: folders.kind })
@@ -398,15 +486,23 @@ export async function indexArtifactGraph(
       .where(and(eq(folders.id, art.folderId), isNull(folders.deletedAt)))
       .limit(1);
     if (folderRow && folderRow.kind === "normal") {
+      activeFolderKey = `folder:${folderRow.id}`;
       pushEntity({
         kind: "project",
-        canonicalKey: `folder:${folderRow.id}`,
+        canonicalKey: activeFolderKey,
         displayName: folderRow.name,
         source: "auto_folder",
         evidence: folderRow.name,
       });
     }
   }
+  await env.DB.prepare(
+    `delete from artifact_entities
+     where artifact_id = ?1 and source = 'auto_folder' and status = 'confirmed'
+       and entity_id not in (select id from entities where canonical_key = ?2)`,
+  )
+    .bind(artifactId, activeFolderKey ?? "")
+    .run();
 
   // Proven v1 bus namespace -> project entity.
   const v1Row = await env.DB.prepare(
@@ -417,7 +513,7 @@ export async function indexArtifactGraph(
   )
     .bind(artifactId)
     .first<{ ns: string | null }>();
-  if (v1Row?.ns && v1Row.ns.trim()) {
+  if (v1Row?.ns?.trim()) {
     const ns = v1Row.ns.trim().toLowerCase();
     pushEntity({
       kind: "project",
@@ -451,7 +547,7 @@ export async function indexArtifactGraph(
 
   // Insert deterministic entities without ever clobbering user-dismissed or explicit rows.
   for (const ent of autoEntities) {
-    const entityId = await ensureEntity(env, {
+    const stored = await ensureEntity(env, {
       kind: ent.kind,
       canonicalKey: ent.canonicalKey,
       displayName: ent.displayName,
@@ -462,14 +558,16 @@ export async function indexArtifactGraph(
        values (?1, ?2, ?3, 'confirmed', 1.0, ?4, null, null, null, ?5, ?5)
        on conflict(artifact_id, entity_id) do nothing`,
     )
-      .bind(artifactId, entityId, ent.source, ent.evidence, now)
+      .bind(artifactId, stored.id, ent.source, ent.evidence, now)
       .run();
   }
 }
 
 /**
  * Extracts internal artifact links (`comment_ref`) and commenter person/domain
- * entities from a saved or edited comment. No-op for trashed/archived/sealed artifacts.
+ * entities from a saved or edited comment. Both commenter person AND comment-extracted
+ * domains use `source = 'auto_commenter'` so read queries gate them identically
+ * on `artifacts.comments = 1 and commentsReadableSql(c)`.
  */
 export async function indexCommentGraph(
   env: Env,
@@ -530,7 +628,7 @@ export async function indexCommentGraph(
   }
   await env.DB.batch(stmts);
 
-  // Commenter person + non-consumer domain company.
+  // Commenter person + non-consumer domain company (all tagged `auto_commenter`).
   const emails = extractEmails(input.body);
   const commenterEmail = input.authorEmail
     ? normalizeEmail(input.authorEmail)
@@ -538,7 +636,7 @@ export async function indexCommentGraph(
   if (commenterEmail && !isSyntheticEmail(commenterEmail)) {
     const commenterDisplay =
       input.authorName?.trim() || displayNameFromEmail(commenterEmail);
-    const personId = await ensureEntity(env, {
+    const person = await ensureEntity(env, {
       kind: "person",
       canonicalKey: `email:${commenterEmail}`,
       displayName: commenterDisplay,
@@ -549,11 +647,11 @@ export async function indexCommentGraph(
        values (?1, ?2, 'auto_commenter', 'confirmed', 1.0, ?3, null, null, null, ?4, ?4)
        on conflict(artifact_id, entity_id) do nothing`,
     )
-      .bind(input.artifactId, personId, commenterEmail, now)
+      .bind(input.artifactId, person.id, commenterEmail, now)
       .run();
     const commenterDomain = extractEmailDomain(commenterEmail);
     if (commenterDomain) {
-      const domainId = await ensureEntity(env, {
+      const dom = await ensureEntity(env, {
         kind: "company",
         canonicalKey: `domain:${commenterDomain}`,
         displayName: commenterDomain,
@@ -561,10 +659,10 @@ export async function indexCommentGraph(
       });
       await env.DB.prepare(
         `insert into artifact_entities (artifact_id, entity_id, source, status, confidence, evidence, created_by, reviewed_by, reviewed_at, created_at, updated_at)
-         values (?1, ?2, 'auto_domain', 'confirmed', 1.0, ?3, null, null, null, ?4, ?4)
+         values (?1, ?2, 'auto_commenter', 'confirmed', 1.0, ?3, null, null, null, ?4, ?4)
          on conflict(artifact_id, entity_id) do nothing`,
       )
-        .bind(input.artifactId, domainId, commenterEmail, now)
+        .bind(input.artifactId, dom.id, commenterEmail, now)
         .run();
     }
   }
@@ -572,7 +670,7 @@ export async function indexCommentGraph(
   for (const email of emails) {
     const domain = extractEmailDomain(email);
     if (!domain) continue;
-    const domainId = await ensureEntity(env, {
+    const dom = await ensureEntity(env, {
       kind: "company",
       canonicalKey: `domain:${domain}`,
       displayName: domain,
@@ -580,10 +678,10 @@ export async function indexCommentGraph(
     });
     await env.DB.prepare(
       `insert into artifact_entities (artifact_id, entity_id, source, status, confidence, evidence, created_by, reviewed_by, reviewed_at, created_at, updated_at)
-       values (?1, ?2, 'auto_domain', 'confirmed', 1.0, ?3, null, null, null, ?4, ?4)
+       values (?1, ?2, 'auto_commenter', 'confirmed', 1.0, ?3, null, null, null, ?4, ?4)
        on conflict(artifact_id, entity_id) do nothing`,
     )
-      .bind(input.artifactId, domainId, email, now)
+      .bind(input.artifactId, dom.id, email, now)
       .run();
   }
 }
@@ -591,8 +689,8 @@ export async function indexCommentGraph(
 /**
  * Returns strictly ACL-filtered backlinks and bidirectional decision lineage
  * (`supersedes` / `supersededBy`) for `artifactId`.
- * A caller who cannot read a source or target artifact never sees its ID,
- * title, or count. Sealed Memory artifacts are always excluded.
+ * Enforces `artifacts.comments = 1 and commentsReadableSql(c)` for comment refs
+ * and scrubs thread/comment IDs on lineage links when comments are not readable.
  */
 export async function getArtifactBacklinks(
   env: Env,
@@ -606,7 +704,7 @@ export async function getArtifactBacklinks(
   const limit = clampLimit(opts?.limit);
   const after = decodeCursor(opts?.cursor);
 
-  const commentGate = sql`(${artifactLinks.linkKind} <> 'comment_ref' or ${commentsReadableSql(c)})`;
+  const commentGate = sql`(${artifactLinks.linkKind} <> 'comment_ref' or (${artifacts.comments} = 1 and ${commentsReadableSql(c)}))`;
 
   // Total count computed strictly over caller-readable, non-sealed, live rows.
   const [countRow] = await pageDb(env)
@@ -689,6 +787,8 @@ export async function getArtifactBacklinks(
   const nextCursor =
     hasMore && last ? encodeCursor(last.updatedAt, last.id) : null;
 
+  const commentsOkExpr = sql<number>`case when ${artifacts.comments} = 1 and ${commentsReadableSql(c)} then 1 else 0 end`;
+
   // Outgoing supersedes links (caller-readable live non-sealed targets only).
   const supersedesRows = await pageDb(env)
     .select({
@@ -703,6 +803,7 @@ export async function getArtifactBacklinks(
       sourceCommentId: artifactLinks.sourceCommentId,
       targetThreadId: artifactLinks.targetThreadId,
       targetCommentId: artifactLinks.targetCommentId,
+      peerCommentsOk: commentsOkExpr.as("peer_comments_ok"),
       createdAt: artifactLinks.createdAt,
     })
     .from(artifactLinks)
@@ -736,6 +837,7 @@ export async function getArtifactBacklinks(
       sourceCommentId: artifactLinks.sourceCommentId,
       targetThreadId: artifactLinks.targetThreadId,
       targetCommentId: artifactLinks.targetCommentId,
+      peerCommentsOk: commentsOkExpr.as("peer_comments_ok"),
       createdAt: artifactLinks.createdAt,
     })
     .from(artifactLinks)
@@ -758,18 +860,28 @@ export async function getArtifactBacklinks(
   const toLineage = (
     r: (typeof supersedesRows)[number],
     direction: LineageLinkItem["direction"],
-  ): LineageLinkItem => ({
-    id: r.id,
-    artifactId: r.artifactId,
-    title: r.title,
-    format: apiFormat(r.format, r.doc, r.nativeDesign, r.slides),
-    direction,
-    sourceThreadId: r.sourceThreadId,
-    sourceCommentId: r.sourceCommentId,
-    targetThreadId: r.targetThreadId,
-    targetCommentId: r.targetCommentId,
-    createdAt: iso(r.createdAt),
-  });
+  ): LineageLinkItem => {
+    const srcOk =
+      direction === "supersedes"
+        ? host.commentsReadable
+        : r.peerCommentsOk === 1;
+    const dstOk =
+      direction === "supersedes"
+        ? r.peerCommentsOk === 1
+        : host.commentsReadable;
+    return {
+      id: r.id,
+      artifactId: r.artifactId,
+      title: r.title,
+      format: apiFormat(r.format, r.doc, r.nativeDesign, r.slides),
+      direction,
+      sourceThreadId: srcOk ? r.sourceThreadId : null,
+      sourceCommentId: srcOk ? r.sourceCommentId : null,
+      targetThreadId: dstOk ? r.targetThreadId : null,
+      targetCommentId: dstOk ? r.targetCommentId : null,
+      createdAt: iso(r.createdAt),
+    };
+  };
 
   return {
     artifactId,
@@ -784,7 +896,7 @@ export async function getArtifactBacklinks(
 /**
  * Creates an explicit `supersedes_decision` link from `sourceArtifactId` to
  * `targetArtifactId`. Both must be live, non-archived, non-sealed, and readable
- * by `c` (route gate already enforces edit on `sourceArtifactId`).
+ * by `c` (service also enforces edit on `sourceArtifactId`).
  */
 export async function linkSupersedesDecision(
   env: Env,
@@ -874,10 +986,10 @@ export async function linkSupersedesDecision(
     title: row.title,
     format: apiFormat(row.format, row.doc, row.nativeDesign, row.slides),
     direction: "supersedes",
-    sourceThreadId: row.sourceThreadId,
-    sourceCommentId: row.sourceCommentId,
-    targetThreadId: row.targetThreadId,
-    targetCommentId: row.targetCommentId,
+    sourceThreadId: source.commentsReadable ? row.sourceThreadId : null,
+    sourceCommentId: source.commentsReadable ? row.sourceCommentId : null,
+    targetThreadId: target.commentsReadable ? row.targetThreadId : null,
+    targetCommentId: target.commentsReadable ? row.targetCommentId : null,
     createdAt: iso(row.createdAt),
   };
 }
@@ -900,7 +1012,11 @@ export async function unlinkSupersedesDecision(
   return (res.meta.changes ?? 0) > 0;
 }
 
-/** Lists confirmed (and optionally suggested/dismissed) entities on one artifact. */
+/**
+ * Lists confirmed (and, ONLY for callers with edit access, suggested/dismissed)
+ * entities on one artifact. Comment-derived entities are gated on
+ * `artifacts.comments = 1 and commentsReadableSql(c)`.
+ */
 export async function getArtifactEntities(
   env: Env,
   c: Caller,
@@ -911,7 +1027,7 @@ export async function getArtifactEntities(
   if (!host) throw notFound();
 
   const statuses: EntityStatus[] = ["confirmed"];
-  if (opts?.includeSuggested !== false) statuses.push("suggested");
+  if (opts?.includeSuggested) statuses.push("suggested");
   if (opts?.includeDismissed) statuses.push("dismissed");
 
   const rows = await pageDb(env)
@@ -933,6 +1049,9 @@ export async function getArtifactEntities(
       and(
         eq(artifactEntities.artifactId, artifactId),
         inArray(artifactEntities.status, statuses),
+        host.commentsReadable
+          ? undefined
+          : sql`${artifactEntities.source} <> 'auto_commenter'`,
       ),
     )
     .orderBy(desc(artifactEntities.updatedAt), entities.displayName);
@@ -955,8 +1074,9 @@ export async function getArtifactEntities(
 
 /**
  * Tags an artifact with a canonical entity.
- * `source: "capture_ai"` defaults to `status: "suggested"` (pending human review,
- * matching Leo's `reviewed_opt_in` decision); `source: "explicit"` defaults to `"confirmed"`.
+ * Rejects reserved server-owned canonical key prefixes (`folder:`, etc.) to
+ * prevent cross-user folder existence/name oracles. Returns the stored entity's
+ * canonical `kind`/`displayName` (never echoes overridden input).
  */
 export async function tagArtifactEntity(
   env: Env,
@@ -967,12 +1087,30 @@ export async function tagArtifactEntity(
   const host = await readableLiveGraphArtifact(env, c, artifactId);
   if (!host) throw notFound();
 
+  const rawExplicitKey = input.canonicalKey?.trim().toLowerCase();
+  if (rawExplicitKey?.includes(":")) {
+    const colon = rawExplicitKey.indexOf(":");
+    const prefix = rawExplicitKey.slice(0, colon + 1);
+    if (!ALLOWED_CLIENT_KEY_PREFIXES.has(prefix)) {
+      throw new ApiError(
+        "bad_request",
+        `Reserved or unsupported canonical key prefix: ${prefix}`,
+      );
+    }
+  }
+
   const now = Date.now();
   const key = canonicalEntityKey(input.kind, {
     explicitKey: input.canonicalKey,
     displayName: input.displayName,
   });
-  const entityId = await ensureEntity(env, {
+  if (key.startsWith("folder:")) {
+    throw new ApiError(
+      "bad_request",
+      "Folder entities are managed automatically and cannot be tagged manually.",
+    );
+  }
+  const stored = await ensureEntity(env, {
     kind: input.kind,
     canonicalKey: key,
     displayName: input.displayName,
@@ -1000,7 +1138,7 @@ export async function tagArtifactEntity(
   )
     .bind(
       artifactId,
-      entityId,
+      stored.id,
       input.source,
       status,
       confidence,
@@ -1013,10 +1151,10 @@ export async function tagArtifactEntity(
     .run();
 
   return {
-    entityId,
-    kind: input.kind,
-    canonicalKey: key,
-    displayName: input.displayName,
+    entityId: stored.id,
+    kind: stored.kind,
+    canonicalKey: stored.canonicalKey,
+    displayName: stored.displayName,
     source: input.source,
     status,
     confidence,
@@ -1105,9 +1243,8 @@ export async function untagArtifactEntity(
 
 /**
  * Lists canonical entities that have at least one caller-readable, live,
- * non-archived, non-sealed, confirmed artifact link.
- * Zero metadata leakage: entities that appear only on unreadable or sealed
- * pages are completely omitted, and `artifactCount` counts only readable pages.
+ * non-archived, non-sealed, confirmed artifact link (with comment-entity gate).
+ * Escapes LIKE metacharacters and applies cursor pagination in SQL.
  */
 export async function listEntities(
   env: Env,
@@ -1116,9 +1253,107 @@ export async function listEntities(
 ): Promise<ListEntitiesResponse> {
   const limit = clampLimit(opts?.limit);
   const q = opts?.q?.trim().toLowerCase();
-  const like = q ? `%${q}%` : null;
+  const like = q ? `%${escapeLike(q)}%` : null;
+  const after = decodeCursor(opts?.cursor);
+
+  const maxUpdated = sql<number>`max(${artifactEntities.updatedAt})`;
 
   const rows = await pageDb(env)
+    .select({
+      id: entities.id,
+      kind: entities.kind,
+      canonicalKey: entities.canonicalKey,
+      displayName: entities.displayName,
+      aliasesJson: entities.aliasesJson,
+      artifactCount:
+        sql<number>`count(distinct ${artifactEntities.artifactId})`.as(
+          "artifact_count",
+        ),
+      updatedAt: maxUpdated.as("max_updated_at"),
+    })
+    .from(entities)
+    .innerJoin(artifactEntities, eq(artifactEntities.entityId, entities.id))
+    .innerJoin(artifacts, eq(artifacts.id, artifactEntities.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(c))
+    .where(
+      and(
+        eq(artifactEntities.status, "confirmed"),
+        isNull(artifacts.deletedAt),
+        eq(artifacts.archived, 0),
+        notSealedPageSql(),
+        readableSql(c),
+        commentEntityGateSql(c),
+        opts?.kind ? eq(entities.kind, opts.kind) : undefined,
+        like
+          ? sql`(lower(${entities.displayName}) like ${like} escape '\\' or lower(${entities.canonicalKey}) like ${like} escape '\\')`
+          : undefined,
+      ),
+    )
+    .groupBy(entities.id)
+    .having(
+      after
+        ? sql`(${maxUpdated} < ${after.at} or (${maxUpdated} = ${after.at} and ${entities.id} < ${after.id}))`
+        : undefined,
+    )
+    .orderBy(desc(maxUpdated), desc(entities.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const items: EntityItem[] = page.map((r) => ({
+    id: r.id,
+    kind: r.kind as EntityKind,
+    canonicalKey: r.canonicalKey,
+    displayName: r.displayName,
+    aliases: JSON.parse(r.aliasesJson || "[]") as string[],
+    artifactCount: Number(r.artifactCount),
+    updatedAt: iso(Number(r.updatedAt)),
+  }));
+  const last = page.at(-1);
+  return {
+    entities: items,
+    nextCursor:
+      hasMore && last ? encodeCursor(Number(last.updatedAt), last.id) : null,
+  };
+}
+
+/**
+ * Resolves an entity reference strictly WITHIN the caller's readable ACL scope
+ * so a private entity sharing a display_name can NEVER shadow a readable entity.
+ * Also computes `artifactCount` and `updatedAt` from caller-readable rows only.
+ */
+async function resolveReadableEntity(
+  env: Env,
+  c: Caller,
+  ref: string,
+): Promise<{
+  id: string;
+  kind: EntityKind;
+  canonicalKey: string;
+  displayName: string;
+  aliasesJson: string;
+  artifactCount: number;
+  updatedAt: number;
+} | null> {
+  const trimmed = ref.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const candidates = [lower];
+  if (lower.includes("@") && !lower.startsWith("email:")) {
+    const norm = normalizeEmail(lower);
+    if (norm) candidates.push(`email:${norm}`);
+  }
+  if (
+    lower.includes(".") &&
+    !lower.includes("@") &&
+    !lower.startsWith("domain:")
+  ) {
+    candidates.push(`domain:${lower}`);
+  }
+  const candJson = JSON.stringify(candidates);
+
+  const [row] = await pageDb(env)
     .select({
       id: entities.id,
       kind: entities.kind,
@@ -1145,91 +1380,41 @@ export async function listEntities(
         eq(artifacts.archived, 0),
         notSealedPageSql(),
         readableSql(c),
-        opts?.kind ? eq(entities.kind, opts.kind) : undefined,
-        like
-          ? sql`(lower(${entities.displayName}) like ${like} or lower(${entities.canonicalKey}) like ${like})`
-          : undefined,
+        commentEntityGateSql(c),
+        sql`(${entities.id} = ${trimmed}
+          or lower(${entities.canonicalKey}) in (select value from json_each(${candJson}))
+          or lower(${entities.displayName}) = ${lower})`,
       ),
     )
     .groupBy(entities.id)
-    .orderBy(desc(sql`max(${artifactEntities.updatedAt})`), entities.id)
-    .limit(limit + 1);
+    .orderBy(
+      sql`case
+        when ${entities.id} = ${trimmed} then 0
+        when lower(${entities.canonicalKey}) in (select value from json_each(${candJson})) then 1
+        else 2
+      end`,
+      desc(sql`max(${artifactEntities.updatedAt})`),
+    )
+    .limit(1);
 
-  const hasMore = rows.length > limit;
-  const page = hasMore ? rows.slice(0, limit) : rows;
-  const items: EntityItem[] = page.map((r) => ({
-    id: r.id,
-    kind: r.kind as EntityKind,
-    canonicalKey: r.canonicalKey,
-    displayName: r.displayName,
-    aliases: JSON.parse(r.aliasesJson || "[]") as string[],
-    artifactCount: Number(r.artifactCount),
-    updatedAt: iso(Number(r.updatedAt)),
-  }));
-  const last = page.at(-1);
+  if (!row) return null;
   return {
-    entities: items,
-    nextCursor:
-      hasMore && last ? encodeCursor(Number(last.updatedAt), last.id) : null,
+    id: row.id,
+    kind: row.kind as EntityKind,
+    canonicalKey: row.canonicalKey,
+    displayName: row.displayName,
+    aliasesJson: row.aliasesJson,
+    artifactCount: Number(row.artifactCount),
+    updatedAt: Number(row.updatedAt),
   };
-}
-
-/**
- * Resolves an entity reference by ID, canonical key, email, domain, or exact
- * case-insensitive display name.
- */
-async function resolveEntity(
-  env: Pick<Env, "DB">,
-  ref: string,
-): Promise<{
-  id: string;
-  kind: EntityKind;
-  canonicalKey: string;
-  displayName: string;
-  aliasesJson: string;
-  updatedAt: number;
-} | null> {
-  const trimmed = ref.trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  const candidates = [lower];
-  if (lower.includes("@") && !lower.startsWith("email:")) {
-    candidates.push(`email:${normalizeEmail(lower)}`);
-  }
-  if (
-    lower.includes(".") &&
-    !lower.includes("@") &&
-    !lower.startsWith("domain:")
-  ) {
-    candidates.push(`domain:${lower}`);
-  }
-  const row = await env.DB.prepare(
-    `select id, kind, canonical_key as canonicalKey, display_name as displayName,
-            aliases_json as aliasesJson, updated_at as updatedAt
-     from entities
-     where id = ?1
-        or lower(canonical_key) in (select value from json_each(?2))
-        or lower(display_name) = ?3
-     limit 1`,
-  )
-    .bind(trimmed, JSON.stringify(candidates), lower)
-    .first<{
-      id: string;
-      kind: EntityKind;
-      canonicalKey: string;
-      displayName: string;
-      aliasesJson: string;
-      updatedAt: number;
-    }>();
-  return row ?? null;
 }
 
 /**
  * Permission-filtered chronological timeline for a person, company, or project.
  * Re-checks live caller authorization (`readableSql` + `notSealedPageSql` +
- * `commentsReadableSql` for decisions) on every single row.
- * Returns 404 if the entity does not exist OR has zero caller-readable artifacts
- * (preventing existence probing of private entities).
+ * `comments = 1` + `commentsReadableSql` for comment entities and decisions)
+ * on every single row. Applies `since`/`before` filters in SQL before limiting
+ * and uses deterministic `(sortMs, itemKey)` cursor tie-breaking.
  */
 export async function getEntityTimeline(
   env: Env,
@@ -1243,7 +1428,7 @@ export async function getEntityTimeline(
     cursor?: string;
   },
 ): Promise<EntityTimelineResponse> {
-  const entity = await resolveEntity(env, entityRef);
+  const entity = await resolveReadableEntity(env, c, entityRef);
   if (!entity) throw notFound();
 
   const limit = clampLimit(opts?.limit);
@@ -1253,9 +1438,11 @@ export async function getEntityTimeline(
       : new Set<EntityTimelineKind>(["artifacts", "decisions"]);
   const sinceMs = opts?.since ? Date.parse(opts.since) : Number.NaN;
   const beforeMs = opts?.before ? Date.parse(opts.before) : Number.NaN;
+  const hasSince = Number.isFinite(sinceMs);
+  const hasBefore = Number.isFinite(beforeMs);
 
-  // Load strictly caller-readable, live, non-archived, non-sealed confirmed artifacts.
-  const artRows = await pageDb(env)
+  // Resolve ALL caller-readable confirmed artifact IDs for this entity (bounded safely).
+  const readableArtRows = await pageDb(env)
     .select({
       artifactId: artifacts.id,
       title: artifacts.title,
@@ -1280,14 +1467,14 @@ export async function getEntityTimeline(
         eq(artifacts.archived, 0),
         notSealedPageSql(),
         readableSql(c),
+        commentEntityGateSql(c),
       ),
     )
-    .orderBy(desc(artifacts.updatedAt), desc(artifacts.id))
-    .limit(MAX_LIMIT);
+    .orderBy(desc(artifacts.updatedAt), desc(artifacts.id));
 
-  if (artRows.length === 0) throw notFound();
+  if (readableArtRows.length === 0) throw notFound();
 
-  const readableIds = artRows.map((r) => r.artifactId);
+  const readableIds = readableArtRows.map((r) => r.artifactId);
   const readableIdSet = new Set(readableIds);
 
   // Batch-load caller-readable lineage pointers for those artifacts.
@@ -1351,13 +1538,15 @@ export async function getEntityTimeline(
     supersededByMap.set(l.targetArtifactId, inc);
   }
 
-  const timeline: Array<EntityTimelineItem & { sortMs: number }> = [];
+  const timeline: Array<
+    EntityTimelineItem & { sortMs: number; itemKey: string }
+  > = [];
 
   if (kinds.has("artifacts")) {
-    for (const r of artRows) {
+    for (const r of readableArtRows) {
       const sortMs = r.updatedAt;
-      if (Number.isFinite(sinceMs) && sortMs < sinceMs) continue;
-      if (Number.isFinite(beforeMs) && sortMs >= beforeMs) continue;
+      if (hasSince && sortMs < sinceMs) continue;
+      if (hasBefore && sortMs >= beforeMs) continue;
       timeline.push({
         kind: "artifact",
         artifactId: r.artifactId,
@@ -1370,6 +1559,7 @@ export async function getEntityTimeline(
         supersedes: supersedesMap.get(r.artifactId) ?? [],
         supersededBy: supersededByMap.get(r.artifactId) ?? [],
         sortMs,
+        itemKey: `a:${r.artifactId}`,
       });
     }
   }
@@ -1410,18 +1600,28 @@ export async function getEntityTimeline(
           sql`uw.kind = 'answer'`,
           isNull(artifacts.deletedAt),
           eq(artifacts.archived, 0),
+          eq(artifacts.comments, 1),
           notSealedPageSql(),
           commentsReadableSql(c),
+          hasSince
+            ? sql`uw.at >= ${new Date(sinceMs).toISOString()}`
+            : undefined,
+          hasBefore
+            ? sql`uw.at < ${new Date(beforeMs).toISOString()}`
+            : undefined,
         ),
       )
-      .orderBy(sql`uw.at desc`)
-      .limit(MAX_LIMIT);
+      .orderBy(
+        sql`uw.at desc`,
+        sql`uw.artifact_id desc`,
+        sql`uw.comment_id desc`,
+      );
 
     for (const d of decisionRows) {
       const sortMs = Date.parse(d.at);
       if (!Number.isFinite(sortMs)) continue;
-      if (Number.isFinite(sinceMs) && sortMs < sinceMs) continue;
-      if (Number.isFinite(beforeMs) && sortMs >= beforeMs) continue;
+      if (hasSince && sortMs < sinceMs) continue;
+      if (hasBefore && sortMs >= beforeMs) continue;
       timeline.push({
         kind: "decision",
         artifactId: d.artifactId,
@@ -1438,6 +1638,7 @@ export async function getEntityTimeline(
         supersedes: supersedesMap.get(d.artifactId) ?? [],
         supersededBy: supersededByMap.get(d.artifactId) ?? [],
         sortMs,
+        itemKey: `d:${d.artifactId}:${d.threadId}:${d.commentId}`,
       });
     }
   }
@@ -1445,7 +1646,7 @@ export async function getEntityTimeline(
   timeline.sort((a, b) =>
     b.sortMs !== a.sortMs
       ? b.sortMs - a.sortMs
-      : b.artifactId.localeCompare(a.artifactId),
+      : b.itemKey.localeCompare(a.itemKey),
   );
 
   const after = decodeCursor(opts?.cursor);
@@ -1453,7 +1654,7 @@ export async function getEntityTimeline(
     ? timeline.filter(
         (item) =>
           item.sortMs < after.at ||
-          (item.sortMs === after.at && item.artifactId < after.id),
+          (item.sortMs === after.at && item.itemKey < after.id),
       )
     : timeline;
 
@@ -1468,12 +1669,12 @@ export async function getEntityTimeline(
       canonicalKey: entity.canonicalKey,
       displayName: entity.displayName,
       aliases: JSON.parse(entity.aliasesJson || "[]") as string[],
-      artifactCount: artRows.length,
+      artifactCount: entity.artifactCount,
       updatedAt: iso(entity.updatedAt),
     },
-    items: page.map(({ sortMs: _sortMs, ...rest }) => rest),
+    items: page.map(({ sortMs: _sortMs, itemKey: _itemKey, ...rest }) => rest),
     nextCursor:
-      hasMore && last ? encodeCursor(last.sortMs, last.artifactId) : null,
+      hasMore && last ? encodeCursor(last.sortMs, last.itemKey) : null,
   };
 }
 

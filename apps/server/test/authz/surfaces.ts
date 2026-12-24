@@ -1434,6 +1434,74 @@ export const SURFACES: readonly Surface[] = [
       status(204),
     ),
   ),
+  // #5718 Knowledge Graph Slice 1 (gated behind knowledge.graph).
+  rest(
+    "graph backlinks",
+    "view",
+    [`GET ${ARTS}/backlinks`],
+    read((id) => `${A(id)}/backlinks`, 200),
+  ),
+  rest(
+    "graph links create",
+    "publish",
+    [`POST ${ARTS}/links`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/links`,
+      (id) => ({ body: { targetArtifactId: id } }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "graph links delete",
+    "publish",
+    [`DELETE ${ARTS}/links/:targetId`],
+    exact(
+      "DELETE",
+      (id) => `${A(id)}/links/${SOME_ID}`,
+      () => ({}),
+      status(204),
+    ),
+  ),
+  rest(
+    "graph artifact entities list",
+    "doc.state",
+    [`GET ${ARTS}/entities`],
+    read((id) => `${A(id)}/entities`, 200),
+  ),
+  rest(
+    "graph artifact entities tag",
+    "publish",
+    [`POST ${ARTS}/entities`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/entities`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "graph artifact entities review",
+    "publish",
+    [`PATCH ${ARTS}/entities/:entityId`],
+    exact(
+      "PATCH",
+      (id) => `${A(id)}/entities/${SOME_ID}`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "graph artifact entities untag",
+    "publish",
+    [`DELETE ${ARTS}/entities/:entityId`],
+    exact(
+      "DELETE",
+      (id) => `${A(id)}/entities/${SOME_ID}`,
+      () => ({}),
+      status(204),
+    ),
+  ),
   // #5034: the matrix pages deliberately have no agent capability. Only an
   // authorized team editor reaches that explicit refusal (guests get 403 forbidden).
   // No probe wakes a session.
@@ -2379,6 +2447,46 @@ export const SURFACES: readonly Surface[] = [
     "inspect_instance_config",
     "reach",
     tool("inspect_instance_config", () => ({ section: "profile" })),
+  ),
+  // #5718 Knowledge Graph Slice 1 MCP tools (gated behind knowledge.graph).
+  mcp(
+    "get_backlinks",
+    "view",
+    tool("get_backlinks", (artifactId) => ({ artifactId })),
+  ),
+  mcp(
+    "list_entities",
+    "reach",
+    tool("list_entities", () => ({})),
+  ),
+  mcp(
+    "get_entity_timeline",
+    "reach",
+    tool("get_entity_timeline", () => ({ entity: "domain:probe.example" })),
+  ),
+  mcp(
+    "link_artifacts",
+    "publish",
+    tool(
+      "link_artifacts",
+      (id) => ({
+        sourceArtifactId: id,
+        targetArtifactId: id,
+      }),
+      (o) =>
+        o.isError &&
+        /^bad_request: A supersedes link on the same artifact/.test(o.text),
+    ),
+  ),
+  mcp(
+    "tag_entity",
+    "publish",
+    tool("tag_entity", (artifactId) => ({
+      action: "tag",
+      artifactId,
+      kind: "company",
+      displayName: "probe.example",
+    })),
   ),
   mcp(
     "manage_connectors",
@@ -3881,6 +3989,22 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  "PUT /api/v1/graph/rules/:scopeKind/:scopeId": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/graph/rules/channel/probe",
+        body: {},
+      }),
+      allow: ok(400),
+    },
+    real: {
+      req: () => ({
+        path: "/api/v1/graph/rules/channel/probe",
+        body: { enabled: false },
+      }),
+      allow: ok(200),
+    },
+  },
   // #4478: the owner's Always-on toggle on a memory row. The matrix world runs
   // with memory.enabled off (MEMORY_OFF), where this route answers 404 to
   // every caller, so every cell must read "deny"; the owner-only rule is
@@ -4289,6 +4413,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/artifacts/:id/memory-always-on", U],
   // #3929: unpin drops the caller's own pin row only (no page access needed).
   ["DELETE /api/v1/artifacts/:id/pin", U],
+  // #5718 Knowledge Graph Slice 1 user-scoped directory/timeline/rules routes.
+  ["GET /api/v1/entities", U, [200]],
+  ["GET /api/v1/entities/:id/timeline", U, [404]],
+  ["GET /api/v1/graph/rules/:scopeKind/:scopeId", U, [404]],
+  ["PUT /api/v1/graph/rules/:scopeKind/:scopeId", org("settings.manage")],
   ["GET /api/v1/spaces", U, [200]],
   ["POST /api/v1/spaces", org("space.create")],
   ["GET /api/v1/spaces/:id", { user: true, space: "member" }, [200]],
