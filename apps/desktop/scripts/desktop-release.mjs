@@ -97,12 +97,15 @@ export function verifyRelease(release, files, version, signing) {
     throw new Error("Desktop release does not match the verified installers");
 }
 
-export async function releaseFiles(dir, version) {
+export async function releaseFiles(
+  dir,
+  version,
+  signing = { mac: "signed", win: "signed" },
+) {
+  // Reject missing or unknown signing statuses instead of skipping manifests.
+  desktopSigningMarker(signing);
   const files = installers.flatMap(({ id }) =>
     checkInstaller(join(dir, id), id, version),
-  );
-  const { buildBlockMap } = await import(
-    "app-builder-lib/out/targets/blockmap/blockmap.js"
   );
   function add(path, bytes) {
     const name = basename(path);
@@ -126,24 +129,32 @@ export async function releaseFiles(dir, version) {
     writeFileSync(path, bytes);
     add(path, bytes);
   }
-  const mac = ["mac-arm64", "mac-x64"].map((id) => {
-    const path = join(dir, id, `Open-Artifacts-${version}-${id}.zip`);
-    const bytes = readFileSync(path);
-    if (
-      !bytes.length ||
-      readFileSync(`${path}.sha256`, "utf8") !==
-        `${hash(bytes)}  ${basename(path)}\n`
-    )
-      throw new Error("Invalid ZIP checksum");
-    add(path, bytes);
-    return entry(path, bytes);
-  });
-  const setup = files.find((f) => f.name.endsWith(".exe")).path;
-  const blockmap = `${setup}.blockmap`;
-  await buildBlockMap(setup, "gzip", blockmap);
-  add(blockmap, readFileSync(blockmap));
-  manifest("latest.yml", [entry(setup, readFileSync(setup))]);
-  manifest("latest-mac.yml", mac);
+  const mac =
+    signing.mac === "signed"
+      ? ["mac-arm64", "mac-x64"].map((id) => {
+          const path = join(dir, id, `Open-Artifacts-${version}-${id}.zip`);
+          const bytes = readFileSync(path);
+          if (
+            !bytes.length ||
+            readFileSync(`${path}.sha256`, "utf8") !==
+              `${hash(bytes)}  ${basename(path)}\n`
+          )
+            throw new Error("Invalid ZIP checksum");
+          add(path, bytes);
+          return entry(path, bytes);
+        })
+      : null;
+  if (signing.win === "signed") {
+    const { buildBlockMap } = await import(
+      "app-builder-lib/out/targets/blockmap/blockmap.js"
+    );
+    const setup = files.find((f) => f.name.endsWith(".exe")).path;
+    const blockmap = `${setup}.blockmap`;
+    await buildBlockMap(setup, "gzip", blockmap);
+    add(blockmap, readFileSync(blockmap));
+    manifest("latest.yml", [entry(setup, readFileSync(setup))]);
+  }
+  if (mac) manifest("latest-mac.yml", mac);
   return files;
 }
 
@@ -160,7 +171,7 @@ export async function publishRelease(
   signing = { mac: "signed", win: "signed" },
 ) {
   const notes = releaseNotes(sha, signing);
-  const files = await releaseFiles(dir, version);
+  const files = await releaseFiles(dir, version, signing);
   const api = "repos/{owner}/{repo}/releases/";
   const idFor = (name) =>
     JSON.parse(run("release", "view", name, "--json", "databaseId")).databaseId;

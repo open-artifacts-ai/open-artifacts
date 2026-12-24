@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseDesktopRelease } from "@oa/shared/desktop-release";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
@@ -1137,7 +1139,12 @@ describe("desktop-stable promotion", () => {
       rmSync(dir, { recursive: true, force: true });
   });
 
-  function fixture() {
+  function fixture(
+    signing: { mac: "signed" | "unsigned"; win: "signed" | "unsigned" } = {
+      mac: "signed",
+      win: "signed",
+    },
+  ) {
     const dir = mkdtempSync(join(tmpdir(), "oa-release-"));
     dirs.push(dir);
     const files = ["mac-arm64", "mac-x64", "win-x64"].flatMap((id) => {
@@ -1147,7 +1154,7 @@ describe("desktop-stable promotion", () => {
       const digest = createHash("sha256").update(id).digest("hex");
       writeFileSync(join(root, name), id);
       writeFileSync(join(root, `${name}.sha256`), `${digest}  ${name}\n`);
-      if (id !== "win-x64") {
+      if (id !== "win-x64" && signing.mac === "signed") {
         const zip = name.replace(".dmg", ".zip");
         writeFileSync(join(root, zip), id);
         writeFileSync(join(root, `${zip}.sha256`), `${digest}  ${zip}\n`);
@@ -1219,6 +1226,114 @@ describe("desktop-stable promotion", () => {
       /checksum/,
     );
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("requires macOS ZIPs when mac is signed and skips auto-update manifests when unsigned (#5701)", async () => {
+    const baseNames = [
+      "Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "Open-Artifacts-1.2.3-mac-arm64.dmg.sha256",
+      "Open-Artifacts-1.2.3-mac-x64.dmg",
+      "Open-Artifacts-1.2.3-mac-x64.dmg.sha256",
+      "Open-Artifacts-1.2.3-win-x64-setup.exe",
+      "Open-Artifacts-1.2.3-win-x64-setup.exe.sha256",
+    ];
+    const macUpdateNames = [
+      "Open-Artifacts-1.2.3-mac-arm64.zip",
+      "Open-Artifacts-1.2.3-mac-x64.zip",
+      "latest-mac.yml",
+    ];
+    const winUpdateNames = [
+      "Open-Artifacts-1.2.3-win-x64-setup.exe.blockmap",
+      "latest.yml",
+    ];
+
+    // Signed mac fails if its ZIP archives are absent.
+    const missingZip = fixture({ mac: "unsigned", win: "unsigned" });
+    await expect(
+      releaseFiles(missingZip.dir, "1.2.3", { mac: "signed", win: "signed" }),
+    ).rejects.toThrow(/ENOENT/);
+
+    // Invalid signing status fails closed.
+    await expect(
+      releaseFiles(missingZip.dir, "1.2.3", {
+        mac: "maybe",
+        win: "unsigned",
+      } as never),
+    ).rejects.toThrow(/Invalid mac signing status/);
+
+    // Both unsigned: only the 6 installers + sidecars, no manifests or blockmap.
+    const bothUnsigned = fixture({ mac: "unsigned", win: "unsigned" });
+    const unsignedFiles = await releaseFiles(bothUnsigned.dir, "1.2.3", {
+      mac: "unsigned",
+      win: "unsigned",
+    });
+    expect(unsignedFiles.map((f) => f.name)).toEqual(baseNames);
+    expect(existsSync(join(bothUnsigned.dir, "latest-mac.yml"))).toBe(false);
+    expect(existsSync(join(bothUnsigned.dir, "latest.yml"))).toBe(false);
+    expect(
+      existsSync(
+        join(
+          bothUnsigned.dir,
+          "win-x64",
+          "Open-Artifacts-1.2.3-win-x64-setup.exe.blockmap",
+        ),
+      ),
+    ).toBe(false);
+    const parsed = parseDesktopRelease({
+      tag_name: "desktop-stable",
+      draft: false,
+      prerelease: false,
+      body: releaseNotes("sha", { mac: "unsigned", win: "unsigned" }),
+      assets: unsignedFiles.map(({ name, digest }) => ({
+        name,
+        digest: `sha256:${digest}`,
+        size: 10,
+        state: "uploaded",
+        browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/${name}`,
+      })),
+    });
+    expect(parsed?.version).toBe("1.2.3");
+    expect(parsed?.signing).toEqual({ mac: "unsigned", win: "unsigned" });
+    expect([...(parsed?.downloads.keys() ?? [])]).toEqual([
+      "mac-arm64",
+      "mac-x64",
+      "win-x64",
+    ]);
+
+    // Mixed: mac signed, win unsigned -> includes mac ZIPs + latest-mac.yml only.
+    const macOnly = fixture({ mac: "signed", win: "unsigned" });
+    const macOnlyFiles = await releaseFiles(macOnly.dir, "1.2.3", {
+      mac: "signed",
+      win: "unsigned",
+    });
+    expect(macOnlyFiles.map((f) => f.name)).toEqual([
+      ...baseNames,
+      ...macUpdateNames,
+    ]);
+    expect(existsSync(join(macOnly.dir, "latest-mac.yml"))).toBe(true);
+    expect(existsSync(join(macOnly.dir, "latest.yml"))).toBe(false);
+    expect(
+      existsSync(
+        join(
+          macOnly.dir,
+          "win-x64",
+          "Open-Artifacts-1.2.3-win-x64-setup.exe.blockmap",
+        ),
+      ),
+    ).toBe(false);
+
+    // Mixed: mac unsigned (no ZIPs), win signed -> includes blockmap + latest.yml only.
+    const winOnly = fixture({ mac: "unsigned", win: "signed" });
+    const winOnlyFiles = await releaseFiles(winOnly.dir, "1.2.3", {
+      mac: "unsigned",
+      win: "signed",
+    });
+    expect(winOnlyFiles.map((f) => f.name)).toEqual([
+      ...baseNames,
+      ...winUpdateNames,
+    ]);
+    expect(existsSync(join(winOnly.dir, "latest-mac.yml"))).toBe(false);
+    expect(existsSync(join(winOnly.dir, "latest.yml"))).toBe(true);
   });
 
   it("verifies the draft before switching stable and restores the previous release on failure", async () => {
@@ -1341,15 +1456,15 @@ describe("desktop-stable promotion", () => {
     bodies: { draft?: string; live?: string } = {},
     signing?: { mac: "signed" | "unsigned"; win: "signed" | "unsigned" },
   ) {
-    const { dir, release } = fixture();
-    const files = await releaseFiles(dir, "1.2.3");
+    const declared = signing ?? { mac: "signed", win: "signed" };
+    const { dir, release } = fixture(declared);
+    const files = await releaseFiles(dir, "1.2.3", declared);
     const assets = files.map(({ name, digest }) => ({
       ...release.assets[0],
       name,
       digest: `sha256:${digest}`,
       browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/${name}`,
     }));
-    const declared = signing ?? { mac: "signed", win: "signed" };
     const body = marker(declared.mac, declared.win);
     let candidate = "";
     const run = vi.fn((...args: string[]) => {
