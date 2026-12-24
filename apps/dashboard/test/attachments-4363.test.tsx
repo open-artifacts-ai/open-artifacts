@@ -121,7 +121,7 @@ describe("document attachments UI (#4363)", () => {
         },
         { timeout: FIRST_LOAD_MS },
       );
-      const tab = within(panel).getByRole("tab", { name: /Attachments/ });
+      const tab = within(panel).getByRole("tab", { name: /Files/ });
       expect(tab).toBeTruthy();
     });
 
@@ -137,9 +137,9 @@ describe("document attachments UI (#4363)", () => {
         { timeout: FIRST_LOAD_MS },
       );
       await waitFor(() => {
-        const badge = panel.querySelector("[data-attachments-count]");
-        expect(badge).not.toBeNull();
-        expect(badge!.textContent).toBe("2");
+        expect(
+          within(panel).getByRole("tab", { name: /Files.*2/ }),
+        ).toBeTruthy();
       });
     });
 
@@ -161,11 +161,10 @@ describe("document attachments UI (#4363)", () => {
       const rows = panel.querySelectorAll("[data-attachment-row]");
       expect(rows.length).toBe(2);
       const titles = panel.querySelectorAll("[data-attachment-title]");
-      expect(titles[0]!.textContent).toBe(NOTES.title);
-      expect(titles[1]!.textContent).toBe(SCRIPT.title);
-      const statuses = panel.querySelectorAll("[data-attachment-status]");
-      expect(statuses[0]!.textContent).toBe("In Library");
-      expect(statuses[1]!.textContent).toBe("Hidden from Library");
+      expect(titles[0]?.textContent).toContain(NOTES.title);
+      expect(titles[0]?.textContent).toContain("Linked artifact");
+      expect(titles[1]?.textContent).toContain(SCRIPT.title);
+      expect(titles[1]?.textContent).toContain("Uploaded here");
     });
 
     it("shows empty state when no attachments and can edit", async () => {
@@ -186,7 +185,7 @@ describe("document attachments UI (#4363)", () => {
       expect(within(panel).getByText("No attachments yet")).toBeTruthy();
       expect(
         within(panel).getByText(
-          "Upload files or link existing pages to this document.",
+          /Attach supporting PDFs, spreadsheets, or other Open Artifacts pages/,
         ),
       ).toBeTruthy();
     });
@@ -201,6 +200,11 @@ describe("document attachments UI (#4363)", () => {
           name: "Side panel",
         },
         { timeout: FIRST_LOAD_MS },
+      );
+      fireEvent.click(
+        await within(panel).findByRole("button", {
+          name: "Attach file or page",
+        }),
       );
       await waitFor(() => {
         expect(panel.querySelector("[data-upload-btn]")).not.toBeNull();
@@ -246,6 +250,11 @@ describe("document attachments UI (#4363)", () => {
           name: "Side panel",
         },
         { timeout: FIRST_LOAD_MS },
+      );
+      fireEvent.click(
+        await within(panel).findByRole("button", {
+          name: "Attach file or page",
+        }),
       );
       await waitFor(() => {
         expect(panel.querySelector("[data-link-existing-btn]")).not.toBeNull();
@@ -512,9 +521,9 @@ describe("document attachments UI (#4363)", () => {
       serveEmptyAttachments(LANDING.id);
       mount(`${viewerPath(LANDING.id)}?panel=open&tab=share`);
       await screen.findByRole(
-        "complementary",
+        "dialog",
         {
-          name: "Side panel",
+          name: "Share artifact",
         },
         { timeout: FIRST_LOAD_MS },
       );
@@ -532,9 +541,9 @@ describe("document attachments UI (#4363)", () => {
       serveEmptyAttachments(LANDING.id);
       mount(`${viewerPath(LANDING.id)}?panel=open&tab=share`);
       await screen.findByRole(
-        "complementary",
+        "dialog",
         {
-          name: "Side panel",
+          name: "Share artifact",
         },
         { timeout: FIRST_LOAD_MS },
       );
@@ -555,9 +564,9 @@ describe("document attachments UI (#4363)", () => {
       serveEmptyAttachments(LANDING.id);
       mount(`${viewerPath(LANDING.id)}?panel=open&tab=share`);
       await screen.findByRole(
-        "complementary",
+        "dialog",
         {
-          name: "Side panel",
+          name: "Share artifact",
         },
         { timeout: FIRST_LOAD_MS },
       );
@@ -634,6 +643,11 @@ describe("document attachments UI (#4363)", () => {
           { name: "Side panel" },
           { timeout: FIRST_LOAD_MS },
         );
+        fireEvent.click(
+          await within(panel).findByRole("button", {
+            name: "Attach file or page",
+          }),
+        );
         const input = panel.querySelector(
           "[data-upload-input]",
         ) as HTMLInputElement;
@@ -667,11 +681,7 @@ describe("document attachments UI (#4363)", () => {
 });
 
 it("updates both Files counts after detaching the last file and exposes the empty Attach action (#4700)", async () => {
-  server.use(
-    ...createHandlers({
-      flags: { "viewer.top_nav_v2": true },
-    }),
-  );
+  server.use(...createHandlers());
   const items = SAMPLE_ITEMS.slice(0, 1);
   serveAttachments(LANDING.id, items);
   server.use(

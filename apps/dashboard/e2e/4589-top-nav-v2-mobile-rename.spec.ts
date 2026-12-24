@@ -1,11 +1,11 @@
-// #4589: under viewer.top_nav_v2 the 390px phone bar's title renames on tap.
+// #4589: under TopNavV2 the 390px phone bar's title renames on tap.
 // Idle and editing, the bar never overflows, the tap target is 32px tall, and
 // the input stays >= 16px so iOS does not zoom. No sleeps: locators only.
 import { devices, expect, type Page, test } from "@playwright/test";
 
 const { defaultBrowserType: _bt, ...IPHONE } = devices["iPhone 14"];
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page, owned by the mock user
-const URL = `/a/${ID}?mock=foryou&foryou=calm&flags=viewer.top_nav_v2`;
+const URL = `/a/${ID}?mock=foryou&foryou=calm`;
 const SHOTS = process.env.RENAME_SHOTS_DIR;
 
 async function measure(page: Page) {

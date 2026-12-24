@@ -100,12 +100,12 @@ for (const hosted of [false, true]) {
       }) => {
         await page.setViewportSize({ width, height: 800 });
         await page.emulateMedia({ colorScheme: theme });
-        const q = `flags=viewer.top_nav_v2${hosted ? "&hosted=1" : ""}`;
+        const q = hosted ? "?hosted=1" : "";
         const barSelector =
           width <= 600 ? "[data-topnav-mobile]" : "[data-topnav-bar2]";
 
         // 1. Latest version (v2) + Version History click-through.
-        await page.goto(`/a/${LANDING}?${q}`);
+        await page.goto(`/a/${LANDING}${q}`);
         const bar = page.locator(barSelector);
         const chip = bar.locator("[data-versions-chip]");
         await expect(chip).toBeVisible();
@@ -173,7 +173,7 @@ for (const width of [1280, 390] as const) {
   }) => {
     await page.setViewportSize({ width, height: 800 });
     await page.emulateMedia({ colorScheme: "light" });
-    await page.goto(`/a/${LANDING}?flags=viewer.top_nav_v2`);
+    await page.goto(`/a/${LANDING}`);
     await loaded(page);
 
     const bar = page.locator(

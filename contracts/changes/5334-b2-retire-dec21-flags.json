@@ -1,0 +1,8 @@
+{
+  "compatibility": "compatible",
+  "tests": "Both flags are globally ON in Quonfig dev/staging/prod since 2026-12-21T00:09:51Z (due 2026-12-21); retiring keeps 100% of v2 behavior for authed/embedded viewers, preserves signed-out/pre-/me behavior via useKnownViewer(), and preserves /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Covered by shared, server, dashboard unit, and Playwright E2E tests.",
+  "changes": [
+    "remove runtimeFlags share.panel_v2",
+    "remove runtimeFlags viewer.top_nav_v2"
+  ]
+}

@@ -63,14 +63,14 @@ const mine = {
   namespace: "trips/field-notes",
   status: "Checking the route for day two",
 };
-function setup(enabled: boolean, top = true, detail: AgentProfile = profile) {
+function setup(enabled: boolean, detail: AgentProfile = profile) {
   events.presenceYou = () => me.key;
   const read = vi.fn(() => HttpResponse.json(detail));
   server.use(
     http.get(`*${R.agentProfile(id)}`, read),
     ...createHandlers({
       forYou: "calm",
-      flags: { [VIEWER_PRESENCE_FLAG]: enabled, "viewer.top_nav_v2": top },
+      flags: { [VIEWER_PRESENCE_FLAG]: enabled },
     }),
   );
   return read;
@@ -228,7 +228,7 @@ describe("viewer presence", () => {
     expect(read).not.toHaveBeenCalled();
   });
   it("hides when alone, sorts editing first, keeps the count slot and restores focus on Escape", async () => {
-    setup(true, true, { ...profile, mine });
+    setup(true, { ...profile, mine });
     mount(viewerPath(id));
     await send([]);
     expect(group()).toBeNull();
@@ -270,12 +270,12 @@ describe("viewer presence", () => {
     await waitFor(() => expect(group()).toBeNull());
   });
   it.each([
-    ["classic", "", ".oa-vt"],
+    ["top nav", "", "[data-topnav-bar1]"],
     ["full", "/full", null],
   ] as const)(
     "shows generic and unlinked faces without requesting profiles in %s",
     async (_variant, suffix, bar) => {
-      const read = setup(true, false);
+      const read = setup(true);
       mount(viewerPath(id) + suffix);
       await send([
         { ...agent, agent: undefined, name: "Agent", named: false },
@@ -329,7 +329,7 @@ describe("viewer presence", () => {
         ],
         asks: [],
       };
-      setup(true, true, data);
+      setup(true, data);
       mount(`/agents/profile/${id}?viewer=${agent.key}`);
       expect(await screen.findByText("Recent work")).toBeVisible();
       expect(screen.getByText("No open asks.")).toBeVisible();

@@ -267,7 +267,7 @@ for (const shelf of [320, 360]) {
     }, shelf);
     await page.clock.install({ time: new Date("2026-12-16T10:00:00Z") });
     await page.goto(
-      `/a/Cd5fGhJkLm6nPqRs?mock=asks&panel=open&tab=comments&flags=viewer.top_nav_v2,asks.undo_send${hosted}`,
+      `/a/Cd5fGhJkLm6nPqRs?mock=asks&panel=open&tab=comments${hosted}`,
     );
     const panel = page.locator("[data-flat-shelf]");
     await expect(panel).toHaveCSS("width", `${shelf}px`);

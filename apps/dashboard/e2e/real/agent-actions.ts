@@ -52,19 +52,14 @@ const enabled =
     `${AGENT_ACTIONS_FLAG}=true`,
   ) ?? false;
 
-async function permissions(page: Page, me: Me) {
+async function permissions(page: Page) {
   await page.getByRole("button", { name: "Share", exact: true }).click();
-  if (me.flags["viewer.top_nav_v2"])
-    await page.getByRole("button", { name: /Manage access/ }).click();
-  if (me.flags["share.panel_v2"])
-    await page
-      .getByRole("button", { name: /Interactive page permissions/ })
-      .click();
+  await page.getByRole("button", { name: /Manage access/ }).click();
+  await page
+    .getByRole("button", { name: /Interactive page permissions/ })
+    .click();
   await expect(
-    page.getByText(
-      me.flags["share.panel_v2"] ? "Shared page data" : "Database",
-      { exact: true },
-    ),
+    page.getByText("Shared page data", { exact: true }),
   ).toBeVisible();
 }
 
@@ -100,7 +95,7 @@ test("calculator agent actions require trusted host Send and follow a real agent
     await expect(output).toHaveText("capability_denied");
     await expect(review).toHaveCount(0);
     await expect(pill).toHaveCount(0);
-    await permissions(page, me);
+    await permissions(page);
     await expect(page.getByText("Agent actions", { exact: true })).toHaveCount(
       0,
     );
@@ -299,7 +294,6 @@ if (enabled) {
       const frame = artifactFrame(page);
       const output = frame.locator("output");
       await page.goto(viewerPath(id));
-      const me: Me = await (await page.request.get(R.me)).json();
       const button = frame.getByRole("button", { name: "Add annual savings" });
       const review = page.getByRole("dialog", { name: "Review request" });
       await expect(output).toHaveText("unavailable");
@@ -307,11 +301,8 @@ if (enabled) {
       await expect(output).toHaveText("capability_denied");
       await expect(review).toHaveCount(0);
 
-      await permissions(page, me);
-      const toggle = page.getByRole(
-        me.flags["share.panel_v2"] ? "switch" : "checkbox",
-        { name: "Agent actions" },
-      );
+      await permissions(page);
+      const toggle = page.getByRole("switch", { name: "Agent actions" });
       await expect(toggle).not.toBeChecked();
       await expect(
         page.getByText(/You review each request before you send it/),

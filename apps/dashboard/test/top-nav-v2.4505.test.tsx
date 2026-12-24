@@ -1,11 +1,6 @@
-// #4505: under viewer.top_nav_v2 the 390px bar keeps every core control:
+// #4505: under TopNavV2 the 390px bar keeps every core control:
 // Comments (with its count) directly in the bar, the rest in the bar or in •••.
-import {
-  DEFAULT_RUNTIME_FLAGS,
-  R,
-  VIEWER_TOP_NAV_V2_FLAG,
-  viewerPath,
-} from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -41,7 +36,6 @@ function mockFlags() {
         ...fixtures.me,
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          [VIEWER_TOP_NAV_V2_FLAG]: true,
         },
       }),
     ),
@@ -297,7 +291,7 @@ describe("TopNavV2 at 390px (#4505)", () => {
     );
   });
 
-  // viewer.top_nav_v2 fails closed for signed-out viewers in the app (useFlag),
+  // TopNavV2 is not shown to signed-out viewers in the app (useKnownViewer),
   // so TopNavV2 is rendered directly with authed={false}.
   it("signed out: ••• keeps Full screen, Print and Copy link; no auth-only items; Log in shows", async () => {
     const root = createRootRoute({

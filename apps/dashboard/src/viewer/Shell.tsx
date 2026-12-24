@@ -584,7 +584,7 @@ function Viewer({
     (!explicitVersion || effectiveSessionVer === artifact.currentVersion
       ? artifact.format
       : undefined);
-  const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
+  const topNavV2 = knownViewer || !!embedded;
   // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
   useEffect(() => (embedded ? undefined : pinOuterScroll()), [embedded]);
   const designEnabled = useFlag("design.enabled");
@@ -4747,7 +4747,8 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     },
     [],
   );
-  const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
+  const knownViewer = useKnownViewer();
+  const topNavV2 = knownViewer || !!embedded;
   const presenceEnabled = useFlag(VIEWER_PRESENCE_FLAG);
   const liveQuery = useLocation({
     select: (l) => new URLSearchParams(l.searchStr).get("live") === "1",

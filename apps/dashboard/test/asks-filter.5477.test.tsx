@@ -1,10 +1,5 @@
 import type { CommentList, CommentThread } from "@oa/shared";
-import {
-  DEFAULT_RUNTIME_FLAGS,
-  R,
-  VIEWER_TOP_NAV_V2_FLAG,
-  viewerPath,
-} from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -527,7 +522,6 @@ describe("Asks filter includes all non-resolved asks (#5477)", () => {
           ...fixtures.me,
           flags: {
             ...DEFAULT_RUNTIME_FLAGS,
-            [VIEWER_TOP_NAV_V2_FLAG]: true,
           },
         }),
       ),
@@ -592,7 +586,6 @@ describe("Asks filter includes all non-resolved asks (#5477)", () => {
           ...fixtures.me,
           flags: {
             ...DEFAULT_RUNTIME_FLAGS,
-            [VIEWER_TOP_NAV_V2_FLAG]: true,
           },
         }),
       ),

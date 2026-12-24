@@ -52,14 +52,10 @@ import { z } from "zod";
  * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
  * doc image upload and fetch routes 404, the Image trigger is omitted from
  * the floating bottom bar, and paste/drop ignores images (fail closed).
- * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
- * with names, handles and guest tooltips, compact role dropdowns, plain-English
- * interactive page permissions, and a sticky Copy link footer.
  * `viewer.permission_requests`: the interactive page permission prompt below
  * the viewer toolbar and the gold dot on Share when a page calls a runtime
- * capability that is not enabled (#5710, DoR KM84VGVaxBGjbJgC v3). Needs
- * `viewer.top_nav_v2`. Off, the toolbar and Share render exactly as before
- * (fail closed).
+ * capability that is not enabled (#5710, DoR KM84VGVaxBGjbJgC v3). Off, the
+ * toolbar and Share render exactly as before (fail closed).
  * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
  * TitleBar publisher chip without republishing (#4286). Off, the PUT
  * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
@@ -126,8 +122,6 @@ export const DESKTOP_APP_FLAG = "desktop.app" as const;
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 /** Runtime flag key for per-user Library pins (#3929). */
 export const LIBRARY_PINS_FLAG = "library.pins" as const;
-/** Runtime flag key for redesigned Share panel (#4281). */
-export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 export const CROSS_INSTANCE_SHARING_FLAG = "sharing.cross_instance" as const;
 /** Runtime flag key for click-to-relink agent on published pages (#4286). */
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
@@ -147,9 +141,7 @@ export const MOBILE_NATIVE_COMMENTS_FLAG = "mobile.native_comments" as const;
 export const MOBILE_NATIVE_TRIAGE_FLAG = "mobile.native_triage" as const;
 /** #4650 M3: iPhone Reader actions, in-app capture and offline recovery. */
 export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
-/** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
-export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
-/** Runtime flag key for the interactive page permission prompt and Share dot (#5710). Needs `viewer.top_nav_v2`. */
+/** Runtime flag key for the interactive page permission prompt and Share dot (#5710). */
 export const VIEWER_PERMISSION_REQUESTS_FLAG =
   "viewer.permission_requests" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
@@ -215,7 +207,6 @@ export const RUNTIME_FLAGS = [
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
   LIBRARY_PINS_FLAG,
-  SHARE_PANEL_V2_FLAG,
   CROSS_INSTANCE_SHARING_FLAG,
   RELINK_AGENT_FLAG,
   DOCS_IMAGES_FLAG,
@@ -225,7 +216,6 @@ export const RUNTIME_FLAGS = [
   MOBILE_NATIVE_COMMENTS_FLAG,
   MOBILE_NATIVE_TRIAGE_FLAG,
   MOBILE_NATIVE_ACTIONS_FLAG,
-  VIEWER_TOP_NAV_V2_FLAG,
   VIEWER_PERMISSION_REQUESTS_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   STALE_TAB_RELOAD_FLAG,
@@ -291,7 +281,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
   [LIBRARY_PINS_FLAG]: false,
-  [SHARE_PANEL_V2_FLAG]: false,
   [CROSS_INSTANCE_SHARING_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
   [DOCS_IMAGES_FLAG]: false,
@@ -301,7 +290,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_NATIVE_COMMENTS_FLAG]: false,
   [MOBILE_NATIVE_TRIAGE_FLAG]: false,
   [MOBILE_NATIVE_ACTIONS_FLAG]: false,
-  [VIEWER_TOP_NAV_V2_FLAG]: false,
   [VIEWER_PERMISSION_REQUESTS_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [STALE_TAB_RELOAD_FLAG]: false,
@@ -355,7 +343,6 @@ export const RuntimeFlagsSchema = z.object({
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
-  [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [CROSS_INSTANCE_SHARING_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
@@ -365,7 +352,6 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_NATIVE_COMMENTS_FLAG]: z.boolean().default(false),
   [MOBILE_NATIVE_TRIAGE_FLAG]: z.boolean().default(false),
   [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
-  [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
   [VIEWER_PERMISSION_REQUESTS_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
@@ -518,7 +504,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
-  [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [CROSS_INSTANCE_SHARING_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
@@ -528,7 +513,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_NATIVE_COMMENTS_FLAG]: { tier: "internal" },
   [MOBILE_NATIVE_TRIAGE_FLAG]: { tier: "internal" },
   [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
-  [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
   [VIEWER_PERMISSION_REQUESTS_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
@@ -671,7 +655,7 @@ export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
  * require removed keys without defaults in older `RuntimeFlagsSchema`
  * (`artifacts.pdf_export`, `comments.ask_cards_v2`, `asks.phase2`,
  * `folders.enabled`) as booleans, and shipped iOS builds read legacy GA keys.
- * The six keys retired for #5334 default to `false` in older schemas, so a
+ * The keys retired for #5334 default to `false` in older schemas, so a
  * tab left open across the deploy would hide the feature without them.
  * Strictly excluded from `RUNTIME_FLAGS`, `DEFAULT_RUNTIME_FLAGS`,
  * `RuntimeFlagsSchema`, `RUNTIME_FLAG_CATALOG`, and Quonfig evaluation; remove
@@ -692,4 +676,6 @@ export const LEGACY_GA_WIRE_FLAGS = {
   "artifacts.attachments": true,
   "slides.enabled": true,
   "artifacts.inline_edit": true,
+  "viewer.top_nav_v2": true,
+  "share.panel_v2": true,
 } as const;

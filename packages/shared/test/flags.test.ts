@@ -42,7 +42,6 @@ describe("runtime flag registry (#3947)", () => {
       "desktop.app",
       "desktop.local_sync",
       "library.pins",
-      "share.panel_v2",
       "sharing.cross_instance",
       "artifacts.relink_agent",
       "docs.images",
@@ -52,7 +51,6 @@ describe("runtime flag registry (#3947)", () => {
       "mobile.native_comments",
       "mobile.native_triage",
       "mobile.native_actions",
-      "viewer.top_nav_v2",
       "viewer.permission_requests",
       "app.command_palette",
       "app.stale_tab_reload",
@@ -226,13 +224,6 @@ describe("runtime flag registry (#3947)", () => {
   });
   it("RuntimeFlagsSchema defaults billing.grandfathered_pricing to false when omitted (deploy skew)", () => {
     const { "billing.grandfathered_pricing": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
-      DEFAULT_RUNTIME_FLAGS,
-    );
-  });
-  it("RuntimeFlagsSchema defaults viewer.top_nav_v2 to false when omitted (deploy skew)", () => {
-    const { "viewer.top_nav_v2": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,

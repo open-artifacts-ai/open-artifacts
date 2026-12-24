@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const id = "Cd5fGhJkLm6nPqRs";
-const viewer = `/a/${id}?mock=agents&pageagent=own&flags=viewer.top_nav_v2,asks.undo_send${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
+const viewer = `/a/${id}?mock=agents&pageagent=own${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
 const url = `${viewer}&panel=open&tab=comments`;
 
 const composer = (page: Page) =>

@@ -163,18 +163,6 @@ for (const long of [false, true]) {
       await fits(history);
       await fits(page.locator("[data-comment]").filter({ has: history }));
       await capture(width, { who, history });
-      // The flat inspector has no Decisions tab. Both shells show the
-      // decider line and hand-off history above.
-      if (me.flags["viewer.top_nav_v2"]) continue;
-      await page
-        .getByRole("tab", { name: /Decisions/ })
-        .first()
-        .click();
-      const row = page.locator("[data-decision]");
-      await expect(row).toContainText(`Passed to @${recipient} by @${sender}`);
-      await expect(row.locator("[data-avatar]").first()).toHaveText(initial);
-      await fits(row);
-      await capture(width, { decisions: row });
     }
   });
 }

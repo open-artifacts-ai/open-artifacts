@@ -65,8 +65,6 @@ async function mode(page: Page, extra: Partial<RuntimeFlags> = {}) {
     Object.assign(
       me.flags,
       {
-        "viewer.top_nav_v2": true,
-        "share.panel_v2": true,
         [VIEWER_PERMISSION_REQUESTS_FLAG]: true,
       },
       extra,

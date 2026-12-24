@@ -1,4 +1,4 @@
-import { R, VIEWER_TOP_NAV_V2_FLAG, viewerPath } from "@oa/shared";
+import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -81,12 +81,12 @@ const hello = async () => {
   await waitFor(() => expect(opts.length).toBeGreaterThan(0));
   await act(async () => opts.at(-1)?.onHello());
 };
-/** The column starts closed (#1731): open it with the Comments button. */
+/** The panel starts closed (#1731): open it with the Comments button. */
 const col = async () => {
   const b = await screen.findByRole("button", { name: /^Comments/ });
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(b);
-  return screen.findByRole("complementary", { name: "Comments" });
+  return screen.findByRole("complementary", { name: "Side panel" });
 };
 
 type Pin = { x: number; y: number; page?: number };
@@ -233,7 +233,7 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     const bar = (
@@ -755,7 +755,7 @@ describe("bubble pins and click-to-comment (#2019)", () => {
     );
   });
 
-  it("on a phone the flag drops and the box is in the comments sheet", async () => {
+  it("on a phone the flag drops and the box is in the flat shelf", async () => {
     viewport(390, true);
     asFormat("image", H1);
     mount(viewerPath(OWNED));
@@ -763,56 +763,27 @@ describe("bubble pins and click-to-comment (#2019)", () => {
     await onPinAt({ x: 0.25, y: 0.75 });
     const box = await screen.findByRole("textbox", { name: "Add a comment" });
     expect(box.closest("[data-pin-beside]")).toBeNull();
-    expect(box.closest("[role='dialog']")).not.toBeNull();
+    expect(box.closest("aside[aria-label='Side panel']")).not.toBeNull();
     expect(document.querySelector("[data-pin-beside]")).toBeNull();
   });
 
-  it.each([
-    [390, true],
-    [599, false],
-    [599, true],
-    [600, false],
-    [600, true],
-    [601, false],
-    [601, true],
-    [639, true],
-    [640, true],
-    [1280, true],
-  ] as const)(
-    "places the image composer at %ipx with top nav v2 %s (#4987)",
-    async (width, topNavV2) => {
+  it.each([390, 599, 600, 601, 639, 640, 1280] as const)(
+    "places the image composer at %ipx (#4987)",
+    async (width) => {
       viewport(width, width === 390);
       asFormat("image", H1);
-      server.use(
-        http.get(`*${R.me}`, () =>
-          HttpResponse.json({
-            ...fixtures.me,
-            flags: { ...fixtures.me.flags, [VIEWER_TOP_NAV_V2_FLAG]: topNavV2 },
-          }),
-        ),
-      );
+      server.use(http.get(`*${R.me}`, () => HttpResponse.json(fixtures.me)));
       mount(viewerPath(OWNED));
       await hello();
       await onPinAt({ x: 0.25, y: 0.75 });
       const box = await screen.findByRole("textbox", { name: "Add a comment" });
       expect(box).toHaveFocus();
       if (width < 640) {
-        const dialog = width <= 600 && !topNavV2;
-        expect(
-          box.closest(
-            dialog ? '[role="dialog"]' : "aside[aria-label='Side panel']",
-          ),
-        ).toBeTruthy();
+        expect(box.closest("aside[aria-label='Side panel']")).toBeTruthy();
         if (width <= 600) {
-          if (dialog) {
-            expect(
-              box.closest('[role="dialog"][data-sheet-height="pin"]'),
-            ).toHaveClass("data-[sheet-height=pin]:h-[34dvh]");
-          } else {
-            expect(
-              box.closest("[data-flat-shelf][data-sheet-height]"),
-            ).toBeTruthy();
-          }
+          expect(
+            box.closest("[data-flat-shelf][data-sheet-height]"),
+          ).toBeTruthy();
         } else {
           expect(box.closest("[data-sheet-height]")).toBeNull();
         }

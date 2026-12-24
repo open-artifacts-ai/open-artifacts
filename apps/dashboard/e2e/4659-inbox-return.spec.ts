@@ -2,7 +2,7 @@ import { parseInboxQuery, R } from "@oa/shared";
 import { expect, test } from "@playwright/test";
 
 const id = "Cd5fGhJkLm6nPqRs";
-const flags = "mock=foryou&flags=viewer.top_nav_v2";
+const flags = "mock=foryou";
 const shots = process.env.OA_4659_SHOTS;
 
 for (const width of [1280, 390]) {

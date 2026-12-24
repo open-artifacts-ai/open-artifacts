@@ -14,7 +14,7 @@ afterEach(() => {
 const landing = fixtures.artifacts.find((a) => a.title === "Landing page");
 if (!landing) throw new Error("Missing Landing page fixture");
 
-function setup(app = true, sync = true, route = "/", topNavV2 = false) {
+function setup(app = true, sync = true, route = "/") {
   server.use(
     http.get(`*${R.me}`, () =>
       HttpResponse.json({
@@ -23,7 +23,6 @@ function setup(app = true, sync = true, route = "/", topNavV2 = false) {
         busOn: true,
         flags: {
           ...fixtures.me.flags,
-          "viewer.top_nav_v2": topNavV2,
           "desktop.app": app,
           "desktop.local_sync": sync,
         },
@@ -327,41 +326,34 @@ it("shows only verified items in grid and list and opens the folder in every sta
   }
 });
 
-it.each([true, false])(
-  "shows a live Doc link in the active viewer header (Top Nav v2 %s)",
-  async (topNavV2) => {
-    const { bridge, update } = makeBridge();
-    window.oaDesktop = bridge;
-    const id = state.folders[0].syncedArtifactIds?.[0];
-    if (!id) throw new Error("Expected a synced artifact");
-    server.use(
-      http.get(`*/api/v1/artifacts/${id}`, () =>
-        HttpResponse.json({ ...landing, format: "doc" }),
+it("shows a live Doc link in the active viewer header", async () => {
+  const { bridge, update } = makeBridge();
+  window.oaDesktop = bridge;
+  const id = state.folders[0].syncedArtifactIds?.[0];
+  if (!id) throw new Error("Expected a synced artifact");
+  server.use(
+    http.get(`*/api/v1/artifacts/${id}`, () =>
+      HttpResponse.json({ ...landing, format: "doc" }),
+    ),
+    http.get(`*/api/v1/artifacts/${id}/versions`, () =>
+      HttpResponse.json(
+        (fixtures.versions[id] ?? []).map((v) => ({ ...v, format: "doc" })),
       ),
-      http.get(`*/api/v1/artifacts/${id}/versions`, () =>
-        HttpResponse.json(
-          (fixtures.versions[id] ?? []).map((v) => ({ ...v, format: "doc" })),
-        ),
-      ),
+    ),
+  );
+  setup(true, true, viewerPath(id));
+  const pill = await screen.findByRole("button", {
+    name: "Synced to disk · Open Board in Synced Folders",
+  });
+  expect(pill.closest("[data-topnav-bar2]")).not.toBeNull();
+  for (const [status, label] of statuses) {
+    act(() => update({ ...state, folders: [{ ...state.folders[0], status }] }));
+    expect(pill).toHaveTextContent(
+      status === "synced" ? "Synced to disk" : label,
     );
-    setup(true, true, viewerPath(id), topNavV2);
-    const pill = await screen.findByRole("button", {
-      name: "Synced to disk · Open Board in Synced Folders",
-    });
-    expect(
-      pill.closest(topNavV2 ? "[data-topnav-bar2]" : ".oa-vt"),
-    ).not.toBeNull();
-    for (const [status, label] of statuses) {
-      act(() =>
-        update({ ...state, folders: [{ ...state.folders[0], status }] }),
-      );
-      expect(pill).toHaveTextContent(
-        status === "synced" ? "Synced to disk" : label,
-      );
-      fireEvent.click(pill);
-      expect(bridge.openSyncedFolders).toHaveBeenLastCalledWith("a");
-    }
-    act(() => update({ ...state, folders: [] }));
-    expect(pill).not.toBeInTheDocument();
-  },
-);
+    fireEvent.click(pill);
+    expect(bridge.openSyncedFolders).toHaveBeenLastCalledWith("a");
+  }
+  act(() => update({ ...state, folders: [] }));
+  expect(pill).not.toBeInTheDocument();
+});

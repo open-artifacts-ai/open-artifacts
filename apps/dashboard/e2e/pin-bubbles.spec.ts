@@ -59,12 +59,10 @@ async function open(
   {
     theme = process.env.PINS_THEME ?? "light",
     htmlBody,
-    topNavV2 = false,
     hosted = process.env.HOSTED === "1",
   }: {
     theme?: string;
     htmlBody?: () => string;
-    topNavV2?: boolean;
     hosted?: boolean;
   } = {},
 ) {
@@ -97,9 +95,7 @@ async function open(
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.setViewportSize({ width: w, height: w === 390 ? 844 : 800 });
   const mock = kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf";
-  await page.goto(
-    `/a/${ID}?mock=${mock}&flags=viewer.top_nav_v2=${topNavV2}${hosted ? "&hosted=1" : ""}`,
-  );
+  await page.goto(`/a/${ID}?mock=${mock}${hosted ? "&hosted=1" : ""}`);
   return page.frameLocator("iframe.oa-vframe");
 }
 async function shot(page: Page, name: string) {
@@ -136,7 +132,7 @@ for (const kind of ["image"] as const)
     await shot(page, `1280-${kind}-bubbles`);
     await frame.getByRole("button", { name: "Comment by Sam Rivera" }).click();
     await expect(
-      page.getByRole("complementary", { name: "Comments" }),
+      page.getByRole("complementary", { name: "Side panel" }),
     ).toBeVisible({ timeout: 15_000 });
     await shot(page, `1280-${kind}-open`);
   });
@@ -252,171 +248,160 @@ test("image: click-to-comment opens the box beside the flag on a wide screen", a
 test.describe("phone image pins (#4987)", () => {
   test.use({ hasTouch: true, isMobile: true });
 
-  for (const v2 of [false, true]) {
-    for (const hosted of [false, true]) {
-      for (const width of [599, 600, 601]) {
-        test(`sheet boundary at ${width}px, ${v2 ? "top nav v2" : "classic"}, ${hosted ? "hosted" : "self-hosted"}`, async ({
-          page,
-        }) => {
-          const frame = await open(page, "image", width, {
-            topNavV2: v2,
-            hosted,
-          });
-          await expect(
-            frame.getByRole("button", { name: "Comment by Sam Rivera" }),
-          ).toBeVisible({ timeout: 15_000 });
-          const prefix = `${width}-${v2 ? "v2" : "classic"}-${hosted ? "hosted" : "self"}`;
-          await shot(page, `${prefix}-image`);
-          const phone = width <= 600;
-          await expect(
-            page.getByRole("navigation", { name: "Breadcrumb" }),
-          ).toHaveCount(phone ? 0 : 1);
-          if (v2) {
-            await expect(page.locator("[data-topnav-mobile]")).toBeVisible({
-              visible: phone,
-            });
-            await expect(page.locator("[data-topnav-bar2]")).toBeVisible({
-              visible: !phone,
-            });
-          }
-          await frame
-            .locator(".oa-image img")
-            .tap({ position: { x: 42, y: 140 } });
-          const field = page.getByRole("textbox", { name: "Add a comment" });
-          await expect(field).toBeFocused();
-          await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
-          await field.fill("@cl");
-          const menu = page.getByRole("listbox");
-          await expect(
-            menu.getByRole("option", { name: /Claude Code/ }),
-          ).toBeVisible();
-          await shot(page, `${prefix}-mention`);
-          // A focused field can still be above the viewport if the dialog has
-          // no height rule. Check the rendered geometry on both sides of 600.
-          await expect(field).toBeInViewport({ ratio: 1 });
-          await expect(menu).toBeInViewport({ ratio: 1 });
-          await expect(page.locator("[data-sheet-handle]")).toHaveCount(
-            phone ? 1 : 0,
-          );
-          const surface = page.locator(
-            phone ? "[data-sheet-height]" : "aside[aria-label='Side panel']",
-          );
-          await expect(surface).toHaveCSS(
-            "position",
-            phone ? "fixed" : "absolute",
-          );
-          if (phone) {
-            await expect
-              .poll(() =>
-                surface.evaluate((el) => {
-                  const { height, bottom } = el.getBoundingClientRect();
-                  return [Math.round(height), Math.round(bottom)];
-                }),
-              )
-              .toEqual([v2 ? 720 : 272, 800]);
-          }
+  for (const hosted of [false, true]) {
+    for (const width of [599, 600, 601]) {
+      test(`sheet boundary at ${width}px, ${hosted ? "hosted" : "self-hosted"}`, async ({
+        page,
+      }) => {
+        const frame = await open(page, "image", width, { hosted });
+        await expect(
+          frame.getByRole("button", { name: "Comment by Sam Rivera" }),
+        ).toBeVisible({ timeout: 15_000 });
+        const prefix = `${width}-${hosted ? "hosted" : "self"}`;
+        await shot(page, `${prefix}-image`);
+        const phone = width <= 600;
+        await expect(
+          page.getByRole("navigation", { name: "Breadcrumb" }),
+        ).toHaveCount(phone ? 0 : 1);
+        await expect(page.locator("[data-topnav-mobile]")).toBeVisible({
+          visible: phone,
+        });
+        await expect(page.locator("[data-topnav-bar2]")).toBeVisible({
+          visible: !phone,
+        });
+        await frame
+          .locator(".oa-image img")
+          .tap({ position: { x: 42, y: 140 } });
+        const field = page.getByRole("textbox", { name: "Add a comment" });
+        await expect(field).toBeFocused();
+        await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+        await field.fill("@cl");
+        const menu = page.getByRole("listbox");
+        await expect(
+          menu.getByRole("option", { name: /Claude Code/ }),
+        ).toBeVisible();
+        await shot(page, `${prefix}-mention`);
+        // A focused field can still be above the viewport if the dialog has
+        // no height rule. Check the rendered geometry on both sides of 600.
+        await expect(field).toBeInViewport({ ratio: 1 });
+        await expect(menu).toBeInViewport({ ratio: 1 });
+        await expect(page.locator("[data-sheet-handle]")).toHaveCount(
+          phone ? 1 : 0,
+        );
+        const surface = page.locator(
+          phone ? "[data-sheet-height]" : "aside[aria-label='Side panel']",
+        );
+        await expect(surface).toHaveCSS(
+          "position",
+          phone ? "fixed" : "absolute",
+        );
+        if (phone) {
           await expect
             .poll(() =>
-              field.evaluate((el) => {
-                const f = el.getBoundingClientRect();
-                const m = document
-                  .getElementById(el.getAttribute("aria-controls") ?? "")
-                  ?.getBoundingClientRect();
-                return (
-                  m && Math.round(Math.max(m.top - f.bottom, f.top - m.bottom))
-                );
+              surface.evaluate((el) => {
+                const { height, bottom } = el.getBoundingClientRect();
+                return [Math.round(height), Math.round(bottom)];
               }),
             )
-            .toBe(4);
-        });
-      }
-    }
-
-    test(`${v2 ? "top nav v2" : "classic"} opens the sheet and keeps a complete mention next to the field`, async ({
-      page,
-    }) => {
-      const frame = await open(page, "image", 390, { topNavV2: v2 });
-      await expect(
-        frame.getByRole("button", { name: "Comment by Sam Rivera" }),
-      ).toBeVisible({ timeout: 15_000 });
-      const prefix = v2 ? "390-image-v2" : "390-image";
-      await shot(page, `${prefix}-bubbles`);
-      await frame.locator(".oa-image img").tap({ position: { x: 42, y: 140 } });
-      const sheet = page.locator(
-        v2
-          ? "[data-flat-shelf][data-sheet-height]"
-          : '[role="dialog"][data-sheet-height]',
-      );
-      const field = sheet.getByRole("textbox", { name: "Add a comment" });
-      await expect(field).toBeFocused();
-      await expect(field).toBeInViewport({ ratio: 1 });
-      await expect(frame.locator(".pin.ghost")).toHaveCount(1);
-      await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
-      await shot(page, `${prefix}-sheet`);
-      await field.fill("@cl");
-      const menu = page.getByRole("listbox");
-      const option = menu.getByRole("option", { name: /Claude Code/ });
-      await expect(option).toBeVisible();
-      // Move the visual viewport with the picker already open, as on iOS.
-      for (const [height, offsetTop, width, offsetLeft] of [
-        [420, 0, 390, 0],
-        [360, 120, 390, 0],
-        [360, 160, 390, 0], // pan without a resize
-        [330, 150, 280, 55], // zoom and pan sideways
-      ]) {
-        await page.evaluate(
-          (next) => {
-            const vv = window.visualViewport;
-            if (!vv) throw Error("No visual viewport");
-            const resize = next.height !== vv.height || next.width !== vv.width;
-            for (const [key, value] of Object.entries(next)) {
-              Object.defineProperty(vv, key, { configurable: true, value });
-            }
-            if (resize) vv.dispatchEvent(new Event("resize"));
-            vv.dispatchEvent(new Event("scroll"));
-          },
-          { height, offsetTop, width, offsetLeft },
-        );
+            .toEqual([720, 800]);
+        }
         await expect
           .poll(() =>
             field.evaluate((el) => {
-              const picker = document.getElementById(
-                el.getAttribute("aria-controls") ?? "",
-              );
-              const row = picker
-                ?.querySelector('[role="option"]')
-                ?.getBoundingClientRect();
-              if (!picker || !row || !window.visualViewport) return null;
-              const m = picker.getBoundingClientRect();
               const f = el.getBoundingClientRect();
-              const { offsetTop, height, offsetLeft, width } =
-                window.visualViewport;
-              return {
-                gap: Math.round(Math.max(m.top - f.bottom, f.top - m.bottom)),
-                visible: m.top >= offsetTop && m.bottom <= offsetTop + height,
-                aligned:
-                  m.left === Math.max(f.left, offsetLeft + 12) &&
-                  m.right === Math.min(f.right, offsetLeft + width - 12),
-                fullRow: row.top >= m.top && row.bottom <= m.bottom,
-                overflow: picker.scrollWidth - picker.clientWidth,
-              };
+              const m = document
+                .getElementById(el.getAttribute("aria-controls") ?? "")
+                ?.getBoundingClientRect();
+              return (
+                m && Math.round(Math.max(m.top - f.bottom, f.top - m.bottom))
+              );
             }),
           )
-          .toEqual({
-            gap: 4,
-            visible: true,
-            aligned: true,
-            fullRow: true,
-            overflow: 0,
-          });
-      }
-      await shot(page, `${prefix}-mention`);
-      await option.tap();
-      await expect(field).toHaveValue("@Claude Code ");
-      await expect(field).toBeFocused();
-      await expect(menu).toHaveCount(0);
-    });
+          .toBe(4);
+      });
+    }
   }
+
+  test("opens the sheet and keeps a complete mention next to the field", async ({
+    page,
+  }) => {
+    const frame = await open(page, "image", 390);
+    await expect(
+      frame.getByRole("button", { name: "Comment by Sam Rivera" }),
+    ).toBeVisible({ timeout: 15_000 });
+    const prefix = "390-image-v2";
+    await shot(page, `${prefix}-bubbles`);
+    await frame.locator(".oa-image img").tap({ position: { x: 42, y: 140 } });
+    const sheet = page.locator("[data-flat-shelf][data-sheet-height]");
+    const field = sheet.getByRole("textbox", { name: "Add a comment" });
+    await expect(field).toBeFocused();
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await expect(frame.locator(".pin.ghost")).toHaveCount(1);
+    await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+    await shot(page, `${prefix}-sheet`);
+    await field.fill("@cl");
+    const menu = page.getByRole("listbox");
+    const option = menu.getByRole("option", { name: /Claude Code/ });
+    await expect(option).toBeVisible();
+    // Move the visual viewport with the picker already open, as on iOS.
+    for (const [height, offsetTop, width, offsetLeft] of [
+      [420, 0, 390, 0],
+      [360, 120, 390, 0],
+      [360, 160, 390, 0], // pan without a resize
+      [330, 150, 280, 55], // zoom and pan sideways
+    ]) {
+      await page.evaluate(
+        (next) => {
+          const vv = window.visualViewport;
+          if (!vv) throw Error("No visual viewport");
+          const resize = next.height !== vv.height || next.width !== vv.width;
+          for (const [key, value] of Object.entries(next)) {
+            Object.defineProperty(vv, key, { configurable: true, value });
+          }
+          if (resize) vv.dispatchEvent(new Event("resize"));
+          vv.dispatchEvent(new Event("scroll"));
+        },
+        { height, offsetTop, width, offsetLeft },
+      );
+      await expect
+        .poll(() =>
+          field.evaluate((el) => {
+            const picker = document.getElementById(
+              el.getAttribute("aria-controls") ?? "",
+            );
+            const row = picker
+              ?.querySelector('[role="option"]')
+              ?.getBoundingClientRect();
+            if (!picker || !row || !window.visualViewport) return null;
+            const m = picker.getBoundingClientRect();
+            const f = el.getBoundingClientRect();
+            const { offsetTop, height, offsetLeft, width } =
+              window.visualViewport;
+            return {
+              gap: Math.round(Math.max(m.top - f.bottom, f.top - m.bottom)),
+              visible: m.top >= offsetTop && m.bottom <= offsetTop + height,
+              aligned:
+                m.left === Math.max(f.left, offsetLeft + 12) &&
+                m.right === Math.min(f.right, offsetLeft + width - 12),
+              fullRow: row.top >= m.top && row.bottom <= m.bottom,
+              overflow: picker.scrollWidth - picker.clientWidth,
+            };
+          }),
+        )
+        .toEqual({
+          gap: 4,
+          visible: true,
+          aligned: true,
+          fullRow: true,
+          overflow: 0,
+        });
+    }
+    await shot(page, `${prefix}-mention`);
+    await option.tap();
+    await expect(field).toHaveValue("@Claude Code ");
+    await expect(field).toBeFocused();
+    await expect(menu).toHaveCount(0);
+  });
 });
 
 for (const width of [1280, 720, 390] as const) {

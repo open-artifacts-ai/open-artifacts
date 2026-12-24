@@ -5,37 +5,6 @@ const viewer = "HjAmNpQrSt2uVwXy";
 const hosted = process.env.HOSTED === "1" ? "&hosted=1" : "";
 
 for (const width of [390, 1280]) {
-  test(`legacy Share keeps one gap before People with and without a notice at ${width}px`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width, height: 810 });
-    await page.goto(
-      `/a/${owner}?mock=foryou&panel=open&tab=share&flags=viewer.top_nav_v2=false,share.panel_v2=false${hosted}`,
-    );
-    const people = page.getByRole("heading", { name: "People", exact: true });
-    const gap = () =>
-      people.evaluate((el) => {
-        const section = el.closest("section");
-        const prev = section?.previousElementSibling;
-        if (!section || !prev?.clientHeight)
-          throw Error("Empty section above People");
-        return (
-          section.getBoundingClientRect().top -
-          prev.getBoundingClientRect().bottom
-        );
-      });
-    await expect(people).toBeVisible();
-    expect(await gap()).toBe(16);
-    await page
-      .getByRole("textbox", { name: "Email", exact: true })
-      .fill("eve@example.com");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
-    await expect(page.getByText("Shared with eve@example.com")).toBeVisible();
-    expect(await gap()).toBe(16);
-    await page.getByRole("button", { name: "Dismiss", exact: true }).click();
-    expect(await gap()).toBe(16);
-  });
-
   for (const id of [owner, viewer]) {
     test(`flat shelf, Share and More for ${id === owner ? "owner" : "viewer"} at ${width}px`, async ({
       page,
@@ -71,9 +40,7 @@ for (const width of [390, 1280]) {
           );
         };
       }, id);
-      await page.goto(
-        `/a/${id}?mock=foryou&asks=1&flags=viewer.top_nav_v2,artifacts.attachments,share.panel_v2=${width === 390}${hosted}`,
-      );
+      await page.goto(`/a/${id}?mock=foryou&asks=1${hosted}`);
       const files = page.getByRole("button", { name: "Files, 1 attached" });
       await files.click();
       const shelf = page.getByRole("complementary", { name: "Side panel" });

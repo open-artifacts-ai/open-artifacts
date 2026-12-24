@@ -1,14 +1,12 @@
-// #4505: under viewer.top_nav_v2 the 390px bar keeps every core control and
+// #4505: under TopNavV2 the 390px bar keeps every core control and
 // never overflows sideways. Comments is always a direct button; Edit, Full
 // screen and Version history live in the ••• menu. No sleeps: locators only.
 import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page, owned by the mock user
 
-const url = (o: { asks: boolean }) => {
-  const flags = "viewer.top_nav_v2";
-  return `/a/${ID}?mock=foryou&${o.asks ? "deciders=1" : "foryou=calm"}&flags=${flags}`;
-};
+const url = (o: { asks: boolean }) =>
+  `/a/${ID}?mock=foryou&${o.asks ? "deciders=1" : "foryou=calm"}`;
 
 async function expectNoOverflow(page: Page) {
   const m = await page.evaluate(() => {
@@ -143,8 +141,8 @@ test("390px bar pads the status-bar inset once, and 0px where there is none", as
   expect(await measure()).toMatchObject({ bare: 0, top: 0 });
 });
 
-// #4505: signed-out viewers never get the v2 bar (useFlag fails closed on a 401,
-// #4323), so at 390px they see the flag-off bar: Full screen and Log in in the
+// #4505: signed-out viewers never get the v2 bar (useKnownViewer is false on
+// a 401), so at 390px they see the classic bar: Full screen and Log in in the
 // bar, nothing clipped. TopNavV2's own signed-out ••• menu is covered in vitest.
 for (const theme of ["light", "dark"] as const) {
   test(`390px signed out: Full screen and Log in reachable, no overflow, ${theme}`, async ({
@@ -152,9 +150,7 @@ for (const theme of ["light", "dark"] as const) {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: theme });
-    await page.goto(
-      "/a/Fg8jKmNpQr9sTuVw?mock=signed-out&flags=viewer.top_nav_v2",
-    );
+    await page.goto("/a/Fg8jKmNpQr9sTuVw?mock=signed-out");
     const bar = page.locator(".oa-vt");
     await expect(bar.getByRole("link", { name: "Full screen" })).toBeVisible();
     await expect(bar.getByRole("link", { name: "Log in" })).toBeVisible();

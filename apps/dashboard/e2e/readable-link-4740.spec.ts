@@ -59,8 +59,9 @@ for (const width of [1280, 390]) {
         { artifactId, slug },
       );
       await page.goto(
-        `/a/${artifactId}?panel=open&tab=share&flags=artifacts.slug_urls,share.panel_v2`,
+        `/a/${artifactId}?panel=open&tab=share&flags=artifacts.slug_urls`,
       );
+      await page.getByRole("button", { name: /Manage access/ }).click();
       const card = page
         .locator(".oa-share")
         .getByText("Readable link", { exact: true })

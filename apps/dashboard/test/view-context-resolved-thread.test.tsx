@@ -192,7 +192,10 @@ beforeEach(() => {
         this.getAttribute("aria-label") === "Comments" ||
         this.dataset.slot === "scroll-area-viewport" ||
         (this.classList.contains("overflow-y-auto") &&
-          Boolean(this.closest('[role="dialog"][aria-label="Comments"]')))
+          Boolean(
+            this.closest('[role="dialog"][aria-label="Comments"]') ||
+              this.closest("[data-flat-shelf]"),
+          ))
       ) {
         return new DOMRect(0, 0, 340, 400);
       }
@@ -250,7 +253,6 @@ describe("individual comment permalinks (#4790)", () => {
           flags: {
             ...fixtures.me.flags,
             "comments.permalinks": true,
-            "viewer.top_nav_v2": true,
           },
         }),
       ),
@@ -478,14 +480,14 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
 
     // Comments column starts closed.
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
 
     // 1st click: opens Comments column, expands Resolved, selects, focuses, and scrolls.
     fireEvent.click(viewContextBtn);
 
     const column = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = column.querySelector<HTMLElement>(
@@ -495,17 +497,15 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       expect(document.activeElement).toBe(threadEl);
     });
     expect(
-      within(column).getByRole("button", { name: "Hide resolved" }),
+      within(column).getByRole("button", { name: /^Resolved/ }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(scrollToSpy).toHaveBeenCalledWith({
       top: 440,
       behavior: "auto",
     });
 
-    // 2nd click after user hides resolved: re-expands Resolved, re-focuses, and scrolls again.
-    fireEvent.click(
-      within(column).getByRole("button", { name: "Hide resolved" }),
-    );
+    // 2nd click after user switches back to Open: re-expands Resolved, re-focuses, and scrolls again.
+    fireEvent.click(within(column).getByRole("button", { name: /^All/ }));
     expect(column.querySelector('[data-thread="t-resolved"]')).toBeNull();
     scrollToSpy.mockClear();
 
@@ -544,14 +544,14 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     fireEvent.click(screen.getByRole("button", { name: "Comments, 1 open" }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     scrollToSpy.mockClear();
 
     fireEvent.click(viewContextBtn);
     const reopened = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = reopened.querySelector<HTMLElement>(
@@ -564,21 +564,6 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       top: 440,
       behavior: "auto",
     });
-
-    // 5th click from the Decisions tab: switches back to Comments and reveals the thread.
-    fireEvent.click(within(reopened).getByRole("tab", { name: /Decisions/ }));
-    expect(reopened.querySelector('[data-thread="t-resolved"]')).toBeNull();
-    scrollToSpy.mockClear();
-
-    fireEvent.click(viewContextBtn);
-    await waitFor(() => {
-      const threadEl = reopened.querySelector<HTMLElement>(
-        '[data-thread="t-resolved"][data-active]',
-      );
-      expect(threadEl).not.toBeNull();
-      expect(document.activeElement).toBe(threadEl);
-    });
-    expect(scrollToSpy).toHaveBeenCalled();
 
     // Rapid repeated clicks (>5) are never dropped by the iframe bridge rate limit.
     for (let i = 0; i < 6; i++) {
@@ -632,7 +617,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       expect(document.activeElement).toBe(threadEl);
     });
     expect(
-      within(panel).getByRole("button", { name: "Hide resolved" }),
+      within(panel).getByRole("button", { name: /^Resolved/ }),
     ).toHaveAttribute("aria-pressed", "true");
     // ScrollArea viewport is scrolled even on first mount of SidePanel.
     expect(scrollToSpy).toHaveBeenCalledWith({
@@ -680,7 +665,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const column = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = column.querySelector<HTMLElement>(
@@ -704,7 +689,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     const router = mount(`${viewerPath(OWNED)}?thread=t-resolved`);
 
     const column = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = column.querySelector<HTMLElement>(
@@ -714,7 +699,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       expect(document.activeElement).toBe(threadEl);
     });
     expect(
-      within(column).getByRole("button", { name: "Hide resolved" }),
+      within(column).getByRole("button", { name: /^Resolved/ }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(scrollToSpy).toHaveBeenCalledWith({
       top: 440,
@@ -725,13 +710,11 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     );
 
     // Hide resolved and close the Comments column, then jump to ?thread=t-resolved again.
-    fireEvent.click(
-      within(column).getByRole("button", { name: "Hide resolved" }),
-    );
+    fireEvent.click(within(column).getByRole("button", { name: /^Resolved/ }));
     fireEvent.click(screen.getByRole("button", { name: "Comments, 1 open" }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     scrollToSpy.mockClear();
@@ -744,7 +727,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     });
 
     const reopened = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = reopened.querySelector<HTMLElement>(
@@ -754,7 +737,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       expect(document.activeElement).toBe(threadEl);
     });
     expect(
-      within(reopened).getByRole("button", { name: "Hide resolved" }),
+      within(reopened).getByRole("button", { name: /^Resolved/ }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(scrollToSpy).toHaveBeenCalledWith({
       top: 440,
@@ -801,7 +784,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     );
 
     const column = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = column.querySelector<HTMLElement>(
@@ -811,76 +794,13 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       expect(document.activeElement).toBe(threadEl);
     });
     expect(
-      within(column).getByRole("button", { name: "Show resolved (1)" }),
+      within(column).getByRole("button", { name: "Resolved (1)" }),
     ).toHaveAttribute("aria-pressed", "false");
     expect(column.querySelector('[data-thread="t-resolved"]')).toBeNull();
     expect(scrollToSpy).toHaveBeenCalledWith({
       top: 280,
       behavior: "auto",
     });
-  });
-
-  it("clears openDecision and reveals the resolved thread when View context is clicked from an open decision thread", async () => {
-    viewport(1280);
-    enablePhase2();
-    serveThreadsAndSlots(
-      [slot("resolved", { threadId: "t-resolved", commentId: "c-t-resolved" })],
-      [
-        mkThread("t-open", "open", "Open discussion thread"),
-        mkThread("t-resolved", "resolved", "Ship it Friday?", ask()),
-      ],
-    );
-
-    mount(viewerPath(OWNED));
-    await reportSlots([{ key: "resolved" }]);
-
-    const askCard = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        '[data-ask-slot="resolved"]',
-      );
-      if (!el) throw new Error("missing ask slot");
-      return el;
-    });
-
-    // Open Comments column, go to Decisions, and open a decision in place so openDecision is populated.
-    fireEvent.click(screen.getByRole("button", { name: "Comments, 1 open" }));
-    const column = await screen.findByRole("complementary", {
-      name: "Comments",
-    });
-    fireEvent.click(within(column).getByRole("tab", { name: /Decisions/ }));
-    const decisionRow = await within(column).findByRole("button", {
-      name: "Yes, Friday",
-    });
-    fireEvent.click(decisionRow);
-    await waitFor(() =>
-      expect(column.querySelector("[data-decision-thread]")).not.toBeNull(),
-    );
-    scrollToSpy.mockClear();
-
-    // Jump from the ask slot while openDecision is populated.
-    fireEvent.click(
-      within(askCard).getByRole("button", { name: "View context in thread" }),
-    );
-
-    await waitFor(() => {
-      expect(column.querySelector("[data-decision-thread]")).toBeNull();
-      const threadEl = column.querySelector<HTMLElement>(
-        '[data-thread="t-resolved"][data-active]',
-      );
-      expect(threadEl).not.toBeNull();
-      expect(document.activeElement).toBe(threadEl);
-    });
-    expect(
-      within(column).getByRole("button", { name: "Hide resolved" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(scrollToSpy).toHaveBeenCalled();
-
-    // Switching back to Decisions confirms openDecision was cleared (shows list, not the old decision thread).
-    fireEvent.click(within(column).getByRole("tab", { name: /Decisions/ }));
-    expect(column.querySelector("[data-decision-thread]")).toBeNull();
-    expect(
-      within(column).getByRole("button", { name: "Yes, Friday" }),
-    ).toBeInTheDocument();
   });
 
   it("resets railFilter from suggestions for standalone resolved threads and reveals paired resolved suggestion cards cleanly", async () => {
@@ -1296,7 +1216,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     // While the refresh is still in flight, ?thread= must NOT be dropped and Comments must not have given up.
     expect(router.state.location.searchStr).toContain("thread=t-resolved");
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
 
     // Finish the refresh returning t-resolved: jump executes cleanly and clears ?thread=.
@@ -1305,7 +1225,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     });
 
     const column = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = column.querySelector<HTMLElement>(
@@ -1315,7 +1235,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       expect(document.activeElement).toBe(threadEl);
     });
     expect(
-      within(column).getByRole("button", { name: "Hide resolved" }),
+      within(column).getByRole("button", { name: /^Resolved/ }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(scrollToSpy).toHaveBeenCalledWith({
       top: 440,
@@ -1380,7 +1300,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       expect(router.state.location.searchStr).not.toContain("thread="),
     );
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
   });
 
@@ -1427,8 +1347,8 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
 
     fireEvent.click(viewContextBtn);
 
-    const commentsDialog = await screen.findByRole("dialog", {
-      name: "Comments",
+    const commentsDialog = await screen.findByRole("complementary", {
+      name: "Side panel",
     });
     await waitFor(() => {
       const threadEl = commentsDialog.querySelector<HTMLElement>(
@@ -1442,11 +1362,15 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       behavior: "auto",
     });
 
-    // Pressing Escape closes CommentsDialog and returns focus cleanly to the reference chip.
+    // Pressing Escape closes the flat shelf and returns focus cleanly to the Comments toggle.
     fireEvent.keyDown(commentsDialog, { key: "Escape" });
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Comments" })).toBeNull(),
+      expect(
+        screen.queryByRole("complementary", { name: "Side panel" }),
+      ).toBeNull(),
     );
-    expect(document.activeElement).toBe(chip);
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Comments, 1 open" }),
+    );
   });
 });

@@ -1,7 +1,7 @@
 import { expect, type Locator, test } from "@playwright/test";
 
 const hosted = process.env.HOSTED === "1" ? "&hosted=1" : "";
-const url = `/a/Cd5fGhJkLm6nPqRs?mock=agents&pageagent=own&panel=open&tab=comments&flags=viewer.top_nav_v2${hosted}`;
+const url = `/a/Cd5fGhJkLm6nPqRs?mock=agents&pageagent=own&panel=open&tab=comments${hosted}`;
 
 for (const width of [1280, 390]) {
   for (const colorScheme of ["light", "dark"] as const) {

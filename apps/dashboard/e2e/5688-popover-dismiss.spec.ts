@@ -30,9 +30,7 @@ const open = async (page: Page, theme: "light" | "dark") => {
       },
     });
   }, person(0).key);
-  await page.goto(
-    "/a/Cd5fGhJkLm6nPqRs?flags=artifacts.viewer_presence,viewer.top_nav_v2",
-  );
+  await page.goto("/a/Cd5fGhJkLm6nPqRs?flags=artifacts.viewer_presence");
   // The page replaces its socket once /me turns presence on, so send the frame
   // until a socket that takes it has it.
   await expect(async () => {

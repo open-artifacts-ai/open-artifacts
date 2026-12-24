@@ -95,30 +95,19 @@ async function openPlacedAsk(page: Page, query = "") {
   await page.goto(`/a/${ID}?mock=agents${query}`);
 }
 
-for (const [width, flat] of [
-  [390, true],
-  [390, false],
-  [959, false],
-  [1280, true],
-  [1280, false],
-] as const) {
-  test(`side panel stays clickable over embedded asks (${width}px, ${flat ? "flat" : "classic"})`, async ({
+for (const width of [390, 959, 1280] as const) {
+  test(`side panel stays clickable over embedded asks (${width}px)`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 844 });
-    // Classic phones show Comments in a separate dialog. Exercise their Details tab.
-    const details = !flat && width === 390;
-    await openPlacedAsk(
-      page,
-      `&panel=open&tab=${details ? "details" : "comments"}&flags=viewer.top_nav_v2=${flat}`,
-    );
+    await openPlacedAsk(page, "&panel=open&tab=comments");
     const panel = page.getByRole("complementary", { name: "Side panel" });
     await expect(
       panel
         .getByRole("tablist")
         .first()
         .getByRole("tab", {
-          name: details ? "Details" : /^Comments/,
+          name: /^Comments/,
           selected: true,
         }),
     ).toBeVisible();
@@ -128,7 +117,7 @@ for (const [width, flat] of [
     await expect(link).toBeInViewport();
     // Hit-test a real link, which would take the click if the card painted on top.
     if (width < 960) {
-      const sheet = flat && width === 390;
+      const sheet = width === 390;
       const hitAtLink = () =>
         link.evaluate((el) => {
           const { x, y, width, height } = el.getBoundingClientRect();
@@ -897,7 +886,7 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
 
     // Open the comments column to interact with the slotted asks within 5 s.
     await page.getByRole("button", { name: /^Comments/ }).click();
-    const panel = page.getByRole("complementary", { name: "Comments" });
+    const panel = page.getByRole("complementary", { name: "Side panel" });
 
     // 1. Answer + Resolve slotted ask "launch-day" -> bypasses Chromium HTTP
     // cache AND Worker B's separately primed 5 s cache immediately.

@@ -3,7 +3,6 @@ import {
   DEFAULT_RUNTIME_FLAGS,
   R,
   VIEWER_PERMISSION_REQUESTS_FLAG,
-  VIEWER_TOP_NAV_V2_FLAG,
   viewerPath,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
@@ -50,8 +49,6 @@ const OWNED = landing.id;
 
 type Options = {
   on?: boolean;
-  topNav?: boolean;
-  panelV2?: boolean;
   agentActions?: boolean;
   caps?: Partial<ArtifactSummary["capabilities"]>;
   artifact?: Partial<ArtifactSummary>;
@@ -60,8 +57,6 @@ type Options = {
 /** The viewer, the flags and the page's capabilities, stated by the test. */
 function open({
   on = true,
-  topNav = true,
-  panelV2 = true,
   agentActions = false,
   caps = {},
   artifact = {},
@@ -77,9 +72,7 @@ function open({
         ...fixtures.me,
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "share.panel_v2": panelV2,
           "artifacts.agent_actions": agentActions,
-          [VIEWER_TOP_NAV_V2_FLAG]: topNav,
           [VIEWER_PERMISSION_REQUESTS_FLAG]: on,
         },
       }),
@@ -308,44 +301,30 @@ describe("interactive page permission prompt (#5710)", () => {
     ).toBeVisible();
   });
 
-  it.each([true, false])(
-    "Review opens Share on the requested switch, whole menu intact (Share v2 %s)",
-    async (panelV2) => {
-      open({ panelV2 });
-      await share("Share");
-      await report("db");
-      fireEvent.click(await screen.findByRole("button", { name: "Review" }));
-      const popover = await screen.findByRole("dialog", {
-        name: "Share artifact",
-      });
-      if (panelV2) {
-        const requested = await within(popover).findByRole("switch", {
-          name: "Shared page data",
-        });
-        await waitFor(() => expect(requested).toHaveFocus());
-        // Nothing is granted by looking.
-        expect(requested).toHaveAttribute("aria-checked", "false");
-        expect(
-          within(popover).getByRole("button", {
-            name: /Interactive page permissions/,
-          }),
-        ).toHaveAttribute("aria-expanded", "true");
-        expect(within(popover).getByText("Add people")).toBeInTheDocument();
-        expect(within(popover).getByText("People with access")).toBeVisible();
-        expect(within(popover).getByText("Requested")).toBeVisible();
-      } else {
-        const box = await within(popover).findByRole("checkbox", {
-          name: "Database",
-        });
-        await waitFor(() => expect(box).toHaveFocus());
-        expect(box).not.toBeChecked();
-        expect(
-          within(popover).getByRole("radiogroup", { name: "General access" }),
-        ).toBeInTheDocument();
-      }
-      expect(patches).toEqual([]);
-    },
-  );
+  it("Review opens Share on the requested switch, whole menu intact", async () => {
+    open();
+    await share("Share");
+    await report("db");
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const popover = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+    const requested = await within(popover).findByRole("switch", {
+      name: "Shared page data",
+    });
+    await waitFor(() => expect(requested).toHaveFocus());
+    // Nothing is granted by looking.
+    expect(requested).toHaveAttribute("aria-checked", "false");
+    expect(
+      within(popover).getByRole("button", {
+        name: /Interactive page permissions/,
+      }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(within(popover).getByText("Add people")).toBeInTheDocument();
+    expect(within(popover).getByText("People with access")).toBeVisible();
+    expect(within(popover).getByText("Requested")).toBeVisible();
+    expect(patches).toEqual([]);
+  });
 
   it("the Share button opens the compact menu, whose count jumps to the switches", async () => {
     open();
@@ -709,14 +688,6 @@ describe("interactive page permission prompt (#5710)", () => {
   it("a document that isn't a page of its own code has no requests", async () => {
     open({ artifact: { format: "markdown" } });
     await share("Share");
-    await report("db");
-    expect(prompt()).toBeNull();
-    expect(dot()).toBeNull();
-  });
-
-  it("needs the new top bar: the legacy title bar is untouched", async () => {
-    open({ topNav: false });
-    await loaded();
     await report("db");
     expect(prompt()).toBeNull();
     expect(dot()).toBeNull();
