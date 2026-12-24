@@ -204,8 +204,12 @@ export async function semanticPages<T extends { vector: string | null }>(
       stage,
       interrupted: expired,
       elapsedLowerBoundMs: expired ? Math.max(0, end - stageStartedAt) : null,
-      reserveMs: (embedAt ?? end) - start,
-      embedMs: embedAt === undefined ? 0 : (queryAt ?? end) - embedAt,
+      reserveMs: opts?.skipReserve ? 0 : (embedAt ?? end) - start,
+      embedMs: hasPrecomputed
+        ? 0
+        : embedAt === undefined
+          ? 0
+          : (queryAt ?? end) - embedAt,
       lookupMs: queryAt === undefined ? 0 : (resolveAt ?? end) - queryAt,
       resolveMs: resolveAt === undefined ? 0 : end - resolveAt,
       totalMs: end - start,
