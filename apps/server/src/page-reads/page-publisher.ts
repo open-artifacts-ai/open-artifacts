@@ -274,11 +274,21 @@ async function resolveNaturalPublisher(
         ? { identityId: id.identityId, kind: id.kind }
         : null;
     const roleAddr = { namespace: role.namespace, name: roleName };
-    if (BusAddressSchema.safeParse(roleAddr).success)
+    if (BusAddressSchema.safeParse(roleAddr).success) {
+      const roleRow = view.roles?.find((r) => r.id === role.roleId);
+      const online = roleRow
+        ? !!roleRow.agentId &&
+          !roleRow.vacant &&
+          view.agents.some(
+            (x) => x.id === roleRow.agentId && x.state === "live",
+          )
+        : view.agents.some(
+            (x) => x.roleId === role.roleId && x.state === "live",
+          );
       return {
         key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
         name: roleName,
-        online: false,
+        online,
         userId: row.userId,
         address: roleAddr,
         ...(holderId
@@ -288,6 +298,7 @@ async function resolveNaturalPublisher(
             }
           : { linked: false }),
       };
+    }
   }
   // #2610 / #3372: only offer or notify a publishing agent that still exists
   // on its owner's bus (open on a connected or temporarily offline unrevoked
