@@ -546,5 +546,153 @@ describe("4-path semantic Library search benchmark (#5705/#5706)", () => {
     ).first<{ detail: string }>();
     expect(audit?.detail).not.toContain("spice paprika");
     expect(audit?.detail).not.toContain(recipe);
+
+    // Owner email / role: "owner" under TEST_DOMAIN must still be refused (404).
+    await login("suite-owner@bench.test", "owner");
+    const ownerRes = await post(
+      {
+        email: "suite-owner@bench.test",
+        pathId: "current_shared",
+        q: "spice paprika",
+      },
+      { ...testEnv, OWNER_EMAIL: "suite-owner@bench.test" } as Env,
+    );
+    expect(ownerRes.status).toBe(404);
+  });
+
+  it("fails closed in lookup_only mode on missing, empty, wrong-dim, or NaN vectors", async () => {
+    const { e, ai, bgeIndex, vectors } = await seedDualBench();
+
+    // Missing or empty precomputedQueryVector -> null, zero AI/index calls, zero quota spend.
+    for (const precomputedQueryVector of [undefined, []]) {
+      const res = await runLibraryBenchQuery(e, callerOf(owner.member), {
+        pathId: "bge_small_shared",
+        q: "spice paprika",
+        mode: "lookup_only",
+        precomputedQueryVector,
+        vectors,
+      });
+      expect(res).toBeNull();
+    }
+    expect(ai.calls).toHaveLength(0);
+    expect(bgeIndex.queries).toHaveLength(0);
+    expect(await counter("lib:embed:queries")).toBe(0);
+
+    // Wrong dimension -> fallback error, never reaches index.query.
+    const badDim = await runLibraryBenchQuery(e, callerOf(owner.member), {
+      pathId: "bge_small_shared",
+      q: "spice paprika",
+      mode: "lookup_only",
+      precomputedQueryVector: [1, 2, 3],
+      vectors,
+    });
+    expect(badDim?.timing.fallback).toBe(true);
+    expect(badDim?.timing.outcome).toBe("error");
+    expect(badDim?.timing.stage).toBe("embed");
+    expect(bgeIndex.queries).toHaveLength(0);
+
+    // Non-finite value -> fallback error, never reaches index.query.
+    const badVal = bgeVector("spice paprika");
+    badVal[0] = Number.NaN;
+    const nonFinite = await runLibraryBenchQuery(e, callerOf(owner.member), {
+      pathId: "bge_small_shared",
+      q: "spice paprika",
+      mode: "lookup_only",
+      precomputedQueryVector: badVal,
+      vectors,
+    });
+    expect(nonFinite?.timing.fallback).toBe(true);
+    expect(nonFinite?.timing.outcome).toBe("error");
+    expect(bgeIndex.queries).toHaveLength(0);
+
+    // Unnormalized valid vector -> normalized to unit norm before querying index.
+    const scaled = bgeVector("spice paprika").map((x) => x * 10);
+    const ok = await runLibraryBenchQuery(e, callerOf(owner.member), {
+      pathId: "bge_small_shared",
+      q: "spice paprika",
+      mode: "lookup_only",
+      precomputedQueryVector: scaled,
+      vectors,
+    });
+    expect(ok?.timing.fallback).toBe(false);
+    expect(bgeIndex.queries).toHaveLength(1);
+  });
+
+  it("excludes attachment_only rows from local eligibility and diagnoses starvation from semantic IDs", async () => {
+    const { e, recipe, shared, vectors } = await seedDualBench();
+    // Add an attachment_only page directly to the BGE matrix.
+    const att = await page(owner, {
+      title: "Attachment Saffron",
+      content: "saffron spice paprika",
+      visibility: "private",
+    });
+    await E.DB.prepare("update artifacts set attachment_only = 1 where id = ?1")
+      .bind(att)
+      .run();
+    const withAtt = packFloat32Matrix(
+      BGE_SMALL_EN_ADAPTER.generation,
+      BGE_SMALL_EN_ADAPTER.dimensions,
+      [
+        {
+          vectorId: `b:${recipe}`,
+          artifactId: recipe,
+          values: bgeVector("Paella Notes saffron saffron saffron"),
+        },
+        {
+          vectorId: `b:${shared}`,
+          artifactId: shared,
+          values: bgeVector("Spice Pantry paprika paprika saffron"),
+        },
+        {
+          vectorId: `b:${att}`,
+          artifactId: att,
+          values: bgeVector("Attachment Saffron saffron spice paprika"),
+        },
+      ],
+    );
+    const localRes = await runLibraryBenchQuery(e, callerOf(owner.member), {
+      pathId: "bge_small_local",
+      q: "spice paprika",
+      mode: "lookup_only",
+      precomputedQueryVector: bgeVector("spice paprika"),
+      vectors: { ...vectors, bge_small: withAtt },
+    });
+    expect(localRes?.items.map((i) => i.id)).not.toContain(att);
+    expect(localRes?.diagnostics.rawMatchedIds).not.toContain(`b:${att}`);
+
+    // Starvation uses resolved semantic IDs (not FTS keyword hits).
+    // Publish a keyword-only page that matches FTS "paella saffron" but is NOT
+    // in bgeIndex or the BGE matrix.
+    const kwOnly = await page(owner, {
+      title: "Paella Saffron Keyword Only",
+      content: "paella saffron paella saffron",
+      visibility: "private",
+    });
+    const matrix = await runLibraryBenchMatrix(e, callerOf(owner.member), {
+      queries: [
+        {
+          queryId: "q-starve",
+          q: "paella saffron",
+          visibilityTier: "full",
+          language: "en",
+          queryType: "nl",
+          relevantIds: [recipe, shared],
+          precomputedVectors: {
+            current: embedText("paella saffron"),
+            bge_small: bgeVector("paella saffron"),
+          },
+        },
+      ],
+      mode: "lookup_only",
+      vectors,
+    });
+    const bgeSharedTrial = matrix?.trials.find(
+      (t) => t.pathId === "bge_small_shared",
+    );
+    expect(bgeSharedTrial?.returnedIds).toContain(kwOnly);
+    expect(bgeSharedTrial?.starvation).toBeDefined();
+    expect(bgeSharedTrial?.starvation?.visibleCandidates).toBeLessThan(
+      bgeSharedTrial?.returnedIds.length ?? 0,
+    );
   });
 });

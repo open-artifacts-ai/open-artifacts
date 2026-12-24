@@ -32,6 +32,7 @@ import {
 import { sanitizeQuery, searchQuery } from "../services/search.js";
 import { listFilterSql } from "./authz-sql.js";
 import { pageDb } from "./db.js";
+import { folderSubtreeSql } from "./folders.js";
 import { callerShareOn } from "./guard.js";
 import {
   matchedPagesSql,
@@ -97,6 +98,8 @@ export type LibraryBenchQueryResult = {
   /** Internal benchmark-only diagnostics (never written to production logs). */
   diagnostics: {
     rawMatchedIds: string[];
+    /** Resolved semantic candidate artifact IDs before FTS fusion or limit trim. */
+    semanticIds: string[];
     filteredOutCount: number;
     eligibleCount: number | null;
     pinnedById: boolean;
@@ -113,12 +116,18 @@ async function eligiblePageIds(
   opts: {
     encoderId: LibraryEncoderId;
     spaceId?: string;
+    folderId?: string;
+    folderSpaceId?: string;
     excludeMemory?: boolean;
   },
 ): Promise<Set<string>> {
   const conditions: (SQL | undefined)[] = [
     eq(artifacts.archived, 0),
+    eq(artifacts.attachmentOnly, 0),
     listFilterSql(caller, "all", false, opts.spaceId),
+    opts.folderId === undefined
+      ? undefined
+      : folderSubtreeSql(opts.folderId, opts.folderSpaceId ?? ""),
     notSealedPageSql(),
   ];
   // For the current encoder, require a fresh committed summary row matching
@@ -152,6 +161,15 @@ export async function runLibraryBenchQuery(
 ): Promise<LibraryBenchQueryResult | null> {
   if (caller.kind !== "user") return null;
   if (!(await librarySearchEnabled(env))) return null;
+
+  // Fail closed: lookup_only must never silently fall back to live AI inference.
+  const isLookupOnly = input.mode === "lookup_only";
+  if (
+    isLookupOnly &&
+    (!input.precomputedQueryVector || input.precomputedQueryVector.length === 0)
+  ) {
+    return null;
+  }
 
   const path = BENCH_PATH_BY_ID[input.pathId];
   const adapter = LIBRARY_ENCODER_ADAPTERS[path.encoderId];
@@ -227,6 +245,7 @@ export async function runLibraryBenchQuery(
       },
       diagnostics: {
         rawMatchedIds: [],
+        semanticIds: [],
         filteredOutCount: 0,
         eligibleCount: null,
         pinnedById: Boolean(pinned && open.has(pinned.a.id)),
@@ -299,6 +318,8 @@ export async function runLibraryBenchQuery(
           const eligible = await eligiblePageIds(env, caller, {
             encoderId: path.encoderId,
             spaceId: input.spaceId,
+            folderId: input.folderId,
+            folderSpaceId: input.folderSpaceId,
             excludeMemory: input.excludeMemory,
           });
           eligibleCount = eligible.size;
@@ -316,8 +337,6 @@ export async function runLibraryBenchQuery(
         }
       : undefined;
 
-  const isLookupOnly =
-    input.mode === "lookup_only" && input.precomputedQueryVector !== undefined;
   const shouldRunSemantic = isNaturalLanguage(text) && Boolean(m);
 
   const [meaning, keyword] = await Promise.all([
@@ -430,6 +449,7 @@ export async function runLibraryBenchQuery(
     },
     diagnostics: {
       rawMatchedIds: span.rawMatchedIds,
+      semanticIds: meaning ? meaning.map((r) => r.a.id) : [],
       filteredOutCount: span.filteredOutCount,
       eligibleCount,
       pinnedById: false,
@@ -502,7 +522,7 @@ export async function runLibraryBenchMatrix(
     const sharedResults: {
       encoderId: LibraryEncoderId;
       trialIndex: number;
-      returnedIds: string[];
+      semanticIds: string[];
       filteredOutCount: number;
     }[] = [];
 
@@ -535,12 +555,12 @@ export async function runLibraryBenchMatrix(
       };
       const idx = trials.push(trial) - 1;
       if (path.backend === "local" && !res.timing.fallback) {
-        localHitsByEncoder.set(path.encoderId, returnedIds);
+        localHitsByEncoder.set(path.encoderId, res.diagnostics.semanticIds);
       } else if (path.backend === "shared" && !res.timing.fallback) {
         sharedResults.push({
           encoderId: path.encoderId,
           trialIndex: idx,
-          returnedIds,
+          semanticIds: res.diagnostics.semanticIds,
           filteredOutCount: res.diagnostics.filteredOutCount,
         });
       }
@@ -555,7 +575,7 @@ export async function runLibraryBenchMatrix(
       if (!target) continue;
       target.starvation = diagnoseStarvation(
         exactEligible,
-        s.returnedIds,
+        s.semanticIds,
         qItem.relevantIds,
         s.filteredOutCount,
       );

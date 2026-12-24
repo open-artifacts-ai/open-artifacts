@@ -957,6 +957,10 @@ export function mountTestHooks(app: AppType): void {
         await audit(env, hook, ip, "refused", email ? { email } : {});
         return refused("user_refused");
       }
+      if (email === normalizeEmail(env.OWNER_EMAIL ?? "")) {
+        await audit(env, hook, ip, "refused", { email });
+        return refused("user_refused");
+      }
       const row = await getDb(env)
         .select({
           id: users.id,
@@ -971,7 +975,7 @@ export function mountTestHooks(app: AppType): void {
         return refused("user_refused");
       }
       const member = await getUser(env, row.id);
-      if (!member) {
+      if (!member || member.role === "owner") {
         await audit(env, hook, ip, "refused", { email });
         return refused("user_refused");
       }

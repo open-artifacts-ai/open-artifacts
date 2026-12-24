@@ -162,6 +162,32 @@ describe("exact float32 matrix scan", () => {
     });
     expect(hits.map((h) => h.vectorId)).toEqual(["l:1", "l:2"]);
   });
+
+  it("computes exact cosine on unnormalized unpacked buffers and rejects invalid dimensions", () => {
+    const raw = new Float32Array([10, 0, 0.9, 0.1]);
+    const unpacked = unpackFloat32Matrix(
+      "gen-raw",
+      2,
+      ["l:huge", "l:small"],
+      ["huge", "small"],
+      raw.buffer,
+    );
+    const hits = topKExactFloat32(
+      unpacked,
+      new Set(["huge", "small"]),
+      [1, 0],
+      { vectorPrefix: "l:" },
+    );
+    expect(hits[0]?.artifactId).toBe("huge");
+    expect(hits[0]?.score).toBeCloseTo(1, 5);
+    expect(hits[1]?.score).toBeCloseTo(0.9 / Math.hypot(0.9, 0.1), 5);
+
+    for (const badDim of [0, -2, 1.5, Number.NaN]) {
+      expect(() =>
+        unpackFloat32Matrix("gen-bad", badDim, [], [], new ArrayBuffer(0)),
+      ).toThrow("library_bad_matrix_dim");
+    }
+  });
 });
 
 describe("privacy-safe timing log sanitizer", () => {

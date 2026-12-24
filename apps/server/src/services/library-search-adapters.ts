@@ -341,6 +341,9 @@ export function unpackFloat32Matrix(
   artifactIds: readonly string[],
   buffer: ArrayBuffer,
 ): Float32Matrix {
+  if (!Number.isInteger(dimensions) || dimensions <= 0) {
+    throw new Error("library_bad_matrix_dim");
+  }
   const expectedBytes = vectorIds.length * dimensions * 4;
   if (
     vectorIds.length !== artifactIds.length ||
@@ -416,10 +419,11 @@ export function topKExactFloat32(
       dot += rv * (q[d] as number);
       rowNormSq += rv * rv;
     }
-    if (!Number.isFinite(dot) || !Number.isFinite(rowNormSq) || rowNormSq === 0)
+    if (!Number.isFinite(dot) || !Number.isFinite(rowNormSq) || rowNormSq <= 0)
       continue;
-    if (dot < minScore) continue;
-    hits.push({ vectorId, artifactId, score: dot });
+    const score = dot / Math.sqrt(rowNormSq);
+    if (!Number.isFinite(score) || score < minScore) continue;
+    hits.push({ vectorId, artifactId, score });
   }
 
   hits.sort(

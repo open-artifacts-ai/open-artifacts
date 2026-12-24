@@ -25,6 +25,7 @@ import {
   type LibraryEncoderAdapter,
   type LibrarySemanticSpan,
   type LibraryStage,
+  normalizeFloat32,
   sanitizeTimingLog,
 } from "../services/library-search-adapters.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
@@ -135,7 +136,12 @@ export async function semanticPages<T extends { vector: string | null }>(
     }
     next("embed");
     const vector = hasPrecomputed
-      ? Array.from(opts.precomputedQueryVector as ArrayLike<number>)
+      ? Array.from(
+          normalizeFloat32(
+            opts.precomputedQueryVector as readonly number[] | Float32Array,
+            adapter.dimensions,
+          ),
+        )
       : ((await embedWithAdapter(env, adapter, [q], "query"))[0] as number[]);
     next("query");
     const rank = new Map<string, number>();
