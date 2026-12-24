@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.638.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.637.1...v0.638.0) (2026-12-24)
+
+
+### Features
+
+* **members:** switch Members table to activity-only status (DoR 9dWcLuQjMfNUJcwh) ([#5753](https://github.com/open-artifacts-ai/open-artifacts/issues/5753)) ([3ebb50d](https://github.com/open-artifacts-ai/open-artifacts/commit/3ebb50d66debd8e9ded4c552dd4b79bf676ec10b))
+
 ## [0.637.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.637.0...v0.637.1) (2026-12-24)
 
 
