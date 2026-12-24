@@ -71,10 +71,16 @@ export function installAutoReload({
     }
   };
 
+  const removeListeners = () => {
+    document.removeEventListener("visibilitychange", syncTimers);
+    window.removeEventListener("vite:preloadError", stopAndFallback);
+  };
+
   const stopAndFallback = () => {
     if (!active) return;
     active = false;
     clearTimers();
+    removeListeners();
     unblock?.();
     unblock = undefined;
     onFallback(build);
@@ -98,6 +104,7 @@ export function installAutoReload({
           return;
         }
         active = false;
+        removeListeners();
         unblock?.();
         unblock = undefined;
         reload();
@@ -113,6 +120,7 @@ export function installAutoReload({
   };
 
   document.addEventListener("visibilitychange", syncTimers);
+  window.addEventListener("vite:preloadError", stopAndFallback);
   syncTimers();
 
   if (history) {
@@ -120,21 +128,27 @@ export function installAutoReload({
       enableBeforeUnload: false,
       blockerFn: ({ currentLocation, nextLocation, action }) => {
         if (!active || action !== "PUSH") return false;
-        // Keep hash-only jumps and same-route filter/search updates in SPA mode.
-        if (nextLocation.pathname === currentLocation.pathname) return false;
         if (monitor.snapshot() !== build || build === PRELOAD_FAILURE)
           return false;
         if (readAutoReloadAttempted() === build) {
           stopAndFallback();
           return false;
         }
+        let current: URL;
         let target: URL;
         try {
-          target = new URL(nextLocation.href, window.location.href);
+          current = new URL(currentLocation.href, window.location.href);
+          target = new URL(nextLocation.href, current.href);
         } catch {
           return false;
         }
-        if (target.origin !== window.location.origin) return false;
+        if (
+          (target.protocol !== "http:" && target.protocol !== "https:") ||
+          target.origin !== window.location.origin
+        )
+          return false;
+        // Keep hash-only jumps and same-route filter/search updates in SPA mode.
+        if (target.pathname === current.pathname) return false;
         if (!isSafeToAutoReload(client, getViewerId())) return false;
         if (!recordAutoReloadAttempt(build)) {
           stopAndFallback();
@@ -142,6 +156,7 @@ export function installAutoReload({
         }
         active = false;
         clearTimers();
+        removeListeners();
         unblock?.();
         unblock = undefined;
         assign(target.href);
@@ -153,7 +168,7 @@ export function installAutoReload({
   return () => {
     active = false;
     clearTimers();
-    document.removeEventListener("visibilitychange", syncTimers);
+    removeListeners();
     unblock?.();
     unblock = undefined;
   };

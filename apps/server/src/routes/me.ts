@@ -1,5 +1,6 @@
 import {
   ANALYTICS_ONBOARDING_FLAG,
+  DASHBOARD_AUTO_RELOAD_FLAG,
   GRANDFATHERED_PRICING_FLAG,
   InboxLaterBodySchema,
   InboxMuteBodySchema,
@@ -117,7 +118,10 @@ async function toMe(
   const appUrl = appOrigin(c.env);
   // #3947: evaluated runtime rollout flags (booleans only; no rules/secrets).
   const flags = await runtimeFlags(c.env, user, execCtx(c));
-  c.set("staleTabReload", flags[STALE_TAB_RELOAD_FLAG]);
+  c.set(
+    "staleTabReload",
+    flags[STALE_TAB_RELOAD_FLAG] || flags[DASHBOARD_AUTO_RELOAD_FLAG],
+  );
   const me: Me = {
     // The user's own name stays raw to them (#1894); others see a fallback.
     user: {

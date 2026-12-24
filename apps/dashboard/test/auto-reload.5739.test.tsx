@@ -381,6 +381,118 @@ describe("installAutoReload controller (#5739)", () => {
     stop();
   });
 
+  it("keeps relative #hash and ?query pushes SPA and preserves query+hash on cross-path push", async () => {
+    stubLocation();
+    const client = new QueryClient();
+    const history = createMemoryHistory({ initialEntries: ["/library"] });
+    const assign = vi.fn();
+
+    const stop = installAutoReload({
+      build: "2.1.2",
+      client,
+      getViewerId: () => "reader",
+      history,
+      onFallback: vi.fn(),
+      monitor: { snapshot: () => "2.1.2" },
+      assign,
+    });
+
+    history.push("#heading");
+    await Promise.resolve();
+    history.push("?sort=created");
+    await Promise.resolve();
+    expect(assign).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(AUTO_RELOAD_ATTEMPTED)).toBeNull();
+
+    history.push("/agents?tab=roles#top");
+    await Promise.resolve();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(
+      "https://app.test/agents?tab=roles#top",
+    );
+    expect(sessionStorage.getItem(AUTO_RELOAD_ATTEMPTED)).toBe("2.1.2");
+    stop();
+  });
+
+  it.each([
+    "https://evil.test/inbox",
+    "//evil.test/inbox",
+    "javascript:alert(1)",
+  ])("rejects unsafe or cross-origin PUSH target %s", async (href) => {
+    stubLocation();
+    const client = new QueryClient();
+    const blockers: Array<{
+      blockerFn: (args: {
+        currentLocation: { href: string; pathname: string };
+        nextLocation: { href: string; pathname: string };
+        action: string;
+      }) => boolean;
+    }> = [];
+    const fakeHistory = {
+      block: (blocker: (typeof blockers)[number]) => {
+        blockers.push(blocker);
+        return () => {
+          const idx = blockers.indexOf(blocker);
+          if (idx >= 0) blockers.splice(idx, 1);
+        };
+      },
+    } as unknown as Parameters<typeof installAutoReload>[0]["history"];
+    const assign = vi.fn();
+
+    const stop = installAutoReload({
+      build: "2.1.3",
+      client,
+      getViewerId: () => "reader",
+      history: fakeHistory,
+      onFallback: vi.fn(),
+      monitor: { snapshot: () => "2.1.3" },
+      assign,
+    });
+
+    const blocked = blockers[0]?.blockerFn({
+      currentLocation: { href: "/library", pathname: "/library" },
+      nextLocation: { href, pathname: href },
+      action: "PUSH",
+    });
+    await Promise.resolve();
+    expect(blocked).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(AUTO_RELOAD_ATTEMPTED)).toBeNull();
+    stop();
+  });
+
+  it("passes BACK, FORWARD, and REPLACE navigations through without hard reload", async () => {
+    stubLocation();
+    const client = new QueryClient();
+    const history = createMemoryHistory({
+      initialEntries: ["/library", "/inbox"],
+      initialIndex: 1,
+    });
+    const assign = vi.fn();
+
+    const stop = installAutoReload({
+      build: "2.1.4",
+      client,
+      getViewerId: () => "reader",
+      history,
+      onFallback: vi.fn(),
+      monitor: { snapshot: () => "2.1.4" },
+      assign,
+    });
+
+    history.back();
+    await Promise.resolve();
+    expect(history.location.pathname).toBe("/library");
+    history.forward();
+    await Promise.resolve();
+    expect(history.location.pathname).toBe("/inbox");
+    history.replace("/settings/profile");
+    await Promise.resolve();
+    expect(history.location.pathname).toBe("/settings/profile");
+    expect(assign).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(AUTO_RELOAD_ATTEMPTED)).toBeNull();
+    stop();
+  });
+
   it("lets normal SPA navigation proceed when route change happens during an unsafe state", async () => {
     stubLocation();
     const client = new QueryClient();
@@ -635,5 +747,86 @@ describe("StaleTabNotice with dashboard.auto_reload (#5739)", () => {
     expect(
       screen.getByRole("region", { name: "App update" }),
     ).toHaveTextContent("Page couldn’t load fully.");
+  });
+
+  it("unsuppresses StaleTabNotice immediately when vite:preloadError fires after a newer build", async () => {
+    const { reload, assign } = stubLocation();
+    const { client, history } = setup({ [DASHBOARD_AUTO_RELOAD_FLAG]: true });
+    const build = nextBuild();
+
+    render(
+      <QueryClientProvider client={client}>
+        <StaleTabNotice history={history} />
+      </QueryClientProvider>,
+    );
+
+    act(() => dashboardBuild.report(build));
+    expect(screen.queryByRole("region", { name: "App update" })).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new Event("vite:preloadError"));
+    });
+    expect(
+      screen.getByRole("region", { name: "App update" }),
+    ).toHaveTextContent("Update available");
+
+    act(() => setHidden(true));
+    act(() => vi.advanceTimersByTime(HIDDEN_GRACE_MS));
+    await act(async () => {
+      history.push("/settings/profile");
+      await Promise.resolve();
+    });
+    expect(reload).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(history.location.pathname).toBe("/settings/profile");
+  });
+
+  it("cleans up timers, preload listener, and history blocker when dashboard.auto_reload flips off", async () => {
+    const { reload, assign } = stubLocation();
+    const { client, history } = setup({ [DASHBOARD_AUTO_RELOAD_FLAG]: true });
+    const build = nextBuild();
+    hiddenValue = true;
+
+    render(
+      <QueryClientProvider client={client}>
+        <StaleTabNotice history={history} />
+      </QueryClientProvider>,
+    );
+
+    act(() => dashboardBuild.report(build));
+    act(() => vi.advanceTimersByTime(HIDDEN_GRACE_MS - 1));
+    expect(reload).not.toHaveBeenCalled();
+
+    act(() => {
+      client.setQueryData(qk.me, {
+        user: { id: "reader" },
+        flags: {
+          [STALE_TAB_RELOAD_FLAG]: true,
+          [DASHBOARD_AUTO_RELOAD_FLAG]: false,
+        },
+      });
+      vi.advanceTimersByTime(0);
+    });
+
+    // Existing fallback notice mounts (aria-hidden while document.hidden) once flag flips off.
+    expect(screen.getByRole("region", { hidden: true })).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+
+    act(() => vi.advanceTimersByTime(HIDDEN_GRACE_MS));
+    expect(reload).not.toHaveBeenCalled();
+
+    act(() => setHidden(false));
+    expect(
+      screen.getByRole("region", { name: "App update" }),
+    ).toHaveTextContent("Update available");
+    await act(async () => {
+      history.push("/inbox");
+      await Promise.resolve();
+    });
+    expect(assign).not.toHaveBeenCalled();
+    expect(history.location.pathname).toBe("/inbox");
+    expect(sessionStorage.getItem(AUTO_RELOAD_ATTEMPTED)).toBeNull();
   });
 });
