@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.635.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.634.0...v0.635.0) (2026-12-24)
+
+
+### Features
+
+* **search:** semantic Library search behind search.semantic_library ([#5705](https://github.com/open-artifacts-ai/open-artifacts/issues/5705)) ([#5737](https://github.com/open-artifacts-ai/open-artifacts/issues/5737)) ([c150a22](https://github.com/open-artifacts-ai/open-artifacts/commit/c150a22b891bebfb702ecc87e3d28b5ad9bdc53c))
+
 ## [0.634.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.633.1...v0.634.0) (2026-12-23)
 
 
