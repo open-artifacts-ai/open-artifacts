@@ -410,14 +410,6 @@
       ],
       "scope": "ip"
     },
-    "busSend": {
-      "binding": "RL_ANON",
-      "prefix": "bus-send:ip:",
-      "routes": [
-        "POST /bus/send"
-      ],
-      "scope": "ip"
-    },
     "busStreamApprove": {
       "binding": "RL_ANON",
       "prefix": "bus-skapprove:u:",
@@ -477,7 +469,6 @@
         "PUT /api/v1/bus/reach",
         "PUT /api/v1/bus/roles",
         "PUT /api/v1/bus/run-version",
-        "PUT /api/v1/bus/send-keys/:name",
         "PUT /api/v1/bus/updates-paused"
       ],
       "scope": "user"
@@ -808,13 +799,6 @@
       "action": "mcp.connect",
       "auth": "org",
       "interactive": true
-    },
-    "DELETE /api/v1/bus/send-keys/:name": {
-      "auth": "user",
-      "interactive": true,
-      "runtimeFlags": [
-        "bus.send_only"
-      ]
     },
     "DELETE /api/v1/directory": {
       "action": "directory.disconnect",
@@ -2634,12 +2618,6 @@
       "auth": "public",
       "interactive": true
     },
-    "POST /bus/send": {
-      "auth": "signed",
-      "runtimeFlags": [
-        "bus.send_only"
-      ]
-    },
     "POST /bus/stream-keys/approve/:id": {
       "auth": "public",
       "interactive": true
@@ -2749,14 +2727,6 @@
       "action": "bus.run_version",
       "auth": "org",
       "interactive": true
-    },
-    "PUT /api/v1/bus/send-keys/:name": {
-      "action": "mcp.connect",
-      "auth": "org",
-      "interactive": true,
-      "runtimeFlags": [
-        "bus.send_only"
-      ]
     },
     "PUT /api/v1/bus/updates-paused": {
       "action": "bus.updates_paused",
@@ -2950,10 +2920,6 @@
       "tier": "internal"
     },
     "billing.referral_invites": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "bus.send_only": {
       "defaultEnabled": false,
       "tier": "internal"
     },

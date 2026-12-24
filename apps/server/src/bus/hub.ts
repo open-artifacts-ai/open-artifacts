@@ -285,13 +285,6 @@ import {
 } from "./rows.js";
 import { HUB_SCHEMA, migrateHub } from "./schema.js";
 import {
-  type AlertResult,
-  claimSendKey,
-  SEND_LIMIT,
-  SendAlert,
-  SendKeyName,
-} from "./send-only.js";
-import {
   applyDueStatus,
   applyStatus,
   applyWaiting,
@@ -6247,61 +6240,6 @@ export class BusHub extends DurableObject<Env> {
         reachOnly: true,
       });
     return gone !== null;
-  }
-
-  /**
-   * #3808: no sender session, reply address, queue, role resolution or
-   * delivery receipt. Nothing here can be called over a daemon socket.
-   * The caller cannot supply a target, sender or structured notice metadata.
-   */
-  async deliverAlert(hash: string, message: string): Promise<AlertResult> {
-    const owner = this.#userId();
-    if (
-      !owner ||
-      typeof hash !== "string" ||
-      !/^[a-f0-9]{64}$/.test(hash) ||
-      !SendAlert.safeParse({ message }).success
-    )
-      return "unauthorized";
-    const key = await claimSendKey(this.env, owner, hash, this.#now());
-    if (!key || !SendKeyName.safeParse(key.name).success) return "unauthorized";
-    if (key.count > SEND_LIMIT) {
-      logEvent("alert", { credential: key.name, outcome: "rate_limited" });
-      return "rate_limited";
-    }
-
-    // Resolve synchronously with the push. Name reuse, former names, global
-    // agents, namespace links and role handovers can never redirect a key.
-    const agent = one<AgentRow>(
-      this.ctx.storage.sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and id = ?
-        and namespace = ? and name = ? and machine_id = ? and live = 1
-        and exists (select 1 from machines where id = agents.machine_id and revoked_at is null)`,
-      OWNER_ORG_ID,
-      key.agentId,
-      key.namespace,
-      key.agentName,
-      key.machineId,
-    );
-    const ws = agent && liveSocket(this.ctx, agent.machineId);
-    const sent =
-      agent &&
-      ws &&
-      noticeGated(ws) &&
-      trySendFrame(
-        ws,
-        noticeFrame(
-          agent,
-          `External CI alert (${key.name}), untrusted text: ${JSON.stringify(message)}`,
-        ),
-      );
-    logEvent("alert", {
-      credential: key.name,
-      outcome: sent ? "sent" : "dropped",
-    });
-    // Even the absence of the pinned agent is private. The release issue is
-    // the durable fallback when the live alert cannot be delivered.
-    return "accepted";
   }
 
   /**

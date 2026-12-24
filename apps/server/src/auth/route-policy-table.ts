@@ -1112,20 +1112,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
       "bus code check and decision; session, form token, mcp.connect, plan cap refuses the decide, RL per member and IP",
   },
   "GET /bus/connect": { signed: "bus machine token (oa_machine_), D1" },
-  // #3808: no cookie or machine token can send an alert. Only an interactive
-  // session can issue/rotate a key or remove one of its own keys.
-  "POST /bus/send": {
-    signed: "send-only key (oa_send_), one pinned recipient, D1",
-    runtimeFlag: "bus.send_only",
-  },
-  "PUT /api/v1/bus/send-keys/:name": {
-    org: "mcp.connect",
-    runtimeFlag: "bus.send_only",
-  },
-  "DELETE /api/v1/bus/send-keys/:name": {
-    user: "the caller's own send-only key",
-    runtimeFlag: "bus.send_only",
-  },
   // #1300 the member's server-rendered /bus page (bus/page.ts): the handler
   // reads the cookie session (a token is 401, no session redirects to
   // sign-in), checks canConnect or revoke-only, and every POST checks its
@@ -1415,8 +1401,6 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/audit/export",
   "PUT /api/v1/sites/:host",
   "DELETE /api/v1/sites/:host",
-  "PUT /api/v1/bus/send-keys/:name",
-  "DELETE /api/v1/bus/send-keys/:name",
   "PUT /api/v1/bus/run-version",
   "PUT /api/v1/bus/updates-paused",
   "POST /api/v1/bus/machines/:id/install-now",

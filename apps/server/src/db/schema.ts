@@ -1180,30 +1180,6 @@ export const streamKeys = sqliteTable("stream_keys", {
   revokedAt: integer("revoked_at"),
 });
 
-// #3808: independent of PATs and machines. Only the dedicated send route
-// can use this digest. A member can rotate a name without changing its scope.
-export const busSendKeys = sqliteTable(
-  "bus_send_keys",
-  {
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    name: text("name").notNull(),
-    tokenHash: text("token_hash").notNull().unique(),
-    epoch: integer("epoch").notNull(),
-    machineId: text("machine_id")
-      .notNull()
-      .references(() => busMachines.id, { onDelete: "cascade" }),
-    agentId: text("agent_id").notNull(),
-    namespace: text("namespace").notNull(),
-    agentName: text("agent_name").notNull(),
-    createdAt: integer("created_at").notNull(),
-    windowStart: integer("window_start").notNull().default(0),
-    windowCount: integer("window_count").notNull().default(0),
-  },
-  (t) => [primaryKey({ columns: [t.userId, t.name] })],
-);
-
 // #3998 Slice 3b: a pending request for a stream key, made by a bus machine
 // and approved by the person in a browser (migration 0103). sealed_key is the
 // minted key, encrypted, until the CLI claims it.

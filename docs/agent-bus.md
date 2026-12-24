@@ -107,45 +107,6 @@ Run `oa-bus doctor` to check the connection and access level. In an active T3 Co
 
 Each thread appears once as a `t3code` agent, including when T3 Code runs Claude Code or Codex. If you rename the thread, the bus updates the agent name on its next title check. A thread opened at a project's root uses that project folder (`workspaceRoot`) even if the MCP process starts elsewhere.
 
-## Send-only CI alerts
-
-With the bus available and `bus.send_only` enabled (off by default), an
-interactive member can give CI one operation on one live agent. A machine
-credential would also allow connecting to the bus and MCP. Keep it out of CI.
-
-1. Check the recipient's exact name, namespace and machine in your own bus.
-   In your signed-in browser, issue a same-origin
-   `PUT /api/v1/bus/send-keys/release-watch` with `X-OA-Request: 1`,
-   `Content-Type: application/json` and
-   `{"namespace":"github.com/example/project","agent":"Manager"}`.
-   Key names start with a lowercase ASCII letter and contain up to 23
-   lowercase letters, digits or hyphens. Each member can have 16 names.
-2. Save the response's one-time `token` in a dedicated CI environment secret.
-   For GitHub Actions, restrict the environment to the trusted release branch
-   and use the hidden prompt from
-   `gh secret set OA_BUS_SEND_KEY --repo example/project --env release-alerts`.
-   Give only the alert job access. Keep the token out of URLs, logs and
-   command arguments.
-3. Have that job send `POST /bus/send` to the same instance over HTTPS with
-   `Authorization: Bearer <token>`, `Content-Type: application/json` and
-   `{"message":"Release failed. Check the release issue."}`. Only a nonblank
-   line of up to 1,024 UTF-8 bytes is accepted. Omit query parameters,
-   routing fields and metadata.
-
-An empty 202 acknowledges the submission. CI gets no delivery receipt,
-presence, read access, reply address or other bus calls. The hub pushes a
-labeled untrusted alert only to the original live agent on its original
-machine, under the same name and namespace. There is no offline queue or
-forwarding on a role change. Keep the release issue as the durable record.
-Bus logs record `bus_alert` with the credential name and outcome.
-
-The key allows six submissions per 60-second window across all IPs.
-An independent IP limit also applies. Honor `Retry-After` on 429.
-Repeat the PUT to rotate the key and replace the CI secret immediately.
-Rotation preserves the quota and invalidates the old value. To revoke,
-send `DELETE /api/v1/bus/send-keys/release-watch` in the same browser session
-with `X-OA-Request: 1` (204). Revoke before binding a replacement agent.
-
 ## Diagnostics
 
 Run `oa-bus doctor` to verify:

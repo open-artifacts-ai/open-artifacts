@@ -12,7 +12,6 @@ export const RATE_PREFIX = {
   busCodeIp: "bus-code:ip:",
   busWrite: "bus-write:u:",
   busConnect: "bus-conn:ip:",
-  busSend: "bus-send:ip:",
   busStreamCreate: "bus-skreq:u:",
   busStreamMachine: "bus-skreq:m:",
   busStreamApprove: "bus-skapprove:u:",
@@ -108,7 +107,6 @@ function rateLimitDefinitions() {
       when: "step=code",
     }),
     busWrite: bucket("user", [
-      "PUT /api/v1/bus/send-keys/:name",
       "PUT /api/v1/bus/run-version",
       "PUT /api/v1/bus/updates-paused",
       "POST /api/v1/bus/machines/:id/install-now",
@@ -126,7 +124,6 @@ function rateLimitDefinitions() {
       answer,
     ]),
     busConnect: bucket("ip", ["GET /bus/connect"], "RL_ANON_WRITES", fallback),
-    busSend: bucket("ip", ["POST /bus/send"]),
     busStreamCreate: bucket("user", ["POST /api/v1/bus/stream-keys/requests"]),
     busStreamMachine: bucket("machine", [
       "POST /api/v1/bus/stream-keys/requests",

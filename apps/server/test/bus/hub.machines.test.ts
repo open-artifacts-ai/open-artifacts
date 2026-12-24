@@ -103,7 +103,6 @@ const RPC_ALLOWLIST = [
   "deleteLink",
   "deleteReach",
   "deleteRole",
-  "deliverAlert",
   "deliverNotice",
   "dismissClearedRole",
   "expireLinkProposalsOf",

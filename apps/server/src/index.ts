@@ -14,7 +14,6 @@ import { withCred } from "./auth/cred.js";
 import { verifyPat } from "./auth/pat.js";
 import { withPlanScope } from "./billing/features.js";
 import { touchMachine, verifyMachineToken } from "./bus/machine-auth.js";
-import { BUS_SEND_PATH, SEND_BEARER } from "./bus/send-only.js";
 import { RELEASE_LAG_HUB, releaseOf } from "./bus/updates.js";
 import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
@@ -516,20 +515,6 @@ async function serve(
   // auth, OAuth, the route policy or D1. Plain body, no other headers.
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
-  // #3808: deny by default, even on anonymous device flows, before OAuth,
-  // MCP, an upgrade or a browser cookie could supply any other authority.
-  if (
-    SEND_BEARER.test(req.headers.get("authorization") ?? "") &&
-    (req.method !== "POST" || url.pathname !== BUS_SEND_PATH)
-  )
-    return withSecurityHeaders(
-      errorJson(
-        403,
-        "insufficient_scope",
-        "This key can only send a bus alert",
-      ),
-      appHostOpts(env, req.method, url.pathname),
-    );
   if (url.pathname.startsWith("/xshare/")) return receiveSharing(req, env, ctx);
   observeRunningRelease(env, ctx);
   // #1217, #3947: /memory/mcp is gated behind Quonfig memory.enabled (default

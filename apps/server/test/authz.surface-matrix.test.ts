@@ -578,8 +578,6 @@ const CAPTURE_EMAIL_ON = {
 };
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
-  "PUT /api/v1/bus/send-keys/:name",
-  "DELETE /api/v1/bus/send-keys/:name",
   "POST /api/v1/bus/roles",
   "PUT /api/v1/bus/roles",
   "POST /api/v1/bus/roles/proposals/:id",
