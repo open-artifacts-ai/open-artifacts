@@ -2,7 +2,7 @@
 import { daemonSetWaiting, daemonStatus } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonDeps } from "../src/index.ts";
-import { STATUS_COPY } from "../src/status.ts";
+import { STATUS_COPY, shouldAcceptWaiting } from "../src/status.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(async () => {
@@ -304,5 +304,207 @@ describe("set_status before hello_ok", () => {
         waiting: null,
       }),
     );
+  });
+
+  it("drops stale async clears and stale waits with shouldAcceptWaiting (#5704)", () => {
+    expect(
+      shouldAcceptWaiting(undefined, {
+        waiting: true,
+        atMs: 1000,
+        startTicks: 100n,
+      }),
+    ).toBe(true);
+
+    // Late clear (smaller startTicks) cannot erase a newer permission wait,
+    // even if wall clock atMs jumped forward (e.g. NTP skew).
+    const active = { waiting: true, atMs: 2000, startTicks: 200n };
+    expect(
+      shouldAcceptWaiting(active, {
+        waiting: false,
+        atMs: 9000,
+        startTicks: 199n,
+      }),
+    ).toBe(false);
+
+    // Exact tick tie preserves an active permission wait.
+    expect(
+      shouldAcceptWaiting(active, {
+        waiting: false,
+        atMs: 2500,
+        startTicks: 200n,
+      }),
+    ).toBe(false);
+
+    // Strictly newer clear replaces active wait.
+    expect(
+      shouldAcceptWaiting(active, {
+        waiting: false,
+        atMs: 2100,
+        startTicks: 201n,
+      }),
+    ).toBe(true);
+
+    // Stale wait cannot resurrect after a newer clear.
+    const cleared = { waiting: false, atMs: 3000, startTicks: 300n };
+    expect(
+      shouldAcceptWaiting(cleared, {
+        waiting: true,
+        atMs: 9999,
+        startTicks: 250n,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAcceptWaiting(cleared, {
+        waiting: true,
+        atMs: 3000,
+        startTicks: 300n,
+      }),
+    ).toBe(true);
+
+    // BigInt precision past Number.MAX_SAFE_INTEGER.
+    expect(
+      shouldAcceptWaiting(
+        { waiting: true, startTicks: 9007199254740993n },
+        { waiting: false, startTicks: 9007199254740992n },
+      ),
+    ).toBe(false);
+
+    // atMs-only fallback (macOS / Windows).
+    expect(
+      shouldAcceptWaiting(
+        { waiting: true, atMs: 5000 },
+        { waiting: false, atMs: 4999 },
+      ),
+    ).toBe(false);
+    expect(
+      shouldAcceptWaiting(
+        { waiting: true, atMs: 5000 },
+        { waiting: false, atMs: 5000 },
+      ),
+    ).toBe(false);
+    expect(
+      shouldAcceptWaiting(
+        { waiting: true, atMs: 5000 },
+        { waiting: false, atMs: 5001 },
+      ),
+    ).toBe(true);
+
+    // Legacy update without order metadata stays compatible.
+    expect(shouldAcceptWaiting(active, { waiting: false })).toBe(true);
+  });
+
+  it("daemon ignores a late background clear arriving after a newer permission wait (#5704)", async () => {
+    const h = await daemonHarness({ version: GATE, statusRosterMs: 10 });
+    const a = await h.adapter("A", { client_version: GATE });
+    await helloOk(h, GATE, ["waiting_permission"]);
+
+    // Rejects malformed start_ticks cleanly.
+    await expect(
+      daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: null,
+        startTicks: "not-a-number",
+      }),
+    ).rejects.toThrow("invalid waiting state");
+
+    // 1. Permission wait raised for tool call T2 (tick 200).
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: { kind: "permission", label: "run a command" },
+        atMs: 2000,
+        startTicks: "200",
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => expect(h.of("agent_waiting")).toHaveLength(1));
+    expect(h.of("agent_waiting")[0]).toMatchObject({
+      from_ref: a.welcome.agent_ref,
+      waiting: { kind: "permission", label: "run a command" },
+    });
+
+    // 2. Late async PostToolUse clear from T1 (tick 100) arrives after T2's wait.
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: null,
+        atMs: 1000,
+        startTicks: "100",
+      }),
+    ).toBe(false);
+    // 3. Same-tick tie clear (tick 200) also must not erase the active wait.
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: null,
+        atMs: 2005,
+        startTicks: "200",
+      }),
+    ).toBe(false);
+    await h.quiet();
+    expect(h.of("agent_waiting")).toHaveLength(1);
+
+    // 4. Real clear after T2 completes (tick 300) clears the permission wait.
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: null,
+        atMs: 3000,
+        startTicks: "300",
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => expect(h.of("agent_waiting")).toHaveLength(2));
+    expect(h.of("agent_waiting")[1]).toMatchObject({
+      from_ref: a.welcome.agent_ref,
+      waiting: null,
+    });
+
+    // 5. Stale Notification wait (tick 250) arriving after clear does not resurrect wait.
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: { kind: "permission" },
+        atMs: 2500,
+        startTicks: "250",
+      }),
+    ).toBe(false);
+    await h.quiet();
+    expect(h.of("agent_waiting")).toHaveLength(2);
+
+    // 6. atMs-only path (non-Linux): new wait at 5000ms rejects late clear at 4000ms.
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: { kind: "permission", label: "edit a file" },
+        atMs: 5000,
+      }),
+    ).toBe(true);
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: null,
+        atMs: 4000,
+      }),
+    ).toBe(false);
+    expect(
+      await daemonSetWaiting({
+        path: h.socketPath,
+        agentRef: a.welcome.agent_ref,
+        waiting: null,
+        atMs: 6000,
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => expect(h.of("agent_waiting")).toHaveLength(4));
+    expect(h.of("agent_waiting")[3]).toMatchObject({
+      from_ref: a.welcome.agent_ref,
+      waiting: null,
+    });
   });
 });

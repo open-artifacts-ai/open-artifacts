@@ -154,3 +154,51 @@ export class AgentStatusRelay {
     this.#guards.clear();
   }
 }
+
+/**
+ * #5704: Ordering metadata for the last accepted `set_waiting` update on a
+ * live agent ref, so a late async clear hook cannot erase a newer permission
+ * wait (and a stale wait cannot resurrect after a newer clear).
+ */
+export type WaitingOrder = {
+  waiting: boolean;
+  atMs?: number;
+  startTicks?: bigint;
+};
+
+/**
+ * #5704: Returns true if `incoming` should replace `prev`.
+ *
+ * Precedence:
+ * 1. If both carry monotonic Linux `/proc/self/stat` `start_ticks`, compare
+ *    them with BigInt (immune to NTP jumps and Node startup delay).
+ * 2. Otherwise if both carry `at_ms`, compare epoch ms.
+ * 3. Otherwise (legacy hook without order metadata), accept.
+ *
+ * On an exact timestamp tie, a clear (`waiting === false`) does NOT erase an
+ * active permission wait (`prev.waiting === true`), because back-to-back
+ * `PostToolUse` (async) and `PermissionRequest` (sync) can share a clock tick.
+ */
+export function shouldAcceptWaiting(
+  prev: WaitingOrder | undefined,
+  incoming: WaitingOrder,
+): boolean {
+  if (!prev) return true;
+  if (prev.startTicks !== undefined && incoming.startTicks !== undefined) {
+    if (incoming.startTicks < prev.startTicks) return false;
+    if (
+      incoming.startTicks === prev.startTicks &&
+      prev.waiting &&
+      !incoming.waiting
+    )
+      return false;
+    return true;
+  }
+  if (prev.atMs !== undefined && incoming.atMs !== undefined) {
+    if (incoming.atMs < prev.atMs) return false;
+    if (incoming.atMs === prev.atMs && prev.waiting && !incoming.waiting)
+      return false;
+    return true;
+  }
+  return true;
+}
