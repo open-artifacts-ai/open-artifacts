@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.645.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.3...v0.645.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **bus:** remove unused bus.send_only feature ([#4984](https://github.com/open-artifacts-ai/open-artifacts/issues/4984)) ([#5787](https://github.com/open-artifacts-ai/open-artifacts/issues/5787)) ([20eb065](https://github.com/open-artifacts-ai/open-artifacts/commit/20eb06529e0c5a6682d11947bccf7e5cd0436d4a))
+
 ## [0.645.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.2...v0.645.3) (2026-12-24)
 
 
