@@ -3,6 +3,7 @@
 // @oa/provisioning-contract/mocks (test/mocks-entry-boundary.test.ts).
 
 export { MOCK_HELD_ID } from "./agent-asks.js";
+export { type ByokMockState, createByokMock } from "./byok.js";
 export { FOR_YOU_ASK } from "./comments.js";
 export type {
   EsigningMockOptions,

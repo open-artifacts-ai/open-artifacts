@@ -1,7 +1,9 @@
 import {
+  AI_BYOK_FLAG,
   ANCHOR_LIMITS,
   type AnchorInput,
   type ArtifactAgent,
+  type ByokFallbackReason,
   COMMENT_BODY_MAX,
   type Comment as CommentRecord,
   type CommentThread,
@@ -77,8 +79,10 @@ import {
   parseCreditsExhaustedError,
   useHostedAiAsk,
 } from "../../api/ai";
+import { byokComposerCueText, byokFallbackNoticeText } from "../../api/byok";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
+import { useLibraryAvailability } from "../../api/libraryAssistant";
 import { useTurnCredits, useTurnRefusal } from "../../api/personalCredits";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
@@ -647,17 +651,23 @@ export function AskAgentComposer({
     canTopUp: boolean;
     canUpgrade: boolean;
   } | null>(null);
+  const [byokFallbackNotice, setByokFallbackNotice] = useState<{
+    reason?: ByokFallbackReason;
+  } | null>(null);
 
   const targetOpenedByTouchRef = useRef(false);
   const createThread = useCreateThread(artifactId, guest);
   const isHostedTarget = hostedAiOn && isHostedAiAgent(targetAgent);
+  const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const byokAvail = useLibraryAvailability(byokFlagOn && isHostedTarget);
+  const byok = byokFlagOn && isHostedTarget ? (byokAvail?.byok ?? null) : null;
   const assistantCreditsQ = useTurnCredits(
     me,
     canManageAiBilling,
-    isHostedTarget,
+    isHostedTarget && !byok,
   );
   const turnRefused = useTurnRefusal(assistantCreditsQ, hostedAsk, prompt);
-  const creditBlocked = isHostedTarget && assistantCreditsQ.blocked;
+  const creditBlocked = isHostedTarget && !byok && assistantCreditsQ.blocked;
   const isAskPending = createThread.isPending || hostedAsk.isPending;
   const effectiveModel = "deepseek" as const;
   const effectiveWeight = modelWeightOf(
@@ -721,6 +731,11 @@ export function AskAgentComposer({
         if (ctrl.signal.aborted || askAbortRef.current !== ctrl) return;
         askAbortRef.current = null;
         setPrompt("");
+        if (result.payer === "oa_fallback" && isHostedInstance) {
+          setByokFallbackNotice({ reason: result.fallbackReason });
+        } else {
+          setByokFallbackNotice(null);
+        }
         setSubmitNotice({
           text: `${HOSTED_AI_AGENT_NAME} replied.`,
           mentionsAgent: true,
@@ -1050,7 +1065,13 @@ export function AskAgentComposer({
         )}
 
         {isHostedTarget &&
-          (isHostedInstance ? (
+          (byok ? (
+            <span className="oa-byok-cue" data-byok-composer-cue="">
+              {byokFallbackNotice
+                ? "Open Artifacts credits · DeepSeek v4.1 Flash"
+                : byokComposerCueText(byok)}
+            </span>
+          ) : isHostedInstance ? (
             <HostedAiModelPicker
               model={effectiveModel}
               onChange={() => {}}
@@ -1268,10 +1289,20 @@ export function AskAgentComposer({
           </button>
         </div>
       )}
-      {isHostedTarget && !hostedAsk.isPending && (
+      {isHostedTarget && !hostedAsk.isPending && byokFallbackNotice && (
+        <div
+          role="status"
+          className="oa-byok-composer-notice"
+          data-byok-fallback-notice=""
+        >
+          {byokFallbackNoticeText(byokFallbackNotice.reason)}
+        </div>
+      )}
+      {isHostedTarget && !hostedAsk.isPending && !byok && (
         <TurnCreditNotice credits={assistantCreditsQ} refused={turnRefused} />
       )}
       {isHostedTarget &&
+        !byok &&
         !assistantCreditsQ.personal.scoped &&
         hostedExhausted && (
           <HostedAiCreditsExhaustedCard
@@ -1287,6 +1318,7 @@ export function AskAgentComposer({
           />
         )}
       {isHostedTarget &&
+        !byok &&
         !hostedAsk.isPending &&
         !creditBlocked &&
         !turnRefused &&

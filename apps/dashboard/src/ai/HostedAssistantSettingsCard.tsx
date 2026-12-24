@@ -12,6 +12,7 @@ import { AssistantConnectors } from "../connectors/AssistantConnectors";
 import { AppLink } from "../library/AppLink";
 import { SettingsCard } from "../settings/ui";
 import { AssistantGithubReads } from "./AssistantGithubReads";
+import { ByokSettings } from "./ByokSettings";
 import { HostedAiMark } from "./HostedAiBits";
 import { PersonalCredits } from "./PersonalCredits";
 import "./hostedAi.css";
@@ -88,6 +89,8 @@ export function HostedAssistantSettingsCard() {
             </span>
           </div>
         </div>
+
+        <ByokSettings hosted={hosted} role={me.user.role} userId={me.user.id} />
 
         {personal.enabled && <PersonalCredits balance={personal.balance} />}
         {hosted ? (

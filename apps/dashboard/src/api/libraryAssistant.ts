@@ -19,10 +19,11 @@ export const libraryAssistantQk = ["ai", "library"] as const;
  * Null unless this member can use the Assistant here right now. Unknown,
  * flag off, not set up and refused all read the same, so nothing shows.
  */
-export function useLibraryAvailability() {
+export function useLibraryAvailability(active = true) {
   const flag = useFlag(HOSTED_AI_FLAG);
   const me = useMePassiveQuery().data;
   const eligible =
+    active &&
     flag &&
     !isEmbed() &&
     // False for restricted and suspended members.

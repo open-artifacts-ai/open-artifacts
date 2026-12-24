@@ -1,4 +1,6 @@
 import type {
+  AiTurnPayer,
+  ByokFallbackReason,
   LibraryAskInput,
   LibraryAudience,
   LibraryCreateInput,
@@ -66,6 +68,10 @@ export function useLibraryConversation({
 }) {
   const qc = useQueryClient();
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [lastTurnPayer, setLastTurnPayer] = useState<{
+    payer: AiTurnPayer;
+    fallbackReason?: ByokFallbackReason;
+  } | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [q, setQ] = useState("");
   const [pending, setPending] = useState<string | null>(null);
@@ -110,6 +116,16 @@ export function useLibraryConversation({
         ctl.signal,
       );
       if (running.current !== ctl) return;
+      if (result.payer) {
+        setLastTurnPayer({
+          payer: result.payer,
+          ...(result.fallbackReason
+            ? { fallbackReason: result.fallbackReason }
+            : {}),
+        });
+      } else {
+        setLastTurnPayer(null);
+      }
       if (result.draft) setPreview({ draft: result.draft, request: prompt });
       else
         setTurns((t) => [
@@ -211,6 +227,7 @@ export function useLibraryConversation({
 
   return {
     turns,
+    lastTurnPayer,
     preview,
     q,
     setQ,
