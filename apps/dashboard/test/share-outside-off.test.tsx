@@ -119,6 +119,9 @@ describe("artifact Share panel", () => {
     return mount(`${viewerPath(OWNED)}?panel=open&tab=share`);
   };
   const invite = async () => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Manage access,/ }),
+    );
     await screen.findByRole("combobox", { name: "Invite role" });
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "sam@outside.example" },

@@ -199,7 +199,7 @@ describe("Full screen (#290) replaces Open raw", () => {
   it("is a link to /a/<id>/full in a new tab; no Open raw anywhere", async () => {
     const aid = id("Landing page");
     mount(`/a/${aid}`);
-    const link = await screen.findByRole("link", { name: "Full screen" });
+    const link = await screen.findByRole("link", { name: "Open full screen" });
     expect(link).toHaveAttribute("href", `/a/${aid}/full`);
     expect(link).toHaveAttribute("target", "_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
@@ -269,15 +269,15 @@ describe("M1 versions paging (contract C2)", () => {
       }),
     );
     mount(`/a/${SCRIPT}?panel=open&tab=versions`);
-    await screen.findByText("Update 25");
-    expect(screen.queryByText("Update 18")).toBeNull();
+    await screen.findByText(/v25 · Latest/);
+    expect(screen.queryByText(/Update 18/)).toBeNull();
     // Older pages load as the end of the list scrolls into view.
     intersect();
-    await screen.findByText("Update 18");
+    await screen.findByText(/Update 18/);
     intersect();
-    await screen.findByText("Update 11");
+    await screen.findByText(/Update 11/);
     intersect();
-    await screen.findByText("Update 4");
+    await screen.findByText(/Update 4/);
     // v4–v1 is short too; only the empty page after it ends the timeline.
     intersect();
     await waitFor(() => expect(befores).toContain("1"));

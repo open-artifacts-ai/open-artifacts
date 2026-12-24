@@ -65,6 +65,7 @@ import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
 import { OpenInApp, useHasHandoff } from "../handoff/Handoff";
+import { personName } from "../layout/person";
 import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
@@ -1041,9 +1042,9 @@ export function TopNavV2({
             }}
             ref={mobilePublisher}
             onClick={() => setSheet(true)}
-            aria-label={`Published by ${publisher.person.name ?? "agent"}`}
+            aria-label={`Published by ${personName(publisher.person)}`}
           >
-            {(publisher.person.name ?? "?")[0].toUpperCase()}
+            {(personName(publisher.person) || "?")[0].toUpperCase()}
           </button>
         )}
         {phone && handoff && !editingTitle && (

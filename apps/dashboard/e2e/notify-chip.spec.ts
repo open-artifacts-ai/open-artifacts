@@ -74,9 +74,9 @@ const commentsButton = (page: Page, width: number) =>
 async function openComments(page: Page, query: string, width: number) {
   await page.goto(`/a/${ID}?${query}`);
   await commentsButton(page, width).click();
-  await expect(
-    page.getByRole("textbox", { name: "Comment on the whole page" }),
-  ).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Comment on the whole page" });
+  await expect(box).toBeVisible();
+  await box.click();
 }
 /** The frame's runtime says "comment.select": replay it with the frame's nonce. */
 async function select(page: Page) {
@@ -169,7 +169,7 @@ for (const scheme of ["light", "dark"] as const)
             new URL(r.url()).pathname === `/api/v1/artifacts/${ID}/comments`,
         );
         await page
-          .getByRole("complementary", { name: "Comments" })
+          .getByRole("complementary", { name: "Side panel" })
           .or(page.getByRole("dialog", { name: "Comments" }))
           .getByRole("button", { name: "Comment", exact: true })
           .click();

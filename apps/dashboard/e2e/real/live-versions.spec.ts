@@ -99,7 +99,9 @@ const note = (page: Page, n: number) =>
 const swappedTo = async (page: Page, n: number) => {
   // A generous deadline, not the 2 s target: CI runners are slower.
   await expect(
-    page.getByRole("button", { name: `Version: v${n} · Current` }),
+    page.getByRole("button", {
+      name: new RegExp(`^(Updated to )?v${n}, the latest version$`),
+    }),
   ).toBeVisible({ timeout: 15_000 });
   await swapped(page);
   await expect(artifactFrame(page).locator("#v")).toHaveText(`version ${n}`);

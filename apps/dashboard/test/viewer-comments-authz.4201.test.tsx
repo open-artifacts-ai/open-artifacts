@@ -137,7 +137,7 @@ describe("viewer comments UI gating (#4201)", () => {
         HttpResponse.json({
           ...fixtures.me,
           user: { ...fixtures.me.user, role: "guest" },
-          auth: { ...fixtures.me.auth, readOnly: true },
+          auth: { method: "dev", readOnly: true, cap: null, expiresAt: null },
         }),
       ),
       http.get(`*/api/v1/artifacts/${LANDING}`, () =>
@@ -173,7 +173,7 @@ describe("viewer comments UI gating (#4201)", () => {
     mount(`/a/${LANDING}?panel=open&tab=comments`);
 
     // Wait for the artifact shell to load (title rendered in toolbar).
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: baseLanding.title },
       { timeout: FIRST_LOAD_MS },
@@ -183,10 +183,17 @@ describe("viewer comments UI gating (#4201)", () => {
 
     // No Comments button or count in toolbar.
     expect(screen.queryByRole("button", { name: /^Comments/ })).toBeNull();
-    // No Comments column or Comments tab in the side panel.
-    expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
-    ).toBeNull();
+    // Under TopNavV2, ?panel=open&tab=comments falls back to the Info tab with no Comments tab.
+    const panel = screen.queryByRole("complementary", { name: "Side panel" });
+    if (panel) {
+      expect(
+        within(panel).queryByRole("tab", { name: /^Comments/ }),
+      ).toBeNull();
+      expect(within(panel).getByRole("tab", { name: "Info" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    }
     expect(screen.queryByRole("tab", { name: /^Comments/ })).toBeNull();
     // Bridge received "off" mode and zero setComments highlight/pin pushes.
     expect(bridgeCalls.modes.every((m) => m === "off")).toBe(true);
@@ -227,7 +234,7 @@ describe("viewer comments UI gating (#4201)", () => {
     );
 
     mount(`/a/${LANDING}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: baseLanding.title },
       { timeout: FIRST_LOAD_MS },
@@ -246,7 +253,7 @@ describe("viewer comments UI gating (#4201)", () => {
         HttpResponse.json({
           ...fixtures.me,
           user: { ...fixtures.me.user, role: "guest" },
-          auth: { ...fixtures.me.auth, readOnly: true },
+          auth: { method: "dev", readOnly: true, cap: null, expiresAt: null },
         }),
       ),
       http.get(`*/api/v1/artifacts/${LANDING}`, () =>
@@ -280,7 +287,7 @@ describe("viewer comments UI gating (#4201)", () => {
     fireEvent.click(btn);
     const col = await screen.findByRole(
       "complementary",
-      { name: "Comments" },
+      { name: "Side panel" },
       { timeout: FIRST_LOAD_MS },
     );
     await within(col).findByText("Can we tighten this headline?", undefined, {
@@ -321,7 +328,7 @@ describe("viewer comments UI gating (#4201)", () => {
     fireEvent.click(btn);
     const col = await screen.findByRole(
       "complementary",
-      { name: "Comments" },
+      { name: "Side panel" },
       { timeout: FIRST_LOAD_MS },
     );
     await within(col).findByText("Can we tighten this headline?", undefined, {
@@ -411,7 +418,7 @@ describe("viewer comments UI gating (#4201)", () => {
     );
 
     mount(`/a/${LANDING}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: baseLanding.title },
       { timeout: FIRST_LOAD_MS },
@@ -455,7 +462,7 @@ describe("viewer comments UI gating (#4201)", () => {
     );
 
     mount(`/a/${LANDING}?panel=open&tab=comments`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: baseLanding.title },
       { timeout: FIRST_LOAD_MS },
@@ -465,9 +472,17 @@ describe("viewer comments UI gating (#4201)", () => {
     });
     expect(editor.getAttribute("data-suggesting-enabled")).toBe("false");
     expect(screen.queryByRole("button", { name: /^Comments/ })).toBeNull();
-    expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
-    ).toBeNull();
+    // Under TopNavV2, ?panel=open&tab=comments falls back to the Info tab with no Comments tab.
+    const panel = screen.queryByRole("complementary", { name: "Side panel" });
+    if (panel) {
+      expect(
+        within(panel).queryByRole("tab", { name: /^Comments/ }),
+      ).toBeNull();
+      expect(within(panel).getByRole("tab", { name: "Info" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    }
     expect(screen.queryByRole("tab", { name: /^Comments/ })).toBeNull();
   });
 
@@ -506,7 +521,7 @@ describe("viewer comments UI gating (#4201)", () => {
     fireEvent.click(btn);
     const col = await screen.findByRole(
       "complementary",
-      { name: "Comments" },
+      { name: "Side panel" },
       { timeout: FIRST_LOAD_MS },
     );
     await within(col).findByText("Can we tighten this headline?", undefined, {
@@ -520,9 +535,7 @@ describe("viewer comments UI gating (#4201)", () => {
     await waitFor(
       () => {
         expect(screen.queryByRole("button", { name: /^Comments/ })).toBeNull();
-        expect(
-          screen.queryByRole("complementary", { name: "Comments" }),
-        ).toBeNull();
+        expect(screen.queryByRole("tab", { name: /^Comments/ })).toBeNull();
         expect(screen.queryByText("Can we tighten this headline?")).toBeNull();
       },
       { timeout: FIRST_LOAD_MS },

@@ -1630,9 +1630,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     await expect(comments).toBeFocused();
     await page.locator("[data-versions-chip]").click();
     const panel = page.getByRole("complementary", { name: "Side panel" });
-    await expect(
-      panel.getByRole("tab", { name: "Versions", selected: true }),
-    ).toBeVisible();
+    await expect(panel.getByRole("list", { name: "Versions" })).toBeVisible();
     await panel.getByRole("button", { name: "Close panel" }).click();
 
     await focusArtboard("Mobile Artboard 2");

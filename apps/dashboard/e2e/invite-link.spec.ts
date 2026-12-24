@@ -80,11 +80,7 @@ test("sharing confirms with the artifact link", { tag: "@smoke" }, async ({
   await page.waitForURL(/\/a\//);
   const viewer = page.url().split("?")[0] as string;
   await page.goto(`${viewer}?panel=open&tab=share`);
-  await expect(
-    page.getByText(
-      "We won't email them about this share. Copy the link and send it yourself.",
-    ),
-  ).toBeVisible();
+  await page.getByRole("button", { name: /Manage access/ }).click();
   await page.getByRole("textbox", { name: "Email" }).fill("eve@example.com");
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.getByText("Shared with eve@example.com")).toBeVisible();

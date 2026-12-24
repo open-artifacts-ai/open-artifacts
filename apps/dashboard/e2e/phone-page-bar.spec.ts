@@ -35,7 +35,9 @@ const STATES: [string, string][] = [
 for (const [name, url] of STATES) {
   test(`${name}: two rows, nothing wraps at 360px`, async ({ page }) => {
     await page.goto(url);
-    const bar = page.locator(".oa-vt").first();
+    const bar = page
+      .locator(name === "signed out" ? ".oa-vt" : "[data-topnav-mobile]")
+      .first();
     await expect(bar.locator("h1, button").first()).toBeVisible();
     // The path row is gone on a phone.
     await expect(
@@ -69,8 +71,10 @@ for (const [name, url] of STATES) {
       const chip = page.getByRole("button", {
         name: "Version 1, not the latest",
       });
-      // The pill itself reads "v1"; the whole line is its spoken name.
-      await expect(chip.locator("[aria-hidden=true]").first()).toHaveText("v1");
+      // The pill itself reads "v1" (after the dot); the whole line is its spoken name.
+      await expect(chip.locator("span[aria-hidden=true]").last()).toHaveText(
+        "v1",
+      );
     }
   });
 }
@@ -108,12 +112,17 @@ for (const [name, role] of [
     await expect(b).toBeVisible();
     await expect(b).toHaveText(/^12 asks\s*$/);
     // The approved spoken label, verbatim: `Version {n}, not the latest`.
-    const chip = page.getByRole("button", {
-      name: "Version 115, not the latest",
-    });
+    // Outsiders (guests) get a read-only span instead of a button in TopNavV2.
+    const chip =
+      role === "guest"
+        ? page.locator("[data-versions-readonly]")
+        : page.getByRole("button", { name: "Version 115, not the latest" });
     await expect(chip).toBeVisible();
-    await expect(chip.locator("[aria-hidden=true]").first()).toHaveText("v115");
-    const bar = page.locator(".oa-vt").first();
+    await expect(chip).toContainText("Version 115, not the latest");
+    await expect(chip.locator("span[aria-hidden=true]").last()).toHaveText(
+      "v115",
+    );
+    const bar = page.locator("[data-topnav-mobile]").first();
     // The bell is in the bar, and measured with the rest.
     await expect(bar.locator("[data-for-you-bell]")).toBeVisible();
     const m = await bar.evaluate((el) => {
@@ -170,14 +179,14 @@ for (const width of [360, 390])
       for (const [name, url] of SHOT_STATES)
         test(`${name}`, async ({ page }) => {
           await page.goto(url);
-          const bar = page.locator(".oa-vt").first();
+          const bar = page.locator("[data-topnav-mobile]").first();
           await expect(bar.locator("h1").first()).toBeVisible();
           if (name === "older-version")
             await expect(
               page
                 .getByRole("button", { name: "Version 1, not the latest" })
-                .locator("[aria-hidden=true]")
-                .first(),
+                .locator("span[aria-hidden=true]")
+                .last(),
             ).toHaveText("v1");
           if (name === "asks-waiting")
             await expect(
@@ -192,13 +201,13 @@ for (const width of [360, 390])
             await expect(
               page
                 .getByRole("button", { name: "Version 115, not the latest" })
-                .locator("[aria-hidden=true]")
-                .first(),
+                .locator("span[aria-hidden=true]")
+                .last(),
             ).toHaveText("v115");
           if (name === "menu-open") {
             await page.getByRole("button", { name: "More actions" }).click();
             await expect(
-              page.getByRole("menuitem", { name: "Versions" }),
+              page.getByRole("menuitem", { name: "Version history" }),
             ).toBeVisible();
           }
           const m = await bar.evaluate((el) => {

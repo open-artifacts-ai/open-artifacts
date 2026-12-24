@@ -577,7 +577,7 @@ describe("ask cards in page slots (#2426 B)", () => {
       await within(panel).findByRole("button", { name: /Yes, Friday/ }),
     );
     await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(2));
-    fireEvent.click(within(panel).getByRole("button", { name: /^Resolve/ }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Resolve" }));
 
     // Slot card immediately transitions to Decided without waiting 5s.
     await waitFor(() =>
@@ -754,7 +754,7 @@ describe("ask cards in page slots (#2426 B)", () => {
       await within(panel).findByRole("button", { name: /Yes, Friday/ }),
     );
     await waitFor(() => expect(answered).toBe(true));
-    fireEvent.click(within(panel).getByRole("button", { name: /^Resolve/ }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Resolve" }));
     await waitFor(() => expect(resolved).toBe(true));
 
     // Now release the deferred pre-mutation first GET.

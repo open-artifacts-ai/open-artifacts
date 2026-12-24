@@ -52,6 +52,9 @@ const routes = () => {
 };
 
 const share = async () => {
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^Manage access,/ }),
+  );
   await screen.findByRole("combobox", { name: "Invite role" });
   fireEvent.change(screen.getByLabelText("Email"), {
     target: { value: "sam@gmail.com" },

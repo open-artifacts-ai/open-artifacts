@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 const ID = "Cd5fGhJkLm6nPqRs";
 
 const openComments = async (page: import("@playwright/test").Page) => {
-  const col = page.getByRole("complementary", { name: "Comments" });
+  const col = page.getByRole("complementary", { name: "Side panel" });
   const toggle = page.getByRole("button", { name: /^Comments/ });
   await expect(toggle).toBeVisible();
   if (!(await col.isVisible())) await toggle.click();

@@ -362,10 +362,12 @@ describe("#3999 Slice 1 UI flows", () => {
   });
 
   const openCol = async () => {
-    const existing = screen.queryByRole("complementary", { name: "Comments" });
+    const existing = screen.queryByRole("complementary", {
+      name: "Side panel",
+    });
     if (existing) return existing;
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    return screen.findByRole("complementary", { name: "Comments" });
+    return screen.findByRole("complementary", { name: "Side panel" });
   };
 
   it("keeps one queued delivery line and no global activity strip (#4138, #4179)", async () => {
@@ -471,7 +473,9 @@ describe("#3999 Slice 1 UI flows", () => {
 
     mount(viewerPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    const col = await screen.findByRole("complementary", { name: "Comments" });
+    const col = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
     const box = within(col).getByRole("textbox", {
       name: "Comment on the whole page",
     }) as HTMLTextAreaElement;

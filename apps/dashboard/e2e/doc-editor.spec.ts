@@ -90,14 +90,15 @@ for (const width of [1280, 390]) {
     await expect(page.locator(".oa-doc-page > input")).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Title" })).toHaveCount(0);
     await expect(page.locator(".oa-doc-print-title")).toBeHidden();
-    const h1 = page
-      .locator(".oa-vt")
-      .getByRole("heading", { level: 1, name: "Landing page" });
+    const bar = page.locator(
+      width > 600 ? "[data-topnav-bar2]" : "[data-topnav-mobile]",
+    );
+    const h1 = bar.getByRole("heading", { level: 1, name: "Landing page" });
     await expect(h1).toHaveCount(1);
     const box = await h1.boundingBox();
     expect(box?.width ?? 0).toBeGreaterThan(1);
     await expect(
-      page.locator(".oa-vt").getByRole("button", { name: "Landing page" }),
+      bar.getByRole("button", { name: "Landing page" }),
     ).toHaveAttribute("data-rename-title", "");
   });
 }

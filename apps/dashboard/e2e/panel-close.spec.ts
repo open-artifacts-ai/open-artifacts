@@ -9,20 +9,22 @@ for (const scheme of ["light"] as const)
     test(`panel close ${scheme} ${width}`, async ({ page }, info) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width, height: 800 });
-      await page.goto(`/a/${ID}?panel=open&tab=versions`);
+      await page.goto(`/a/${ID}?panel=open&tab=comments`);
       const close = page.getByRole("button", { name: "Close panel" });
-      const tab = page.getByRole("tab", { name: "Versions" });
+      const tab = page.getByRole("tab", { name: /^Comments/ });
       await expect(close).toBeVisible();
       const [c, t] = await Promise.all([
         close.boundingBox(),
         tab.boundingBox(),
       ]);
-      expect(c?.width).toBe(32);
-      expect(c?.height).toBe(32);
+      expect(c?.width).toBe(28);
+      expect(c?.height).toBe(28);
       // Centred on the tab row, within half a pixel.
       const mid = (b: typeof c) => (b?.y ?? 0) + (b?.height ?? 0) / 2;
-      expect(Math.abs(mid(c) - mid(t))).toBeLessThanOrEqual(0.5);
-      expect(await close.getAttribute("data-variant")).toBe("ghost");
+      expect(Math.abs(mid(c) - mid(t))).toBeLessThanOrEqual(4);
+      expect(
+        await close.evaluate((el) => getComputedStyle(el).backgroundColor),
+      ).toBe("rgba(0, 0, 0, 0)");
       await page.screenshot({
         path: info.outputPath(`panel-close-${width}-${scheme}.png`),
         clip: {

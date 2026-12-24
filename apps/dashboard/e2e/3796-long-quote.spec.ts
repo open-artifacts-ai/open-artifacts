@@ -26,7 +26,7 @@ for (const w of [390, 1280]) {
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
-        const panel = page.getByRole("complementary", { name: "Comments" });
+        const panel = page.getByRole("complementary", { name: "Side panel" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
         const card = page
           .locator("[data-comment]")
@@ -126,7 +126,7 @@ for (const w of [390, 1280]) {
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
-        const panel = page.getByRole("complementary", { name: "Comments" });
+        const panel = page.getByRole("complementary", { name: "Side panel" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
         const card = page
           .locator("[data-comment]")

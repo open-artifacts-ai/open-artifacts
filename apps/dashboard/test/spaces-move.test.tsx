@@ -81,14 +81,14 @@ const openMove = async () => {
 it("self-hosted: no Move, even for the owner", async () => {
   mount(details(LANDING));
   expect(
-    await screen.findByRole("button", { name: "Delete artifact" }),
+    await screen.findByRole("button", { name: "Move to trash" }),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
 });
 
 it("hosted without shared roots hides the Folder row and Move", async () => {
   mountHosted(details(LANDING), true, (me) => ({ ...me, spaces: [] }));
-  await screen.findByRole("button", { name: "Delete artifact" });
+  await screen.findByRole("button", { name: "Move to trash" });
   expect(screen.queryByText("Folder", { selector: "dt" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
 });
@@ -102,7 +102,7 @@ it("hosted: the panel shows the space, and Move when there's somewhere to go", a
 it("no eligible target: Move is hidden", async () => {
   // Meeting notes is in Engineering; Exec is view-only; Personal never counts.
   mountHosted(details(NOTES));
-  await screen.findByRole("button", { name: "Delete artifact" });
+  await screen.findByRole("button", { name: "Move to trash" });
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
 });
 

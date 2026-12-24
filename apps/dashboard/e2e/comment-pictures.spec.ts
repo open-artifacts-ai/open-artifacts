@@ -30,7 +30,7 @@ const file = async (page: Page, hue: number, name = `shot-${hue}.png`) => ({
   buffer: await png(page, hue),
 });
 
-async function open(page: Page, query = "mock=agents") {
+async function open(page: Page, query = "mock=agents", expandComposer = true) {
   await page.goto(`/a/${ID}?${query}`);
   await page
     .getByRole("button", { name: /^Comments/ })
@@ -38,6 +38,7 @@ async function open(page: Page, query = "mock=agents") {
     .click();
   const box = page.getByRole("textbox", { name: "Comment on the whole page" });
   await expect(box).toBeVisible();
+  if (expandComposer) await box.click();
   return box;
 }
 /** The note box's card: the field, thumbnails, notes and its own picture input. */
@@ -105,7 +106,7 @@ for (const width of [1280, 390]) {
 }
 
 test("the full-size view: Open original, arrows, Esc", async ({ page }) => {
-  await open(page, "mock=pictures");
+  await open(page, "mock=pictures", false);
   const pics = page.locator("[data-comment-pictures]").first();
   await expect(pics.locator('[data-picture="ok"]')).toHaveCount(2);
   await pics.locator('[data-picture="ok"]').first().click();
@@ -124,7 +125,7 @@ test("the full-size view: Open original, arrows, Esc", async ({ page }) => {
   // Esc closes the picture only: the comments stay open.
   await expect(
     page
-      .getByRole("complementary", { name: "Comments" })
+      .getByRole("complementary", { name: "Side panel" })
       .or(page.getByRole("dialog", { name: "Comments" })),
   ).toBeVisible();
 });

@@ -185,7 +185,7 @@ describe("viewer shell review", () => {
     mount(viewerPath(OWNED));
     await frame();
     expect(
-      screen.getByRole("button", { name: /^Version.*v2/ }),
+      screen.getByRole("button", { name: /^v2, the latest version$/ }),
     ).toBeInTheDocument();
   });
 

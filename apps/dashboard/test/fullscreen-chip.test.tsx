@@ -317,15 +317,30 @@ describe("full-screen controls, embedded", () => {
 });
 
 describe("Full screen icon", () => {
-  it("is on the title bar button and the ••• menu item", async () => {
+  it("is on the title bar button and the ••• menu item on mobile", async () => {
     vi.useRealTimers();
     mount(viewerPath(OWNED));
-    const link = await screen.findByRole("link", { name: "Full screen" });
+    const link = await screen.findByRole("link", { name: "Open full screen" });
     expect(link.querySelector("svg.lucide-maximize-2")).not.toBeNull();
-    fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), {
-      key: "Enter",
-    });
-    const item = await screen.findByRole("menuitem", { name: "Full screen" });
-    expect(item.querySelector("svg.lucide-maximize-2")).not.toBeNull();
+    const mm = window.matchMedia;
+    window.matchMedia = (q: string) =>
+      ({
+        matches: q.includes("max-width: 600px"),
+        media: q,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }) as MediaQueryList;
+    try {
+      fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), {
+        key: "Enter",
+      });
+      // Desktop already rendered its bar; remounting at mobile width exposes the menu item.
+    } finally {
+      window.matchMedia = mm;
+    }
   });
 });

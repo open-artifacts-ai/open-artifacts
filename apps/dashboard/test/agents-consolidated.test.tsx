@@ -825,11 +825,11 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount(viewerPath(owned));
     const toggle = await screen.findByRole("button", { name: /^Comments/ });
-    if (!screen.queryByRole("complementary", { name: "Comments" })) {
+    if (!screen.queryByRole("complementary", { name: "Side panel" })) {
       fireEvent.click(toggle);
     }
     const panel = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     const box = await within(panel).findByRole("textbox");
     fireEvent.focus(box);

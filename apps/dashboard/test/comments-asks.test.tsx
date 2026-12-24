@@ -5,6 +5,7 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -39,6 +40,11 @@ import {
   unmatchedMentions,
   unmatchedMessage,
 } from "../src/viewer/comments/asks";
+import { CommentsColumn } from "../src/viewer/comments/surfaces";
+import {
+  CommentsProvider,
+  useCommentsController,
+} from "../src/viewer/comments/useComments";
 import { clockTime } from "../src/viewer/versionDate";
 import { installClock, settle } from "./clock";
 import {
@@ -133,10 +139,44 @@ const hello = () =>
 /** The column starts closed (#1731): open it with the Comments button. */
 const col = async () => {
   const b = await screen.findByRole("button", { name: /^Comments/ });
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(b);
-  return screen.findByRole("complementary", { name: "Comments" });
+  return screen.findByRole("complementary", { name: "Side panel" });
 };
+async function mountLegacyColumn(version = 1) {
+  const found = fixtures.artifacts.find((a) => a.id === OWNED);
+  if (!found) throw new Error("missing artifact fixture");
+  const artifact = found;
+  function Harness() {
+    const api = useCommentsController({
+      artifact,
+      version,
+      pinned: version !== artifact.currentVersion,
+      authed: true,
+      getBridge: () => null,
+      openSurface: () => {},
+    });
+    return (
+      <CommentsProvider value={api}>
+        <CommentsColumn textFormat={false} />
+      </CommentsProvider>
+    );
+  }
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={qc}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+  const c = await screen.findByRole("complementary", { name: "Comments" });
+  await waitFor(() => {
+    const tab = within(c).queryByRole("tab", { name: /Comments/ });
+    expect(tab?.textContent).not.toMatch(/·$/);
+  });
+  return c;
+}
 const OWNED = (
   fixtures.artifacts.find((a) => a.title === "Landing page") as { id: string }
 ).id;
@@ -361,7 +401,9 @@ describe("asks on the comments column", () => {
     expect(recommended).toHaveTextContent("Why: Both stay in view.");
     expect(recommended).not.toHaveAccessibleName(/Both stay in view/);
     expect(recommended).toHaveAccessibleDescription("Why: Both stay in view.");
-    expect(within(c).getByText(/1 ask for you/)).toBeInTheDocument();
+    expect(
+      within(c).getByRole("button", { name: "Asks (1)" }),
+    ).toBeInTheDocument();
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
     await waitFor(() =>
@@ -3011,8 +3053,7 @@ describe("#2381 S2 the Decisions tab", () => {
     return Object.assign(t, over);
   };
   const open = async () => {
-    mount(viewerPath(OWNED));
-    const c = await col();
+    const c = await mountLegacyColumn();
     fireEvent.click(await within(c).findByRole("tab", { name: /Decisions/ }));
     return c;
   };
@@ -3023,8 +3064,7 @@ describe("#2381 S2 the Decisions tab", () => {
       decided("old", "Older question?", "2026-11-05T09:00:00Z"),
       decided("new", "Newer question?", "2026-11-05T12:00:00Z"),
     ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
+    const c = await mountLegacyColumn();
     const tabs = await within(c).findAllByRole("tab");
     expect(tabs.map((t) => t.textContent)).toEqual(
       expect.arrayContaining([expect.stringMatching(/Comments/), "Decisions3"]),
@@ -3049,8 +3089,7 @@ describe("#2381 S2 the Decisions tab", () => {
 
   it("arrow keys move between the tabs", async () => {
     serveThreads(() => [decided("a", "Q?", "2026-11-05T09:00:00Z")]);
-    mount(viewerPath(OWNED));
-    const c = await col();
+    const c = await mountLegacyColumn();
     const first = await within(c).findByRole("tab", { name: /Comments/ });
     fireEvent.keyDown(first, { key: "ArrowRight" });
     expect(within(c).getByRole("tab", { name: /Decisions/ })).toHaveAttribute(
@@ -3064,8 +3103,7 @@ describe("#2381 S2 the Decisions tab", () => {
     const on = (e: PromiseRejectionEvent | ErrorEvent) => errors.push(e);
     window.addEventListener("error", on);
     serveThreads(() => [decided("a", "Q?", "2026-11-05T09:00:00Z")]);
-    mount(viewerPath(OWNED));
-    const c = await col();
+    const c = await mountLegacyColumn();
     const first = await within(c).findByRole("tab", { name: /Comments/ });
     fireEvent.keyDown(first, { key: "ArrowRight" });
     cleanup();
@@ -3104,8 +3142,7 @@ describe("#2381 S2 the Decisions tab", () => {
         },
       }),
     ]);
-    mount(viewerPath(OWNED, 1));
-    const c = await col();
+    const c = await mountLegacyColumn(1);
     fireEvent.click(await within(c).findByRole("tab", { name: /Decisions/ }));
     fireEvent.click(
       (await waitFor(() => {
@@ -3139,38 +3176,6 @@ describe("#2381 S2 the Decisions tab", () => {
     });
     expect(c.querySelector("[data-decision-thread]")).toBeNull();
     expect(c.querySelector('[data-decision="c-a"]')).not.toBeNull();
-  });
-
-  it("in the panel row, Comments stays selected at 960px and up and Decisions is selected below it", async () => {
-    serveThreads(() => [decided("a", "Q?", "2026-11-05T09:00:00Z")]);
-    mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
-    const wide = await screen.findByRole("complementary", {
-      name: "Side panel",
-    });
-    fireEvent.click(
-      await within(wide).findByRole("tab", { name: /Decisions/ }),
-    );
-    const trigger = () =>
-      wide.querySelector(
-        '[role="tab"][id$="-trigger-comments"]',
-      ) as HTMLElement;
-    expect(trigger().getAttribute("data-state")).toBe("active");
-    expect(wide.querySelector('[id$="-trigger-decisions"]')).toBeNull();
-  });
-
-  it("below 960px the panel row has Decisions and selects it", async () => {
-    viewport(800);
-    serveThreads(() => [decided("a", "Q?", "2026-11-05T09:00:00Z")]);
-    mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
-    const p = await screen.findByRole("complementary", { name: "Side panel" });
-    const d = await waitFor(() => {
-      const t = p.querySelector('[role="tab"][id$="-trigger-decisions"]');
-      if (!t) throw new Error("no Decisions tab");
-      return t as HTMLElement;
-    });
-    fireEvent.mouseDown(d);
-    fireEvent.click(d);
-    await waitFor(() => expect(d.getAttribute("data-state")).toBe("active"));
   });
 
   it("a row reads 'Maya decided', the weigh-ins without names, the time and no asker line", async () => {
@@ -5638,7 +5643,9 @@ describe("asks for you in the toolbar and header (#1614)", () => {
   it("counts and pluralises", async () => {
     serveThreads(() => [mk("a")]);
     mount(viewerPath(OWNED));
-    expect(await toolbar()).toHaveTextContent("1 ask for you");
+    const b = await toolbar();
+    expect(b).toHaveTextContent("1 ask");
+    expect(b).toHaveAttribute("aria-label", "1 ask for you");
   });
 
   it("is hidden when the page has no asks", async () => {
@@ -5666,7 +5673,7 @@ describe("asks for you in the toolbar and header (#1614)", () => {
     serveThreads(() => [mk("a"), mk("b"), resolved]);
     const router = mount(`${viewerPath(OWNED)}?thread=b`);
     expect(router.state.location.searchStr).toContain("thread=b");
-    await screen.findByRole("complementary", { name: "Comments" });
+    await screen.findByRole("complementary", { name: "Side panel" });
     await waitFor(() => expect(active()).toBe("b"));
     await waitFor(() =>
       expect(router.state.location.searchStr).not.toContain("thread="),
@@ -5674,7 +5681,7 @@ describe("asks for you in the toolbar and header (#1614)", () => {
     cleanup();
     serveThreads(() => [mk("a"), resolved]);
     mount(`${viewerPath(OWNED)}?thread=r`);
-    await screen.findByRole("complementary", { name: "Comments" });
+    await screen.findByRole("complementary", { name: "Side panel" });
     await waitFor(() => expect(active()).toBe("r"));
   });
 
@@ -5721,7 +5728,7 @@ describe("asks for you in the toolbar and header (#1614)", () => {
       expect(router.state.location.searchStr).not.toContain("thread="),
     );
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).not.toBeInTheDocument();
   });
 
@@ -5729,12 +5736,13 @@ describe("asks for you in the toolbar and header (#1614)", () => {
     serveThreads(() => [mk("a"), mk("b")]);
     mount(viewerPath(OWNED));
     const b = await toolbar();
-    expect(b).toHaveTextContent("2 asks for you");
+    expect(b).toHaveTextContent("2 asks");
+    expect(b).toHaveAttribute("aria-label", "2 asks for you");
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).not.toBeInTheDocument();
     fireEvent.click(b);
-    await screen.findByRole("complementary", { name: "Comments" });
+    await screen.findByRole("complementary", { name: "Side panel" });
     const first = await waitFor(() => {
       const id = active();
       expect(id).toBeTruthy();
@@ -5750,40 +5758,31 @@ describe("asks for you in the toolbar and header (#1614)", () => {
     await waitFor(() => expect(active()).toBe(first));
   });
 
-  it("hands off 'N asks for you' from toolbar to open wide column without duplicating (#4066)", async () => {
+  it("shows the Asks filter pill in the open wide panel while keeping the toolbar button (#4066)", async () => {
     serveThreads(() => [mk("a"), mk("b")]);
     mount(viewerPath(OWNED));
     const c = await col();
-    const h = await within(c).findByRole("button", { name: "2 asks for you" });
-    // Option A Dynamic Handoff (#4066): hide toolbar pill while the Comments column is open.
-    const bar = document.querySelector(".oa-vt") as HTMLElement;
-    expect(
-      within(bar).queryByRole("button", { name: "2 asks for you" }),
-    ).toBeNull();
-    expect(
-      screen.getAllByRole("button", { name: "2 asks for you" }),
-    ).toHaveLength(1);
-    // In-panel chip still steps through asks.
-    fireEvent.click(h);
+    const asks = await within(c).findByRole("button", { name: "Asks (2)" });
+    expect(asks).toBeInTheDocument();
+    const bar = document.querySelector("[data-topnav-bar2]") as HTMLElement;
+    const pill = within(bar).getByRole("button", { name: "2 asks for you" });
+    fireEvent.click(pill);
     await waitFor(() => expect(active()).toBeTruthy());
     const first = active();
-    fireEvent.click(h);
+    fireEvent.click(pill);
     await waitFor(() => expect(active()).not.toBe(first));
   });
 
-  it("hands off 'N asks for you' from toolbar when the desktop side panel is open on Comments (#4066)", async () => {
+  it("shows the Asks filter pill when the desktop side panel is open on Comments (#4066)", async () => {
     serveThreads(() => [mk("a"), mk("b")]);
     mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
     const p = await screen.findByRole("complementary", { name: "Side panel" });
-    const h = await within(p).findByRole("button", { name: "2 asks for you" });
-    const bar = document.querySelector(".oa-vt") as HTMLElement;
     expect(
-      within(bar).queryByRole("button", { name: "2 asks for you" }),
-    ).toBeNull();
-    expect(
-      screen.getAllByRole("button", { name: "2 asks for you" }),
-    ).toHaveLength(1);
-    fireEvent.click(h);
+      await within(p).findByRole("button", { name: "Asks (2)" }),
+    ).toBeInTheDocument();
+    const bar = document.querySelector("[data-topnav-bar2]") as HTMLElement;
+    const pill = within(bar).getByRole("button", { name: "2 asks for you" });
+    fireEvent.click(pill);
     await waitFor(() => expect(active()).toBeTruthy());
   });
 });
@@ -5847,11 +5846,11 @@ describe("asks for you: reveal, surfaces, gone (#1614)", () => {
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     fireEvent.click(toggle);
-    const c2 = await screen.findByRole("complementary", { name: "Comments" });
+    const c2 = await screen.findByRole("complementary", { name: "Side panel" });
     const row2 = (await waitFor(() => {
       const r = c2.querySelector('[data-thread="t-ask"]');
       expect(r).toBeTruthy();
@@ -5876,7 +5875,10 @@ describe("asks for you: reveal, surfaces, gone (#1614)", () => {
     serveThreads(() => [askThread()]);
     mount(viewerPath(OWNED));
     fireEvent.click(await btn());
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
+    expect(sheet).toHaveAttribute("data-flat-shelf");
     expect(await within(sheet).findByText("Which layout?")).toBeInTheDocument();
   });
 
@@ -6448,7 +6450,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
         },
       ),
     ]);
-    const c = await open();
+    const c = await mountLegacyColumn();
     fireEvent.click(await within(c).findByRole("tab", { name: /Decisions/ }));
     const row = await waitFor(() => {
       const r = c.querySelector("[data-decision]");
@@ -7114,7 +7116,7 @@ describe("an @name that notifies no one (#2306)", () => {
       body: "@Bob look",
       mentions: [{ key: "agent:bob" }],
     });
-    expect(b).toHaveValue("");
+    await waitFor(() => expect(b).toHaveValue(""));
   });
 
   it("after a 404 list, the first Send warns without retrying, and the second sends", async () => {
@@ -7249,7 +7251,7 @@ describe("withdraw ask button (#4401)", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     fireEvent.click(
-      await within(c).findByRole("button", { name: /Show resolved/ }),
+      await within(c).findByRole("button", { name: /^Resolved \(/ }),
     );
     return within(c);
   };

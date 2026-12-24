@@ -25,7 +25,7 @@ for (const w of [1280, 390]) {
       await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
       if (
         !(await page
-          .getByRole("complementary", { name: "Comments" })
+          .getByRole("complementary", { name: "Side panel" })
           .isVisible())
       )
         await page

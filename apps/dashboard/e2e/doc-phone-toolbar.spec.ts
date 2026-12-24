@@ -113,7 +113,10 @@ for (const scheme of ["light", "dark"] as const) {
           top: 0,
           bottom: (window.visualViewport as VisualViewport).height,
         }));
-        const header = (await page.locator(".oa-vt").first().boundingBox()) as {
+        const header = (await page
+          .locator("[data-topnav-mobile]")
+          .first()
+          .boundingBox()) as {
           y: number;
           height: number;
         };

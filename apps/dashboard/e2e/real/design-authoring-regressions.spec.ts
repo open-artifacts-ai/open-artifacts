@@ -197,7 +197,9 @@ test("Free resize waits for the accepted snapshot before immediate reparent", as
 
     const latest = await f.inspect();
     const versionControl = page.getByRole("button", {
-      name: new RegExp(`^Version: v${latest.version}.*Current`),
+      name: new RegExp(
+        `^(Updated to )?v${latest.version}, the latest version$`,
+      ),
     });
     await versionControl.click();
     await page

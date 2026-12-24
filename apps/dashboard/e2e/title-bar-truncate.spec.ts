@@ -11,19 +11,22 @@ const LONG_TITLE =
 
 async function measureDesktopTitleBar(page: Page, editable: boolean) {
   return page.evaluate((isEditable) => {
-    const bar = document.querySelector<HTMLElement>(".oa-vt");
+    const bar = document.querySelector<HTMLElement>("[data-topnav-bar2]");
+    const bar1 = document.querySelector<HTMLElement>("[data-topnav-bar1]");
     const left = bar?.children[0] as HTMLElement | undefined;
     const right = bar?.children[1] as HTMLElement | undefined;
     const h1 = bar?.querySelector<HTMLElement>("h1");
     const titleTarget = isEditable
       ? bar?.querySelector<HTMLElement>("h1 [data-rename-title]")
       : h1;
-    const folderPill = bar?.querySelector<HTMLElement>(
-      "[data-viewer-folder-pill]",
+    const folderInBreadcrumb = Boolean(
+      bar1
+        ?.querySelector('nav[aria-label="Breadcrumb"]')
+        ?.textContent?.includes("Q4 Launch"),
     );
     const publisher = bar?.querySelector<HTMLElement>("[data-publisher]");
     if (!bar || !left || !right || !h1 || !titleTarget) {
-      throw new Error("Missing TitleBar elements");
+      throw new Error("Missing TopNavV2 elements");
     }
 
     const barRect = bar.getBoundingClientRect();
@@ -79,9 +82,7 @@ async function measureDesktopTitleBar(page: Page, editable: boolean) {
       titleOverflowX: titleCs.overflowX,
       titleWhiteSpace: titleCs.whiteSpace,
       hasNativeTitleAttr: titleTarget.hasAttribute("title"),
-      folderVisible: Boolean(
-        folderPill && folderPill.getBoundingClientRect().width > 0,
-      ),
+      folderVisible: folderInBreadcrumb,
       publisherVisible: Boolean(
         publisher && publisher.getBoundingClientRect().width > 0,
       ),
@@ -108,12 +109,18 @@ for (const width of [1280, 1024] as const) {
       await page.setViewportSize({ width, height: 800 });
       await page.goto(mode.url);
 
-      const bar = page.locator(".oa-vt").first();
+      const bar = page.locator("[data-topnav-bar2]").first();
       const titleTarget = mode.editable
         ? bar.locator("h1 [data-rename-title]")
         : bar.locator("h1");
       await expect(titleTarget).toBeVisible();
-      await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
+      if (mode.editable) {
+        await expect(
+          page
+            .locator("[data-topnav-bar1]")
+            .getByRole("navigation", { name: "Breadcrumb" }),
+        ).toContainText("Q4 Launch");
+      }
       await expect(bar.locator("[data-publisher]")).toBeVisible();
       await expect(bar).toContainText("Restricted");
 
@@ -140,8 +147,8 @@ for (const width of [1280, 1024] as const) {
       expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
       expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
 
-      // Secondary metadata pills remain visible alongside the truncated title.
-      expect(m.folderVisible).toBe(true);
+      // Secondary metadata pills remain visible alongside the truncated title (breadcrumb hidden for guests).
+      if (mode.editable) expect(m.folderVisible).toBe(true);
       expect(m.publisherVisible).toBe(true);
 
       // (b) Title truncates cleanly with ellipsis.
@@ -170,16 +177,17 @@ for (const width of [1280, 1024] as const) {
   }
 }
 
-test("390px mobile preserves two-row phone layout with long title + folder pill", async ({
+test("390px mobile preserves two-row phone layout with long title", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/a/${ARTIFACT_ID}/v/2?folders=1&widest=1&mock=foryou`);
 
-  const bar = page.locator(".oa-vt").first();
+  const bar = page.locator("[data-topnav-mobile]").first();
   await expect(bar.locator("h1 [data-rename-title]")).toBeVisible();
-  await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
-  await expect(bar.locator("[data-publisher]")).toBeVisible();
+  await expect(
+    bar.getByRole("button", { name: /^Published by / }),
+  ).toBeVisible();
 
   const m = await bar.evaluate((el) => {
     const left = el.children[0] as HTMLElement;
@@ -216,11 +224,19 @@ for (const width of [1280, 390] as const) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(`/a/${ARTIFACT_ID}?folders=1`);
 
-    const bar = page.locator(".oa-vt").first();
+    const bar = page
+      .locator(width > 600 ? "[data-topnav-bar2]" : "[data-topnav-mobile]")
+      .first();
     const renameBtn = bar.locator("h1 [data-rename-title]");
     const tooltip = page.locator('[data-slot="tooltip-content"]');
     await expect(renameBtn).toBeVisible();
-    await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
+    if (width > 600) {
+      await expect(
+        page
+          .locator("[data-topnav-bar1]")
+          .getByRole("navigation", { name: "Breadcrumb" }),
+      ).toContainText("Q4 Launch");
+    }
 
     // Escape exits rename and returns focus to the title button with no tooltip.
     await renameBtn.click();

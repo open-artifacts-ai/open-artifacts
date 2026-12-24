@@ -235,8 +235,10 @@ describe("viewer shell", () => {
   it("version picker navigates to /a/$id/v/$v", async () => {
     const router = mount(viewerPath(OWNED));
     await frame();
-    fireEvent.click(screen.getByRole("button", { name: /^Version:/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /^v1, / }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^v2, the latest version$/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /^v1 · / }));
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(viewerPath(OWNED, 1)),
     );
@@ -683,15 +685,15 @@ describe("viewer shell", () => {
     });
     fireEvent.click(commentsBtn);
 
-    // SidePanel stays on the Comments tab instead of redirecting to Versions.
+    // SidePanel stays on the Comments tab instead of redirecting to Info.
     const panelCommentsTab = await screen.findByRole("tab", {
-      name: "Comments, 1 open",
+      name: /^Comments/,
     });
     expect(panelCommentsTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
 
     // Accept moves the only suggestion into Resolved: Comments tab MUST still stay open
-    // (no redirect to Versions) so Show resolved and Undo remain reachable.
+    // so Show resolved and Undo remain reachable.
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
     expect(
       await screen.findByRole("button", { name: "Show resolved (1)" }),
@@ -703,7 +705,7 @@ describe("viewer shell", () => {
       '[role="tab"][data-slot="tabs-trigger"][aria-selected="true"]',
     );
     expect(activePanelTab?.textContent).toContain("Comments");
-    expect(screen.getByRole("tab", { name: "Versions" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Info" })).toHaveAttribute(
       "aria-selected",
       "false",
     );
@@ -779,11 +781,11 @@ describe("viewer shell", () => {
       fireEvent.click(commentsBtn);
 
       const column = await screen.findByRole("complementary", {
-        name: "Comments",
+        name: "Side panel",
       });
-      const tabsEl = column.querySelector<HTMLElement>("[data-comments-tabs]");
+      const tabsEl = column.querySelector<HTMLElement>("[role='tablist']");
       expect(tabsEl).not.toBeNull();
-      if (!tabsEl) throw new Error("missing CommentsTabs");
+      if (!tabsEl) throw new Error("missing tablist");
 
       const colCommentsTab = within(tabsEl).getByRole("tab", {
         name: /Comments/,

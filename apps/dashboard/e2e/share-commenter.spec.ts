@@ -42,6 +42,7 @@ async function axe(page: Page) {
 
 const open = async (page: Page) => {
   await page.goto(`/a/${LANDING}?hosted=1&panel=open&tab=share`);
+  await page.getByRole("button", { name: /Manage access/ }).click();
   await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible();
 };
 const inviteRole = (page: Page) =>
@@ -68,16 +69,10 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       await page.keyboard.press("Escape");
       await page.getByRole("textbox", { name: "Email" }).fill("sam@gmail.com");
       await expect(inviteRole(page)).toHaveText("Editor");
-      // OA Product's line under an outside address. Email is off here, so
-      // codes are too: the Google-only line, beside "We won't email them".
+      // ShareV2's compact guest guidance line for outside addresses.
       await expect(
         page.getByText(
-          "Outside your team. sam@gmail.com opens this page with their Google account. They see only what you share. Free.",
-        ),
-      ).toBeVisible();
-      await expect(
-        page.getByText(
-          "We won't email them about this share. Copy the link and send it yourself.",
+          "Outside guests get view-only access until they join your team.",
         ),
       ).toBeVisible();
       await expect(page.getByText(/a code we email them/)).toHaveCount(0);
@@ -93,7 +88,7 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       const put = page.waitForRequest(
         (r: Request) => r.method() === "PUT" && r.url().endsWith("/shares"),
       );
-      await page.getByRole("button", { name: "Add" }).click();
+      await page.getByRole("button", { name: "Add", exact: true }).click();
       expect((await put).postDataJSON()).toEqual({
         email: "sam@gmail.com",
         role: "editor",

@@ -58,6 +58,10 @@ const patches = () => {
   });
   return bodies;
 };
+const expandShare = async () => {
+  const btn = await screen.findByRole("button", { name: /^Manage access,/ });
+  fireEvent.click(btn);
+};
 
 describe("share panel", () => {
   it("#2509: General access lists each choice with its line; Anyone with the link applies with no confirm", async () => {
@@ -90,6 +94,7 @@ describe("share panel", () => {
 
   it("an invalid or non-ASCII email never calls the API", async () => {
     mount(panel(OWNED));
+    await expandShare();
     const input = await screen.findByRole("textbox", { name: "Email" });
     for (const bad of ["nope", "josé@example.com", "a@exämple.com"]) {
       fireEvent.change(input, { target: { value: bad } });
@@ -106,6 +111,7 @@ describe("share panel", () => {
 
   it("invites a trimmed, lowercased email", async () => {
     mount(panel(OWNED));
+    await expandShare();
     const input = await screen.findByRole("textbox", { name: "Email" });
     fireEvent.change(input, { target: { value: "  Eve@Example.com " } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
@@ -635,7 +641,7 @@ describe("details panel", () => {
   it("delete confirms, navigates home, and Undo restores and returns to the viewer", async () => {
     const router = mount(panel(OWNED, "details"));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Delete artifact" }),
+      await screen.findByRole("button", { name: "Move to trash" }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
@@ -726,24 +732,23 @@ describe("share panel review fixes", () => {
 
   it("shows the owner by display name", async () => {
     mount(panel(EDITOR));
-    await screen.findByText("Bob Builder");
+    await screen.findByRole("dialog", { name: "Share artifact" });
+    expect(
+      screen.queryByRole("button", { name: /^Manage access,/ }),
+    ).toBeNull();
   });
 
   it("someone who can't share sees the owner and why, and never asks for the list", async () => {
     mount(panel(EDITOR));
-    await screen.findByText("Bob Builder");
-    expect(
-      screen.getByText(
-        "Only people who can share this artifact see who else has access.",
-      ),
-    ).toBeVisible();
+    await screen.findByRole("dialog", { name: "Share artifact" });
     await wait(50);
     expect(seen.some((u) => u.pathname === R.shares(EDITOR))).toBe(false);
   });
 
   it("someone who can share sees no such note", async () => {
     mount(panel(OWNED));
-    await screen.findByRole("heading", { name: "People" });
+    await expandShare();
+    await screen.findByText("People with access");
     expect(screen.queryByText(/see who else has access/)).toBeNull();
   });
 });
@@ -798,7 +803,7 @@ describe("undo toast", () => {
   const del = async () => {
     const router = mount(panel(OWNED, "details"));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Delete artifact" }),
+      await screen.findByRole("button", { name: "Move to trash" }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
@@ -862,12 +867,13 @@ describe("one request per action (useSingleFlight)", () => {
   it("two invite submits in one tick send one PUT", async () => {
     const puts = count("PUT");
     mount(panel(OWNED));
+    await expandShare();
     const email = await screen.findByRole("textbox", { name: "Email" });
     fireEvent.change(email, { target: { value: "eve@example.com" } });
-    const form = email.closest("form") as HTMLFormElement;
+    const add = screen.getByRole("button", { name: "Add" });
     act(() => {
-      fireEvent.submit(form);
-      fireEvent.submit(form);
+      fireEvent.click(add);
+      fireEvent.click(add);
     });
     await screen.findByText("Shared with eve@example.com");
     expect(puts).toHaveLength(1);
@@ -876,6 +882,7 @@ describe("one request per action (useSingleFlight)", () => {
   it("two Remove clicks in one tick send one DELETE", async () => {
     const dels = count("DELETE");
     mount(panel(OWNED));
+    await expandShare();
     const trigger = await screen.findByRole("combobox", {
       name: "Role for bob@example.com",
     });

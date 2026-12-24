@@ -99,8 +99,13 @@ describe("M1 XSS: hostile titles, names, messages, paths, snippets", () => {
   it("viewer title bar, crumbs, iframe title, timeline", async () => {
     install();
     mount(`${R.artifact(ID).replace("/api/v1/artifacts", "/a")}?panel=open`);
-    await screen.findAllByText(`M${X}`);
-    expect(screen.getByRole("button", { name: `T${X}` })).toBeInTheDocument();
+    await screen.findAllByText(
+      (_, el) =>
+        el?.tagName === "STRONG" && el.textContent?.includes(`M${X}`) === true,
+    );
+    expect(
+      screen.getAllByRole("button", { name: `T${X}` }).length,
+    ).toBeGreaterThan(0);
     expect(document.querySelector("iframe")?.getAttribute("title")).toBe(
       `T${X}`,
     );

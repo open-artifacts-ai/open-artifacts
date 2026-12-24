@@ -1,5 +1,5 @@
 // #2590 (Design): what a signed-in guest doesn't get on a shared page: Share,
-// agent mentions and their hint, Decisions and Resolve. A member keeps them.
+// agent mentions and their hint, and Resolve. A member keeps them.
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -67,11 +67,11 @@ const column = async () => {
     { name: /^Comments/ },
     { timeout: FIRST_LOAD_MS },
   );
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(b);
   const c = await screen.findByRole(
     "complementary",
-    { name: "Comments" },
+    { name: "Side panel" },
     { timeout: FIRST_LOAD_MS },
   );
   await within(c).findByText("Can we tighten this headline?", undefined, {
@@ -95,7 +95,7 @@ describe("a guest on a shared page (#2590)", () => {
     const box = within(c).getByRole("textbox", {
       name: "Comment on the whole page",
     });
-    expect(box).toHaveAttribute("placeholder", "Comment on the whole page");
+    expect(box).toHaveAttribute("placeholder", "Write a comment…");
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "@" } });
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -104,7 +104,7 @@ describe("a guest on a shared page (#2590)", () => {
     ).toBeNull();
   });
 
-  it("gets no Decisions and no Resolve", async () => {
+  it("gets no Resolve", async () => {
     asGuest();
     mount(`/a/${LANDING}`);
     const c = await column();
@@ -114,7 +114,7 @@ describe("a guest on a shared page (#2590)", () => {
 });
 
 describe("a member keeps them", () => {
-  it("Share, the @ hint, Decisions and Resolve", async () => {
+  it("Share, the @ hint, and Resolve", async () => {
     mount(`/a/${LANDING}`);
     const c = await column();
     expect(screen.getByRole("button", { name: "Share" })).toBeInTheDocument();
@@ -124,9 +124,6 @@ describe("a member keeps them", () => {
       "placeholder",
       "Add a comment. Type @ to mention an agent or a person.",
     );
-    expect(
-      within(c).getByRole("tab", { name: /Decisions/ }),
-    ).toBeInTheDocument();
     await waitFor(() =>
       expect(
         within(c).getAllByRole("button", { name: "Resolve" }).length,

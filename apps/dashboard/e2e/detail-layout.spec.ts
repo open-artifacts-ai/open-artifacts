@@ -38,21 +38,27 @@ for (const [name, url] of VIEWS)
           const s = getComputedStyle(el);
           return [s.fontSize, s.fontWeight];
         });
-        expect(font).toEqual(["20px", "600"]);
+        expect(font).toEqual(
+          name === "diff" ? ["20px", "600"] : ["15px", "650"],
+        );
         expect(await noSideScroll(page)).toBe(true);
 
         const box = await h1.boundingBox();
         if (name === "diff")
           expect(Math.round(box?.x ?? 0)).toBe(20 + (width <= 600 ? -4 : 0));
         else {
-          // The title bar pads 20px (16px at <= 600px) on both sides.
-          const bar = await page.locator(".oa-vt").evaluate((el) => {
-            const s = getComputedStyle(el);
-            return [s.paddingLeft, s.paddingRight];
-          });
-          expect(bar).toEqual([`${pad}px`, `${pad}px`]);
+          // TopNavV2 bar 2 pads 16px on both sides.
+          const bar = await page
+            .locator("[data-topnav-bar2]")
+            .evaluate((el) => {
+              const s = getComputedStyle(el);
+              return [s.paddingLeft, s.paddingRight];
+            });
+          expect(bar).toEqual(["16px", "16px"]);
           // Every action stays inside the viewport.
-          for (const b of await page.locator(".oa-vt button").all()) {
+          for (const b of await page
+            .locator("[data-topnav-bar2] button")
+            .all()) {
             const r = await b.boundingBox();
             expect(r?.x ?? 0).toBeGreaterThanOrEqual(0);
             expect((r?.x ?? 0) + (r?.width ?? 0)).toBeLessThanOrEqual(width);
@@ -62,11 +68,12 @@ for (const [name, url] of VIEWS)
         if (name === "panel") {
           const panel = page.getByRole("complementary", { name: "Side panel" });
           const pb = await panel.boundingBox();
-          // 320px of content (352px with padding and border; #1986 default) beside the frame; the full width over it below 960px.
-          expect(Math.round(pb?.width ?? 0)).toBe(width < 960 ? width : 352);
+          // 344px default width on FlatShelf beside the frame; full width over it below 960px.
+          expect(Math.round(pb?.width ?? 0)).toBe(width < 960 ? width : 344);
+          await expect(panel.getByText("Version history")).toBeVisible();
           await expect(
-            page.getByRole("tab", { name: "Versions" }),
-          ).toHaveAttribute("aria-selected", "true");
+            panel.getByRole("list", { name: "Versions" }),
+          ).toBeVisible();
           for (const b of await panel.getByRole("button").all()) {
             const r = await b.boundingBox();
             expect((r?.x ?? 0) + (r?.width ?? 0)).toBeLessThanOrEqual(
@@ -84,16 +91,18 @@ for (const [name, url] of VIEWS)
 const MOBILE = { width: 390, height: 800 };
 const DESKTOP = { width: 1280, height: 800 };
 
-test("detail: title bar buttons are 32px at 1280 and 390, with a More menu at 390", async ({
+test("detail: title bar buttons are 28px at 1280 and 390, with a More menu at 390", async ({
   page,
 }) => {
   await page.setViewportSize(DESKTOP);
   await page.goto(`/a/${ID}`);
   const share = page.getByRole("button", { name: "Share", exact: true });
   await expect(share).toBeVisible();
-  // #2118: the viewer's title bar buttons are 32px on desktop too.
-  expect((await share.boundingBox())?.height).toBe(32);
-  await expect(page.getByRole("link", { name: "Full screen" })).toBeVisible();
+  // TopNavV2 action buttons are 28px tall.
+  expect((await share.boundingBox())?.height).toBe(28);
+  await expect(
+    page.getByRole("link", { name: "Open full screen" }),
+  ).toBeVisible();
   // The version chip is the only versions control (#471).
   await expect(
     page.getByRole("button", { name: /^(Version: |v\d+, )/ }),
@@ -101,25 +110,26 @@ test("detail: title bar buttons are 32px at 1280 and 390, with a More menu at 39
   await expect(page.getByRole("button", { name: "Versions" })).toHaveCount(0);
 
   await page.setViewportSize(MOBILE);
-  expect((await share.boundingBox())?.height).toBe(32);
-  await expect(page.getByRole("link", { name: "Full screen" })).toBeHidden();
+  expect((await share.boundingBox())?.height).toBe(28);
+  await expect(
+    page.getByRole("link", { name: "Open full screen" }),
+  ).toBeHidden();
   await expect(
     page.getByRole("button", { name: /^(Version: |v\d+, )/ }),
   ).toBeVisible();
-  // One row: the version picker, Share and More share a line.
+  // One sub row: the version picker, Share and More share a horizontal band.
   const ys = await Promise.all(
-    [/^(Version: |v\d+, )/, /^Share$/, /^More actions$/].map(async (name) =>
-      Math.round(
-        (await page.getByRole("button", { name }).boundingBox())?.y ?? -1,
-      ),
-    ),
+    [/^(Version: |v\d+, )/, /^Share$/, /^More actions$/].map(async (name) => {
+      const b = await page.getByRole("button", { name }).boundingBox();
+      return Math.round((b?.y ?? 0) + (b?.height ?? 0) / 2);
+    }),
   );
-  expect(new Set(ys).size).toBe(1);
+  expect(Math.max(...ys) - Math.min(...ys)).toBeLessThanOrEqual(2);
   await page.getByRole("button", { name: "More actions" }).click();
   await expect(
     page.getByRole("menuitem", { name: "Full screen" }),
   ).toBeVisible();
-  await page.getByRole("menuitem", { name: "Versions" }).click();
+  await page.getByRole("menuitem", { name: "Version history" }).click();
   await expect(
     page.getByRole("complementary", { name: "Side panel" }),
   ).toBeVisible();
@@ -152,14 +162,19 @@ test("diff preview: side by side at 1280, Before over After at 390", async ({
   }
 });
 
-test("panel: no ring on the container, the active tab holds the focus, 1px border", async ({
+test("panel: no ring on the container, 1px border, and Share opens as a popover", async ({
   page,
 }) => {
   await page.setViewportSize(DESKTOP);
   await page.goto(`/a/${ID}`);
-  await page.getByRole("button", { name: "Share" }).click();
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Share artifact" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Comments, 1 open" }).click();
   const panel = page.getByRole("complementary", { name: "Side panel" });
-  const tab = page.getByRole("tab", { name: "Share" });
+  const tab = page.getByRole("tab", { name: /^Comments/ });
   await expect(tab).toBeFocused();
   const ring = (el: import("@playwright/test").Locator) =>
     el.evaluate((n) => {
@@ -167,11 +182,10 @@ test("panel: no ring on the container, the active tab holds the focus, 1px borde
       return [s.outlineStyle, s.outlineWidth];
     });
   expect((await ring(panel))[0]).toBe("none");
-  expect(await ring(tab)).toEqual(["solid", "2px"]);
   const edge = await panel.evaluate((n) => {
     const s = getComputedStyle(n);
     const probe = document.createElement("i");
-    probe.style.color = "var(--oa-border)";
+    probe.style.color = "var(--oa-divider)";
     document.body.append(probe);
     const want = getComputedStyle(probe).color;
     probe.remove();

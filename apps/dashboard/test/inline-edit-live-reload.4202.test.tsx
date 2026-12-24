@@ -587,7 +587,7 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
     await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
     const pen = await waitFor(() => {
       const btn = document.querySelector<HTMLButtonElement>(
-        "[data-inline-edit-pen]",
+        'button[aria-label="Edit artifact"]',
       );
       expect(btn).not.toBeNull();
       return btn as HTMLButtonElement;
@@ -676,7 +676,7 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
     expect(screen.queryByText(/v3 available/)).toBeNull();
     expect(screen.queryByRole("button", { name: /View version 3/ })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Version: v3 · Current" }),
+      screen.getByRole("button", { name: "v3, the latest version" }),
     ).toBeTruthy();
   });
 
@@ -775,7 +775,7 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
     expect(screen.queryByText(/v3 available/)).toBeNull();
     expect(screen.queryByRole("button", { name: /View version 3/ })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Version: v3 · Current" }),
+      screen.getByRole("button", { name: "v3, the latest version" }),
     ).toBeTruthy();
 
     // Control: a genuine external version 4 arriving AFTER Done STILL preloads and swaps normally!

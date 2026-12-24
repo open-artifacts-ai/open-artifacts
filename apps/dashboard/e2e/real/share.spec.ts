@@ -50,6 +50,7 @@ test("owner shares with Bob as viewer; Bob sees it in Shared; revoked, Bob gets 
   });
   await page.goto(`/a/${id}`);
   await page.getByRole("button", { name: "Share", exact: true }).click();
+  await page.getByRole("button", { name: /Manage access/ }).click();
   await page.getByRole("textbox", { name: "Email" }).fill(BOB);
   await expect(page.getByRole("combobox", { name: "Invite role" })).toHaveText(
     "Editor",
@@ -134,6 +135,7 @@ test("revoking a guest's last share signs them out", async ({
 
   await page.goto(`/a/${id}`);
   await page.getByRole("button", { name: "Share", exact: true }).click();
+  await page.getByRole("button", { name: /Manage access/ }).click();
   await revokeViaMenu(page, id, guest);
 
   // The guest is deactivated with their last share: the session is gone.

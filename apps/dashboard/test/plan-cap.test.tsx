@@ -126,7 +126,7 @@ it("a locked member opens a normal artifact: the cap, not the mock, turns writes
       HttpResponse.json({ ...arts[0], access: "owner", can: full }),
     ),
   ]);
-  await screen.findByRole("heading", { name: arts[0].title });
+  await screen.findAllByRole("heading", { name: arts[0].title });
   // Write controls are withdrawn exactly as for a restricted member.
   for (const name of ["Rename", "Delete", "Move"])
     expect(screen.queryByRole("button", { name })).toBeNull();
@@ -134,6 +134,10 @@ it("a locked member opens a normal artifact: the cap, not the mock, turns writes
   const share = await screen.findByRole("button", { name: "Share" });
   expect(share).toBeEnabled();
   fireEvent.click(share);
+  // Expand from the compact popover to reach Add people.
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^Manage access,/ }),
+  );
   // The panel opens with its Add people form enabled.
   expect(await screen.findByText("Add people")).toBeInTheDocument();
   expect(screen.getByLabelText("Email")).toBeEnabled();
@@ -160,7 +164,7 @@ it("a locked manager of a shared space can share its artifact, and nothing else"
       }),
     ),
   ]);
-  await screen.findByRole("heading", { name: arts[0].title });
+  await screen.findAllByRole("heading", { name: arts[0].title });
   expect(await screen.findByRole("button", { name: "Share" })).toBeEnabled();
   for (const name of ["Rename", "Delete", "Move"])
     expect(screen.queryByRole("button", { name })).toBeNull();
@@ -181,7 +185,7 @@ it("a locked member can't share an artifact that isn't theirs: the server's can 
       HttpResponse.json({ ...arts[0], access: "viewer", can: viewerOnly }),
     ),
   ]);
-  await screen.findByRole("heading", { name: arts[0].title });
+  await screen.findAllByRole("heading", { name: arts[0].title });
   expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
 });
 

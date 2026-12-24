@@ -51,7 +51,7 @@ import { CopyLink } from "../../layout/CopyLink";
 import { LabelledCheckbox } from "../../layout/LabelledCheckbox";
 import { LoadError } from "../../layout/LoadError";
 import { Notice } from "../../layout/Notice";
-import { personName } from "../../layout/person";
+import { isReleased, personName } from "../../layout/person";
 import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
@@ -939,10 +939,12 @@ export function ShareV2({
                     size={32}
                   />
                 }
-                name={artifact.owner.name ?? personName(artifact.owner)}
+                name={personName(artifact.owner)}
                 handle={artifact.owner.handle ?? null}
-                email={artifact.owner.email ?? ""}
-                line2={artifact.owner.email}
+                email={
+                  isReleased(artifact.owner) ? "" : (artifact.owner.email ?? "")
+                }
+                line2={isReleased(artifact.owner) ? null : artifact.owner.email}
                 isYou={me?.user.id === artifact.owner.id}
                 right={<span>Owner</span>}
               />

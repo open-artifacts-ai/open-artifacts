@@ -117,7 +117,7 @@ for (const width of [1280, 900, 760, 390])
         await sheet.getByRole("button", { name: "See all versions" }).click();
         await expect(sheet).toHaveCount(0);
         await expect(
-          page.getByRole("tab", { name: "Versions", selected: true }),
+          page.getByRole("list", { name: "Versions" }),
         ).toBeVisible();
       }
     });

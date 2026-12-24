@@ -68,9 +68,12 @@ beforeEach(() => {
 
 const col = async () => {
   const b = await screen.findByRole("button", { name: /^Comments/ });
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(b);
-  return screen.findByRole("complementary", { name: "Comments" });
+  const c = await screen.findByRole("complementary", { name: "Side panel" });
+  // Flat shelf keeps the composer collapsed to one line until focused.
+  fireEvent.focus(noteBox(c));
+  return c;
 };
 const trigger = () => document.querySelector("[data-notify-trigger]");
 const notifyItem = async (name: string) =>

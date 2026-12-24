@@ -107,7 +107,7 @@ for (const theme of ["light", "dark"] as const)
       const mobile = vp.width < 640;
       const surface = mobile
         ? page.locator("[data-sheet-height]")
-        : page.getByRole("complementary", { name: "Comments" });
+        : page.getByRole("complementary", { name: "Side panel" });
       await expect(surface).toBeVisible();
       await expect(
         page.locator("[data-mention-chip]").filter({ hasText: "@leo" }),
@@ -116,6 +116,7 @@ for (const theme of ["light", "dark"] as const)
       const composer = page.getByRole("textbox", {
         name: "Comment on the whole page",
       });
+      await composer.click();
 
       // 0. #3942: the new-comment card bar stays on one line — the picture
       // button, who-is-notified trigger and Comment submit share one row.
@@ -131,7 +132,6 @@ for (const theme of ["light", "dark"] as const)
 
       // 1. The picker: People (initials) then Agents (animal tiles, one
       // unlinked dashed robot).
-      await composer.click();
       await composer.fill("@");
       const menu = page.locator('[role="listbox"]');
       await expect(menu).toBeVisible();
@@ -208,8 +208,8 @@ for (const theme of ["light", "dark"] as const)
 
       // 4. The reply bar: [picture][trigger] … [Resolve][Reply].
       await composer.fill("");
-      // The who-is-notified click can leave the pointer over a mention chip;
-      // its hover card would then cover Reply. Move off it first (#3942).
+      await composer.blur();
+      await expect(page.locator("[data-oa-actions]")).toHaveCount(0);
       await page.mouse.move(0, 0);
       await page.getByRole("button", { name: "Reply" }).first().click();
       const replyBox = page.getByRole("textbox", { name: "Reply" });

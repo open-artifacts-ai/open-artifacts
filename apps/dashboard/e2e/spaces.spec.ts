@@ -208,8 +208,12 @@ test("paid personal-only viewer omits the legacy Details row, Move and Copy pick
   await paid(page, "empty");
   await page.goto("/?mock=off");
   await page.getByRole("link", { name: "Q4 report" }).first().click();
-  await page.getByRole("button", { name: /^(Version: |v\d+, )/ }).click();
-  await page.getByRole("tab", { name: "Details" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Properties" }).click();
+  await expect(page.getByRole("tab", { name: "Info" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(page.locator("dt").filter({ hasText: /^Owner$/ })).toBeVisible();
   await expect(page.locator("dt").filter({ hasText: /^Folder$/ })).toHaveCount(
     0,
@@ -332,15 +336,12 @@ for (const width of [390, 1280]) {
         page,
       }) => {
         await page.getByRole("link", { name: "Q4 report" }).first().click();
-        if (width > 600)
-          await page
-            .getByRole("button", { name: /^(Version: |v\d+, )/ })
-            .click();
-        else {
-          await page.getByRole("button", { name: "More actions" }).click();
-          await page.getByRole("menuitem", { name: "Versions" }).click();
-        }
-        await page.getByRole("tab", { name: "Details" }).click();
+        await page.getByRole("button", { name: "More actions" }).click();
+        await page.getByRole("menuitem", { name: "Properties" }).click();
+        await expect(page.getByRole("tab", { name: "Info" })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
         await page.getByRole("button", { name: "Move", exact: true }).click();
         const dialog = page.getByRole("dialog", {
           name: 'Move "Q4 report" to',

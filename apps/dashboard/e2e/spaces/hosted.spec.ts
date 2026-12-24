@@ -66,10 +66,14 @@ async function world(browser: Browser): Promise<World> {
   return { admin, mgr, viewer, space };
 }
 
-/** The side panel on Details (desktop width). */
+/** The side panel on Info (desktop width). */
 async function openDetails(page: Page) {
-  await page.getByRole("button", { name: /^Version: / }).click();
-  await page.getByRole("tab", { name: "Details" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Properties" }).click();
+  await expect(page.getByRole("tab", { name: "Info" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 }
 
 const page1 = (title: string) => ({
@@ -166,7 +170,7 @@ test("Move: the manager moves a personal artifact into the space; the viewer can
   await page.goto(`/a/${id}`);
   await openDetails(page);
   // An expect, not a bare click: a missing button fails here, not at the test timeout.
-  const move = page.getByRole("button", { name: "Move" });
+  const move = page.getByRole("button", { name: "Move", exact: true });
   await expect(move).toBeVisible();
   await move.click();
   const d = page.getByRole("dialog", { name: `Move "${title}" to` });

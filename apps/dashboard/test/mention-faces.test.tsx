@@ -169,7 +169,7 @@ describe("#1890 an ask's addressees", () => {
       opts.at(-1)?.onHello();
     });
     fireEventClick(await screen.findByRole("button", { name: /^Comments/ }));
-    return screen.findByRole("complementary", { name: "Comments" });
+    return screen.findByRole("complementary", { name: "Side panel" });
   };
   const fireEventClick = (el: HTMLElement) => act(() => el.click());
 

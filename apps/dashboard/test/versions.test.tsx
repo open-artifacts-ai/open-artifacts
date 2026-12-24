@@ -28,9 +28,9 @@ const panel = (aid: string, v?: number) =>
 describe("versions panel", () => {
   it("restore confirms, calls the route and navigates to the new version", async () => {
     const router = mount(panel(OWNED, 1));
-    await screen.findByText("Update 2");
+    await screen.findByText(/v2 · Latest/);
     const row = screen
-      .getByText("Initial version")
+      .getByText(/Initial version/)
       .closest("li") as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "Restore" }));
     fireEvent.click(
@@ -46,30 +46,32 @@ describe("versions panel", () => {
 
   it("editors see Restore, viewers do not", async () => {
     mount(panel(VIEWER));
-    await screen.findByText("Initial version");
+    await screen.findByText(/v1 · Latest/);
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
   });
 
   it("older versions load on scroll, with before", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 25");
-    expect(screen.queryByText("Update 5")).toBeNull();
+    await screen.findByText(/v25 · Latest/);
+    expect(screen.queryByText(/Update 5/)).toBeNull();
     intersect();
-    await screen.findByText("Update 5");
+    await screen.findByText(/Update 5/);
     expect(seen.some((u) => u.searchParams.get("before") === "6")).toBe(true);
   });
 
   it("tab and panel state live in the URL", async () => {
     const router = mount(`${viewerPath(OWNED)}`);
-    await screen.findByRole("button", { name: "Share" });
-    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    await screen.findByRole("button", { name: /^v2, the latest version$/ });
+    fireEvent.click(
+      screen.getByRole("button", { name: /^v2, the latest version$/ }),
+    );
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         panel: "open",
-        tab: "share",
+        tab: "versions",
       }),
     );
-    expect(screen.getByRole("tab", { name: "Versions" })).toBeInTheDocument();
+    expect(screen.getByText("Version history")).toBeInTheDocument();
   });
 });
 
@@ -258,7 +260,7 @@ describe("diff robustness", () => {
 describe("versions and diff details", () => {
   it("links Compare with current", async () => {
     mount(panel(OWNED, 1));
-    await screen.findByText("Initial version");
+    await screen.findByText(/Initial version/);
     expect(
       screen.getByRole("link", { name: "Compare with current" }),
     ).toHaveAttribute("href", diffPath(OWNED, 1, 2));
@@ -286,7 +288,7 @@ describe("versions and diff details", () => {
 
   it("keeps panel and tab after restore", async () => {
     const router = mount(panel(OWNED, 1));
-    await screen.findByText("Initial version");
+    await screen.findByText(/Initial version/);
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Restore version" }),
@@ -311,14 +313,11 @@ describe("panel focus", () => {
     const toggle = await screen.findByRole("button", { name: "Share" });
     toggle.focus();
     fireEvent.click(toggle);
-    const aside = await screen.findByRole("complementary", {
-      name: "Side panel",
+    const dialog = await screen.findByRole("dialog", {
+      name: "Share artifact",
     });
-    await waitFor(() =>
-      expect(screen.getByRole("tab", { name: "Share" })).toHaveFocus(),
-    );
-    expect(aside).not.toHaveFocus();
-    fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close share" }));
     await waitFor(() => expect(toggle).toHaveFocus());
   });
 });

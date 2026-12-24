@@ -321,11 +321,11 @@ describe("#5455 defensive UI guard for historical queued/busy threads", () => {
         mount(viewerPath(OWNED));
       }
       const toggle = await screen.findByRole("button", { name: /^Comments/i });
-      if (!screen.queryByRole("complementary", { name: "Comments" })) {
+      if (!screen.queryByRole("complementary", { name: "Side panel" })) {
         fireEvent.click(toggle);
       }
       const panel = await screen.findByRole("complementary", {
-        name: "Comments",
+        name: "Side panel",
       });
       await within(panel).findByText("Root cause identified.");
       expect(
@@ -366,11 +366,11 @@ describe("#5455 defensive UI guard for historical queued/busy threads", () => {
         mount(viewerPath(OWNED));
       }
       const toggle = await screen.findByRole("button", { name: /^Comments/i });
-      if (!screen.queryByRole("complementary", { name: "Comments" })) {
+      if (!screen.queryByRole("complementary", { name: "Side panel" })) {
         fireEvent.click(toggle);
       }
       const panel = await screen.findByRole("complementary", {
-        name: "Comments",
+        name: "Side panel",
       });
       const matches = await within(panel).findAllByText(
         /Will reach Audit pin deployment failures when it finishes its current step/i,

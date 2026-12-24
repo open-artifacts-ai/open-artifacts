@@ -355,12 +355,15 @@ describe("the drawer", () => {
 describe("in the viewer", () => {
   const col = async () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    return screen.findByRole("complementary", { name: "Comments" });
+    return screen.findByRole("complementary", { name: "Side panel" });
   };
   const noteCard = (c: HTMLElement) => {
-    const card = within(c)
-      .getByRole("textbox", { name: "Comment on the whole page" })
-      .closest<HTMLElement>("[data-oa-composer]");
+    const box = within(c).getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    // Flat shelf keeps the composer collapsed to one line until focused.
+    fireEvent.focus(box);
+    const card = box.closest<HTMLElement>("[data-oa-composer]");
     if (!card) throw new Error("Missing whole-page comment composer");
     return card;
   };

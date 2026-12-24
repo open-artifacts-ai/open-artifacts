@@ -27,12 +27,15 @@ const SCRIPT = id("Parser script");
 const panel = (aid: string, v?: number) =>
   `${viewerPath(aid, v)}?panel=open&tab=versions`;
 
-const chip = () => screen.findByRole("button", { name: /^Version: v/ });
+const chip = () =>
+  screen.findByRole("button", {
+    name: /^(v\d+, the latest version|Version \d+, not the latest)$/,
+  });
 const list = () => screen.findByRole("list", { name: "Versions" });
 const rows = async () => within(await list()).getAllByRole("button");
 const row = async (v: number) =>
   within(await list()).getByRole("button", {
-    name: new RegExp(`^v${v}, `),
+    name: new RegExp(`^v${v} · `),
   });
 const searchBox = () =>
   screen.findByRole("searchbox", { name: "Search versions" });
@@ -43,7 +46,7 @@ describe("the version chip", () => {
   it("toggles the Versions panel and focuses search", async () => {
     const router = mount(viewerPath(OWNED));
     const c = await chip();
-    expect(c).toHaveTextContent("v2 · Current");
+    expect(c).toHaveTextContent("v2");
     expect(c).toHaveAttribute("aria-expanded", "false");
     c.focus();
     fireEvent.click(c);
@@ -66,6 +69,7 @@ describe("the version chip", () => {
 
   it("switches an open panel to Versions instead of closing it", async () => {
     const router = mount(`${viewerPath(OWNED)}?panel=open&tab=share`);
+    fireEvent.click(await screen.findByRole("button", { name: "Share" }));
     const c = await chip();
     expect(c).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(c);
@@ -149,7 +153,7 @@ describe("rows", () => {
 
   it("arrow keys, Home and End move focus; one row is in the tab order", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     const all = await rows();
     expect(all.filter((b) => b.tabIndex === 0)).toHaveLength(1);
     fireEvent.keyDown(await searchBox(), { key: "ArrowDown" });
@@ -168,7 +172,7 @@ describe("rows", () => {
 describe("search", () => {
   it("filters loaded versions by message and counts matches politely", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("Update 1");
     // Loaded: 25 to 6; Update 10 to 19 match.
     const status = await screen.findByText("10 of 25 match");
@@ -182,7 +186,7 @@ describe("search", () => {
 
   it("matches the author or agent", async () => {
     mount(panel(OWNED));
-    await screen.findByText("Initial version");
+    await screen.findByText(/Initial version/);
     await type("nobody-by-that-name");
     expect(screen.queryByRole("list", { name: "Versions" })).toBeNull();
     await type(fixtures.versions[OWNED][0].agent?.name ?? "");
@@ -191,27 +195,27 @@ describe("search", () => {
 
   it("a loaded version number jumps to that version", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("v12");
     const all = await rows();
     expect(all).toHaveLength(1);
-    expect(all[0]).toHaveAccessibleName(/^v12, /);
+    expect(all[0]).toHaveAccessibleName(/^v12 · /);
     await type("12");
     expect(await rows()).toHaveLength(1);
   });
 
   it("an unloaded version number fetches just that version", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("v3");
-    expect(await screen.findByText("Update 3")).toBeVisible();
+    expect(await screen.findByText(/Update 3/)).toBeVisible();
     expect(seen.some((u) => u.searchParams.get("before") === "4")).toBe(true);
     expect(screen.getByText("Jumped to v3 (not loaded yet).")).toBeVisible();
   });
 
   it("nothing loaded matches: offers to search older versions", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("Update 5");
     expect(
       screen.getByText('No loaded version mentions "Update 5".'),
@@ -220,7 +224,7 @@ describe("search", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /^Search older versions/ }),
     );
-    expect(await screen.findByText("Update 5")).toBeVisible();
+    expect(await row(5)).toBeVisible();
     expect(seen.some((u) => u.searchParams.get("before") === "6")).toBe(true);
   });
 
@@ -249,9 +253,9 @@ describe("search", () => {
 describe("paging", () => {
   it("loads older versions when the end scrolls into view", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     intersect();
-    expect(await screen.findByText("Update 5")).toBeVisible();
+    expect(await screen.findByText(/Update 5/)).toBeVisible();
     expect(seen.some((u) => u.searchParams.get("before") === "6")).toBe(true);
   });
 });

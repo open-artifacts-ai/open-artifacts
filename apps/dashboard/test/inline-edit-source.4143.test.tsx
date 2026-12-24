@@ -195,12 +195,14 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
       ...createHandlers(),
     );
     mount(`/a/${LANDING.id}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: LANDING.title },
       { timeout: FIRST_LOAD_MS },
     );
-    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
+    expect(
+      document.querySelector('button[aria-label="Edit artifact"]'),
+    ).toBeNull();
   });
 
   it("opens lazy CodeMirror 6 directly on code artifacts, auto-detects language, and refuses binary UTF-8 bytes", async () => {
@@ -267,7 +269,7 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
     );
 
     mount(`/a/${codeId}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: "Analysis Script" },
       { timeout: FIRST_LOAD_MS },
@@ -275,7 +277,7 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
 
     const pen = await waitFor(() => {
       const btn = document.querySelector<HTMLButtonElement>(
-        "[data-inline-edit-pen]",
+        'button[aria-label="Edit artifact"]',
       );
       expect(btn).not.toBeNull();
       return btn as HTMLButtonElement;
@@ -415,7 +417,7 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
     );
 
     mount(`/a/${bundleId}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: LANDING.title },
       { timeout: FIRST_LOAD_MS },
@@ -424,7 +426,7 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
     // Click Pen -> enters direct inline edit -> click Edit source
     const pen = await waitFor(() => {
       const btn = document.querySelector<HTMLButtonElement>(
-        "[data-inline-edit-pen]",
+        'button[aria-label="Edit artifact"]',
       );
       expect(btn).not.toBeNull();
       return btn as HTMLButtonElement;
