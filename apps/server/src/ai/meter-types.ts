@@ -35,6 +35,8 @@ export type HostedAiMeterSettleInput = {
   usage: HostedAiTokenUsage;
   steps: number;
   stoppedReason: HostedAiStoppedReason;
+  /** Optional payer / fallback attribution stored in ledger metadata. */
+  metadata?: Record<string, unknown>;
 };
 
 /** What settling really did, as opposed to what the turn was estimated to cost. */

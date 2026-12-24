@@ -9615,7 +9615,6 @@ export class BusHub extends DurableObject<Env> {
         if (!sender) return;
         if (
           this.env.ASSISTANT_AGENT &&
-          this.env.AI &&
           f.to_name.toLowerCase() ===
             (
               this.ctx.storage.kv.get<{ name: string }>("assistant:identity")

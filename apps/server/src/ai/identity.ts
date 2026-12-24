@@ -28,6 +28,12 @@ export function hostedAiAttributionLabel(
   return `${hosted ? "Hosted" : "Self-hosted"} · ${short}`;
 }
 
+/** Attribution label for turns running on the workspace's own provider key. */
+export function hostedAiByokAttributionLabel(model: string): string {
+  const short = model.split("/").pop() || model;
+  return `Workspace key · ${short}`;
+}
+
 /** Server-verified attribution for every comment, Ask, doc edit, and revision authored by the hosted agent. */
 export function hostedAiAgentAttr(
   model: string = HOSTED_AI_DEFAULT_MODEL,
