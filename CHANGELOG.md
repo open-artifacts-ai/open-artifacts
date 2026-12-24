@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.639.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.638.0...v0.639.0) (2026-12-24)
+
+
+### Features
+
+* **capture:** Email-to-Artifact Slice 1 backend, MIME parser & rotatable address behind capture.email ([#5725](https://github.com/open-artifacts-ai/open-artifacts/issues/5725)) ([#5756](https://github.com/open-artifacts-ai/open-artifacts/issues/5756)) ([74b2f05](https://github.com/open-artifacts-ai/open-artifacts/commit/74b2f05a68863a98511e7ecc2d12cc6a687e6f17))
+
+## [0.638.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.637.1...v0.638.0) (2026-12-24)
+
+
+### Features
+
+* **members:** switch Members table to activity-only status (DoR 9dWcLuQjMfNUJcwh) ([#5753](https://github.com/open-artifacts-ai/open-artifacts/issues/5753)) ([3ebb50d](https://github.com/open-artifacts-ai/open-artifacts/commit/3ebb50d66debd8e9ded4c552dd4b79bf676ec10b))
+
+## [0.637.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.637.0...v0.637.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **flags:** retire 6 Dec 21 soaked GA feature flags (Batch 1 of [#5334](https://github.com/open-artifacts-ai/open-artifacts/issues/5334)) ([#5740](https://github.com/open-artifacts-ai/open-artifacts/issues/5740)) ([a66466e](https://github.com/open-artifacts-ai/open-artifacts/commit/a66466eb6b4049a609dc755e46b3ab84a3c91e92))
+
 ## [0.637.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.636.0...v0.637.0) (2026-12-24)
 
 

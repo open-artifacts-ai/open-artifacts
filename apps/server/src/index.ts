@@ -52,6 +52,7 @@ import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
 import { analyticsOn, mcpTrackingOn } from "./services/analytics.js";
 import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
 import { installDelivery } from "./services/bus-delivery.js";
+import { handleInboundCaptureEmail } from "./services/email-capture.js";
 import { emailEventsConsumer } from "./services/email-events.js";
 import { getUserWithEpoch } from "./services/users.js";
 import { receiveSharing } from "./services/xshare-receiver.js";
@@ -463,6 +464,15 @@ export default {
   scheduled(event, env, ctx) {
     const e = withRetries(env);
     return withReadBudget(() => scheduled(event, e, ctx));
+  },
+  // #5725: Email-to-Artifact inbound capture (gated behind capture.email).
+  email(message, env, ctx) {
+    const e = withRetries(env);
+    return withReadBudget(() =>
+      withPlanScope(e, () =>
+        handleInboundCaptureEmail(message, e, ctx).then(() => {}),
+      ),
+    );
   },
 } satisfies ExportedHandler<Env>;
 

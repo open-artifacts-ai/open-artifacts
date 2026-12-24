@@ -34,7 +34,7 @@ export function UserAvatar({
 }: {
   name?: string | null;
   email?: string | null;
-  size?: 24 | 32;
+  size?: 24 | 28 | 32;
 }) {
   // Email keeps hues stable; anonymous users fall back to the name.
   const key = email?.trim() || name?.trim().replace(/\s+/g, " ");
@@ -48,10 +48,11 @@ export function UserAvatar({
       role="img"
       aria-label={personName({ name, email })}
       size={size === 24 ? "sm" : "default"}
+      className={size === 28 ? "size-7" : undefined}
     >
       <AvatarFallback
         style={style}
-        className={`text-[13px] font-semibold group-data-[size=sm]/avatar:text-[10px]${quiet}`}
+        className={`${size === 28 ? "text-[11px]" : "text-[13px]"} font-semibold group-data-[size=sm]/avatar:text-[10px]${quiet}`}
       >
         {initials(
           isReleased({ email }) ? personName({ name, email }) : name,

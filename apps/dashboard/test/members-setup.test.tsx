@@ -2,7 +2,7 @@
 // `setup`, #2639) and "Copy the setup line".
 import { type Me, MemberSchema, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { shortDate } from "../src/api/memberSetup";
@@ -87,71 +87,124 @@ const as =
   (m: Me): Me => ({ ...m, user: { ...m.user, role } });
 const row = async (who: string) =>
   (await screen.findByText(who)).closest("li") as HTMLElement;
-const cell = (li: HTMLElement) =>
-  li.querySelector("[data-setup]") as HTMLElement | null;
+const activityCell = (li: HTMLElement) =>
+  li.querySelector("[data-activity]") as HTMLElement | null;
 
-describe("the Setup column", () => {
-  it("shows each state with the design's words", async () => {
-    mountHosted("/settings/members", true, as("owner"), [members()]);
-    const sam = cell(await row("Sam Ortiz"));
-    expect(sam?.textContent).toBe("Setup: 3 of 5no agent reply yet");
-    const priya = cell(await row("Priya Shah"));
-    expect(priya?.textContent).toBe(
-      "Setup: 0 of 5no agent connected yetReminded 15 Nov",
-    );
-    // #2890: the count of three, with the step that really holds it up.
-    expect(cell(await row("Chet Chat"))?.textContent).toBe(
-      "Setup: 2 of 3ask not answered yet",
-    );
-    expect(cell(await row("Jon Lee"))?.textContent).toBe("Setup: Set up");
-    expect(cell(await row("dana@example.com"))?.textContent).toBe(
-      "Setup: Invited",
-    );
-    expect(cell(await row("ana@venue.example"))?.textContent).toBe("Setup: –");
-    // The owner's row carries setup too (the amended contract).
-    expect(cell(await row("Ada Lovelace"))?.textContent).toBe("Setup: Set up");
-  });
-
-  it("counts of 6 and 4 with the comment step, held up on it (#2953)", async () => {
+describe("activity-only Members status (DoR 9dWcLuQjMfNUJcwh Option A)", () => {
+  it("removes the Setup column, fractions, and amber agent warnings", async () => {
+    const recent = new Date(Date.now() - 2 * 3600_000).toISOString();
     const rows = http.get(`*${R.members}`, ({ request }) =>
       HttpResponse.json(
         new URL(request.url).searchParams.get("status")
           ? []
           : [
-              ROWS[0],
+              { ...ROWS[0], lastSeenAt: recent },
               {
                 ...ROWS[1],
+                lastSeenAt: recent,
                 setup: {
                   state: "partial",
-                  done: 3,
+                  done: 2,
                   total: 6,
-                  stalled: "comment",
+                  stalled: "mention",
                 },
               },
               {
                 ...ROWS[2],
+                lastSeenAt: recent,
+                setup: {
+                  state: "partial",
+                  done: 0,
+                  total: 4,
+                  stalled: "agent",
+                  remindedAt: "2026-11-15T10:00:00.000Z",
+                },
+              },
+              { ...ROWS[3], lastSeenAt: recent },
+              {
+                ...ROWS[4],
+                lastSeenAt: recent,
                 setup: {
                   state: "partial",
                   done: 2,
-                  total: 4,
-                  stalled: "comment",
+                  total: 3,
+                  stalled: "ask",
                 },
               },
+              ROWS[5],
+              ROWS[6],
             ],
       ),
     );
     mountHosted("/settings/members", true, as("owner"), [rows]);
-    expect(cell(await row("Sam Ortiz"))?.textContent).toBe(
-      "Setup: 3 of 6no comment yet",
+    const sam = await row("Sam Ortiz");
+    expect(document.querySelector("[data-setup]")).toBeNull();
+    expect(document.body.textContent).not.toMatch(
+      /\bof [3456]\b|no agent connected yet|no agent reply yet|nothing published yet|ask not answered yet|no comment yet|Reminded 15 Nov/,
     );
-    expect(cell(await row("Priya Shah"))?.textContent).toBe(
-      "Setup: 2 of 4no comment yet",
+    expect(activityCell(sam)?.textContent).toMatch(/^Active \S.*ago$/);
+    expect(activityCell(await row("Priya Shah"))?.textContent).toMatch(
+      /^Active \S.*ago$/,
     );
+    expect(activityCell(await row("Chet Chat"))?.textContent).toMatch(
+      /^Active \S.*ago$/,
+    );
+    expect(activityCell(await row("Jon Lee"))?.textContent).toMatch(
+      /^Active \S.*ago$/,
+    );
+    const dana = activityCell(await row("dana@example.com"));
+    expect(dana?.textContent).toBe("Invited");
+    expect(dana?.getAttribute("data-activity")).toBe("invited");
+    expect(dana?.className).toContain("text-[var(--oa-accent-fg)]");
+    // Guests without lastSeenAt keep "Never logged in", never "Invited".
+    const ana = activityCell(await row("ana@venue.example"));
+    expect(ana?.textContent).toBe("Never logged in");
+    expect(ana?.getAttribute("data-activity")).toBe("activity");
   });
 
-  it("an admin sees it", async () => {
+  it("shows Invited before first sign-in and recent activity after sign-in", async () => {
+    let signedIn = false;
+    const recent = new Date(Date.now() - 48 * 60_000).toISOString();
+    const rows = http.get(`*${R.members}`, ({ request }) =>
+      HttpResponse.json(
+        new URL(request.url).searchParams.get("status")
+          ? []
+          : [
+              { ...ROWS[0], lastSeenAt: recent },
+              signedIn
+                ? {
+                    ...ROWS[5],
+                    name: "Dana Kim",
+                    lastSeenAt: recent,
+                    setup: {
+                      state: "partial",
+                      done: 0,
+                      total: 6,
+                      stalled: "agent",
+                    },
+                  }
+                : { ...ROWS[5], name: "Dana Kim" },
+            ],
+      ),
+    );
+    mountHosted("/settings/members", true, as("owner"), [rows]);
+    const before = activityCell(await row("Dana Kim"));
+    expect(before?.textContent).toBe("Invited");
+    expect(before?.getAttribute("data-activity")).toBe("invited");
+
+    signedIn = true;
+    cleanup();
+    mountHosted("/settings/members", true, as("owner"), [rows]);
+    const after = activityCell(await row("Dana Kim"));
+    expect(after?.textContent).toMatch(/^Active \S.*ago$/);
+    expect(after?.getAttribute("data-activity")).toBe("activity");
+    expect(document.body.textContent).not.toContain("Invited");
+  });
+
+  it("an admin sees activity-only status with no Setup column", async () => {
     mountHosted("/settings/members", true, as("admin"), [members()]);
-    expect(cell(await row("Sam Ortiz"))).not.toBeNull();
+    expect(activityCell(await row("Sam Ortiz"))).not.toBeNull();
+    expect(document.querySelector("[data-setup]")).toBeNull();
   });
 
   it("a member doesn't see anyone's progress", async () => {
@@ -160,6 +213,13 @@ describe("the Setup column", () => {
     await settle(300);
     expect(document.querySelector("[data-setup]")).toBeNull();
     expect(document.body.textContent).not.toContain("no agent reply yet");
+  });
+
+  it("shows empty state when there are no members", async () => {
+    const empty = http.get(`*${R.members}`, () => HttpResponse.json([]));
+    mountHosted("/settings/members", true, as("owner"), [empty]);
+    expect(await screen.findByText("No members yet.")).toBeVisible();
+    expect(screen.getByText("0 people")).toBeVisible();
   });
 });
 
