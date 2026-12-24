@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   type AgyConversation,
   agyAppDataDir,
@@ -31,7 +31,12 @@ import {
 } from "@oa/bus-ipc";
 import { BRIEF_RULES_MAX_BYTES } from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
-import { AGY_WATCH_FILE, agyPluginDir } from "../steps/antigravity.ts";
+import {
+  AGY_RULES_FILE,
+  AGY_WATCH_FILE,
+  agyPluginDir,
+  readRegularFileNonBlocking,
+} from "../steps/antigravity.ts";
 import { sessionRules } from "../steps/memory.ts";
 
 /** The most the hook waits for agy's payload on stdin. */
@@ -76,6 +81,8 @@ export type AgyHelloDeps = {
   watcherLive: (agy: number, procStart: string) => boolean;
   /** agy S3: the watcher's command line, as install wrote it into the plugin. */
   watchLine: () => string | undefined;
+  /** #5778: the rules text already loaded via the plugin's rules/AGENTS.md, if any. */
+  pluginRules?: () => string | undefined;
 };
 
 /**
@@ -102,6 +109,17 @@ function readWatchLine(dirs: (string | undefined)[]): string | undefined {
     return / agy-watch( |$)/.test(line) ? line : undefined;
   }
   return undefined;
+}
+/** #5778: reads the plugin's managed rules/AGENTS.md without traversing symlinks or blocking on FIFOs. */
+function readPluginRules(dir: string | undefined): string | undefined {
+  if (!dir) return undefined;
+  const dest = join(dir, AGY_RULES_FILE);
+  try {
+    if (!lstatSync(dirname(dest)).isDirectory()) return undefined;
+    return readRegularFileNonBlocking(dest, { noFollow: true });
+  } catch {
+    return undefined;
+  }
 }
 /** Reads stdin to its end, bounded in size and time. */
 export function readStdin(): Promise<string> {
@@ -167,6 +185,8 @@ const defaults = (ctx: Ctx): AgyHelloDeps => ({
   // The plugin agy ran this hook from, else the one install writes.
   watchLine: () =>
     readWatchLine([ctx.env.PLUGIN_ROOT, agyPluginDir(ctx.userHome)]),
+  pluginRules: () =>
+    readPluginRules(ctx.env.PLUGIN_ROOT || agyPluginDir(ctx.userHome)),
 });
 
 /** The event agy ran the hook for, from its payload's `hookEventName`. */
@@ -346,8 +366,15 @@ export async function agyHello(
       rules = undefined;
     }
     if (fits(rules)) rules = sessionRules(ctx, "antigravity", rules, cwd);
-    const rulesCode = fits(rules) ? from : "rules_none";
+    // #5778: skip duplicate SessionStart injection when rules/AGENTS.md already loads this exact text.
+    const alreadyInPlugin = fits(rules) && deps.pluginRules?.() === rules;
+    const rulesCode = alreadyInPlugin
+      ? "rules_plugin"
+      : fits(rules)
+        ? from
+        : "rules_none";
     fields.code = watchCode ? `${rulesCode},${watchCode}` : rulesCode;
+    if (alreadyInPlugin) rules = undefined;
   } else if (watchCode) {
     fields.code = watchCode;
   }
