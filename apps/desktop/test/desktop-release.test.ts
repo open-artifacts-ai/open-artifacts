@@ -381,7 +381,9 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
   it("refreshes the landing site after publishing with a narrow, secret-free job", () => {
     const refresh = jobs["refresh-landing"];
     expect(refresh.needs).toEqual(["publish-release"]);
-    expect(refresh.if).toBe("inputs.publish == true");
+    expect(refresh.if).toBe(
+      "always() && !cancelled() && inputs.publish == true && needs.publish-release.result == 'success'",
+    );
     expect(refresh.permissions).toEqual({ contents: "read", actions: "write" });
     expect(refresh.environment).toBeUndefined();
     expect(refresh["timeout-minutes"]).toBeLessThanOrEqual(10);
@@ -546,6 +548,271 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
     expect(
       verifySteps.some((s) => s.run?.includes("verify-packaged-win.ps1")),
     ).toBe(true);
+  });
+
+  it("guards every job reachable from sign-windows-app against transitive skip propagation (#5701)", () => {
+    type Job = { needs?: string | string[]; if?: string };
+    const allJobs = jobs as Record<string, Job>;
+    const depsOf = (job: Job) =>
+      Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [];
+
+    // Find every job transitively reachable from sign-windows-app.
+    const reachable = new Set<string>();
+    const queue = ["sign-windows-app"];
+    while (queue.length > 0) {
+      const current = queue.shift() as string;
+      for (const [name, job] of Object.entries(allJobs)) {
+        if (!reachable.has(name) && depsOf(job).includes(current)) {
+          reachable.add(name);
+          queue.push(name);
+        }
+      }
+    }
+    expect([...reachable].sort()).toEqual([
+      "package-windows",
+      "publish-release",
+      "refresh-landing",
+      "sign-windows",
+      "verify-windows",
+    ]);
+
+    // Every reachable job must opt out of GitHub Actions' implicit success()
+    // wrapper (which skips downstream jobs when a transitive ancestor was
+    // skipped) and explicitly guard on !cancelled() plus every direct need.
+    for (const name of reachable) {
+      const expr = allJobs[name].if ?? "";
+      expect(expr, `${name}.if must call always()`).toContain("always()");
+      expect(expr, `${name}.if must check !cancelled()`).toContain(
+        "!cancelled()",
+      );
+      for (const dep of depsOf(allJobs[name])) {
+        expect(expr, `${name}.if must check needs.${dep}.result`).toContain(
+          `needs.${dep}.result == 'success'`,
+        );
+      }
+    }
+
+    // Minimal recursive-descent evaluator for GitHub Actions job `if` syntax.
+    type EvalCtx = {
+      cancelled: boolean;
+      inputs: { publish: boolean };
+      needs: Record<
+        string,
+        { result: string; outputs?: Record<string, string> }
+      >;
+    };
+    const evalIf = (raw: string | undefined, ctx: EvalCtx): boolean => {
+      if (!raw) throw new Error("Expected explicit job if expression");
+      const tokens =
+        raw.match(/&&|\|\||==|!=|[()!]|'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*/g) ??
+        [];
+      let i = 0;
+      const peek = () => tokens[i];
+      const next = () => tokens[i++];
+      const parseOr = (): boolean => {
+        let val = parseAnd();
+        while (peek() === "||") {
+          next();
+          val = parseAnd() || val;
+        }
+        return val;
+      };
+      const parseAnd = (): boolean => {
+        let val = parseUnary();
+        while (peek() === "&&") {
+          next();
+          val = parseUnary() && val;
+        }
+        return val;
+      };
+      const parseUnary = (): boolean => {
+        if (peek() === "!") {
+          next();
+          return !parseUnary();
+        }
+        return Boolean(parseCompare());
+      };
+      const parseCompare = (): unknown => {
+        const left = parsePrimary();
+        if (peek() === "==" || peek() === "!=") {
+          const op = next();
+          const right = parsePrimary();
+          return op === "==" ? left === right : left !== right;
+        }
+        return left;
+      };
+      const parsePrimary = (): unknown => {
+        const tok = next();
+        if (tok === "(") {
+          const val = parseOr();
+          if (next() !== ")") throw new Error(`Unclosed paren in: ${raw}`);
+          return val;
+        }
+        if (tok === "always" && peek() === "(") {
+          next();
+          next();
+          return true;
+        }
+        if (tok === "cancelled" && peek() === "(") {
+          next();
+          next();
+          return ctx.cancelled;
+        }
+        if (tok === "true") return true;
+        if (tok === "false") return false;
+        if (tok?.startsWith("'") && tok.endsWith("'")) return tok.slice(1, -1);
+        const parts = (tok ?? "").split(".");
+        let cur: unknown = ctx;
+        for (const p of parts) {
+          if (cur && typeof cur === "object") {
+            cur = (cur as Record<string, unknown>)[p];
+          } else {
+            return undefined;
+          }
+        }
+        return cur;
+      };
+      const result = parseOr();
+      if (i !== tokens.length) {
+        throw new Error(`Unexpected token '${tokens[i]}' in: ${raw}`);
+      }
+      return result;
+    };
+
+    const runOrder = [
+      "package-windows",
+      "sign-windows",
+      "verify-windows",
+      "publish-release",
+      "refresh-landing",
+    ] as const;
+
+    const simulate = (opts: {
+      winMode: "none" | "azure" | "pfx";
+      publish: boolean;
+      cancelled?: boolean;
+      overrides?: Record<string, string>;
+    }) => {
+      const results: Record<string, string> = {
+        prepare: "success",
+        "build-mac-arm64": "success",
+        "build-mac-x64": "success",
+        "sign-mac": "success",
+        "verify-mac": "success",
+        "build-windows": "success",
+        "sign-windows-app": opts.winMode === "none" ? "skipped" : "success",
+        ...opts.overrides,
+      };
+      const ctx: EvalCtx = {
+        cancelled: opts.cancelled ?? false,
+        inputs: { publish: opts.publish },
+        needs: Object.fromEntries(
+          Object.entries(results).map(([k, result]) => [
+            k,
+            {
+              result,
+              ...(k === "prepare"
+                ? { outputs: { win_mode: opts.winMode } }
+                : {}),
+            },
+          ]),
+        ),
+      };
+      for (const name of runOrder) {
+        if (opts.overrides && name in opts.overrides) {
+          ctx.needs[name] = { result: opts.overrides[name] };
+          results[name] = opts.overrides[name];
+          continue;
+        }
+        const runs = evalIf(allJobs[name].if, ctx);
+        const outcome = runs ? "success" : "skipped";
+        results[name] = outcome;
+        ctx.needs[name] = { result: outcome };
+      }
+      return results;
+    };
+
+    // Unsigned preview publish: sign-windows-app is skipped, everything else runs.
+    const unsignedPublish = simulate({ winMode: "none", publish: true });
+    for (const name of runOrder) {
+      expect(unsignedPublish[name], name).toBe("success");
+    }
+
+    // Unsigned rehearsal (publish=false): Windows packaging/signing/verify run, publish & refresh skip.
+    const unsignedRehearsal = simulate({ winMode: "none", publish: false });
+    expect(unsignedRehearsal["package-windows"]).toBe("success");
+    expect(unsignedRehearsal["sign-windows"]).toBe("success");
+    expect(unsignedRehearsal["verify-windows"]).toBe("success");
+    expect(unsignedRehearsal["publish-release"]).toBe("skipped");
+    expect(unsignedRehearsal["refresh-landing"]).toBe("skipped");
+
+    // Signed publish: all run.
+    for (const winMode of ["azure", "pfx"] as const) {
+      const signed = simulate({ winMode, publish: true });
+      for (const name of runOrder) expect(signed[name], name).toBe("success");
+      // Refuses to skip sign-windows-app when signing credentials exist.
+      const unexpectedSkip = simulate({
+        winMode,
+        publish: true,
+        overrides: { "sign-windows-app": "skipped" },
+      });
+      for (const name of runOrder) {
+        expect(unexpectedSkip[name], `${winMode}:${name}`).toBe("skipped");
+      }
+    }
+
+    // Cancelled workflow stops every reachable job.
+    const cancelled = simulate({
+      winMode: "none",
+      publish: true,
+      cancelled: true,
+    });
+    for (const name of runOrder) {
+      expect(cancelled[name], `cancelled:${name}`).toBe("skipped");
+    }
+
+    // Non-main dispatch (prepare skipped) stops every reachable job.
+    const skippedPrepare = simulate({
+      winMode: "none",
+      publish: true,
+      overrides: { prepare: "skipped" },
+    });
+    for (const name of runOrder) {
+      expect(skippedPrepare[name], `prepare-skipped:${name}`).toBe("skipped");
+    }
+
+    // Any failed or skipped direct dependency blocks publish-release and refresh-landing.
+    for (const dep of [
+      "prepare",
+      "build-mac-arm64",
+      "build-mac-x64",
+      "sign-mac",
+      "verify-mac",
+      "build-windows",
+      "package-windows",
+      "sign-windows",
+      "verify-windows",
+    ]) {
+      const depResults =
+        dep === "build-mac-arm64" || dep === "build-mac-x64"
+          ? { [dep]: "failure", "sign-mac": "skipped", "verify-mac": "skipped" }
+          : { [dep]: "failure" };
+      const failed = simulate({
+        winMode: "none",
+        publish: true,
+        overrides: depResults,
+      });
+      expect(failed["publish-release"], `dep=${dep}`).toBe("skipped");
+      expect(failed["refresh-landing"], `dep=${dep}`).toBe("skipped");
+    }
+
+    // Failed publish-release blocks refresh-landing.
+    const failedPublish = simulate({
+      winMode: "none",
+      publish: true,
+      overrides: { "publish-release": "failure" },
+    });
+    expect(failedPublish["refresh-landing"]).toBe("skipped");
   });
 });
 

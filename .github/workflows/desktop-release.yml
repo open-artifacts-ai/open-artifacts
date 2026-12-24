@@ -624,6 +624,10 @@ jobs:
 
   sign-windows:
     needs: [prepare, package-windows]
+    if: >-
+      always() && !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.package-windows.result == 'success'
     environment: production
     runs-on: windows-latest
     timeout-minutes: 30
@@ -812,9 +816,16 @@ jobs:
         run: ./apps/desktop/scripts/verify-packaged-win.ps1
 
   publish-release:
-    if: inputs.publish == true
-    environment: production
     needs: [prepare, sign-mac, verify-mac, sign-windows, verify-windows]
+    if: >-
+      always() && !cancelled() &&
+      inputs.publish == true &&
+      needs.prepare.result == 'success' &&
+      needs.sign-mac.result == 'success' &&
+      needs.verify-mac.result == 'success' &&
+      needs.sign-windows.result == 'success' &&
+      needs.verify-windows.result == 'success'
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -861,8 +872,11 @@ jobs:
   # page shows the new installers. No secrets and no environment here: this job
   # only asks release-please.yml to run, and that workflow verifies the tag.
   refresh-landing:
-    if: inputs.publish == true
     needs: [publish-release]
+    if: >-
+      always() && !cancelled() &&
+      inputs.publish == true &&
+      needs.publish-release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
