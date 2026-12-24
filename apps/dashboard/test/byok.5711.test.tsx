@@ -1,5 +1,6 @@
 import {
   AI_BYOK_FLAG,
+  type AiCreditsView,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_FLAG,
   type Me,
@@ -54,6 +55,37 @@ async function renderWithApp(ui: ReactNode, me?: Me) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+}
+
+function mockCreditsView(remaining: number): AiCreditsView {
+  return {
+    hosted: true,
+    unmetered: false,
+    planTier: "team",
+    seatCount: 2,
+    periodKey: "2026-12",
+    monthlyAllowanceMicroUsd: 2_000_000,
+    includedUsedMicroUsd: 0,
+    includedRemainingMicroUsd: remaining * 5_000,
+    prepaidBalanceMicroUsd: 0,
+    reservedMicroUsd: 0,
+    availableMicroUsd: remaining * 5_000,
+    includedCredits: 400,
+    includedRemainingCredits: remaining,
+    prepaidCredits: 0,
+    totalRemainingCredits: remaining,
+    modelCreditWeights: { deepseek: 1, luna: 2, terra: 4, sonnet: 5 },
+    autoReload: {
+      enabled: false,
+      thresholdMicroUsd: 1_000_000,
+      packUsd: 10,
+      monthlyCapMicroUsd: 24_000_000,
+      monthlySpentMicroUsd: 0,
+      monthlyPeriodKey: "2026-12",
+    },
+    packs: [],
+    recentLedger: [],
+  };
 }
 
 function mockMe(opts: {
@@ -701,6 +733,187 @@ describe("BYOK Settings (#5711 Slice 3)", () => {
     ).toBeTruthy();
     expect(adminHits).toBe(0);
     assertCleanCopy(container);
+  });
+
+  it("aligns hosted owner badge and hides OA model grid and credits when workspace key is active with fallback off", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "owner" });
+    const mock = createByokMock(
+      () => me.flags,
+      () => me,
+      {
+        configured: true,
+        revision: 1,
+        provider: "anthropic",
+        endpoint: "https://api.anthropic.com",
+        model: "claude-sonnet-5-6",
+        keyLast4: "7K2M",
+        fallbackToOaCredits: false,
+      },
+    );
+    let creditsHits = 0;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      ...mock.handlers,
+      http.get("*/api/v1/billing/ai-credits", () => {
+        creditsHits += 1;
+        return HttpResponse.json(mockCreditsView(400));
+      }),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Paid tier · DeepSeek active/)).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeNull();
+    expect(
+      screen.queryByText(/All models draw from one shared credit pool/),
+    ).toBeNull();
+    expect(screen.queryByText(/1 credit \/ reply/)).toBeNull();
+    expect(container.querySelector("[data-byok-fallback-summary]")).toBeNull();
+    expect(creditsHits).toBe(0);
+    assertCleanCopy(container);
+  });
+
+  it("aligns hosted member badge and hides OA model grid and credits when workspace key is active", async () => {
+    let adminHits = 0;
+    const me = mockMe({ hosted: true, tier: "team", role: "member" });
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get(`*${R.aiByok}`, () => {
+        adminHits += 1;
+        return HttpResponse.json({}, { status: 403 });
+      }),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          available: true,
+          docs: true,
+          slides: false,
+          byok: { provider: "anthropic", model: "claude-sonnet-5-6" },
+        }),
+      ),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Paid tier · DeepSeek active/)).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeNull();
+    expect(
+      screen.queryByText(/All models draw from one shared credit pool/),
+    ).toBeNull();
+    expect(screen.queryByText(/1 credit \/ reply/)).toBeNull();
+    expect(container.querySelector("[data-byok-fallback-summary]")).toBeNull();
+    expect(adminHits).toBe(0);
+    assertCleanCopy(container);
+  });
+
+  it("shows workspace key primary badge and labels OA fallback separately when fallback is on", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "owner" });
+    const mock = createByokMock(
+      () => me.flags,
+      () => me,
+      {
+        configured: true,
+        revision: 2,
+        provider: "anthropic",
+        endpoint: "https://api.anthropic.com",
+        model: "claude-sonnet-5-6",
+        keyLast4: "7K2M",
+        fallbackToOaCredits: true,
+      },
+    );
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      ...mock.handlers,
+      http.get("*/api/v1/billing/ai-credits", () =>
+        HttpResponse.json(mockCreditsView(325)),
+      ),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Paid tier · DeepSeek active/)).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeNull();
+    expect(screen.getByText(/Fallback · Open Artifacts credits/)).toBeTruthy();
+    expect(await screen.findByText(/325 left/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Only used if your workspace key hits a rate limit or outage/,
+      ),
+    ).toBeTruthy();
+    assertCleanCopy(container);
+  });
+
+  it("preserves existing credit/model UI when no workspace key is active and when flag is off", async () => {
+    // Flag ON, no key configured
+    const meOn = mockMe({ hosted: true, tier: "team", role: "owner" });
+    const mock = createByokMock(
+      () => meOn.flags,
+      () => meOn,
+      { configured: false },
+    );
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(meOn)),
+      ...mock.handlers,
+      http.get("*/api/v1/billing/ai-credits", () =>
+        HttpResponse.json(mockCreditsView(250)),
+      ),
+    );
+
+    const view1 = await renderWithApp(<HostedAssistantSettingsCard />, meOn);
+    expect(await screen.findByText("Paid tier · DeepSeek active")).toBeTruthy();
+    expect(
+      screen.getByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/All models draw from one shared credit pool/),
+    ).toBeTruthy();
+    expect(
+      view1.container.querySelector("[data-byok-routing-badge]"),
+    ).toBeNull();
+    view1.unmount();
+
+    // Flag OFF
+    const meOff = mockMe({
+      hosted: true,
+      tier: "team",
+      role: "owner",
+      byokFlag: false,
+    });
+    server.use(http.get("*/api/v1/me", () => HttpResponse.json(meOff)));
+    const view2 = await renderWithApp(<HostedAssistantSettingsCard />, meOff);
+    expect(await screen.findByText("Paid tier · DeepSeek active")).toBeTruthy();
+    expect(
+      screen.getByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/All models draw from one shared credit pool/),
+    ).toBeTruthy();
+    expect(
+      view2.container.querySelector("[data-byok-routing-badge]"),
+    ).toBeNull();
   });
 });
 

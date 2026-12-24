@@ -68,6 +68,13 @@ test.describe("BYOK (#5711)", () => {
       `/settings/agents?${FLAGS_ON}&hosted=plan-team&byok=connected&role=member`,
     );
     await expect(
+      page.getByText("Workspace Anthropic key active"),
+    ).toBeVisible();
+    await expect(page.getByText(/Paid tier · DeepSeek active/)).toHaveCount(0);
+    await expect(
+      page.getByRole("radiogroup", { name: "Assistant model" }),
+    ).toHaveCount(0);
+    await expect(
       page.getByText("Powered by workspace Anthropic key"),
     ).toBeVisible();
     await expect(
@@ -76,6 +83,31 @@ test.describe("BYOK (#5711)", () => {
     await expect(page.getByRole("button", { name: "Remove key" })).toHaveCount(
       0,
     );
+
+    // Owner with connected key + fallback off vs fallback on.
+    await page.goto(
+      `/settings/agents?${FLAGS_ON}&hosted=plan-team&byok=connected`,
+    );
+    await expect(
+      page.getByText("Workspace Anthropic key active"),
+    ).toBeVisible();
+    await expect(page.getByText(/Paid tier · DeepSeek active/)).toHaveCount(0);
+    await expect(
+      page.getByRole("radiogroup", { name: "Assistant model" }),
+    ).toHaveCount(0);
+
+    await page.goto(
+      `/settings/agents?${FLAGS_ON}&hosted=plan-team&byok=fallback`,
+    );
+    await expect(
+      page.getByText("Workspace Anthropic key active"),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/Fallback · Open Artifacts credits/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("radiogroup", { name: "Assistant model" }),
+    ).toHaveCount(0);
   });
 
   test("Library composer shows private payer cue and post-turn fallback notice", async ({
