@@ -235,6 +235,7 @@ test("#5015 a refused immediate pick stops Resolve and shows the full error on t
     await choice.click();
     await page.getByRole("button", { name: "Send now" }).click();
     await expect.poll(() => writes).toEqual(["POST"]);
+    await page.clock.resume();
     await resolve.click();
     await expect(resolve).toBeDisabled();
   } finally {

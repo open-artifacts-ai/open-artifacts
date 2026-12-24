@@ -80,6 +80,7 @@ for (const width of [1280, 390]) {
       "false",
     );
     await card.locator("[data-option=wide]").click();
+    await card.getByRole("button", { name: "Send now" }).click();
     await expect(card.locator("[data-ask-answer]")).toHaveText(
       "Change my answer",
     );

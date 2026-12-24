@@ -8,7 +8,6 @@ import { pathToFileURL } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 
 const ARTIFACT_ID = "Cd5fGhJkLm6nPqRs"; // Landing page fixture (owned, v2)
-const FLAG = "flags=artifacts.inline_edit";
 const SHOTS_DIR = process.env.OA_4143_S4_SHOTS_DIR;
 const MOCK_HTML = "/tmp/mock-4143-inline-edit.html";
 const RUNTIME_DIST = path.join(process.cwd(), "../../packages/runtime/dist");
@@ -410,28 +409,6 @@ async function wireSourceFixture(
 }
 
 test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
-  test("flag OFF: zero Edit Source UI and zero CodeMirror chunk fetches", async ({
-    page,
-  }) => {
-    const cmRequests: string[] = [];
-    page.on("request", (req) => {
-      const u = req.url();
-      if (/EditSourcePane|codemirror|@codemirror/i.test(u)) {
-        cmRequests.push(u);
-      }
-    });
-
-    await wireSourceFixture(page, "html-bundle");
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${ARTIFACT_ID}`);
-    await expect(
-      page.getByRole("heading", { name: "Q4 Revenue Dashboard" }),
-    ).toBeVisible();
-    await expect(page.locator("[data-inline-edit-pen]")).toHaveCount(0);
-    await expect(page.locator("[data-edit-source-pane]")).toHaveCount(0);
-    expect(cmRequests).toEqual([]);
-  });
-
   test("desktop 1280px (light & dark): lazy CodeMirror 6, multi-file bundle switcher, sandboxed preview, save, error & 409 conflict", async ({
     page,
   }) => {
@@ -446,7 +423,7 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
     const api = await wireSourceFixture(page, "html-bundle");
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: "light" });
-    await page.goto(`/a/${ARTIFACT_ID}?${FLAG}`);
+    await page.goto(`/a/${ARTIFACT_ID}`);
     await expect(
       page.getByRole("heading", { name: "Q4 Revenue Dashboard" }),
     ).toBeVisible();
@@ -579,7 +556,7 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
     const api = await wireSourceFixture(page, "markdown");
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: "light" });
-    await page.goto(`/a/${ARTIFACT_ID}?${FLAG}`);
+    await page.goto(`/a/${ARTIFACT_ID}`);
     await expect(
       page.getByRole("heading", { name: "Release Checklist" }),
     ).toBeVisible();
@@ -624,7 +601,7 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
     const api = await wireSourceFixture(page, "code");
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: "light" });
-    await page.goto(`/a/${ARTIFACT_ID}?${FLAG}`);
+    await page.goto(`/a/${ARTIFACT_ID}`);
     await expect(
       page.getByRole("heading", { name: "revenue_metrics.py" }),
     ).toBeVisible();
@@ -667,7 +644,7 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
     await wireSourceFixture(page, "html-bundle");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: "light" });
-    await page.goto(`/a/${ARTIFACT_ID}?${FLAG}`);
+    await page.goto(`/a/${ARTIFACT_ID}`);
     await expect(
       page.getByRole("heading", { name: "Q4 Revenue Dashboard" }),
     ).toBeVisible();

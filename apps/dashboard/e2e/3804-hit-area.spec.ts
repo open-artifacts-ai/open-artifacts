@@ -103,6 +103,7 @@ for (const theme of ["light", "dark"] as const)
     const b = await box.boundingBox();
     if (!b) throw new Error("no box");
     await page.mouse.click(b.x + 6, b.y + 12);
+    await card.getByRole("button", { name: "Send now" }).click();
     await expect(card.locator(`[data-option="${firstId}"]`)).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -117,6 +118,7 @@ for (const theme of ["light", "dark"] as const)
     const c = await second.boundingBox();
     if (!c) throw new Error("no box");
     await page.mouse.click(c.x + 6, c.y + 12);
+    await card.getByRole("button", { name: "Send now" }).click();
     await expect(card.locator(`[data-option="${secondId}"]`)).toHaveAttribute(
       "aria-pressed",
       "true",
