@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.646.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.2...v0.646.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **ai,bus:** expose oa_bus tools to Library @Assistant ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5804](https://github.com/open-artifacts-ai/open-artifacts/issues/5804)) ([47a6330](https://github.com/open-artifacts-ai/open-artifacts/commit/47a633017f493bae8b8f4a254e138328461f6527))
+
 ## [0.646.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.1...v0.646.2) (2026-12-24)
 
 
