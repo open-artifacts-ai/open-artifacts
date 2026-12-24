@@ -434,6 +434,8 @@ export const CommentMentionSchema = z.object({
   busySince: z.string().optional(),
   /** #4138: ISO deadline based on the last refresh, separate from the start of a long turn. */
   busyUntil: z.string().optional(),
+  /** #5779: gone only. True when delivery dropped immediately rather than expiring while queued. */
+  dropped: z.literal(true).optional(),
 });
 export type CommentMention = z.infer<typeof CommentMentionSchema>;
 /** A thread agent a reply also told: members only, so the delivery is always there. */

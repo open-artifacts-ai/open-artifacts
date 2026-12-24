@@ -480,6 +480,7 @@ export const markText = (
   d: Shown,
   mention = false,
   busySince?: string,
+  dropped = false,
 ) => {
   if (d === "pending") return pendingText(name);
   if (d === "busy") return busyText(name, busySince);
@@ -489,7 +490,7 @@ export const markText = (
       : d === "queued"
         ? "held until it's back"
         : d === "gone"
-          ? mention
+          ? mention || dropped
             ? "not on the bus"
             : "expired, offline too long"
           : d === "withdrawn"
@@ -662,11 +663,12 @@ const problemLine = (
   d: Shown,
   notified: boolean,
   busySince?: string,
+  dropped = false,
 ) => {
   if (d === "pending") return pendingText(name);
   if (d === "busy") return busyText(name, busySince);
   if (d === "queued") return `${name} is offline. Held until it's back.`;
-  return notified
+  return notified && !dropped
     ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
     : `${name} isn't on the bus anymore. Mention another agent.`;
 };
@@ -765,7 +767,13 @@ export function settleCommentForDisplay(
       listChanged = true;
       changed = true;
       settledKeys.add(m.key);
-      const { busy: _b, busySince: _bs, busyUntil: _bu, ...rest } = m;
+      const {
+        busy: _b,
+        busySince: _bs,
+        busyUntil: _bu,
+        dropped: _d,
+        ...rest
+      } = m;
       return { ...rest, delivery: "seen" as const } as T;
     });
     return listChanged ? next : (list as T[]);
@@ -855,7 +863,7 @@ export function Delivery({
           <PartyFace p={m} guest={guest} />
           {fact
             ? factProblemLine(m.name, fact, m.for)
-            : problemLine(m.name, shownOf(m), notified, m.busySince)}
+            : problemLine(m.name, shownOf(m), notified, m.busySince, m.dropped)}
         </li>
       ))}
     </ul>
@@ -905,7 +913,7 @@ export function DeliveryFaces({
   const rowText = (m: (typeof rows)[number]) =>
     m.fact
       ? factMarkText(m.name, m.fact, m.for, true)
-      : markText(m.name, m.shown, m.mention, m.busySince);
+      : markText(m.name, m.shown, m.mention, m.busySince, m.dropped);
   const description = rows
     .map(rowText)
     .reduce((summary, line) =>
