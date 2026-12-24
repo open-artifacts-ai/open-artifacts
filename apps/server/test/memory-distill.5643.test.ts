@@ -117,8 +117,19 @@ const HOSTED = { HOSTED: "1", TIER: "team" };
 let n = 0;
 const person = (role: "member" | "guest" = "member") =>
   login(`d${n++}-${tag}@x.com`, role);
-const distill = (cookie: string, body: unknown, e: Env) =>
-  api(app, R.memoryProposalsDistill, cookie, { method: "POST", body }, e);
+const distill = (
+  cookie: string,
+  body: unknown,
+  e: Env,
+  headers: Record<string, string> = {},
+) =>
+  api(
+    app,
+    R.memoryProposalsDistill,
+    cookie,
+    { method: "POST", body, headers },
+    e,
+  );
 const waiting = async (cookie: string, e: Env) =>
   (
     (await (
@@ -403,5 +414,186 @@ describe("distill (#5643)", () => {
     expect(r.status).toBe(409);
     expect((await errOf(r)).details).toEqual({ reason: "batch_full" });
     expect(m.calls).toEqual([]);
+  });
+
+  it("replays Idempotency-Key without double-charging and rejects mismatched payload", async () => {
+    const u = await person();
+    const other = await person();
+    const credits = meter(true);
+    const m = model({ memories: [note("Pnpm")] });
+    const e = envWith(m.AI, HOSTED);
+    const key = `rcpt-${newId()}`;
+
+    const first = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": key,
+    });
+    expect(first.status).toBe(201);
+    expect(first.headers.get("X-Receipt-Id")).toBe(key);
+    const firstBody = (await first.json()) as StageMemoryProposalsOutput;
+    expect(firstBody.receiptId).toBe(key);
+    expect(firstBody.staged).toHaveLength(1);
+    expect(credits.log).toEqual(["reserve", "settle 900/300"]);
+    expect(m.calls).toHaveLength(1);
+
+    // Retry with the exact same key and packet: zero extra model call or credit charge.
+    const replay = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": key,
+    });
+    expect(replay.status).toBe(200);
+    const replayBody = (await replay.json()) as StageMemoryProposalsOutput;
+    expect(replayBody.replayed).toBe(true);
+    expect(replayBody.staged).toEqual(firstBody.staged);
+    expect(credits.log).toEqual(["reserve", "settle 900/300"]);
+    expect(m.calls).toHaveLength(1);
+
+    // Same key with a DIFFERENT packet -> 409 idempotency_conflict.
+    const conflict = await distill(
+      u.cookie,
+      packet({
+        signals: [{ kind: "preference", text: "Completely different signal" }],
+      }),
+      e,
+      { "Idempotency-Key": key },
+    );
+    expect(conflict.status).toBe(409);
+    expect((await errOf(conflict)).details).toMatchObject({
+      reason: "idempotency_conflict",
+    });
+
+    // Receipt lookup succeeds for owner, 404 for another user, 404 when flag off.
+    const lookup = await api(
+      app,
+      R.memoryProposalsDistillReceipt(key),
+      u.cookie,
+      {},
+      e,
+    );
+    expect(lookup.status).toBe(200);
+    expect(await lookup.json()).toMatchObject({
+      receiptId: key,
+      status: "completed",
+      inputTokens: 900,
+      outputTokens: 300,
+    });
+
+    const foreign = await api(
+      app,
+      R.memoryProposalsDistillReceipt(key),
+      other.cookie,
+      {},
+      e,
+    );
+    expect(foreign.status).toBe(404);
+
+    const flagOff = await api(
+      app,
+      R.memoryProposalsDistillReceipt(key),
+      u.cookie,
+      {},
+      envWith(m.AI, {
+        ...HOSTED,
+        FLAG_OVERRIDES:
+          "memory.enabled=true,folders.enabled=true,onboarding.context_bootstrap=false,agents.hosted_ai=true",
+      }),
+    );
+    expect(flagOff.status).toBe(404);
+  });
+
+  it("caps drafted notes to remaining slots when queue is almost full", async () => {
+    const u = await person();
+    const m = model({
+      memories: [note("Slot fifteen"), note("Slot sixteen")],
+    });
+    const e = envWith(m.AI);
+    const FOURTEEN =
+      "amber birch cedar daisy ember fjord grove heron ivory jade koala lotus maple nectar".split(
+        " ",
+      );
+    await api(
+      app,
+      R.memoryProposals,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          proposals: FOURTEEN.map((w) => ({
+            title: w,
+            summary: `${w}s`,
+            body: w,
+            scope: "global",
+            cadence: "onDemand",
+          })),
+        },
+      },
+      e,
+    );
+    const r = await distill(u.cookie, packet(), e);
+    expect(r.status).toBe(201);
+    const body = (await r.json()) as StageMemoryProposalsOutput;
+    expect(body.staged).toHaveLength(1);
+    expect(body.pending).toBe(15);
+    expect(m.calls[0]?.messages[0]?.content).toContain("Write 1 to 1 notes.");
+  });
+
+  it("completes cleanly on valid empty JSON and records token usage", async () => {
+    const u = await person();
+    meter(true);
+    const e = envWith(model({ memories: [] }).AI, HOSTED);
+    const key = `empty-${newId()}`;
+    const r = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": key,
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as StageMemoryProposalsOutput;
+    expect(body.staged).toEqual([]);
+    const receipt = await api(
+      app,
+      R.memoryProposalsDistillReceipt(key),
+      u.cookie,
+      {},
+      e,
+    );
+    expect(receipt.status).toBe(200);
+    expect(await receipt.json()).toMatchObject({
+      status: "completed",
+      inputTokens: 900,
+      outputTokens: 300,
+    });
+  });
+
+  it("stages opposite/negated rules without falsely deduplicating them", async () => {
+    const u = await person();
+    const e = envWith(model({ memories: [] }).AI);
+    const r = await api(
+      app,
+      R.memoryProposals,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          proposals: [
+            {
+              title: "Deploy timing",
+              summary: "Always deploy on Friday",
+              body: "Always deploy on Friday.",
+              scope: "global",
+              cadence: "onDemand",
+            },
+            {
+              title: "Deploy timing",
+              summary: "Never deploy on Friday",
+              body: "Never deploy on Friday.",
+              scope: "global",
+              cadence: "onDemand",
+            },
+          ],
+        },
+      },
+      e,
+    );
+    expect(r.status).toBe(201);
+    const body = (await r.json()) as StageMemoryProposalsOutput;
+    expect(body.staged).toHaveLength(2);
+    expect(body.skipped).toEqual([]);
   });
 });

@@ -15,9 +15,9 @@ import { basename, resolve, sep } from "node:path";
 import { stripTerminalControls } from "@oa/bus-ipc";
 import {
   type ArtifactScan,
-  type MemoryPacket,
+  type MemoryScanReport,
   scanArtifacts,
-  scanMemories,
+  scanMemoriesWithReport,
 } from "@oa/local-scan";
 import { type Ctx, say } from "../context.ts";
 
@@ -28,6 +28,8 @@ export type ScanCommand = {
   workspace?: string;
   sinceDays?: number;
   maxFiles?: number;
+  harnesses?: string[];
+  transcriptsOnly?: boolean;
   out?: string;
   json?: boolean;
 };
@@ -37,15 +39,17 @@ const HELP = (bus: string) => [
   "",
   "Look on this computer for work to bring to Open Artifacts. Nothing is sent.",
   "",
-  "  --artifacts [dir]  Markdown, HTML, PDF and Slides files in a folder (default: here)",
-  "  --max-files <n>    with --artifacts, list at most this many (default 200)",
-  "  --memories         Preferences and rules from your agent sessions and rule files,",
-  "                     with secrets, emails and home paths removed",
-  "  --since <days>     with --memories, how far back to read, like 30d (default 90d)",
-  "  --workspace <dir>  with --memories, whose rule files to read (default: here,",
-  "                     unless here holds your home folder)",
-  "  --json             the result as JSON on stdout",
-  "  --out <file>       write the JSON to a file only you can read",
+  "  --artifacts [dir]    Markdown, HTML, PDF and Slides files in a folder (default: here)",
+  "  --max-files <n>      with --artifacts, list at most this many (default 200)",
+  "  --memories           Preferences and rules from your agent sessions and rule files,",
+  "                       with secrets, emails and home paths removed",
+  "  --since <days>       with --memories, how far back to read, like 30d (default 90d)",
+  "  --workspace <dir>    with --memories, whose rule files to read (default: here,",
+  "                       unless here holds your home folder)",
+  "  --harnesses <list>   with --memories, comma-separated apps to scan before reading disk",
+  "  --transcripts-only   with --memories, skip all static rule files (home and workspace)",
+  "  --json               the result as JSON on stdout",
+  "  --out <file>         write the JSON to a file only you can read",
 ];
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -70,13 +74,27 @@ function artifactLines(scan: ArtifactScan, bus: string): string[] {
   ];
 }
 
-function memoryLines(packet: MemoryPacket, bus: string): string[] {
+function memoryLines(report: MemoryScanReport, bus: string): string[] {
+  const { packet, sources } = report;
   const { provenance, signals, redaction } = packet;
+  const skipped = sources.filter(
+    (s) =>
+      s.status === "locked" ||
+      s.status === "denied" ||
+      s.status === "unsupported" ||
+      s.status === "error",
+  );
+  const partial = sources.filter((s) => s.status === "read" && s.partial);
   return [
     `Read ${count(provenance.sessions, "session")} since ${packet.since.slice(0, 10)}`,
     ...provenance.harnesses.map(
       (h) => `  ${h.harness.padEnd(13)}${count(h.sessions, "session")}`,
     ),
+    ...skipped.map(
+      (s) =>
+        `  ${s.harness.padEnd(13)}skipped (${s.status}${s.reason ? `: ${safe(s.reason)}` : ""})`,
+    ),
+    ...partial.map((s) => `  ${s.harness.padEnd(13)}partial (cap reached)`),
     `Kept ${count(signals.length, "signal")}; removed ${count(redaction.count, "secret or personal detail")}.`,
     ...(signals.length
       ? [`See them: ${bus} scan --memories --json, or --out <file>.`]
@@ -133,18 +151,23 @@ export async function scan(cmd: ScanCommand, ctx: Ctx): Promise<number> {
     say(ctx, HELP(ctx.busCmd));
     return 0;
   }
-  const result =
+  const report =
     cmd.mode === "artifacts"
-      ? scanArtifacts({
-          root: resolve(ctx.cwd, cmd.dir ?? "."),
-          ...(cmd.maxFiles ? { maxFiles: cmd.maxFiles } : {}),
-        })
-      : await scanMemories({
-          workspace: workspaceOf(cmd, ctx),
+      ? undefined
+      : await scanMemoriesWithReport({
+          workspace: cmd.transcriptsOnly ? undefined : workspaceOf(cmd, ctx),
           home: ctx.userHome,
           env: ctx.env,
           ...(cmd.sinceDays ? { sinceDays: cmd.sinceDays } : {}),
+          ...(cmd.harnesses ? { harnesses: cmd.harnesses } : {}),
+          ...(cmd.transcriptsOnly ? { transcriptsOnly: true } : {}),
         });
+  const result = report
+    ? report.packet
+    : scanArtifacts({
+        root: resolve(ctx.cwd, cmd.dir ?? "."),
+        ...(cmd.maxFiles ? { maxFiles: cmd.maxFiles } : {}),
+      });
   if (cmd.out) {
     const file = resolve(ctx.cwd, cmd.out);
     writePrivate(file, `${JSON.stringify(result)}\n`);
@@ -154,9 +177,9 @@ export async function scan(cmd: ScanCommand, ctx: Ctx): Promise<number> {
   else if (!cmd.out)
     say(
       ctx,
-      "candidates" in result
-        ? artifactLines(result, ctx.busCmd)
-        : memoryLines(result, ctx.busCmd),
+      report
+        ? memoryLines(report, ctx.busCmd)
+        : artifactLines(result as ArtifactScan, ctx.busCmd),
     );
   return 0;
 }

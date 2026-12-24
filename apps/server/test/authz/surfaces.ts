@@ -4392,6 +4392,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PATCH /api/v1/memory/proposals/:id", org("mcp.connect")],
   ["POST /api/v1/memory/proposals/review", org("mcp.connect")],
   ["POST /api/v1/memory/proposals/distill", org("mcp.connect")],
+  [
+    "GET /api/v1/memory/proposals/distill/:receiptId",
+    org("mcp.connect"),
+    [200],
+  ],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/byok", org("byok.remove"), [200]],

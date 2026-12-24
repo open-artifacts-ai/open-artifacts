@@ -2231,6 +2231,31 @@ export const RULES: Record<string, Rule> = {
         : null;
     },
   },
+  memory_distill_receipts: {
+    rows: (c) => Math.min(c.users.length, 20),
+    row(i, c) {
+      const owner = c.users[i];
+      const at = c.time();
+      return owner
+        ? {
+            owner_id: owner.id,
+            receipt_id: `receipt-${i}`,
+            payload_hash: "0".repeat(64),
+            status: "completed",
+            reservation_id: null,
+            input_tokens: 100,
+            output_tokens: 50,
+            result_json:
+              '{"batchId":null,"staged":[],"skipped":[],"pending":0}',
+            error_code: null,
+            error_message: null,
+            created_at: at,
+            updated_at: at,
+            expires_at: at + 7 * 86_400_000,
+          }
+        : null;
+    },
+  },
   ai_credit_allocations: {
     rows: (c) => c.users.length,
     row(i, c) {

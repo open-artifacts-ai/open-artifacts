@@ -555,6 +555,7 @@ const MEMORY_OFF_ROUTES = new Set([
   "PATCH /api/v1/memory/proposals/:id",
   "POST /api/v1/memory/proposals/review",
   "POST /api/v1/memory/proposals/distill",
+  "GET /api/v1/memory/proposals/distill/:receiptId",
   "POST /api/v1/artifacts/:id/memory-always-on",
 ]);
 const MEMORY_ON = {

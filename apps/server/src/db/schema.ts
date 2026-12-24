@@ -2890,3 +2890,45 @@ export const memoryProposals = sqliteTable(
     ),
   ],
 );
+
+// #5643: idempotent distill receipts so dropped connections never double-charge.
+export const memoryDistillReceipts = sqliteTable(
+  "memory_distill_receipts",
+  {
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    receiptId: text("receipt_id").notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    status: text("status").notNull().default("pending"),
+    reservationId: text("reservation_id"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    resultJson: text("result_json"),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.ownerId, t.receiptId] }),
+    index("memory_distill_receipts_expiry").on(t.expiresAt),
+    check(
+      "memory_distill_receipts_status_check",
+      inList("status", ["pending", "completed", "failed", "unknown"]),
+    ),
+    check(
+      "memory_distill_receipts_input_tokens_check",
+      sql`${t.inputTokens} is null or ${t.inputTokens} >= 0`,
+    ),
+    check(
+      "memory_distill_receipts_output_tokens_check",
+      sql`${t.outputTokens} is null or ${t.outputTokens} >= 0`,
+    ),
+    check(
+      "memory_distill_receipts_result_check",
+      sql`${t.resultJson} is null or json_valid(${t.resultJson})`,
+    ),
+  ],
+);
