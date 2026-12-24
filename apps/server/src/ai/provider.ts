@@ -1,9 +1,22 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
-import { HOSTED_AI_DEFAULT_MODEL } from "@oa/shared";
-import { generateText, jsonSchema, type ModelMessage, tool } from "ai";
+import { type ByokProvider, HOSTED_AI_DEFAULT_MODEL } from "@oa/shared";
+import {
+  generateText,
+  jsonSchema,
+  type LanguageModel,
+  type ModelMessage,
+  tool,
+} from "ai";
 import { createGatewayFetch, createWorkersAI } from "workers-ai-provider";
 import type { Env } from "../env.js";
+import { logWarn } from "../log.js";
+import { byokModelLimits, loadByokCredentialForRoute } from "./byok.js";
+import {
+  ByokTransportError,
+  createByokSdkFetch,
+  unwrapByokError,
+} from "./byok-endpoint.js";
 import { isModel, models } from "./models.js";
 import {
   type AiMessage,
@@ -31,6 +44,36 @@ function modelFor(env: Env, id: string, sessionAffinity?: string) {
   return models[id].provider === "anthropic"
     ? createAnthropic(transport)(id)
     : createOpenAI(transport).chat(id);
+}
+
+function byokModelFor(
+  env: Env,
+  cred: {
+    provider: ByokProvider;
+    endpoint: string;
+    model: string;
+    apiKey: string;
+  },
+  onError: (err: ByokTransportError) => void,
+) {
+  const fetchFn = createByokSdkFetch(env, cred, { onError });
+  if (cred.provider === "anthropic") {
+    return createAnthropic({
+      apiKey: "byok",
+      baseURL: cred.endpoint,
+      fetch: fetchFn,
+    })(cred.model);
+  }
+  const openai = createOpenAI({
+    apiKey: "byok",
+    baseURL: cred.endpoint,
+    fetch: fetchFn,
+  });
+  // OpenAI reasoning models work on Responses API (/responses); OpenRouter and
+  // custom OpenAI-compatible servers speak Chat Completions (/chat/completions).
+  return cred.provider === "openai"
+    ? openai(cred.model)
+    : openai.chat(cred.model);
 }
 
 // Preserve the call ID for the subsequent result without replaying malformed JSON.
@@ -92,25 +135,26 @@ export function repairInput(input: string): string | null {
   }
 }
 
-// Two of the adapters turn a missing cache counter into 0. Their raw usage
-// still shows whether the provider sent one.
+// Adapters turn a missing cache counter into 0. Their raw usage still shows
+// whether the provider sent one (including OpenAI Responses API details).
 function reportedCacheReads(
-  model: string,
+  providerKind: string,
   reads: number | undefined,
   raw: unknown,
 ): number | undefined {
-  const provider = isModel(model) ? models[model].provider : "native";
-  if (provider === "native") return reads;
+  if (providerKind === "native") return reads;
   const usage = raw as
     | {
         cache_read_input_tokens?: unknown;
         prompt_tokens_details?: { cached_tokens?: unknown } | null;
+        input_tokens_details?: { cached_tokens?: unknown } | null;
       }
     | undefined;
   const sent =
-    provider === "anthropic"
+    providerKind === "anthropic"
       ? usage?.cache_read_input_tokens
-      : usage?.prompt_tokens_details?.cached_tokens;
+      : (usage?.input_tokens_details?.cached_tokens ??
+        usage?.prompt_tokens_details?.cached_tokens);
   return sent == null ? undefined : reads;
 }
 
@@ -137,25 +181,79 @@ export async function generateStep(
     instructions === undefined ? input.messages : input.messages.slice(1);
   if (history.some(({ role }) => role === "system"))
     throw new Error("Unexpected system message");
-  const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
-  const result = await generateText({
-    model: modelFor(env, model, input.sessionAffinity),
-    instructions,
-    messages: history.map(message),
-    tools,
-    maxRetries: 0,
-    providerOptions: {
+
+  const byok = input.byok;
+  let byokTransportErr: ByokTransportError | null = null;
+  let languageModel: LanguageModel;
+  let providerKind: string;
+  let maxOutputTokens = input.maxTokens;
+  let providerOptions:
+    | {
+        "workers-ai"?: { reasoning_effort: "low" | "medium" | "high" };
+        openai?: { promptCacheKey: string };
+      }
+    | undefined;
+
+  if (byok) {
+    if (!input.userId) {
+      throw new ByokTransportError("membership_revoked");
+    }
+    // Decrypt strictly inside the transport right before calling the provider.
+    const cred = await loadByokCredentialForRoute(env, byok, input.userId);
+    const limits = byokModelLimits(byok);
+    languageModel = byokModelFor(env, cred, (err) => {
+      byokTransportErr = err;
+    });
+    providerKind = cred.provider;
+    maxOutputTokens =
+      input.maxTokens !== undefined
+        ? Math.min(input.maxTokens, limits.outputTokens)
+        : limits.outputTokens;
+    providerOptions =
+      cred.provider === "openai" && input.sessionAffinity
+        ? { openai: { promptCacheKey: input.sessionAffinity } }
+        : undefined;
+  } else {
+    const model = input.model ?? HOSTED_AI_DEFAULT_MODEL;
+    languageModel = modelFor(env, model, input.sessionAffinity);
+    providerKind = isModel(model) ? models[model].provider : "native";
+    providerOptions = {
       "workers-ai": { reasoning_effort: input.reasoningEffort ?? "high" },
       ...(input.sessionAffinity
         ? { openai: { promptCacheKey: input.sessionAffinity } }
         : {}),
-    },
-    maxOutputTokens: input.maxTokens,
-    repairToolCall: async ({ toolCall }) => {
-      const repaired = repairInput(toolCall.input);
-      return repaired ? { ...toolCall, input: repaired } : null;
-    },
-  });
+    };
+  }
+
+  const run = () =>
+    generateText({
+      model: languageModel,
+      instructions,
+      messages: history.map(message),
+      tools,
+      maxRetries: 0,
+      ...(providerOptions ? { providerOptions } : {}),
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+      repairToolCall: async ({ toolCall }) => {
+        const repaired = repairInput(toolCall.input);
+        return repaired ? { ...toolCall, input: repaired } : null;
+      },
+    });
+  let result: Awaited<ReturnType<typeof run>>;
+  try {
+    result = await run();
+  } catch (err) {
+    if (byokTransportErr) throw byokTransportErr;
+    if (!byok) throw err;
+    const mapped = unwrapByokError(err);
+    if (mapped) throw mapped;
+    logWarn("byok_sdk_step_failed", undefined, {
+      provider: byok.provider,
+      errorName: err instanceof Error ? err.name : "unknown",
+    });
+    throw new ByokTransportError("provider_error");
+  }
+  if (byokTransportErr) throw byokTransportErr;
   const toolCalls = result.toolCalls.flatMap((c) =>
     c.invalid ||
     !Object.hasOwn(tools, c.toolName) ||
@@ -176,7 +274,7 @@ export async function generateStep(
     inputTokens,
     outputTokens,
     cachedInputTokens: reportedCacheReads(
-      model,
+      providerKind,
       inputTokenDetails.cacheReadTokens,
       result.usage.raw,
     ),

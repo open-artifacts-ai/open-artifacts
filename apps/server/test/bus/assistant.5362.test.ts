@@ -19,6 +19,13 @@ import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
 import { mintHostedAiJobCaller } from "../../src/page-reads/index.js";
 import { listBusRoles, pendingRoleCards } from "../../src/services/bus.js";
+import {
+  byokEnv,
+  clearByok,
+  passkeyFor,
+  person,
+  save,
+} from "../byok-helpers.js";
 import { api, deferred, NO_CHARGE } from "../helpers.js";
 import {
   daemon,
@@ -1605,3 +1612,73 @@ it.each(["proposal", "cards", "roles"])(
     s.d.close();
   },
 );
+
+it("routes peer messages to @Assistant through BusHub using BYOK when env.AI is unbound (#5711)", async () => {
+  await clearByok();
+  const s = await scene();
+  const { userId, hub, a, d } = s;
+  const bEnv = byokEnv({
+    AI: undefined,
+    HOSTED: undefined,
+    TIER: undefined,
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.byok=true,ai.connectors=false",
+  });
+  const owner = await person("owner");
+  const auth = await passkeyFor(owner);
+  const saved = await save(bEnv, owner, auth, {
+    provider: "anthropic",
+    model: "claude-sonnet-5-6",
+    apiKey: "sk-bus-byok-secret-value-AAAA-1111",
+    revision: 0,
+  });
+  expect(saved.status).toBe(200);
+
+  const byokOverrides: Partial<Env> = {
+    AI: undefined,
+    HOSTED: undefined,
+    TIER: undefined,
+    FLAG_OVERRIDES: "agents.hosted_ai=true,ai.byok=true,ai.connectors=false",
+    BYOK_ENCRYPTION_KEY: bEnv.BYOK_ENCRYPTION_KEY,
+    BYOK_ENCRYPTION_KEY_VERSION: bEnv.BYOK_ENCRYPTION_KEY_VERSION,
+    INSTALL_ID: bEnv.INSTALL_ID,
+  };
+  await runInDurableObject(hub, (instance) =>
+    configure(instance, byokOverrides),
+  );
+  await runInDurableObject(a, (instance) => configure(instance, byokOverrides));
+
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+    async () =>
+      new Response(
+        JSON.stringify({
+          id: "msg_bus_byok_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-6",
+          content: [{ type: "text", text: "The peer review passed." }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 40, output_tokens: 10 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  );
+
+  await a.sendBusMessage(
+    userId,
+    { to: "Product", text: "Please review" },
+    await thread(s),
+  );
+  await waitFor(d, "deliver");
+  d.send(inbound());
+  expect(await waitFor(d, "receipt_update")).toMatchObject({
+    state: "delivered",
+  });
+  await Promise.all(tasks.splice(0));
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(String(fetchSpy.mock.calls[0]![0])).toBe(
+    "https://api.anthropic.com/v1/messages",
+  );
+  expect(s.run).not.toHaveBeenCalled();
+  d.close();
+});

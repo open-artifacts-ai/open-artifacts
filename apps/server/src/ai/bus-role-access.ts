@@ -11,12 +11,14 @@ import { canConnect } from "../auth/agents.js";
 import { capOfCaller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
+import { ApiError } from "../http/errors.js";
 import {
   assistantPrivateRecordPage,
   authorizePage,
   mintHostedAiJobCaller,
   readProjectsForPages,
 } from "../page-reads/index.js";
+import { resolveByokRoute } from "./byok.js";
 
 export function roleRequestsOn(flags: RuntimeFlags) {
   return (
@@ -38,8 +40,7 @@ export function roleSource(epoch: number, page: string, namespace: string) {
   return `a:${JSON.stringify([epoch, page, namespace])}`;
 }
 export async function activeRoleSource(env: Env, userId: string, key: string) {
-  if (!key.startsWith("a:") || !env.ASSISTANT_AGENT || !env.AI?.run)
-    return false;
+  if (!key.startsWith("a:") || !env.ASSISTANT_AGENT) return false;
   let value: unknown;
   try {
     value = JSON.parse(key.slice(2));
@@ -54,12 +55,21 @@ export async function activeRoleSource(env: Env, userId: string, key: string) {
     auth?.caller.kind !== "user" ||
     auth.sessionEpoch !== epoch ||
     !canConnect(auth.user) ||
-    capOfCaller(auth.caller) !== null ||
-    !roleRequestsOn(
-      await runtimeFlags(env, auth.user, undefined, { allowStale: false }),
-    )
+    capOfCaller(auth.caller) !== null
   )
     return false;
+  const flags = await runtimeFlags(env, auth.user, undefined, {
+    allowStale: false,
+  });
+  if (!roleRequestsOn(flags)) return false;
+  let byokRoute: Awaited<ReturnType<typeof resolveByokRoute>>;
+  try {
+    byokRoute = await resolveByokRoute(env, flags);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "plan_read_only") return false;
+    throw err;
+  }
+  if (!env.AI?.run && !byokRoute) return false;
   const proof = await authorizePage(env, auth.caller, page, "view").catch(
     () => null,
   );

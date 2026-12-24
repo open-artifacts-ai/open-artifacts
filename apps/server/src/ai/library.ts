@@ -14,6 +14,7 @@ import {
 } from "@oa/shared";
 import { deriveKey } from "../auth/keys.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import {
   authorizePage,
@@ -25,6 +26,7 @@ import {
 import { getSummary, publish } from "../services/artifacts.js";
 import { docsCreationEnabled } from "../services/docs-available.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
+import { resolveByokRoute } from "./byok.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import { hostedAiAgentAttr } from "./identity.js";
 import { draftFiles, type LibraryDraftBody } from "./library-preview.js";
@@ -55,8 +57,22 @@ function requireEligible(env: Env, user: Member) {
 /** Whether this install can run a turn at all, and which pages it can make. */
 export async function libraryAvailability({ env, user, exec }: Args) {
   requireEligible(env, user);
+  const flags = await runtimeFlags(env, user, exec, { allowStale: false });
+  let byokBlocked = false;
+  let hasByok = false;
+  try {
+    hasByok = (await resolveByokRoute(env, flags)) !== null;
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "plan_read_only") {
+      byokBlocked = true;
+    } else {
+      throw err;
+    }
+  }
+  const available =
+    !byokBlocked && (typeof env.AI?.run === "function" || hasByok);
   return {
-    available: typeof env.AI?.run === "function",
+    available,
     docs: await docsCreationEnabled(env, user, exec),
     slides: true,
   };

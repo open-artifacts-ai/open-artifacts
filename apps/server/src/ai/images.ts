@@ -35,7 +35,10 @@ export class TurnImages {
   private count = 0;
   private total = 0;
   private pending: AiUserPart[] = [];
-  constructor(private readonly model: string) {}
+  constructor(
+    private readonly model: string,
+    private readonly visionOverride?: boolean,
+  ) {}
 
   async attach(
     source: string,
@@ -54,8 +57,11 @@ export class TurnImages {
     });
     const stream = typeof input === "function" ? undefined : input;
     try {
-      if (!isModel(this.model) || !models[this.model].vision)
-        return skip("This model cannot view images.");
+      const canView =
+        this.visionOverride !== undefined
+          ? this.visionOverride
+          : isModel(this.model) && models[this.model].vision;
+      if (!canView) return skip("This model cannot view images.");
       if (this.count >= MAX_IMAGES)
         return skip("Four-image turn limit reached.");
       if (

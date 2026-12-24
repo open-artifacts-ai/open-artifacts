@@ -1,4 +1,5 @@
 import {
+  type ByokProvider,
   HOSTED_AI_DEFAULT_MODEL,
   HOSTED_AI_DEFAULT_REASONING_EFFORT,
   type HostedAiTokenUsage,
@@ -6,6 +7,7 @@ import {
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
+import type { ByokErrorKind } from "./byok-endpoint.js";
 
 export type AiRole = "system" | "user" | "assistant" | "tool";
 
@@ -52,6 +54,15 @@ export type AiToolDefinition = {
   };
 };
 
+export type ByokRouteMeta = {
+  payer: "byok";
+  provider: ByokProvider;
+  endpoint: string;
+  model: string;
+  revision: number;
+  fallbackToOaCredits: boolean;
+};
+
 export type WorkersAiChatInput = {
   messages: AiMessage[];
   tools?: AiToolDefinition[];
@@ -61,6 +72,10 @@ export type WorkersAiChatInput = {
   /** Opaque and the same for every step of a turn, so a provider can route the
    * turn to the replica that holds its prompt prefix. Never identifies anyone. */
   sessionAffinity?: string;
+  /** Server-internal BYOK routing metadata (never contains the raw key). */
+  byok?: ByokRouteMeta;
+  /** Invoking user ID for live membership recheck immediately before a BYOK step. */
+  userId?: string;
 };
 
 export type WorkersAiChatResult = {
@@ -74,6 +89,18 @@ export type WorkersAiChatResult = {
   /** Preserve evidence of a call even when its payload cannot be forwarded. */
   rejectedToolCall?: true;
 };
+
+export type StepFailure = {
+  ok: false;
+  error: {
+    kind: ByokErrorKind;
+    status?: number;
+    message: string;
+    canFallback: boolean;
+  };
+};
+
+export type StepOutcome = (WorkersAiChatResult & { ok?: true }) | StepFailure;
 
 type WorkersAiRunner = {
   run(

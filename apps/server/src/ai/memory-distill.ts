@@ -17,8 +17,9 @@ import {
 import { z } from "zod";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
-import { logWarn } from "../log.js";
+import { logInfo, logWarn } from "../log.js";
 import { mayCreateMemory } from "../page-reads/index.js";
 import {
   pendingMemoryProposals,
@@ -26,6 +27,13 @@ import {
 } from "../services/memory-proposals.js";
 import { getUser } from "../services/users.js";
 import { wrapUntrustedContent } from "../util/untrusted.js";
+import { endTurn, type TurnAdmission } from "./admission.js";
+import { admitByokTurn, byokModelLimits, resolveByokRoute } from "./byok.js";
+import {
+  byokErrorCanFallback,
+  byokErrorToApiError,
+  unwrapByokError,
+} from "./byok-endpoint.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
 import {
   createDefaultCreditsMeter,
@@ -33,6 +41,8 @@ import {
   isHostedInstall,
 } from "./loop.js";
 import { getHostedAiMeter, type HostedAiMeter } from "./meter-types.js";
+import { generateStep } from "./provider.js";
+import { accountTurn, UNPRICED } from "./turn-accounting.js";
 import { type AiMessage, invokeWorkersAiChat } from "./workers-ai.js";
 
 /** Output tokens: 15 short memories as JSON, and the model's reasoning. */
@@ -172,7 +182,10 @@ export async function distillMemoryProposals(opts: {
     throw new ApiError("forbidden", "Only team members can use @Assistant.");
   // Before any credit is spent: staging refuses the same callers.
   mayCreateMemory(user);
-  if (typeof env.AI?.run !== "function")
+  const flags = await runtimeFlags(env, user, undefined, { allowStale: false });
+  const byokRoute = await resolveByokRoute(env, flags, now());
+  const oaAvailable = typeof env.AI?.run === "function";
+  if (!byokRoute && !oaAvailable)
     throw new ApiError(
       "ai_unavailable",
       "@Assistant is currently unavailable here.",
@@ -205,21 +218,34 @@ export async function distillMemoryProposals(opts: {
     { role: "system", content: SYSTEM },
     { role: "user", content: promptOf(packet) },
   ];
-  const model = HOSTED_AI_DEFAULT_MODEL;
+  const hosted = isHostedInstall(env);
   const turnId = newId();
+  let model = byokRoute ? byokRoute.model : HOSTED_AI_DEFAULT_MODEL;
+  let byokAdmission: TurnAdmission | null = null;
   let meter: HostedAiMeter | null = null;
   let reservationId = "";
-  if (isHostedInstall(env)) {
-    meter =
+  const endByokAdmission = async () => {
+    if (!byokAdmission) return;
+    const id = byokAdmission.id;
+    byokAdmission = null;
+    await endTurn(env, id, now()).catch((err) =>
+      logWarn("memory_distill_admission_end_failed", err),
+    );
+  };
+  const reserveOa = async (): Promise<{
+    meter: HostedAiMeter;
+    reservationId: string;
+  }> => {
+    const resolved =
       opts.meter !== undefined
         ? opts.meter
         : (getHostedAiMeter() ?? createDefaultCreditsMeter(env, now));
-    if (!meter)
+    if (!resolved)
       throw new ApiError("ai_unavailable", "AI credits are not set up here.");
     const chars = messages.reduce((n, m) => n + String(m.content).length, 0);
-    const reserved = await meter.reserveTurn({
+    const reserved = await resolved.reserveTurn({
       userId: user.id,
-      model,
+      model: HOSTED_AI_DEFAULT_MODEL,
       turnId,
       estimatedMaxTokens: Math.ceil(chars / 3) + MAX_OUTPUT_TOKENS,
       entryPoint: "memory_distill",
@@ -235,27 +261,107 @@ export async function distillMemoryProposals(opts: {
             ? "Not enough AI credits for this request."
             : "AI credits are temporarily unavailable."),
       );
-    reservationId = reserved.reservationId;
-  }
+    return { meter: resolved, reservationId: reserved.reservationId };
+  };
 
   let content: string;
   let usage: HostedAiTokenUsage;
+  let fellBackFromByok: {
+    provider: string;
+    revision: number;
+    errorKind: string;
+    status?: number;
+  } | null = null;
   try {
-    ({ content, usage } = await invokeWorkersAiChat(env, {
-      messages,
-      model,
-      maxTokens: MAX_OUTPUT_TOKENS,
-    }));
-  } catch (e) {
-    await meter
-      ?.releaseTurn({
-        reservationId,
+    if (byokRoute) {
+      byokAdmission = await admitByokTurn(env, {
         userId: user.id,
-        turnId,
-        reason: "model_error",
-      })
-      .catch((err) => logWarn("memory_distill_release_failed", err));
-    throw e;
+        now: now(),
+        ttlMs: RESERVE_MS,
+      });
+      try {
+        const limits = byokModelLimits(byokRoute);
+        ({ content, usage } = await generateStep(env, {
+          messages,
+          model: byokRoute.model,
+          maxTokens: Math.min(MAX_OUTPUT_TOKENS, limits.outputTokens),
+          byok: byokRoute,
+          userId: user.id,
+        }));
+        logInfo("byok_turn_usage", {
+          provider: byokRoute.provider,
+          model: byokRoute.model,
+          revision: byokRoute.revision,
+          entryPoint: "memory_distill",
+          payer: "byok",
+          steps: 1,
+          stoppedReason: "completed",
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens,
+          outputTokens: usage.outputTokens,
+          workTokens: accountTurn(usage, UNPRICED).workTokens,
+        });
+      } catch (e) {
+        const mapped = unwrapByokError(e);
+        if (!mapped) throw e;
+        if (
+          byokRoute.fallbackToOaCredits &&
+          byokErrorCanFallback(mapped) &&
+          hosted &&
+          oaAvailable
+        ) {
+          await endByokAdmission();
+          fellBackFromByok = {
+            provider: byokRoute.provider,
+            revision: byokRoute.revision,
+            errorKind: mapped.kind,
+            ...(mapped.status !== undefined ? { status: mapped.status } : {}),
+          };
+          model = HOSTED_AI_DEFAULT_MODEL;
+          ({ meter, reservationId } = await reserveOa());
+          try {
+            ({ content, usage } = await invokeWorkersAiChat(env, {
+              messages,
+              model,
+              maxTokens: MAX_OUTPUT_TOKENS,
+            }));
+          } catch (oaErr) {
+            await meter
+              .releaseTurn({
+                reservationId,
+                userId: user.id,
+                turnId,
+                reason: "model_error",
+              })
+              .catch((err) => logWarn("memory_distill_release_failed", err));
+            throw oaErr;
+          }
+        } else {
+          throw byokErrorToApiError(mapped);
+        }
+      }
+    } else {
+      if (hosted) ({ meter, reservationId } = await reserveOa());
+      try {
+        ({ content, usage } = await invokeWorkersAiChat(env, {
+          messages,
+          model,
+          maxTokens: MAX_OUTPUT_TOKENS,
+        }));
+      } catch (e) {
+        await meter
+          ?.releaseTurn({
+            reservationId,
+            userId: user.id,
+            turnId,
+            reason: "model_error",
+          })
+          .catch((err) => logWarn("memory_distill_release_failed", err));
+        throw e;
+      }
+    }
+  } finally {
+    await endByokAdmission();
   }
   await meter?.settleTurn({
     reservationId,
@@ -265,6 +371,19 @@ export async function distillMemoryProposals(opts: {
     usage,
     steps: 1,
     stoppedReason: "completed",
+    ...(fellBackFromByok
+      ? {
+          metadata: {
+            payer: "oa_fallback",
+            byokProvider: fellBackFromByok.provider,
+            byokRevision: fellBackFromByok.revision,
+            byokErrorKind: fellBackFromByok.errorKind,
+            ...(fellBackFromByok.status !== undefined
+              ? { byokStatus: fellBackFromByok.status }
+              : {}),
+          },
+        }
+      : {}),
   });
 
   const drafts = parseDistilled(content, packet).map((d) =>

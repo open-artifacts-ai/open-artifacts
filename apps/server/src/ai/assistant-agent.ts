@@ -40,6 +40,11 @@ import {
   MAX_TOTAL_PEER_TURNS,
 } from "./bus.js";
 import {
+  ByokTransportError,
+  byokErrorCanFallback,
+  unwrapByokError,
+} from "./byok-endpoint.js";
+import {
   catalog,
   catalogFor,
   remoteText,
@@ -70,7 +75,7 @@ import { connectorUrl, guardedFetch } from "./ssrf.js";
 import { connectorInventory, connectorSource } from "./tool-catalog.js";
 import { type LocalEntry, localEntry } from "./tool-routing.js";
 import { searchTools } from "./tool-search.js";
-import type { WorkersAiChatInput } from "./workers-ai.js";
+import type { StepOutcome, WorkersAiChatInput } from "./workers-ai.js";
 
 export type ConnectorAction =
   | { op: "list" }
@@ -309,16 +314,46 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       this.#busy.delete(id);
     }
   }
-  async step(input: WorkersAiChatInput) {
+  async step(input: WorkersAiChatInput): Promise<StepOutcome> {
     try {
       return await generateStep(this.env, input);
     } catch (error) {
+      const byokErr = unwrapByokError(error);
+      if (byokErr) {
+        // Log only provider, kind and HTTP status: never raw body, prompt or key.
+        logWarn("assistant_byok_step_failed", undefined, {
+          provider: input.byok?.provider ?? "unknown",
+          kind: byokErr.kind,
+          ...(byokErr.status !== undefined ? { status: byokErr.status } : {}),
+        });
+        return {
+          ok: false,
+          error: {
+            kind: byokErr.kind,
+            ...(byokErr.status !== undefined ? { status: byokErr.status } : {}),
+            message: byokErr.message,
+            canFallback: byokErrorCanFallback(byokErr),
+          },
+        };
+      }
       // SDK errors can include the full prompt or remote response.
       logWarn(
         "assistant_step_failed",
         error instanceof Error ? error.name : "unknown",
       );
-      return null;
+      const fallbackErr = new ByokTransportError(
+        "provider_error",
+        undefined,
+        "The assistant could not complete this request.",
+      );
+      return {
+        ok: false,
+        error: {
+          kind: fallbackErr.kind,
+          message: fallbackErr.message,
+          canFallback: false,
+        },
+      };
     }
   }
   async report(update: HostedAiStatusUpdate) {
