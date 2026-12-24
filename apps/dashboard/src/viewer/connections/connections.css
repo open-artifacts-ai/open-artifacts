@@ -1,0 +1,551 @@
+/* #5718 Slice 2: Page connections panel, entity timeline, and folder/channel rules.
+ * Ported directly from Design of Record HRRUvvZTtdwpvWxs (reviewed_opt_in).
+ * Mobile hit targets expand transparently via ::after rather than visible min-height.
+ */
+
+.oa-conn {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  color: var(--oa-text);
+  background: var(--oa-surface);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.oa-conn-grabber {
+  display: block;
+  flex: none;
+  width: 36px;
+  height: 4px;
+  margin: 7px auto 0;
+  border-radius: 5px;
+  background: var(--oa-border);
+}
+
+.oa-conn-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 14px;
+  background: var(--oa-surface);
+  border-bottom: 1px solid var(--oa-divider);
+}
+
+.oa-conn-head-l {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oa-conn-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  color: var(--oa-text);
+}
+
+.oa-conn-body {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.oa-conn-section {
+  padding: 16px;
+  border-bottom: 1px solid var(--oa-divider);
+}
+
+.oa-conn-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oa-conn-section h2 {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  color: var(--oa-text);
+}
+
+.oa-conn-section h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.oa-conn-section p {
+  margin: 5px 0 10px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-conn-small {
+  display: block;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-conn-success {
+  color: var(--oa-success-fg);
+}
+
+.oa-conn-error {
+  color: var(--oa-danger);
+}
+
+.oa-conn-ai-divider {
+  border-top: 1px solid var(--oa-divider);
+  padding-top: 12px;
+  margin-top: 10px;
+}
+
+.oa-conn-flex {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oa-conn-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 11px 0;
+}
+
+.oa-conn-tag {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  border-radius: 16px;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.oa-conn-tag-label,
+.oa-conn-tag-remove {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 24px;
+  height: auto;
+  border: 0;
+  background: none;
+  color: var(--oa-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.oa-conn-tag-label:disabled,
+.oa-conn-tag-remove:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.oa-conn-tag-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.oa-conn-tag-label:hover:not(:disabled),
+.oa-conn-tag-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--oa-text) 6%, transparent);
+}
+
+.oa-conn-tag-static {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--oa-text);
+}
+
+.oa-conn-tag-remove {
+  padding-left: 0;
+  padding-right: 6px;
+  color: var(--oa-text-muted);
+}
+
+.oa-conn-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  height: auto;
+  border-radius: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font: inherit;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.oa-conn-ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.oa-conn-ai-actions .oa-conn-btn {
+  font-size: 12px;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+
+.oa-conn-btn:hover:not(:disabled) {
+  border-color: var(--oa-border-strong);
+  background: var(--oa-surface-2);
+}
+
+.oa-conn-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.oa-conn-btn:focus-visible,
+.oa-conn-tag-label:focus-visible,
+.oa-conn-tag-remove:focus-visible,
+.oa-conn-item:focus-visible,
+.oa-conn-switch:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.oa-conn-btn-primary {
+  background: #2350d0;
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.oa-conn-btn-primary:hover:not(:disabled) {
+  background: #1d45b8;
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.oa-conn-btn-bare {
+  background: none;
+  border-color: transparent;
+  padding-inline: 5px;
+  color: var(--oa-text-muted);
+}
+
+.oa-conn-btn-bare:hover:not(:disabled) {
+  background: var(--oa-surface-2);
+  border-color: transparent;
+  color: var(--oa-text);
+}
+
+.oa-conn-ai-actions .oa-conn-btn-bare {
+  padding-inline: 5px;
+}
+
+.oa-conn-btn-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.oa-conn-btn-on {
+  color: var(--oa-accent-fg);
+  border-color: transparent;
+  background: var(--oa-accent-soft);
+}
+
+.oa-conn-item-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.oa-conn-unlink {
+  position: relative;
+  flex: none;
+  margin-right: -2px;
+}
+
+.oa-conn-item {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 4px;
+  color: var(--oa-text);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.oa-conn-item:hover {
+  background: var(--oa-surface-2);
+}
+
+.oa-conn-item-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.oa-conn-item-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--oa-text);
+}
+
+.oa-conn-item-sub {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--oa-text-muted);
+}
+
+.oa-conn-item-chevron {
+  flex: none;
+  color: var(--oa-text-muted);
+}
+
+.oa-conn-glyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 7px;
+  background: var(--oa-surface-2);
+  color: var(--oa-text-muted);
+}
+
+.oa-conn-note {
+  padding: 12px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  border-radius: 9px;
+  margin: 12px 0 0;
+}
+
+.oa-conn-note h3 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.oa-conn-note p {
+  margin: 5px 0 10px;
+}
+
+.oa-conn-collision {
+  margin: 8px 0 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-conn-collision-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.oa-conn-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: none;
+  border: 0;
+  border-radius: 20px;
+  min-width: 32px;
+  width: 32px;
+  height: 18px;
+  padding: 3px;
+  background: #818999;
+  cursor: pointer;
+}
+
+.oa-conn-switch::before {
+  content: "";
+  border-radius: 50%;
+  background: #ffffff;
+  width: 12px;
+  height: 12px;
+}
+
+.oa-conn-switch[aria-checked="true"] {
+  justify-content: flex-end;
+  background: #2350d0;
+}
+
+.oa-conn-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.oa-conn-busy {
+  height: 3px;
+  background: var(--oa-accent);
+  border-radius: 2px;
+  margin: 10px 0;
+}
+
+.oa-conn-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 10px;
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+}
+
+.oa-conn-input,
+.oa-conn-select {
+  height: 30px;
+  width: 100%;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.oa-conn-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 6px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+/* Active tint on the TopNavV2 connections entry button (matches HRRUvvZTtdwpvWxs). */
+button.vbtn[data-connections-btn][aria-expanded="true"],
+.oa-viewer button.vbtn[data-connections-btn][aria-expanded="true"] {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border-color: transparent;
+}
+
+button.vbtn[data-connections-btn][aria-expanded="true"]:hover,
+.oa-viewer button.vbtn[data-connections-btn][aria-expanded="true"]:hover {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border-color: transparent;
+}
+
+/* Standalone /entities/:id route shell. */
+.oa-entity-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+.oa-entity-page-card {
+  border: 1px solid var(--oa-divider);
+  border-radius: 10px;
+  background: var(--oa-surface);
+  overflow: hidden;
+}
+
+/* Mobile rounded bottom sheet matching HRRUvvZTtdwpvWxs v1 (inset below viewer toolbar). */
+@media (max-width: 600px) {
+  aside[data-conn-sheet] {
+    position: absolute;
+    top: 32px;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    border-radius: 14px 14px 0 0;
+    border: 0;
+    box-shadow: 0 -4px 24px rgb(0 0 0 / 0.16);
+    background: var(--oa-surface);
+    z-index: 30;
+    overflow: hidden;
+  }
+
+  aside[data-conn-sheet] .oa-conn {
+    border-radius: 14px 14px 0 0;
+  }
+
+  aside[data-conn-sheet] .oa-conn-head {
+    padding-top: 8px;
+    padding-bottom: 10px;
+  }
+
+  .oa-conn-section {
+    padding-block: 18px;
+  }
+
+  .oa-conn-flex,
+  .oa-conn-tags {
+    row-gap: 12px;
+  }
+
+  .oa-conn-tags {
+    margin-block: 14px;
+  }
+
+  .oa-conn-tag {
+    overflow: visible;
+  }
+
+  .oa-conn-tag-remove {
+    min-width: 28px;
+  }
+
+  /* Transparent 44px touch targets (visible faces remain compact 24-28px). */
+  .oa-conn-btn::after,
+  .oa-conn-tag-label::after,
+  .oa-conn-tag-remove::after,
+  .oa-conn-switch::after {
+    content: "";
+    position: absolute;
+    inset: 50% 0 auto;
+    height: 44px;
+    transform: translateY(-50%);
+  }
+}
