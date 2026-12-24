@@ -130,7 +130,7 @@ export async function scanMemoriesWithReport(
   let rules: RawRule[] = [];
   if (!transcriptsOnly) {
     const here = workspace ? findRepo(workspace)?.project : undefined;
-    rules = ruleFiles(home, workspace).map((file) => ({
+    rules = ruleFiles(home, workspace, selectedHarnesses).map((file) => ({
       text: file.text,
       ...(file.inWorkspace && here ? { project: here } : {}),
     }));

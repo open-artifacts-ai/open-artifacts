@@ -109,9 +109,35 @@ async function readReceiptRow(
     .first<ReceiptRow>();
 }
 
+const UNCERTAIN_MESSAGE =
+  "The outcome of this import could not be confirmed. Check Memory before starting a new one.";
+
+const isStalePending = (row: ReceiptRow, nowMs: number) =>
+  row.status === "pending" && row.updatedAt + RESERVE_MS <= nowMs;
+
+async function markStalePendingUnknown(
+  env: Env,
+  ownerId: string,
+  receiptId: string,
+  nowMs: number,
+): Promise<void> {
+  await env.DB.prepare(
+    `update memory_distill_receipts
+        set status = 'unknown',
+            error_code = coalesce(error_code, 'internal'),
+            error_message = coalesce(error_message, ?4),
+            updated_at = ?5
+      where owner_id = ?1 and receipt_id = ?2 and status = 'pending' and updated_at <= ?3`,
+  )
+    .bind(ownerId, receiptId, nowMs - RESERVE_MS, UNCERTAIN_MESSAGE, nowMs)
+    .run()
+    .catch((err) => logWarn("memory_distill_receipt_stale_update_failed", err));
+}
+
 /**
  * Returns the caller's own distill receipt (status, token usage, staged IDs/counts).
  * Never returns transcripts or excerpts. Returns null when missing, expired, or another user's.
+ * Stale `pending` receipts past RESERVE_MS are reported as `unknown` (never re-invoked).
  */
 export async function getMemoryDistillReceipt(
   env: Env,
@@ -119,8 +145,23 @@ export async function getMemoryDistillReceipt(
   receiptId: string,
   now = Date.now,
 ): Promise<MemoryDistillReceipt | null> {
+  const nowMs = now();
   const row = await readReceiptRow(env, ownerId, receiptId);
-  if (!row || row.expiresAt <= now()) return null;
+  if (!row || row.expiresAt <= nowMs) return null;
+  if (isStalePending(row, nowMs)) {
+    await markStalePendingUnknown(env, ownerId, receiptId, nowMs);
+    return {
+      receiptId: row.receiptId,
+      status: "unknown",
+      errorCode: row.errorCode ?? "internal",
+      errorMessage: row.errorMessage ?? UNCERTAIN_MESSAGE,
+      ...(row.inputTokens !== null ? { inputTokens: row.inputTokens } : {}),
+      ...(row.outputTokens !== null ? { outputTokens: row.outputTokens } : {}),
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(nowMs),
+      expiresAt: iso(row.expiresAt),
+    };
+  }
   return {
     receiptId: row.receiptId,
     status: row.status,
@@ -284,59 +325,87 @@ export async function distillMemoryProposals(opts: {
     }),
   );
   const claimedAt = now();
-  const claim = await env.DB.prepare(
-    `insert or ignore into memory_distill_receipts
-       (owner_id, receipt_id, payload_hash, status, created_at, updated_at, expires_at)
-     values (?1, ?2, ?3, 'pending', ?4, ?4, ?5)`,
-  )
-    .bind(
-      user.id,
-      receiptId,
-      payloadHash,
-      claimedAt,
-      claimedAt + RECEIPT_TTL_MS,
+  let claimed = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // Allow reuse once a previous receipt for this (owner_id, receipt_id) has expired.
+    await env.DB.prepare(
+      `delete from memory_distill_receipts
+        where owner_id = ?1 and receipt_id = ?2 and expires_at <= ?3`,
     )
-    .run();
-  if ((claim.meta?.changes ?? 0) === 0) {
+      .bind(user.id, receiptId, claimedAt)
+      .run();
+    const claim = await env.DB.prepare(
+      `insert or ignore into memory_distill_receipts
+         (owner_id, receipt_id, payload_hash, status, created_at, updated_at, expires_at)
+       values (?1, ?2, ?3, 'pending', ?4, ?4, ?5)`,
+    )
+      .bind(
+        user.id,
+        receiptId,
+        payloadHash,
+        claimedAt,
+        claimedAt + RECEIPT_TTL_MS,
+      )
+      .run();
+    if ((claim.meta?.changes ?? 0) > 0) {
+      claimed = true;
+      break;
+    }
     const existing = await readReceiptRow(env, user.id, receiptId);
-    if (existing) {
-      if (existing.payloadHash !== payloadHash) {
-        throw new ApiError(
-          "conflict",
-          "This receipt key was already used with a different import packet.",
-          { reason: "idempotency_conflict", receiptId },
-        );
-      }
-      if (existing.status === "completed" && existing.resultJson) {
-        const saved = JSON.parse(
-          existing.resultJson,
-        ) as StageMemoryProposalsOutput;
-        return { ...saved, receiptId, replayed: true };
-      }
-      if (existing.status === "pending") {
-        throw new ApiError(
-          "conflict",
-          "This import is already running. Check Memory for the result.",
-          { reason: "receipt_in_flight", receiptId },
-        );
-      }
-      if (existing.status === "unknown") {
-        throw new ApiError(
-          "conflict",
-          "The outcome of this import could not be confirmed. Check Memory before starting a new one.",
-          { reason: "receipt_uncertain", receiptId },
-        );
-      }
+    // Row disappeared (dropped or expired concurrently); retry claim.
+    if (!existing || existing.expiresAt <= claimedAt) continue;
+    if (existing.payloadHash !== payloadHash) {
       throw new ApiError(
-        (existing.errorCode as ErrorCode | null) ?? "ai_unavailable",
-        existing.errorMessage ??
-          "@Assistant could not draft memories from this. Try again.",
-        { reason: "receipt_failed", receiptId },
+        "conflict",
+        "This receipt key was already used with a different import packet.",
+        { reason: "idempotency_conflict", receiptId },
       );
     }
+    if (existing.status === "completed" && existing.resultJson) {
+      const saved = JSON.parse(
+        existing.resultJson,
+      ) as StageMemoryProposalsOutput;
+      return { ...saved, receiptId, replayed: true };
+    }
+    if (isStalePending(existing, claimedAt)) {
+      await markStalePendingUnknown(env, user.id, receiptId, claimedAt);
+      throw new ApiError("conflict", UNCERTAIN_MESSAGE, {
+        reason: "receipt_uncertain",
+        receiptId,
+      });
+    }
+    if (existing.status === "pending") {
+      throw new ApiError(
+        "conflict",
+        "This import is already running. Check Memory for the result.",
+        { reason: "receipt_in_flight", receiptId },
+      );
+    }
+    if (existing.status === "unknown") {
+      throw new ApiError("conflict", UNCERTAIN_MESSAGE, {
+        reason: "receipt_uncertain",
+        receiptId,
+      });
+    }
+    throw new ApiError(
+      (existing.errorCode as ErrorCode | null) ?? "ai_unavailable",
+      existing.errorMessage ??
+        "@Assistant could not draft memories from this. Try again.",
+      { reason: "receipt_failed", receiptId },
+    );
+  }
+  if (!claimed) {
+    throw new ApiError(
+      "conflict",
+      "This import is already running. Check Memory for the result.",
+      { reason: "receipt_in_flight", receiptId },
+    );
   }
 
+  let receiptFinalized = false;
+  let lastUsage: HostedAiTokenUsage | null = null;
   const dropPendingReceipt = async () => {
+    receiptFinalized = true;
     await env.DB.prepare(
       `delete from memory_distill_receipts
         where owner_id = ?1 and receipt_id = ?2 and status = 'pending'`,
@@ -355,6 +424,7 @@ export async function distillMemoryProposals(opts: {
       outputTokens?: number | null;
     } = {},
   ) => {
+    receiptFinalized = true;
     await env.DB.prepare(
       `update memory_distill_receipts
           set status = ?3,
@@ -614,6 +684,7 @@ export async function distillMemoryProposals(opts: {
       await endByokAdmission();
     }
 
+    lastUsage = usage;
     await meter?.settleTurn({
       reservationId,
       userId: user.id,
@@ -699,20 +770,30 @@ export async function distillMemoryProposals(opts: {
     });
     return out;
   } catch (err) {
-    // If an unexpected failure occurred after provider acceptance/settlement,
-    // keep the receipt marked 'unknown' so a replay never silently double-charges.
-    if (providerInvoked && !settled) {
-      await markReceipt("unknown", {
-        errorCode: err instanceof ApiError ? err.code : "internal",
-        errorMessage:
-          "The outcome of this import could not be confirmed. Check Memory before retrying.",
-      });
-    } else if (settled && !(err instanceof ApiError)) {
-      await markReceipt("unknown", {
-        errorCode: "internal",
-        errorMessage:
-          "The import finished, but staging could not be confirmed. Check Memory before retrying.",
-      });
+    if (!receiptFinalized) {
+      if (!providerInvoked) {
+        // Pre-provider refusal/error (e.g., admitByokTurn, rate limit, reserve):
+        // release the pending claim so retries are never wedged.
+        await dropPendingReceipt();
+      } else if (!settled) {
+        // Provider was invoked but settlement did not complete: mark unknown so
+        // retries never silently double-charge.
+        await markReceipt("unknown", {
+          errorCode: err instanceof ApiError ? err.code : "internal",
+          errorMessage: UNCERTAIN_MESSAGE,
+        });
+      } else {
+        // Settlement completed; record actual token usage and avoid wedging pending.
+        await markReceipt(err instanceof ApiError ? "failed" : "unknown", {
+          errorCode: err instanceof ApiError ? err.code : "internal",
+          errorMessage:
+            err instanceof ApiError
+              ? err.message
+              : "The import finished, but staging could not be confirmed. Check Memory before retrying.",
+          inputTokens: lastUsage?.inputTokens ?? null,
+          outputTokens: lastUsage?.outputTokens ?? null,
+        });
+      }
     }
     throw err;
   }

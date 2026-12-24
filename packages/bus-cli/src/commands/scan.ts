@@ -84,7 +84,9 @@ function memoryLines(report: MemoryScanReport, bus: string): string[] {
       s.status === "unsupported" ||
       s.status === "error",
   );
-  const partial = sources.filter((s) => s.status === "read" && s.partial);
+  const partial = sources.filter(
+    (s) => (s.status === "read" || s.status === "empty") && s.partial,
+  );
   return [
     `Read ${count(provenance.sessions, "session")} since ${packet.since.slice(0, 10)}`,
     ...provenance.harnesses.map(

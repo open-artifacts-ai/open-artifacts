@@ -387,4 +387,112 @@ describe("parseExportZip / parseConversationExportJson (#5643)", () => {
       parseExportZip(zip, { now: NOW, maxEntries: 5 }),
     ).rejects.toMatchObject({ code: "too_many_entries" });
   });
+
+  it("rejects macOS (host OS 19) symlink entries", async () => {
+    const zip = makeZip([
+      {
+        name: "conversations.json",
+        content: "[]",
+        versionMadeBy: (19 << 8) | 20,
+        externalAttr: (0o120777 << 16) >>> 0,
+      },
+    ]);
+    await expect(parseExportZip(zip, { now: NOW })).rejects.toMatchObject({
+      code: "symlink_entry",
+    });
+  });
+
+  it("skips non-Gemini MyActivity.json in multi-service Takeout ZIPs", async () => {
+    const zip = makeZip([
+      {
+        name: "Takeout/My Activity/YouTube/MyActivity.json",
+        content: JSON.stringify([
+          {
+            header: "YouTube",
+            title: "Watched video",
+            time: "2026-12-18T08:00:00Z",
+          },
+        ]),
+      },
+      {
+        name: "Takeout/My Activity/Gemini Apps/MyActivity.json",
+        content: JSON.stringify([
+          {
+            header: "Gemini Apps",
+            title: "Prompted Always use strict TypeScript.",
+            time: "2026-12-18T08:00:00Z",
+          },
+        ]),
+      },
+    ]);
+    const res = await parseExportZip(zip, { now: NOW });
+    expect(res.provider).toBe("gemini");
+    expect(res.stats.entriesRead).toBe(1);
+    expect(res.stats.entriesSkipped).toBe(1);
+    expect(res.packet.signals[0]?.text).toContain(
+      "Always use strict TypeScript",
+    );
+  });
+
+  it("ignores oversized non-conversation chat.html entries", async () => {
+    const bigHtml = "<p>hello</p>".repeat(5000);
+    const zip = makeZip([
+      { name: "chat.html", content: bigHtml },
+      {
+        name: "conversations.json",
+        content: JSON.stringify([
+          {
+            uuid: "c-1",
+            chat_messages: [
+              {
+                sender: "human",
+                created_at: "2026-12-15T10:00:00.000Z",
+                text: "Always prefer small diffs.",
+              },
+            ],
+          },
+        ]),
+      },
+    ]);
+    const res = await parseExportZip(zip, {
+      now: NOW,
+      maxEntryBytes: 1024,
+      maxCompressionRatio: 5,
+    });
+    expect(res.provider).toBe("claude");
+    expect(res.packet.signals[0]?.text).toContain("Always prefer small diffs");
+  });
+
+  it("enforces maxEntryBytes on standalone JSON and ignores braces inside strings during depth scan", () => {
+    expect(() =>
+      parseConversationExportJson("x".repeat(200), { maxEntryBytes: 50 }),
+    ).toThrow(/exceeds 50 bytes/);
+    const ok = parseConversationExportJson(
+      JSON.stringify([
+        {
+          uuid: "c-3",
+          name: "{[".repeat(50),
+          chat_messages: [
+            {
+              sender: "human",
+              created_at: "2026-12-15T10:00:00.000Z",
+              text: "Always format JSON cleanly with braces inside string fields.",
+            },
+          ],
+        },
+      ]),
+      { now: NOW, maxJsonDepth: 16 },
+    );
+    expect(ok.packet.signals).toHaveLength(1);
+  });
+
+  it("rejects ZIP archives with trailing bytes past EOCD comment length", async () => {
+    const zip = makeZip([{ name: "conversations.json", content: "[]" }]);
+    const tampered = new Uint8Array(zip.byteLength + 1);
+    tampered.set(zip, 0);
+    tampered[zip.byteLength] = 0x41;
+    await expect(parseExportZip(tampered, { now: NOW })).rejects.toMatchObject({
+      code: "corrupt_archive",
+    });
+  });
 });

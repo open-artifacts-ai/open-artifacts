@@ -121,9 +121,13 @@ export function findFilesWithStatus(
   let rootReason: string | undefined;
   const walk = (dir: string, depth: number) => {
     const read = entriesWithStatus(dir);
-    if (depth === 0 && read.status !== "ok") {
-      rootStatus = read.status;
-      rootReason = read.reason;
+    if (read.status !== "ok") {
+      if (depth === 0) {
+        rootStatus = read.status;
+        rootReason = read.reason;
+      } else if (read.status === "denied" || read.status === "error") {
+        truncated = true;
+      }
       return;
     }
     // Newest folders carry the latest sessions, and are named by date or time.

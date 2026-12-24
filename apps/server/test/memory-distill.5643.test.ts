@@ -596,4 +596,155 @@ describe("distill (#5643)", () => {
     expect(body.staged).toHaveLength(2);
     expect(body.skipped).toEqual([]);
   });
+
+  it("handles in-flight, uncertain, stale-pending, provider-failed, expired-key, and invalid-key receipt states", async () => {
+    const u = await person();
+    const m = model({ memories: [note("Retry rule")] });
+    const e = envWith(m.AI, HOSTED);
+    const now = Date.now();
+    const payloadHash = await (await import("../src/util/crypto.js")).sha256Hex(
+      JSON.stringify({
+        pasted: false,
+        signals: packet().signals.map((s) => ({
+          kind: s.kind,
+          text: s.text,
+          ...(s.project ? { project: s.project } : {}),
+        })),
+      }),
+    );
+
+    // Invalid Idempotency-Key -> 400 invalid_receipt_id
+    const bad = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": "bad key",
+    });
+    expect(bad.status).toBe(400);
+    expect((await errOf(bad)).details).toEqual({
+      reason: "invalid_receipt_id",
+    });
+
+    // Fresh pending -> 409 receipt_in_flight
+    const inflightKey = `inflight-${newId()}`;
+    await env.DB.prepare(
+      `insert into memory_distill_receipts (owner_id, receipt_id, payload_hash, status, created_at, updated_at, expires_at)
+       values (?, ?, ?, 'pending', ?, ?, ?)`,
+    )
+      .bind(u.userId, inflightKey, payloadHash, now, now, now + 60_000)
+      .run();
+    const inflightRes = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": inflightKey,
+    });
+    expect(inflightRes.status).toBe(409);
+    expect((await errOf(inflightRes)).details).toMatchObject({
+      reason: "receipt_in_flight",
+    });
+
+    // Unknown -> 409 receipt_uncertain
+    const unknownKey = `unknown-${newId()}`;
+    await env.DB.prepare(
+      `insert into memory_distill_receipts (owner_id, receipt_id, payload_hash, status, created_at, updated_at, expires_at)
+       values (?, ?, ?, 'unknown', ?, ?, ?)`,
+    )
+      .bind(u.userId, unknownKey, payloadHash, now, now, now + 60_000)
+      .run();
+    const unknownRes = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": unknownKey,
+    });
+    expect(unknownRes.status).toBe(409);
+    expect((await errOf(unknownRes)).details).toMatchObject({
+      reason: "receipt_uncertain",
+    });
+
+    // Stale pending (> 240s) -> GET reports unknown, POST refuses 409 receipt_uncertain without calling provider
+    const staleKey = `stale-${newId()}`;
+    const staleAt = now - 300_000;
+    await env.DB.prepare(
+      `insert into memory_distill_receipts (owner_id, receipt_id, payload_hash, status, created_at, updated_at, expires_at)
+       values (?, ?, ?, 'pending', ?, ?, ?)`,
+    )
+      .bind(u.userId, staleKey, payloadHash, staleAt, staleAt, now + 60_000)
+      .run();
+    const staleGet = await api(
+      app,
+      R.memoryProposalsDistillReceipt(staleKey),
+      u.cookie,
+      {},
+      e,
+    );
+    expect(staleGet.status).toBe(200);
+    expect(await staleGet.json()).toMatchObject({ status: "unknown" });
+    const stalePost = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": staleKey,
+    });
+    expect(stalePost.status).toBe(409);
+    expect((await errOf(stalePost)).details).toMatchObject({
+      reason: "receipt_uncertain",
+    });
+    expect(m.calls).toEqual([]);
+
+    // Provider error stays 'failed' (NOT overwritten to 'unknown')
+    const failKey = `fail-${newId()}`;
+    const downMeter = meter(true);
+    const downRes = await distill(
+      u.cookie,
+      packet(),
+      envWith(model(new Error("boom")).AI, HOSTED),
+      { "Idempotency-Key": failKey },
+    );
+    expect(downRes.status).toBe(503);
+    expect(downMeter.log).toEqual(["reserve", "release"]);
+    const failGet = await api(
+      app,
+      R.memoryProposalsDistillReceipt(failKey),
+      u.cookie,
+      {},
+      e,
+    );
+    expect(failGet.status).toBe(200);
+    expect(await failGet.json()).toMatchObject({ status: "failed" });
+
+    // Pre-provider refusal (insufficient credits) drops pending row so same key can retry when funded
+    const dropKey = `drop-${newId()}`;
+    meter(false);
+    const noFunds = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": dropKey,
+    });
+    expect(noFunds.status).toBe(402);
+    expect(
+      await api(
+        app,
+        R.memoryProposalsDistillReceipt(dropKey),
+        u.cookie,
+        {},
+        e,
+      ).then((r) => r.status),
+    ).toBe(404);
+    meter(true);
+    const funded = await distill(u.cookie, packet(), e, {
+      "Idempotency-Key": dropKey,
+    });
+    expect(funded.status).toBe(201);
+
+    // Expired receipt key can be reused cleanly (runs a fresh call and stages).
+    const expiredKey = `expired-${newId()}`;
+    await env.DB.prepare(
+      `insert into memory_distill_receipts (owner_id, receipt_id, payload_hash, status, created_at, updated_at, expires_at)
+       values (?, ?, ?, 'failed', ?, ?, ?)`,
+    )
+      .bind(
+        u.userId,
+        expiredKey,
+        payloadHash,
+        now - 10_000,
+        now - 10_000,
+        now - 1,
+      )
+      .run();
+    const reused = await distill(
+      u.cookie,
+      packet(),
+      envWith(model({ memories: [note("Fresh after expiry")] }).AI, HOSTED),
+      { "Idempotency-Key": expiredKey },
+    );
+    expect(reused.status).toBe(201);
+  });
 });

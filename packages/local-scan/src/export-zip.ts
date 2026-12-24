@@ -133,7 +133,12 @@ type ZipEntry = {
 function findEocd(view: DataView, len: number): number {
   const minOffset = Math.max(0, len - 65535 - 22);
   for (let i = len - 22; i >= minOffset; i--) {
-    if (view.getUint32(i, true) === EOCD_SIG) return i;
+    if (
+      view.getUint32(i, true) === EOCD_SIG &&
+      i + 22 + view.getUint16(i + 20, true) === len
+    ) {
+      return i;
+    }
   }
   throw new ExportArchiveError(
     "corrupt_archive",
@@ -213,8 +218,9 @@ function readCentralDirectory(
         `Refused unsafe archive path: ${name.slice(0, 120)}`,
       );
     }
+    const hostOs = versionMadeBy >>> 8;
     const unixType =
-      (versionMadeBy >>> 8 === 3 ? externalAttr >>> 16 : 0) & S_IFMT;
+      (hostOs === 3 || hostOs === 19 ? externalAttr >>> 16 : 0) & S_IFMT;
     const isSymlink = unixType === S_IFLNK;
     if (isSymlink) {
       throw new ExportArchiveError(
@@ -235,21 +241,24 @@ function readCentralDirectory(
         `Nested archives are not supported: ${baseName(name)}`,
       );
     }
-    if (!isDir && uncompressedSize > limits.maxEntryBytes) {
-      throw new ExportArchiveError(
-        "entry_too_large",
-        `Entry ${baseName(name)} exceeds ${limits.maxEntryBytes} bytes.`,
-      );
-    }
-    if (
-      !isDir &&
-      uncompressedSize >
+    // Enforce entry expansion/ratio limits only on conversation JSON entries
+    // we will actually extract (real ChatGPT exports often include huge chat.html).
+    if (!isDir && CONVERSATION_JSON_RE.test(name)) {
+      if (uncompressedSize > limits.maxEntryBytes) {
+        throw new ExportArchiveError(
+          "entry_too_large",
+          `Entry ${baseName(name)} exceeds ${limits.maxEntryBytes} bytes.`,
+        );
+      }
+      if (
+        uncompressedSize >
         Math.max(compressedSize, 1024) * limits.maxCompressionRatio
-    ) {
-      throw new ExportArchiveError(
-        "compression_ratio",
-        `Entry ${baseName(name)} exceeds compression ratio guard.`,
-      );
+      ) {
+        throw new ExportArchiveError(
+          "compression_ratio",
+          `Entry ${baseName(name)} exceeds compression ratio guard.`,
+        );
+      }
     }
     entries.push({
       name,
@@ -424,7 +433,42 @@ const asObj = (v: unknown): JsonObj | undefined =>
 const asStr = (v: unknown): string | undefined =>
   typeof v === "string" ? v : undefined;
 
+function checkJsonDepthPreScan(text: string, maxDepth: number): void {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === 92 /* \ */) {
+        escaped = true;
+      } else if (ch === 34 /* " */) {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === 34 /* " */) {
+      inString = true;
+    } else if (ch === 123 /* { */ || ch === 91 /* [ */) {
+      depth++;
+      if (depth > maxDepth) {
+        throw new ExportArchiveError(
+          "json_too_deep",
+          `Export JSON nesting exceeds limit (${maxDepth}).`,
+        );
+      }
+    } else if (ch === 125 /* } */ || ch === 93 /* ] */) {
+      if (depth > 0) depth--;
+    }
+  }
+}
+
 function parseBoundedJson(text: string, maxDepth: number): unknown {
+  // Check nesting depth in a linear scan BEFORE JSON.parse so extreme nesting
+  // cannot blow V8's parser stack.
+  checkJsonDepthPreScan(text, maxDepth);
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -433,24 +477,6 @@ function parseBoundedJson(text: string, maxDepth: number): unknown {
       "invalid_json",
       "Conversation export is not valid JSON.",
     );
-  }
-  // Iterative depth check so deeply nested payloads cannot overflow the stack.
-  const stack: { node: unknown; depth: number }[] = [{ node: value, depth: 0 }];
-  while (stack.length) {
-    const { node, depth } = stack.pop() as { node: unknown; depth: number };
-    if (depth > maxDepth) {
-      throw new ExportArchiveError(
-        "json_too_deep",
-        `Export JSON nesting exceeds limit (${maxDepth}).`,
-      );
-    }
-    if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i++)
-        stack.push({ node: node[i], depth: depth + 1 });
-    } else if (node && typeof node === "object") {
-      for (const v of Object.values(node as JsonObj))
-        stack.push({ node: v, depth: depth + 1 });
-    }
   }
   return value;
 }
@@ -503,11 +529,11 @@ function parseChatGpt(
     // Follow current_node -> parent chain so abandoned/regenerated branches
     // are ignored rather than double-counted.
     let nodes: JsonObj[];
-    if (currentNode && mapping[currentNode]) {
+    if (currentNode && Object.hasOwn(mapping, currentNode)) {
       nodes = [];
       const visited = new Set<string>();
       let cursor: string | undefined = currentNode;
-      while (cursor && !visited.has(cursor)) {
+      while (cursor && !visited.has(cursor) && Object.hasOwn(mapping, cursor)) {
         visited.add(cursor);
         const node = asObj(mapping[cursor]);
         if (!node) break;
@@ -702,8 +728,15 @@ export function parseConversationExportJson(
     maxBytes = 64 * 1024,
     maxSignals = 200,
     maxPerSession = 20,
+    maxEntryBytes = DEFAULTS.maxEntryBytes,
     maxJsonDepth = DEFAULTS.maxJsonDepth,
   } = options;
+  if (new TextEncoder().encode(jsonText).byteLength > maxEntryBytes) {
+    throw new ExportArchiveError(
+      "entry_too_large",
+      `Conversation JSON exceeds ${maxEntryBytes} bytes.`,
+    );
+  }
   const sinceMs = now.getTime() - sinceDays * 86_400_000;
   const parsed = parseBoundedJson(jsonText, maxJsonDepth);
   const { provider, turns, conversations } = detectAndExtract(parsed, sinceMs);
@@ -796,7 +829,23 @@ export async function parseExportZip(
     totalExpanded += raw.byteLength;
     entriesRead++;
     const parsed = parseBoundedJson(utf8.decode(raw), maxJsonDepth);
-    const extracted = detectAndExtract(parsed, sinceMs);
+    let extracted: ReturnType<typeof detectAndExtract>;
+    try {
+      extracted = detectAndExtract(parsed, sinceMs);
+    } catch (err) {
+      // Multi-service Google Takeout ZIPs contain non-Gemini MyActivity.json
+      // files (YouTube, Search, Maps). Skip those instead of failing the import.
+      if (
+        err instanceof ExportArchiveError &&
+        err.code === "unsupported_format" &&
+        /my\s?activity/i.test(baseName(entry.name))
+      ) {
+        entriesRead--;
+        entriesSkipped++;
+        continue;
+      }
+      throw err;
+    }
     provider ??= extracted.provider;
     conversationsParsed += extracted.conversations;
     for (const t of extracted.turns) turns.push(t);

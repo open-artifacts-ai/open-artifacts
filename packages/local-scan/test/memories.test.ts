@@ -534,6 +534,29 @@ describe("scanMemories", () => {
     expect(r.sources.map((s) => s.harness)).toEqual(["codex"]);
   });
 
+  it("filters home rule files by selected harnesses even when transcriptsOnly is false", async () => {
+    const h = home();
+    write(h, {
+      ".codex/AGENTS.md": "- codex-home-rule\n",
+      ".claude/CLAUDE.md": "- claude-home-rule\n",
+      ".claude/projects/p/memory/MEMORY.md": "- claude-memory-rule\n",
+      ".gemini/GEMINI.md": "- gemini-home-rule\n",
+    });
+    const r = await scanMemoriesWithReport({
+      home: h,
+      now: NOW,
+      env: {},
+      harnesses: ["codex"],
+      transcriptsOnly: false,
+    });
+    const all = r.packet.signals.map((s) => s.text).join("\n");
+    expect(all).toContain("codex-home-rule");
+    expect(all).not.toContain("claude-home-rule");
+    expect(all).not.toContain("claude-memory-rule");
+    expect(all).not.toContain("gemini-home-rule");
+    expect(r.stats.ruleFilesRead).toBe(1);
+  });
+
   it("reports SQLITE_BUSY locked OpenCode database explicitly instead of silently empty", async () => {
     const sqlite = await import("node:sqlite").catch(() => undefined);
     if (!sqlite) return;
