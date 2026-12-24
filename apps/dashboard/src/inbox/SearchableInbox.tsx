@@ -76,6 +76,10 @@ import {
 import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import {
+  MemoryProposalInboxCard,
+  useMemoryProposalInboxItem,
+} from "../memory-import/MemoryProposalBanner";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
 import {
@@ -3011,9 +3015,16 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     isTyping ||
     isPlaceholder ||
     (searchQuery.isFetching && !searchQuery.isPending);
+  const memoryProposalItem = useMemoryProposalInboxItem();
   const isBusy = isSearching || searchQuery.isPending || isOutOfRangePage;
   const showSkeleton = isOutOfRangePage || (items.length === 0 && isBusy);
   const hasSettledEmpty = !isBusy && !searchQuery.isError && items.length === 0;
+  const showMemoryBatch =
+    state.scope === "needs_you" &&
+    !historySearch &&
+    (!state.q.trim() || currentPresetId === "approvals") &&
+    memoryProposalItem.active;
+  const memoryBatchCount = showMemoryBatch ? memoryProposalItem.count : 0;
   const canPrev = state.page > 1 && !hasSettledEmpty;
   const canNext = !isOutOfRangePage && total > 0 && data?.hasMore === true;
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
@@ -3029,21 +3040,28 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       data.scope === id &&
       !searchQuery.isPlaceholderData
     )
-      return data.total;
-    return me?.inbox?.needsYou;
+      return data.total + memoryProposalItem.count;
+    return me?.inbox?.needsYou !== undefined
+      ? me.inbox.needsYou + memoryProposalItem.count
+      : memoryProposalItem.count > 0
+        ? memoryProposalItem.count
+        : undefined;
   };
 
   const allPillCount = viewCountFor("needs_you");
 
   const presetCountFor = (presetId: string): number | undefined => {
+    const extra =
+      presetId === "approvals" && !historySearch ? memoryProposalItem.count : 0;
     if (
       currentPresetId === presetId &&
       data &&
       !searchQuery.isPlaceholderData
     ) {
-      return data.total;
+      return data.total + extra;
     }
-    return presetCounts[presetId];
+    const base = presetCounts[presetId];
+    return base !== undefined ? base + extra : extra > 0 ? extra : undefined;
   };
 
   const renderAcOption = (opt: AutocompleteOption) => {
@@ -4520,9 +4538,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 <span>Search unavailable</span>
               ) : hasSettledEmpty ? (
                 <span>
-                  {state.q.trim() || state.scope !== "needs_you"
-                    ? "0 results"
-                    : "0 waiting"}
+                  {showMemoryBatch
+                    ? `${memoryBatchCount} waiting`
+                    : state.q.trim() || state.scope !== "needs_you"
+                      ? "0 results"
+                      : "0 waiting"}
                 </span>
               ) : historySearch ||
                 (state.scope === "updates" && !canPrev && !canNext) ? (
@@ -4530,10 +4550,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   {total} {total === 1 ? "result" : "results"}
                 </span>
               ) : total === 0 ? (
-                <span>0 items</span>
+                <span>{showMemoryBatch ? "1 waiting" : "0 items"}</span>
               ) : (
                 <span>
                   Showing {startIdx}-{endIdx} of {total}
+                  {showMemoryBatch && " · 1 private memory batch"}
                   {state.sort !== "newest" &&
                     ` · sorted by ${sortLabel(state.sort)}`}
                   {splitMeta?.enabled && (
@@ -4735,7 +4756,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             ) : showSkeleton ? (
               <span>{state.group === "page" ? "Page" : "Date"} · All</span>
             ) : hasSettledEmpty ? (
-              <span>Settled</span>
+              showMemoryBatch ? (
+                <span>Private</span>
+              ) : (
+                <span>Settled</span>
+              )
             ) : isSearching && !canPrev && !canNext ? (
               <span className="oa-ib-search-label">Searching…</span>
             ) : state.scope === "updates" && !canPrev && !canNext ? (
@@ -4804,7 +4829,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             </div>
           ) : showSkeleton ? (
             <InboxSkeleton phone={isPhone} />
-          ) : hasSettledEmpty ? (
+          ) : hasSettledEmpty && !showMemoryBatch ? (
             <InboxEmpty
               query={state.q.trim()}
               scope={state.scope}
@@ -4813,6 +4838,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             />
           ) : (
             <>
+              {showMemoryBatch && (
+                <MemoryProposalInboxCard item={memoryProposalItem} />
+              )}
               {state.group === "page"
                 ? renderPageGroups(livePageGroups, listLabel)
                 : liveItems.length > 0 && (

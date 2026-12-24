@@ -105,6 +105,9 @@ importers:
       '@oa/doc-schema':
         specifier: workspace:*
         version: link:../../packages/doc-schema
+      '@oa/local-scan':
+        specifier: workspace:*
+        version: link:../../packages/local-scan
       '@oa/shared':
         specifier: workspace:*
         version: link:../../packages/shared
