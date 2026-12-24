@@ -1,0 +1,566 @@
+import {
+  CONTEXT_BOOTSTRAP_FLAG,
+  type MemoryDistillReceipt,
+  type MemoryProposal,
+  type MemoryProposalsOutput,
+  R,
+} from "@oa/shared";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installHarness, mount, server } from "./harness";
+
+installHarness();
+
+const LONG_BODY = [
+  "Lead with the change someone can use. Put the feature name in the first sentence only if it helps them find it.",
+  "For a new control, name the screen, the action and the result. For a fix, explain which behavior changed and who was affected.",
+  "Before publishing, check the instructions with a member account as well as an owner. Remove internal links and unconfirmed dates.",
+].join("\n\n");
+
+function makeProposal(
+  i: number,
+  overrides: Partial<MemoryProposal> = {},
+): MemoryProposal {
+  const num = i + 1;
+  return {
+    id: `prop-${num}`,
+    batchId: "batch-1",
+    source: "distill",
+    title:
+      i === 0 ? "Write release notes for the reader" : `Standing rule ${num}`,
+    summary: `Summary for standing rule ${num}.`,
+    body: i === 0 ? LONG_BODY : `Full rule body for suggestion ${num}.`,
+    scope: i % 3 === 0 ? "global" : "project",
+    project: i % 3 === 0 ? null : "github.com/acme/atlas",
+    cadence: "onDemand",
+    provenance: {
+      harnesses: [i % 2 === 0 ? "Claude Code" : "Codex"],
+      occurrences: (i % 4) + 1,
+    },
+    redactionCount: i === 1 ? 2 : 0,
+    status: "pending",
+    createdAt: "2026-12-24T00:00:00.000Z",
+    updatedAt: `2026-12-24T00:${String(i).padStart(2, "0")}:00.000Z`,
+    ...overrides,
+  };
+}
+
+function makeBatch(count = 15): MemoryProposalsOutput {
+  return {
+    batches: [
+      {
+        id: "batch-1",
+        createdAt: "2026-12-24T00:00:00.000Z",
+        updatedAt: "2026-12-24T00:00:00.000Z",
+        proposals: Array.from({ length: count }, (_, i) => makeProposal(i)),
+      },
+    ],
+  };
+}
+
+function serve({
+  bootstrap = true,
+  memory = true,
+  hostedAi = true,
+  hosted = true,
+  readOnly = false,
+  method = "access",
+}: {
+  bootstrap?: boolean;
+  memory?: boolean;
+  hostedAi?: boolean;
+  hosted?: boolean;
+  readOnly?: boolean;
+  method?: "access" | "pat" | "oauth" | "session";
+} = {}) {
+  server.use(
+    ...createHandlers({
+      hosted,
+      seedFolders: true,
+      flags: {
+        "memory.enabled": memory,
+        [CONTEXT_BOOTSTRAP_FLAG]: bootstrap,
+        "agents.hosted_ai": hostedAi,
+      },
+    }),
+  );
+  server.use(
+    http.get(`*${R.me}`, () =>
+      HttpResponse.json({
+        ...fixtures.me,
+        instance: { ...fixtures.me.instance, hosted },
+        flags: {
+          ...fixtures.me.flags,
+          "memory.enabled": memory,
+          [CONTEXT_BOOTSTRAP_FLAG]: bootstrap,
+          "agents.hosted_ai": hostedAi,
+        },
+        auth: {
+          method,
+          readOnly,
+          cap: null,
+          expiresAt: null,
+        },
+        canConnect: true,
+      }),
+    ),
+    http.get(`*${R.folders}`, () =>
+      HttpResponse.json({ items: [], nextCursor: null }),
+    ),
+  );
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+describe("#5643 Slice 3B feature flag gating (flag OFF fails closed)", () => {
+  it("hides /memory/import, /memory/review, and makes zero proposals requests when flag is false", async () => {
+    const proposalsHit = vi.fn();
+    serve({ bootstrap: false, memory: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => {
+        proposalsHit();
+        return HttpResponse.json(makeBatch(5));
+      }),
+    );
+
+    mount("/memory/import");
+    expect(
+      await screen.findByRole("heading", { name: "Page not found" }),
+    ).toBeVisible();
+    cleanup();
+
+    mount("/memory/review");
+    expect(
+      await screen.findByRole("heading", { name: "Page not found" }),
+    ).toBeVisible();
+    cleanup();
+
+    mount("/memory");
+    await screen.findByText("1. Connect an agent to Memory");
+    expect(screen.queryByText("Import from conversations")).toBeNull();
+    expect(screen.queryByText(/suggested memor/i)).toBeNull();
+    cleanup();
+
+    expect(proposalsHit).not.toHaveBeenCalled();
+  });
+
+  it("renders no Memory proposal card in Inbox when flag is false", async () => {
+    const proposalsHit = vi.fn();
+    serve({ bootstrap: false, memory: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => {
+        proposalsHit();
+        return HttpResponse.json(makeBatch(5));
+      }),
+    );
+
+    mount("/inbox");
+    await waitFor(() => {
+      expect(screen.queryByText(/suggested memor/i)).toBeNull();
+    });
+    expect(proposalsHit).not.toHaveBeenCalled();
+  });
+});
+
+describe("#5643 Slice 3B review UI (flag ON)", () => {
+  it("pages 5 suggestions at a time, reads long rules in full, and retains selection across pages", async () => {
+    serve({ bootstrap: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(makeBatch(15))),
+    );
+
+    mount("/memory/review");
+    expect(await screen.findByText("1–5 of 15")).toBeVisible();
+    expect(screen.getByText("Rule 1 of 15")).toBeVisible();
+
+    // Full multi-paragraph body is rendered in the reader without truncation.
+    const reader = screen.getByLabelText("Full rule");
+    expect(reader.textContent).toContain(
+      "Lead with the change someone can use.",
+    );
+    expect(reader.textContent).toContain(
+      "Remove internal links and unconfirmed dates.",
+    );
+
+    // Select rule 1 on page 1.
+    fireEvent.click(
+      screen.getByLabelText("Select Write release notes for the reader"),
+    );
+    expect(
+      screen.getByRole("button", { name: /Import selected \(1\)/ }),
+    ).toBeEnabled();
+
+    // Move to page 2 via index pagination.
+    const pager = screen.getByText("1–5 of 15").parentElement;
+    if (!pager) throw new Error("Missing pager");
+    fireEvent.click(within(pager).getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("6–10 of 15")).toBeVisible();
+    expect(screen.getByText("Rule 6 of 15")).toBeVisible();
+
+    // Selection count persists across pages.
+    expect(
+      screen.getByRole("button", { name: /Import selected \(1\)/ }),
+    ).toBeVisible();
+
+    // Select rule 6 as well -> count is 2.
+    fireEvent.click(screen.getByLabelText("Select Standing rule 6"));
+    expect(
+      screen.getByRole("button", { name: /Import selected \(2\)/ }),
+    ).toBeVisible();
+
+    // Navigate back to page 1 via reader Previous across page boundary.
+    const readerPane = screen
+      .getByLabelText("Full rule")
+      .closest("[data-memory-review-reader]");
+    if (!readerPane) throw new Error("Missing reader pane");
+    fireEvent.click(
+      within(readerPane as HTMLElement).getByRole("button", {
+        name: "Previous",
+      }),
+    );
+    expect(await screen.findByText("Rule 5 of 15")).toBeVisible();
+    expect(screen.getByText("1–5 of 15")).toBeVisible();
+    expect(
+      screen.getByLabelText("Select Write release notes for the reader"),
+    ).toBeChecked();
+
+    // Select all covers the entire batch of 15.
+    fireEvent.click(screen.getByRole("button", { name: "Select all 15" }));
+    expect(
+      screen.getByRole("button", { name: /Import selected \(15\)/ }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Select none" }));
+    expect(
+      screen.getByRole("button", { name: /Import selected \(0\)/ }),
+    ).toBeDisabled();
+  });
+
+  it("supports inline edit with optimistic update and rolls back cleanly on server error", async () => {
+    serve({ bootstrap: true });
+    const data = makeBatch(3);
+    let shouldFail = true;
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(data)),
+      http.patch(
+        "*/api/v1/memory/proposals/:id",
+        async ({ request, params }) => {
+          if (shouldFail) {
+            return HttpResponse.json(
+              {
+                error: {
+                  code: "conflict",
+                  message: "Proposal changed in another tab.",
+                },
+              },
+              { status: 409 },
+            );
+          }
+          const body = (await request.json()) as Partial<MemoryProposal>;
+          const orig = data.batches[0]?.proposals.find(
+            (p) => p.id === params.id,
+          );
+          return HttpResponse.json({
+            ...orig,
+            ...body,
+            updatedAt: "2026-12-24T01:00:00.000Z",
+          });
+        },
+      ),
+    );
+
+    mount("/memory/review");
+    await screen.findByRole("heading", {
+      name: "Write release notes for the reader",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const titleInput = screen.getByLabelText("Title");
+    fireEvent.change(titleInput, { target: { value: "Updated rule title" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+
+    // Server error rolls back title and shows error alert.
+    expect(
+      await screen.findByText("Proposal changed in another tab."),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("heading", {
+        name: "Write release notes for the reader",
+      }),
+    ).toBeVisible();
+
+    // Retry when server succeeds.
+    shouldFail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "Updated rule title" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+    expect(
+      await screen.findByRole("heading", { name: "Updated rule title" }),
+    ).toBeVisible();
+    expect(screen.getByText(/· Edited/)).toBeVisible();
+  });
+
+  it("handles bulk confirmation, always-on budget warning, partial failure, and unknown network recovery", async () => {
+    serve({ bootstrap: true });
+    const batch = makeBatch(3);
+    if (batch.batches[0]?.proposals[0]) {
+      batch.batches[0].proposals[0].cadence = "alwaysOn";
+    }
+    let attempt = 0;
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(batch)),
+      http.post(`*${R.memoryProposalsReview}`, async ({ request }) => {
+        attempt++;
+        const payload = (await request.json()) as {
+          action: string;
+          items?: { id: string; confirmNew?: boolean }[];
+        };
+        if (attempt === 1) {
+          return HttpResponse.json({
+            results: [
+              {
+                id: "prop-1",
+                outcome: "saved",
+                status: "approved",
+                artifactId: "art-1",
+                alwaysOn: true,
+              },
+              {
+                id: "prop-2",
+                outcome: "similar_exists",
+                status: "failed",
+                error: {
+                  code: "conflict",
+                  message: "A similar memory already exists.",
+                },
+              },
+            ],
+            pending: 2,
+          });
+        }
+        if (attempt === 2) {
+          return HttpResponse.error();
+        }
+        return HttpResponse.json({
+          results: (payload.items ?? []).map((item) => ({
+            id: item.id,
+            outcome: "saved",
+            status: "approved",
+            artifactId: `art-${item.id}`,
+            alwaysOn: false,
+          })),
+          pending: 1,
+        });
+      }),
+    );
+
+    mount("/memory/review");
+    await screen.findByRole("heading", {
+      name: "Write release notes for the reader",
+    });
+
+    fireEvent.click(
+      screen.getByLabelText("Select Write release notes for the reader"),
+    );
+    fireEvent.click(screen.getByLabelText("Select Standing rule 2"));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Import selected \(2\)/ }),
+    );
+
+    // Always-on confirmation modal shows character budget.
+    expect(
+      await screen.findByRole("heading", {
+        name: "Use these memories automatically?",
+      }),
+    ).toBeVisible();
+    expect(screen.getByText(/100,000 characters/)).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Import 2" }));
+
+    // Partial success keeps prop-2 pending with Save as new action.
+    expect(
+      await screen.findByText(
+        /1 saved privately\. A similar memory already exists\./,
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save as new" })).toBeVisible();
+
+    // Network drop triggers Approval status unknown state.
+    fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
+    expect(await screen.findByText("Approval status unknown")).toBeVisible();
+
+    // Check status recovers to review view.
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    expect(
+      await screen.findByRole("heading", { name: "Suggested memories" }),
+    ).toBeVisible();
+  });
+
+  it("hides mutation buttons when not an interactive human browser session", async () => {
+    serve({ bootstrap: true, method: "pat", readOnly: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(makeBatch(2))),
+    );
+
+    mount("/memory/review");
+    expect(await screen.findByText("Rule 1 of 2")).toBeVisible();
+    expect(
+      screen.getByText(/Sign in with a browser session to edit/i),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Import rule" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss all" })).toBeNull();
+  });
+});
+
+describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
+  it("masks pasted summary on-device, sends one idempotent packet, and checks receipt on return", async () => {
+    serve({ bootstrap: true, hosted: true, hostedAi: true });
+    let capturedKey: string | null = null;
+    server.use(
+      http.get(`*${R.memoryProposals}`, () =>
+        HttpResponse.json({ batches: [] }),
+      ),
+      http.post(`*${R.memoryProposalsDistill}`, async ({ request }) => {
+        capturedKey = request.headers.get("Idempotency-Key");
+        return HttpResponse.json(
+          {
+            batchId: "batch-new",
+            staged: [{ id: "p-1", title: "Release notes", redactionCount: 1 }],
+            skipped: [],
+            pending: 1,
+            receiptId: capturedKey ?? "rec_test",
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    mount("/memory/import");
+    await screen.findByRole("heading", { name: "Import from a web app" });
+
+    // Switch channels and verify honest capability copy.
+    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+    expect(
+      screen.getByText("Claude · Prompt or summary · Compatible exports only"),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "ChatGPT" }));
+    expect(
+      screen.getByText(
+        "ChatGPT · Prompt or summary · conversations.json supported",
+      ),
+    ).toBeVisible();
+
+    // Try sample and mask & preview.
+    fireEvent.click(screen.getByRole("button", { name: "Try sample" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mask & preview" }));
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Review what leaves this device",
+      }),
+    ).toBeVisible();
+    expect(screen.getByText(/Uses your Assistant credits\./)).toBeVisible();
+    // Email address is masked before previewing/sending.
+    expect(screen.queryByText(/sample@example\.org/)).toBeNull();
+
+    // Remove and undo removal.
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(
+      screen.getByRole("button", { name: "Send one packet" }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Undo removal" }));
+    expect(
+      screen.getByRole("button", { name: "Send one packet" }),
+    ).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    expect(await screen.findByText("1 suggested memory")).toBeVisible();
+    expect(capturedKey).toMatch(/^rec_/);
+  });
+
+  it("shows self-hosted billing wording and recovers a stored receipt on return", async () => {
+    serve({ bootstrap: true, hosted: false, hostedAi: true });
+    const receipt: MemoryDistillReceipt = {
+      receiptId: "rec_saved_123456",
+      status: "completed",
+      result: {
+        batchId: "batch-rec",
+        staged: [{ id: "p-1", title: "Saved", redactionCount: 0 }],
+        skipped: [],
+        pending: 1,
+        receiptId: "rec_saved_123456",
+      },
+      createdAt: "2026-12-24T00:00:00.000Z",
+      updatedAt: "2026-12-24T00:01:00.000Z",
+      expiresAt: "2026-12-31T00:00:00.000Z",
+    };
+    window.localStorage.setItem(
+      `oa:memory-distill-receipt:${window.location.host}:${fixtures.me.user.id}`,
+      JSON.stringify({
+        receiptId: receipt.receiptId,
+        createdAt: receipt.createdAt,
+      }),
+    );
+
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(makeBatch(1))),
+      http.get("/api/v1/memory/proposals/distill/:receiptId", () =>
+        HttpResponse.json(receipt),
+      ),
+    );
+
+    mount("/memory/import");
+    expect(await screen.findByText("Check your import")).toBeVisible();
+    expect(screen.getByText(/Receipt rec_saved_123456/)).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    expect(await screen.findByText("1 suggested memory")).toBeVisible();
+  });
+
+  it("shows Processing unavailable when agents.hosted_ai is off", async () => {
+    serve({ bootstrap: true, hosted: false, hostedAi: false });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () =>
+        HttpResponse.json({ batches: [] }),
+      ),
+    );
+
+    mount("/memory/import");
+    await screen.findByRole("heading", { name: "Import from a web app" });
+    fireEvent.click(screen.getByRole("button", { name: "Try sample" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mask & preview" }));
+    expect(
+      await screen.findByText(/Subject to workspace usage limits\./),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    expect(await screen.findByText("Processing unavailable")).toBeVisible();
+  });
+
+  it("shows the waiting batch card in Memory and Inbox when flag is on", async () => {
+    serve({ bootstrap: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(makeBatch(4))),
+    );
+
+    mount("/memory");
+    expect(await screen.findByText("4 suggested memories")).toBeVisible();
+    cleanup();
+
+    mount("/inbox");
+    expect(await screen.findByText("4 suggested memories")).toBeVisible();
+  });
+});

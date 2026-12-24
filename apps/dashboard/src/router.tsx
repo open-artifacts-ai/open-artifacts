@@ -1,6 +1,7 @@
 import {
   AgentViaSchema,
   AudienceFilterSchema,
+  CONTEXT_BOOTSTRAP_FLAG,
   FormatSchema,
   HOSTED_AI_FLAG,
   InboxSearchGroupSchema,
@@ -34,6 +35,8 @@ import { Machines } from "./bus/Machines";
 import { Connectors } from "./connectors/Connectors";
 import { FolderView } from "./folders/FolderView";
 import { MemoryOnboarding } from "./folders/MemoryOnboarding";
+import { MemoryImportFlow } from "./memory-import/MemoryImportFlow";
+import { MemoryProposalReview } from "./memory-import/MemoryProposalReview";
 import { Preferences } from "./handoff/Handoff";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { trackInboxVisits } from "./inbox/inboxHistory";
@@ -258,6 +261,26 @@ function MemoryRoute() {
   return <MemoryOnboarding />;
 }
 const memory = route("/memory", MemoryRoute);
+
+/** #5643 Slice 3B: /memory/import, strictly gated behind memory.enabled + onboarding.context_bootstrap. */
+function MemoryImportRoute() {
+  const memOn = useFlagState("memory.enabled");
+  const bootstrapOn = useFlagState(CONTEXT_BOOTSTRAP_FLAG);
+  if (memOn === null || bootstrapOn === null) return null;
+  if (!memOn || !bootstrapOn) return <NotFound />;
+  return <MemoryImportFlow />;
+}
+const memoryImport = route("/memory/import", MemoryImportRoute);
+
+/** #5643 Slice 3B: /memory/review, strictly gated behind memory.enabled + onboarding.context_bootstrap. */
+function MemoryReviewRoute() {
+  const memOn = useFlagState("memory.enabled");
+  const bootstrapOn = useFlagState(CONTEXT_BOOTSTRAP_FLAG);
+  if (memOn === null || bootstrapOn === null) return null;
+  if (!memOn || !bootstrapOn) return <NotFound />;
+  return <MemoryProposalReview />;
+}
+const memoryReview = route("/memory/review", MemoryReviewRoute);
 
 const folder = (path: string) =>
   createRoute({
@@ -752,6 +775,8 @@ const routeTree = root.addChildren([
   folder("/f/$folderId"),
   folder("/folders/$folderId"),
   memory,
+  memoryImport,
+  memoryReview,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/preferences", [...ADMINS, "member"], "/", Preferences),

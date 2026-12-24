@@ -76,6 +76,7 @@ import {
 import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { MemoryProposalInboxCard } from "../memory-import/MemoryProposalBanner";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
 import {
@@ -4468,6 +4469,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             )}
           </div>
         </NoticeSlot>
+      )}
+
+      {/* #5643 Slice 3B: waiting private Memory proposals batch (renders nothing when flag is off). */}
+      {state.scope === "needs_you" && !historySearch && !state.q.trim() && (
+        <MemoryProposalInboxCard />
       )}
 
       {/* Row 5: Single Clean List Container */}
