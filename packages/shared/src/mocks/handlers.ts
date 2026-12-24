@@ -2258,6 +2258,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       return HttpResponse.json(a);
     }),
     http.get(
+      `${A}/attachments`,
+      withArt(() => HttpResponse.json({ items: [] })),
+    ),
+    http.get(
       `${A}/versions`,
       withArt((a, { request }) => {
         const raw = new URL(request.url).searchParams.get("before");
