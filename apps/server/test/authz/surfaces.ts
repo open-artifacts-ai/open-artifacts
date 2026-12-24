@@ -4101,24 +4101,6 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: either(ok(204), code("conflict")),
     },
   },
-  // #3808: a nonexistent recipient can never mint a credential. Revocation
-  // by name is idempotent and only affects the caller's own keys.
-  "PUT /api/v1/bus/send-keys/:name": {
-    refuse: invalid(),
-    real: {
-      req: () => ({
-        path: "/api/v1/bus/send-keys/matrix-probe",
-        body: { namespace: "probe/ns", agent: "missing" },
-      }),
-      allow: code("conflict"),
-    },
-  },
-  "DELETE /api/v1/bus/send-keys/:name": {
-    real: {
-      req: () => ({ path: "/api/v1/bus/send-keys/matrix-probe" }),
-      allow: ok(204),
-    },
-  },
   // #1296: the caller's own role addresses. A vacant role (agentId null) is
   // 200 on a member's bus, or the named conflict while they have none.
   "POST /api/v1/bus/roles": {
@@ -4707,8 +4689,6 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // CAPPED_ALLOWED); agents need mcp.connect.
   ["GET /api/v1/bus/machines", U, [200]],
   ["DELETE /api/v1/bus/machines/:id", U],
-  ["PUT /api/v1/bus/send-keys/:name", org("mcp.connect")],
-  ["DELETE /api/v1/bus/send-keys/:name", U],
   ["GET /api/v1/bus/ping", U, [200]],
   ["GET /api/v1/bus/agents", org("mcp.connect"), [200]],
   ["GET /api/v1/bus/agent-profile", org("mcp.connect"), [400]],
@@ -4828,8 +4808,6 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/approve",
   "POST /bus/approve",
   "GET /bus/connect",
-  // #3808: bearer-only, checked against every bus route in send-only.test.ts.
-  "POST /bus/send",
   // #1300: the member's /bus page (cookie session and form token, checked
   // by the handler; bus.page.test.ts covers each).
   "GET /bus",

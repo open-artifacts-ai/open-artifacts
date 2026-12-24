@@ -1,0 +1,12 @@
+{
+  "compatibility": "compatible",
+  "tests": "Removed unused bus.send_only send-key feature (#4984, superseded by scoped PATs in #5782; flag off in all Quonfig envs). Migration 0116_bus_send_keys.sql and migration-seed.ts stay untouched per additive migration rules; runtime reads/writes, routes, auth paths, hub RPC, and tests are removed. Verified via shared tests, hosted-contract, server typecheck, flags/snapshots/authz/bus/members-erase/multitenant/page-reads lint suites, check-no-sleeps, and biome.",
+  "changes": [
+    "change rateLimits busWrite",
+    "remove rateLimits busSend",
+    "remove routes DELETE /api/v1/bus/send-keys/:name",
+    "remove routes POST /bus/send",
+    "remove routes PUT /api/v1/bus/send-keys/:name",
+    "remove runtimeFlags bus.send_only"
+  ]
+}

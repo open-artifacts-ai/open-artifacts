@@ -178,15 +178,7 @@ async function fullyLoaded() {
   const theirs = await art(owner.userId, owner.userId);
   const other = await art(owner.userId, owner.userId);
   const now = Date.now();
-  const machineId = newId();
   await env.DB.batch([
-    env.DB.prepare(
-      "insert into bus_machines (id, user_id, label, token_hash, created_at) values (?, ?, 'Laptop', ?, ?)",
-    ).bind(machineId, id, newId(), now),
-    env.DB.prepare(
-      `insert into bus_send_keys (user_id, name, token_hash, epoch, machine_id, agent_id, namespace, agent_name, created_at)
-       values (?, 'release-watch', ?, 0, ?, ?, 'project', 'Manager', ?)`,
-    ).bind(id, newId(), machineId, newId(), now),
     env.DB.prepare(
       "update users set display_name = 'Erin Erased', handle = lower(id), last_seen_at = ?, google_relink = 1, restricted_manual = 1 where id = ?",
     ).bind(now, id),
@@ -287,10 +279,6 @@ const leftovers = async (id: string, email: string) => ({
     id,
   ),
   tokens: await count("select count(*) n from tokens where user_id = ?", id),
-  sendKeys: await count(
-    "select count(*) n from bus_send_keys where user_id = ?",
-    id,
-  ),
   agentGrants: await count(
     "select count(*) n from agent_grants where user_id = ?",
     id,
@@ -329,7 +317,6 @@ const NONE = {
   frozenEdits: 0,
   directoryMembers: 0,
   tokens: 0,
-  sendKeys: 0,
   agentGrants: 0,
   reserved: 0,
   heldRequests: 0,
@@ -347,7 +334,6 @@ const ALL = {
   frozenEdits: 1,
   directoryMembers: 1,
   tokens: 1,
-  sendKeys: 1,
   agentGrants: 1,
   reserved: 1,
   heldRequests: 2,

@@ -77,7 +77,6 @@ import type {
   RoleFaceRow,
   RoleMove,
 } from "../bus/roles.js";
-import type { AlertResult } from "../bus/send-only.js";
 import {
   RUN_VERSION_KEY,
   readRunVersion,
@@ -211,8 +210,6 @@ export type BusHubRpc = {
   ping(): Promise<true>;
   /** #1317: one server notice for one address, sent as the reserved sender; see services/bus-delivery.ts. */
   deliverNotice(notice: BusNotice): Promise<DeliveryOutcome>;
-  /** #3808: a send-only credential can address only its D1-pinned agent. */
-  deliverAlert(hash: string, message: string): Promise<AlertResult>;
   /** #2175: drop the notices still held for an agent removed from thread `threadId` (its thread_reply and asker rows, and `commentIds`' targets); returns the withdrawn targets (not settled). */
   withdrawHeld(
     args:

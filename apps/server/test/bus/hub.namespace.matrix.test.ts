@@ -657,7 +657,6 @@ describe("RPC surface", () => {
       "deleteLink",
       "deleteReach",
       "deleteRole",
-      "deliverAlert",
       "deliverNotice",
       "dismissClearedRole",
       "expireLinkProposalsOf",

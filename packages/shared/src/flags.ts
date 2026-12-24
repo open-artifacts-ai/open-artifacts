@@ -24,7 +24,6 @@ import { z } from "zod";
  * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
- * `bus.send_only`: single-recipient CI alert credentials (#3808).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
@@ -206,7 +205,6 @@ export const RUNTIME_FLAGS = [
   "comments.reaction_cards",
   "agents.consolidated_view",
   "auth.readonly_tokens",
-  "bus.send_only",
   "artifacts.streams",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
@@ -283,7 +281,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.reaction_cards": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
-  "bus.send_only": false,
   "artifacts.streams": false,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
@@ -348,7 +345,6 @@ export const RuntimeFlagsSchema = z.object({
   "comments.reaction_cards": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
-  "bus.send_only": z.boolean().default(false),
   "artifacts.streams": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
@@ -489,7 +485,6 @@ export const RUNTIME_FLAG_CATALOG: {
   "comments.reaction_cards": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
-  "bus.send_only": { tier: "internal" },
   "artifacts.streams": {
     tier: "beta",
     title: "Live streams",

@@ -126,16 +126,17 @@ describe("the public hosted contract", () => {
     expect(data.migrations["0088_design_native.sql"]).toBe("non-additive");
   });
 
-  it("names the missing bus send row even after regeneration", () => {
+  it("names the missing bus connect row even after regeneration", () => {
     const old = structuredClone(current);
-    delete old.rateLimits.busSend;
-    const change = "add rateLimits busSend";
+    delete old.rateLimits.busConnect;
+    const change = "add rateLimits busConnect";
     unreviewed(old, current, change);
-    expect(current.rateLimits.busSend).toEqual({
-      prefix: "bus-send:ip:",
+    expect(current.rateLimits.busConnect).toEqual({
+      prefix: "bus-conn:ip:",
       scope: "ip",
-      routes: ["POST /bus/send"],
-      binding: "RL_ANON",
+      routes: ["GET /bus/connect"],
+      binding: "RL_ANON_WRITES",
+      fallback: "RL_ANON",
     });
     const decision = { ...note, changes: [change] };
     checkHostedContract(current, json, old, [decision]);
@@ -154,8 +155,8 @@ describe("the public hosted contract", () => {
   it("refuses an interpolated prefix, an undeclared bus key, and untyped limiter calls at the source", () => {
     const cases = [
       [
-        'export const RL_KEYS = { send: "bus-send:ip:" } as const;',
-        "bus-send:ip:",
+        'export const RL_KEYS = { connect: "bus-conn:ip:" } as const;',
+        "bus-conn:ip:",
       ],
       [
         `const NEW_PREFIX = "fresh:ip:"; rl.limit({ key: \`\${NEW_PREFIX}\${ip}\` });`,
@@ -179,9 +180,9 @@ describe("the public hosted contract", () => {
     expect(
       rateKeyUses(
         "test.ts",
-        "db.select().limit(42); rl.limit({key: RATE_PREFIX.busSend + ip});",
+        "db.select().limit(42); rl.limit({key: RATE_PREFIX.busConnect + ip});",
       ),
-    ).toEqual(new Set(["busSend"]));
+    ).toEqual(new Set(["busConnect"]));
     expect(current.rateLimits.code.prefix).toBe(RATE_PREFIX.code);
   });
 
@@ -220,7 +221,6 @@ describe("the public hosted contract", () => {
       "busApprove",
       "busCode",
       "busConnect",
-      "busSend",
     ] as const)
       expect(bus).toContain(`: "${RATE_PREFIX[id]}"`);
     for (const id of ["oauthRegister", "oauthConsent", "oauthTokenIp"] as const)
@@ -601,7 +601,7 @@ describe("the public hosted contract", () => {
   });
 
   it("rejects unknown schemas, fields, scopes, duplicate keys, missing links and oversized data", () => {
-    const bus = current.rateLimits.busSend;
+    const bus = current.rateLimits.busDevice;
     for (const bad of [
       { schemaVersion: 2 },
       { script: "run-me" },

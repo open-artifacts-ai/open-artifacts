@@ -52,7 +52,7 @@ import { orgCan } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
-import { cappedJson, jsonBody } from "../http/body.js";
+import { jsonBody } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError, appOrigin, errorJson } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
@@ -72,7 +72,6 @@ import { audit, auditText } from "../services/audit.js";
 import {
   acknowledgeClearedBusRoles,
   actOnAwayBusRole,
-  busHub,
   busOn,
   busPing,
   decideBusRoleProposalById,
@@ -109,7 +108,7 @@ import { isSuspended, pausedResponse } from "../services/suspend.js";
 import { roleBinding, systemAsksOn } from "../services/system-ask-bindings.js";
 import type { FormDecision } from "../services/system-ask-effects.js";
 import { answerSystemAsk } from "../services/system-asks.js";
-import { getUser, getUserWithEpoch } from "../services/users.js";
+import { getUser } from "../services/users.js";
 import { hmacSign, sha256Hex } from "../util/crypto.js";
 import { renderApprove, renderApproved, renderEntry } from "./approve-page.js";
 import { busConfigCap, busConfigRefusal } from "./cap.js";
@@ -121,15 +120,6 @@ import {
   MACHINE_LABEL_HEADER,
 } from "./hub.js";
 import { overLimit } from "./rate-limit.js";
-import {
-  BUS_SEND_PATH,
-  putSendKey,
-  revokeSendKey,
-  SendAlert,
-  SendKeyName,
-  SendTarget,
-  sendKeyOwner,
-} from "./send-only.js";
 import { busUpdatesPaused } from "./updates.js";
 
 // The bus's Worker routes (#1291, design "Contracts: Local client to
@@ -153,8 +143,6 @@ export const RL_KEYS = {
   write: RATE_PREFIX.busWrite,
   /** GET /bus/connect, per client IP (IPv6 per /64), before the token lookup (#2359). */
   connect: "bus-conn:ip:" satisfies RatePrefix<"busConnect">,
-  /** #3808: before looking up any digest. D1 also caps each key across IPs. */
-  send: "bus-send:ip:" satisfies RatePrefix<"busSend">,
 } as const;
 
 /** Outstanding (unexpired) device codes per install; a new code past it is 429. */
@@ -941,76 +929,6 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
 
 import { VERSION } from "../version.gen.js";
 
-// ----------------------------------------------------- send-only CI alerts
-
-const SEND_KEY_PATH = "/api/v1/bus/send-keys/:name";
-
-function keyName(c: Context<AppEnv>) {
-  const name = SendKeyName.safeParse(c.req.param("name"));
-  if (!name.success) throw new ApiError("bad_request", "Invalid key name");
-  return name.data;
-}
-
-async function issueKey(c: Context<AppEnv>): Promise<Response> {
-  if (!busOn(c.env)) throw notFound();
-  const user = roleWriter(c);
-  busConfigCap(user);
-  const epoch = c.var.sessionEpoch;
-  if (epoch == null) throw notFound();
-  const rl = await limited(c.env, RL_KEYS.write + user.id);
-  if (rl) return rl;
-  const paused = await checkNotSuspended(c.env);
-  if (paused) return paused;
-  const name = keyName(c);
-  const target = await cappedJson(c, SendTarget, 1024);
-  const { agents } = await listBusAgents(c.env, user.id);
-  const agent = agents.find(
-    (a) =>
-      a.namespace === target.namespace &&
-      a.name === target.agent &&
-      a.state === "live",
-  );
-  if (!agent)
-    throw new ApiError("conflict", "Choose a live agent in your own bus");
-  const token = await putSendKey(c.env, user.id, epoch, name, agent);
-  return c.json({ token }, 200, NO_STORE);
-}
-
-async function removeKey(c: Context<AppEnv>): Promise<Response> {
-  if (!busOn(c.env) || !interactiveSession(c)) throw notFound();
-  const user = requireUser(c);
-  await revokeSendKey(c.env, user.id, keyName(c));
-  return c.body(null, 204, NO_STORE);
-}
-
-async function sendAlert(c: Context<AppEnv>): Promise<Response> {
-  if (!busOn(c.env)) throw notFound();
-  const rl = await limited(c.env, RL_KEYS.send + clientIp(c));
-  if (rl) return rl;
-  const paused = await checkNotSuspended(c.env);
-  if (paused) return paused;
-  const token = BEARER.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
-  const key = await sendKeyOwner(c.env, token);
-  const denied = () =>
-    new ApiError("unauthorized", "A valid send-only key is required");
-  if (!key) throw denied();
-  if (new URL(c.req.url).search || c.req.header("upgrade"))
-    throw new ApiError("bad_request", "Only a message is allowed");
-  const { message } = await cappedJson(c, SendAlert, 4096);
-  const row = await getUserWithEpoch(c.env, key.userId);
-  if (!row || row.sessionEpoch !== key.epoch || !canConnect(row.user))
-    throw denied();
-  const hub = busHub(c.env, key.userId);
-  if (!hub) throw notFound();
-  const result = await hub.deliverAlert(key.hash, message);
-  if (result === "rate_limited")
-    throw new ApiError("rate_limited", "Too many alerts", undefined, {
-      "retry-after": "60",
-    });
-  if (result !== "accepted") throw denied();
-  return c.body(null, 202, NO_STORE);
-}
-
 // -------------------------------------------------------------- dashboard
 
 export function mountBus(app: AppType): void {
@@ -1019,9 +937,6 @@ export function mountBus(app: AppType): void {
   app.get(APPROVE_PATH, showEntry);
   app.post(APPROVE_PATH, postApprove);
   app.get(BUS_ROUTES.connect, connect);
-  app.post(BUS_SEND_PATH, sendAlert);
-  app.put(SEND_KEY_PATH, issueKey);
-  app.delete(SEND_KEY_PATH, removeKey);
 
   app.get(R.busMachines, async (c) => {
     const user = requireUser(c);

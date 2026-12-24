@@ -11,7 +11,6 @@ import { R } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { providerKeys } from "../../src/auth/jwks.js";
 import { createPat, verifyPat } from "../../src/auth/pat.js";
-import { putSendKey, sendKeyOwner } from "../../src/bus/send-only.js";
 import { retryRead, setRetryDeps, withRetries } from "../../src/db/retry.js";
 import { stmt } from "../../src/db/stmt.js";
 import { type Env, objectName } from "../../src/env.js";
@@ -121,36 +120,6 @@ it("isolates concurrent tenants with identical row, member, artifact, folder and
   ).rejects.toThrow("Foreign statement");
   const url = "https://issuer.example/jwks";
   expect(providerKeys(a, url)).not.toBe(providerKeys(b, url));
-});
-
-it("isolates send keys and BusHub claims even with identical user, machine and recipient IDs", async () => {
-  const [a, b] = await Promise.all(
-    [A, B].map(async (config) => {
-      await populate(config);
-      const e = make(config);
-      await e.DB.prepare(
-        `insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at)
-         values ('m', 'u', 'Laptop', 'machine-hash', 1, 1)`,
-      ).run();
-      const token = await putSendKey(e, "u", 0, "release-watch", {
-        id: "agent",
-        machineId: "m",
-        namespace: "releases",
-        name: "Manager",
-      });
-      const key = await sendKeyOwner(e, token);
-      const hub = e.BUS_HUB?.getByName("bus:u");
-      if (!key || !hub) throw new Error("Missing send key or hub");
-      return { e, hub, token, hash: key.hash };
-    }),
-  );
-  if (!a || !b) throw new Error("Missing tenant");
-  expect(await sendKeyOwner(b.e, a.token)).toBeNull();
-  expect(await b.hub.deliverAlert(a.hash, "release")).toBe("unauthorized");
-  expect(await a.hub.deliverAlert(a.hash, "release")).toBe("accepted");
-  const count = "select window_count from bus_send_keys";
-  expect(await a.e.DB.prepare(count).first("window_count")).toBe(1);
-  expect(await b.e.DB.prepare(count).first("window_count")).toBe(0);
 });
 
 it("applies the canonical migrations once and restores data, FTS, triggers and rowids atomically", async () => {

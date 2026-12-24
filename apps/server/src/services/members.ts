@@ -1258,7 +1258,6 @@ const ERASE_WIPES = [
     revoked_at = coalesce(revoked_at, cast(strftime('%s', 'now') as integer) * 1000)
     where user_id = ?1`,
   `delete from bus_device_codes where user_id = ?1`,
-  `delete from bus_send_keys where user_id = ?1`,
   `delete from desktop_auth_codes where user_id = ?1`,
   `delete from reserved_artifacts where user_id = ?1`,
   // #5705: the order of their recent Library searches (page IDs only).
