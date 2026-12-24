@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.641.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.640.0...v0.641.0) (2026-12-24)
+
+
+### Features
+
+* **memory:** [#5643](https://github.com/open-artifacts-ai/open-artifacts/issues/5643) Slice 3A local packet scanner, Export ZIP parser, idempotent distill & stage_memory_proposals MCP ([#5757](https://github.com/open-artifacts-ai/open-artifacts/issues/5757)) ([7b986e7](https://github.com/open-artifacts-ai/open-artifacts/commit/7b986e7ab56494570200de372d19a8606ebc6596))
+
 ## [0.640.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.639.0...v0.640.0) (2026-12-24)
 
 
