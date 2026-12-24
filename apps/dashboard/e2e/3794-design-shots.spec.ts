@@ -56,6 +56,7 @@ for (const width of [1280, 390]) {
       // After picking B: your view sits in B, A keeps full contrast, and the
       // footer names the decider with Change.
       await box(weigh, "b").click();
+      await weigh.getByRole("button", { name: "Send now" }).click();
       const foot = weigh.locator("[data-ask-answer]");
       await expect(foot).toHaveText(
         /^Your view is in\. Maya Chen decides\.Change$/,
@@ -76,6 +77,7 @@ for (const width of [1280, 390]) {
       await shot(decide, `product-deciding-${width}-${theme}`);
       // Maya clicks B: the card does not dim A or its weigh-in.
       await box(decide, "b").click();
+      await decide.getByRole("button", { name: "Send now" }).click();
       await expect(box(decide, "a")).toHaveCSS("opacity", "1");
 
       // Everyone sees: decided. "Priya Nair weighed in" is inside A.
@@ -212,6 +214,7 @@ for (const width of [1280, 720, 390]) {
       await expect(faces).toHaveCount(1);
       await expect(box(c, "b").locator("[data-avatar]")).toHaveCount(0);
       await box(c, "b").click();
+      await c.getByRole("button", { name: "Send now" }).click();
       await expect(box(c, "b").locator("[data-avatar]")).toHaveCount(1);
       await expect(faces).toHaveCount(1);
       await c
@@ -219,6 +222,7 @@ for (const width of [1280, 720, 390]) {
         .getByRole("button", { name: "Change" })
         .click();
       await box(c, "a").click();
+      await c.getByRole("button", { name: "Send now" }).click();
       // A now has two faces; B is back to zero.
       await expect(faces).toHaveCount(2);
       await expect(box(c, "b").locator("[data-avatar]")).toHaveCount(0);

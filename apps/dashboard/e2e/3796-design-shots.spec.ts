@@ -43,6 +43,7 @@ for (const w of [1280, 390]) {
         .getByRole("button", { name: /B\s*two columns/ })
         .first()
         .click();
+      await card.getByRole("button", { name: "Send now" }).click();
       await expect(card.getByText("Your view is in")).toBeVisible();
       await expect(card.locator("[data-own-words]")).toHaveCount(0);
       await expect(card.getByText("Something else")).toHaveCount(0);
