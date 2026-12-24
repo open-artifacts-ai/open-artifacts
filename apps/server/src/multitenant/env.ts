@@ -53,6 +53,7 @@ export type SharedEnv = Pick<
   | (typeof limiters)[number]
   | "ASSETS"
   | "RECALL_INDEX"
+  | "LIBRARY_BENCH_INDEX"
   | "AI"
   | "AI_GATEWAY_ID"
   | "BROWSER"
@@ -153,6 +154,9 @@ export function withTenantEnv(
       base.DIRECTORY_SYNC && namespace(base.DIRECTORY_SYNC, installId),
     RECALL_INDEX:
       base.RECALL_INDEX && tenantIndex(base.RECALL_INDEX, installId),
+    LIBRARY_BENCH_INDEX:
+      base.LIBRARY_BENCH_INDEX &&
+      tenantIndex(base.LIBRARY_BENCH_INDEX, installId),
   };
   for (const name of apnsBindings) env[name] = base[name];
   for (const name of limiters) {

@@ -159,6 +159,13 @@ export interface Env {
    * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.
    */
   RECALL_INDEX?: Vectorize;
+  /**
+   * Optional staging-only 384-d vector index for the #5705/#5706 4-path
+   * semantic Library search benchmark (BGE Small English). Unset in
+   * production; when unset, the BGE Small shared-index benchmark path fails
+   * closed without touching RECALL_INDEX or Memory.
+   */
+  LIBRARY_BENCH_INDEX?: Vectorize;
   /** Embedding inputs per install per UTC day (default 512, hosted maximum 512). */
   RECALL_DAILY_LIMIT?: string;
   /**
