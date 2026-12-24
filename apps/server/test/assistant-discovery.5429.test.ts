@@ -72,6 +72,17 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // local role holder can request wider project reach. The hosted proposal
 // is design only. Fail on any new or stale exception to catalog parity.
 const localBus = ["fetch", "follow", "following", "propose_reach", "unfollow"];
+// #5718 Slice 1: Knowledge Graph MCP tools are gated behind knowledge.graph
+// (default false) and have no hosted Assistant adapter yet. They stay in
+// reservedNames and fail closed as unavailable in call_tool until a follow-up
+// adds Assistant read/review adapters.
+const knowledgeGraph = [
+  "get_backlinks",
+  "get_entity_timeline",
+  "link_artifacts",
+  "list_entities",
+  "tag_entity",
+];
 const registry = oaInventory({ docs: true, spaces: true });
 const github = [
   "github_get_pr",
@@ -107,7 +118,9 @@ it.each([true, false])(
       .map((t) => t.name);
     // Exact equality also catches a local name that left the registry.
     const unavailable = hosted ? github : [];
-    expect(missing.sort()).toEqual([...localBus, ...unavailable].sort());
+    expect(missing.sort()).toEqual(
+      [...localBus, ...knowledgeGraph, ...unavailable].sort(),
+    );
     const route = (name: string, args: Record<string, unknown>) =>
       routeTool(ctx, catalog, null, { id: newId(), name, arguments: args });
     for (const name of [...missing, ...HOSTED_EXCLUDED_DISK_TOOLS]) {
