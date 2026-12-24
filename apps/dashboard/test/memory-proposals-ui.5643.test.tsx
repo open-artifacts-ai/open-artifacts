@@ -517,7 +517,7 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
 
     server.use(
       http.get(`*${R.memoryProposals}`, () => HttpResponse.json(makeBatch(1))),
-      http.get("/api/v1/memory/proposals/distill/:receiptId", () =>
+      http.get("*/api/v1/memory/proposals/distill/:receiptId", () =>
         HttpResponse.json(receipt),
       ),
     );
