@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.646.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.5...v0.646.0) (2026-12-24)
+
+
+### Features
+
+* **search:** add 4-path staging benchmark for semantic Library search ([#5705](https://github.com/open-artifacts-ai/open-artifacts/issues/5705)) ([#5792](https://github.com/open-artifacts-ai/open-artifacts/issues/5792)) ([bb4bcdc](https://github.com/open-artifacts-ai/open-artifacts/commit/bb4bcdc2dad30834d547922e5e0f38554ab5c84b))
+
 ## [0.645.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.4...v0.645.5) (2026-12-24)
 
 
