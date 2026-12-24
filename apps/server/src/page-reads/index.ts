@@ -432,6 +432,15 @@ export {
 } from "./recall-vectors.js";
 export { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 export { decodeLibraryCursor, searchSlice } from "./library-fusion.js";
+export {
+  type LibraryBenchMatrixQuery,
+  type LibraryBenchMatrixResult,
+  type LibraryBenchQueryInput,
+  type LibraryBenchQueryResult,
+  type LibraryBenchVectorStores,
+  runLibraryBenchMatrix,
+  runLibraryBenchQuery,
+} from "./library-bench.js";
 export { indexLibrary } from "./library-index.js";
 export {
   pageOpeningSql,

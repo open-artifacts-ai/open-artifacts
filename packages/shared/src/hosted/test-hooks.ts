@@ -29,6 +29,7 @@ export const TEST_HOOKS = {
   directoryGroups: "/__test/directory-groups",
   directoryHeld: "/__test/directory-held",
   peoplePurge: "/__test/people-purge",
+  librarySearchBench: "/__test/library-search-bench",
 } as const;
 
 /**
@@ -285,6 +286,47 @@ export const TestAuditResultSchema = z.object({
   events: z.array(TestAuditEventSchema),
 });
 export type TestAuditResult = z.infer<typeof TestAuditResultSchema>;
+
+/**
+ * POST TEST_HOOKS.librarySearchBench (#5705 / #5706): staging-only single-path
+ * runner for the 4-path semantic Library search comparison. Requires
+ * TEST_HOOKS_ALLOWED (build time), TEST_HOOKS=1, valid key, TEST_DOMAIN user,
+ * and search.semantic_library enabled. Dropped from release builds.
+ */
+export const TestLibrarySearchBenchPathSchema = z.enum([
+  "current_shared",
+  "current_local",
+  "bge_small_shared",
+  "bge_small_local",
+]);
+export const TestLibrarySearchBenchMatrixSchema = z.strictObject({
+  generation: z.string().min(1).max(120),
+  dimensions: z.number().int().min(1).max(1024),
+  rows: z
+    .array(
+      z.strictObject({
+        vectorId: z.string().min(1).max(128),
+        artifactId: z.string().min(1).max(64),
+        values: z.array(z.number().finite()).min(1).max(1024),
+      }),
+    )
+    .max(1000),
+});
+export const TestLibrarySearchBenchInputSchema = z.strictObject({
+  email: z.email(),
+  pathId: TestLibrarySearchBenchPathSchema,
+  q: z.string().min(1).max(400),
+  limit: z.number().int().min(1).max(100).optional(),
+  spaceId: z.string().optional(),
+  mode: z.enum(["live", "lookup_only"]).optional(),
+  precomputedQueryVector: z.array(z.number().finite()).max(1024).optional(),
+  minScoreOverride: z.number().finite().min(-1).max(1).nullable().optional(),
+  matrix: TestLibrarySearchBenchMatrixSchema.optional(),
+  bgeSmallVectorToArtifact: z.record(z.string(), z.string()).optional(),
+});
+export type TestLibrarySearchBenchInput = z.infer<
+  typeof TestLibrarySearchBenchInputSchema
+>;
 
 /**
  * GET /healthz. testHooks: true only on staging installs (hooks mounted);

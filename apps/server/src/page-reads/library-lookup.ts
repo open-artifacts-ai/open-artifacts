@@ -11,17 +11,22 @@ import {
   verifyMemoryReadCredential,
 } from "../mcp/memory-auth.js";
 import {
-  embedLibraryQuery,
   LIBRARY_DEADLINE_MS,
-  LIBRARY_MIN_SCORE,
-  LIBRARY_SOURCE,
-  LIBRARY_VECTOR_PREFIX,
   LIBRARY_WINDOW,
   LibraryPaused,
   type MatchKind,
   pauseIfAllowance,
   reserveLibraryQuery,
 } from "../services/library-search.js";
+import {
+  EMBEDDING_GEMMA_2_ADAPTER,
+  type ExactRankHit,
+  embedWithAdapter,
+  type LibraryEncoderAdapter,
+  type LibrarySemanticSpan,
+  type LibraryStage,
+  sanitizeTimingLog,
+} from "../services/library-search-adapters.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { listFilterSql } from "./authz-sql.js";
 import { pageDb } from "./db.js";
@@ -52,6 +57,25 @@ export const pageVectorSql = (): SQL<string | null> =>
 export const pageOpeningSql = (): SQL<string> =>
   sql<string>`coalesce((select substr(s.body, 1, 400) from artifact_search s where s.rowid = ${artifacts}.rowid), '')`;
 
+/** Optional overrides used solely by the staging 4-path benchmark (#5706). */
+export type SemanticPagesOptions = {
+  adapter?: LibraryEncoderAdapter;
+  index?: Vectorize;
+  /** When null, disables score cutoff for uncalibrated challenger models. */
+  minScoreOverride?: number | null;
+  /** Precomputed query vector for lookup-only frozen trials. */
+  precomputedQueryVector?: readonly number[] | Float32Array;
+  /** Skip durable quota reservation (only valid for lookup-only trials). */
+  skipReserve?: boolean;
+  /** Workspace exact scan callback; receives validated query vector. */
+  localRank?: (
+    queryVector: readonly number[] | Float32Array,
+    adapter: LibraryEncoderAdapter,
+  ) => Promise<ExactRankHit[]>;
+  /** Receives per-stage timing breakdown; never logged in production logs. */
+  onSpan?: (span: LibrarySemanticSpan) => void;
+};
+
 /**
  * The pages nearest in meaning, best first, or null when the keyword list has
  * to stand alone: over quota, paused, any error, or past the deadline. The
@@ -64,13 +88,24 @@ export async function semanticPages<T extends { vector: string | null }>(
   userId: string,
   q: string,
   resolve: (vectorIds: string[]) => Promise<T[]>,
+  opts?: SemanticPagesOptions,
 ): Promise<T[] | null> {
-  const index = env.RECALL_INDEX;
-  if (!index || !env.AI || !userId) return null;
+  const adapter = opts?.adapter ?? EMBEDDING_GEMMA_2_ADAPTER;
+  const index = opts?.index ?? env[adapter.indexBinding];
+  const useLocal = typeof opts?.localRank === "function";
+  const hasPrecomputed = opts?.precomputedQueryVector !== undefined;
+  if ((!useLocal && !index) || (!hasPrecomputed && !env.AI) || !userId)
+    return null;
   const start = Date.now();
-  let stage: "reserve" | "embed" | "query" | "resolve" = "reserve";
+  let stage: LibraryStage = "reserve";
   let outcome: "ok" | "timeout" | "paused" | "error" = "error";
   let expired = false;
+  let embedAt: number | undefined;
+  let queryAt: number | undefined;
+  let resolveAt: number | undefined;
+  let stageStartedAt = start;
+  let rawMatchedIds: string[] = [];
+  let filteredOutCount = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Error("library_timeout");
   const deadline = new Promise<never>((_, reject) => {
@@ -80,34 +115,65 @@ export async function semanticPages<T extends { vector: string | null }>(
     }, LIBRARY_DEADLINE_MS);
   });
   // Checked before every remote call: a late step never starts the next one.
-  const next = (s: typeof stage) => {
+  const next = (s: LibraryStage) => {
     if (expired) throw late;
+    const now = Date.now();
     stage = s;
+    stageStartedAt = now;
+    if (s === "embed") embedAt = now;
+    else if (s === "query") queryAt = now;
+    else if (s === "resolve") resolveAt = now;
   };
+  const minScore =
+    opts?.minScoreOverride !== undefined
+      ? opts.minScoreOverride
+      : adapter.minScore;
+  const floor = minScore === null ? Number.NEGATIVE_INFINITY : minScore;
   const run = async () => {
-    await reserveLibraryQuery(env, userId, start);
+    if (!opts?.skipReserve) {
+      await reserveLibraryQuery(env, userId, start);
+    }
     next("embed");
-    const vector = await embedLibraryQuery(env, q);
+    const vector = hasPrecomputed
+      ? Array.from(opts.precomputedQueryVector as ArrayLike<number>)
+      : ((await embedWithAdapter(env, adapter, [q], "query"))[0] as number[]);
     next("query");
-    const { matches } = await index.query(vector, {
-      topK: LIBRARY_WINDOW,
-      returnMetadata: "none",
-      returnValues: false,
-      filter: { s: LIBRARY_SOURCE },
-    });
     const rank = new Map<string, number>();
-    for (const m of [...matches].sort((a, b) => b.score - a.score))
-      if (
-        Number.isFinite(m.score) &&
-        m.score >= LIBRARY_MIN_SCORE &&
-        m.id.startsWith(LIBRARY_VECTOR_PREFIX) &&
-        !rank.has(m.id)
-      )
-        rank.set(m.id, rank.size);
+    if (useLocal && opts?.localRank) {
+      const hits = await opts.localRank(vector, adapter);
+      rawMatchedIds = hits.map((h) => h.vectorId);
+      for (const h of hits) {
+        if (
+          Number.isFinite(h.score) &&
+          h.score >= floor &&
+          h.vectorId.startsWith(adapter.vectorPrefix) &&
+          !rank.has(h.vectorId)
+        )
+          rank.set(h.vectorId, rank.size);
+      }
+    } else {
+      const { matches } = await (index as Vectorize).query(vector, {
+        topK: LIBRARY_WINDOW,
+        returnMetadata: "none",
+        returnValues: false,
+        filter: { s: adapter.source },
+      });
+      rawMatchedIds = matches.map((m) => m.id);
+      for (const m of [...matches].sort((a, b) => b.score - a.score))
+        if (
+          Number.isFinite(m.score) &&
+          m.score >= floor &&
+          m.id.startsWith(adapter.vectorPrefix) &&
+          !rank.has(m.id)
+        )
+          rank.set(m.id, rank.size);
+    }
     next("resolve");
     if (!rank.size) return [];
     const at = (r: T) => rank.get(r.vector ?? "") ?? rank.size;
-    return (await resolve([...rank.keys()])).sort((a, b) => at(a) - at(b));
+    const resolved = await resolve([...rank.keys()]);
+    filteredOutCount = Math.max(0, rank.size - resolved.length);
+    return resolved.sort((a, b) => at(a) - at(b));
   };
   const pending = run();
   // A call that finishes after the deadline has nothing awaiting it.
@@ -126,12 +192,23 @@ export async function semanticPages<T extends { vector: string | null }>(
     return null;
   } finally {
     clearTimeout(timer);
-    // No query, no page and no candidate count: those would tell what exists.
-    logInfo("library_search_timing", {
+    const end = Date.now();
+    const span: LibrarySemanticSpan = {
       outcome,
       stage,
-      totalMs: Date.now() - start,
-    });
+      interrupted: expired,
+      elapsedLowerBoundMs: expired ? Math.max(0, end - stageStartedAt) : null,
+      reserveMs: (embedAt ?? end) - start,
+      embedMs: embedAt === undefined ? 0 : (queryAt ?? end) - embedAt,
+      lookupMs: queryAt === undefined ? 0 : (resolveAt ?? end) - queryAt,
+      resolveMs: resolveAt === undefined ? 0 : end - resolveAt,
+      totalMs: end - start,
+      rawMatchedIds,
+      filteredOutCount,
+    };
+    opts?.onSpan?.(span);
+    // No query, no page and no candidate count: those would tell what exists.
+    logInfo("library_search_timing", sanitizeTimingLog(span));
   }
 }
 

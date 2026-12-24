@@ -25,6 +25,7 @@ import {
   TestDirectoryGroupsInputSchema,
   TestDirectoryHeldInputSchema,
   type TestHookRefusal,
+  TestLibrarySearchBenchInputSchema,
   type TestOtpOutcome,
   type TestPeoplePurgeInput,
   TestPeoplePurgeInputSchema,
@@ -33,6 +34,7 @@ import {
 } from "@oa/shared";
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
+import { callerOf } from "../auth/authz.js";
 import { emailKey, ipKey } from "../auth/codes.js";
 import { authConfig } from "../auth/config.js";
 import { signSession } from "../auth/session.js";
@@ -50,17 +52,26 @@ import {
 } from "../mcp/oauth-api.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
 import { issuerOrigin, type McpEndpoint, mcpResource } from "../mcp/server.js";
-import { personalPagesForTestPurge } from "../page-reads/index.js";
+import {
+  personalPagesForTestPurge,
+  runLibraryBenchQuery,
+} from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { purgeNow } from "../services/artifacts.js";
 import { SYNC_DO_NAME } from "../services/directory.js";
+import { packFloat32Matrix } from "../services/library-search-adapters.js";
 import {
   eraseMember,
   removeMember,
   SYSTEM_ACTOR,
 } from "../services/members.js";
-import { getUserWithEpoch, insertUser, toMember } from "../services/users.js";
+import {
+  getUser,
+  getUserWithEpoch,
+  insertUser,
+  toMember,
+} from "../services/users.js";
 import { b64urlEncode, sameKey } from "../util/crypto.js";
 import { readTestCommentEmail } from "./comment-email.js";
 import { type HookEnv, testHooksOn } from "./on.js";
@@ -244,6 +255,7 @@ type HookName =
   | "directory_groups"
   | "directory_held"
   | "people_purge"
+  | "library_search_bench"
   | "unknown";
 type Outcome = "ok" | "denied" | "refused" | "none" | "error";
 
@@ -268,7 +280,9 @@ const hookName = (path: string): HookName =>
                   ? "directory_held"
                   : path === TEST_HOOKS.peoplePurge
                     ? "people_purge"
-                    : "unknown";
+                    : path === TEST_HOOKS.librarySearchBench
+                      ? "library_search_bench"
+                      : "unknown";
 
 // directory_groups seed: `test-` ids with an email exactly under TEST_DOMAIN
 // only, enforced here in SQL too (no LIKE wildcards), so a handler slip can't
@@ -929,6 +943,80 @@ export function mountTestHooks(app: AppType): void {
       }
       const out = await purgePeople(env, input.data, execCtx(c));
       await audit(env, hook, ip, out.failed ? "error" : "ok");
+      return c.json(out);
+    }
+
+    if (hook === "library_search_bench") {
+      const input = TestLibrarySearchBenchInputSchema.safeParse(body);
+      if (!input.success) {
+        await audit(env, hook, ip, "refused");
+        return refused("bad_input");
+      }
+      const email = normalizeEmail(input.data.email);
+      if (!email || !inTestDomain(env, email)) {
+        await audit(env, hook, ip, "refused", email ? { email } : {});
+        return refused("user_refused");
+      }
+      const row = await getDb(env)
+        .select({
+          id: users.id,
+          status: users.status,
+          erasedAt: users.erasedAt,
+        })
+        .from(users)
+        .where(eq(users.email, email))
+        .get();
+      if (!row || row.erasedAt !== null || row.status !== "active") {
+        await audit(env, hook, ip, "refused", { email });
+        return refused("user_refused");
+      }
+      const member = await getUser(env, row.id);
+      if (!member) {
+        await audit(env, hook, ip, "refused", { email });
+        return refused("user_refused");
+      }
+      const encoderKey = input.data.pathId.startsWith("bge_small_")
+        ? "bge_small"
+        : "current";
+      const packed = input.data.matrix
+        ? (() => {
+            try {
+              return packFloat32Matrix(
+                input.data.matrix.generation,
+                input.data.matrix.dimensions,
+                input.data.matrix.rows,
+              );
+            } catch {
+              return null;
+            }
+          })()
+        : undefined;
+      if (packed === null) {
+        await audit(env, hook, ip, "refused", { email });
+        return refused("bad_input");
+      }
+      const bgeMap = input.data.bgeSmallVectorToArtifact
+        ? new Map(Object.entries(input.data.bgeSmallVectorToArtifact))
+        : undefined;
+      const out = await runLibraryBenchQuery(env, callerOf(member), {
+        pathId: input.data.pathId,
+        q: input.data.q,
+        limit: input.data.limit,
+        spaceId: input.data.spaceId,
+        mode: input.data.mode,
+        precomputedQueryVector: input.data.precomputedQueryVector,
+        minScoreOverride: input.data.minScoreOverride,
+        vectors: {
+          ...(packed ? { [encoderKey]: packed } : {}),
+          ...(bgeMap ? { bgeSmallVectorToArtifact: bgeMap } : {}),
+        },
+      });
+      if (!out) {
+        await audit(env, hook, ip, "refused", { email });
+        return refused("bad_input");
+      }
+      // Never record query text, page IDs, vectors, or candidate counts in audit.
+      await audit(env, hook, ip, "ok", { email, userId: row.id });
       return c.json(out);
     }
 
