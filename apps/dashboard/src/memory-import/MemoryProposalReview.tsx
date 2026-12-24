@@ -19,6 +19,7 @@ import {
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import {
+  canReadMemoryProposals,
   flattenPendingProposals,
   formatProposalSource,
   friendlyErrorMessage,
@@ -58,7 +59,8 @@ export function MemoryProposalReview({
   const me = meState.status === "authed" ? meState.me : null;
   const qc = useQueryClient();
 
-  const proposalsQ = useMemoryProposals(true);
+  const accessAllowed = canReadMemoryProposals(me);
+  const proposalsQ = useMemoryProposals(accessAllowed);
   const editMut = useEditMemoryProposal();
   const reviewMut = useReviewMemoryProposals();
 
@@ -522,6 +524,38 @@ export function MemoryProposalReview({
     setNotice({ text: "Status updated from your account." });
     void qc.invalidateQueries({ queryKey: mpk.list });
   }, [proposalsQ, qc]);
+
+  // Access gating (guest, canConnect === false, read-only, embed)
+  if (meState.status === "loading") {
+    return (
+      <div className="oa-mi-shell" data-memory-proposal-review="">
+        <article className="oa-mi-trace is-review" aria-busy="true">
+          <h1>Suggested memories</h1>
+          <p className="oa-mi-lead">Loading your private review...</p>
+          <div className="grid gap-2">
+            <Skeleton className="h-14" />
+            <Skeleton className="h-44" />
+          </div>
+        </article>
+      </div>
+    );
+  }
+
+  if (!accessAllowed) {
+    return (
+      <div className="oa-mi-shell" data-memory-proposal-review="restricted">
+        <article className="oa-mi-trace">
+          <div className="oa-mi-box is-alert">
+            <b>Memory is unavailable for this account.</b>
+            <p>
+              Review requires private Memory access and an active browser
+              session.
+            </p>
+          </div>
+        </article>
+      </div>
+    );
+  }
 
   // Loading state
   if (proposalsQ.isPending) {
@@ -1063,7 +1097,7 @@ export function MemoryProposalReview({
                     </p>
                   )}
 
-                  <div className="oa-mi-footer">
+                  <div className="oa-mi-footer is-trailing">
                     <button
                       type="button"
                       className="oa-mi-btn"
@@ -1074,7 +1108,7 @@ export function MemoryProposalReview({
                     </button>
                     <button
                       type="submit"
-                      className="oa-mi-btn is-primary is-push"
+                      className="oa-mi-btn is-primary"
                       disabled={editMut.isPending}
                     >
                       {editMut.isPending ? "Saving..." : "Save edit"}

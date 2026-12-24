@@ -148,15 +148,18 @@ export const MEMORY_ENTRY_MAX_BYTES = MEMORY_LIMITS.itemBytes;
 export const MEMORY_PACKET_MAX_BYTES = MEMORY_PROPOSAL_LIMITS.packetBytes;
 export const MEMORY_PACKET_MAX_SIGNALS = MEMORY_PROPOSAL_LIMITS.packetSignals;
 
-export function canAccessMemoryProposals(me: Me | null | undefined): boolean {
+export function canReadMemoryProposals(me: Me | null | undefined): boolean {
   if (!me || isEmbed()) return false;
   if (!me.flags["memory.enabled"] || !me.flags[CONTEXT_BOOTSTRAP_FLAG]) {
     return false;
   }
   if (me.canConnect === false) return false;
   if (me.user.role === "guest") return false;
-  if (me.auth?.readOnly) return false;
   return true;
+}
+
+export function canAccessMemoryProposals(me: Me | null | undefined): boolean {
+  return canReadMemoryProposals(me) && !me?.auth?.readOnly;
 }
 
 export function canDistillMemories(me: Me | null | undefined): boolean {
@@ -334,6 +337,12 @@ export function useReviewMemoryProposals() {
         void qc.invalidateQueries({ queryKey: fk.all });
         void qc.invalidateQueries({ queryKey: ["artifacts"] });
       }
+      if (
+        res.pending === 0 ||
+        res.results.some((r) => r.outcome === "stale_edit")
+      ) {
+        void qc.invalidateQueries({ queryKey: mpk.list });
+      }
     },
   });
 }
@@ -383,7 +392,12 @@ export async function fetchDistillReceipt(
 
 export function isUnknownNetworkError(err: unknown): boolean {
   if (!(err instanceof ApiClientError)) return false;
-  return err.status === 0 || err.status >= 502 || err.status === 504;
+  if (err.status === 0 || err.status === 502 || err.status === 504) {
+    return true;
+  }
+  return (
+    err.status === 503 && (err.code === "internal" || err.code === "cpu_limit")
+  );
 }
 
 export type StoredReceipt = {

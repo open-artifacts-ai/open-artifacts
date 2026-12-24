@@ -449,10 +449,10 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
     );
 
     mount("/memory/import");
-    await screen.findByRole("heading", { name: "Import from a web app" });
+    const claudeBtn = await screen.findByRole("button", { name: "Claude" });
 
     // Switch channels and verify honest capability copy.
-    fireEvent.click(screen.getByRole("button", { name: "Claude" }));
+    fireEvent.click(claudeBtn);
     expect(
       screen.getByText("Claude · Prompt or summary · Compatible exports only"),
     ).toBeVisible();
@@ -539,8 +539,7 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
     );
 
     mount("/memory/import");
-    await screen.findByRole("heading", { name: "Import from a web app" });
-    fireEvent.click(screen.getByRole("button", { name: "Try sample" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try sample" }));
     fireEvent.click(screen.getByRole("button", { name: "Mask & preview" }));
     expect(
       await screen.findByText(/Subject to workspace usage limits\./),
@@ -562,5 +561,200 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
 
     mount("/inbox");
     expect(await screen.findByText("4 suggested memories")).toBeVisible();
+    // Unified waiting group: shows 1 waiting, suppresses Settled / Nothing is waiting on you.
+    expect(screen.getByText("1 waiting")).toBeVisible();
+    expect(screen.queryByText("0 waiting")).toBeNull();
+    expect(screen.queryByText("Settled")).toBeNull();
+    expect(screen.queryByText("Nothing is waiting on you.")).toBeNull();
+  });
+
+  it("blocks new import entry when pending proposals already exist", async () => {
+    serve({ bootstrap: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(makeBatch(15))),
+    );
+
+    mount("/memory/import");
+    expect(
+      await screen.findByText("Finish your current import first."),
+    ).toBeVisible();
+    expect(screen.getByText("15 suggested memories")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Try sample" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mask & preview" })).toBeNull();
+  });
+
+  it("rejects oversized ZIP and JSON exports before reading file bytes", async () => {
+    serve({ bootstrap: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () =>
+        HttpResponse.json({ batches: [] }),
+      ),
+    );
+
+    mount("/memory/import");
+    fireEvent.click(await screen.findByRole("button", { name: "Export ZIP" }));
+
+    const input = screen.getByLabelText("Choose export file");
+    const bigZip = new File(["x"], "huge.zip", { type: "application/zip" });
+    Object.defineProperty(bigZip, "size", { value: 65 * 1024 * 1024 });
+    const arrayBufferSpy = vi.spyOn(bigZip, "arrayBuffer");
+    fireEvent.change(input, { target: { files: [bigZip] } });
+
+    expect(await screen.findByText(/max 64 MiB/i)).toBeVisible();
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+
+    const bigJson = new File(["{}"], "huge.json", { type: "application/json" });
+    Object.defineProperty(bigJson, "size", { value: 33 * 1024 * 1024 });
+    const textSpy = vi.spyOn(bigJson, "text");
+    fireEvent.change(input, { target: { files: [bigJson] } });
+
+    expect(await screen.findByText(/max 32 MiB/i)).toBeVisible();
+    expect(textSpy).not.toHaveBeenCalled();
+  });
+
+  it("allows clearing an unknown receipt and classifies 409 batch_full and 503 ai_unavailable accurately", async () => {
+    serve({ bootstrap: true, hosted: true, hostedAi: true });
+    const unknownReceipt: MemoryDistillReceipt = {
+      receiptId: "rec_unknown_1234",
+      status: "unknown",
+      errorMessage: "Outcome could not be confirmed after timeout.",
+      createdAt: "2026-12-24T00:00:00.000Z",
+      updatedAt: "2026-12-24T00:05:00.000Z",
+      expiresAt: "2026-12-31T00:00:00.000Z",
+    };
+    window.localStorage.setItem(
+      `oa:memory-distill-receipt:${window.location.host}:${fixtures.me.user.id}`,
+      JSON.stringify({
+        receiptId: unknownReceipt.receiptId,
+        createdAt: unknownReceipt.createdAt,
+      }),
+    );
+
+    let distillCall = 0;
+    server.use(
+      http.get(`*${R.memoryProposals}`, () =>
+        HttpResponse.json({ batches: [] }),
+      ),
+      http.get("*/api/v1/memory/proposals/distill/:receiptId", () =>
+        HttpResponse.json(unknownReceipt),
+      ),
+      http.post(`*${R.memoryProposalsDistill}`, () => {
+        distillCall++;
+        if (distillCall === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "ai_unavailable",
+                message: "Assistant temporarily unavailable.",
+              },
+            },
+            { status: 503 },
+          );
+        }
+        return HttpResponse.json(
+          {
+            error: {
+              code: "conflict",
+              message: "Batch is full.",
+              details: { reason: "batch_full" },
+            },
+          },
+          { status: 409 },
+        );
+      }),
+    );
+
+    mount("/memory/import");
+    await screen.findByText("Check your import");
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    expect(
+      await screen.findByText("Outcome could not be confirmed after timeout."),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+    await screen.findByRole("button", { name: "Try sample" });
+
+    // 503 ai_unavailable stays on preview instead of showing receipt card.
+    fireEvent.click(screen.getByRole("button", { name: "Try sample" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mask & preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    expect(
+      await screen.findByText("Assistant temporarily unavailable."),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Review what leaves this device" }),
+    ).toBeVisible();
+
+    // 409 batch_full clears receipt and sends user back to web view.
+    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    expect(
+      await screen.findByText(/already has 15 pending suggestions/i),
+    ).toBeVisible();
+    expect(screen.queryByText("Check your import")).toBeNull();
+  });
+
+  it("refetches proposals on stale_edit and blocks guests on /memory/review", async () => {
+    serve({ bootstrap: true });
+    let gets = 0;
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => {
+        gets++;
+        return HttpResponse.json(makeBatch(2));
+      }),
+      http.post(`*${R.memoryProposalsReview}`, () =>
+        HttpResponse.json({
+          results: [
+            {
+              id: "prop-1",
+              outcome: "stale_edit",
+              status: "failed",
+              error: {
+                code: "conflict",
+                message: "This proposal changed elsewhere.",
+              },
+            },
+          ],
+          pending: 2,
+        }),
+      ),
+    );
+
+    mount("/memory/review");
+    await screen.findByText("Rule 1 of 2");
+    const getsBefore = gets;
+    fireEvent.click(screen.getByRole("button", { name: "Import rule" }));
+    expect(
+      (await screen.findAllByText("This proposal changed elsewhere.")).length,
+    ).toBeGreaterThanOrEqual(1);
+    await waitFor(() => {
+      expect(gets).toBeGreaterThan(getsBefore);
+    });
+    cleanup();
+
+    // Guest / canConnect=false fails closed on /memory/review with zero proposals requests.
+    const guestHits = vi.fn();
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          user: { ...fixtures.me.user, role: "guest" },
+          flags: {
+            ...fixtures.me.flags,
+            "memory.enabled": true,
+            [CONTEXT_BOOTSTRAP_FLAG]: true,
+          },
+          canConnect: false,
+        }),
+      ),
+      http.get(`*${R.memoryProposals}`, () => {
+        guestHits();
+        return HttpResponse.json(makeBatch(2));
+      }),
+    );
+
+    mount("/memory/review");
+    expect(
+      await screen.findByText("Memory is unavailable for this account."),
+    ).toBeVisible();
+    expect(guestHits).not.toHaveBeenCalled();
   });
 });

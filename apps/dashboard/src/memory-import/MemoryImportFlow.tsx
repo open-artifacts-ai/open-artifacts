@@ -59,6 +59,27 @@ const IN_APP_PROMPT =
 const SAMPLE_SUMMARY =
   "Keep release notes short and lead with the user-visible change. Review narrow layouts at 390px before opening a pull request. Email me at sample@example.org.";
 
+const MAX_ZIP_BYTES = 64 * 1024 * 1024;
+const MAX_JSON_BYTES = 32 * 1024 * 1024;
+
+const RECEIPT_409_REASONS = new Set([
+  "receipt_in_flight",
+  "receipt_uncertain",
+  "idempotency_conflict",
+]);
+
+function readErrorReason(err: ApiClientError): string | undefined {
+  if (
+    err.details &&
+    typeof err.details === "object" &&
+    "reason" in err.details
+  ) {
+    const r = (err.details as { reason?: unknown }).reason;
+    return typeof r === "string" ? r : undefined;
+  }
+  return undefined;
+}
+
 const PHASES = [
   "Scanning conversations",
   "Masking sensitive text",
@@ -127,6 +148,7 @@ export function MemoryImportFlow() {
 
   // Idempotent receipt tracking
   const [receiptId, setReceiptId] = useState<string | null>(null);
+  const [receiptUnknown, setReceiptUnknown] = useState(false);
   const [checkingReceipt, setCheckingReceipt] = useState(false);
   const [parsingFile, setParsingFile] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -203,9 +225,23 @@ export function MemoryImportFlow() {
       const lower = file.name.toLowerCase();
       let parsed: Awaited<ReturnType<typeof parseExportZip>>;
       if (lower.endsWith(".zip")) {
+        if (file.size > MAX_ZIP_BYTES) {
+          setNotice({
+            text: "That export archive is too large to read in the browser (max 64 MiB). Paste a short summary instead.",
+            isError: true,
+          });
+          return;
+        }
         const bytes = new Uint8Array(await file.arrayBuffer());
         parsed = await parseExportZip(bytes);
       } else if (lower.endsWith(".json")) {
+        if (file.size > MAX_JSON_BYTES) {
+          setNotice({
+            text: "That export file is too large to read in the browser (max 32 MiB). Paste a short summary instead.",
+            isError: true,
+          });
+          return;
+        }
         const text = await file.text();
         parsed = parseConversationExportJson(text);
       } else {
@@ -307,11 +343,24 @@ export function MemoryImportFlow() {
       setStep("limited");
       return;
     }
+    if (
+      proposalsQ.isPending ||
+      proposalsQ.isError ||
+      pendingProposals.length > 0
+    ) {
+      setStep("web");
+      setNotice({
+        text: "Finish your current import first before sending another packet.",
+        isError: true,
+      });
+      return;
+    }
     if (previewItems.length === 0) return;
 
     const newReceiptId = createDistillReceiptId();
     writePendingReceipt(ownerId, newReceiptId);
     setReceiptId(newReceiptId);
+    setReceiptUnknown(false);
     setNotice(null);
     setStep("distill");
 
@@ -339,9 +388,12 @@ export function MemoryImportFlow() {
       });
       clearPendingReceipt(ownerId);
       setReceiptId(null);
+      setReceiptUnknown(false);
       setPreviewItems([]);
       setExcludedItems([]);
       setSourcePacket(null);
+      setSummaryText("");
+      setMaskedPasteText("");
       setReadyCount(out.pending);
       if (out.pending > 0) {
         setNotice({
@@ -364,18 +416,38 @@ export function MemoryImportFlow() {
         return;
       }
       if (err instanceof ApiClientError && err.status === 409) {
-        setStep("receipt");
+        const reason = readErrorReason(err);
+        if (reason && RECEIPT_409_REASONS.has(reason)) {
+          setStep("receipt");
+          setNotice({
+            text: friendlyErrorMessage(
+              err,
+              "This import is already being processed. Check its status.",
+            ),
+            isError: true,
+          });
+          return;
+        }
+        clearPendingReceipt(ownerId);
+        setReceiptId(null);
+        setReceiptUnknown(false);
+        void proposalsQ.refetch();
+        setStep("web");
         setNotice({
-          text: friendlyErrorMessage(
-            err,
-            "This import is already being processed. Check its status.",
-          ),
+          text:
+            reason === "batch_full"
+              ? "Your review queue already has 15 pending suggestions. Review them before starting another import."
+              : friendlyErrorMessage(
+                  err,
+                  "Couldn't start this import right now. Check your pending review.",
+                ),
           isError: true,
         });
         return;
       }
       clearPendingReceipt(ownerId);
       setReceiptId(null);
+      setReceiptUnknown(false);
       setStep("preview");
       setNotice({
         text: friendlyErrorMessage(
@@ -387,6 +459,8 @@ export function MemoryImportFlow() {
     }
   }, [
     distillAllowed,
+    proposalsQ,
+    pendingProposals.length,
     previewItems,
     ownerId,
     pasteMode,
@@ -405,6 +479,7 @@ export function MemoryImportFlow() {
       if (receipt.status === "completed") {
         clearPendingReceipt(ownerId);
         setReceiptId(null);
+        setReceiptUnknown(false);
         await proposalsQ.refetch();
         const count = receipt.result?.pending ?? 0;
         setReadyCount(count);
@@ -422,6 +497,7 @@ export function MemoryImportFlow() {
       } else if (receipt.status === "failed") {
         clearPendingReceipt(ownerId);
         setReceiptId(null);
+        setReceiptUnknown(false);
         setNotice({
           text:
             receipt.errorMessage ??
@@ -430,12 +506,17 @@ export function MemoryImportFlow() {
         });
         setStep("web");
       } else if (receipt.status === "pending") {
+        setReceiptUnknown(false);
         setNotice({
           text: `Receipt ${receipt.receiptId} is still processing. Check again shortly.`,
         });
-      } else {
+      } else if (receipt.status === "unknown") {
+        setReceiptUnknown(true);
+        void proposalsQ.refetch();
         setNotice({
-          text: "Status unavailable. Check again later. No new request sent.",
+          text:
+            receipt.errorMessage ??
+            "The outcome of this import could not be confirmed. Check Memory before starting a new one.",
           isError: true,
         });
       }
@@ -443,6 +524,7 @@ export function MemoryImportFlow() {
       if (err instanceof ApiClientError && err.status === 404) {
         clearPendingReceipt(ownerId);
         setReceiptId(null);
+        setReceiptUnknown(false);
         setNotice({
           text: "That receipt expired or was not found. You can start a new import.",
           isError: true,
@@ -458,6 +540,14 @@ export function MemoryImportFlow() {
       setCheckingReceipt(false);
     }
   }, [receiptId, ownerId, proposalsQ, host]);
+
+  const handleDismissReceipt = useCallback(() => {
+    clearPendingReceipt(ownerId);
+    setReceiptId(null);
+    setReceiptUnknown(false);
+    setNotice(null);
+    setStep("web");
+  }, [ownerId]);
 
   if (!accessAllowed) {
     return (
@@ -505,6 +595,15 @@ export function MemoryImportFlow() {
                 excerpts again or charge twice.
               </p>
               <div className="oa-mi-footer">
+                {receiptUnknown && (
+                  <button
+                    type="button"
+                    className="oa-mi-btn"
+                    onClick={handleDismissReceipt}
+                  >
+                    Start over
+                  </button>
+                )}
                 <button
                   type="button"
                   className="oa-mi-btn is-primary"
@@ -519,23 +618,65 @@ export function MemoryImportFlow() {
           </>
         )}
 
-        {/* Pending review banner while on web screen */}
-        {step === "web" && pendingProposals.length > 0 && (
-          <div className="oa-mi-box" style={{ marginBottom: 16 }}>
-            <div className="oa-mi-row">
-              <div className="oa-mi-grow">
-                <b>
-                  {pendingProposals.length} suggested{" "}
-                  {pluralMemory(pendingProposals.length)}
-                </b>
-                <p>Only me · Ready for review before starting another import</p>
-              </div>
-              <Link to="/memory/review" className="oa-mi-btn is-primary">
-                Review
-              </Link>
-            </div>
-          </div>
+        {/* Pending review blocks new import (DoR v13: Finish your current import first) */}
+        {step === "web" && proposalsQ.isPending && (
+          <>
+            <span className="oa-mi-tile">
+              <Sparkles aria-hidden="true" />
+            </span>
+            <h1>Import from a web app</h1>
+            <p className="oa-mi-lead">Checking your pending review...</p>
+          </>
         )}
+
+        {step === "web" && proposalsQ.isError && (
+          <>
+            <span className="oa-mi-tile">
+              <Sparkles aria-hidden="true" />
+            </span>
+            <h1>Import from a web app</h1>
+            <div className="oa-mi-box is-alert">
+              <b>Couldn't check pending suggestions</b>
+              <p>Try again before starting a new import.</p>
+              <div className="oa-mi-footer">
+                <button
+                  type="button"
+                  className="oa-mi-btn is-primary"
+                  onClick={() => void proposalsQ.refetch()}
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {step === "web" &&
+          !proposalsQ.isPending &&
+          !proposalsQ.isError &&
+          pendingProposals.length > 0 && (
+            <>
+              <span className="oa-mi-tile">
+                <Sparkles aria-hidden="true" />
+              </span>
+              <h1>Import from a web app</h1>
+              <p className="oa-mi-lead">Finish your current import first.</p>
+              <div className="oa-mi-box" data-memory-pending-block="">
+                <div className="oa-mi-row">
+                  <div className="oa-mi-grow">
+                    <b>
+                      {pendingProposals.length} suggested{" "}
+                      {pluralMemory(pendingProposals.length)}
+                    </b>
+                    <p>Only me · Review before starting another import</p>
+                  </div>
+                  <Link to="/memory/review" className="oa-mi-btn is-primary">
+                    Review
+                  </Link>
+                </div>
+              </div>
+            </>
+          )}
 
         {/* Limited / Processing unavailable */}
         {step === "limited" && (
@@ -558,163 +699,168 @@ export function MemoryImportFlow() {
         )}
 
         {/* Web apps entry (DoR v13 webView) */}
-        {step === "web" && (
-          <>
-            <span className="oa-mi-tile">
-              <Sparkles aria-hidden="true" />
-            </span>
-            <h1>Import from a web app</h1>
-            <p className="oa-mi-lead">
-              Choose where your conversations live. This browser can't read your
-              chat history.
-            </p>
+        {step === "web" &&
+          proposalsQ.isSuccess &&
+          pendingProposals.length === 0 && (
+            <>
+              <span className="oa-mi-tile">
+                <Sparkles aria-hidden="true" />
+              </span>
+              <h1>Import from a web app</h1>
+              <p className="oa-mi-lead">
+                Choose where your conversations live. This browser can't read
+                your chat history.
+              </p>
 
-            <fieldset className="oa-mi-picks" aria-label="Web app">
-              {WEB_CHANNELS.map((c) => (
+              <fieldset className="oa-mi-picks" aria-label="Web app">
+                {WEB_CHANNELS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className="oa-mi-btn"
+                    aria-pressed={channel === c}
+                    onClick={() => {
+                      setChannel(c);
+                      setSummaryText("");
+                      setNotice(null);
+                      setCopyStatus("idle");
+                    }}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </fieldset>
+
+              <p className="oa-mi-cap">{channelHint(channel)}</p>
+
+              <fieldset className="oa-mi-picks" aria-label="Import method">
                 <button
-                  key={c}
                   type="button"
                   className="oa-mi-btn"
-                  aria-pressed={channel === c}
-                  onClick={() => {
-                    setChannel(c);
-                    setSummaryText("");
-                    setNotice(null);
-                    setCopyStatus("idle");
-                  }}
+                  aria-pressed={mode === "prompt"}
+                  onClick={() => setMode("prompt")}
                 >
-                  {c}
+                  In-app prompt
                 </button>
-              ))}
-            </fieldset>
+                <button
+                  type="button"
+                  className="oa-mi-btn"
+                  aria-pressed={mode === "zip"}
+                  onClick={() => setMode("zip")}
+                >
+                  Export ZIP
+                </button>
+              </fieldset>
 
-            <p className="oa-mi-cap">{channelHint(channel)}</p>
+              {mode === "prompt" ? (
+                <>
+                  <div className="oa-mi-box">
+                    <b>Paste this in {channel}</b>
+                    <p>{IN_APP_PROMPT}</p>
+                    <div className="oa-mi-footer">
+                      <button
+                        type="button"
+                        className="oa-mi-btn is-primary oa-mi-copy-prompt"
+                        onClick={() => void handleCopyPrompt()}
+                      >
+                        <Copy aria-hidden="true" />
+                        {copyStatus === "copied"
+                          ? "Copied"
+                          : copyStatus === "error"
+                            ? "Select the prompt above"
+                            : "Copy prompt"}
+                      </button>
+                    </div>
+                  </div>
 
-            <fieldset className="oa-mi-picks" aria-label="Import method">
-              <button
-                type="button"
-                className="oa-mi-btn"
-                aria-pressed={mode === "prompt"}
-                onClick={() => setMode("prompt")}
-              >
-                In-app prompt
-              </button>
-              <button
-                type="button"
-                className="oa-mi-btn"
-                aria-pressed={mode === "zip"}
-                onClick={() => setMode("zip")}
-              >
-                Export ZIP
-              </button>
-            </fieldset>
+                  <p className="oa-mi-cap">
+                    If the app has an authorized Memory connection (MCP),
+                    approve staging there and review drafts in Memory or Inbox.
+                    Otherwise paste the summary here.
+                  </p>
 
-            {mode === "prompt" ? (
-              <>
-                <div className="oa-mi-box">
-                  <b>Paste this in {channel}</b>
-                  <p>{IN_APP_PROMPT}</p>
+                  <label
+                    className="oa-mi-field-label"
+                    htmlFor="oa-mi-summary-input"
+                  >
+                    Paste a summary
+                  </label>
+                  <textarea
+                    id="oa-mi-summary-input"
+                    className="oa-mi-textarea"
+                    placeholder="Use a short summary without personal details."
+                    value={summaryText}
+                    onChange={(e) => setSummaryText(e.target.value)}
+                  />
+
                   <div className="oa-mi-footer">
                     <button
                       type="button"
-                      className="oa-mi-btn is-primary oa-mi-copy-prompt"
-                      onClick={() => void handleCopyPrompt()}
+                      className="oa-mi-btn"
+                      onClick={() => setSummaryText(SAMPLE_SUMMARY)}
                     >
-                      <Copy aria-hidden="true" />
-                      {copyStatus === "copied"
-                        ? "Copied"
-                        : copyStatus === "error"
-                          ? "Select the prompt above"
-                          : "Copy prompt"}
+                      Try sample
                     </button>
-                  </div>
-                </div>
-
-                <p className="oa-mi-cap">
-                  If the app has an authorized Memory connection (MCP), approve
-                  staging there and review drafts in Memory or Inbox. Otherwise
-                  paste the summary here.
-                </p>
-
-                <label
-                  className="oa-mi-field-label"
-                  htmlFor="oa-mi-summary-input"
-                >
-                  Paste a summary
-                </label>
-                <textarea
-                  id="oa-mi-summary-input"
-                  className="oa-mi-textarea"
-                  placeholder="Use a short summary without personal details."
-                  value={summaryText}
-                  onChange={(e) => setSummaryText(e.target.value)}
-                />
-
-                <div className="oa-mi-footer">
-                  <button
-                    type="button"
-                    className="oa-mi-btn"
-                    onClick={() => setSummaryText(SAMPLE_SUMMARY)}
-                  >
-                    Try sample
-                  </button>
-                  <button
-                    type="button"
-                    className="oa-mi-btn is-primary"
-                    onClick={handleMaskAndPreview}
-                  >
-                    Mask &amp; preview
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <section
-                  aria-label="Export file drop zone"
-                  className={`oa-mi-drop${dragOver ? " is-dragover" : ""}`}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragOver(true);
-                  }}
-                  onDragLeave={() => setDragOver(false)}
-                  onDrop={onDrop}
-                >
-                  <strong>Drop an export ZIP here</strong>
-                  <p>
-                    Conversation records only. The archive stays on this device.
-                  </p>
-                  <div className="oa-mi-drop-actions">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".zip,.json,application/zip,application/json"
-                      className="sr-only"
-                      aria-label="Choose export file"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) void handleExportFile(file);
-                        e.target.value = "";
-                      }}
-                    />
                     <button
                       type="button"
                       className="oa-mi-btn is-primary"
-                      disabled={parsingFile}
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={handleMaskAndPreview}
                     >
-                      {parsingFile ? "Reading export..." : "Choose export file"}
+                      Mask &amp; preview
                     </button>
                   </div>
-                </section>
-                <p className="oa-mi-cap">
-                  Supports ChatGPT conversations.json, Claude
-                  conversations.json, and Gemini Takeout MyActivity.json
-                  exports. Unsupported formats can use summary paste.
-                </p>
-              </>
-            )}
-          </>
-        )}
+                </>
+              ) : (
+                <>
+                  <section
+                    aria-label="Export file drop zone"
+                    className={`oa-mi-drop${dragOver ? " is-dragover" : ""}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOver(true);
+                    }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={onDrop}
+                  >
+                    <strong>Drop an export ZIP here</strong>
+                    <p>
+                      Conversation records only. The archive stays on this
+                      device.
+                    </p>
+                    <div className="oa-mi-drop-actions">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".zip,.json,application/zip,application/json"
+                        className="sr-only"
+                        aria-label="Choose export file"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handleExportFile(file);
+                          e.target.value = "";
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="oa-mi-btn is-primary"
+                        disabled={parsingFile}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {parsingFile
+                          ? "Reading export..."
+                          : "Choose export file"}
+                      </button>
+                    </div>
+                  </section>
+                  <p className="oa-mi-cap">
+                    Supports ChatGPT conversations.json, Claude
+                    conversations.json, and Gemini Takeout MyActivity.json
+                    exports. Unsupported formats can use summary paste.
+                  </p>
+                </>
+              )}
+            </>
+          )}
 
         {/* Private preview · 2 of 3 */}
         {step === "preview" && (

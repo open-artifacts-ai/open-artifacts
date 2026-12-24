@@ -11,7 +11,7 @@
   margin: 0 auto;
   width: 100%;
   max-width: 660px;
-  padding: 26px 28px 34px;
+  padding: 0;
   color: var(--oa-text);
   font-family: var(--oa-font-sans);
   min-width: 0;
@@ -654,6 +654,15 @@
   margin-right: 0;
 }
 
+.oa-mi-read13 .oa-mi-footer.is-trailing {
+  justify-content: flex-end;
+}
+
+.oa-mi-read13 .oa-mi-textarea {
+  height: 32vh;
+  line-height: 1.6;
+}
+
 .oa-mi-read13 .oa-mi-footer > .oa-mi-btn.is-push {
   margin-left: auto;
 }
@@ -763,6 +772,11 @@
 }
 
 /* ---- Waiting batch row inside Inbox (DoR v13 Inbox tab) ---- */
+
+.oa-mi-inbox-embedded {
+  border-bottom: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+}
 
 .oa-mi-inbox-card {
   margin-bottom: 10px;
@@ -886,14 +900,14 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 44px;
+    padding: 10px 0;
     font-size: 13px;
     font-weight: 400;
     margin: 0;
     color: var(--oa-text);
   }
   .oa-mi-end13 {
-    padding: 0 10px 6px;
+    padding: 6px 10px 10px;
   }
   .oa-mi-source13 {
     margin-top: 0;
@@ -907,7 +921,7 @@
 
 @container (max-width: 640px) {
   .oa-mi-trace {
-    padding: 16px 16px 28px;
+    padding: 0;
   }
   .oa-mi-box {
     padding: 14px 12px;
