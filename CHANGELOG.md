@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.646.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.1...v0.646.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **ci:** guard desktop-release downstream jobs against skipped sign-windows-app ([#5701](https://github.com/open-artifacts-ai/open-artifacts/issues/5701)) ([#5802](https://github.com/open-artifacts-ai/open-artifacts/issues/5802)) ([5c89509](https://github.com/open-artifacts-ai/open-artifacts/commit/5c89509ee633afcc06acade74eb2b6cc708b9c72))
+
 ## [0.646.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.0...v0.646.1) (2026-12-24)
 
 
