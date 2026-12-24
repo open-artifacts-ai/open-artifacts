@@ -672,6 +672,7 @@ export function ConnectionsPanel({
   const [collisionChoices, setCollisionChoices] = useState<
     Record<string, CollisionChoice>
   >({});
+  const [peerChoices, setPeerChoices] = useState<Record<string, string>>({});
 
   const backlinksQ = useBacklinks(artifact.id, { enabled: true });
   const entitiesQ = useArtifactEntities(artifact.id, {
@@ -703,29 +704,49 @@ export function ConnectionsPanel({
     confirmedNameCounts.set(k, (confirmedNameCounts.get(k) ?? 0) + 1);
   }
 
-  // Detect ambiguous same-name collisions on suggested entities.
-  const collisions = new Map<string, ArtifactEntityItem>();
+  // Detect ambiguous same-name collisions:
+  // 1) Suggested vs an actual confirmed entity -> "Link to existing" / "Create new".
+  // 2) 2+ pending suggestions with NO confirmed match -> grouped "Which {name}?" choice.
+  const confirmedCollisions = new Map<string, ArtifactEntityItem>();
+  const pendingByName = new Map<string, ArtifactEntityItem[]>();
   for (const s of suggestedEntities) {
     const k = normName(s.displayName);
     const existingMatch = confirmedEntities.find(
       (c) => normName(c.displayName) === k && c.entityId !== s.entityId,
     );
-    const peerSuggested = suggestedEntities.find(
-      (other) =>
-        normName(other.displayName) === k && other.entityId !== s.entityId,
-    );
     if (existingMatch) {
-      collisions.set(s.entityId, existingMatch);
-    } else if (peerSuggested) {
-      collisions.set(s.entityId, peerSuggested);
+      confirmedCollisions.set(s.entityId, existingMatch);
+    } else {
+      const list = pendingByName.get(k) ?? [];
+      list.push(s);
+      pendingByName.set(k, list);
+    }
+  }
+  const peerGroups = [...pendingByName.entries()]
+    .filter(([, group]) => group.length > 1)
+    .map(([key, group]) => ({
+      key,
+      displayName: group[0]?.displayName ?? key,
+      candidates: group,
+    }));
+  const peerMemberIds = new Set(
+    peerGroups.flatMap((g) => g.candidates.map((c) => c.entityId)),
+  );
+  const peerGroupByEntityId = new Map<string, (typeof peerGroups)[number]>();
+  for (const g of peerGroups) {
+    for (const c of g.candidates) {
+      peerGroupByEntityId.set(c.entityId, g);
     }
   }
 
-  const unresolvedCollisions = suggestedEntities.filter(
-    (s) => collisions.has(s.entityId) && !collisionChoices[s.entityId],
+  const unresolvedConfirmedCollisions = suggestedEntities.filter(
+    (s) => confirmedCollisions.has(s.entityId) && !collisionChoices[s.entityId],
   );
+  const unresolvedPeerGroups = peerGroups.filter((g) => !peerChoices[g.key]);
   const canConfirmSuggestions =
-    suggestedEntities.length > 0 && unresolvedCollisions.length === 0;
+    suggestedEntities.length > 0 &&
+    unresolvedConfirmedCollisions.length === 0 &&
+    unresolvedPeerGroups.length === 0;
 
   const folder = artifact.folder ?? null;
   const channelScopeId = artifact.space?.id ?? "default";
@@ -796,24 +817,43 @@ export function ConnectionsPanel({
     if (!canConfirmSuggestions) return;
     setEntityMsg(null);
     const targets = [...suggestedEntities];
+    let confirmedCount = 0;
     try {
       for (const s of targets) {
-        const choice = collisionChoices[s.entityId];
-        if (choice === "existing") {
-          // Dismiss the duplicate suggestion so the existing confirmed entity stays linked.
-          await reviewEntity.mutateAsync({
-            entityId: s.entityId,
-            status: "dismissed",
-          });
+        let decision: "confirmed" | "dismissed" = "confirmed";
+        if (confirmedCollisions.has(s.entityId)) {
+          if (collisionChoices[s.entityId] === "existing") {
+            // Dismiss the duplicate suggestion so the existing confirmed entity stays linked.
+            decision = "dismissed";
+          }
         } else {
-          await reviewEntity.mutateAsync({
-            entityId: s.entityId,
-            status: "confirmed",
-          });
+          const group = peerGroupByEntityId.get(s.entityId);
+          if (group) {
+            const pick = peerChoices[group.key];
+            if (pick === "__dismiss__") {
+              decision = "dismissed";
+            } else if (pick === "__both__") {
+              decision = "confirmed";
+            } else {
+              decision = pick === s.entityId ? "confirmed" : "dismissed";
+            }
+          }
         }
+        await reviewEntity.mutateAsync({
+          entityId: s.entityId,
+          status: decision,
+        });
+        if (decision === "confirmed") confirmedCount++;
       }
       setCollisionChoices({});
-      setEntityMsg({ text: "Links confirmed on this page.", tone: "success" });
+      setPeerChoices({});
+      setEntityMsg({
+        text:
+          confirmedCount > 0
+            ? "Links confirmed on this page."
+            : "Suggestions dismissed.",
+        tone: "success",
+      });
     } catch (err) {
       setEntityMsg({
         text: errorMessage(err, "Couldn't confirm all suggestions."),
@@ -833,6 +873,7 @@ export function ConnectionsPanel({
         });
       }
       setCollisionChoices({});
+      setPeerChoices({});
       setEntityMsg({ text: "Suggestions dismissed.", tone: "success" });
     } catch (err) {
       setEntityMsg({
@@ -1128,10 +1169,13 @@ export function ConnectionsPanel({
                           {suggestedEntities.map((s) => {
                             const choice = collisionChoices[s.entityId];
                             const detail = canonicalDetail(s.canonicalKey);
+                            const isColliding =
+                              confirmedCollisions.has(s.entityId) ||
+                              peerMemberIds.has(s.entityId);
                             const label =
                               choice === "new"
                                 ? `${s.displayName} · New ${s.kind}`
-                                : detail && collisions.has(s.entityId)
+                                : detail && isColliding
                                   ? `${s.displayName} (${detail})`
                                   : s.displayName;
                             return (
@@ -1158,7 +1202,7 @@ export function ConnectionsPanel({
                           })}
                         </div>
                         {suggestedEntities.map((s) => {
-                          const match = collisions.get(s.entityId);
+                          const match = confirmedCollisions.get(s.entityId);
                           if (!match) return null;
                           const choice = collisionChoices[s.entityId];
                           const sDetail = canonicalDetail(s.canonicalKey);
@@ -1203,6 +1247,82 @@ export function ConnectionsPanel({
                                   }
                                 >
                                   Create new
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {peerGroups.map((group) => {
+                          const pick = peerChoices[group.key];
+                          const hints = group.candidates
+                            .map(
+                              (c) =>
+                                canonicalDetail(c.canonicalKey) ??
+                                ENTITY_KIND_LABELS[c.kind],
+                            )
+                            .join(" vs ");
+                          return (
+                            <div
+                              key={`peer-${group.key}`}
+                              className="oa-conn-collision"
+                              data-peer-collision-prompt={group.key}
+                            >
+                              <span className="oa-conn-collision-title">
+                                Which {group.displayName}?
+                              </span>
+                              <p>Multiple pending suggestions: {hints}</p>
+                              <div className="oa-conn-flex">
+                                {group.candidates.map((c) => {
+                                  const labelHint =
+                                    canonicalDetail(c.canonicalKey) ??
+                                    ENTITY_KIND_LABELS[c.kind];
+                                  return (
+                                    <button
+                                      key={c.entityId}
+                                      type="button"
+                                      className={`oa-conn-btn ${pick === c.entityId ? "oa-conn-btn-on" : ""}`}
+                                      aria-pressed={pick === c.entityId}
+                                      data-peer-keep={c.entityId}
+                                      onClick={() =>
+                                        setPeerChoices((prev) => ({
+                                          ...prev,
+                                          [group.key]: c.entityId,
+                                        }))
+                                      }
+                                    >
+                                      Keep {labelHint}
+                                    </button>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  className={`oa-conn-btn ${pick === "__both__" ? "oa-conn-btn-on" : ""}`}
+                                  aria-pressed={pick === "__both__"}
+                                  data-peer-keep-both={group.key}
+                                  onClick={() =>
+                                    setPeerChoices((prev) => ({
+                                      ...prev,
+                                      [group.key]: "__both__",
+                                    }))
+                                  }
+                                >
+                                  {group.candidates.length === 2
+                                    ? "Keep both distinct"
+                                    : "Keep all distinct"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`oa-conn-btn oa-conn-btn-bare ${pick === "__dismiss__" ? "oa-conn-btn-on" : ""}`}
+                                  aria-pressed={pick === "__dismiss__"}
+                                  data-peer-dismiss-all={group.key}
+                                  onClick={() =>
+                                    setPeerChoices((prev) => ({
+                                      ...prev,
+                                      [group.key]: "__dismiss__",
+                                    }))
+                                  }
+                                >
+                                  Dismiss all
                                 </button>
                               </div>
                             </div>

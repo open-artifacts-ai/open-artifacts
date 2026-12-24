@@ -667,6 +667,157 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     expect(hits.timelineRefs).toEqual(["ent_finqore_org"]);
   });
 
+  it("handles two pending same-name suggestions without a confirmed match (Keep A, Keep B, Keep both distinct, Dismiss all)", async () => {
+    const peerEntities = (): ArtifactEntitiesResponse => ({
+      artifactId: art.id,
+      entities: [
+        {
+          entityId: "ent_stuart",
+          kind: "person",
+          canonicalKey: "email:stuart@finqore.com",
+          displayName: "Stuart Layton",
+          source: "auto_member",
+          status: "confirmed",
+          confidence: 1,
+          evidence: null,
+          reviewedAt: null,
+          updatedAt: "2026-12-20T12:00:00.000Z",
+        },
+        {
+          entityId: "ent_finqore_com",
+          kind: "company",
+          canonicalKey: "domain:finqore.com",
+          displayName: "FinQore",
+          source: "capture_ai",
+          status: "suggested",
+          confidence: 0.88,
+          evidence: "Mentioned finqore.com",
+          reviewedAt: null,
+          updatedAt: "2026-12-22T12:00:00.000Z",
+        },
+        {
+          entityId: "ent_finqore_org",
+          kind: "company",
+          canonicalKey: "domain:finqore.org",
+          displayName: "FinQore",
+          source: "capture_ai",
+          status: "suggested",
+          confidence: 0.82,
+          evidence: "Mentioned finqore.org",
+          reviewedAt: null,
+          updatedAt: "2026-12-22T12:00:00.000Z",
+        },
+      ],
+    });
+
+    // 1) Keep finqore.com (confirms A, dismisses B)
+    const hitsA = setupMock({ flagOn: true, entities: peerEntities() });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+    await screen.findByText("Which FinQore?");
+    expect(screen.queryByText("Link to existing")).toBeNull();
+    expect(screen.queryByText(/Existing /)).toBeNull();
+    expect(document.querySelector("[data-confirm-suggestions]")).toBeNull();
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-peer-keep='ent_finqore_com']"),
+        "Keep finqore.com",
+      ),
+    );
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-confirm-suggestions]"),
+        "Confirm links",
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-suggestions-card]")).toBeNull(),
+    );
+    expect(screen.getByText("Links confirmed on this page.")).toBeTruthy();
+    const chipA = await screen.findByRole("button", { name: "FinQore" });
+    fireEvent.click(chipA);
+    await screen.findByText("Company · finqore.com");
+    expect(hitsA.timelineRefs).toEqual(["ent_finqore_com"]);
+    cleanup();
+
+    // 2) Keep finqore.org (confirms B, dismisses A)
+    const hitsB = setupMock({ flagOn: true, entities: peerEntities() });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+    await screen.findByText("Which FinQore?");
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-peer-keep='ent_finqore_org']"),
+        "Keep finqore.org",
+      ),
+    );
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-confirm-suggestions]"),
+        "Confirm links",
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-suggestions-card]")).toBeNull(),
+    );
+    expect(screen.getByText("Links confirmed on this page.")).toBeTruthy();
+    const chipB = await screen.findByRole("button", { name: "FinQore" });
+    fireEvent.click(chipB);
+    await screen.findByText("Company · finqore.org");
+    expect(hitsB.timelineRefs).toEqual(["ent_finqore_org"]);
+    cleanup();
+
+    // 3) Keep both distinct (confirms both with domain hints)
+    const hitsBoth = setupMock({ flagOn: true, entities: peerEntities() });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+    await screen.findByText("Which FinQore?");
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-peer-keep-both='finqore']"),
+        "Keep both distinct",
+      ),
+    );
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-confirm-suggestions]"),
+        "Confirm links",
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-suggestions-card]")).toBeNull(),
+    );
+    expect(screen.getByText("Links confirmed on this page.")).toBeTruthy();
+    await screen.findByRole("button", { name: "FinQore (finqore.com)" });
+    const orgChip = await screen.findByRole("button", {
+      name: "FinQore (finqore.org)",
+    });
+    fireEvent.click(orgChip);
+    await screen.findByText("Company · finqore.org");
+    expect(hitsBoth.timelineRefs).toEqual(["ent_finqore_org"]);
+    cleanup();
+
+    // 4) Dismiss all (dismisses both, reports "Suggestions dismissed.")
+    setupMock({ flagOn: true, entities: peerEntities() });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+    await screen.findByText("Which FinQore?");
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-peer-dismiss-all='finqore']"),
+        "Dismiss all",
+      ),
+    );
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-confirm-suggestions]"),
+        "Confirm links",
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-suggestions-card]")).toBeNull(),
+    );
+    expect(screen.getByText("Suggestions dismissed.")).toBeTruthy();
+    expect(screen.queryByText("Links confirmed on this page.")).toBeNull();
+    expect(screen.queryByRole("button", { name: /FinQore/ })).toBeNull();
+  });
+
   it("rolls back optimistic tag removal and shows error feedback on server refusal", async () => {
     setupMock({ flagOn: true });
     server.use(
