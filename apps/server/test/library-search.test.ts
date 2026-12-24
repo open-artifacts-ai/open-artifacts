@@ -392,7 +392,7 @@ describe("access", () => {
 describe("falling back to keywords", () => {
   const words = "saffron paella";
   it.each(["resolve", "reject"] as const)(
-    "answers at 350 ms without unhandled rejection when the late call %ss",
+    "answers at 1500 ms without unhandled rejection when the late call %ss",
     async (settle) => {
       const { e, ai, index, recipe } = await indexed();
       const entered = deferred<void>();
@@ -413,7 +413,7 @@ describe("falling back to keywords", () => {
         return r;
       });
       await entered.promise;
-      vi.advanceTimersByTime(349);
+      vi.advanceTimersByTime(1499);
       await E.DB.prepare("select 1").run();
       expect(done).toBe(false);
       vi.advanceTimersByTime(1);

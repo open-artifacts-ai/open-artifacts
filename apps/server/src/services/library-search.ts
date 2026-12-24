@@ -25,8 +25,12 @@ import {
 /** The `s` metadata of every Library vector. Memory uses "word" and "page". */
 export const LIBRARY_SOURCE = "lib";
 export const LIBRARY_VECTOR_PREFIX = "l:";
-/** The meaning list has this long before the keyword list stands alone. */
-export const LIBRARY_DEADLINE_MS = 350;
+/**
+ * The meaning list has this long before the keyword list stands alone.
+ * Raised from 350 ms after live HQ telemetry showed 14/14 timeouts at 350 ms
+ * (12 in embed, 2 in query), leaving semantic search unused.
+ */
+export const LIBRARY_DEADLINE_MS = 1500;
 /** Results fused from each list. */
 export const LIBRARY_WINDOW = 100;
 /**
