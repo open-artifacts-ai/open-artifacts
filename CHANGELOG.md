@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.645.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.2...v0.645.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **comments/bus:** resolve live identity/role in threadReply and distinguish drop from expiry ([#5779](https://github.com/open-artifacts-ai/open-artifacts/issues/5779)) ([#5781](https://github.com/open-artifacts-ai/open-artifacts/issues/5781)) ([fcf7e48](https://github.com/open-artifacts-ai/open-artifacts/commit/fcf7e48565208d16cc97f4124a50abca717cbb74))
+
 ## [0.645.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.1...v0.645.2) (2026-12-24)
 
 
