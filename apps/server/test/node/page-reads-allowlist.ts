@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [dbe91962bda6] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [cbd7dec2605c] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [fc3b8b891697] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
@@ -207,7 +207,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [da6893a9a965] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [74805f7cd4b0] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {

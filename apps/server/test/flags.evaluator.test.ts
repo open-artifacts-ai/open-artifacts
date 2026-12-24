@@ -114,6 +114,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
+      "capture.email": false,
     });
   });
 

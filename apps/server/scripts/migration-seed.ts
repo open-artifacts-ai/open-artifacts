@@ -2231,6 +2231,31 @@ export const RULES: Record<string, Rule> = {
         : null;
     },
   },
+  email_capture_addresses: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const user = c.users[i];
+      const at = c.time();
+      const alpha = "abcdefghijklmnopqrstuvwxyz234567";
+      let n = i;
+      let tok = "";
+      for (let j = 0; j < 32; j++) {
+        tok = alpha[n % 32] + tok;
+        n = Math.floor(n / 32);
+      }
+      return user
+        ? {
+            user_id: user.id,
+            local_part_token: tok,
+            enabled: 1,
+            sender_policy: i % 2 ? "any_verified" : "own_email_only",
+            created_at: at,
+            rotated_at: at,
+            updated_at: at,
+          }
+        : null;
+    },
+  },
   memory_distill_receipts: {
     rows: (c) => Math.min(c.users.length, 20),
     row(i, c) {

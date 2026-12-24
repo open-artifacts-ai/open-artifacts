@@ -9,7 +9,7 @@ import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
 import migrations from "../../src/multitenant/migrations.gen.json";
 import { tenant } from "./fixture.js";
 
-const target = "0135_memory_distill_receipts.sql";
+const target = "0136_memory_distill_receipts.sql";
 const bindings = env as unknown as SharedEnv & {
   DEDICATED: D1Database;
   TEST_MIGRATIONS: D1Migration[];

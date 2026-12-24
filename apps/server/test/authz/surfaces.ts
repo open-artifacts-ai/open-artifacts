@@ -3366,6 +3366,17 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/memory/proposals/distill": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
+  // #5725: 404 to everyone here, as capture.email is off (CAPTURE_EMAIL_OFF_ROUTES).
+  "PUT /api/v1/capture/email": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { enabled: false } }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/capture/email/rotate": {
+    real: { req: () => ({ path: "" }), allow: ok(200) },
+  },
   "PATCH /api/v1/ai/github-reads": {
     real: { req: () => ({ path: "", body: {} }), allow: code("bad_request") },
   },
@@ -4397,6 +4408,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
     org("mcp.connect"),
     [200],
   ],
+  ["GET /api/v1/capture/email", U, [200]],
+  ["PUT /api/v1/capture/email", U],
+  ["POST /api/v1/capture/email/rotate", U],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],
   ["GET /api/v1/ai/byok", org("byok.remove"), [200]],
