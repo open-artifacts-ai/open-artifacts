@@ -2171,7 +2171,7 @@ export function settleThreadTargetsForAgent(
 
   for (const r of rows) {
     sql.exec(
-      "delete from comment_targets where thread_id = ? and comment_id = ? and kind = 'away' and key = ?",
+      "delete from comment_targets where thread_id = ? and comment_id = ? and kind in ('away', 'dropped') and key = ?",
       threadId,
       r.commentId,
       r.key,
@@ -2196,7 +2196,7 @@ export function refundAskerIfAllGone(sql: SqlStorage, commentId: string): void {
   if (!c) return;
   const open = sql
     .exec(
-      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and state not in ('gone', 'withdrawn') limit 1",
+      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'dropped', 'asked', 'answer', 'page') and state not in ('gone', 'withdrawn') limit 1",
       commentId,
     )
     .toArray();
@@ -2260,7 +2260,13 @@ export function withdrawTargets(
     // A target the Worker already gave up on ("gone") was refunded then: it
     // becomes withdrawn without a second refund.
     if (!move(t, "queued")) {
-      move(t, "gone");
+      if (move(t, "gone") && t.kind === "reply")
+        sql.exec(
+          "delete from comment_targets where thread_id = ? and comment_id = ? and kind = 'dropped' and key = ?",
+          threadId,
+          t.commentId,
+          key,
+        );
       continue;
     }
     if (t.kind === "asker") askers.add(t.commentId);

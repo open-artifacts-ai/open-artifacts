@@ -858,7 +858,7 @@ export function Delivery({
             ? { "data-notified": m.key }
             : { "data-mention": m.key })}
           data-request-fact={fact?.status}
-          className="flex items-center gap-1"
+          className="flex items-center gap-1 [overflow-wrap:anywhere]"
         >
           <PartyFace p={m} guest={guest} />
           {fact

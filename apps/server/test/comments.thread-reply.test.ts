@@ -12,7 +12,11 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
-import { withdrawTargets } from "../src/runtime/comments-store.js";
+import {
+  refundAskerIfAllGone,
+  settleThreadTargetsForAgent,
+  withdrawTargets,
+} from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import type { AgentAttr } from "../src/services/agent-usage.js";
 import { publish } from "../src/services/artifacts.js";
@@ -1660,5 +1664,87 @@ describe("thread_reply live identity/role resolution and drop vs expiry (#5779)"
     );
     expect(afterExpiry?.notified?.[0]?.delivery).toBe("gone");
     expect(afterExpiry?.notified?.[0]?.dropped).toBeUndefined();
+  });
+
+  it("refundAskerIfAllGone ignores 'dropped' marker rows and cleans up 'dropped' on seen and withdrawn", async () => {
+    const s = await setup();
+    const t = (await (
+      await post(s.id, editor, { mentions: [{ key: s.claude }] })
+    ).json()) as Thread;
+    bus.clear();
+    bus.outcome = "dropped";
+    const r1 = (await (await reply(s.id, t.id, viewer)).json()) as Comment;
+    expect(r1.notified?.[0]).toMatchObject({
+      key: s.claude,
+      delivery: "gone",
+      dropped: true,
+    });
+
+    const sql = <T>(f: (q: SqlStorage) => T) =>
+      runInDurableObject(
+        runtimeStub(E, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => f(state.storage.sql),
+      );
+    const droppedCount = (commentId: string) =>
+      sql(
+        (q) =>
+          q
+            .exec<{ n: number }>(
+              "select count(*) as n from comment_targets where comment_id = ? and kind = 'dropped' and key = ?",
+              commentId,
+              s.claude,
+            )
+            .toArray()[0]?.n ?? 0,
+      );
+
+    // 1. refundAskerIfAllGone still refunds when an asker target sits alongside a dropped reply marker.
+    expect(await droppedCount(r1.id)).toBe(1);
+    await sql((q) => {
+      q.exec(
+        "insert or replace into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity) values (?, ?, 'asker', 'agent:asker1', 'Asker', 'gone', ?, null)",
+        r1.id,
+        t.id,
+        owner.userId,
+      );
+      q.exec(
+        "insert or replace into comment_asker_notices (thread_id, last_at, prev_at, n) values (?, ?, null, 1)",
+        t.id,
+        r1.createdAt,
+      );
+      refundAskerIfAllGone(q, r1.id);
+    });
+    const askerCount = await sql(
+      (q) =>
+        q
+          .exec<{ n: number }>(
+            "select n from comment_asker_notices where thread_id = ?",
+            t.id,
+          )
+          .toArray()[0]?.n,
+    );
+    expect(askerCount).toBe(0);
+
+    // 2. settleThreadTargetsForAgent deletes the 'dropped' marker when moving to seen.
+    const settled = await sql((q) =>
+      settleThreadTargetsForAgent(q, t.id, {
+        owner: owner.userId,
+        identityId: "id-pub-secret-1",
+        keys: [s.claude],
+        commentIds: [r1.id],
+      }),
+    );
+    expect(settled).toEqual([{ commentId: r1.id, key: s.claude }]);
+    expect(await droppedCount(r1.id)).toBe(0);
+
+    // 3. withdrawTargets deletes the 'dropped' marker when withdrawing a gone reply target.
+    await age(s.id);
+    bus.clear();
+    bus.outcome = "dropped";
+    const r2 = (await (await reply(s.id, t.id, viewer)).json()) as Comment;
+    expect(await droppedCount(r2.id)).toBe(1);
+    await sql((q) =>
+      withdrawTargets(q, t.id, s.claude, [{ commentId: r2.id, kind: "reply" }]),
+    );
+    expect(await droppedCount(r2.id)).toBe(0);
   });
 });

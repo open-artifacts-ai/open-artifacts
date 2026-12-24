@@ -4272,7 +4272,7 @@ async function unholdOnce(
  * verified identity (or the live holder of a role it handed off), with parity
  * to `askingAddress()` so a participant that joined as `agent:` and later
  * renamed, became `global`, moved namespace, or handed off its role still
- * receives `thread_reply` notices — while never delivering to an unrelated
+ * receives `thread_reply` notices, while never delivering to an unrelated
  * session that reused its old name.
  */
 async function resolveReplyTarget(

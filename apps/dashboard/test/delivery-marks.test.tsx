@@ -971,4 +971,17 @@ describe("#5779 immediate drop vs hold expiry copy", () => {
     expect(settled.notified?.[0]?.delivery).toBe("seen");
     expect(settled.notified?.[0]?.dropped).toBeUndefined();
   });
+
+  it("wraps long agent names on dropped problem rows with overflow-wrap:anywhere", () => {
+    const longName = "RuntimeOnAnExtremelyLongMachineNameWithNoSpaces";
+    const dropped = { ...ag(longName, "gone"), dropped: true as const };
+    const { container } = render(
+      <Delivery c={comment("c1", { notified: [dropped] })} />,
+    );
+    const li = container.querySelector("li[data-notified]");
+    expect(li?.className).toContain("[overflow-wrap:anywhere]");
+    expect(li?.textContent).toBe(
+      `${longName} isn't on the bus anymore. Mention another agent.`,
+    );
+  });
 });
