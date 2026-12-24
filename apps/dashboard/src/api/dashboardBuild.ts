@@ -2,7 +2,25 @@
 // timestamp. Never infer freshness from the arrival order of API responses.
 const BUILD = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:\+(\d{1,12}))?$/;
 const DISMISSED = "oa:reload:dismissed";
+export const AUTO_RELOAD_ATTEMPTED = "oa:reload:autoAttempted";
 export const PRELOAD_FAILURE = "preload";
+
+export function readAutoReloadAttempted(): string | null {
+  try {
+    return sessionStorage.getItem(AUTO_RELOAD_ATTEMPTED);
+  } catch {
+    return null;
+  }
+}
+
+export function recordAutoReloadAttempt(build: string): boolean {
+  try {
+    sessionStorage.setItem(AUTO_RELOAD_ATTEMPTED, build);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function newer(next: string, previous: string): boolean {
   const a = BUILD.exec(next);

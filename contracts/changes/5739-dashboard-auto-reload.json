@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "packages/shared/test/flags.test.ts, apps/server/test/flags.test.ts, apps/server/test/flags.evaluator.test.ts, and apps/server/test/json-shapes.snapshot.test.ts cover the new flag defaulting to false including deploy skew.",
+  "changes": ["add runtimeFlags dashboard.auto_reload"]
+}
