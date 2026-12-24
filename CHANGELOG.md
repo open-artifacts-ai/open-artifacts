@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.640.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.639.0...v0.640.0) (2026-12-24)
+
+
+### Features
+
+* **capture:** [#5726](https://github.com/open-artifacts-ai/open-artifacts/issues/5726) Slice 1 browser clipper core, MV3 manifest & Desktop Cmd+Shift+O IPC ([#5760](https://github.com/open-artifacts-ai/open-artifacts/issues/5760)) ([d8e2b15](https://github.com/open-artifacts-ai/open-artifacts/commit/d8e2b155fd23e22289bd4bde8d72584e6e129584))
+
 ## [0.639.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.638.0...v0.639.0) (2026-12-24)
 
 
