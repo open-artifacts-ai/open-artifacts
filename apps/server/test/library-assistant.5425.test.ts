@@ -283,9 +283,24 @@ describe.each([
       "delete_artifact",
       "edit_doc",
       "share_artifact",
-      "send_message",
+      "set_status",
+      "bus_role_propose",
     ])
       expect(mock.tools[0]).not.toContain(name);
+    if (HOSTED === "1") {
+      // FEATURES omits "bus" here, so busOn(env) is false.
+      expect(mock.tools[0]).not.toContain("list_agents");
+      expect(mock.tools[0]).not.toContain("send_message");
+      expect(mock.inputs[0].messages[0].content).not.toContain(
+        "Library messages are one-way",
+      );
+    } else {
+      expect(mock.tools[0]).toContain("list_agents");
+      expect(mock.tools[0]).toContain("send_message");
+      expect(mock.inputs[0].messages[0].content).toContain(
+        "Library messages are one-way",
+      );
+    }
     expect(mock.tools[0]).toContain("preview_page");
     const refused = mock.inputs[1].messages.filter((m) => m.role === "tool");
     expect(refused).toHaveLength(4);
@@ -293,6 +308,58 @@ describe.each([
       expect(m.content).toContain("Nothing can be changed from the Library");
     expect(await count(alice.userId)).toBe(before);
     expect((await call(on(), alice, R.artifact(pageId))).status).toBe(200);
+  });
+
+  it("exposes one-way bus tools on Library turns when busOn is true and fails closed when off (#5429)", async () => {
+    const busOnEnv = on({
+      FEATURES: "spaces,bus",
+      FLAG_OVERRIDES: `${ON},ai.tool_search=true`,
+    });
+    const mockOn = model("Checked.");
+    await json(
+      await call({ ...busOnEnv, AI: mockOn.AI }, alice, R.aiLibrary, {
+        prompt: "Ask Product to check this",
+      }),
+    );
+    expect(mockOn.tools[0]).toContain("list_agents");
+    expect(mockOn.tools[0]).toContain("send_message");
+    expect(mockOn.tools[0]).not.toContain("publish_artifact");
+    expect(mockOn.inputs[0].messages[0].content).toContain(
+      "Library messages are one-way",
+    );
+    const sendDef = (
+      mockOn.inputs[0] as unknown as {
+        tools: {
+          function: {
+            name: string;
+            parameters: { properties: Record<string, unknown> };
+          };
+        }[];
+      }
+    ).tools.find((t) => t.function.name === "send_message");
+    expect(sendDef?.function.parameters.properties).not.toHaveProperty(
+      "replace_key",
+    );
+
+    const busOffEnv = on({ HOSTED: "1", FEATURES: "spaces" });
+    const mockOff = model(
+      [{ name: "send_message", args: { to: "Product", text: "Ping" } }],
+      "Bus is unavailable.",
+    );
+    await json(
+      await call({ ...busOffEnv, AI: mockOff.AI }, alice, R.aiLibrary, {
+        prompt: "Message Product",
+      }),
+    );
+    expect(mockOff.tools[0]).not.toContain("send_message");
+    expect(mockOff.tools[0]).not.toContain("list_agents");
+    const toolReplies = mockOff.inputs[1].messages.filter(
+      (m) => m.role === "tool",
+    );
+    expect(JSON.parse(toolReplies[0].content)).toEqual({
+      ok: false,
+      output: { error: "bus_unavailable" },
+    });
   });
 
   it("passes earlier turns to the model as untrusted text", async () => {

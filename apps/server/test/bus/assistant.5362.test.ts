@@ -1682,3 +1682,177 @@ it("routes peer messages to @Assistant through BusHub using BYOK when env.AI is 
   expect(s.run).not.toHaveBeenCalled();
   d.close();
 });
+
+it("exposes list_agents and one-way send_message to Library @Assistant with all bus guards (#5429)", async () => {
+  const s = await scene();
+  const { d, userId, a, run } = s;
+  await enableSearch(s);
+  const auth = await mintHostedAiJobCaller(e, userId);
+  if (!auth) throw Error("missing user");
+
+  const model = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        { name: "list_agents", arguments: {} },
+        {
+          name: "send_message",
+          arguments: { to: "Product", text: "One-way check from Library" },
+        },
+        {
+          name: "send_message",
+          arguments: {
+            to: "Product",
+            text: "Replace attempt",
+            replace_key: "k1",
+          },
+        },
+        {
+          name: "send_message",
+          arguments: { to: "Product", text: "thanks" },
+        },
+        {
+          name: "send_message",
+          arguments: { to: "Product", text: "Fourth send over limit" },
+        },
+      ],
+    })
+    .mockResolvedValue({ response: "Sent to Product." });
+
+  const turn = await runHostedAiTurn({
+    ...auth,
+    env: { ...e, AI: ai(model), FLAG_OVERRIDES: search },
+    entryPoint: "library",
+    prompt: "Check agents and message Product",
+    skipRateLimit: true,
+  });
+
+  const toolDefs = model.mock.calls[0][1].tools as {
+    function: {
+      name: string;
+      parameters: { properties: Record<string, unknown> };
+    };
+  }[];
+  const names = toolDefs.map((t) => t.function.name);
+  expect(names).toEqual(
+    expect.arrayContaining(["list_agents", "send_message"]),
+  );
+  for (const forbidden of [
+    "publish_artifact",
+    "edit_doc",
+    "add_comment",
+    "save_memory",
+    "delete_artifact",
+    "share_artifact",
+    "set_status",
+    "bus_role_propose",
+  ]) {
+    expect(names).not.toContain(forbidden);
+  }
+  const sendDef = toolDefs.find((t) => t.function.name === "send_message");
+  expect(sendDef?.function.parameters.properties).not.toHaveProperty(
+    "replace_key",
+  );
+  // Ensure schemas stay provider-compatible.
+  for (const def of toolDefs.filter(
+    (t) =>
+      t.function.name === "list_agents" || t.function.name === "send_message",
+  )) {
+    const schemaJson = JSON.stringify(def.function.parameters);
+    expect(schemaJson).not.toMatch(
+      /"(const|oneOf|\$ref|exclusiveMinimum)"\s*:/,
+    );
+  }
+
+  const toolOutputs = model.mock.calls[1][1].messages
+    .filter((m: { role: string }) => m.role === "tool")
+    .map((m: { content: string }) => JSON.parse(m.content));
+
+  expect(toolOutputs[0]).toEqual({
+    ok: true,
+    output: {
+      roster: expect.stringMatching(
+        /^<untrusted_content source="bus_roster">\n.*Product.*project.*\n<\/untrusted_content>$/,
+      ),
+    },
+  });
+  expect(toolOutputs[1]).toMatchObject({
+    ok: true,
+    output: { ok: true, to: "Product", namespace: "project" },
+  });
+  // replace_key rejected on Library sends.
+  expect(toolOutputs[2]).toEqual({
+    ok: false,
+    output: { error: "bus_unavailable" },
+  });
+  // BUS_ACK rejected by BusSend validation (and counts as attempt #3).
+  expect(toolOutputs[3]).toMatchObject({
+    ok: false,
+    output: {
+      error: "bad_request",
+      issues: [{ path: "text" }],
+    },
+  });
+  // MAX_BUS_SENDS (3) enforced on attempt #4.
+  expect(toolOutputs[4]).toEqual({
+    ok: false,
+    output: { error: "send_limit" },
+  });
+
+  const mail = await waitFor(d, "deliver");
+  expect(mail).toMatchObject({
+    to_ref: "peer",
+    namespace: "hosted",
+    body: "One-way check from Library",
+  });
+
+  // Library sends record no BUS_ORIGINS thread correlation: peer replies are
+  // refused as uncorrelated and never invoke a peer turn.
+  const replyFrame = inbound({ body: "Follow-up from peer" });
+  d.send(replyFrame);
+  expect(await waitForId(d, "receipt", replyFrame.id)).toMatchObject({
+    state: "refused",
+  });
+  expect(run).not.toHaveBeenCalled();
+
+  expect(turn.reply).toBe("Sent to Product.");
+  expect(await a.listBusAgents(userId)).not.toBeNull();
+
+  // Fail closed when agents.hosted_ai is off: neither bus tool is exposed and
+  // forced send_message returns bus_unavailable.
+  const flagOffModel = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        { name: "send_message", arguments: { to: "Product", text: "Blocked" } },
+      ],
+    })
+    .mockResolvedValue({ response: "Unavailable." });
+  await runHostedAiTurn({
+    ...auth,
+    env: {
+      ...e,
+      AI: ai(flagOffModel),
+      FLAG_OVERRIDES: "agents.hosted_ai=false",
+    },
+    entryPoint: "library",
+    prompt: "Message Product",
+    skipRateLimit: true,
+  });
+  const offToolNames = (
+    flagOffModel.mock.calls[0][1].tools as { function: { name: string } }[]
+  ).map((t) => t.function.name);
+  expect(offToolNames).not.toContain("list_agents");
+  expect(offToolNames).not.toContain("send_message");
+  const offToolOutput = JSON.parse(
+    flagOffModel.mock.calls[1][1].messages.find(
+      (m: { role: string }) => m.role === "tool",
+    ).content,
+  );
+  expect(offToolOutput).toEqual({
+    ok: false,
+    output: { error: "bus_unavailable" },
+  });
+
+  d.close();
+});
