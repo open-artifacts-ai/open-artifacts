@@ -1,5 +1,6 @@
-import { STALE_TAB_RELOAD_FLAG } from "@oa/shared";
+import { DASHBOARD_AUTO_RELOAD_FLAG, STALE_TAB_RELOAD_FLAG } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
+import type { RouterHistory } from "@tanstack/react-router";
 import { RotateCcw, X } from "lucide-react";
 import {
   useEffect,
@@ -10,6 +11,7 @@ import {
 } from "react";
 import { dashboardBuild, PRELOAD_FAILURE } from "../api/dashboardBuild";
 import { useFlag, useMePassiveQuery } from "../api/useFlag";
+import { installAutoReload, shouldSuppressStaleNotice } from "./autoReload";
 import {
   type ReloadState,
   reloadState,
@@ -17,13 +19,36 @@ import {
 } from "./reloadSafety";
 import "./staleTabNotice.css";
 
-export function StaleTabNotice() {
+export function StaleTabNotice({ history }: { history?: RouterHistory } = {}) {
   const enabled = useFlag(STALE_TAB_RELOAD_FLAG);
+  const autoReload = useFlag(DASHBOARD_AUTO_RELOAD_FLAG);
+  const client = useQueryClient();
+  const viewerId = useMePassiveQuery().data?.user.id ?? "";
+  const viewerIdRef = useRef(viewerId);
+  viewerIdRef.current = viewerId;
   const build = useSyncExternalStore(
     dashboardBuild.subscribe,
     dashboardBuild.snapshot,
   );
-  return enabled && build ? <Notice build={build} /> : null;
+  const [fallbackBuild, setFallbackBuild] = useState<string | null>(null);
+  useEffect(() => {
+    if (!autoReload || !build || build === PRELOAD_FAILURE) return;
+    if (fallbackBuild === build) return;
+    return installAutoReload({
+      build,
+      client,
+      getViewerId: () => viewerIdRef.current,
+      history,
+      onFallback: setFallbackBuild,
+    });
+  }, [autoReload, build, client, history, fallbackBuild]);
+  if (!build) return null;
+  if (autoReload) {
+    return shouldSuppressStaleNotice(build, fallbackBuild) ? null : (
+      <Notice build={build} />
+    );
+  }
+  return enabled ? <Notice build={build} /> : null;
 }
 
 function Notice({ build }: { build: string }) {

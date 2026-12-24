@@ -38,6 +38,15 @@ const DRAFT = [
   ".oa-ask-composer",
   ".ask-undo-editor",
 ].join(",");
+const OPEN_MODAL = [
+  '[data-slot="dialog-content"][data-state="open"]',
+  '[data-slot="sheet-content"][data-state="open"]',
+  '[data-slot="alert-dialog-content"][data-state="open"]',
+  '[data-slot="drawer-content"][data-state="open"]',
+  '[data-slot="dialog-overlay"][data-state="open"]',
+  '[data-slot="sheet-overlay"][data-state="open"]',
+].join(",");
+
 const BARS = [
   '[aria-label="Selection actions"]',
   "[data-inbox-bulk-bar]",
@@ -124,6 +133,34 @@ export function reloadState(
   )
     return { hidden, blocked: "draft" };
   return { hidden, blocked: null };
+}
+
+/** Synchronous safety check for silent auto-reload, independent of document.hidden and banner layout. */
+export function isSafeToAutoReload(
+  client: QueryClient,
+  viewerId: string,
+): boolean {
+  const ask = document.activeElement?.closest("[data-ask]");
+  if (
+    shortcutsBlocked(null) ||
+    document.querySelector(WAIT) ||
+    document.querySelector(OPEN_MODAL) ||
+    (ask && !ask.querySelector(".ask-undo .snack"))
+  )
+    return false;
+  if (hasPendingWrites() || client.isMutating() || onLiveLayer(SAVING))
+    return false;
+  const viewer = document.querySelector<HTMLElement>(
+    ".oa-vlayer:not([inert]) .oa-viewer",
+  );
+  if (
+    onLiveLayer(DRAFT) ||
+    hasLostPosts() ||
+    (viewer?.dataset.viewerArtifact &&
+      hasCommentDraft(viewer.dataset.viewerArtifact, viewerId))
+  )
+    return false;
+  return true;
 }
 
 // Observe only while there's something to show. No intervals, network probes
