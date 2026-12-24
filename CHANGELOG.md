@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.637.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.636.0...v0.637.0) (2026-12-24)
+
+
+### Features
+
+* **ai:** add BYOK settings and composer UX behind ai.byok ([#5711](https://github.com/open-artifacts-ai/open-artifacts/issues/5711)) ([#5746](https://github.com/open-artifacts-ai/open-artifacts/issues/5746)) ([3e3d0e6](https://github.com/open-artifacts-ai/open-artifacts/commit/3e3d0e63b766b50ce3a6485373214636dafe05a2))
+
 ## [0.636.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.635.0...v0.636.0) (2026-12-24)
 
 
