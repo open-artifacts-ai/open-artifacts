@@ -1,11 +1,6 @@
 // #5215: TopNavV2 current version chip (vN) in right action cluster (desktop)
 // and Row 2 left slot (390px mobile), Design of Record pick `build_in_actions`.
-import {
-  DEFAULT_RUNTIME_FLAGS,
-  R,
-  VIEWER_TOP_NAV_V2_FLAG,
-  viewerPath,
-} from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -66,7 +61,6 @@ function mockTopNav(opts: { hosted?: boolean; role?: "owner" | "guest" } = {}) {
         },
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          [VIEWER_TOP_NAV_V2_FLAG]: true,
         },
       }),
     ),

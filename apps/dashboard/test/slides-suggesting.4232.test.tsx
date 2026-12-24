@@ -531,12 +531,12 @@ async function openRail() {
     { name: /^Comments/ },
     { timeout: FIRST_LOAD_MS },
   );
-  if (!screen.queryByRole("complementary", { name: "Comments" })) {
+  if (!screen.queryByRole("complementary", { name: "Side panel" })) {
     fireEvent.click(b);
   }
   return screen.findByRole(
     "complementary",
-    { name: "Comments" },
+    { name: "Side panel" },
     { timeout: FIRST_LOAD_MS },
   );
 }
@@ -734,7 +734,7 @@ describe("Viewer Slice 3: Suggesting mode + Comments rail parity (#4232)", () =>
     await waitFor(() => expect(statuses).toContainEqual(["t1", "resolved"]));
 
     fireEvent.click(
-      await within(rail).findByRole("button", { name: /^Show resolved/ }),
+      await within(rail).findByRole("button", { name: /^Resolved \(/ }),
     );
     const undo = await within(rail).findByRole("button", { name: "Undo" });
     fireEvent.click(undo);
@@ -761,7 +761,7 @@ describe("Viewer Slice 3: Suggesting mode + Comments rail parity (#4232)", () =>
     await waitFor(() => expect(statuses).toContainEqual(["t1", "resolved"]));
     expect(mock.saves).toHaveLength(0);
     fireEvent.click(
-      await within(rail).findByRole("button", { name: /^Show resolved/ }),
+      await within(rail).findByRole("button", { name: /^Resolved \(/ }),
     );
     expect(await within(rail).findByText("Rejected")).toBeInTheDocument();
   });

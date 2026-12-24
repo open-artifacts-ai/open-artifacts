@@ -1,12 +1,7 @@
 // #5214: auto-reload on new artifact versions after clicking, Ask picks, and
 // completed comments; real dirty-input / composer / selection safety; wake
 // reconnects; and TopNavV2 live status ("Updated to vN").
-import {
-  DEFAULT_RUNTIME_FLAGS,
-  R,
-  VIEWER_TOP_NAV_V2_FLAG,
-  viewerPath,
-} from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -71,10 +66,7 @@ function postFromFrame(f: HTMLIFrameElement, data: Record<string, unknown>) {
   return spy;
 }
 
-async function openViewer(
-  path: string,
-  { hosted = false, topNavV2 = false } = {},
-) {
+async function openViewer(path: string, { hosted = false } = {}) {
   server.use(
     http.get("*/api/v1/me", () =>
       HttpResponse.json({
@@ -82,7 +74,6 @@ async function openViewer(
         instance: { ...fixtures.me.instance, hosted },
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          [VIEWER_TOP_NAV_V2_FLAG]: topNavV2,
         },
       }),
     ),
@@ -115,12 +106,12 @@ describe("live version auto-reload (#5214)", () => {
   });
 
   it.each([
-    { label: "self-hosted (TitleBar)", hosted: false, topNavV2: false },
-    { label: "hosted (TopNavV2)", hosted: true, topNavV2: true },
+    { label: "self-hosted", hosted: false },
+    { label: "hosted", hosted: true },
   ])(
     "$label: clicks, completed text selection, and comment submission still auto-swap v2 -> v3 -> v4 with scroll preserved",
-    async ({ hosted, topNavV2 }) => {
-      const first = await openViewer(viewerPath(OWNED), { hosted, topNavV2 });
+    async ({ hosted }) => {
+      const first = await openViewer(viewerPath(OWNED), { hosted });
 
       // Simulate clicking inside the frame (iframe focus + window blur), scrolling,
       // highlighting text (engaged: true -> false), and clicking an Ask option outside.
@@ -186,10 +177,7 @@ describe("live version auto-reload (#5214)", () => {
   );
 
   it("holds cleanly during active composer, active text selection, open menu, or dirty form input; subsequent publish swaps once safe", async () => {
-    const first = await openViewer(viewerPath(OWNED), {
-      hosted: true,
-      topNavV2: true,
-    });
+    const first = await openViewer(viewerPath(OWNED), { hosted: true });
 
     // 1) Active comment composer with unsent text ([data-oa-composing]) holds v3.
     const composer = document.createElement("div");
@@ -244,10 +232,7 @@ describe("live version auto-reload (#5214)", () => {
   });
 
   it("rapid v2 -> v3 -> v4 publish waits for v3 hello and auto-swaps all the way to v4", async () => {
-    const first = await openViewer(viewerPath(OWNED), {
-      hosted: true,
-      topNavV2: true,
-    });
+    const first = await openViewer(viewerPath(OWNED), { hosted: true });
 
     await publish(); // v3 starts preloading
     const v3 = await frame(first);
@@ -273,10 +258,7 @@ describe("live version auto-reload (#5214)", () => {
   });
 
   it("onWake catches up missed versions after network/online restore and auto-swaps cleanly", async () => {
-    const first = await openViewer(viewerPath(OWNED), {
-      hosted: true,
-      topNavV2: true,
-    });
+    const first = await openViewer(viewerPath(OWNED), { hosted: true });
 
     // Simulate a newer version published on the server while the tab missed the push.
     server.use(
@@ -297,10 +279,7 @@ describe("live version auto-reload (#5214)", () => {
   });
 
   it("holds auto-swap during Ask Undo-Send grace period (.ask-undo .snack:not(.sent)) so unconfirmed approvals are never force-sent", async () => {
-    const first = await openViewer(viewerPath(OWNED), {
-      hosted: true,
-      topNavV2: true,
-    });
+    const first = await openViewer(viewerPath(OWNED), { hosted: true });
 
     const undoWrap = document.createElement("div");
     undoWrap.className = "ask-undo";

@@ -373,7 +373,9 @@ it("Share's owner row names the person without the address", async () => {
   mountHosted(`${viewerPath(LANDING)}?panel=open&tab=share`, true, undefined, [
     releasedRefs(ARTIFACTS, ["owner", "createdBy"]),
   ]);
-  await screen.findByText("Former member");
+  fireEvent.click(await screen.findByRole("button", { name: /Manage access/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  await within(dialog).findByText("Former member");
   noAddressAnywhere();
 });
 

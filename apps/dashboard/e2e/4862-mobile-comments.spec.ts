@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-const url = `/a/Cd5fGhJkLm6nPqRs?mock=agents&asks=1&pageagent=own&flags=viewer.top_nav_v2${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
+const url = `/a/Cd5fGhJkLm6nPqRs?mock=agents&asks=1&pageagent=own${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
 const note = (page: Page) =>
   page.getByRole("textbox", { name: "Comment on the whole page" });
 const open = (page: Page) =>
@@ -190,29 +190,4 @@ test.describe("phone Comments", () => {
     await expect(menu).toBeHidden();
     await expect(note(page)).not.toBeInViewport();
   });
-});
-
-test("flag off keeps the desktop Comments column and classic phone sheet", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 844 });
-  await page.goto(
-    url
-      .replace("viewer.top_nav_v2", "viewer.top_nav_v2=false")
-      .replace("&asks=1", ""),
-  );
-  await open(page).click();
-  await expect(
-    page.getByRole("complementary", { name: "Comments" }),
-  ).toBeVisible();
-  await expect(
-    page.locator("[data-flat-shelf], [data-sheet-handle]"),
-  ).toHaveCount(0);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await open(page).click();
-  const classic = page.getByRole("dialog", { name: "Comments" });
-  await atHeight(classic, 422);
-  await classic.locator("[data-sheet-handle]").click();
-  await atHeight(classic, 760);
-  await expect(classic.getByRole("tab", { name: /Decisions/ })).toBeVisible();
 });

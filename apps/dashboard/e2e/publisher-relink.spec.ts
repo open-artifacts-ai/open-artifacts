@@ -1,7 +1,7 @@
 import { expect, type Locator, test } from "@playwright/test";
 
 const landing = "Cd5fGhJkLm6nPqRs";
-const url = `/a/${landing}?flags=viewer.top_nav_v2,artifacts.relink_agent`;
+const url = `/a/${landing}?flags=artifacts.relink_agent`;
 
 // Compare resolved colors, so a theme change or a conflicting button
 // variant cannot silently replace the Design of Record tokens.

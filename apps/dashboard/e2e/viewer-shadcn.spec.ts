@@ -82,7 +82,7 @@ for (const scheme of ["light"] as const)
         await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
         await clean(page);
         await shot(page, "details", (n) => info.outputPath(n));
-        const del = page.getByRole("button", { name: "Delete artifact" });
+        const del = page.getByRole("button", { name: "Move to trash" });
         await del.click();
         await expect(
           page.getByRole("alertdialog", { name: "Delete artifact?" }),
@@ -96,12 +96,16 @@ for (const scheme of ["light"] as const)
         page,
       }, info) => {
         await page.goto(`/a/${ID}?panel=open&tab=share`);
+        await page.getByRole("button", { name: /Manage access/ }).click();
         await expect(
           page.getByRole("img", { name: "bob@example.com" }),
         ).toHaveText("BO");
-        // Live data: shadcn Checkboxes named by their Labels.
+        // Live data: ShareV2 interactive page permission switches.
+        await page
+          .getByRole("button", { name: /Interactive page permissions/ })
+          .click();
         await expect(
-          page.getByRole("checkbox", { name: "Database" }),
+          page.getByRole("switch", { name: "Shared page data" }),
         ).toBeVisible();
         await clean(page);
         await shot(page, "share", (n) => info.outputPath(n));

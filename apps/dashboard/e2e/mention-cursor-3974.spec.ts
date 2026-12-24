@@ -127,7 +127,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto(`/a/${ID}?mock=agents`);
   await page.getByRole("button", { name: /^Comments/ }).click();
   await expect(
-    page.getByRole("complementary", { name: "Comments" }),
+    page.getByRole("complementary", { name: "Side panel" }),
   ).toBeVisible();
 });
 

@@ -4,7 +4,7 @@ import { scale, viewport } from "./timeline.ts";
 // Only the disposable dashboard e2e Worker reads these values.
 process.env.OA_E2E_PORT ??= "8953";
 process.env.OA_E2E_FLAG_OVERRIDES =
-  "viewer.top_nav_v2=true,memory.enabled=true,artifacts.esigning=true,share.panel_v2=true";
+  "memory.enabled=true,artifacts.esigning=true";
 
 export default defineConfig({
   testDir: "./e2e",

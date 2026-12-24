@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const url = `/a/Cd5fGhJkLm6nPqRs?mock=agents&pageagent=own&flags=viewer.top_nav_v2,comments.permalinks&panel=open&tab=comments${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
+const url = `/a/Cd5fGhJkLm6nPqRs?mock=agents&pageagent=own&flags=comments.permalinks&panel=open&tab=comments${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
 
 for (const width of [1280, 390]) {
   test(`delivery faces leave the reply timestamp clickable at ${width}px`, async ({

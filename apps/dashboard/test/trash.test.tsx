@@ -367,9 +367,7 @@ const deleteLanding = async (hosted: boolean) => {
   ).id;
   const path = `${viewerPath(landing)}?panel=open&tab=details`;
   const router = hosted ? mountHosted(path) : mount(path);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Delete artifact" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Move to trash" }));
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   await waitFor(() => expect(router.state.location.pathname).toBe("/"));
   return router;

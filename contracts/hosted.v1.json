@@ -3061,10 +3061,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "share.panel_v2": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "sharing.cross_instance": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -3078,10 +3074,6 @@
       "tier": "beta"
     },
     "viewer.permission_requests": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "viewer.top_nav_v2": {
       "defaultEnabled": false,
       "tier": "internal"
     }

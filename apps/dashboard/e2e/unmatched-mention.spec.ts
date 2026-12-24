@@ -13,7 +13,7 @@ const openComments = async (
     await expect(sheet).toBeVisible();
     return sheet;
   }
-  const col = page.getByRole("complementary", { name: "Comments" });
+  const col = page.getByRole("complementary", { name: "Side panel" });
   const toggle = page.getByRole("button", { name: /^Comments/ });
   await expect(toggle).toBeVisible();
   if (!(await col.isVisible())) await toggle.click();
@@ -45,6 +45,8 @@ for (const width of [1280, 390])
       ).toHaveCount(0);
       await scope.getByRole("button", { name: "Comment", exact: true }).click();
       await expect(
-        scope.getByText("@OA Manager hello, and @Zed Ops what do you think?"),
+        scope.getByRole("paragraph").filter({
+          hasText: "@OA Manager hello, and @Zed Ops what do you think?",
+        }),
       ).toBeVisible();
     });

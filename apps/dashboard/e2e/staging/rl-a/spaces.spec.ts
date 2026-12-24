@@ -119,14 +119,14 @@ test("a viewer sees no edit controls, and the API refuses their publish", {
   await expect(
     page.getByRole("heading", { level: 1, name: title }),
   ).toBeVisible();
-  await expectViewerShare(page, viewer.topNavV2);
+  await expectViewerShare(page);
   await page.getByRole("button", { name: "More actions" }).click();
   await expect(
     page.getByRole("menuitem", { name: "Copy link", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Delete" })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await expectReadOnlyDetails(page, viewer.topNavV2);
+  await expectReadOnlyDetails(page);
 
   // The API: no new artifact in the space, no new version of this one.
   const create = await api(viewer, R.artifacts, {
@@ -184,7 +184,7 @@ test("an editor publishes into t19-eng; a manager moves it to t19-exec", {
   const made = await json<ArtifactSummary>(await api(editor, R.artifact(id)));
   expect(made).toMatchObject({ title, space: { id: eng.id } });
   // The editor can't move it: Details has no Move.
-  const details = await openDetails(page, editor.topNavV2);
+  const details = await openDetails(page);
   await expect(
     details.getByText(eng.name, { exact: true }).first(),
   ).toBeVisible();
@@ -194,7 +194,7 @@ test("an editor publishes into t19-eng; a manager moves it to t19-exec", {
 
   const m = mover.page;
   await m.goto(`/a/${id}`);
-  const managerDetails = await openDetails(m, mover.topNavV2);
+  const managerDetails = await openDetails(m);
   const button = managerDetails.getByRole("button", {
     name: "Move",
     exact: true,

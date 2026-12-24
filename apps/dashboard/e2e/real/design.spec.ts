@@ -1624,15 +1624,15 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
       commentBounds && commentBounds.x + commentBounds.width,
     ).toBeLessThanOrEqual(390);
     await comments.click();
-    await expect(page.getByRole("dialog", { name: "Comments" })).toBeVisible();
+    await expect(
+      page.getByRole("complementary", { name: "Side panel" }),
+    ).toBeVisible();
     if (shot) await page.screenshot({ path: `${shot}/mobile-comments.png` });
     await page.keyboard.press("Escape");
     await expect(comments).toBeFocused();
     await page.locator("[data-versions-chip]").click();
     const panel = page.getByRole("complementary", { name: "Side panel" });
-    await expect(
-      panel.getByRole("tab", { name: "Versions", selected: true }),
-    ).toBeVisible();
+    await expect(panel.getByRole("list", { name: "Versions" })).toBeVisible();
     await panel.getByRole("button", { name: "Close panel" }).click();
 
     await focusArtboard("Mobile Artboard 2");
@@ -2206,6 +2206,10 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
       page.getByText("You're commenting on version 3."),
     ).toBeVisible();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    // Collapsing the composer can leave the pointer over the author trigger;
+    // move away so the PersonCard hover popover does not cover "Show in page".
+    await page.mouse.move(0, 0);
+    await expect(page.locator("[data-person-card]")).toHaveCount(0);
     await page
       .getByRole("button", { name: "Show in page: Mobile headline" })
       .click();
@@ -3486,7 +3490,7 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
     });
     await expect(touchBoard).toBeVisible();
     await expect(insert).toBeEnabled();
-    const updatedNote = touchPage.locator(".oa-lchip-done");
+    const updatedNote = touchPage.locator("[data-versions-chip].updated");
     await expect(updatedNote).toBeVisible();
     await touchPage
       .getByRole("group", { name: "Canvas tools" })
@@ -3495,10 +3499,13 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
     const headingBeforeExpiry = await touchPage
       .getByRole("menuitem", { name: "Heading", exact: true })
       .boundingBox();
-    // The real live-version note normally expires after three seconds. Its
-    // removal must not reflow the title bar under an open touch menu.
+    // TopNavV2's 4s updated-version cue clears even with a touch menu open;
+    // the chip remains as vN and must not reflow the title bar or open menu.
     await touchPage.clock.fastForward(5_000);
-    await expect(updatedNote).toBeVisible();
+    await expect(updatedNote).toHaveCount(0);
+    await expect(
+      touchPage.locator("[data-versions-chip]:not(.updated)"),
+    ).toBeVisible();
     expect(
       await touchPage
         .getByRole("menuitem", { name: "Heading", exact: true })

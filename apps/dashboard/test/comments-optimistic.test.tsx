@@ -101,9 +101,9 @@ afterEach(() => vi.restoreAllMocks());
 
 const col = async () => {
   const b = await screen.findByRole("button", { name: /^Comments/ });
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(b);
-  return screen.findByRole("complementary", { name: "Comments" });
+  return screen.findByRole("complementary", { name: "Side panel" });
 };
 
 const mine = (id: string, body: string): Comment => ({
@@ -159,14 +159,18 @@ describe("posting shows at once (user request)", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     const box = await send(c, "Hello there");
-    // At once: shown, marked sending, and the box is empty.
-    const row = await within(c).findByText("Hello there");
-    expect(row.closest("[data-comment]")).toHaveAttribute("data-sending");
-    expect(box).toHaveValue("");
-    // Then the server's comment, still exactly one.
+    // At once: shown and marked sending; the flat shelf keeps the draft until the server answers.
+    await waitFor(() => {
+      const sending = c.querySelector("[data-comment][data-sending]");
+      expect(sending).not.toBeNull();
+      expect(sending).toHaveTextContent("Hello there");
+    });
+    expect(box).toHaveValue("Hello there");
+    // Then the server's comment, still exactly one, and the box clears.
     await waitFor(() =>
       expect(c.querySelector("[data-comment='srv1c']")).not.toBeNull(),
     );
+    expect(box).toHaveValue("");
     expect(within(c).getAllByText("Hello there")).toHaveLength(1);
     expect(c.querySelector("[data-sending]")).toBeNull();
   });
@@ -321,8 +325,11 @@ describe("posting shows at once (user request)", () => {
 
     // Immediately on submit (while in flight), the optimistic note is first,
     // even when an existing server note has a future-skewed timestamp.
-    const row = await within(c).findByText("Brand new page note");
-    expect(row.closest("[data-comment]")).toHaveAttribute("data-sending");
+    await waitFor(() => {
+      const sending = c.querySelector("[data-comment][data-sending]");
+      expect(sending).not.toBeNull();
+      expect(sending).toHaveTextContent("Brand new page note");
+    });
     const cardsBefore = [...c.querySelectorAll("[data-thread]")];
     expect(cardsBefore[0]?.textContent).toContain("Brand new page note");
     expect(cardsBefore[1]?.textContent).toContain("Older page note");
@@ -3072,7 +3079,7 @@ describe("a failed post never loses its text", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     await settle(700);

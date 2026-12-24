@@ -184,7 +184,7 @@ describe("asks inside the page (#2426)", () => {
     await click("t1");
     // #3048: the pane, with the thread open for a reply, and nothing beside the mark.
     const pane = await screen.findByRole("complementary", {
-      name: "Comments",
+      name: "Side panel",
     });
     expect(beside()).toBeNull();
     expect(
@@ -204,7 +204,7 @@ describe("asks inside the page (#2426)", () => {
     await click("t1");
     expect(beside()).toBeNull();
     expect(
-      await screen.findByRole("complementary", { name: "Comments" }),
+      await screen.findByRole("complementary", { name: "Side panel" }),
     ).toBeInTheDocument();
   });
 
@@ -230,7 +230,7 @@ describe("asks inside the page (#2426)", () => {
     await click("t1");
     expect(beside()).toBeNull();
     expect(
-      await screen.findByRole("complementary", { name: "Comments" }),
+      await screen.findByRole("complementary", { name: "Side panel" }),
     ).toBeInTheDocument();
   });
 });

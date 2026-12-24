@@ -147,10 +147,49 @@ const hello = () =>
 /** The column starts closed (#1731): open it with the Comments button. */
 const col = async () => {
   const b = await screen.findByRole("button", { name: /^Comments/ });
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
+    fireEvent.click(b);
+  return screen.findByRole("complementary", { name: "Side panel" });
+};
+const findSheet = () =>
+  screen.findByRole("complementary", { name: "Side panel" });
+const querySheet = () =>
+  screen.queryByRole("complementary", { name: "Side panel" });
+const legacyCol = async () => {
+  const b = await screen.findByRole("button", { name: /^Comments/ });
   if (!screen.queryByRole("complementary", { name: "Comments" }))
     fireEvent.click(b);
   return screen.findByRole("complementary", { name: "Comments" });
 };
+const legacyDialog = () => screen.findByRole("dialog", { name: "Comments" });
+const asSignedOutOwned = () =>
+  server.use(
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json(
+        { error: { code: "unauthorized", message: "no" } },
+        { status: 401 },
+      ),
+    ),
+    http.get(`*${R.artifact(OWNED)}`, () =>
+      HttpResponse.json({
+        ...fixtures.artifacts.find((a) => a.id === OWNED),
+        visibility: "public",
+        comments: true,
+        access: "viewer",
+        can: {
+          edit: false,
+          share: false,
+          setVisibility: false,
+          delete: false,
+          transfer: false,
+          move: false,
+          dataWrite: false,
+          readComments: true,
+          comment: true,
+        },
+      }),
+    ),
+  );
 // #2179: a one-reply thread has no replies button; its quote opens it.
 const openReplied = async (c: HTMLElement) => {
   const card = (
@@ -178,11 +217,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** #2381 S2: the Comments tab's count (the open threads), where the header said "N open". */
+/** The SidePanel Comments tab's count badge (open threads). */
 const commentsCount = (c: HTMLElement) =>
   within(c)
-    .getByRole("tab", { name: "Comments" })
-    .querySelector("[data-tabs-count]")?.textContent;
+    .getByRole("tab", { name: /^Comments/ })
+    .querySelector(".scnt")?.textContent;
 
 installClock();
 
@@ -199,11 +238,9 @@ describe("comments: layouts", () => {
     ).toBeInTheDocument();
     // Resolved ones are hidden until asked for.
     expect(within(c).queryByText("Looks good overall.")).toBeNull();
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Show resolved (1)" }),
-    );
+    fireEvent.click(within(c).getByRole("button", { name: "Resolved (1)" }));
     expect(within(c).getByText("Looks good overall.")).toBeInTheDocument();
-    fireEvent.click(within(c).getByRole("button", { name: "Hide resolved" }));
+    fireEvent.click(within(c).getByRole("button", { name: "All (1)" }));
     expect(within(c).queryByText("Looks good overall.")).toBeNull();
   });
 
@@ -211,12 +248,9 @@ describe("comments: layouts", () => {
     viewport(800);
     mount(viewerPath(OWNED));
     const btn = await screen.findByRole("button", { name: "Comments, 1 open" });
-    expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
-    ).toBeNull();
+    expect(querySheet()).toBeNull();
     fireEvent.click(btn);
-    // #2486: the tab carries the open count.
-    const tab = await screen.findByRole("tab", { name: "Comments, 1 open" });
+    const tab = await screen.findByRole("tab", { name: "Comments1" });
     expect(tab).toHaveAttribute("data-state", "active");
     expect(
       await screen.findByText("Can we tighten this headline?"),
@@ -235,7 +269,7 @@ describe("comments: layouts", () => {
     );
     mount(viewerPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    const tab = await screen.findByRole("tab", { name: "Comments" });
+    const tab = await screen.findByRole("tab", { name: /^Comments/ });
     expect(tab).toHaveAttribute("data-state", "active");
     const empty = await screen.findByText(/No comments yet/);
     const body = empty.closest("div.flex") as HTMLElement;
@@ -249,12 +283,13 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await findSheet();
+    expect(sheet).toHaveAttribute("data-flat-shelf");
     expect(
       await within(sheet).findByText("Can we tighten this headline?"),
     ).toBeInTheDocument();
     fireEvent.keyDown(sheet, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(querySheet()).toBeNull());
   });
 
   it("focusing a composer in the half-height phone sheet expands it", async () => {
@@ -263,7 +298,7 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await findSheet();
     expect(sheet).toHaveAttribute("data-sheet-height", "half");
     const box = await within(sheet).findAllByRole("textbox");
     fireEvent.focus(box[0] as HTMLElement);
@@ -272,6 +307,7 @@ describe("comments: layouts", () => {
 
   it("a phone sheet shrinks further while a pin card is open, so its pin stays in view (#1657)", async () => {
     viewport(400);
+    asSignedOutOwned();
     const pin = (id: string, y: number) => ({
       ...oneThread,
       id,
@@ -290,7 +326,7 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 2 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await legacyDialog();
     expect(sheet).toHaveAttribute("data-sheet-height", "half");
     // The frame opens the pin's card: the sheet gives the image back.
     await act(async () => opts.at(-1)?.onCommentOpen("p1"));
@@ -351,6 +387,7 @@ describe("comments: layouts", () => {
     });
     const open = async (reduced = false) => {
       viewport(400, false, reduced);
+      asSignedOutOwned();
       server.use(
         http.get(`*${R.comments(OWNED)}`, () =>
           HttpResponse.json({
@@ -364,7 +401,7 @@ describe("comments: layouts", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: "Comments, 3 open" }),
       );
-      return screen.findByRole("dialog", { name: "Comments" });
+      return legacyDialog();
     };
     it("a pin with replies takes the half height; one without keeps the pin height", async () => {
       const sheet = await open();
@@ -477,7 +514,7 @@ describe("comments: layouts", () => {
       );
       mount(fullPath(OWNED));
       fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-      const overlay = await screen.findByRole("dialog", { name: "Comments" });
+      const overlay = await legacyDialog();
       expect(overlay).toHaveAttribute("data-sheet-height", "half");
       await act(async () => opts.at(-1)?.onCommentOpen("p3"));
       expect(overlay).toHaveAttribute("data-sheet-height", "pin");
@@ -513,6 +550,7 @@ describe("comments: layouts", () => {
 
   it("the short pin sheet floats the open card's action row in the sheet, clear of the home indicator (#1711)", async () => {
     viewport(400);
+    asSignedOutOwned();
     const posts = calls("POST");
     const pin = (id: string, y: number) => ({
       ...oneThread,
@@ -532,7 +570,7 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 2 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await legacyDialog();
     // No card is open yet, so nothing floats and the sheet has no outlet.
     expect(sheet.querySelector("[data-oa-action-outlet]")).toBeNull();
     await act(async () => opts.at(-1)?.onCommentOpen("p1"));
@@ -598,6 +636,7 @@ describe("comments: layouts", () => {
     // #1657's expand gives the phone keyboard its room; the card's own composer
     // then holds the row, right under the box the reader is typing in.
     viewport(400);
+    asSignedOutOwned();
     const pin = {
       ...oneThread,
       id: "p1",
@@ -612,7 +651,7 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await legacyDialog();
     await act(async () => opts.at(-1)?.onCommentOpen("p1"));
     expect(sheet).toHaveAttribute("data-sheet-height", "pin");
     const outlet = await waitFor(() => {
@@ -647,7 +686,7 @@ describe("comments: layouts", () => {
     );
     mount(fullPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    const overlay = await screen.findByRole("dialog", { name: "Comments" });
+    const overlay = await legacyDialog();
     await act(async () => opts.at(-1)?.onCommentOpen("p1"));
     expect(overlay.querySelector("[data-oa-action-outlet]")).toBeNull();
     const card = overlay.querySelector('[data-thread="p1"]') as HTMLElement;
@@ -660,6 +699,7 @@ describe("comments: layouts", () => {
     // box above the list filled it and left the open card below the fold: the
     // reader saw an action row with no card above it.
     viewport(390);
+    asSignedOutOwned();
     const [c1] = oneThread.comments;
     const pin = {
       ...oneThread,
@@ -679,7 +719,7 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await legacyDialog();
     const wholePage = () =>
       within(sheet).queryByRole("textbox", {
         name: "Comment on the whole page",
@@ -728,7 +768,7 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await findSheet();
     expect(sheet).toHaveAttribute("data-sheet-height", "half");
     fireEvent.click(screen.getByRole("button", { name: "Expand comments" }));
     expect(sheet).toHaveAttribute("data-sheet-height", "full");
@@ -753,7 +793,7 @@ describe("comments: layouts", () => {
     const backdrop = document.querySelector("[data-sheet-backdrop]");
     expect(backdrop).not.toBeNull();
     fireEvent.click(backdrop as Element);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(querySheet()).toBeNull());
   });
 
   it("Esc closes the phone sheet from the page, not only from inside it (#3053)", async () => {
@@ -762,12 +802,12 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    await screen.findByRole("dialog", { name: "Comments" });
+    await findSheet();
     expect(document.querySelector("[data-sheet-backdrop]")).not.toBeNull();
     // The reader's focus is on the page, not in the sheet: Esc must still close
     // it, or the dimmed backdrop stays over everything.
     fireEvent.keyDown(document.body, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(querySheet()).toBeNull());
     expect(document.querySelector("[data-sheet-backdrop]")).toBeNull();
   });
 
@@ -777,14 +817,14 @@ describe("comments: layouts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    await screen.findByRole("dialog", { name: "Comments" });
+    await findSheet();
     const box = screen.getByRole("textbox", {
       name: "Comment on the whole page",
     });
     fireEvent.change(box, { target: { value: "Half typed" } });
     fireEvent.keyDown(box, { key: "Escape" });
     // The field keeps the key: the draft stays and the sheet stays up.
-    expect(screen.queryByRole("dialog", { name: "Comments" })).not.toBeNull();
+    expect(querySheet()).not.toBeNull();
     expect(box).toHaveValue("Half typed");
   });
 
@@ -802,7 +842,7 @@ describe("comments: layouts", () => {
     await hello();
     expect(screen.queryByRole("button", { name: /^Comments/ })).toBeNull();
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
     expect(setComments).not.toHaveBeenCalled();
     expect(setMode).toHaveBeenLastCalledWith("off");
@@ -952,17 +992,17 @@ describe("comments: actions", () => {
     expect(within(c).getAllByText("Whole page").length).toBeGreaterThan(0);
   });
 
-  it("#2118: the composer card shows its hint and Comment button before focus, without Record as a decision or HTML Pin controls", async () => {
+  it("#2118: the composer card shows its hint and Comment button on focus, without Record as a decision or HTML Pin controls", async () => {
     mount(viewerPath(OWNED));
     const c = await col();
     expect(
-      within(c).getByRole("tab", { name: "Comments" }),
+      within(c).getByRole("tab", { name: /^Comments/ }),
     ).toBeInTheDocument();
+    fireEvent.focus(
+      within(c).getByRole("textbox", { name: "Comment on the whole page" }),
+    );
     const btn = within(c).getByRole("button", { name: "Comment" });
     expect(btn).toBeDisabled();
-    expect(c.querySelector("[data-send-hint]")?.textContent).toMatch(
-      /(⌘|Ctrl) Enter to send/,
-    );
     expect(
       within(c).queryByRole("checkbox", { name: "Record as a decision" }),
     ).toBeNull();
@@ -1051,21 +1091,21 @@ describe("comments: actions", () => {
     const opener = () =>
       screen.findByRole("button", { name: "Comments, 1 open" });
     fireEvent.click(await opener());
-    let sheet = await screen.findByRole("dialog", { name: "Comments" });
+    let sheet = await findSheet();
     const box = await within(sheet).findByRole("textbox", {
       name: "Comment on the whole page",
     });
     box.focus();
     fireEvent.keyDown(box, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(querySheet()).toBeNull());
     fireEvent.click(await opener());
-    sheet = await screen.findByRole("dialog", { name: "Comments" });
+    sheet = await findSheet();
     const again = await within(sheet).findByRole("textbox", {
       name: "Comment on the whole page",
     });
     again.focus();
-    fireEvent.click(screen.getByRole("button", { name: "Close comments" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
+    await waitFor(() => expect(querySheet()).toBeNull());
   });
 
   it("#2118: Esc in the note box keeps the draft and does not close the phone sheet", async () => {
@@ -1074,26 +1114,23 @@ describe("comments: actions", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Comments, 1 open" }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await findSheet();
     const box = await within(sheet).findByRole("textbox", {
       name: "Comment on the whole page",
     });
     fireEvent.change(box, { target: { value: "Keep me" } });
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(
-      screen.getByRole("dialog", { name: "Comments" }),
-    ).toBeInTheDocument();
+    expect(querySheet()).toBeInTheDocument();
     expect(box).toHaveValue("Keep me");
   });
 
-  it("#2118: Show resolved has a 24px (32px on phones) hit area", async () => {
+  it("#2118: Resolved filter pill is shown with the count", async () => {
     mount(viewerPath(OWNED));
     const c = await col();
     const btn = await within(c).findByRole("button", {
-      name: "Show resolved (1)",
+      name: "Resolved (1)",
     });
-    expect(btn.className).toContain("min-h-6");
-    expect(btn.className).toContain("max-sm:min-h-8");
+    expect(btn).toBeInTheDocument();
   });
 
   it("#2118: a quoted draft is one composer with the quote at its top", async () => {
@@ -1150,6 +1187,9 @@ describe("comments: actions", () => {
     viewport(1280, true);
     mount(viewerPath(OWNED));
     const c = await col();
+    fireEvent.focus(
+      within(c).getByRole("textbox", { name: "Comment on the whole page" }),
+    );
     expect(
       within(c).getByRole("button", { name: "Comment" }),
     ).toBeInTheDocument();
@@ -1173,10 +1213,7 @@ describe("comments: actions", () => {
     async (mode) => {
       (mode === "hosted" ? mountHosted : mount)(viewerPath(OWNED));
       const c = await col();
-      fireEvent.click(
-        await within(c).findByRole("button", { name: "Show resolved (1)" }),
-      );
-      for (const action of ["Resolve", "Reopen"]) {
+      const checkAction = (action: "Resolve" | "Reopen") => {
         const status = within(c).getByRole("button", { name: action });
         const card = within(status.closest("[data-thread]") as HTMLElement);
         const pair = () => {
@@ -1198,7 +1235,12 @@ describe("comments: actions", () => {
           target: { value: "Done" },
         });
         expect(pair()).toBeEnabled();
-      }
+      };
+      checkAction("Resolve");
+      fireEvent.click(
+        await within(c).findByRole("button", { name: "Resolved (1)" }),
+      );
+      checkAction("Reopen");
     },
   );
 
@@ -1248,7 +1290,7 @@ describe("comments: actions", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     fireEvent.click(
-      await within(c).findByRole("button", { name: "Show resolved (1)" }),
+      await within(c).findByRole("button", { name: "Resolved (1)" }),
     );
     const card = (await within(c).findByText("Looks good overall.")).closest(
       "[data-thread]",
@@ -1423,7 +1465,7 @@ describe("comments: actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Comments" }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
   });
@@ -1438,7 +1480,7 @@ describe("comments: actions", () => {
     mount(viewerPath(OWNED));
     await screen.findByRole("button", { name: "Comments" });
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
   });
 
@@ -1448,11 +1490,8 @@ describe("comments: actions", () => {
     const tabs = await screen.findAllByRole("tab");
     expect(tabs.map((t) => t.textContent?.replace(/\d+$/, ""))).toEqual([
       "Comments",
-      "Decisions",
-      "Versions",
-      "Share",
-      "Details",
-      "Attachments",
+      "Files",
+      "Info",
     ]);
   });
 
@@ -1484,9 +1523,11 @@ describe("comments: actions", () => {
   it("the Comments setting in Share turns comments off", async () => {
     const patches = calls("PATCH");
     mount(`${viewerPath(OWNED)}?panel=open&tab=share`);
-    const box = await screen.findByRole("radio", { name: "On" });
-    expect(box).toBeChecked();
-    fireEvent.click(screen.getByRole("radio", { name: "Off" }));
+    const select = await screen.findByRole("combobox", {
+      name: "Who can comment",
+    });
+    expect(select).toHaveValue("comment_edit");
+    fireEvent.change(select, { target: { value: "nobody" } });
     await waitFor(() =>
       expect(
         patches.some(
@@ -1578,12 +1619,12 @@ describe("comments: errors", () => {
     await hello();
     await wait(100);
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
     expect(btn).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(btn);
     expect(
-      await screen.findByRole("complementary", { name: "Comments" }),
+      await screen.findByRole("complementary", { name: "Side panel" }),
     ).toBeInTheDocument();
   });
 
@@ -1592,7 +1633,7 @@ describe("comments: errors", () => {
     await screen.findByRole("button", { name: "Comments, 1 open" });
     await hello();
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
     await act(async () =>
       opts.at(-1)?.onCommentSelect({
@@ -1602,7 +1643,7 @@ describe("comments: errors", () => {
         suffix: "",
       }),
     );
-    const c = await screen.findByRole("complementary", { name: "Comments" });
+    const c = await screen.findByRole("complementary", { name: "Side panel" });
     expect(
       within(c).getByRole("textbox", { name: "Add a comment" }),
     ).toBeInTheDocument();
@@ -1618,7 +1659,7 @@ describe("comments: errors", () => {
       ),
     );
     mount(viewerPath(OWNED));
-    const c = await screen.findByRole("complementary", { name: "Comments" });
+    const c = await col();
     expect(
       await within(c).findByText("Couldn't load comments."),
     ).toBeInTheDocument();
@@ -1693,7 +1734,7 @@ describe("comments: live and logged out", () => {
       ),
     );
     mount(viewerPath(PUBLIC));
-    const c = await col();
+    const c = await legacyCol();
     const link = await within(c).findByRole("link", {
       name: "Log in to comment",
     });
@@ -1727,7 +1768,7 @@ describe("comments: live and logged out", () => {
       ),
     );
     mount(viewerPath(PUBLIC));
-    const c = await col();
+    const c = await legacyCol();
     expect(
       await within(c).findByRole("link", { name: "Log in to comment" }),
     ).toBeInTheDocument();
@@ -1776,7 +1817,7 @@ describe("comments: live and logged out", () => {
       ),
     );
     mount(viewerPath(PUBLIC));
-    const c = await col();
+    const c = await legacyCol();
     // The whole-page box: Sign in at the left of the row, back to this page.
     fireEvent.focus(
       within(c).getByRole("textbox", { name: "Comment on the whole page" }),
@@ -1891,16 +1932,16 @@ describe("comments: contract edges", () => {
     });
     await wait(100);
     expect(other()).toBe(before);
-    expect(screen.queryByTestId("versions-dot")).toBeNull();
-    // Control: the same setup does show the dot for a real new version, so the
-    // assertion above can fail. A touched frame holds the swap and dots Versions.
+    expect(screen.queryByRole("button", { name: "New version" })).toBeNull();
+    // Control: the same setup shows New version for a real new version when the
+    // frame has been interacted with (holding the swap).
     await act(async () => opts.at(-1)?.onInteracted());
     await act(async () => {
       events.emitVersion(OWNED, { version: 99 });
     });
     expect(
-      (await screen.findAllByTestId("versions-dot")).length,
-    ).toBeGreaterThan(0);
+      await screen.findByRole("button", { name: "New version" }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -1949,7 +1990,7 @@ describe("comments: guests and Retry-After", () => {
       }),
     );
     mount(viewerPath(PUBLIC));
-    const c = await col();
+    const c = await legacyCol();
     // The list's first read starts at mount, before the socket says hello;
     // the hello reads it once more (#291, #3095). Both reads done:
     await waitFor(() => expect(events.connections(PUBLIC)).toBe(1));
@@ -1997,7 +2038,7 @@ describe("comments: guests and Retry-After", () => {
     });
     try {
       mount(viewerPath(PUBLIC));
-      const c = await col();
+      const c = await legacyCol();
       fireEvent.click(
         await within(c).findByRole("button", { name: "Resolve" }),
       );
@@ -2093,7 +2134,7 @@ describe("comments: review round 1", () => {
     prefix: "",
     suffix: "",
   });
-  const view = () => screen.queryByRole("button", { name: /View version/ });
+  const view = () => screen.queryByRole("button", { name: "New version" });
 
   it("B1: a live swap never drops a comment being written: the chip shows instead", async () => {
     mount(viewerPath(OWNED));
@@ -2106,7 +2147,7 @@ describe("comments: review round 1", () => {
     fireEvent.change(box, { target: { value: "half written" } });
     await bump(OWNED, 99);
     expect(
-      await screen.findByRole("button", { name: "View version 99" }),
+      await screen.findByRole("button", { name: "New version" }),
     ).toBeInTheDocument();
     // Re-queried: the same box, not a detached one.
     expect(
@@ -2137,7 +2178,7 @@ describe("comments: review round 1", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     await bump(OWNED, 97);
@@ -2147,7 +2188,7 @@ describe("comments: review round 1", () => {
     // Hidden layers included: the preloaded one must not open its own column.
     expect(
       screen.queryAllByRole("complementary", {
-        name: "Comments",
+        name: "Side panel",
         hidden: true,
       }),
     ).toHaveLength(0);
@@ -2163,7 +2204,7 @@ describe("comments: review round 1", () => {
     });
     await bump(OWNED, 98);
     expect(
-      await screen.findByRole("button", { name: "View version 98" }),
+      await screen.findByRole("button", { name: "New version" }),
     ).toBeInTheDocument();
     // Re-queried from the DOM: the list still shows the thread and the text.
     expect(
@@ -2186,7 +2227,7 @@ describe("comments: review round 1", () => {
     expect(screen.getByText("Delete this reply?")).toBeInTheDocument();
     await bump(OWNED, 99);
     expect(
-      await screen.findByRole("button", { name: "View version 99" }),
+      await screen.findByRole("button", { name: "New version" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Delete this reply?")).toBeInTheDocument();
   });
@@ -2397,8 +2438,8 @@ describe("comments: review round 1", () => {
   ])("M3: the Who can comment choices for %j", async (over, n) => {
     art(over);
     mount(`${viewerPath(OWNED)}?panel=open&tab=share`);
-    const g = await screen.findByRole("group", { name: "Who can comment" });
-    expect(within(g).getAllByRole("radio")).toHaveLength(n);
+    const g = await screen.findByRole("combobox", { name: "Who can comment" });
+    expect(within(g).getAllByRole("option")).toHaveLength(n);
   });
 
   it("M5: only a minting write takes the mint lock; reads and other writes never do", async () => {
@@ -2747,14 +2788,16 @@ describe("comments: a server without comments", () => {
       }),
     );
     mount(`${viewerPath(OWNED)}?panel=open&tab=share`);
-    await screen.findByRole("tab", { name: "Share" });
+    await screen.findByRole("dialog", { name: /Share/ });
     await wait(100);
     expect(reqs()).toHaveLength(0);
     expect(screen.queryByRole("button", { name: /^Comments/ })).toBeNull();
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
-    expect(screen.queryByRole("group", { name: "Who can comment" })).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Who can comment" }),
+    ).toBeNull();
     expect(setMode).not.toHaveBeenCalledWith("select");
   });
 
@@ -2775,7 +2818,7 @@ describe("comments: a server without comments", () => {
     expect(reqs()).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /^Comments/ })).toBeNull();
     expect(
-      screen.queryByRole("complementary", { name: "Comments" }),
+      screen.queryByRole("complementary", { name: "Side panel" }),
     ).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText("Couldn't load comments.")).toBeNull();
@@ -2810,8 +2853,7 @@ describe("comments: unavailable is not forever", () => {
       events.emitComments(OWNED, 1);
     });
     const btn = await screen.findByRole("button", { name: "Comments, 1 open" });
-    // L-r6-3: the visible label keeps its space, inside the name.
-    expect(btn.textContent).toBe("Comments 1");
+    expect(btn.textContent).toBe("1");
     expect(await col()).toBeInTheDocument();
   });
 
@@ -2887,12 +2929,12 @@ describe("comments: unavailable is not forever", () => {
       }),
     );
 
-  it("L-r6-2: with no comments on a server, ?tab=comments falls back to Versions, and a guest's ?panel=open shows no empty panel", async () => {
+  it("L-r6-2: with no comments on a server, ?tab=comments falls back to Info", async () => {
     noComments();
     mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
-    const tab = await screen.findByRole("tab", { name: "Versions" });
+    const tab = await screen.findByRole("tab", { name: "Info" });
     expect(tab).toHaveAttribute("data-state", "active");
-    expect(screen.queryByRole("tab", { name: "Comments" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: /^Comments/ })).toBeNull();
   });
 
   it("L-r6-2: a logged-out visitor with ?panel=open and no comments gets no side panel", async () => {
@@ -2978,7 +3020,7 @@ describe("comment on selection (#1732)", () => {
         suffix: "",
       }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
+    const sheet = await findSheet();
     expect(within(sheet).getByText("the quote")).toBeInTheDocument();
     expect(
       within(sheet).getByRole("textbox", { name: "Add a comment" }),
@@ -2994,14 +3036,16 @@ describe("comment on selection (#1732)", () => {
     expect(bar()).toBeNull();
   });
 
-  it("header button: accent, 'Comment' below 600px, 'Comment on selection' from 600px, no badge, reverts", async () => {
+  it("header button: accent icon button 'Comment on selection' below 600px, no badge, reverts", async () => {
     viewport(400, true);
     mount(viewerPath(OWNED));
     await hello();
     const btn = await screen.findByRole("button", { name: "Comments, 1 open" });
     await select(true);
-    const phone = screen.getByRole("button", { name: "Comment" });
-    expect(phone).toHaveTextContent(/^Comment\s*$/);
+    const phone = screen.getAllByRole("button", {
+      name: "Comment on selection",
+    })[0] as HTMLElement;
+    expect(phone).not.toHaveTextContent("1");
     fireEvent.click(phone);
     expect(commentOnSelection).toHaveBeenCalledTimes(1);
     await select(true);
@@ -3011,14 +3055,14 @@ describe("comment on selection (#1732)", () => {
     ).toBe(btn);
   });
 
-  it("header button at 800px reads 'Comment on selection', also with a fine pointer", async () => {
+  it("header button at 800px is named 'Comment on selection', also with a fine pointer", async () => {
     viewport(800, false);
     mount(viewerPath(OWNED));
     await hello();
     await screen.findByRole("button", { name: "Comments, 1 open" });
     await select(true);
     const b = screen.getByRole("button", { name: "Comment on selection" });
-    expect(b).toHaveTextContent("Comment on selection");
+    expect(b).toHaveAttribute("aria-label", "Comment on selection");
     expect(b).not.toHaveTextContent("1");
   });
 
@@ -3043,7 +3087,7 @@ describe("comment on selection (#1732)", () => {
     );
     expect(commentOnSelection).toHaveBeenCalledTimes(1);
     expect(
-      await screen.findByRole("complementary", { name: "Comments" }),
+      await screen.findByRole("complementary", { name: "Side panel" }),
     ).toBeInTheDocument();
   });
 
@@ -3172,7 +3216,7 @@ describe("clicking away from an unsent selection (Google Docs)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     await act(async () => opts.at(-1)?.onCommentAway());
@@ -3189,7 +3233,7 @@ describe("clicking away from an unsent selection (Google Docs)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     await select("quote-new");
@@ -3216,11 +3260,11 @@ describe("clicking away from an unsent selection (Google Docs)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    await screen.findByRole("complementary", { name: "Comments" });
+    await screen.findByRole("complementary", { name: "Side panel" });
     expect(screen.queryByText("quote-close")).toBeNull();
   });
 
@@ -3232,7 +3276,7 @@ describe("clicking away from an unsent selection (Google Docs)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
-        screen.queryByRole("complementary", { name: "Comments" }),
+        screen.queryByRole("complementary", { name: "Side panel" }),
       ).toBeNull(),
     );
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));

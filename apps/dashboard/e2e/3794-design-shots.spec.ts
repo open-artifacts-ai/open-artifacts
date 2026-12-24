@@ -20,10 +20,7 @@ const open = async (page: Page, width: number, theme: "light" | "dark") => {
   await page.setViewportSize({ width, height: 1400 });
   await page.emulateMedia({ colorScheme: theme });
   await page.goto(`/a/${ID}?mock=deciders`);
-  // On a phone the visible control is "N asks for you" (there is no Comments button).
-  await page
-    .getByRole("button", { name: width < 600 ? /asks? for you$/ : /^Comments/ })
-    .click();
+  await page.getByRole("button", { name: /^Comments/ }).click();
 };
 const card = (page: Page, question: string) =>
   page.locator("[data-comment]").filter({
@@ -80,17 +77,14 @@ for (const width of [1280, 390]) {
       await decide.getByRole("button", { name: "Send now" }).click();
       await expect(box(decide, "a")).toHaveCSS("opacity", "1");
 
-      // Everyone sees: decided. "Priya Nair weighed in" is inside A.
+      // Everyone sees: decided (answered, unresolved — under All on flat shelf).
+      // "Priya Nair weighed in" is inside A.
       await page
-        .getByRole("tab", { name: /Decisions/ })
-        .first()
+        .getByRole("group", { name: "Filter comments" })
+        .getByRole("button", { name: /^All/ })
         .click();
-      await page
-        .locator("[data-decision]")
-        .filter({ hasText: "Which plan card is shown first?" })
-        .getByRole("button")
-        .click();
-      const done = page.locator("[data-decision-thread]");
+      const done = card(page, "Which plan card is shown first?");
+      await expect(done).toBeVisible();
       await expect(box(done, "a").locator("[data-weigh-ins]")).toHaveText(
         /^PPriya Nair weighed in$/,
       );
@@ -118,15 +112,11 @@ for (const width of [1280, 390]) {
       ] as const) {
         await open(page, width, theme);
         await page
-          .getByRole("tab", { name: /Decisions/ })
-          .first()
+          .getByRole("group", { name: "Filter comments" })
+          .getByRole("button", { name: /^All/ })
           .click();
-        await page
-          .locator("[data-decision]")
-          .filter({ hasText: q })
-          .getByRole("button")
-          .click();
-        const t = page.locator("[data-decision-thread]");
+        const t = card(page, q);
+        await expect(t).toBeVisible();
         await expect(t.locator("[data-decided-tag]")).toHaveText(who);
         await expect(t.locator("[data-option] [data-decided-tag]")).toHaveCount(
           1,
@@ -171,17 +161,14 @@ for (const width of [1280, 720, 390]) {
         await expect(row).toHaveCSS("display", "flex");
         await shot(c, `product-${who}-two-open-${width}-${theme}`);
         await page
-          .getByRole("tab", { name: /Decisions/ })
-          .first()
+          .getByRole("group", { name: "Filter comments" })
+          .getByRole("button", { name: /^All/ })
           .click();
-        await page
-          .locator("[data-decision]")
-          .filter({
-            hasText: `Which ${who} layout shipped on the dashboard?`,
-          })
-          .getByRole("button")
-          .click();
-        const done = page.locator("[data-decision-thread]");
+        const done = card(
+          page,
+          `Which ${who} layout shipped on the dashboard?`,
+        );
+        await expect(done).toBeVisible();
         const da = box(done, "a");
         await expect(da.locator("[data-avatar]")).toHaveCount(2);
         const drow = da.locator("[data-weigh-ins]");

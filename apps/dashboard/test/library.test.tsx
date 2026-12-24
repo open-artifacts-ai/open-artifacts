@@ -131,6 +131,9 @@ describe("Library", () => {
       screen.getByRole("menuitem", { name: "Move to folder…" }),
     ).toBeVisible();
     fireEvent.click(screen.getByRole("menuitem", { name: "Share…" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Manage access,/ }),
+    );
     await screen.findByRole("combobox", { name: "Invite role" });
     expect(router.state.location.search).toMatchObject({
       panel: "open",

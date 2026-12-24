@@ -7,7 +7,6 @@ import {
   type ShareResult,
   TEST_HOOKS,
   type TestOtpOutcome,
-  VIEWER_TOP_NAV_V2_FLAG,
 } from "@oa/shared";
 import type { Browser, Page } from "@playwright/test";
 import { hookFailure } from "../hook-pace";
@@ -284,15 +283,8 @@ test("an outside guest logs in by code, sees only Shared with me, and is read-on
     await req.get(`${A.app}${R.me}`, { headers: { "x-oa-request": "1" } })
   ).json()) as Me;
   expect(me.user).toMatchObject({ email: guest, role: "guest" });
-  if (me.flags[VIEWER_TOP_NAV_V2_FLAG]) {
-    await expect(page.locator("[data-guest-bar]")).toBeVisible();
-    await expectReadOnlyDetails(page, true);
-  } else {
-    // #2932: the legacy read-only access label is a focusable chip.
-    await expect(
-      page.locator('[data-access-label][tabindex="0"]'),
-    ).toBeVisible();
-  }
+  await expect(page.locator("[data-guest-bar]")).toBeVisible();
+  await expectReadOnlyDetails(page);
   await expect(
     page.getByRole("button", { name: "Share", exact: true }),
   ).toHaveCount(0);

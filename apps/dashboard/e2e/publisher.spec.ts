@@ -69,24 +69,35 @@ for (const width of [1280, 900, 760, 390])
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`/a/${DRAFT}`);
-      const p = line(page);
-      // The full line is always the name and the tooltip.
-      await expect(named(page)).toHaveAccessibleName(
-        /^Published by Claude Code, Bob's agent, /,
-      );
-      if (width < 960) {
-        await expect(p).toHaveAttribute("data-publisher-stage", "3");
-        // Picture only: no words beside it, and no extra height.
-        await expect(p).not.toContainText("Claude Code");
+      const trigger =
+        width <= 600
+          ? page
+              .locator("[data-topnav-mobile]")
+              .getByRole("button", { name: /^Published by / })
+          : named(page);
+      if (width <= 600) {
+        await expect(trigger).toHaveAccessibleName(
+          /^Published by Bob Builder$/,
+        );
       } else {
-        await expect(p).toContainText("Claude Code");
+        const p = line(page);
+        await expect(trigger).toHaveAccessibleName(
+          /^Published by Claude Code, Bob's agent, /,
+        );
+        if (width < 960) {
+          await expect(p).toHaveAttribute("data-publisher-stage", "3");
+          // Picture only: no words beside it, and no extra height.
+          await expect(p).not.toContainText("Claude Code");
+        } else {
+          await expect(p).toContainText("Claude Code");
+        }
       }
       await axe(page);
       await noSidewaysScroll(page);
       await shot(page, `p1-bar-${width}-${theme}`);
 
       // Desktop card (no access part, with "First published by") vs phone sheet (access + publisher).
-      await named(page).click();
+      await trigger.click();
       const sheet = page.locator("[data-publisher-sheet]");
       if (width <= 600) {
         await expect(sheet).toHaveAttribute("data-publisher-mode", "phone");
@@ -117,7 +128,7 @@ for (const width of [1280, 900, 760, 390])
         await sheet.getByRole("button", { name: "See all versions" }).click();
         await expect(sheet).toHaveCount(0);
         await expect(
-          page.getByRole("tab", { name: "Versions", selected: true }),
+          page.getByRole("list", { name: "Versions" }),
         ).toBeVisible();
       }
     });
@@ -128,12 +139,24 @@ for (const width of [1280, 390])
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`/a/${DRAFT}?publisher=person`);
-      const p = line(page);
-      await expect(named(page)).toHaveAccessibleName(
-        /^Published by Bob Builder, /,
-      );
-      if (width >= 960) await expect(p).toContainText("Bob Builder");
-      await named(page).click();
+      const trigger =
+        width <= 600
+          ? page
+              .locator("[data-topnav-mobile]")
+              .getByRole("button", { name: /^Published by / })
+          : named(page);
+      if (width <= 600) {
+        await expect(trigger).toHaveAccessibleName(
+          /^Published by Bob Builder$/,
+        );
+      } else {
+        const p = line(page);
+        await expect(trigger).toHaveAccessibleName(
+          /^Published by Bob Builder, /,
+        );
+        if (width >= 960) await expect(p).toContainText("Bob Builder");
+      }
+      await trigger.click();
       const sheet = page.locator("[data-publisher-sheet]");
       await expect(sheet.locator("[data-published-by]")).toHaveText(
         width <= 600 ? "Published by Bob Builder" : "Bob Builder",
@@ -152,15 +175,23 @@ for (const width of [1280, 390])
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`/a/${DRAFT}?role=guest`);
-      await expect(named(page)).toHaveAccessibleName(
-        /^Published by Bob Builder, /,
+      const trigger =
+        width <= 600
+          ? page
+              .locator("[data-topnav-mobile]")
+              .getByRole("button", { name: /^Published by / })
+          : named(page);
+      await expect(trigger).toHaveAccessibleName(
+        width <= 600
+          ? /^Published by Bob Builder$/
+          : /^Published by Bob Builder, /,
       );
       await expect(page.getByText("Claude Code")).toHaveCount(0);
       await axe(page);
       await noSidewaysScroll(page);
       await shot(page, `p4-guest-${width}-${theme}`);
       // Desktop card or phone sheet: the person, and no "See all versions" (a guest can't open Versions).
-      await named(page).click();
+      await trigger.click();
       const sheet = page.locator("[data-publisher-sheet]");
       await expect(sheet.locator("[data-published-by]")).toHaveText(
         width <= 600 ? "Published by Bob Builder" : "Bob Builder",
@@ -216,7 +247,10 @@ test("on a phone, the title and the access chip open the combined sheet", async 
 }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto(`/a/${DRAFT}`);
-  await page.locator("[data-chip-opens-sheet]").click();
+  await page
+    .locator("[data-topnav-mobile]")
+    .getByRole("button", { name: /^Published by / })
+    .click();
   const sheet = page.locator("[data-publisher-sheet]");
   await expect(sheet).toBeVisible();
   await expect(sheet).toHaveAttribute("data-publisher-mode", "phone");
@@ -259,8 +293,8 @@ test("from 960px the line gives way in steps as the title row tightens", async (
   // and 1000 the row is tighter and the line drops parts; the name stays full.
   for (const [width, stages] of [
     [1280, ["0"]],
-    [1100, ["1", "2"]],
-    [1000, ["2", "3"]],
+    [1000, ["0", "1", "2", "3"]],
+    [900, ["3"]],
   ] as const) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");

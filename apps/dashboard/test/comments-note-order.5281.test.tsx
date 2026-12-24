@@ -1499,12 +1499,12 @@ describe("#5281 OA Design ruling & concurrency regressions", () => {
     }
   });
 
-  it("mounts viewer cleanly with legacy column", async () => {
+  it("mounts viewer cleanly with Side panel", async () => {
     server.use(
       http.get(`*${R.comments(OWNED)}`, () =>
         HttpResponse.json({
           threads: [
-            noteThread("n-1", "Legacy existing", "2026-12-20T01:00:00.000Z"),
+            noteThread("n-1", "Existing note", "2026-12-20T01:00:00.000Z"),
           ],
           open: 1,
           truncated: false,
@@ -1513,11 +1513,13 @@ describe("#5281 OA Design ruling & concurrency regressions", () => {
     );
     mount(viewerPath(OWNED));
     const btn = await screen.findByRole("button", { name: /^Comments/ });
-    if (!screen.queryByRole("complementary", { name: "Comments" })) {
+    if (!screen.queryByRole("complementary", { name: "Side panel" })) {
       fireEvent.click(btn);
     }
-    const col = await screen.findByRole("complementary", { name: "Comments" });
-    expect(within(col).getByText("Legacy existing")).toBeTruthy();
+    const panel = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
+    expect(within(panel).getByText("Existing note")).toBeTruthy();
   });
 
   it("preserves Asks filter when closing Comments and clicking top-nav '1 ask for you' shortcut while POST is pending", async () => {
@@ -1585,7 +1587,7 @@ describe("#5281 OA Design ruling & concurrency regressions", () => {
           serverThreads = [created, ...serverThreads];
           return HttpResponse.json(created, { status: 201 });
         }),
-        ...createHandlers({ flags: { "viewer.top_nav_v2": true } }),
+        ...createHandlers(),
       );
 
       mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);

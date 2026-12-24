@@ -77,7 +77,7 @@ for (const scheme of ["light"] as const)
         await expect(
           list(page).getByRole("button").first(),
         ).toHaveAccessibleName(
-          /^v25 ?, Current ?, .+ at .+, Update 25 ?, Claude Code$/,
+          /^v25 · Latest ?, Update 25 ?, Claude Code · .+ ?, .+ at .+ ?, Viewing$/,
         );
         await settle(page);
         let v = await axeRun(page);
@@ -85,9 +85,11 @@ for (const scheme of ["light"] as const)
         await noOverflow(page);
         await shot(page, "current", out);
 
-        // Pinned: the row expands with its actions; the panel stays open.
+        // Pinned: on phones the panel closes after picking a version so the
+        // older page shows right away; re-open it to check row actions.
         await list(page).locator('[data-version="21"]').click();
         await expect(page).toHaveURL(new RegExp(`/a/${ID}/v/21\\?`));
+        if (width <= 600) await chip(page).click();
         const row = list(page).locator("li", {
           has: page.locator('[data-version="21"]'),
         });

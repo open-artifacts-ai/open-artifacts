@@ -171,7 +171,7 @@ for (const w of [1280, 390]) {
           .first();
         if (
           !(await page
-            .getByRole("complementary", { name: "Comments" })
+            .getByRole("complementary", { name: "Side panel" })
             .isVisible())
         )
           await toggle.click();
@@ -274,7 +274,7 @@ for (const w of [1280, 390]) {
           .first();
         if (
           !(await page
-            .getByRole("complementary", { name: "Comments" })
+            .getByRole("complementary", { name: "Side panel" })
             .isVisible())
         )
           await toggle.click();
@@ -318,7 +318,7 @@ for (const w of [1280, 720, 390]) {
       await page.goto(`/a/${ID}?${query}`);
       if (
         !(await page
-          .getByRole("complementary", { name: "Comments" })
+          .getByRole("complementary", { name: "Side panel" })
           .isVisible())
       )
         await page

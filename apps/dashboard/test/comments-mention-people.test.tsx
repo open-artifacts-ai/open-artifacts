@@ -99,9 +99,9 @@ const hello = () =>
 const col = async () => {
   await hello();
   const b = await screen.findByRole("button", { name: /^Comments/ });
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(b);
-  return screen.findByRole("complementary", { name: "Comments" });
+  return screen.findByRole("complementary", { name: "Side panel" });
 };
 const serve = (agents: ArtifactAgent[] = AGENTS) =>
   server.use(
@@ -629,6 +629,8 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
       people: [DANA.id],
       sharePeople: "commenter",
     });
+    // Flat shelf keeps the draft until the POST response settles.
+    await waitFor(() => expect(b).toHaveValue(""));
 
     // 2. Share as viewer
     type(b, "@dana");
@@ -644,6 +646,7 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
       people: [DANA.id],
       sharePeople: "viewer",
     });
+    await waitFor(() => expect(b).toHaveValue(""));
 
     // 3. Mention without sharing
     type(b, "@dana");

@@ -1,10 +1,6 @@
-// #4589: under viewer.top_nav_v2 the phone bar's title renames on tap, as the
+// #4589: under TopNavV2 the phone bar's title renames on tap, as the
 // desktop bar's does. Only the bar that shows carries the rename control.
-import {
-  DEFAULT_RUNTIME_FLAGS,
-  VIEWER_TOP_NAV_V2_FLAG,
-  viewerPath,
-} from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -32,7 +28,7 @@ function navV2() {
     http.get("*/api/v1/me", () =>
       HttpResponse.json({
         ...fixtures.me,
-        flags: { ...DEFAULT_RUNTIME_FLAGS, [VIEWER_TOP_NAV_V2_FLAG]: true },
+        flags: { ...DEFAULT_RUNTIME_FLAGS },
       }),
     ),
   );

@@ -32,19 +32,12 @@ const withFlags = (flags: Record<string, boolean>) => {
   server.use(http.get(`*${R.me}`, () => HttpResponse.json(me)));
 };
 
-describe("share panel flag gate (#4281)", () => {
-  it("renders V1 when share.panel_v2 is off", async () => {
-    withFlags({ "share.panel_v2": false });
+describe("share panel V2 (#4281)", () => {
+  it("renders unified Share V2 unconditionally", async () => {
     mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    expect(group).toBeTruthy();
-  });
-
-  it("renders V2 when share.panel_v2 is on", async () => {
-    withFlags({ "share.panel_v2": true });
-    mount(panel(OWNED));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Manage access/ }),
+    );
     await screen.findByText("Add people");
     expect(
       screen.queryByRole("radiogroup", { name: "General access" }),
@@ -52,65 +45,43 @@ describe("share panel flag gate (#4281)", () => {
   });
 
   it("V2 shows People with access section", async () => {
-    withFlags({ "share.panel_v2": true });
     mount(panel(OWNED));
     await screen.findByText("People with access");
   });
 
   it("V2 shows Copy link button in footer", async () => {
-    withFlags({ "share.panel_v2": true });
     mount(panel(OWNED));
     const btn = await screen.findByRole("button", { name: /copy link/i });
     expect(btn).toBeTruthy();
   });
 
-  it("V1 shows Readable link section when slug_urls is on", async () => {
-    withFlags({ "share.panel_v2": false, "artifacts.slug_urls": true });
+  it("focuses the slug and associates its validation error", async () => {
+    withFlags({ "artifacts.slug_urls": true });
+    const art = structuredClone(landing);
+    art.owner.handle = "leo";
+    art.slug = "q4-plan";
+    server.use(http.get(`*${R.artifact(OWNED)}`, () => HttpResponse.json(art)));
     mount(panel(OWNED));
-    await screen.findByRole("radiogroup", { name: "General access" });
-    await waitFor(() => expect(screen.getByText("Readable link")).toBeTruthy());
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const input = screen.getByRole("textbox", { name: "Readable link slug" });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue(art.slug);
+    fireEvent.change(input, { target: { value: "bad--link" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toBeInvalid();
+    expect(input).toHaveAccessibleDescription(/Use lowercase letters/);
+    fireEvent.change(input, { target: { value: "new-link" } });
+    expect(input).toBeValid();
+    expect(input).not.toHaveAttribute("aria-describedby");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByTitle("/@leo/q4-plan")).toBeInTheDocument();
   });
-
-  it("V1 hides Readable link section when slug_urls is off", async () => {
-    withFlags({ "share.panel_v2": false, "artifacts.slug_urls": false });
-    mount(panel(OWNED));
-    await screen.findByRole("radiogroup", { name: "General access" });
-    expect(screen.queryByText("Readable link")).toBeNull();
-  });
-
-  it.each([false, true])(
-    "focuses the slug and associates its validation error (Share v2 %s)",
-    async (v2) => {
-      withFlags({ "share.panel_v2": v2, "artifacts.slug_urls": true });
-      const art = structuredClone(landing);
-      art.owner.handle = "leo";
-      art.slug = "q4-plan";
-      server.use(
-        http.get(`*${R.artifact(OWNED)}`, () => HttpResponse.json(art)),
-      );
-      mount(panel(OWNED));
-      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-      const input = screen.getByRole("textbox", { name: "Readable link slug" });
-      expect(input).toHaveFocus();
-      expect(input).toHaveValue(art.slug);
-      fireEvent.change(input, { target: { value: "bad--link" } });
-      fireEvent.keyDown(input, { key: "Enter" });
-      expect(input).toBeInvalid();
-      expect(input).toHaveAccessibleDescription(/Use lowercase letters/);
-      fireEvent.change(input, { target: { value: "new-link" } });
-      expect(input).toBeValid();
-      expect(input).not.toHaveAttribute("aria-describedby");
-      fireEvent.keyDown(input, { key: "Escape" });
-      expect(screen.getByTitle("/@leo/q4-plan")).toBeInTheDocument();
-    },
-  );
 
   it("uses artifact.owner.handle (not viewer me.user.handle) for Readable link", async () => {
     const me = structuredClone(fixtures.me);
     me.user.id = "viewer-bob";
     me.user.handle = "bob";
     Object.assign(me.flags, {
-      "share.panel_v2": true,
       "artifacts.slug_urls": true,
     });
     const art = structuredClone(landing);
@@ -135,7 +106,6 @@ describe("share panel flag gate (#4281)", () => {
     const me = structuredClone(fixtures.me);
     me.user.handle = "alice";
     Object.assign(me.flags, {
-      "share.panel_v2": true,
       "artifacts.slug_urls": false,
     });
     const art = structuredClone(landing);
@@ -151,7 +121,6 @@ describe("share panel flag gate (#4281)", () => {
 });
 
 it("keeps General access, comments and live data responsive while the first PATCH is in flight", async () => {
-  withFlags({ "share.panel_v2": true });
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -211,13 +180,15 @@ describe("ShareV2 guest read-only notices (#5619)", () => {
 
   it("shows view-only guest tooltip and label when guests_read_only is on (hosted)", async () => {
     const hostedMe = structuredClone(fixtures.me);
-    hostedMe.flags["share.panel_v2"] = true;
     hostedMe.instance.features = ["guests_read_only"];
     server.use(
       http.get(`*${R.me}`, () => HttpResponse.json(hostedMe)),
       http.get(`*${R.shares(OWNED)}`, () => HttpResponse.json([guestShare])),
     );
     mount(panel(OWNED));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Manage access/ }),
+    );
     expect(
       await screen.findByText("Guest · views until they join"),
     ).toBeVisible();
@@ -228,14 +199,13 @@ describe("ShareV2 guest read-only notices (#5619)", () => {
     ).toBeVisible();
     expect(
       screen.getByText(
-        "Teammates get instant access; outside emails join as view-only guests.",
+        "We won't email them about this share. Copy the link and send it yourself.",
       ),
     ).toBeVisible();
   });
 
   it("hides view-only guest tooltip and guidance on self-hosted (no guests_read_only)", async () => {
     const selfHostedMe = structuredClone(fixtures.me);
-    selfHostedMe.flags["share.panel_v2"] = true;
     selfHostedMe.instance.features = [];
     server.use(
       http.get(`*${R.me}`, () => HttpResponse.json(selfHostedMe)),

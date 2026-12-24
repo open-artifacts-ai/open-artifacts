@@ -12,7 +12,6 @@ import {
   TEST_RUN_HEADER,
   type TestPeoplePurgeInput,
   type TestSessionInput,
-  VIEWER_TOP_NAV_V2_FLAG,
 } from "@oa/shared";
 import {
   type Browser,
@@ -105,7 +104,6 @@ export type Person = {
   email: string;
   cookie: string;
   page: Page;
-  topNavV2: boolean;
   /** Their user id (also their personal space id). */
   id: string;
   /** The display name the UI shows: "T19 <run> <tag>". */
@@ -158,7 +156,6 @@ export async function personAt(
   return {
     ...p,
     id: me.user.id,
-    topNavV2: me.flags[VIEWER_TOP_NAV_V2_FLAG],
     page: await ctx.newPage(),
   };
 }

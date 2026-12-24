@@ -116,9 +116,9 @@ const hello = () =>
 const openCol = async () => {
   await hello();
   const btn = await screen.findByRole("button", { name: /^Comments/ });
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(btn);
-  return screen.findByRole("complementary", { name: "Comments" });
+  return screen.findByRole("complementary", { name: "Side panel" });
 };
 
 /** Simulate typing `chunk` at the textarea's current selectionStart/selectionEnd. */

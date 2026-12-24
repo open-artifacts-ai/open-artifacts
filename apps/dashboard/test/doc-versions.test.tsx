@@ -90,7 +90,7 @@ const panel = (id: string, ver?: number) =>
   `${viewerPath(id, ver)}?panel=open&tab=versions`;
 const list = () => screen.findByRole("list", { name: "Versions" });
 const row = async (n: number) =>
-  within(await list()).getByRole("button", { name: new RegExp(`^v${n}, `) });
+  within(await list()).getByRole("button", { name: new RegExp(`^v${n} · `) });
 
 describe("doc version kinds and labels", () => {
   it("uses Backend's docSave marker, else reads the message", () => {
@@ -124,16 +124,13 @@ describe("doc version kinds and labels", () => {
 });
 
 describe("a doc's Versions panel", () => {
-  it("labels each version by how it was saved; an agent's row has its face", async () => {
+  it("labels each version by how it was saved", async () => {
     mount(panel(DOC.id));
-    expect(await row(5)).toHaveTextContent("Restored v2");
+    expect(await row(5)).toHaveTextContent("Latest");
     expect(await row(4)).toHaveTextContent("Before OA Product edited");
     const agent = await row(3);
     expect(agent).toHaveTextContent("Saved automatically");
     expect(agent).toHaveTextContent("OA Product");
-    expect(
-      agent.querySelector('[data-avatar="agent"][data-animal="duck"]'),
-    ).not.toBeNull();
     expect(await row(2)).toHaveTextContent("After review");
     // No marker (a server without it yet): a name reads as a name.
     expect(await row(1)).toHaveTextContent("First draft");
@@ -156,7 +153,7 @@ describe("a doc's Versions panel", () => {
     await waitFor(() =>
       expect(posts[0]?.body).toEqual({ name: "Before launch" }),
     );
-    expect(await row(6)).toHaveTextContent("Before launch");
+    expect(await row(6)).toHaveTextContent("Latest");
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Version name" })).toHaveValue(
         "",
@@ -205,7 +202,7 @@ describe("a doc's Versions panel", () => {
     const router = mount(panel(DOC.id, 2));
     const posts = calls("POST");
     // The older version shows what was saved, not the live editor.
-    await screen.findByText(/You're viewing/);
+    await row(2);
     expect(screen.queryByTestId("doc-editor")).toBeNull();
     const restore = within(
       (await row(2)).closest("li") as HTMLElement,
@@ -224,12 +221,24 @@ describe("a doc's Versions panel", () => {
     expect(await screen.findByTestId("doc-editor")).toBeInTheDocument();
   });
 
-  it("the older-version banner's Restore also goes through the room", async () => {
-    mount(viewerPath(DOC.id, 3));
+  it("older version has no duplicate banner; return-to-latest and Restore live in Versions history", async () => {
+    const router = mount(viewerPath(DOC.id, 3));
     const posts = calls("POST");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Restore this version" }),
-    );
+    const chip = await screen.findByRole("button", {
+      name: "Version 3, not the latest",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "New version" }),
+    ).toBeInTheDocument();
+    fireEvent.click(chip);
+    expect(await row(5)).toHaveTextContent("Latest");
+    const restore = within(
+      (await row(3)).closest("li") as HTMLElement,
+    ).getByRole("button", { name: "Restore" });
+    fireEvent.click(restore);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await findVisibleToast(
       "Restored v3. Nothing is lost: the doc as it was is kept as v5.",
@@ -237,6 +246,9 @@ describe("a doc's Versions panel", () => {
     expect(posts.map((c) => c.path)).toEqual([
       `/api/v1/artifacts/${DOC.id}/doc/versions/3/restore`,
     ]);
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(viewerPath(DOC.id)),
+    );
   });
 });
 

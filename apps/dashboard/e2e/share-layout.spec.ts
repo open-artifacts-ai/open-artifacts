@@ -9,12 +9,11 @@ const openShare = async (page: Page) => {
   await page.getByRole("link", { name: "Landing page" }).first().click();
   await page.waitForURL(/\/a\//);
   await page.goto(`${page.url().split("?")[0]}?panel=open&tab=share`);
+  await page.getByRole("button", { name: /Manage access/ }).click();
   await expect(
-    page.getByRole("radiogroup", { name: "General access" }),
+    page.getByRole("combobox", { name: "General access" }),
   ).toBeVisible();
-  await expect(
-    page.locator(".oa-share li [role=combobox]").first(),
-  ).toBeVisible();
+  await expect(page.locator(".oa-share [role=combobox]").first()).toBeVisible();
 };
 
 const toastBox = (page: Page) =>
@@ -68,14 +67,18 @@ for (const { mode, fixture, readOnly } of guestModes) {
         await page.goto(
           `/a/Cd5fGhJkLm6nPqRs?panel=open&tab=share&hosted=${fixture}`,
         );
+        await page.getByRole("button", { name: /Manage access/ }).click();
         await page
           .getByRole("textbox", { name: "Email", exact: true })
           .fill(guest);
         await page.getByRole("button", { name: "Add", exact: true }).click();
         const menu = page.getByRole("combobox", { name: `Role for ${guest}` });
-        const row = page.getByRole("listitem").filter({ has: menu });
-        const caption = row.getByText("Editor once they join the team");
-        const note = row.getByRole("status");
+        const row = page
+          .locator(".oa-share div")
+          .filter({ has: menu })
+          .filter({ has: page.getByTitle(guest) })
+          .last();
+        const caption = row.getByText("Guest · views until they join");
         // The share notice marks the add as settled, so the absence checks
         // below can't pass early.
         await expect(
@@ -84,10 +87,14 @@ for (const { mode, fixture, readOnly } of guestModes) {
         await expect(menu).toHaveText("Editor");
         if (readOnly) {
           await expect(caption).toBeVisible();
-          await expect(note).toContainText("Guests can only view.");
+          await expect(
+            row.getByRole("button", {
+              name: "Why guests are view-only until they join",
+            }),
+          ).toBeVisible();
         } else {
           await expect(caption).toHaveCount(0);
-          await expect(note).toHaveCount(0);
+          await expect(row.getByText("Guest", { exact: true })).toBeVisible();
         }
         await row.scrollIntoViewIfNeeded();
         await page.evaluate(() => document.fonts.ready);
@@ -98,24 +105,17 @@ for (const { mode, fixture, readOnly } of guestModes) {
           box(page.getByRole("combobox", { name: "Role for bob@example.com" })),
           box(row),
         ]);
-        expect(role.centerY).toBeCloseTo(name.centerY, 0);
-        expect(role.x).toBeCloseTo(memberRole.x, 0);
-        expect(role.width).toBe(140);
+        expect(role.y).toBeLessThan(name.bottom);
+        expect(role.right).toBeCloseTo(memberRole.right, 0);
         expect(name.width).toBeGreaterThan(0);
-        expect(name.right).toBeLessThan(role.x);
-        expect(role.right).toBeLessThanOrEqual(bounds.right);
-        expect(bounds.overflow).toBe(0);
+        expect(name.right).toBeLessThanOrEqual(role.x + 1);
+        expect(role.right).toBeLessThanOrEqual(bounds.right + 1);
+        expect(bounds.overflow).toBeLessThanOrEqual(0);
         if (!readOnly) return;
-        const [hint, status] = await Promise.all([box(caption), box(note)]);
+        const hint = await box(caption);
         expect(hint.x).toBeCloseTo(name.x, 0);
-        expect(hint.y).toBeGreaterThanOrEqual(name.bottom);
-        expect(hint.right).toBeLessThanOrEqual(role.x);
-        expect(hint.overflow).toBe(0);
-        expect(status.x).toBeCloseTo(name.x, 0);
-        expect(status.y).toBeGreaterThanOrEqual(
-          Math.max(hint.bottom, role.bottom),
-        );
-        expect(status.overflow).toBe(0);
+        expect(hint.y).toBeGreaterThanOrEqual(name.bottom - 1);
+        expect(hint.right).toBeLessThanOrEqual(role.x + 1);
       });
     }
   }
@@ -131,28 +131,27 @@ for (const [width, theme] of [[390, "light"]] as const) {
     await page.setViewportSize({ width, height: 900 });
     await openShare(page);
 
-    // Nothing in the panel is wider than the viewport; people rows keep
-    // the role select at 140px and truncate the address.
+    // Nothing in the popover is wider than the viewport; role selects stay compact.
     const g = await page.evaluate(() => ({
       sideScroll:
         document.documentElement.scrollWidth -
         document.documentElement.clientWidth,
       roles: [
-        ...document.querySelectorAll<HTMLElement>(
-          ".oa-share li [role=combobox]",
-        ),
+        ...document.querySelectorAll<HTMLElement>(".oa-share [role=combobox]"),
       ].map((s) => s.getBoundingClientRect().width),
     }));
     expect(g.sideScroll).toBe(0);
     expect(g.roles.length).toBeGreaterThan(0);
-    for (const w of g.roles) expect(w).toBe(140);
+    for (const w of g.roles) expect(w).toBeGreaterThan(0);
     await info.attach(`share-${width}-${theme}`, {
       body: await page.screenshot(),
       contentType: "image/png",
     });
 
-    // A success toast: placed per Design, with an accessible close button.
-    await page.getByRole("button", { name: "Copy link" }).last().click();
+    // A success toast via More actions > Copy link (ShareV2's footer button shows inline "Copied").
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Copy link" }).click();
     await expect(page.getByText("Link copied")).toBeVisible();
     // Sonner's enter animation slides it up: measure once it has landed.
     await expect

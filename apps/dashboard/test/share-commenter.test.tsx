@@ -60,6 +60,11 @@ describe("roles", () => {
   });
 });
 
+const expandShare = async () => {
+  const btn = await screen.findByRole("button", { name: /^Manage access,/ });
+  if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+};
+
 describe("the Share panel", () => {
   const routes = () => {
     let list: object[] = [];
@@ -120,6 +125,7 @@ describe("the Share panel", () => {
           ),
         ),
       ]);
+      await expandShare();
       for (const share of shares) {
         const row = await screen.findByRole("combobox", {
           name: `Role for ${share.email}`,
@@ -153,6 +159,7 @@ describe("the Share panel", () => {
         { once: true },
       );
       mountHosted(panel, true, undefined, [failure, ...handlers]);
+      await expandShare();
       const picker = await screen.findByRole("combobox", {
         name: "Invite role",
       });
@@ -195,6 +202,7 @@ describe("the Share panel", () => {
       (m) => ({ ...m, instance: { ...m.instance, emailEnabled: true } }),
       handlers,
     );
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     invite("maya@example.com");
     expect(
@@ -237,8 +245,8 @@ describe("the Share panel", () => {
       "Editor",
       "Remove access",
     ]);
-    // No caption for an outsider's commenter row.
-    expect(screen.queryByText(/Guest ·/)).toBeNull();
+    // Under guests_read_only, an outsider's stored Editor row shows the guest caption.
+    expect(screen.getByText("Guest · views until they join")).toBeVisible();
   });
 });
 
@@ -248,6 +256,7 @@ describe("an instance with no login domains (codes only)", () => {
       ...m,
       instance: { ...m.instance, emailEnabled: true },
     }));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     // dan@example.com is a member in the hosted mocks.
     fireEvent.change(screen.getByLabelText("Email"), {
@@ -281,6 +290,7 @@ describe("a member who can't list members, codes only", () => {
       ...m,
       user: { ...m.user, role: "member" },
     }));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "dan@example.com" },
@@ -326,6 +336,7 @@ describe("the stored role, not the one picked", () => {
       (m) => ({ ...m, user: { ...m.user, role: "member" } }),
       server,
     );
+    await expandShare();
     const select = await screen.findByRole("combobox", { name: "Invite role" });
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "gia@elsewhere.test" },
@@ -354,6 +365,7 @@ describe("email off means codes off (#2590)", () => {
   const WONT =
     "We won't email them about this share. Copy the link and send it yourself.";
   const type = async (email: string) => {
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: email },

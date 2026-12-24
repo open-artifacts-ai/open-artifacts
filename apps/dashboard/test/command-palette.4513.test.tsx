@@ -359,7 +359,7 @@ describe("flag on", () => {
     const target = arts.find((a) => a.title === "Landing page");
     if (!target) throw new Error("no Landing page fixture");
     mount(viewerPath(target.id));
-    await screen.findByRole("heading", { name: "Landing page" });
+    await screen.findAllByRole("heading", { name: "Landing page" });
     cmdK();
     await waitFor(() => expect(groupIds()).toContain("recent"));
     expect(groupIds()[0]).toBe("viewer");
@@ -381,7 +381,7 @@ describe("flag on", () => {
     const target = arts.find((a) => a.title === "Landing page");
     if (!target) throw new Error("no Landing page fixture");
     const router = mount(viewerPath(target.id));
-    await screen.findByRole("heading", { name: "Landing page" });
+    await screen.findAllByRole("heading", { name: "Landing page" });
     cmdK();
     fireEvent.click(
       await screen.findByRole("option", { name: /Version history/ }),

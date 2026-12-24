@@ -1,9 +1,4 @@
-import {
-  DEFAULT_RUNTIME_FLAGS,
-  R,
-  VIEWER_TOP_NAV_V2_FLAG,
-  viewerPath,
-} from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -20,16 +15,12 @@ if (!FIRST_ARTIFACT) throw new Error("Missing Landing page artifact fixture");
 const OWNED = FIRST_ARTIFACT.id;
 const TITLE = FIRST_ARTIFACT.title;
 
-function mockFlags(on: boolean, shareV2 = false) {
+function mockFlags() {
   server.use(
     http.get("*/api/v1/me", () =>
       HttpResponse.json({
         ...fixtures.me,
-        flags: {
-          ...DEFAULT_RUNTIME_FLAGS,
-          "share.panel_v2": shareV2,
-          [VIEWER_TOP_NAV_V2_FLAG]: on,
-        },
+        flags: { ...DEFAULT_RUNTIME_FLAGS },
       }),
     ),
   );
@@ -111,8 +102,10 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
   beforeEach(() => desktopViewport());
   afterEach(() => vi.restoreAllMocks());
 
-  it("fails closed when viewer.top_nav_v2 is false: renders legacy TitleBar and Crumbs", async () => {
-    mockFlags(false);
+  it("renders legacy TitleBar and Crumbs when viewer is signed out (401)", async () => {
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json({}, { status: 401 })),
+    );
     mount(viewerPath(OWNED));
     await screen.findByRole(
       "heading",
@@ -124,8 +117,8 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     expect(document.querySelector(".oa-vt")).not.toBeNull();
   });
 
-  it("renders Split A 2-bar layout when viewer.top_nav_v2 is true (Bar 1 nav/mode, Bar 2 identity/collab)", async () => {
-    mockFlags(true);
+  it("renders Split A 2-bar layout unconditionally for authed viewers (Bar 1 nav/mode, Bar 2 identity/collab)", async () => {
+    mockFlags();
     server.use(
       http.get(`*${R.artifact(OWNED)}`, () =>
         HttpResponse.json({
@@ -170,45 +163,42 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     expect(versionChip).toHaveTextContent(`v${FIRST_ARTIFACT.currentVersion}`);
   });
 
-  it.each([true, false])(
-    "compact Share (v2=%s) resolves only an exact active @handle to email",
-    async (v2) => {
-      mockFlags(true, v2);
-      server.use(
-        http.get(`*${R.members}`, () =>
-          HttpResponse.json(
-            fixtures.members.map((m) => ({
-              ...m,
-              handle: m.role === "member" ? "bob-builder" : null,
-            })),
-          ),
+  it("compact Share resolves only an exact active @handle to email", async () => {
+    mockFlags();
+    server.use(
+      http.get(`*${R.members}`, () =>
+        HttpResponse.json(
+          fixtures.members.map((m) => ({
+            ...m,
+            handle: m.role === "member" ? "bob-builder" : null,
+          })),
         ),
-      );
-      mount(viewerPath(OWNED));
-      fireEvent.click(
-        await screen.findByRole(
-          "button",
-          { name: "Share" },
-          { timeout: FIRST_LOAD_MS },
-        ),
-      );
-      const input = await screen.findByRole("textbox", {
-        name: "Email or @handle",
-      });
-      const invite = screen.getByRole("button", { name: "Invite" });
-      fireEvent.change(input, { target: { value: "@bob" } });
-      fireEvent.click(invite);
-      expect(await screen.findByText(/exact @handle/)).toBeVisible();
-      fireEvent.change(input, { target: { value: "@Bob-Builder" } });
-      fireEvent.click(invite);
-      expect(
-        await screen.findByText(/Shared with bob@example.com/),
-      ).toBeVisible();
-    },
-  );
+      ),
+    );
+    mount(viewerPath(OWNED));
+    fireEvent.click(
+      await screen.findByRole(
+        "button",
+        { name: "Share" },
+        { timeout: FIRST_LOAD_MS },
+      ),
+    );
+    const input = await screen.findByRole("textbox", {
+      name: "Email or @handle",
+    });
+    const invite = screen.getByRole("button", { name: "Invite" });
+    fireEvent.change(input, { target: { value: "@bob" } });
+    fireEvent.click(invite);
+    expect(await screen.findByText(/exact @handle/)).toBeVisible();
+    fireEvent.change(input, { target: { value: "@Bob-Builder" } });
+    fireEvent.click(invite);
+    expect(
+      await screen.findByText(/Shared with bob@example.com/),
+    ).toBeVisible();
+  });
 
   it("the v9 ask shortcut stays in Bar 2 and selects Asks even from Resolved", async () => {
-    mockFlags(true);
+    mockFlags();
     mockAskThread();
     mount(viewerPath(OWNED));
 
@@ -242,16 +232,13 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     expect(document.querySelectorAll("[data-asks-for-you]")).toHaveLength(1);
   });
 
-  it("guest sees zero Library breadcrumbs when viewer.top_nav_v2 is true", async () => {
+  it("guest sees zero Library breadcrumbs", async () => {
     server.use(
       http.get("*/api/v1/me", () =>
         HttpResponse.json({
           ...fixtures.me,
           user: { ...fixtures.me.user, role: "guest" },
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            [VIEWER_TOP_NAV_V2_FLAG]: true,
-          },
+          flags: { ...DEFAULT_RUNTIME_FLAGS },
         }),
       ),
     );

@@ -143,7 +143,7 @@ for (const vp of [
       await page.clock.install({ time: new Date("2026-12-22T18:00:00Z") });
       await mockSingleThreadImageArtifact(page);
       await page.goto(
-        `/a/${ID}?mock=agents&pageagent=own${HOSTED_QUERY}&flags=viewer.top_nav_v2&panel=open&tab=comments`,
+        `/a/${ID}?mock=agents&pageagent=own${HOSTED_QUERY}&panel=open&tab=comments`,
       );
 
       const sheet = page.locator("[data-flat-shelf][data-sheet-height]");

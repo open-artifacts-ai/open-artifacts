@@ -976,7 +976,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     });
     mount(`/a/${SLIDE_DECK_ID}`);
 
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: "The Invisible Architecture of Color" },
       { timeout: FIRST_LOAD_MS },
@@ -992,7 +992,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
   it("role-gates viewer: read-only with no switcher or edit chrome", async () => {
     setupSlidesMock({ access: "viewer", canEdit: false, canComment: false });
     mount(`/a/${SLIDE_DECK_ID}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: "The Invisible Architecture of Color" },
       { timeout: FIRST_LOAD_MS },
@@ -2496,7 +2496,7 @@ describe("Live presentation gates (#5256)", () => {
   ] as const)("checks %s with rollout %s", async (access, livePresent) => {
     setupSlidesMock({ access, livePresent, manualEdit: false });
     mount(`/a/${SLIDE_DECK_ID}${livePresent ? "" : "?live=1"}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: "The Invisible Architecture of Color" },
       { timeout: FIRST_LOAD_MS },
@@ -2538,7 +2538,7 @@ describe("Live session lifecycle (#5272)", () => {
   it("keeps the controller and heartbeat after Escape and stops on End live", async () => {
     setupSlidesMock({ livePresent: true, access: "owner", manualEdit: false });
     mount(`/a/${SLIDE_DECK_ID}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: "The Invisible Architecture of Color" },
       { timeout: FIRST_LOAD_MS },

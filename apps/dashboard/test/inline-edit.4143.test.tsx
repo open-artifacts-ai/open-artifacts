@@ -216,14 +216,14 @@ describe("Pen icon visibility: ACL, format, and historical versions (#4143 Slice
   it("shows pen icon for Owner on latest HTML artifact, and opens banner with exact copy", async () => {
     withInlineEditFlag(true);
     mount(`/a/${LANDING.id}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: LANDING.title },
       { timeout: FIRST_LOAD_MS },
     );
 
     const pen = document.querySelector(
-      "[data-inline-edit-pen]",
+      'button[aria-label="Edit artifact"]',
     ) as HTMLButtonElement | null;
     expect(pen).not.toBeNull();
     expect(pen?.getAttribute("aria-pressed")).toBe("false");
@@ -243,12 +243,14 @@ describe("Pen icon visibility: ACL, format, and historical versions (#4143 Slice
   it("shows pen icon for Owner on non-Doc Markdown artifact when flag is ON", async () => {
     withInlineEditFlag(true);
     mount(`/a/${DOCS_MD.id}`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: DOCS_MD.title },
       { timeout: FIRST_LOAD_MS },
     );
-    expect(document.querySelector("[data-inline-edit-pen]")).not.toBeNull();
+    expect(
+      document.querySelector('button[aria-label="Edit artifact"]'),
+    ).not.toBeNull();
   });
 
   it("hides pen icon for Viewers and Commenters (can.edit === false)", async () => {
@@ -277,14 +279,18 @@ describe("Pen icon visibility: ACL, format, and historical versions (#4143 Slice
       );
 
       mount(`/a/${LANDING.id}`);
-      await screen.findByRole(
+      await screen.findAllByRole(
         "heading",
         { name: LANDING.title },
         { timeout: FIRST_LOAD_MS },
       );
-      expect(
-        document.querySelector("[data-access-label]")?.textContent,
-      ).toMatch(role === "viewer" ? /Viewer/i : /Commenter/i);
+      fireEvent.click(screen.getByRole("button", { name: "Share" }));
+      const dialog = await screen.findByRole("dialog", {
+        name: "Share artifact",
+      });
+      expect(dialog.querySelector("[data-your-access]")?.textContent).toMatch(
+        role === "viewer" ? /Viewer/i : /Commenter/i,
+      );
       expect(
         document.querySelector("[data-inline-edit-pen]"),
         `pen icon must be hidden for ${role}`,
@@ -296,12 +302,14 @@ describe("Pen icon visibility: ACL, format, and historical versions (#4143 Slice
   it("hides pen icon when viewing an older historical version", async () => {
     withInlineEditFlag(true);
     mount(`/a/${LANDING.id}/v/1`);
-    await screen.findByRole(
+    await screen.findAllByRole(
       "heading",
       { name: LANDING.title },
       { timeout: FIRST_LOAD_MS },
     );
-    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
+    expect(
+      document.querySelector('button[aria-label="Edit artifact"]'),
+    ).toBeNull();
   });
 });
 

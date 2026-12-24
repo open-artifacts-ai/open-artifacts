@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
-const ON = "viewer.top_nav_v2,share.panel_v2,viewer.permission_requests";
-const OFF = "viewer.top_nav_v2,share.panel_v2";
+const ON = "viewer.permission_requests";
+const OFF = "";
 const AGENT = `${ON},artifacts.agent_actions`;
 const HOSTS = [
   { name: "self", query: "" },
@@ -66,7 +66,12 @@ async function open(
   });
   await page.setViewportSize(size);
   await page.emulateMedia({ colorScheme: theme });
-  await page.goto(`/a/${ID}?flags=${flags}${host.query}`);
+  const q = flags
+    ? `?flags=${flags}${host.query}`
+    : host.query
+      ? `?${host.query.slice(1)}`
+      : "";
+  await page.goto(`/a/${ID}${q}`);
   const frame = page.frameLocator("iframe.oa-vframe");
   await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
   return frame;

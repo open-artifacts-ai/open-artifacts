@@ -157,8 +157,13 @@ describe("invite reachability", () => {
 const LANDING = (
   fixtures.artifacts.find((a) => a.title === "Landing page") as { id: string }
 ).id;
+const expandShare = async () => {
+  const btn = await screen.findByRole("button", { name: /^Manage access,/ });
+  if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+};
 /** Shares with `email`; returns the box that confirms it (success or warning). */
 const share = async (email: string) => {
+  await expandShare();
   const input = await screen.findByRole("textbox", { name: "Email" });
   fireEvent.change(input, { target: { value: email } });
   fireEvent.click(screen.getByRole("button", { name: "Add" }));

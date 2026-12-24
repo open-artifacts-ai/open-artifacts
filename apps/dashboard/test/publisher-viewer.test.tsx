@@ -201,7 +201,7 @@ describe("a member, where the server sends the agent", () => {
       mount(viewerPath(DRAFT));
       const picture = await screen.findByRole(
         "button",
-        { name: /^Published by Claude Code, Bob's agent, / },
+        { name: /^Published by Bob Builder$/ },
         { timeout: FIRST_LOAD_MS },
       );
       fireEvent.click(picture);
@@ -274,14 +274,11 @@ describe("a member, where the server sends the agent", () => {
     const card = heading.closest("[data-publisher-sheet]") as HTMLElement;
     expect(card).toHaveTextContent("Your agent · Claude Code");
 
-    // Versions panel row shows "Kerberos" with its animal tile.
+    // Flat Versions panel row shows "Kerberos" with no avatar.
     const versionsList = await screen.findByRole("list", { name: "Versions" });
     const row = within(versionsList).getAllByRole("button")[0] as HTMLElement;
     expect(row).toHaveTextContent("Kerberos");
-    expect(
-      row.querySelector(
-        '[data-avatar="agent"][data-linked="true"][data-animal="fox"]',
-      ),
-    ).not.toBeNull();
+    expect(row).toHaveAccessibleName(/Kerberos/);
+    expect(row.querySelector("[data-avatar]")).toBeNull();
   });
 });

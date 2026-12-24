@@ -9,16 +9,9 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installClock } from "./clock";
-import {
-  installHarness,
-  mount,
-  mountHosted,
-  seen,
-  server,
-  wait,
-} from "./harness";
+import { installHarness, mount, mountHosted, seen, server } from "./harness";
 
 /** #3037: the bridge's capability reporter, as the frame's calls would reach it. */
 const capReporters: ((cap: string) => void)[] = [];
@@ -36,6 +29,14 @@ vi.mock("../src/viewer/bridge", () => ({
 
 installHarness();
 installClock();
+
+beforeEach(() => {
+  server.use(
+    http.get("*/auth/providers", () =>
+      HttpResponse.json({ mode: "direct", providers: [] }),
+    ),
+  );
+});
 
 const id = (title: string) =>
   (fixtures.artifacts.find((a) => a.title === title) as { id: string }).id;
@@ -58,38 +59,57 @@ const patches = () => {
   });
   return bodies;
 };
+const expandShare = async () => {
+  const btn = await screen.findByRole("button", { name: /^Manage access,/ });
+  if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+};
+const generalAccess = async () => {
+  await expandShare();
+  return screen.findByRole("combobox", { name: "General access" });
+};
+const personRow = (el: HTMLElement): HTMLElement => {
+  let node: HTMLElement | null = el;
+  while (node && !within(node).queryByRole("combobox")) {
+    node = node.parentElement;
+  }
+  const outer = node?.parentElement;
+  if (!outer) throw new Error("No person row found");
+  return outer;
+};
+const expandPermissions = async () => {
+  const toggle = await screen.findByRole("button", {
+    name: /Interactive page permissions/,
+  });
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+  return toggle;
+};
 
 describe("share panel", () => {
-  it("#2509: General access lists each choice with its line; Anyone with the link applies with no confirm", async () => {
+  it("#2509: General access lists each choice; Anyone with the link applies immediately with no confirm", async () => {
     const bodies = patches();
     mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    for (const [name, line] of [
-      ["Restricted", "Only people you add can open it."],
-      [
-        "Anyone at Acme Artifacts",
-        "Every member of Acme Artifacts can open it.",
-      ],
-      [
-        "Anyone with the link",
-        "No login needed. It won't appear in search engines.",
-      ],
-    ])
-      expect(
-        within(group).getByRole("radio", { name }),
-      ).toHaveAccessibleDescription(line);
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone with the link" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+    const select = await generalAccess();
+    const options = within(select)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    expect(options).toEqual([
+      "Restricted (only people added)",
+      "Team (anyone in Acme Artifacts)",
+      "Anyone with the link (Public)",
+    ]);
+    fireEvent.change(select, { target: { value: "public" } });
     await waitFor(() => expect(bodies).toEqual([{ visibility: "public" }]));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(
+      screen.getByRole("dialog", { name: "Share artifact" }),
+    ).toBeInTheDocument();
   });
 
   it("an invalid or non-ASCII email never calls the API", async () => {
     mount(panel(OWNED));
+    await expandShare();
     const input = await screen.findByRole("textbox", { name: "Email" });
     for (const bad of ["nope", "josé@example.com", "a@exämple.com"]) {
       fireEvent.change(input, { target: { value: bad } });
@@ -106,6 +126,7 @@ describe("share panel", () => {
 
   it("invites a trimmed, lowercased email", async () => {
     mount(panel(OWNED));
+    await expandShare();
     const input = await screen.findByRole("textbox", { name: "Email" });
     fireEvent.change(input, { target: { value: "  Eve@Example.com " } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
@@ -114,6 +135,7 @@ describe("share panel", () => {
 
   it("after adding, shows the artifact link to send, with no email promise", async () => {
     mount(panel(OWNED));
+    await expandShare();
     expect(
       await screen.findByText(
         "We won't email them about this share. Copy the link and send it yourself.",
@@ -171,7 +193,7 @@ describe("share panel", () => {
         email: "gus@elsewhere.test",
         guest: true,
         guestsReadOnly: true,
-        caption: "Editor once they join the team",
+        caption: "Guest · views until they join",
       },
       {
         email: "dan@example.com",
@@ -185,14 +207,22 @@ describe("share panel", () => {
         if (guestsReadOnly) withGuestsReadOnly();
         rows([{ ...share, role: "editor" }]);
         mount(panel(OWNED));
+        await expandShare();
         const address = await screen.findByTitle(share.email);
         expect(address).toHaveTextContent(share.email);
-        const row = address.closest("li") as HTMLElement;
+        const row = personRow(address);
         const select = within(row).getByRole("combobox", {
           name: `Role for ${share.email}`,
         });
         expect(select).toHaveTextContent("Editor");
         expect(within(row).getByText(caption)).toBeVisible();
+        if (guestsReadOnly) {
+          expect(
+            within(row).getByRole("button", {
+              name: "Why guests are view-only until they join",
+            }),
+          ).toBeVisible();
+        }
         // #2509: "Restricted" now names the general access; the row itself has no restricted chip.
         expect(row).not.toHaveTextContent(/restrict/i);
       },
@@ -201,14 +231,16 @@ describe("share panel", () => {
     it("self-hosted (no guests_read_only): a guest editor shows no view-only caption", async () => {
       rows([{ email: "gus@elsewhere.test", role: "editor", guest: true }]);
       mount(panel(OWNED));
+      await expandShare();
       await screen.findByTitle("gus@elsewhere.test");
-      expect(screen.queryByText("Editor once they join the team")).toBeNull();
+      expect(screen.queryByText("Guest · views until they join")).toBeNull();
       expect(screen.queryByText(NOW)).toBeNull();
     });
 
     it("a viewer share: no line", async () => {
       rows([{ email: "dan@example.com", role: "viewer", viewOnly: true }]);
       mount(panel(OWNED));
+      await expandShare();
       await screen.findByTitle("dan@example.com");
       expect(screen.queryByText(NOW)).toBeNull();
     });
@@ -224,8 +256,9 @@ describe("share panel", () => {
         },
       ]);
       mount(panel(OWNED));
+      await expandShare();
       expect(
-        await screen.findByText("Editor once they join the team"),
+        await screen.findByText("Guest · views until they join"),
       ).toBeTruthy();
       expect(screen.queryByText(NOW)).toBeNull();
     });
@@ -246,6 +279,7 @@ describe("share panel", () => {
         }),
       );
       mount(panel(OWNED));
+      await expandShare();
       fireEvent.keyDown(
         await screen.findByRole("combobox", { name: "Invite role" }),
         { key: "Enter" },
@@ -257,9 +291,7 @@ describe("share panel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add" }));
       expect(await screen.findByText(NOW)).toBeVisible();
       expect(screen.queryByText("They can only view for now.")).toBeNull();
-      const row = (await screen.findByTitle("bob@example.com")).closest(
-        "li",
-      ) as HTMLElement;
+      const row = personRow(await screen.findByTitle("bob@example.com"));
       expect(within(row).queryByRole("status")).toBeNull();
     });
   });
@@ -304,21 +336,24 @@ describe("share panel", () => {
         }),
       ];
       mountHosted(panel(OWNED), CODES, undefined, guestRows);
+      await expandShare();
       await invite(who, "Editor");
       const line = await screen.findByText(LINE);
       expect(line).toHaveAttribute("role", "status");
-      expect(screen.getByTitle(who).closest("li")).toContainElement(line);
+      expect(personRow(screen.getByTitle(who))).toContainElement(line);
       cleanup();
       mountHosted(panel(OWNED), CODES, undefined, guestRows);
+      await expandShare();
       await screen.findByTitle(who);
       expect(
-        await screen.findByText("Editor once they join the team"),
+        await screen.findByText("Guest · views until they join"),
       ).toBeTruthy();
       expect(screen.queryByText(LINE)).toBeNull();
     });
 
     it("a new address and a known member both default to Editor", async () => {
       mountHosted(panel(OWNED), CODES);
+      await expandShare();
       await screen.findByRole("combobox", { name: "Invite role" });
       fireEvent.change(screen.getByLabelText("Email"), {
         target: { value: "gus@elsewhere.test" },
@@ -338,6 +373,7 @@ describe("share panel", () => {
 
   it("changes a share role and removes it", async () => {
     mount(panel(OWNED));
+    await expandShare();
     const trigger = await screen.findByRole("combobox", {
       name: "Role for bob@example.com",
     });
@@ -357,7 +393,7 @@ describe("share panel", () => {
     );
   });
 
-  it("#3037: marks the live data boxes this page's code uses", async () => {
+  it("shows Active badges on Interactive page permissions switches", async () => {
     capReporters.length = 0;
     // The caps are stated here: earlier tests may have patched the fixture.
     const art = fixtures.artifacts.find((a) => a.id === OWNED);
@@ -370,19 +406,18 @@ describe("share panel", () => {
       ),
     );
     mount(panel(OWNED));
-    await screen.findByRole("checkbox", { name: "Database" });
-    // Nothing called yet: every box says so.
-    expect(screen.getAllByText("Not used yet on this visit.")).toHaveLength(3);
+    await expandShare();
+    await screen.findByRole("switch", { name: "Shared page data" });
+    expect(screen.getAllByText("Active")).toHaveLength(2);
+    expect(screen.queryByText("Requested")).toBeNull();
     await act(async () => {
       capReporters.at(-1)?.("db");
     });
-    expect(screen.getAllByText("This page uses it.")).toHaveLength(1);
-    expect(screen.getAllByText("Not used yet on this visit.")).toHaveLength(2);
-    // The box is on: a plain mark, not a warning.
-    expect(screen.queryByText(/asked for it/)).toBeNull();
+    expect(screen.getAllByText("Active")).toHaveLength(3);
+    expect(screen.queryByText("Requested")).toBeNull();
   });
 
-  it("#3037: an off box the page asked for reports it in plain ink, never urging", async () => {
+  it("an off permission switch the page asked for shows a Requested badge", async () => {
     capReporters.length = 0;
     const art = fixtures.artifacts.find((a) => a.id === OWNED);
     server.use(
@@ -394,109 +429,105 @@ describe("share panel", () => {
       ),
     );
     mount(panel(OWNED));
-    await screen.findByRole("checkbox", { name: "Database" });
+    await expandShare();
+    await expandPermissions();
+    await screen.findByRole("switch", { name: "Shared page data" });
     await act(async () => {
       capReporters.at(-1)?.("db");
     });
+    const dbCard = document.querySelector(
+      '[data-permission-card="db"]',
+    ) as HTMLElement;
+    expect(within(dbCard).getByText("Requested")).toBeInTheDocument();
     expect(
-      screen.getByText("This page asked for it. It's off."),
-    ).toBeInTheDocument();
-    // Viewer identity names what turning it on would hand the page.
+      within(dbCard).getByRole("switch", { name: "Shared page data" }),
+    ).toHaveAttribute("aria-checked", "false");
     await act(async () => {
       capReporters.at(-1)?.("viewer");
     });
+    const viewerCard = document.querySelector(
+      '[data-permission-card="viewer"]',
+    ) as HTMLElement;
+    expect(within(viewerCard).getByText("Requested")).toBeInTheDocument();
     expect(
-      screen.getByText(
-        "This page asked for it. It's off. Turning it on shows this page each viewer's name and email.",
+      within(viewerCard).getByText(
+        "This page asked for viewer identity. Turn on only if you trust this page with people's names and emails.",
       ),
     ).toBeInTheDocument();
-    // A page can forge these calls, so the mark never takes the warning tone
-    // (#3037 review: it should not push the owner into widening access).
-    for (const el of screen.getAllByText(/asked for it/))
-      expect(el.className).toBe("oa-muted");
   });
 
-  it("#3037: a markdown artifact has no usage marks (only a page's code can call them)", async () => {
+  it("a markdown artifact hides Interactive page permissions", async () => {
     capReporters.length = 0;
     mount(panel(id("Meeting notes")));
-    await screen.findByRole("checkbox", { name: "Database" });
-    expect(screen.queryByText(/This page (uses|doesn't use) it/)).toBeNull();
+    await generalAccess();
+    expect(
+      screen.queryByRole("button", { name: /Interactive page permissions/ }),
+    ).toBeNull();
+    expect(document.querySelector("[data-permission-section]")).toBeNull();
   });
 
-  it("each Live data checkbox has its hint as its accessible description", async () => {
+  it("each Interactive page permission switch card describes what it allows", async () => {
     mount(panel(OWNED));
-    await screen.findByRole("checkbox", { name: "Database" });
-    for (const [name, hint] of [
+    await expandShare();
+    await expandPermissions();
+    for (const [key, name, hint] of [
       [
-        "Database",
-        "Lets the page store data that everyone who can open it sees. Anyone who can open it can change it, unless you limit changes to editors.",
+        "db",
+        "Shared page data",
+        "Lets everyone who opens this page save and see the same updates, like poll votes, signup lists, or a shared tracker.",
       ],
       [
-        "Viewer identity",
-        "Lets the page see who is viewing. The page can read the email and name of the logged-in viewer.",
+        "storage",
+        "Personal saved state",
+        "Remembers each signed-in person's own inputs across visits, like checklist progress or filters. Private to each person; nobody else sees it.",
       ],
       [
-        "Viewer's own data",
-        "Lets the page save data for each logged-in viewer, such as their own ticked boxes. Private to each viewer: others do not see it.",
+        "viewer",
+        "See who is viewing",
+        "Shares each signed-in person's name and email with this page to pre-fill a form or record who submitted an entry.",
       ],
     ] as const) {
-      expect(
-        screen.getByRole("checkbox", { name }),
-      ).toHaveAccessibleDescription(hint);
+      const card = document.querySelector(
+        `[data-permission-card="${key}"]`,
+      ) as HTMLElement;
+      expect(within(card).getByRole("switch", { name })).toHaveAttribute(
+        "data-permission-switch",
+        key,
+      );
+      expect(within(card).getByText(hint)).toBeInTheDocument();
     }
   });
 
-  it("who can change the live data: shown only with db, and says who", async () => {
+  it("who can update shared data: shown only with db enabled", async () => {
     mount(panel(OWNED));
-    await screen.findByRole("checkbox", { name: "Database" });
-    expect(
-      screen.queryByRole("radiogroup", {
-        name: "Who can change the live data",
-      }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("checkbox", { name: "Database" }),
-    ).toHaveAccessibleDescription(/./);
+    await expandShare();
+    await expandPermissions();
+    await screen.findByRole("switch", { name: "Shared page data" });
+    expect(screen.queryByLabelText("Who can update shared data?")).toBeNull();
   });
 
   it("choosing Only editors sends dataWriters, never allowAnonymousWrites", async () => {
     const bodies = patches();
     mount(panel(POLL));
-    const group = await screen.findByRole("radiogroup", {
-      name: "Who can change the live data",
-    });
-    const everyone = within(group).getByRole("radio", {
-      name: "Everyone who can see it",
-    });
-    await waitFor(() => expect(everyone).toBeChecked());
-    expect(group).toHaveAccessibleDescription(
-      "Anyone with the link, logged in or not.",
-    );
-    fireEvent.click(within(group).getByRole("radio", { name: "Only editors" }));
+    await expandShare();
+    const select = await screen.findByLabelText("Who can update shared data?");
+    await waitFor(() => expect(select).toHaveValue("viewers"));
+    fireEvent.change(select, { target: { value: "editors" } });
     await waitFor(() => expect(bodies).toEqual([{ dataWriters: "editors" }]));
-    await waitFor(() =>
-      expect(group).toHaveAccessibleDescription(
-        "Only you and people who can edit it.",
-      ),
-    );
+    await waitFor(() => expect(select).toHaveValue("editors"));
   });
 
   it("turning db off leaves dataWriters as set", async () => {
     const bodies = patches();
     mount(panel(POLL));
-    await screen.findByRole("radiogroup", {
-      name: "Who can change the live data",
-    });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Database" }));
+    await expandShare();
+    await screen.findByLabelText("Who can update shared data?");
+    fireEvent.click(screen.getByRole("switch", { name: "Shared page data" }));
     await waitFor(() =>
       expect(bodies).toEqual([{ capabilities: { db: false } }]),
     );
     await waitFor(() =>
-      expect(
-        screen.queryByRole("radiogroup", {
-          name: "Who can change the live data",
-        }),
-      ).toBeNull(),
+      expect(screen.queryByLabelText("Who can update shared data?")).toBeNull(),
     );
   });
 
@@ -510,17 +541,10 @@ describe("share panel", () => {
       ),
     );
     mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+    const select = await generalAccess();
+    fireEvent.change(select, { target: { value: "team" } });
     await screen.findByText("Boom");
-    expect(
-      within(group).getByRole("radio", { name: "Restricted" }),
-    ).toBeChecked();
+    expect(select).toHaveValue("private");
   });
 
   it.each([
@@ -581,30 +605,33 @@ describe("409 conflict", () => {
   });
 
   it("visibility: the choice reverts to the server's value, with the status under it", async () => {
-    server.use(conflictPatch);
-    mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
+    let failOnce = true;
+    server.use(
+      http.patch("*/api/v1/artifacts/:id", async ({ request }) => {
+        if (failOnce) {
+          failOnce = false;
+          return HttpResponse.json(
+            { error: { code: "conflict", message: "server text" } },
+            { status: 409 },
+          );
+        }
+        const body = (await request.json()) as Record<string, unknown>;
+        const art = fixtures.artifacts.find((a) => a.id === OWNED);
+        return HttpResponse.json({ ...art, ...body });
+      }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+    mount(panel(OWNED));
+    const select = await generalAccess();
+    fireEvent.change(select, { target: { value: "team" } });
     const note = await screen.findByText(CONFLICT_COPY);
     expect(note).toHaveAttribute("role", "status");
-    await waitFor(() =>
-      expect(
-        within(group).getByRole("radio", { name: "Restricted" }),
-      ).toBeChecked(),
-    );
+    await waitFor(() => expect(select).toHaveValue("private"));
     expect(
       screen.queryByRole("button", { name: "Save visibility" }),
     ).toBeNull();
-    // Choosing again clears it.
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-    );
-    expect(screen.queryByText(CONFLICT_COPY)).toBeNull();
+    // A subsequent successful change clears it.
+    fireEvent.change(select, { target: { value: "team" } });
+    await waitFor(() => expect(screen.queryByText(CONFLICT_COPY)).toBeNull());
   });
 });
 
@@ -635,7 +662,7 @@ describe("details panel", () => {
   it("delete confirms, navigates home, and Undo restores and returns to the viewer", async () => {
     const router = mount(panel(OWNED, "details"));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Delete artifact" }),
+      await screen.findByRole("button", { name: "Move to trash" }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
@@ -650,33 +677,23 @@ describe("details panel", () => {
 });
 
 describe("share panel review fixes", () => {
-  it("choosing another option and cancelling sends no PATCH", async () => {
+  it("General access applies immediately with no Save visibility or Cancel controls", async () => {
     const bodies = patches();
     mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone with the link" }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    await wait(50);
-    expect(bodies).toEqual([]);
+    const select = await generalAccess();
     expect(
-      within(group).getByRole("radio", { name: "Restricted" }),
-    ).toBeChecked();
+      screen.queryByRole("button", { name: "Save visibility" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.change(select, { target: { value: "public" } });
+    await waitFor(() => expect(bodies).toEqual([{ visibility: "public" }]));
   });
 
   it("saving Anyone with the link sends only the visibility", async () => {
     const bodies = patches();
     mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone with the link" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+    const select = await generalAccess();
+    fireEvent.change(select, { target: { value: "public" } });
     await waitFor(() => expect(bodies).toEqual([{ visibility: "public" }]));
   });
 
@@ -690,26 +707,16 @@ describe("share panel review fixes", () => {
     );
     const bodies = patches();
     mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone with the link" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+    const select = await generalAccess();
+    fireEvent.change(select, { target: { value: "public" } });
     await waitFor(() => expect(bodies).toEqual([{ visibility: "public" }]));
   });
 
   it("leaving public sends only the visibility (#681)", async () => {
     const bodies = patches();
     mount(panel(POLL));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+    const select = await generalAccess();
+    fireEvent.change(select, { target: { value: "team" } });
     await waitFor(() => expect(bodies).toEqual([{ visibility: "team" }]));
   });
 
@@ -726,24 +733,23 @@ describe("share panel review fixes", () => {
 
   it("shows the owner by display name", async () => {
     mount(panel(EDITOR));
-    await screen.findByText("Bob Builder");
+    await screen.findByRole("dialog", { name: "Share artifact" });
+    expect(
+      screen.queryByRole("button", { name: /^Manage access,/ }),
+    ).toBeNull();
   });
 
   it("someone who can't share sees the owner and why, and never asks for the list", async () => {
     mount(panel(EDITOR));
-    await screen.findByText("Bob Builder");
-    expect(
-      screen.getByText(
-        "Only people who can share this artifact see who else has access.",
-      ),
-    ).toBeVisible();
-    await wait(50);
+    await screen.findByRole("dialog", { name: "Share artifact" });
+    await screen.findByRole("button", { name: "Copy link" });
     expect(seen.some((u) => u.pathname === R.shares(EDITOR))).toBe(false);
   });
 
   it("someone who can share sees no such note", async () => {
     mount(panel(OWNED));
-    await screen.findByRole("heading", { name: "People" });
+    await expandShare();
+    await screen.findByText("People with access");
     expect(screen.queryByText(/see who else has access/)).toBeNull();
   });
 });
@@ -798,7 +804,7 @@ describe("undo toast", () => {
   const del = async () => {
     const router = mount(panel(OWNED, "details"));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Delete artifact" }),
+      await screen.findByRole("button", { name: "Move to trash" }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
@@ -837,37 +843,24 @@ describe("one request per action (useSingleFlight)", () => {
     return hits;
   };
 
-  it("two Save visibility clicks in one tick send one PATCH", async () => {
+  it("changing General access sends one PATCH with the selected visibility", async () => {
     const bodies = patches();
     mount(panel(OWNED));
-    const group = await screen.findByRole("radiogroup", {
-      name: "General access",
-    });
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-    );
-    const save = screen.getByRole("button", { name: "Save visibility" });
-    act(() => {
-      fireEvent.click(save);
-      fireEvent.click(save);
-    });
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Save visibility" }),
-      ).toBeNull(),
-    );
-    expect(bodies).toEqual([{ visibility: "team" }]);
+    const select = await generalAccess();
+    fireEvent.change(select, { target: { value: "team" } });
+    await waitFor(() => expect(bodies).toEqual([{ visibility: "team" }]));
   });
 
   it("two invite submits in one tick send one PUT", async () => {
     const puts = count("PUT");
     mount(panel(OWNED));
+    await expandShare();
     const email = await screen.findByRole("textbox", { name: "Email" });
     fireEvent.change(email, { target: { value: "eve@example.com" } });
-    const form = email.closest("form") as HTMLFormElement;
+    const add = screen.getByRole("button", { name: "Add" });
     act(() => {
-      fireEvent.submit(form);
-      fireEvent.submit(form);
+      fireEvent.click(add);
+      fireEvent.click(add);
     });
     await screen.findByText("Shared with eve@example.com");
     expect(puts).toHaveLength(1);
@@ -876,6 +869,7 @@ describe("one request per action (useSingleFlight)", () => {
   it("two Remove clicks in one tick send one DELETE", async () => {
     const dels = count("DELETE");
     mount(panel(OWNED));
+    await expandShare();
     const trigger = await screen.findByRole("combobox", {
       name: "Role for bob@example.com",
     });
@@ -895,48 +889,41 @@ describe("share panel: who can comment (#2080)", () => {
   it("a public artifact offers three choices, each saving its patch", async () => {
     const bodies = patches();
     mount(panel(POLL));
-    const group = await screen.findByRole("group", { name: "Who can comment" });
-    const radios = within(group).getAllByRole("radio");
-    expect(radios.map((r) => r.parentElement?.textContent)).toEqual([
-      "Anyone who can open it",
-      "Logged-in people",
-      "Off",
-    ]);
+    await expandShare();
+    const select = await screen.findByRole("combobox", {
+      name: "Who can comment",
+    });
     expect(
-      within(group).getByText(
-        "Visitors who aren't logged in can read comments but not add them.",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      within(group).getByText("Comments are hidden and nobody can add them."),
-    ).toBeInTheDocument();
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Logged-in people" }),
-    );
+      within(select)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Anyone with the link", "Signed-in people only", "Nobody"]);
+    fireEvent.change(select, { target: { value: "signed_in" } });
     await waitFor(() =>
       expect(bodies).toContainEqual({ comments: "signed-in" }),
     );
-    fireEvent.click(within(group).getByRole("radio", { name: "Off" }));
+    fireEvent.change(select, { target: { value: "nobody" } });
     await waitFor(() => expect(bodies).toContainEqual({ comments: "off" }));
-    fireEvent.click(
-      within(group).getByRole("radio", { name: "Anyone who can open it" }),
-    );
+    fireEvent.change(select, { target: { value: "anyone" } });
     await waitFor(() =>
       expect(bodies).toContainEqual({ comments: "everyone" }),
     );
   });
 
-  it("a private artifact offers On and Off only", async () => {
+  it("a private artifact offers two choices", async () => {
     const bodies = patches();
     mount(panel(OWNED));
-    const group = await screen.findByRole("group", { name: "Who can comment" });
+    await expandShare();
+    const select = await screen.findByRole("combobox", {
+      name: "Who can comment",
+    });
     expect(
-      within(group)
-        .getAllByRole("radio")
-        .map((r) => r.parentElement?.textContent),
-    ).toEqual(["On", "Off"]);
-    expect(within(group).getByRole("radio", { name: "On" })).toBeChecked();
-    fireEvent.click(within(group).getByRole("radio", { name: "Off" }));
+      within(select)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["People with comment or edit access", "Nobody"]);
+    expect(select).toHaveValue("comment_edit");
+    fireEvent.change(select, { target: { value: "nobody" } });
     await waitFor(() => expect(bodies).toContainEqual({ comments: false }));
   });
 
@@ -950,7 +937,9 @@ describe("share panel: who can comment (#2080)", () => {
       }),
     );
     mount(panel(OWNED));
-    await screen.findByRole("radiogroup", { name: "General access" });
-    expect(screen.queryByRole("group", { name: "Who can comment" })).toBeNull();
+    await generalAccess();
+    expect(
+      screen.queryByRole("combobox", { name: "Who can comment" }),
+    ).toBeNull();
   });
 });

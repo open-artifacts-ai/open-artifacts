@@ -58,10 +58,7 @@ const goto = async (page: Page, w: number, theme: string, role?: string) => {
   await page.setViewportSize({ width: w, height: 1400 });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.goto(`/a/${ID}?mock=deciders${role ? `&role=${role}` : ""}`);
-  // On a phone the visible control is "N asks for you" (there is no Comments button).
-  await page
-    .getByRole("button", { name: w < 600 ? /asks? for you$/ : /^Comments/ })
-    .click();
+  await page.getByRole("button", { name: /^Comments/ }).click();
 };
 const shot = async (loc: ReturnType<Page["locator"]>, name: string) => {
   if (!OUT) return;
@@ -111,19 +108,15 @@ for (const w of [1280, 390]) {
           0,
         );
 
-        // A guest has no Decisions tab, so the decided card is not reachable for them.
-        if (v.role === "guest") return;
-        await goto(page, w, theme, v.role);
+        // Flat shelf replaces Decisions: decided (answered, unresolved) asks stay under All.
         await page
-          .getByRole("tab", { name: /Decisions/ })
-          .first()
+          .getByRole("group", { name: "Filter comments" })
+          .getByRole("button", { name: /^All/ })
           .click();
-        await page
-          .locator("[data-decision]")
-          .filter({ hasText: v.decided! })
-          .getByRole("button")
-          .click();
-        const t = page.locator("[data-decision-thread]");
+        const t = page
+          .locator("[data-comment]")
+          .filter({ has: page.getByText(v.decided!, { exact: true }) });
+        await expect(t).toBeVisible();
         await facts(t, `${v.viewer}-decided-${w}-${theme}`);
         // The decision tick sits inside the chosen option, with that option's
         // weigh-in under it, and nowhere else.

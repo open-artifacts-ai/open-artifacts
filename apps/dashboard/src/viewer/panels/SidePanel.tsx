@@ -213,8 +213,11 @@ export function SidePanel({
     const target =
       refocusPending(artifact.id) || ref.current?.contains(was)
         ? null
-        : (ref.current?.querySelector<HTMLElement>(
-            '[role="tabpanel"][data-state="active"] [data-autofocus], [data-flat-shelf] [data-autofocus]',
+        : ((ref.current?.hasAttribute("data-flat-shelf")
+            ? ref.current.querySelector<HTMLElement>("[data-autofocus]")
+            : null) ??
+          ref.current?.querySelector<HTMLElement>(
+            '[role="tabpanel"][data-state="active"] [data-autofocus]',
           ) ??
           ref.current?.querySelector<HTMLElement>(
             '[role="tab"][data-state="active"]',
@@ -238,16 +241,16 @@ export function SidePanel({
           return;
         const to =
           returnFocusRef.current?.() ??
-          (sheetOpen.current
-            ? host?.querySelector<HTMLElement>(
-                '[data-topnav-mobile] button[title="Comments"]',
-              )
-            : null) ??
           (opener?.isConnected
             ? opener
-            : host?.querySelector<HTMLElement>(
-                "[data-versions-chip], [data-viewer-more]",
-              ));
+            : sheetOpen.current
+              ? host?.querySelector<HTMLElement>(
+                  '[data-topnav-mobile] button[title="Comments"]',
+                )
+              : null) ??
+          host?.querySelector<HTMLElement>(
+            "[data-versions-chip], [data-viewer-more]",
+          );
         if (host?.closest("[inert]")) return;
         to?.focus();
       });

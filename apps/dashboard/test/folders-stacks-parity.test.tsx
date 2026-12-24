@@ -61,16 +61,22 @@ describe("Folders Slice 2A — Stacks Parity UI (#1499)", () => {
         ),
       );
       mount(`/a/${a.id}`);
-      await screen.findByRole("heading", { level: 1, name: a.title });
-
-      const pill = await waitFor(() => {
-        const el = document.querySelector("[data-viewer-folder-pill]");
+      const bar2 = await waitFor(() => {
+        const el = document.querySelector("[data-topnav-bar2]");
         expect(el).toBeTruthy();
         return el as HTMLElement;
       });
-      expect(pill).toHaveTextContent("Q4 Launch");
+      await within(bar2).findByRole("heading", { level: 1, name: a.title });
 
-      openDropdown(pill);
+      // TopNavV2 uses the breadcrumb dropdown instead of a duplicate folder pill.
+      expect(document.querySelector("[data-viewer-folder-pill]")).toBeNull();
+      const nav = await screen.findByRole("navigation", { name: "Breadcrumb" });
+      const folderBtn = await within(nav).findByRole("button", {
+        name: "Q4 Launch",
+      });
+      expect(folderBtn).toHaveTextContent("Q4 Launch");
+
+      openDropdown(folderBtn);
       const openItem = await screen.findByRole("menuitem", {
         name: "Open folder",
       });
@@ -120,15 +126,29 @@ describe("Folders Slice 2A — Stacks Parity UI (#1499)", () => {
         ),
       );
       mount(`/a/${a.id}`);
-      await screen.findByRole("heading", { level: 1, name: a.title });
-
-      const pill = await waitFor(() => {
-        const el = document.querySelector("[data-viewer-folder-pill]");
+      const bar2 = await waitFor(() => {
+        const el = document.querySelector("[data-topnav-bar2]");
         expect(el).toBeTruthy();
         return el as HTMLElement;
       });
-      expect(pill).toHaveAttribute("aria-label", "Open folder Q4 Launch");
-      expect(pill).not.toHaveAttribute("aria-haspopup");
+      await within(bar2).findByRole("heading", { level: 1, name: a.title });
+
+      // TopNavV2 exposes Open folder in the breadcrumb dropdown and omits Move for viewers.
+      expect(document.querySelector("[data-viewer-folder-pill]")).toBeNull();
+      const nav = await screen.findByRole("navigation", { name: "Breadcrumb" });
+      const folderBtn = await within(nav).findByRole("button", {
+        name: "Q4 Launch",
+      });
+      openDropdown(folderBtn);
+      const openItem = await screen.findByRole("menuitem", {
+        name: "Open folder",
+      });
+      expect(openItem).toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: /Move to folder/i }),
+      ).toBeNull();
+      fireEvent.click(openItem);
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
     });
   });
 

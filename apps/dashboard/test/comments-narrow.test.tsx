@@ -132,7 +132,9 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 const topPill = () =>
-  document.querySelector(".oa-vt [data-asks-for-you]") as HTMLElement | null;
+  document.querySelector(
+    "[data-topnav-bar2] [data-asks-for-you]",
+  ) as HTMLElement | null;
 const panel = () => screen.findByRole("complementary", { name: "Side panel" });
 /** Open the panel's Comments tab with the top-bar button. */
 async function openPanel() {
@@ -147,22 +149,15 @@ const commentButton = (p: HTMLElement) =>
 describe("between phones and wide windows (#2486)", () => {
   beforeEach(() => viewport(800));
 
-  it("the asks pill is in the top bar while the panel is closed, and only in the panel while it is open", async () => {
+  it("the asks pill stays in the top bar and the Asks filter pill is shown while open", async () => {
     mount(viewerPath(OWNED));
     await waitFor(() => expect(topPill()).toBeTruthy());
-    expect(topPill()).toHaveTextContent("1 ask for you");
+    expect(topPill()).toHaveAttribute("aria-label", "1 ask for you");
     const p = await openPanel();
-    expect(topPill()).toBeNull();
-    const pills = document.querySelectorAll("[data-asks-for-you]");
-    expect(pills).toHaveLength(1);
-    // The panel's pill jumps to the next ask.
-    fireEvent.click(pills[0] as HTMLElement);
-    await waitFor(() =>
-      expect(p.querySelector('[data-thread="t-ask"]')).toHaveAttribute(
-        "data-active",
-      ),
-    );
-    // Closed again: back in the top bar.
+    expect(
+      within(p).getByRole("button", { name: "Asks (1)" }),
+    ).toBeInTheDocument();
+    // Closed again: still in the top bar.
     fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
     await waitFor(() => expect(topPill()).toBeTruthy());
   });
@@ -170,24 +165,18 @@ describe("between phones and wide windows (#2486)", () => {
   it("names Comments once: the tab carries the count, no band; the button is expanded", async () => {
     mount(viewerPath(OWNED));
     const p = await openPanel();
-    const tab = within(p).getByRole("tab", { name: "Comments, 1 open" });
-    expect(tab).toHaveTextContent("Comments 1");
+    const tab = within(p).getByRole("tab", { name: "Comments1" });
+    expect(tab).toHaveTextContent("Comments1");
     expect(within(p).queryByRole("heading", { name: "Comments" })).toBeNull();
     const b = screen.getByRole("button", { name: "Comments, 1 open" });
     expect(b).toHaveAttribute("aria-expanded", "true");
-    // Pressed look while open (601px to 959px).
-    expect(b.className).toContain(
-      "[@media(width>600px)_and_(width<960px)]:aria-expanded:bg-[var(--oa-sunken)]",
-    );
   });
 
   it("Full screen is its icon and keeps its name", async () => {
     mount(viewerPath(OWNED));
     await screen.findByRole("button", { name: "Comments, 1 open" });
-    const fs = screen.getByRole("link", { name: "Full screen" });
-    expect(within(fs).getByText("Full screen").className).toContain(
-      "[@media(width>600px)_and_(width<960px)]:sr-only",
-    );
+    const fs = screen.getByRole("link", { name: "Open full screen" });
+    expect(fs).toHaveAttribute("title", "Full screen");
   });
 
   it("the new-comment box is one line until focused, and shrinks back when left empty", async () => {
@@ -345,14 +334,15 @@ describe("the compact ask header (#2503 review)", () => {
     expect(root.querySelectorAll("[data-ask-from]")).toHaveLength(1);
   });
 
-  it("the asks row sticks while the list scrolls", async () => {
+  it("the filter pills sit outside the scrolling thread list", async () => {
     mount(viewerPath(OWNED));
     const p = await openPanel();
-    const row = (p.querySelector("aside [data-asks-for-you]") ??
-      p.querySelector("[data-asks-for-you]")) as HTMLElement;
-    const sticky = row.parentElement as HTMLElement;
-    expect(sticky).toHaveAttribute("data-comments-header");
-    expect(sticky.className).toContain("sticky");
+    const filters = within(p).getByRole("group", { name: "Filter comments" });
+    expect(filters).toBeInTheDocument();
+    expect(filters.closest(".shelf-threads")).toBeNull();
+    expect(p.querySelector(".shelf-threads")?.className).toContain(
+      "overflow-y-auto",
+    );
   });
 });
 
@@ -468,31 +458,28 @@ describe("the gold border follows [data-needs-you] (#2503 review)", () => {
 describe("wide windows are unchanged (#2486)", () => {
   beforeEach(() => viewport(1280));
 
-  it("the wide column keeps its band, composer, and ask border while handing off the toolbar asks pill (#4066)", async () => {
+  it("the wide panel keeps the flat shelf and shows the Asks filter pill", async () => {
     mount(viewerPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    const c = await screen.findByRole("complementary", { name: "Comments" });
+    const c = await panel();
     await within(c).findByText("Which layout?");
-    expect(c.querySelector("[data-compact]")).toBeNull();
-    expect(c.querySelector("[data-collapsed]")).toBeNull();
-    expect(c.querySelector("[data-comments-header]")).toBeTruthy();
-    expect(within(c).getByRole("button", { name: "Comment" })).toBeVisible();
+    expect(c).toHaveAttribute("data-flat-shelf");
     expect(c.querySelector("[data-ask]")?.className).not.toContain("ring-1");
-    expect(topPill()).toBeNull();
-    expect(document.querySelectorAll("[data-asks-for-you]")).toHaveLength(1);
+    expect(
+      within(c).getByRole("button", { name: "Asks (1)" }),
+    ).toBeInTheDocument();
   });
 
-  it("the side panel's Comments tab has no count and hands off the toolbar asks pill (#4066)", async () => {
+  it("the side panel's Comments tab carries the count and shows the Asks filter pill", async () => {
     mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
     const p = await panel();
     await within(p).findByText("Which layout?");
-    // The panel's own tab (not the body's Comments / Decisions header, #2381).
     const trigger = p.querySelector('[role="tab"][id$="-trigger-comments"]');
     expect(trigger).not.toBeNull();
     expect(trigger).not.toHaveAttribute("aria-label");
-    expect(p.querySelector("[data-tab-count]")).toBeNull();
-    expect(topPill()).toBeNull();
-    expect(document.querySelectorAll("[data-asks-for-you]")).toHaveLength(1);
+    expect(
+      within(p).getByRole("button", { name: "Asks (1)" }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -519,7 +506,7 @@ describe("the phone page bar (#2622)", () => {
     const b = await screen.findByRole("button", { name: "1 ask for you" });
     expect(b).toHaveTextContent("1 ask");
     expect(b).not.toHaveTextContent("Comments");
-    expect(b.className).toMatch(/oa-warning/);
+    expect(b.className).toContain("ask-solid");
     expect(b).toHaveAttribute("data-asks-for-you");
     // The separate pill is gone on a phone, and so is the idle line.
     expect(document.querySelectorAll("[data-asks-for-you]")).toHaveLength(1);
@@ -552,7 +539,7 @@ describe("the phone page bar (#2622)", () => {
       await screen.findByRole("button", { name: "Back" }),
     ).toBeInTheDocument();
     const crumbs = document.querySelector('nav[aria-label="Breadcrumb"]');
-    expect(crumbs?.closest("header")).toHaveClass(
+    expect(crumbs?.closest("[data-topnav-bar1]")).toHaveClass(
       "[@media(max-width:600px)]:hidden",
     );
   });
@@ -575,7 +562,8 @@ describe("wide bars keep the pill and drop only the idle line (#2622)", () => {
   it("no back arrow; the asks pill stays", async () => {
     mount(viewerPath(OWNED));
     await waitFor(() => expect(topPill()).toBeTruthy());
-    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    const bar2 = document.querySelector("[data-topnav-bar2]") as HTMLElement;
+    expect(within(bar2).queryByRole("button", { name: "Back" })).toBeNull();
     expect(screen.queryByText("No asks for you")).toBeNull();
   });
 });

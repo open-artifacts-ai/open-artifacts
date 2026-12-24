@@ -141,28 +141,6 @@ async function assertMenuUsableAboveSheet(
     });
 }
 
-async function selectInFrame(page: Page) {
-  const src = await page.locator("iframe").first().getAttribute("src");
-  const nonce = new URLSearchParams((src ?? "").split("#")[1] ?? "").get("oa");
-  const frame = page.frames().find((f) => f !== page.mainFrame());
-  await frame?.evaluate((n) => {
-    parent.postMessage(
-      {
-        oa: 1,
-        nonce: n,
-        type: "comment.select",
-        anchor: {
-          kind: "text",
-          exact: "Chat is great for asking, and bad for keeping.",
-          prefix: "",
-          suffix: "",
-        },
-      },
-      "*",
-    );
-  }, nonce);
-}
-
 for (const scheme of ["light", "dark"] as const) {
   test.describe(`mobile 390px touch WhoIsNotified (${scheme})`, () => {
     test.use({
@@ -176,7 +154,7 @@ for (const scheme of ["light", "dark"] as const) {
     }) => {
       await mockHostedAssistant(page);
       await page.goto(
-        `/a/${ID}?mock=agents&pageagent=own&hosted=1&flags=viewer.top_nav_v2,agents.hosted_ai&panel=open&tab=comments`,
+        `/a/${ID}?mock=agents&pageagent=own&hosted=1&flags=agents.hosted_ai&panel=open&tab=comments`,
       );
 
       const sheet = page.locator("[data-flat-shelf][data-sheet-height]");
@@ -290,142 +268,6 @@ for (const scheme of ["light", "dark"] as const) {
         body: "Quiet mobile reply",
         notify: [],
       });
-    });
-
-    test("legacy mobile sheet: unticks @Assistant in NoteComposer and NewThread cleanly above the sheet", async ({
-      page,
-    }) => {
-      await mockHostedAssistant(page);
-      await page.goto(
-        `/a/${ID}?mock=agents&pageagent=own&hosted=1&flags=viewer.top_nav_v2=false,agents.hosted_ai`,
-      );
-      await page
-        .getByRole("button", { name: /^(Comments|\d+ asks? for you)/ })
-        .first()
-        .tap();
-
-      const dialog = page.getByRole("dialog", { name: "Comments" });
-      const note = dialog.getByRole("textbox", {
-        name: "Comment on the whole page",
-      });
-      await expect(note).toBeVisible();
-      await note.tap();
-      await setKeyboard(page, 400, 0);
-
-      const trigger = dialog.locator("[data-notify-trigger]").first();
-      await expect(trigger).toHaveAccessibleName("Who is notified");
-      await trigger.tap();
-      await assertMenuUsableAboveSheet(page, 0, 400);
-      await page.getByRole("menuitemcheckbox", { name: /Assistant/ }).tap();
-      await expect(trigger).toHaveAccessibleName("No one is notified");
-      await trigger.tap();
-      await expect(page.locator("[data-notify-menu]")).toHaveCount(0);
-      await note.fill("Legacy sheet note");
-
-      const postNote = page.waitForRequest(
-        (r) =>
-          r.method() === "POST" &&
-          new URL(r.url()).pathname === `/api/v1/artifacts/${ID}/comments`,
-      );
-      await dialog.getByRole("button", { name: "Comment", exact: true }).tap();
-      expect((await postNote).postDataJSON()).toMatchObject({
-        body: "Legacy sheet note",
-        notifyPageAgent: false,
-      });
-      await expect(note).toHaveValue("");
-      await expect(dialog.getByText("Legacy sheet note")).toBeVisible();
-
-      // NewThread (selection draft) in legacy mobile sheet: test BOTH a high
-      // trigger (opens below, side="bottom", the WebKit #5652 regression case)
-      // and a lower trigger (flips above, side="top", above the keyboard).
-      await setKeyboard(page, 844, 0);
-      await selectInFrame(page);
-      const draftBox = dialog.getByRole("textbox", { name: "Add a comment" });
-      await expect(draftBox).toBeVisible();
-      await draftBox.tap();
-      await expect(draftBox).toBeFocused();
-      const draftCard = dialog.locator("[data-oa-composing]", {
-        has: page.getByRole("textbox", { name: "Add a comment" }),
-      });
-      await setKeyboard(page, 400, 0);
-      const draftTrigger = draftCard.locator("[data-notify-trigger]");
-      await expect(draftTrigger).toHaveAccessibleName("Who is notified");
-
-      // 1) High trigger placement: scroll draftTrigger near y = 80 in the 400px
-      // visual viewport (exact WebKit #5652 regression geometry) so the menu must
-      // open below (side="bottom") with heading + checkbox visible inside [0, 400].
-      await draftTrigger.evaluate((el) => {
-        const scroller = el.closest(".overflow-y-auto");
-        if (!scroller) return;
-        const r = el.getBoundingClientRect();
-        scroller.scrollTop += r.top - 80;
-      });
-      await expect
-        .poll(() =>
-          draftTrigger.evaluate((el) => el.getBoundingClientRect().top),
-        )
-        .toBeLessThan(120);
-      await draftTrigger.tap();
-      await assertMenuUsableAboveSheet(page, 0, 400, "bottom");
-      await page.getByRole("menuitemcheckbox", { name: /Assistant/ }).tap();
-      await expect(draftTrigger).toHaveAccessibleName("No one is notified");
-      await draftTrigger.tap();
-      await expect(page.locator("[data-notify-menu]")).toHaveCount(0);
-      await draftBox.fill("Legacy selection note");
-
-      const postSelection = page.waitForRequest(
-        (r) =>
-          r.method() === "POST" &&
-          new URL(r.url()).pathname === `/api/v1/artifacts/${ID}/comments`,
-      );
-      await draftCard
-        .getByRole("button", { name: "Comment", exact: true })
-        .tap();
-      expect((await postSelection).postDataJSON()).toMatchObject({
-        body: "Legacy selection note",
-        notifyPageAgent: false,
-      });
-
-      // 2) Low trigger placement: ReplyBox on the @Assistant thread positioned
-      // near the bottom of the 400px visual viewport (trigger bottom > 290) so
-      // menu must flip above the trigger and stay above the keyboard.
-      await setKeyboard(page, 844, 0);
-      const replyThread = dialog
-        .locator("[data-thread]")
-        .filter({ hasText: "Can we tighten this headline?" })
-        .first();
-      await replyThread.scrollIntoViewIfNeeded();
-      await replyThread
-        .getByRole("button", { name: "Reply", exact: true })
-        .tap();
-      const legacyReplyBox = replyThread.getByRole("textbox", {
-        name: "Reply",
-      });
-      await expect(legacyReplyBox).toBeFocused();
-      await setKeyboard(page, 400, 0);
-      const legacyReplyTrigger = replyThread.locator("[data-notify-trigger]");
-      await expect(legacyReplyTrigger).toHaveAccessibleName("Who is notified");
-      await legacyReplyTrigger.evaluate((el) => {
-        const scroller = el.closest(".overflow-y-auto");
-        if (!scroller) return;
-        const r = el.getBoundingClientRect();
-        scroller.scrollTop += r.bottom - 360;
-      });
-      await expect
-        .poll(() =>
-          legacyReplyTrigger.evaluate(
-            (el) => el.getBoundingClientRect().bottom,
-          ),
-        )
-        .toBeGreaterThan(290);
-      await legacyReplyTrigger.tap();
-      await assertMenuUsableAboveSheet(page, 0, 400, "top");
-      await page.getByRole("menuitemcheckbox", { name: /Assistant/ }).tap();
-      await expect(legacyReplyTrigger).toHaveAccessibleName(
-        "No one is notified",
-      );
-      await legacyReplyTrigger.tap();
-      await expect(page.locator("[data-notify-menu]")).toHaveCount(0);
     });
   });
 }

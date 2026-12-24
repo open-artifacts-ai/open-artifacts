@@ -101,7 +101,7 @@ const shot = async (page: Page, name: string) => {
       const note = page.getByText(`Updated to v${v}`);
       await expect(note).toBeVisible({ timeout: LIVE_MS });
       await expect(
-        page.getByRole("button", { name: `Version: v${v} · Current` }),
+        page.getByRole("button", { name: `v${v}, the latest version` }),
       ).toBeVisible();
       // Design (option C): a brief "Updated to vN", no Undo, gone in about 3 s.
       await expect(page.getByRole("button", { name: /^Undo/ })).toHaveCount(0);
@@ -125,23 +125,17 @@ const shot = async (page: Page, name: string) => {
       await dirtyFrameInput(page);
       const before = await page.locator("iframe.oa-vframe").getAttribute("src");
       const v = await publish(page);
-      const view = page.getByRole("button", { name: `View version ${v}` });
+      const view = page.getByRole("button", { name: "New version" });
       await expect(view).toBeVisible({ timeout: LIVE_MS });
-      await expect(
-        page.getByText(`v${v} available`, {
-          exact: true,
-        }),
-      ).toBeVisible();
       // Never swapped: same frame load.
       expect(await page.locator("iframe.oa-vframe").getAttribute("src")).toBe(
         before,
       );
-      await expect(page.getByTestId("versions-dot").first()).toBeVisible();
       await shot(page, `chip-dashboard-${tag}`);
       await view.click();
       await expect(view).toHaveCount(0);
       await expect(
-        page.getByRole("button", { name: `Version: v${v} · Current` }),
+        page.getByRole("button", { name: `v${v}, the latest version` }),
       ).toBeVisible();
       await expect(page.locator("iframe.oa-vframe")).toHaveCount(1);
     });
@@ -183,16 +177,16 @@ test("an open menu means the chip, which stays until View", async ({
   await loaded(page);
   await page.getByRole("button", { name: "More actions" }).click();
   await expect(page.getByRole("menu")).toBeVisible();
-  const v = await publish(page);
+  await publish(page);
   await page.clock.runFor(DEBOUNCE_MS + 100);
-  // The menu is modal (the rest is aria-hidden): the chip shows under it.
-  await expect(page.locator(".oa-lchip")).toContainText(`v${v} available`, {
-    timeout: LIVE_MS,
-  });
+  // The menu is modal (the rest is aria-hidden): the button shows under it.
+  await expect(page.locator("button", { hasText: "New version" })).toBeAttached(
+    { timeout: LIVE_MS },
+  );
   await page.keyboard.press("Escape");
-  const view = page.getByRole("button", { name: `View version ${v}` });
+  const view = page.getByRole("button", { name: "New version" });
   await expect(view).toBeVisible();
-  // Design: a version shown as a chip never auto-swaps later.
+  // Design: a version shown as a button never auto-swaps later.
   await page.clock.runFor(DEBOUNCE_MS + 500);
   await expect(view).toBeVisible();
   await expect(page.locator("iframe.oa-vframe")).toHaveCount(1);
@@ -206,13 +200,11 @@ test("a burst of versions: one chip with the newest number", async ({
   await dirtyFrameInput(page);
   await publish(page);
   await publish(page);
-  const v = await publish(page);
-  await expect(
-    page.getByRole("button", { name: `View version ${v}` }),
-  ).toBeVisible({
+  await publish(page);
+  await expect(page.getByRole("button", { name: "New version" })).toBeVisible({
     timeout: LIVE_MS,
   });
-  await expect(page.getByRole("button", { name: /View version/ })).toHaveCount(
+  await expect(page.getByRole("button", { name: "New version" })).toHaveCount(
     1,
   );
 });
@@ -222,7 +214,7 @@ for (const width of [390, 1280]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
-    await page.goto(`/a/${LANDING}?flags=viewer.top_nav_v2`);
+    await page.goto(`/a/${LANDING}`);
     await loaded(page);
     await clickFrame(page);
     const frame = page.locator("iframe.oa-vframe");
@@ -247,7 +239,7 @@ for (const width of [390, 1280]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
-    await page.goto(`/a/${LANDING}?flags=viewer.top_nav_v2`);
+    await page.goto(`/a/${LANDING}`);
     await loaded(page);
     await dirtyFrameInput(page);
     const frame = page.locator("iframe.oa-vframe");
@@ -277,7 +269,7 @@ for (const width of [390, 1280]) {
 test("flagged viewer holds an active title rename without discarding the draft", async ({
   page,
 }) => {
-  await page.goto(`/a/${LANDING}?flags=viewer.top_nav_v2`);
+  await page.goto(`/a/${LANDING}`);
   await loaded(page);
   const frame = page.locator("iframe.oa-vframe");
   const before = await frame.getAttribute("src");

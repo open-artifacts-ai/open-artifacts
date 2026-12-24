@@ -41,10 +41,15 @@ const gap = (page: Page) =>
     const sheet = document.querySelector<HTMLElement>("[data-sheet-height]");
     if (!sheet) return { err: "no sheet" };
     let sc: HTMLElement | null = null;
-    for (const el of sheet.querySelectorAll<HTMLElement>("*")) {
-      const o = getComputedStyle(el).overflowY;
+    const thread = sheet.querySelector<HTMLElement>("[data-thread]");
+    for (
+      let n = thread?.parentElement;
+      n && n !== sheet.parentElement;
+      n = n.parentElement
+    ) {
+      const o = getComputedStyle(n).overflowY;
       if (o === "auto" || o === "scroll") {
-        sc = el;
+        sc = n;
         break;
       }
     }
@@ -106,7 +111,7 @@ async function expectFlush(page: Page, name: string) {
     .evaluate((el) => el.getBoundingClientRect().top);
   expect(head, `${name} header top`).toBeGreaterThanOrEqual(0);
   await expect(
-    page.getByRole("button", { name: "Close comments" }),
+    page.getByRole("button", { name: "Close panel" }),
   ).toBeInViewport();
   await expect(page.locator("[data-sheet-handle]")).toBeInViewport();
 }

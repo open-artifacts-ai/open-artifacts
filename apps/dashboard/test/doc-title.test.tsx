@@ -97,8 +97,10 @@ describe("doc viewer title", () => {
     await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
     act(() => roomFactory.current.made.last?.connect());
 
-    // TitleBar renders a visible h1 (not sr-only / data-in-doc) with inline rename.
-    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    // TopNavV2 renders a visible h1 (not sr-only / data-in-doc) with inline rename.
+    const titleBar = document.querySelector(
+      "[data-topnav-bar2]",
+    ) as HTMLElement;
     expect(titleBar).not.toBeNull();
     const h1 = titleBar.querySelector("h1");
     expect(h1).not.toBeNull();
@@ -119,8 +121,8 @@ describe("doc viewer title", () => {
     expect(printTitle).not.toBeNull();
     expect(printTitle).toHaveAttribute("aria-hidden", "true");
     expect(printTitle).toHaveTextContent("Launch Plan");
-    // Only one accessible h1 exists on screen (the TitleBar heading).
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    // Only one accessible h1 exists inside the desktop bar (mobile bar is CSS-hidden).
+    expect(titleBar.querySelectorAll("h1")).toHaveLength(1);
 
     // User-authored H1 inside the Yjs doc body still renders normally.
     act(() => {
@@ -168,7 +170,9 @@ describe("doc viewer title", () => {
     await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
     act(() => roomFactory.current.made.last?.connect());
 
-    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    const titleBar = document.querySelector(
+      "[data-topnav-bar2]",
+    ) as HTMLElement;
     const h1 = titleBar.querySelector("h1");
     expect(h1).not.toBeNull();
     expect(h1).not.toHaveClass("sr-only");
@@ -188,7 +192,7 @@ describe("doc viewer title", () => {
     expect(page.querySelector(".oa-doc-print-title")).toHaveTextContent(
       "Read Only Spec",
     );
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(titleBar.querySelectorAll("h1")).toHaveLength(1);
   });
 
   it("hides .oa-doc-print-title on screen and displays it only in @media print", () => {
@@ -227,7 +231,9 @@ describe("doc viewer title", () => {
     const input = await screen.findByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
-    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    const titleBar = document.querySelector(
+      "[data-topnav-bar2]",
+    ) as HTMLElement;
     expect(titleBar.contains(input)).toBe(true);
     await waitFor(() => expect(input).toHaveFocus());
     expect([input.selectionStart, input.selectionEnd]).toEqual([
@@ -450,7 +456,9 @@ describe("doc viewer title", () => {
     await waitFor(() =>
       expect(screen.getByText("View only")).toBeInTheDocument(),
     );
-    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    const titleBar = document.querySelector(
+      "[data-topnav-bar2]",
+    ) as HTMLElement;
     expect(titleBar.querySelector("h1")).toHaveTextContent("Full Room Spec");
     expect(titleBar.querySelector("[data-rename-title]")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();

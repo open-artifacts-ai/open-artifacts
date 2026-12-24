@@ -79,7 +79,6 @@ const homeUrl = "https://signup.open-artifacts-staging.app/sharing";
 function flags(
   on = true,
   outside = true,
-  v2 = true,
   home: { hosted: boolean; sharingHomeUrl?: string } = {
     hosted: true,
     sharingHomeUrl: homeUrl,
@@ -93,7 +92,6 @@ function flags(
         flags: {
           ...fixtures.me.flags,
           "sharing.cross_instance": on,
-          "share.panel_v2": v2,
         },
       }),
     ),
@@ -318,7 +316,7 @@ it("withdraws a pending confirmation when the next /me loses the capability", as
   history.replaceState(null, "", `/settings/profile${hash}`);
   mount(`/settings/profile${hash}`);
   await screen.findByRole("button", { name: "Confirm move" });
-  flags(true, true, true, { hosted: true });
+  flags(true, true, { hosted: true });
   await lastClient.invalidateQueries({ queryKey: qk.me, exact: true });
   await screen.findByText(/No remote sharers/);
   expect(screen.queryByText("Confirm move")).toBeNull();
@@ -328,7 +326,7 @@ it("withdraws a pending confirmation when the next /me loses the capability", as
 it.each([{ hosted: true }, { hosted: false, sharingHomeUrl: homeUrl }])(
   "hides the home card without a hosted capability and keeps network settings (hosted $hosted)",
   async (home) => {
-    flags(true, true, true, home);
+    flags(true, true, home);
     mount("/settings/profile");
     await screen.findByText(/No remote sharers/);
     expect(
@@ -340,7 +338,7 @@ it.each([{ hosted: true }, { hosted: false, sharingHomeUrl: homeUrl }])(
 it.each(["fragment", "reauth"])(
   "ignores a pending %s move without a home endpoint",
   async (source) => {
-    flags(true, true, true, { hosted: true });
+    flags(true, true, { hosted: true });
     const path = `/settings/profile${source === "fragment" ? hash : ""}`;
     if (source === "reauth")
       sessionStorage.setItem(
@@ -396,15 +394,10 @@ it("does not confirm on navigation, and returns to signup only after acknowledge
   expect(posts).toEqual([move, move]);
   expect(location.hash).toBe("");
 });
-it.each([
-  [false, true],
-  [false, false],
-  [true, true],
-  [true, false],
-])(
-  "shows delivery only when enabled (%s, panel v2 %s)",
-  async (enabled, v2) => {
-    flags(enabled, true, v2);
+it.each([false, true])(
+  "shows delivery only when enabled (%s)",
+  async (enabled) => {
+    flags(enabled, true);
     const id = fixtures.artifacts.find((a) => a.title === "Landing page")!.id;
     server.use(
       http.get(`*${R.shares(id)}`, () =>
@@ -419,6 +412,9 @@ it.each([
       ),
     );
     mount(`${viewerPath(id)}?panel=open&tab=share`);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Manage access/ }),
+    );
     await screen.findByText("friend0@example.org");
     if (enabled) {
       await screen.findByText("via example2.org");
@@ -431,8 +427,6 @@ it.each([
       expect(screen.getAllByText(/Instance stays hidden/)).toHaveLength(2);
       expect(screen.getByText("Waiting for friend1 to join")).toBeVisible();
     }
-    if (!enabled && !v2)
-      expect(screen.getByText(/send it yourself/)).toBeVisible();
     expect(screen.queryByText(/example0.org|example1.org/)).toBeNull();
     expect(!!screen.queryByText(/via example2/)).toBe(enabled);
   },
@@ -483,24 +477,22 @@ it.each(["/auth/login?reauth=1", "https://other.example/auth/login"])(
   },
 );
 
-it.each([true, false])(
-  "shows the outside-sharing policy in the share panel (v2 %s)",
-  async (v2) => {
-    flags(true, false, v2);
-    const artifact = fixtures.artifacts.find((a) => a.title === "Landing page");
-    if (!artifact) throw Error("Missing fixture");
-    mount(`${viewerPath(artifact.id)}?panel=open&tab=share`);
-    await screen.findByText(/Sharing outside .* is off/);
-    expect(
-      screen.getByText("Only workspace members can be added."),
-    ).toBeVisible();
-    expect(
-      screen.queryByText(/send it yourself|can accept in Shared with me/),
-    ).toBeNull();
-    expect(screen.getByText("Add people")).toBeVisible();
-    expect(screen.queryByText("Sent")).toBeNull();
-  },
-);
+it("shows the outside-sharing policy in the share panel", async () => {
+  flags(true, false);
+  const artifact = fixtures.artifacts.find((a) => a.title === "Landing page");
+  if (!artifact) throw Error("Missing fixture");
+  mount(`${viewerPath(artifact.id)}?panel=open&tab=share`);
+  fireEvent.click(await screen.findByRole("button", { name: /Manage access/ }));
+  await screen.findByText(/Sharing outside .* is off/);
+  expect(
+    screen.getByText("Only workspace members can be added."),
+  ).toBeVisible();
+  expect(
+    screen.queryByText(/send it yourself|can accept in Shared with me/),
+  ).toBeNull();
+  expect(screen.getByText("Add people")).toBeVisible();
+  expect(screen.queryByText("Sent")).toBeNull();
+});
 
 it("falls back to the local library when the server gate is closed", async () => {
   server.use(

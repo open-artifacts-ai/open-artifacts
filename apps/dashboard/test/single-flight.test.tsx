@@ -95,7 +95,7 @@ describe("one request per submit", () => {
     const count = track();
     const router = mount(`${viewerPath(OWNED)}?panel=open&tab=details`);
     fireEvent.click(
-      await screen.findByRole("button", { name: "Delete artifact" }),
+      await screen.findByRole("button", { name: "Move to trash" }),
     );
     const confirm = within(await screen.findByRole("alertdialog")).getByRole(
       "button",
@@ -110,7 +110,7 @@ describe("one request per submit", () => {
     const count = track();
     // Restore sits on the viewed row.
     const router = mount(`${viewerPath(OWNED, 1)}?panel=open&tab=versions`);
-    await screen.findByText("Initial version");
+    await screen.findByText(/Initial version/);
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     const confirm = await screen.findByRole("button", {
       name: "Restore version",

@@ -4,8 +4,14 @@
 // (flex-none) on the same row, showing the full title in a tooltip on hover
 // (for both editable and read-only titles), and preserving <= 600px mobile
 // two-row layout.
-import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
-import { createHandlers } from "@oa/shared/mocks";
+import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import {
   act,
   fireEvent,
@@ -16,10 +22,11 @@ import {
 import { HttpResponse, http } from "msw";
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
 import { PHONE_QUERY, WIDE_QUERY } from "../src/viewer/comments/surfaces";
 import { PICTURE_ONLY, usePublisherStage } from "../src/viewer/PublisherLine";
-import { BETWEEN } from "../src/viewer/TitleBar";
-import { arts, installHarness, mount, server } from "./harness";
+import { BETWEEN, TitleBar } from "../src/viewer/TitleBar";
+import { arts, installHarness, lastClient, server, wrapper } from "./harness";
 
 // jsdom has no layout: TitleBar's useBarStage measures text ranges via Range.getBoundingClientRect.
 Range.prototype.getBoundingClientRect ??= (() =>
@@ -105,13 +112,39 @@ function serveLongTitleArtifact({ editable }: { editable: boolean }) {
   return enriched;
 }
 
+function renderTitleBar(artifact: ReturnType<typeof serveLongTitleArtifact>) {
+  lastClient.setQueryData(qk.me, {
+    ...fixtures.me,
+    flags: { ...DEFAULT_RUNTIME_FLAGS },
+  });
+  const root = createRootRoute({
+    component: () => (
+      <TitleBar
+        artifact={artifact}
+        version={artifact.currentVersion}
+        explicitVersion={false}
+        authed
+        onShare={vi.fn()}
+        onPrint={vi.fn()}
+        versionsOpen={false}
+        onVersions={vi.fn()}
+      />
+    ),
+  });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />, { wrapper });
+}
+
 describe("TitleBar desktop single-row truncation & tooltip (#4268)", () => {
   for (const width of [1280, 1024] as const) {
     it(`keeps single-row flex-nowrap layout with shrinking left and flex-none right at ${width}px, and shows full-title tooltip for editable title`, async () => {
       mockViewportWidth(width);
       const artifact = serveLongTitleArtifact({ editable: true });
 
-      mount(viewerPath(artifact.id));
+      renderTitleBar(artifact);
       const heading = await screen.findByRole("heading", {
         level: 1,
         name: LONG_TITLE,
@@ -172,7 +205,7 @@ describe("TitleBar desktop single-row truncation & tooltip (#4268)", () => {
       mockViewportWidth(width);
       const artifact = serveLongTitleArtifact({ editable: false });
 
-      mount(viewerPath(artifact.id));
+      renderTitleBar(artifact);
       const heading = await screen.findByRole("heading", {
         level: 1,
         name: LONG_TITLE,
@@ -198,7 +231,7 @@ describe("TitleBar desktop single-row truncation & tooltip (#4268)", () => {
       mockViewportWidth(width);
       const artifact = serveLongTitleArtifact({ editable: true });
 
-      mount(viewerPath(artifact.id));
+      renderTitleBar(artifact);
       await screen.findByRole("heading", { level: 1, name: LONG_TITLE });
 
       // Escape returns focus to the title button without opening the tooltip.
@@ -255,7 +288,7 @@ describe("TitleBar desktop single-row truncation & tooltip (#4268)", () => {
     mockViewportWidth(390);
     const artifact = serveLongTitleArtifact({ editable: true });
 
-    mount(viewerPath(artifact.id));
+    renderTitleBar(artifact);
     await screen.findByRole("heading", { level: 1, name: LONG_TITLE });
 
     const titleBar = document.querySelector(".oa-vt") as HTMLElement;

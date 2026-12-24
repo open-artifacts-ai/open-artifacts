@@ -391,7 +391,7 @@ test.describe("Knowledge Graph Slice 2 UI (#5718)", () => {
   }) => {
     await installKnowledgeGraphMocks(page);
     await page.setViewportSize({ width: 1280, height: 844 });
-    await page.goto("/?flags=viewer.top_nav_v2");
+    await page.goto("/");
     await page.getByRole("link", { name: "Landing page" }).first().click();
     await page.waitForURL(/\/a\//);
     await expect(page.locator("[data-connections-btn]")).toHaveCount(0);
@@ -399,7 +399,7 @@ test.describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     expect(hits1.backlinks).toBe(0);
     expect(hits1.entities).toBe(0);
 
-    await page.goto("/entities/ent_finqore?flags=viewer.top_nav_v2");
+    await page.goto("/entities/ent_finqore");
     await expect(page.getByText(/not found/i)).toBeVisible();
     const hits2 = await getHits(page);
     expect(hits2.timeline).toBe(0);
@@ -411,9 +411,7 @@ test.describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     await installKnowledgeGraphMocks(page, { withSuggestions: true });
     await page.setViewportSize({ width: 1280, height: 844 });
     await page.emulateMedia({ colorScheme: "light" });
-    await page.goto(
-      "/a/Cd5fGhJkLm6nPqRs?flags=knowledge.graph,viewer.top_nav_v2",
-    );
+    await page.goto("/a/Cd5fGhJkLm6nPqRs?flags=knowledge.graph");
 
     await page.locator("[data-connections-btn]").click();
     const panel = page.locator("[data-connections-panel]");
@@ -451,9 +449,7 @@ test.describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     await installKnowledgeGraphMocks(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.goto(
-      "/a/Cd5fGhJkLm6nPqRs?flags=knowledge.graph,viewer.top_nav_v2",
-    );
+    await page.goto("/a/Cd5fGhJkLm6nPqRs?flags=knowledge.graph");
 
     await page.locator("[data-connections-btn]").click();
     const panel = page.locator("[data-connections-panel]");

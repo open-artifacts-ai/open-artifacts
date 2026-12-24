@@ -1,5 +1,11 @@
 import { R } from "@oa/shared";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it, vi } from "vitest";
 import { accessLabel, canPublishTo } from "../src/auth/permissions";
@@ -53,6 +59,17 @@ const handler = (a: object) =>
   );
 const serve = (a: object) => server.use(handler(a));
 
+const findDesktopHeading = async (name: string) => {
+  const bar2 = await waitFor(() => {
+    const el = document.querySelector(
+      "[data-topnav-bar2]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  return within(bar2).findByRole("heading", { name });
+};
+
 it("viewer sees no edit affordance but keeps data writes", async () => {
   serve({
     access: "viewer",
@@ -60,10 +77,23 @@ it("viewer sees no edit affordance but keeps data writes", async () => {
     capabilities: { db: true, viewer: false, storage: false },
   });
   mount(`/a/${arts[0].id}`);
-  await screen.findByRole("heading", { name: arts[0].title });
-  for (const name of ["Rename", "Restore", "Delete", "Share", "Move"])
+  await findDesktopHeading(arts[0].title);
+  for (const name of ["Rename", "Restore", "Delete", "Move"])
     expect(screen.queryByRole("button", { name })).toBeNull();
   expect(document.querySelector("[data-rename-title]")).toBeNull();
+  // Under TopNavV2, a signed-in non-guest viewer sees only the copy-link Share popover.
+  const share = screen.getByRole("button", { name: "Share" });
+  expect(share).toBeEnabled();
+  fireEvent.click(share);
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(
+    within(dialog).getByRole("button", { name: "Copy link" }),
+  ).toBeEnabled();
+  expect(
+    within(dialog).queryByRole("button", { name: /^Manage access,/ }),
+  ).toBeNull();
+  expect(within(dialog).queryByText("Add people")).toBeNull();
+  expect(within(dialog).queryByLabelText("Email")).toBeNull();
 });
 
 const guestCan = { ...none, dataWrite: false };
@@ -73,10 +103,16 @@ it("hosted guest on a live-data artifact sees the chip, a tooltip on focus, no b
   mountHosted(`/a/${arts[0].id}`, true, undefined, [
     handler({ access: "viewer", can: guestCan, capabilities: live }),
   ]);
-  const chip = await screen.findByText("Viewer");
-  expect(chip).toBeVisible();
-  expect(chip).toHaveAttribute("tabindex", "0");
-  act(() => chip.focus());
+  const cue = await waitFor(() => {
+    const el = document.querySelector(
+      "[data-view-only-cue]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  expect(cue).toBeVisible();
+  expect(cue.tagName).toBe("BUTTON");
+  act(() => cue.focus());
   expect(
     (
       await screen.findAllByText(
@@ -84,15 +120,33 @@ it("hosted guest on a live-data artifact sees the chip, a tooltip on focus, no b
       )
     )[0],
   ).toBeInTheDocument();
-  for (const name of ["Rename", "Share", "Delete"])
+  // Touch/click toggles tooltip open as well.
+  fireEvent.blur(cue);
+  fireEvent.click(cue);
+  expect(
+    (
+      await screen.findAllByText(
+        "You can view this, but you can't change its data.",
+      )
+    )[0],
+  ).toBeInTheDocument();
+  for (const name of ["Rename", "Delete"])
     expect(screen.queryByRole("button", { name })).toBeNull();
+  // Under TopNavV2, non-guest viewers see only the copy-link Share popover.
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(
+    within(dialog).getByRole("button", { name: "Copy link" }),
+  ).toBeEnabled();
+  expect(within(dialog).queryByText("Add people")).toBeNull();
 });
 
 it("employee + db: a hosted employee viewer (dataWrite true) gets no chip", async () => {
   mountHosted(`/a/${arts[0].id}`, true, undefined, [
     handler({ access: "viewer", can: none, capabilities: live }),
   ]);
-  await screen.findByRole("heading", { name: arts[0].title });
+  await findDesktopHeading(arts[0].title);
+  expect(document.querySelector("[data-view-only-cue]")).toBeNull();
   expect(screen.queryByText("View only")).toBeNull();
 });
 
@@ -111,9 +165,21 @@ it("contractor + db: a restricted member on a live-data artifact gets the chip",
     }),
     [handler({ access: "viewer", can: guestCan, capabilities: live })],
   );
-  expect(await screen.findByText("Viewer")).toBeVisible();
-  for (const name of ["Rename", "Share", "Delete"])
+  await findDesktopHeading(arts[0].title);
+  expect(document.querySelector("[data-view-only-cue]")).not.toBeNull();
+  for (const name of ["Rename", "Delete"])
     expect(screen.queryByRole("button", { name })).toBeNull();
+  // Non-guest restricted member gets copy-only Share showing their role and data note.
+  const share = screen.getByRole("button", { name: "Share" });
+  fireEvent.click(share);
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(within(dialog).getByText("Your access · Viewer")).toBeVisible();
+  expect(
+    within(dialog).getByText(
+      "You can view this, but you can't change its data.",
+    ),
+  ).toBeVisible();
+  expect(within(dialog).queryByText("Add people")).toBeNull();
 });
 
 it("hosted guest on an artifact without live data gets no chip", async () => {
@@ -124,12 +190,13 @@ it("hosted guest on an artifact without live data gets no chip", async () => {
       capabilities: { db: false, viewer: false, storage: false },
     }),
   ]);
-  await screen.findByRole("heading", { name: arts[0].title });
+  await findDesktopHeading(arts[0].title);
+  expect(document.querySelector("[data-view-only-cue]")).toBeNull();
   expect(screen.queryByText("View only")).toBeNull();
 });
 
-// Review item 28: the chip follows can.dataWrite on every install, so a
-// viewer of an editors-only artifact sees "View only" instead of failing writes.
+// Review item 28: the cue follows can.dataWrite on every install, so a
+// viewer of an editors-only artifact sees the data note instead of failing writes.
 it("self-hosted viewer of an editors-only live artifact sees one label, Viewer (#2932)", async () => {
   serve({
     access: "viewer",
@@ -139,7 +206,16 @@ it("self-hosted viewer of an editors-only live artifact sees one label, Viewer (
     dataWriters: "editors",
   });
   mount(`/a/${arts[0].id}`);
-  expect(await screen.findByText("Viewer")).toBeVisible();
+  await findDesktopHeading(arts[0].title);
+  expect(document.querySelector("[data-view-only-cue]")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(within(dialog).getByText("Your access · Viewer")).toBeVisible();
+  expect(
+    within(dialog).getByText(
+      "You can view this, but you can't change its data.",
+    ),
+  ).toBeVisible();
 });
 
 it("self-hosted viewer of a viewers-writable live artifact gets no chip", async () => {
@@ -151,7 +227,8 @@ it("self-hosted viewer of a viewers-writable live artifact gets no chip", async 
     dataWriters: "viewers",
   });
   mount(`/a/${arts[0].id}`);
-  await screen.findByRole("heading", { name: arts[0].title });
+  await findDesktopHeading(arts[0].title);
+  expect(document.querySelector("[data-view-only-cue]")).toBeNull();
   expect(screen.queryByText("View only")).toBeNull();
 });
 
@@ -164,7 +241,16 @@ it("hosted viewer whose can says no data writes (editors-only) sees one label, V
       dataWriters: "editors",
     }),
   ]);
-  expect(await screen.findByText("Viewer")).toBeVisible();
+  await findDesktopHeading(arts[0].title);
+  expect(document.querySelector("[data-view-only-cue]")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(within(dialog).getByText("Your access · Viewer")).toBeVisible();
+  expect(
+    within(dialog).getByText(
+      "You can view this, but you can't change its data.",
+    ),
+  ).toBeVisible();
 });
 
 it("self-hosted viewer share (no can, no space): names the access, no chip (#2932)", async () => {
@@ -175,10 +261,13 @@ it("self-hosted viewer share (no can, no space): names the access, no chip (#293
     capabilities: { db: true, viewer: false, storage: true },
   });
   mount(`/a/${arts[0].id}`);
-  await screen.findByRole("heading", { name: arts[0].title });
-  // #2932: a page shared with you names your access, even off a space.
-  expect(await screen.findByText("Viewer")).toBeVisible();
+  await findDesktopHeading(arts[0].title);
+  // #2932: a page shared with you names your access in Share, even off a space.
+  expect(document.querySelector("[data-view-only-cue]")).toBeNull();
   expect(screen.queryByText("View only")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(within(dialog).getByText("Your access · Viewer")).toBeVisible();
 });
 
 it("a space manager gets Share and Delete, is labelled Manager, never Owner", async () => {
@@ -193,13 +282,18 @@ it("a space manager gets Share and Delete, is labelled Manager, never Owner", as
     },
   });
   mount(`/a/${arts[0].id}`);
-  expect(await screen.findByRole("button", { name: "Share" })).toBeVisible();
+  const share = await screen.findByRole("button", { name: "Share" });
+  expect(share).toBeVisible();
   // Radix opens the menu on keydown, not a synthetic click.
   fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), {
     key: "Enter",
   });
   expect(screen.getByRole("menuitem", { name: "Delete" })).toBeVisible();
-  expect(screen.getByText("Manager")).toBeVisible();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.click(share);
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(within(dialog).getByText("Your access · Manager")).toBeVisible();
   expect(screen.queryByText(/you own this/i)).toBeNull();
 });
 
@@ -275,7 +369,10 @@ it("404 on rename toasts the server message and keeps the title", async () => {
   fireEvent.change(box, { target: { value: "New" } });
   fireEvent.keyDown(box, { key: "Enter" });
   await findVisibleToast("Not found");
-  expect(screen.getByRole("heading", { name: arts[0].title })).toBeVisible();
+  const bar2 = document.querySelector("[data-topnav-bar2]") as HTMLElement;
+  expect(
+    within(bar2).getByRole("heading", { name: arts[0].title }),
+  ).toBeVisible();
 });
 
 it("canPublishTo", () => {
@@ -309,11 +406,16 @@ it("in a space, a viewer who can't write data sees one label: Viewer, with the d
       space: eng,
     }),
   ]);
-  const chip = await screen.findByText("Viewer");
-  expect(chip).toHaveAttribute("tabindex", "0");
+  const cue = await waitFor(() => {
+    const el = document.querySelector(
+      "[data-view-only-cue]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
   expect(screen.queryByText("View only")).toBeNull();
-  expect(document.querySelectorAll("[data-access-label]")).toHaveLength(1);
-  act(() => chip.focus());
+  expect(document.querySelectorAll("[data-access-label]")).toHaveLength(0);
+  act(() => cue.focus());
   expect(
     (
       await screen.findAllByText(
@@ -321,4 +423,79 @@ it("in a space, a viewer who can't write data sees one label: Viewer, with the d
       )
     )[0],
   ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(within(dialog).getByText("Your access · Viewer")).toBeVisible();
+  expect(
+    within(dialog).getByText(
+      "You can view this, but you can't change its data.",
+    ),
+  ).toBeVisible();
+});
+
+it("mobile TopNavV2 exposes the view-only cue on its icon-only visibility badge with tap and dismiss", async () => {
+  mountHosted(`/a/${arts[0].id}`, true, undefined, [
+    handler({
+      access: "viewer",
+      can: guestCan,
+      capabilities: live,
+      space: eng,
+    }),
+  ]);
+  const mobileBar = await waitFor(() => {
+    const el = document.querySelector(
+      "[data-topnav-mobile]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  const mobileCue = await waitFor(() => {
+    const el = mobileBar.querySelector(
+      "[data-view-only-cue]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  expect(mobileCue.tagName).toBe("BUTTON");
+  expect(mobileCue).toBeVisible();
+  // Icon-only geometry on mobile: label stays sr-only, preserving accessible name.
+  expect(mobileCue).toHaveAccessibleName("Restricted");
+  expect(mobileCue.querySelector(".sr-only")?.textContent).toBe("Restricted");
+  const visibleClone = mobileCue.cloneNode(true) as HTMLElement;
+  for (const el of visibleClone.querySelectorAll(".sr-only")) el.remove();
+  expect(visibleClone.textContent?.trim() ?? "").toBe("");
+  fireEvent.click(mobileCue);
+  expect(
+    (
+      await screen.findAllByText(
+        "You can view this, but you can't change its data.",
+      )
+    )[0],
+  ).toBeInTheDocument();
+  // Tap again dismisses the tooltip.
+  fireEvent.click(mobileCue);
+  await waitFor(() =>
+    expect(
+      screen.queryAllByText(
+        "You can view this, but you can't change its data.",
+      ),
+    ).toHaveLength(0),
+  );
+  // Tap open, then blur dismisses.
+  fireEvent.click(mobileCue);
+  expect(
+    (
+      await screen.findAllByText(
+        "You can view this, but you can't change its data.",
+      )
+    )[0],
+  ).toBeInTheDocument();
+  fireEvent.blur(mobileCue);
+  await waitFor(() =>
+    expect(
+      screen.queryAllByText(
+        "You can view this, but you can't change its data.",
+      ),
+    ).toHaveLength(0),
+  );
 });

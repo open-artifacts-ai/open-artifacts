@@ -74,7 +74,7 @@ function makeQueryClient() {
     needsDisplayName: false,
     commentEmail: true,
     nameHiddenAs: null,
-    flags: { [HOSTED_AI_FLAG]: true, "viewer.top_nav_v2": true },
+    flags: { [HOSTED_AI_FLAG]: true },
     inbox: { needsYou: 0, unreadUpdates: 0, openDecisions: 0 },
     auth: {
       method: "access",

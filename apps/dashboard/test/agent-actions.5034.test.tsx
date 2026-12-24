@@ -551,98 +551,86 @@ describe("actor-scoped run receipts", () => {
 describe.each([false, true])(
   "Agent actions Share and host, hosted=%s",
   (hosted) => {
-    it.each([false, true])(
-      "shows the default-off owner opt-in and persists only agent, Share V2=%s",
-      async (v2) => {
-        const patch = calls("PATCH");
-        const saved = {
-          ...art,
-          capabilities: { ...art.capabilities, agent: false },
-        };
-        server.use(
-          http.get(`*${R.me}`, () =>
-            HttpResponse.json({
-              ...fixtures.me,
-              instance: { ...fixtures.me.instance, hosted },
-              flags: {
-                ...fixtures.me.flags,
-                [AGENT_ACTIONS_FLAG]: true,
-                "share.panel_v2": v2,
-              },
-            }),
-          ),
-          http.get(`*${R.artifact(art.id)}`, () => HttpResponse.json(saved)),
-          http.patch(`*${R.artifact(art.id)}`, () => HttpResponse.json(art)),
-          http.get(`*${R.agentActions(art.id)}`, () =>
-            HttpResponse.json({ status: ready, runs: [] }),
-          ),
-        );
-        mount(`${viewerPath(art.id)}?panel=open&tab=share`);
-        if (v2)
-          fireEvent.click(
-            await screen.findByRole("button", {
-              name: /Interactive page permissions/,
-            }),
-          );
-        const toggle = await screen.findByRole(v2 ? "switch" : "checkbox", {
-          name: "Agent actions",
-        });
-        expect(toggle).not.toBeChecked();
-        expect(
-          screen.getByText(/You review each request before you send it/),
-        ).toBeVisible();
-        await waitFor(() => expect(frame?.agentActionsEnabled?.()).toBe(false));
-        fireEvent.click(toggle);
-        await waitFor(() =>
-          expect(patch[0]?.body).toEqual({ capabilities: { agent: true } }),
-        );
-        expect(toggle).toBeChecked();
-        await waitFor(() => expect(frame?.agentActionsEnabled?.()).toBe(true));
-      },
-    );
-    it.each([false, true])(
-      "withholds the host and permission even for opted-in HTML with the flag off, Share V2=%s",
-      async (v2) => {
-        const reads = calls("GET");
-        server.use(
-          http.get(`*${R.me}`, () =>
-            HttpResponse.json({
-              ...fixtures.me,
-              instance: { ...fixtures.me.instance, hosted },
-              flags: {
-                ...fixtures.me.flags,
-                [AGENT_ACTIONS_FLAG]: false,
-                "share.panel_v2": v2,
-              },
-            }),
-          ),
-          http.get(`*${R.artifact(art.id)}`, () => HttpResponse.json(art)),
-        );
-        mount(`${viewerPath(art.id)}?panel=open&tab=share`);
-        if (v2)
-          fireEvent.click(
-            await screen.findByRole("button", {
-              name: /Interactive page permissions/,
-            }),
-          );
-        await screen.findByText(v2 ? "Shared page data" : "Database");
-        expect(screen.queryByText("Agent actions")).toBeNull();
-        await waitFor(() => expect(frame?.agentActionsEnabled?.()).toBe(false));
-        expect(await frame?.onAgentStatus?.()).toEqual({
-          available: false,
-          state: "unavailable",
-        });
-        expect(await frame?.onAgentRecent?.()).toEqual([]);
-        await expect(
-          frame?.onAgentRequest?.(proposal, new AbortController().signal),
-        ).rejects.toMatchObject({ code: "capability_denied" });
-        expect(
-          document.querySelector(".oa-action-sheet,.oa-action-pill"),
-        ).toBeNull();
-        expect(reads.some((r) => r.path === R.agentActions(art.id))).toBe(
-          false,
-        );
-      },
-    );
+    it("shows the default-off owner opt-in and persists only agent", async () => {
+      const patch = calls("PATCH");
+      const saved = {
+        ...art,
+        capabilities: { ...art.capabilities, agent: false },
+      };
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            instance: { ...fixtures.me.instance, hosted },
+            flags: {
+              ...fixtures.me.flags,
+              [AGENT_ACTIONS_FLAG]: true,
+            },
+          }),
+        ),
+        http.get(`*${R.artifact(art.id)}`, () => HttpResponse.json(saved)),
+        http.patch(`*${R.artifact(art.id)}`, () => HttpResponse.json(art)),
+        http.get(`*${R.agentActions(art.id)}`, () =>
+          HttpResponse.json({ status: ready, runs: [] }),
+        ),
+      );
+      mount(`${viewerPath(art.id)}?panel=open&tab=share`);
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: /Interactive page permissions/,
+        }),
+      );
+      const toggle = await screen.findByRole("switch", {
+        name: "Agent actions",
+      });
+      expect(toggle).not.toBeChecked();
+      expect(
+        screen.getByText(/You review each request before you send it/),
+      ).toBeVisible();
+      await waitFor(() => expect(frame?.agentActionsEnabled?.()).toBe(false));
+      fireEvent.click(toggle);
+      await waitFor(() =>
+        expect(patch[0]?.body).toEqual({ capabilities: { agent: true } }),
+      );
+      expect(toggle).toBeChecked();
+      await waitFor(() => expect(frame?.agentActionsEnabled?.()).toBe(true));
+    });
+    it("withholds the host and permission even for opted-in HTML with the flag off", async () => {
+      const reads = calls("GET");
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            instance: { ...fixtures.me.instance, hosted },
+            flags: {
+              ...fixtures.me.flags,
+              [AGENT_ACTIONS_FLAG]: false,
+            },
+          }),
+        ),
+        http.get(`*${R.artifact(art.id)}`, () => HttpResponse.json(art)),
+      );
+      mount(`${viewerPath(art.id)}?panel=open&tab=share`);
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: /Interactive page permissions/,
+        }),
+      );
+      await screen.findByText("Shared page data");
+      expect(screen.queryByText("Agent actions")).toBeNull();
+      await waitFor(() => expect(frame?.agentActionsEnabled?.()).toBe(false));
+      expect(await frame?.onAgentStatus?.()).toEqual({
+        available: false,
+        state: "unavailable",
+      });
+      expect(await frame?.onAgentRecent?.()).toEqual([]);
+      await expect(
+        frame?.onAgentRequest?.(proposal, new AbortController().signal),
+      ).rejects.toMatchObject({ code: "capability_denied" });
+      expect(
+        document.querySelector(".oa-action-sheet,.oa-action-pill"),
+      ).toBeNull();
+      expect(reads.some((r) => r.path === R.agentActions(art.id))).toBe(false);
+    });
   },
 );

@@ -42,6 +42,7 @@ async function axe(page: Page) {
 
 const open = async (page: Page) => {
   await page.goto(`/a/${LANDING}?hosted=1&panel=open&tab=share`);
+  await page.getByRole("button", { name: /Manage access/ }).click();
   await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible();
 };
 const inviteRole = (page: Page) =>
@@ -93,7 +94,7 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       const put = page.waitForRequest(
         (r: Request) => r.method() === "PUT" && r.url().endsWith("/shares"),
       );
-      await page.getByRole("button", { name: "Add" }).click();
+      await page.getByRole("button", { name: "Add", exact: true }).click();
       expect((await put).postDataJSON()).toEqual({
         email: "sam@gmail.com",
         role: "editor",

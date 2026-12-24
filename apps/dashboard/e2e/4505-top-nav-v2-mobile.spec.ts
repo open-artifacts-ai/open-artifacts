@@ -1,14 +1,12 @@
-// #4505: under viewer.top_nav_v2 the 390px bar keeps every core control and
+// #4505: under TopNavV2 the 390px bar keeps every core control and
 // never overflows sideways. Comments is always a direct button; Edit, Full
 // screen and Version history live in the ••• menu. No sleeps: locators only.
 import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page, owned by the mock user
 
-const url = (o: { asks: boolean }) => {
-  const flags = "viewer.top_nav_v2";
-  return `/a/${ID}?mock=foryou&${o.asks ? "deciders=1" : "foryou=calm"}&flags=${flags}`;
-};
+const url = (o: { asks: boolean }) =>
+  `/a/${ID}?mock=foryou&${o.asks ? "deciders=1" : "foryou=calm"}`;
 
 async function expectNoOverflow(page: Page) {
   const m = await page.evaluate(() => {
@@ -143,8 +141,8 @@ test("390px bar pads the status-bar inset once, and 0px where there is none", as
   expect(await measure()).toMatchObject({ bare: 0, top: 0 });
 });
 
-// #4505: signed-out viewers never get the v2 bar (useFlag fails closed on a 401,
-// #4323), so at 390px they see the flag-off bar: Full screen and Log in in the
+// #4505: signed-out viewers never get the v2 bar (useKnownViewer is false on
+// a 401), so at 390px they see the classic bar: Full screen and Log in in the
 // bar, nothing clipped. TopNavV2's own signed-out ••• menu is covered in vitest.
 for (const theme of ["light", "dark"] as const) {
   test(`390px signed out: Full screen and Log in reachable, no overflow, ${theme}`, async ({
@@ -152,9 +150,7 @@ for (const theme of ["light", "dark"] as const) {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: theme });
-    await page.goto(
-      "/a/Fg8jKmNpQr9sTuVw?mock=signed-out&flags=viewer.top_nav_v2",
-    );
+    await page.goto("/a/Fg8jKmNpQr9sTuVw?mock=signed-out");
     const bar = page.locator(".oa-vt");
     await expect(bar.getByRole("link", { name: "Full screen" })).toBeVisible();
     await expect(bar.getByRole("link", { name: "Log in" })).toBeVisible();
@@ -200,4 +196,64 @@ test.describe("compact touch controls (#5337)", () => {
       }
     });
   }
+});
+
+test.describe("390px touch view-only cue", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("tap opens and keeps the view-only tooltip open after settling, then dismisses on second tap, outside tap, and Escape", async ({
+    page,
+  }) => {
+    const settle = () =>
+      page.waitForFunction(() =>
+        document
+          .getAnimations()
+          .every(
+            (a) =>
+              a.playState !== "running" ||
+              a.effect?.getComputedTiming().iterations === Infinity,
+          ),
+      );
+
+    await page.goto(`/a/${ID}?hosted=1&mock=contractor-live`);
+    const mobileBar = page.locator("[data-topnav-mobile]");
+    const cue = mobileBar.locator("[data-view-only-cue]");
+    const tooltip = page.getByRole("tooltip", {
+      name: "You can view this, but you can't change its data.",
+    });
+
+    await expect(cue).toBeVisible();
+    await expect(cue).toHaveAccessibleName("Restricted");
+    await settle();
+
+    // First tap opens and stays open after animation settlement.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", /open/);
+    await expect(tooltip).toBeVisible();
+
+    // Second tap dismisses.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", "closed");
+    await expect(tooltip).toHaveCount(0);
+
+    // Outside tap (on the header title, outside the badge) dismisses.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", /open/);
+    await mobileBar.locator("h1").tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", "closed");
+    await expect(tooltip).toHaveCount(0);
+
+    // Escape dismisses.
+    await cue.tap();
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", /open/);
+    await page.keyboard.press("Escape");
+    await settle();
+    await expect(cue).toHaveAttribute("data-state", "closed");
+    await expect(tooltip).toHaveCount(0);
+  });
 });

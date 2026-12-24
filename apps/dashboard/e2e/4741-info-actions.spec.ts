@@ -1,8 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const owner = "Cd5fGhJkLm6nPqRs";
-const info = (id: string) =>
-  `/a/${id}?panel=open&tab=details&flags=viewer.top_nav_v2`;
+const info = (id: string) => `/a/${id}?panel=open&tab=details`;
 
 for (const width of [1280, 390]) {
   const hosted = width === 390;

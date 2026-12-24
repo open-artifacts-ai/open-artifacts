@@ -265,7 +265,6 @@ function setupMock({
         },
         flags: {
           ...fixtures.me.flags,
-          "viewer.top_nav_v2": true,
           [KNOWLEDGE_GRAPH_FLAG]: flagOn,
         },
       }),
@@ -391,7 +390,6 @@ function setupMock({
     ),
     ...createHandlers({
       flags: {
-        "viewer.top_nav_v2": true,
         [KNOWLEDGE_GRAPH_FLAG]: flagOn,
       },
     }),

@@ -151,7 +151,7 @@ describe("in the Share panel, after saving", () => {
     ]);
     const box = await screen.findByLabelText("Email");
     fireEvent.change(box, { target: { value: "sam@partner.org" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     return screen.findByText(/Shared with sam@partner\.org/);
   };
 
@@ -173,7 +173,7 @@ describe("in the Share panel, after saving", () => {
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: "sam@partner.org" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     await screen.findByText(/Shared with sam@partner\.org/);
     expect(document.querySelector("[data-share-sent]")?.textContent).toMatch(
       /^We didn't email them\. Your share emails to people outside .+ are paused until 18 Nov, because some earlier ones bounced or were reported\. Copy the link and send it yourself\.$/,
@@ -199,7 +199,7 @@ describe("in the Share panel, after saving", () => {
     fireEvent.change(await screen.findByLabelText("Email"), {
       target: { value: "sam@partner.org" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     await screen.findByText(/Shared with sam@partner\.org/);
     expect(document.querySelector("[data-share-sent]")?.textContent).toMatch(
       /^We didn't email them: you've reached today's limit of 7 new people outside .+\. Copy the link and send it yourself\.$/,

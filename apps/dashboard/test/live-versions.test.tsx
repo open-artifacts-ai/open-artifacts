@@ -111,7 +111,9 @@ describe("live versions: the safe swap", () => {
     // Design (option C): a brief note, no Undo.
     expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Version: v3 · Current" }),
+      screen.getByRole("button", {
+        name: "Updated to v3, the latest version",
+      }),
     ).toBeTruthy();
     // About 3 s, then the chip is back to normal.
     await waitFor(
@@ -132,21 +134,21 @@ describe("live versions: the safe swap", () => {
     await publish();
     const view = await screen.findByRole(
       "button",
-      { name: "View version 3" },
+      { name: "New version" },
       LONG,
     );
-    expect(screen.getByText("v3 available")).toBeTruthy();
+    expect(screen.getByText("Version 2, not the latest")).toBeTruthy();
     expect(frames()).toEqual([first]);
-    expect(screen.getAllByTestId("versions-dot").length).toBeGreaterThan(0);
+    expect(document.querySelector(".vdot")).not.toBeNull();
     expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe(
-      "Version 3 is available. View is in the title bar.",
+      "Version 3 is available. New version is in the title bar.",
     );
     fireEvent.click(view);
     const next = await frame(first);
     fireEvent.load(next);
     await waitFor(() => expect(frames()).toEqual([next]));
-    expect(screen.queryByRole("button", { name: /View version/ })).toBeNull();
-    expect(screen.queryByTestId("versions-dot")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New version" })).toBeNull();
+    expect(document.querySelector(".vdot")).toBeNull();
   });
 
   it("an interacted message without the nonce is ignored (still swaps)", async () => {
@@ -170,7 +172,7 @@ describe("live versions: the safe swap", () => {
     await open(viewerPath(OWNED), OWNED, false);
     await publish();
     expect(
-      await screen.findByRole("button", { name: "View version 3" }, LONG),
+      await screen.findByRole("button", { name: "New version" }, LONG),
     ).toBeTruthy();
   });
 
@@ -223,7 +225,7 @@ describe("live versions: the safe swap", () => {
     });
     await publish();
     expect(
-      await screen.findByRole("button", { name: "View version 3" }, LONG),
+      await screen.findByRole("button", { name: "New version" }, LONG),
     ).toBeTruthy();
     expect(frames()).toEqual([first]);
   });
@@ -270,7 +272,7 @@ describe("live versions: the safe swap", () => {
     const next = await frame(first);
     fireEvent.load(next);
     expect(await screen.findByText("Updated to v3")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /View version/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New version" })).toBeNull();
   });
 
   it("focus inside the frame (window blur) does not block auto-swap (#5214)", async () => {
@@ -284,21 +286,16 @@ describe("live versions: the safe swap", () => {
     const next = await frame(first);
     fireEvent.load(next);
     expect(await screen.findByText("Updated to v3")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /View version/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New version" })).toBeNull();
   });
 
-  it("an explicit version never swaps or chips: the older-version banner says so", async () => {
+  it("an explicit version never swaps or chips: New version stays in the bar", async () => {
     const first = await open(viewerPath(OWNED, 1));
-    expect(screen.getByText(/an older version\./)).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Back to current" }),
-    ).toBeTruthy();
+    expect(screen.getByText("Version 1, not the latest")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New version" })).toBeTruthy();
     await publish();
-    expect(
-      screen.getByRole("button", { name: "Back to current" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New version" })).toBeTruthy();
     await settle(1_200);
-    expect(screen.queryByRole("button", { name: /View version/ })).toBeNull();
     expect(frames()).toEqual([first]);
   });
 
@@ -324,18 +321,34 @@ describe("live versions: the safe swap", () => {
     );
     mount(viewerPath(OWNED, 1));
     expect(
-      await screen.findByRole("button", { name: "Back to current" }),
+      await screen.findByRole("button", { name: "New version" }),
     ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Restore this version" }),
     ).toBeNull();
   });
 
-  it("older-version banner: Restore confirms, restores, and moves to the new version", async () => {
+  it("older version has no duplicate banner; Restore via Versions history confirms, restores, and moves to the new version", async () => {
     const posts = calls("POST");
     await open(viewerPath(OWNED, 1));
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "New version" })).toBeTruthy();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Restore this version" }),
+      screen.getByRole("button", { name: "Version 1, not the latest" }),
+    );
+    const versionsList = await screen.findByRole("list", { name: "Versions" });
+    expect(
+      within(versionsList).getByRole("button", { name: /^v2 · Latest,/ }),
+    ).toBeTruthy();
+    const v1Row = within(versionsList).getByRole("button", {
+      name: /^v1 · /,
+    });
+    fireEvent.click(
+      within(v1Row.closest("li") as HTMLElement).getByRole("button", {
+        name: "Restore",
+      }),
     );
     // Nothing is sent before the confirm.
     expect(posts).toHaveLength(0);
@@ -344,10 +357,13 @@ describe("live versions: the safe swap", () => {
     );
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]?.path).toMatch(/\/versions\/1\/restore$/);
-    // v3 is current: the viewer is there, so the older-version strip is gone.
+    // v3 is current: the viewer is there, so return-to-latest is gone.
     await waitFor(() =>
-      expect(screen.queryByText(/an older version\./)).toBeNull(),
+      expect(screen.queryByRole("button", { name: "New version" })).toBeNull(),
     );
+    expect(
+      screen.queryByRole("button", { name: "Version 1, not the latest" }),
+    ).toBeNull();
   });
 
   it("a hello ahead of the shown version catches up (missed while away)", async () => {
@@ -362,33 +378,32 @@ describe("live versions: the safe swap", () => {
     const first = await open(viewerPath(OWNED));
     post(first, "interacted");
     expect(
-      await screen.findByRole("button", { name: "View version 3" }, LONG),
+      await screen.findByRole("button", { name: "New version" }, LONG),
     ).toBeTruthy();
   });
 });
 
 describe("live versions: restore", () => {
-  it("held: vN restored as vM · View", async () => {
+  it("held: New version chip appears", async () => {
     const first = await open(viewerPath(OWNED));
     post(first, "interacted");
     await api("POST", R.restoreVersion(OWNED, 1));
     expect(
-      await screen.findByRole("button", { name: "View version 3" }, LONG),
+      await screen.findByRole("button", { name: "New version" }, LONG),
     ).toBeTruthy();
-    expect(screen.getByText("v1 restored as v3")).toBeTruthy();
+    expect(screen.getByText("Version 2, not the latest")).toBeTruthy();
   });
 
-  it("swapped: announced as Restored vN as vM; the picker reads vM · Current", async () => {
+  it("swapped: announced as Restored vN as vM; the picker reads Updated to v3", async () => {
     const first = await open(viewerPath(OWNED));
     await api("POST", R.restoreVersion(OWNED, 1));
     const next = await frame(first);
     fireEvent.load(next);
-    // Design: the note says "Restored v1" (no Undo); the announcement says more.
-    const pill = await screen.findAllByText("Restored v1");
-    expect(pill[0]?.closest(".oa-lchip")?.textContent).not.toContain("Undo");
-    expect(screen.queryByText("Updated", { exact: true })).toBeNull();
+    expect(await screen.findByText("Updated to v3")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Version: v3 · Current" }),
+      screen.getByRole("button", {
+        name: "Updated to v3, the latest version",
+      }),
     ).toBeTruthy();
     await waitFor(() =>
       expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe(
@@ -426,10 +441,9 @@ describe("live versions: gone", () => {
       "disabled",
       true,
     );
-    expect(screen.getByRole("button", { name: /^Version: v/ })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    expect(
+      screen.getByRole("button", { name: /^v\d+, the latest version$/ }),
+    ).toHaveProperty("disabled", true);
     expect(events.connections(OWNED)).toBe(0);
     // The bridge is gone: no welcome, and a data call goes nowhere.
     const replies = post(first, "hello");
@@ -617,7 +631,7 @@ describe("live versions: the socket", () => {
     const first = await open(viewerPath(OWNED));
     post(first, "interacted");
     await publish();
-    await screen.findByRole("button", { name: "View version 3" }, LONG);
+    await screen.findByRole("button", { name: "New version" }, LONG);
     expect(send).not.toHaveBeenCalled();
   });
 });
@@ -631,13 +645,17 @@ describe("live versions: other event frames", () => {
       await settle(100);
     });
     expect(frames()).toEqual([first]);
-    expect(screen.queryByTestId("versions-dot")).toBeNull();
-    expect(screen.queryByRole("button", { name: /View version/ })).toBeNull();
+    expect(document.querySelector(".vdot")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New version" })).toBeNull();
     expect(screen.queryByText(/available/)).toBeNull();
     // Control: a real new version on the same touched frame does show them.
     await publish();
     expect(
-      (await screen.findAllByTestId("versions-dot", {}, LONG)).length,
-    ).toBeGreaterThan(0);
+      await waitFor(() => {
+        const dot = document.querySelector(".vdot");
+        expect(dot).not.toBeNull();
+        return dot;
+      }, LONG),
+    ).not.toBeNull();
   });
 });

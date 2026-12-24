@@ -27,12 +27,15 @@ const SCRIPT = id("Parser script");
 const panel = (aid: string, v?: number) =>
   `${viewerPath(aid, v)}?panel=open&tab=versions`;
 
-const chip = () => screen.findByRole("button", { name: /^Version: v/ });
+const chip = () =>
+  screen.findByRole("button", {
+    name: /^(v\d+, the latest version|Version \d+, not the latest)$/,
+  });
 const list = () => screen.findByRole("list", { name: "Versions" });
 const rows = async () => within(await list()).getAllByRole("button");
 const row = async (v: number) =>
   within(await list()).getByRole("button", {
-    name: new RegExp(`^v${v}, `),
+    name: new RegExp(`^v${v} · `),
   });
 const searchBox = () =>
   screen.findByRole("searchbox", { name: "Search versions" });
@@ -43,7 +46,7 @@ describe("the version chip", () => {
   it("toggles the Versions panel and focuses search", async () => {
     const router = mount(viewerPath(OWNED));
     const c = await chip();
-    expect(c).toHaveTextContent("v2 · Current");
+    expect(c).toHaveTextContent("v2");
     expect(c).toHaveAttribute("aria-expanded", "false");
     c.focus();
     fireEvent.click(c);
@@ -66,6 +69,7 @@ describe("the version chip", () => {
 
   it("switches an open panel to Versions instead of closing it", async () => {
     const router = mount(`${viewerPath(OWNED)}?panel=open&tab=share`);
+    fireEvent.click(await screen.findByRole("button", { name: "Share" }));
     const c = await chip();
     expect(c).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(c);
@@ -77,16 +81,16 @@ describe("the version chip", () => {
     );
   });
 
-  it("says how old a pinned version is", async () => {
+  it("keeps the pinned chip compact (no age) and exposes the date in the Versions row label", async () => {
     mount(viewerPath(OWNED, 1));
-    // The chip exists before the version list arrives and says only "v1" until
-    // then: wait for the date, re-reading the chip each time.
+    const c = await chip();
+    expect(c).toHaveAccessibleName("Version 1, not the latest");
+    expect(c).toHaveTextContent(/^v1Version 1, not the latest$/);
+    expect(c.textContent).not.toMatch(/Jan 2/);
+    fireEvent.click(c);
     // The row rule: relative under a week, else "Jan 2" (plus a year if not this one).
-    await chip();
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: /^Version: v/ }),
-      ).toHaveTextContent(/^v1 · Jan 2(, 2026)?$/),
+    expect(await row(1)).toHaveAccessibleName(
+      /^v1 · Initial version,.+ · Jan 2(, 2026)?, January 2(, 2026)? at .+,Viewing$/,
     );
   });
 
@@ -99,14 +103,18 @@ describe("the version chip", () => {
 });
 
 describe("rows", () => {
-  it("are buttons named with version, date, message and author; Current first", async () => {
+  it("are buttons named with version, message, author, dates and status; Latest first", async () => {
     mount(panel(OWNED));
     const [first, second] = await rows();
     expect(first).toHaveAccessibleName(
-      /^v2, Current, .+, .+ at .+, Update 2, Claude Code$/,
+      /^v2 · Latest, Update 2,Claude Code · .+, .+ at .+,Viewing$/,
     );
+    expect(first).toHaveTextContent("Latest");
+    expect(first).not.toHaveTextContent("Current");
     expect(first).toHaveAttribute("aria-current", "true");
-    expect(second).toHaveAccessibleName(/^v1, .+, Initial version, /);
+    expect(second).toHaveAccessibleName(
+      /^v1 · Initial version,.+ · .+, .+ at .+,Open$/,
+    );
     expect(second).not.toHaveAttribute("aria-current");
   });
 
@@ -149,7 +157,7 @@ describe("rows", () => {
 
   it("arrow keys, Home and End move focus; one row is in the tab order", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     const all = await rows();
     expect(all.filter((b) => b.tabIndex === 0)).toHaveLength(1);
     fireEvent.keyDown(await searchBox(), { key: "ArrowDown" });
@@ -168,7 +176,7 @@ describe("rows", () => {
 describe("search", () => {
   it("filters loaded versions by message and counts matches politely", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("Update 1");
     // Loaded: 25 to 6; Update 10 to 19 match.
     const status = await screen.findByText("10 of 25 match");
@@ -182,7 +190,7 @@ describe("search", () => {
 
   it("matches the author or agent", async () => {
     mount(panel(OWNED));
-    await screen.findByText("Initial version");
+    await screen.findByText(/Initial version/);
     await type("nobody-by-that-name");
     expect(screen.queryByRole("list", { name: "Versions" })).toBeNull();
     await type(fixtures.versions[OWNED][0].agent?.name ?? "");
@@ -191,27 +199,27 @@ describe("search", () => {
 
   it("a loaded version number jumps to that version", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("v12");
     const all = await rows();
     expect(all).toHaveLength(1);
-    expect(all[0]).toHaveAccessibleName(/^v12, /);
+    expect(all[0]).toHaveAccessibleName(/^v12 · /);
     await type("12");
     expect(await rows()).toHaveLength(1);
   });
 
   it("an unloaded version number fetches just that version", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("v3");
-    expect(await screen.findByText("Update 3")).toBeVisible();
+    expect(await screen.findByText(/Update 3/)).toBeVisible();
     expect(seen.some((u) => u.searchParams.get("before") === "4")).toBe(true);
     expect(screen.getByText("Jumped to v3 (not loaded yet).")).toBeVisible();
   });
 
   it("nothing loaded matches: offers to search older versions", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     await type("Update 5");
     expect(
       screen.getByText('No loaded version mentions "Update 5".'),
@@ -220,7 +228,7 @@ describe("search", () => {
     fireEvent.click(
       screen.getByRole("button", { name: /^Search older versions/ }),
     );
-    expect(await screen.findByText("Update 5")).toBeVisible();
+    expect(await row(5)).toBeVisible();
     expect(seen.some((u) => u.searchParams.get("before") === "6")).toBe(true);
   });
 
@@ -249,9 +257,9 @@ describe("search", () => {
 describe("paging", () => {
   it("loads older versions when the end scrolls into view", async () => {
     mount(panel(SCRIPT));
-    await screen.findByText("Update 6");
+    await screen.findByText(/Update 6/);
     intersect();
-    expect(await screen.findByText("Update 5")).toBeVisible();
+    expect(await screen.findByText(/Update 5/)).toBeVisible();
     expect(seen.some((u) => u.searchParams.get("before") === "6")).toBe(true);
   });
 });
@@ -276,10 +284,9 @@ describe("versionDate", () => {
   });
 });
 
-// #2118 item 11: a face beside each author, as in comment threads. A linked
-// agent: its animal; an unlinked one: the dashed tile; a person: initials in a
-// circle; an outsider's agent (no face fields): plain text.
-describe("faces in the version list", () => {
+// Flat Versions rows omit author avatars (no PartyFace or AuthorFace) and
+// preserve the author name in the row text and accessible label.
+describe("faces in the flat version list", () => {
   const [v2, v1] = fixtures.versions[OWNED];
   const agent = v2.agent ?? { name: "Claude Code", version: null };
   const serve = (list: unknown[]) =>
@@ -290,7 +297,7 @@ describe("faces in the version list", () => {
     );
   const rowOf = async (v: number) => row(v);
 
-  it("linked agent: animal tile", async () => {
+  it("linked agent: no avatar on flat row, author preserved in label", async () => {
     serve([
       {
         ...v2,
@@ -304,28 +311,29 @@ describe("faces in the version list", () => {
     ]);
     mount(panel(OWNED));
     const r = await rowOf(2);
-    expect(
-      r.querySelector("[data-avatar='agent'][data-animal='fox']"),
-    ).not.toBeNull();
+    expect(r.querySelector("[data-avatar]")).toBeNull();
+    expect(r.querySelector("[data-animal]")).toBeNull();
+    expect(r).toHaveTextContent(agent.name);
+    expect(r).toHaveAccessibleName(new RegExp(agent.name));
   });
 
-  it("unlinked agent: the dashed generic tile", async () => {
+  it("unlinked agent: no avatar on flat row, author preserved in label", async () => {
     serve([{ ...v2, agent: { ...agent, linked: false } }]);
     mount(panel(OWNED));
     const r = await rowOf(2);
-    expect(
-      r.querySelector("[data-avatar='agent'][data-linked='false']"),
-    ).not.toBeNull();
+    expect(r.querySelector("[data-avatar]")).toBeNull();
     expect(r.querySelector("[data-animal]")).toBeNull();
+    expect(r).toHaveTextContent(agent.name);
+    expect(r).toHaveAccessibleName(new RegExp(agent.name));
   });
 
-  it("person: initials in a circle", async () => {
+  it("person: no avatar on flat row, author preserved in label", async () => {
     serve([{ ...v1, version: 1, agent: null }]);
     mount(panel(OWNED));
     const r = await rowOf(1);
-    const c = r.querySelector("[data-avatar='']");
-    expect(c).not.toBeNull();
-    expect(c?.textContent).toMatch(/^[A-Z?]{1,2}$/);
+    expect(r.querySelector("[data-avatar]")).toBeNull();
+    expect(r).toHaveTextContent(v1.createdBy.name ?? "");
+    expect(r).toHaveAccessibleName(new RegExp(v1.createdBy.name ?? ""));
   });
 
   it("outsider or older server: an agent with no fields is plain text", async () => {
@@ -336,5 +344,6 @@ describe("faces in the version list", () => {
     const r = await rowOf(2);
     expect(r.querySelector("[data-avatar]")).toBeNull();
     expect(r).toHaveTextContent("Leo's agent");
+    expect(r).toHaveAccessibleName(/Leo's agent/);
   });
 });

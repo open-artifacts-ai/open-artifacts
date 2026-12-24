@@ -197,7 +197,9 @@ test("Free resize waits for the accepted snapshot before immediate reparent", as
 
     const latest = await f.inspect();
     const versionControl = page.getByRole("button", {
-      name: new RegExp(`^Version: v${latest.version}.*Current`),
+      name: new RegExp(
+        `^(Updated to )?v${latest.version}, the latest version$`,
+      ),
     });
     await versionControl.click();
     await page
@@ -206,7 +208,8 @@ test("Free resize waits for the accepted snapshot before immediate reparent", as
       .click();
     await expect(parentInput).toHaveCount(0);
     await page
-      .getByRole("button", { name: "Back to current", exact: true })
+      .getByRole("list", { name: "Versions", exact: true })
+      .locator(`button[data-version="${latest.version}"]`)
       .click();
     await expect(versionControl).toBeVisible();
     await row(page, badge).click();

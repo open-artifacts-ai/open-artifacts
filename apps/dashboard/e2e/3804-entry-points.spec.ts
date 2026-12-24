@@ -47,24 +47,19 @@ for (const w of [1280, 720, 390])
   });
 
 for (const w of [1280, 720, 390])
-  test(`decided card in Decisions stays closed, picture enlarges, at ${w}`, async ({
+  test(`decided card under All stays closed, picture enlarges, at ${w}`, async ({
     page,
   }) => {
     await go(page, w, "pv=decider-decided");
     await openAsks(page);
     await page
-      .getByRole("tab", { name: /Decisions/ })
-      .first()
+      .getByRole("group", { name: "Filter comments" })
+      .getByRole("button", { name: /^All/ })
       .click();
-    // Decisions lists decided asks, and a decided ask is closed: its options stay
-    // disabled, a padding tap picks nothing, and the picture still opens full size.
-    await page
-      .locator("[data-decision]")
-      .filter({ hasText: HERO })
-      .getByRole("button")
-      .first()
-      .click();
-    const row = page.locator("[data-decision-thread]");
+    // A decided (answered, unresolved) ask stays under All and is closed: its
+    // options stay disabled, a padding tap picks nothing, and the picture opens full size.
+    const row = page.locator("[data-thread]").filter({ hasText: HERO });
+    await expect(row).toBeVisible();
     await row.getByRole("button", { name: "Show other options" }).click();
     const chosen = row.locator("[data-option-box]").first();
     const other = row.locator("[data-option-box]").nth(1);

@@ -1,11 +1,13 @@
 import type { CommentThread } from "@oa/shared";
 import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   configure,
   fireEvent,
   getConfig,
+  render,
   renderHook,
   screen,
   waitFor,
@@ -27,6 +29,11 @@ import {
   LIVE_TINT_MS,
   useLiveReplies,
 } from "../src/viewer/comments/liveReplies";
+import { CommentsColumn } from "../src/viewer/comments/surfaces";
+import {
+  CommentsProvider,
+  useCommentsController,
+} from "../src/viewer/comments/useComments";
 import { events, installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -79,9 +86,9 @@ const viewport = (reduced = false) => {
 };
 const col = async () => {
   const b = await screen.findByRole("button", { name: /^Comments/ });
-  if (!screen.queryByRole("complementary", { name: "Comments" }))
+  if (!screen.queryByRole("complementary", { name: "Side panel" }))
     fireEvent.click(b);
-  return screen.findByRole("complementary", { name: "Comments" });
+  return screen.findByRole("complementary", { name: "Side panel" });
 };
 
 const comment = (
@@ -569,13 +576,44 @@ describe("a live reply (#2179)", () => {
   });
 });
 
+function mountLegacyColumn() {
+  const found = fixtures.artifacts.find((a) => a.id === OWNED);
+  if (!found) throw new Error("missing artifact fixture");
+  const artifact = found;
+  function Harness() {
+    const api = useCommentsController({
+      artifact,
+      version: 1,
+      pinned: false,
+      authed: true,
+      getBridge: () => null,
+      openSurface: () => {},
+    });
+    return (
+      <CommentsProvider value={api}>
+        <CommentsColumn textFormat={false} />
+      </CommentsProvider>
+    );
+  }
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={qc}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+  return screen
+    .findByRole("complementary", { name: "Comments" })
+    .then((c) => ({ c, qc }));
+}
+
 describe("a scroller that appears after the first commit (#2179)", () => {
   it("is found within a few frames: it gets the header's scroll padding with no new commit", async () => {
     serve(() => [
       thread("t1", [comment("c1", "First"), comment("c2", "Second")]),
     ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
+    const { c } = await mountLegacyColumn();
     await within(c).findByText("Second");
     const head = c.querySelector("[data-comments-header]") as HTMLElement;
     vi.spyOn(head, "offsetHeight", "get").mockReturnValue(44);
@@ -617,8 +655,7 @@ describe("the panel header (#2179)", () => {
     serve(() => [
       thread("t1", [comment("c1", "First"), comment("c2", "Second")]),
     ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
+    const { c, qc } = await mountLegacyColumn();
     c.style.overflowY = "auto";
     await within(c).findByText("First");
     const head = c.querySelector("[data-comments-header]") as HTMLElement;
@@ -639,8 +676,8 @@ describe("the panel header (#2179)", () => {
         comment("c3", "Third"),
       ]),
     ]);
-    await arrive();
+    await act(() => qc.invalidateQueries());
     await within(c).findByText("Third");
-    expect(c.style.scrollPaddingTop).toBe("44px");
+    await waitFor(() => expect(c.style.scrollPaddingTop).toBe("44px"));
   });
 });

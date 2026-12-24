@@ -25,15 +25,14 @@ const axeRun = async (page: Page): Promise<string[]> => {
       );
   });
 };
-/** Opens the side panel on Details without a reload (a reload resets the mock). */
-const openDetails = async (page: Page, width: number) => {
-  if (width > 600)
-    await page.getByRole("button", { name: /^(Version: |v\d+, )/ }).click();
-  else {
-    await page.getByRole("button", { name: "More actions" }).click();
-    await page.getByRole("menuitem", { name: "Versions" }).click();
-  }
-  await page.getByRole("tab", { name: "Details" }).click();
+/** Opens the side panel on Info without a reload (a reload resets the mock). */
+const openDetails = async (page: Page) => {
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Properties" }).click();
+  await expect(page.getByRole("tab", { name: "Info" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 };
 const settle = (page: Page) =>
   page.waitForFunction(() =>
@@ -50,8 +49,8 @@ test.describe("1280 light", () => {
     await page.goto("/?hosted=1");
     await page.getByRole("link", { name: "Landing page" }).first().click();
     await page.waitForURL(/\/a\//);
-    await openDetails(page, width);
-    await page.getByRole("button", { name: "Move" }).click();
+    await openDetails(page);
+    await page.getByRole("button", { name: "Move", exact: true }).click();
     const d = page.getByRole("dialog", { name: 'Move "Landing page" to' });
     const group = d.getByRole("group", { name: "Shared folders" });
     await expect(group.getByText("Shared folders")).toBeVisible();
@@ -80,11 +79,11 @@ test.describe("1280 light", () => {
     expect(status).toBe(200);
     await page.getByRole("link", { name: "Q4 report" }).first().click();
     await page.waitForURL(/\/a\//);
-    await openDetails(page, width);
-    await page.getByRole("button", { name: "Move" }).click();
+    await openDetails(page);
+    await page.getByRole("button", { name: "Move", exact: true }).click();
     const d = page.getByRole("dialog", { name: 'Move "Q4 report" to' });
     await d.getByRole("radio", { name: /^Engineering/ }).check();
-    await d.getByRole("button", { name: "Move" }).click();
+    await d.getByRole("button", { name: "Move", exact: true }).click();
     const c = page.getByRole("alertdialog");
     await expect(c).toContainText(
       "Sharing by link is off in Engineering, so this link stops working",

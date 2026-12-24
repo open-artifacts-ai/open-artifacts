@@ -26,8 +26,9 @@ for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: 1100, height: 900 });
       await page.goto(`/a/${ID}?panel=open&tab=share${c.query}`);
+      await page.getByRole("button", { name: /Manage access/ }).click();
       await page.getByLabel("Email").fill("sam@partner.org");
-      await page.getByRole("button", { name: "Add" }).click();
+      await page.getByRole("button", { name: "Add", exact: true }).click();
       const notice = page
         .getByText(/Shared with sam@partner\.org/)
         .locator("xpath=..");

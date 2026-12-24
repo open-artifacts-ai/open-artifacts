@@ -2,7 +2,7 @@
 // responsively with a 180px floor, collapses secondary inline pills cleanly
 // across width < 768px (matching Tailwind v4 max-[768px]), and keeps
 // editing state in sync under React StrictMode for newly created docs.
-import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import {
   createMemoryHistory,
@@ -18,14 +18,7 @@ import { qk } from "../src/api/queries";
 import { PHONE_QUERY, WIDE_QUERY } from "../src/viewer/comments/surfaces";
 import { PICTURE_ONLY } from "../src/viewer/PublisherLine";
 import { BETWEEN, COMPACT_EDIT_QUERY, TitleBar } from "../src/viewer/TitleBar";
-import {
-  arts,
-  installHarness,
-  lastClient,
-  mount,
-  server,
-  wrapper,
-} from "./harness";
+import { arts, installHarness, lastClient, server, wrapper } from "./harness";
 
 // jsdom has no layout: TitleBar's useBarStage measures text ranges via Range.getBoundingClientRect.
 Range.prototype.getBoundingClientRect ??= (() =>
@@ -93,12 +86,40 @@ function serveEditableArtifactWithPills() {
   return { artifact: enriched, patched };
 }
 
+function renderTitleBar(
+  artifact: ReturnType<typeof serveEditableArtifactWithPills>["artifact"],
+) {
+  lastClient.setQueryData(qk.me, {
+    ...fixtures.me,
+    flags: { ...DEFAULT_RUNTIME_FLAGS },
+  });
+  const root = createRootRoute({
+    component: () => (
+      <TitleBar
+        artifact={artifact}
+        version={artifact.currentVersion}
+        explicitVersion={false}
+        authed
+        onShare={vi.fn()}
+        onPrint={vi.fn()}
+        versionsOpen={false}
+        onVersions={vi.fn()}
+      />
+    ),
+  });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />, { wrapper });
+}
+
 describe("TitleBar mobile inline title rename (#4250)", () => {
   it("removes truncate from <h1>, sizes <Input> responsively, and collapses/restores mobile pills on Escape, Enter, and blur", async () => {
     mockViewportWidth(390);
     const { artifact, patched } = serveEditableArtifactWithPills();
 
-    mount(viewerPath(artifact.id));
+    renderTitleBar(artifact);
     await waitFor(() =>
       expect(document.querySelector("[data-rename-title]")).not.toBeNull(),
     );
@@ -221,7 +242,7 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
       mockViewportWidth(width);
       const { artifact } = serveEditableArtifactWithPills();
 
-      mount(viewerPath(artifact.id));
+      renderTitleBar(artifact);
       await waitFor(() =>
         expect(document.querySelector("[data-rename-title]")).not.toBeNull(),
       );
@@ -263,7 +284,7 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
       mockViewportWidth(width);
       const { artifact } = serveEditableArtifactWithPills();
 
-      mount(viewerPath(artifact.id));
+      renderTitleBar(artifact);
       await waitFor(() =>
         expect(document.querySelector("[data-rename-title]")).not.toBeNull(),
       );

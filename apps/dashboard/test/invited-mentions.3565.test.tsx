@@ -307,9 +307,11 @@ describe("Composer end-to-end invited mention flow", () => {
   it("picks an unreadable invitee, shows accurate share-first note, and opens share options", async () => {
     mount(viewerPath(OWNED));
     const btn = await screen.findByRole("button", { name: /^Comments/ });
-    if (!screen.queryByRole("complementary", { name: "Comments" }))
+    if (!screen.queryByRole("complementary", { name: "Side panel" }))
       fireEvent.click(btn);
-    const col = await screen.findByRole("complementary", { name: "Comments" });
+    const col = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
     const box = await within(col).findByRole("textbox", {
       name: "Comment on the whole page",
     });
@@ -348,9 +350,11 @@ describe("Composer end-to-end invited mention flow", () => {
   it("picks a readable unnamed invitee, shows the invited note without Share it, and drops duplicate Will notify", async () => {
     mount(viewerPath(OWNED));
     const btn = await screen.findByRole("button", { name: /^Comments/ });
-    if (!screen.queryByRole("complementary", { name: "Comments" }))
+    if (!screen.queryByRole("complementary", { name: "Side panel" }))
       fireEvent.click(btn);
-    const col = await screen.findByRole("complementary", { name: "Comments" });
+    const col = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
     const box = await within(col).findByRole("textbox", {
       name: "Comment on the whole page",
     });

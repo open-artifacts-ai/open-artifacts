@@ -67,17 +67,21 @@ async function expectDetail(
 ) {
   await expect(page).toHaveURL(new RegExp(`/a/${id}(/v/1)?(\\?|$)`));
   await expect(
-    page.locator(".oa-vt").getByRole("heading", { level: 1, name: title }),
+    page
+      .locator("[data-topnav-bar2]")
+      .getByRole("heading", { level: 1, name: title }),
   ).toBeVisible();
   await expect(
     artifactFrame(page).getByRole("heading", { level: 1, name: heading }),
   ).toBeVisible();
-  // The version chip toggles the panel (#471).
-  const toggle = page.getByRole("button", { name: /^Version: v/ });
+  // The version chip toggles the version history panel (#471, TopNavV2).
+  const toggle = page.getByRole("button", {
+    name: /^v\d+, the latest version$/,
+  });
   await toggle.click();
   const panel = page.getByRole("complementary", { name: "Side panel" });
-  for (const name of ["Versions", "Share", "Details"])
-    await expect(panel.getByRole("tab", { name })).toBeVisible();
+  await expect(panel.getByText("Version history")).toBeVisible();
+  await expect(panel.getByRole("list", { name: "Versions" })).toBeVisible();
   await toggle.click();
   await expect(panel).toHaveCount(0);
 }
@@ -294,7 +298,7 @@ test("library → detail: card, thumbnail and deep links", {
   await expect(
     artifactFrame(page).getByRole("heading", { name: html.heading }),
   ).toBeVisible();
-  await expect(page.locator(".oa-vt")).toBeInViewport();
+  await expect(page.locator("[data-topnav-mobile]")).toBeInViewport();
   await expect(page.locator("iframe.oa-vframe")).toBeInViewport();
   const overflow = await page.evaluate(
     () =>

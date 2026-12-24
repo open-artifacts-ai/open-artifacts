@@ -111,7 +111,7 @@ test("the offer, once after the first comment, at 390 light", async ({
   // On a phone the comments are a sheet over the page: the offer sits
   // under the title bar, in view once the sheet closes.
   if (width === 390)
-    await page.getByRole("button", { name: "Close comments" }).click();
+    await page.getByRole("button", { name: "Close panel" }).click();
   const offer = page.getByRole("region", {
     name: "Pages like this, made by your own AI agent",
   });

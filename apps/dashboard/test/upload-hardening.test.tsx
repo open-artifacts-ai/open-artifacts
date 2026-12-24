@@ -284,7 +284,7 @@ describe("artifact detail", () => {
   it("has no upload-version control for an owner or an editor", async () => {
     for (const title of ["Landing page", "Shared draft"]) {
       mount(viewerPath(find(title)));
-      await screen.findByRole("button", { name: /^Version:/ });
+      await screen.findByRole("button", { name: /^v\d+, the latest version$/ });
       expect(screen.queryByText(/upload version/i)).toBeNull();
       expect(screen.queryByTestId("upload-files")).toBeNull();
       cleanup();

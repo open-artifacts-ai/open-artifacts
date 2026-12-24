@@ -190,7 +190,14 @@ export function trackViewportVar(): () => void {
       const vvTop = Math.max(0, window.visualViewport?.offsetTop ?? 0);
       const vvTopVal = `${vvTop}px`;
       // The toolbar's top: under the title bar while it shows, else the top.
-      const header = document.querySelector(".oa-vt");
+      const header =
+        [".oa-vt", "[data-topnav-mobile]", "[data-topnav-bar2]"]
+          .map((sel) => document.querySelector<HTMLElement>(sel))
+          .find((el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.height > 0 || r.bottom > 0;
+          }) ?? null;
       const barTopVal = `${toolbarTop(
         header?.getBoundingClientRect().bottom ?? 0,
         vvTop,
