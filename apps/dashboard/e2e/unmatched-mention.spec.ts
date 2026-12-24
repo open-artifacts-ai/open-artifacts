@@ -45,10 +45,8 @@ for (const width of [1280, 390])
       ).toHaveCount(0);
       await scope.getByRole("button", { name: "Comment", exact: true }).click();
       await expect(
-        scope
-          .getByRole("paragraph")
-          .filter({
-            hasText: "@OA Manager hello, and @Zed Ops what do you think?",
-          }),
+        scope.getByRole("paragraph").filter({
+          hasText: "@OA Manager hello, and @Zed Ops what do you think?",
+        }),
       ).toBeVisible();
     });

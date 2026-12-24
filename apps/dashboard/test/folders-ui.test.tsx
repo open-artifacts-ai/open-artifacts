@@ -41,6 +41,11 @@ installHarness();
 const openDropdown = (btn: HTMLElement) =>
   fireEvent.pointerDown(btn, { button: 0, pointerType: "mouse" });
 
+const expandShare = async () => {
+  const btn = await screen.findByRole("button", { name: /^Manage access,/ });
+  if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+};
+
 function enableFolders(
   opts: {
     hosted?: boolean;
@@ -328,9 +333,15 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
 
     it("shows inherited folder shares inline in artifact Share panel", async () => {
       enableFolders();
+      server.use(
+        http.get("*/auth/providers", () =>
+          HttpResponse.json({ mode: "direct", providers: [] }),
+        ),
+      );
       mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
-      await screen.findByRole("heading", { name: "People" });
-      await screen.findByText("from Q4 Launch");
+      await expandShare();
+      await screen.findByText("People with access");
+      await screen.findByText("via Q4 Launch");
     });
 
     it("shows trashed folders in Trash and restores them", async () => {
@@ -558,6 +569,9 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
 
       // Artifact Share panel error state when ?inherited=1 fails.
       server.use(
+        http.get("*/auth/providers", () =>
+          HttpResponse.json({ mode: "direct", providers: [] }),
+        ),
         http.get(`*${R.shares(arts[0]?.id ?? "")}`, ({ request }) => {
           const url = new URL(request.url);
           if (url.searchParams.get("inherited") === "1") {
@@ -570,6 +584,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         }),
       );
       mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
+      await expandShare();
       await screen.findByText(/Could not load folder access/i);
     });
 
@@ -1021,6 +1036,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       );
 
       mount(`/a/${artId}?panel=open&tab=share`);
+      await expandShare();
       await screen.findByText("art1@example.com");
       expect(artFirstAttempts).toBe(1);
       fireEvent.click(

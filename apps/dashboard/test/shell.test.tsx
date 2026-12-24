@@ -157,11 +157,21 @@ describe("viewer shell", () => {
     ).toBeInTheDocument();
   });
 
-  it("viewer sees neither and cannot edit the title", async () => {
+  it("viewer gets copy-only Share, cannot rename title, and cannot Delete", async () => {
     mount(viewerPath(VIEWER));
     await frame();
-    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    const shareBtn = screen.getByRole("button", { name: "Share" });
+    expect(shareBtn).toBeInTheDocument();
     expect(document.querySelector("[data-rename-title]")).toBeNull();
+    fireEvent.click(shareBtn);
+    const shareDialog = await screen.findByRole("dialog");
+    expect(
+      within(shareDialog).getByRole("button", { name: "Copy link" }),
+    ).toBeInTheDocument();
+    expect(
+      within(shareDialog).queryByRole("button", { name: /^Manage access/ }),
+    ).toBeNull();
+    fireEvent.keyDown(shareDialog, { key: "Escape" });
     fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), {
       key: "Enter",
     });
@@ -693,11 +703,12 @@ describe("viewer shell", () => {
     expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
 
     // Accept moves the only suggestion into Resolved: Comments tab MUST still stay open
-    // so Show resolved and Undo remain reachable.
+    // so Resolved filter and Undo remain reachable.
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    expect(
-      await screen.findByRole("button", { name: "Show resolved (1)" }),
-    ).toBeInTheDocument();
+    const resolvedFilter = await screen.findByRole("button", {
+      name: "Resolved (1)",
+    });
+    expect(resolvedFilter).toBeInTheDocument();
     const panelTabList = screen.getByRole("complementary", {
       name: "Side panel",
     });
@@ -710,10 +721,15 @@ describe("viewer shell", () => {
       "false",
     );
 
-    // Show resolved reveals the accepted card, and Undo restores the open suggestion.
-    fireEvent.click(screen.getByRole("button", { name: "Show resolved (1)" }));
+    // Resolved filter reveals the accepted card, and Undo restores the open suggestion to All.
+    fireEvent.click(resolvedFilter);
     expect(screen.getByText("Accepted")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    const allFilter = await screen.findByRole("button", { name: "All (1)" });
+    expect(
+      screen.getByRole("button", { name: "Resolved (0)" }),
+    ).toBeInTheDocument();
+    fireEvent.click(allFilter);
     expect(
       await screen.findByRole("button", { name: "Accept" }),
     ).toBeInTheDocument();
@@ -802,7 +818,7 @@ describe("viewer shell", () => {
       fireEvent.click(within(column).getByRole("button", { name: "Accept" }));
       fireEvent.click(
         await within(column).findByRole("button", {
-          name: "Show resolved (1)",
+          name: "Resolved (1)",
         }),
       );
       expect(within(column).getByText("Accepted")).toBeInTheDocument();
@@ -810,6 +826,13 @@ describe("viewer shell", () => {
         within(tabsEl).getByRole("tab", { name: /Comments/ }),
       ).toHaveAttribute("aria-selected", "true");
       fireEvent.click(within(column).getByRole("button", { name: "Undo" }));
+      const allFilter = await within(column).findByRole("button", {
+        name: "All (1)",
+      });
+      expect(
+        within(column).getByRole("button", { name: "Resolved (0)" }),
+      ).toBeInTheDocument();
+      fireEvent.click(allFilter);
       expect(
         await within(column).findByRole("button", { name: "Accept" }),
       ).toBeInTheDocument();

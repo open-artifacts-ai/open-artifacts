@@ -23,7 +23,8 @@ test("axe smoke: the main screens have no serious violations", async ({
   const found: string[] = [];
   for (const path of SCREENS) {
     await page.goto(path);
-    await page.waitForLoadState("networkidle");
+    await page.waitForLoadState("load");
+    await page.locator("main, [role='main']").first().waitFor();
     await page.waitForFunction(() =>
       document.getAnimations().every((a) => a.playState !== "running"),
     );

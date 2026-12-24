@@ -15,7 +15,11 @@ for (const width of [1280])
       const list = page.getByRole("list", { name: "Versions" });
       await expect(list).toBeVisible();
       const first = list.locator("li").first();
-      await expect(first.locator("[data-linked='false']")).toBeVisible();
+      await expect(first).toContainText("Latest");
+      await expect(first.locator("[data-avatar='agent']")).toHaveCount(0);
+      await expect(first.locator("button[data-version]")).toHaveAccessibleName(
+        /^v25 · Latest/,
+      );
       await page.addStyleTag({
         content: "ol li:nth-child(n+5){display:none}",
       });

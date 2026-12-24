@@ -90,21 +90,21 @@ test.describe(`${scheme} ${width}`, () => {
     async ({ page }, info) => {
       await open(page, info);
       await expect(rows(page)).toHaveCount(6);
-      // How each was saved: a restore, automatic ones, names.
-      await expect(row(page, 6)).toContainText("Restored v2");
+      // How each was saved: Latest shows message in its accessible label;
+      // older rows show their label inline.
+      await expect(row(page, 6)).toContainText("Latest");
+      await expect(row(page, 6)).toHaveAccessibleName(/Restored v2/);
       await expect(row(page, 5)).toContainText("Saved automatically");
       await expect(row(page, 4)).toContainText("Before OA Product edited");
       await expect(row(page, 3)).toContainText("After review");
       await expect(row(page, 2)).toContainText("Saved automatically");
       await expect(row(page, 1)).toContainText("First draft");
-      // An agent's version shows the agent's face (AuthorFace's tile).
-      for (const v of [5, 1])
-        await expect(
-          row(page, v).locator('[data-avatar="agent"][data-animal="duck"]'),
-        ).toBeVisible();
-      await expect(row(page, 3).locator('[data-avatar="agent"]')).toHaveCount(
-        0,
-      );
+      // Flat versions panel omits avatars on every row.
+      await expect(
+        page
+          .getByRole("list", { name: "Versions" })
+          .locator('[data-avatar="agent"]'),
+      ).toHaveCount(0);
       // The box: the mockup's words.
       const name = page.getByRole("textbox", { name: "Version name" });
       await expect(name).toHaveAttribute(
@@ -126,7 +126,8 @@ test.describe(`${scheme} ${width}`, () => {
         name: "Before launch",
       });
       await expect(page.getByText("Version saved.")).toBeVisible();
-      await expect(row(page, 7)).toContainText("Before launch");
+      await expect(row(page, 7)).toContainText("Latest");
+      await expect(row(page, 7)).toHaveAccessibleName(/Before launch/);
       await expect(name).toHaveValue("");
       // No name: the server's "Version n".
       const unnamed = page.waitForRequest(
@@ -136,7 +137,8 @@ test.describe(`${scheme} ${width}`, () => {
       await page.getByRole("button", { name: "Save version" }).click();
       expect((await unnamed).postDataJSON()).toEqual({});
       await expect(page.getByText("Version saved.").first()).toBeVisible();
-      await expect(row(page, 8)).toContainText("Version 8");
+      await expect(row(page, 8)).toContainText("Latest");
+      await expect(row(page, 8)).toHaveAccessibleName(/Version 8/);
     },
   );
 
@@ -173,13 +175,15 @@ test.describe(`${scheme} ${width}`, () => {
       await expect(page.locator(".ProseMirror")).not.toContainText(
         "three parts",
       );
-      await expect(row(page, 7)).toContainText("Restored v3");
-      // Only Current is highlighted, though the pointer still rests
-      // where Restore was (over an older row).
+      await expect(row(page, 7)).toContainText("Latest");
+      await expect(row(page, 7)).toHaveAccessibleName(/Restored v3/);
+      // Only Current gets the active accent tint; flat unselected rows keep
+      // their neutral surface background.
       const tint = (v: number) =>
         row(page, v).evaluate((b) => getComputedStyle(b).backgroundColor);
-      expect(await tint(3)).toBe("rgba(0, 0, 0, 0)");
-      expect(await tint(6)).toBe("rgba(0, 0, 0, 0)");
+      expect(await tint(3)).toBe(await tint(6));
+      expect(await tint(3)).not.toBe(await tint(7));
+      expect(await tint(6)).not.toBe(await tint(7));
       await expect(row(page, 7)).toHaveAttribute("aria-current", "true");
       await shot(page, info, `doc-versions-restored-${scheme}-${width}.png`);
       await axe(page);

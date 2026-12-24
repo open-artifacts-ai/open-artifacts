@@ -284,9 +284,13 @@ describe("Pen icon visibility: ACL, format, and historical versions (#4143 Slice
         { name: LANDING.title },
         { timeout: FIRST_LOAD_MS },
       );
-      expect(
-        document.querySelector("[data-access-label]")?.textContent,
-      ).toMatch(role === "viewer" ? /Viewer/i : /Commenter/i);
+      fireEvent.click(screen.getByRole("button", { name: "Share" }));
+      const dialog = await screen.findByRole("dialog", {
+        name: "Share artifact",
+      });
+      expect(dialog.querySelector("[data-your-access]")?.textContent).toMatch(
+        role === "viewer" ? /Viewer/i : /Commenter/i,
+      );
       expect(
         document.querySelector("[data-inline-edit-pen]"),
         `pen icon must be hidden for ${role}`,

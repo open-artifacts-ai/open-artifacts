@@ -196,8 +196,11 @@ export function SidePanel({
     const target =
       refocusPending(artifact.id) || ref.current?.contains(was)
         ? null
-        : (ref.current?.querySelector<HTMLElement>(
-            '[role="tabpanel"][data-state="active"] [data-autofocus], [data-flat-shelf] [data-autofocus]',
+        : ((ref.current?.hasAttribute("data-flat-shelf")
+            ? ref.current.querySelector<HTMLElement>("[data-autofocus]")
+            : null) ??
+          ref.current?.querySelector<HTMLElement>(
+            '[role="tabpanel"][data-state="active"] [data-autofocus]',
           ) ??
           ref.current?.querySelector<HTMLElement>(
             '[role="tab"][data-state="active"]',

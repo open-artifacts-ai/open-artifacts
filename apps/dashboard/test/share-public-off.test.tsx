@@ -48,10 +48,22 @@ const eng = {
 const serve = (a: object) =>
   http.get(`*${R.artifact(art.id)}`, () => HttpResponse.json({ ...art, ...a }));
 const open = (overrides: HttpHandler[] = []) => {
-  server.use(...overrides);
+  server.use(
+    http.get("*/auth/providers", () =>
+      HttpResponse.json({ mode: "direct", providers: [] }),
+    ),
+    ...overrides,
+  );
   return mount(`${viewerPath(art.id)}?panel=open&tab=share`);
 };
-const group = () => screen.findByRole("radiogroup", { name: "General access" });
+const expandShare = async () => {
+  const btn = await screen.findByRole("button", { name: /^Manage access,/ });
+  if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+};
+const generalAccess = async () => {
+  await expandShare();
+  return screen.findByRole("combobox", { name: "General access" });
+};
 const REASON =
   "Sharing by link is off for Exec. A folder manager can turn it on.";
 
@@ -63,44 +75,47 @@ it("Public stays visible but disabled in a public-off space, with the reason", a
   open([
     serve({ access: "manager", space: exec, can: full, visibility: "team" }),
   ]);
-  const g = await group();
-  const pub = within(g).getByRole("radio", { name: "Anyone with the link" });
+  const select = await generalAccess();
+  const pub = within(select).getByRole("option", {
+    name: "Anyone with the link (Public)",
+  });
   expect(pub).toBeDisabled();
   expect(screen.getByText(REASON)).toBeVisible();
-  // Its own line, then the reason.
-  expect(pub).toHaveAccessibleDescription(
-    `No login needed. It won't appear in search engines. ${REASON}`,
-  );
-  expect(within(g).getByRole("radio", { name: "Restricted" })).toBeEnabled();
   expect(
-    within(g).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
+    within(select).getByRole("option", {
+      name: "Restricted (only people added)",
+    }),
+  ).toBeEnabled();
+  expect(
+    within(select).getByRole("option", {
+      name: "Team (anyone in Acme Artifacts)",
+    }),
   ).toBeEnabled();
   // Sharing with people works as today.
-  expect(screen.getByRole("heading", { name: "Add people" })).toBeVisible();
+  expect(screen.getByText("Add people")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Add" })).toBeVisible();
 });
 
 it("an artifact that's already public in a public-off space stays public: its link keeps working", async () => {
   open([
     serve({ access: "manager", space: exec, can: full, visibility: "public" }),
   ]);
-  const g = await group();
-  const pub = within(g).getByRole("radio", { name: "Anyone with the link" });
-  expect(pub).toBeChecked();
+  const select = await generalAccess();
+  const pub = within(select).getByRole("option", {
+    name: "Anyone with the link (Public)",
+  });
+  expect(select).toHaveValue("public");
+  expect(pub).toBeEnabled();
   expect(screen.getByText(REASON)).toBeVisible();
-  // Choosing Team stages it; Public can then be chosen back (nothing was saved).
-  fireEvent.click(
-    within(g).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-  );
-  expect(
-    within(g).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-  ).toBeChecked();
 });
 
 it("no space (self-hosted): the Share panel is unchanged", async () => {
   open();
-  const g = await group();
+  const select = await generalAccess();
   expect(
-    within(g).getByRole("radio", { name: "Anyone with the link" }),
+    within(select).getByRole("option", {
+      name: "Anyone with the link (Public)",
+    }),
   ).toBeEnabled();
   expect(screen.queryByText(/A folder manager can turn it on\./)).toBeNull();
 });
@@ -109,9 +124,11 @@ it("a public-on space: Public is available and no reason shows", async () => {
   open([
     serve({ access: "manager", space: eng, can: full, visibility: "team" }),
   ]);
-  const g = await group();
+  const select = await generalAccess();
   expect(
-    within(g).getByRole("radio", { name: "Anyone with the link" }),
+    within(select).getByRole("option", {
+      name: "Anyone with the link (Public)",
+    }),
   ).toBeEnabled();
   expect(screen.queryByText(/A folder manager can turn it on\./)).toBeNull();
 });
@@ -126,20 +143,13 @@ it("a 403 public_links_off from a stale tab shows the copy and keeps the old vis
       ),
     ),
   ]);
-  const g = await group();
-  fireEvent.click(
-    within(g).getByRole("radio", { name: "Anyone with the link" }),
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
+  const select = await generalAccess();
+  fireEvent.change(select, { target: { value: "public" } });
   await findVisibleToast(
     "Sharing by link is off for this shared folder. A folder manager can turn it on.",
   );
   expect(screen.queryByText("server text")).toBeNull();
-  await waitFor(() =>
-    expect(
-      within(g).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-    ).toBeChecked(),
-  );
+  await waitFor(() => expect(select).toHaveValue("team"));
 });
 
 it("people can be shared without visibility rights (share true, setVisibility false)", async () => {
@@ -150,15 +160,15 @@ it("people can be shared without visibility rights (share true, setVisibility fa
       can: { ...full, setVisibility: false, delete: false, move: false },
     }),
   ]);
+  await expandShare();
+  expect(await screen.findByText("Add people")).toBeVisible();
+  expect(screen.queryByRole("combobox", { name: "General access" })).toBeNull();
   expect(
-    await screen.findByRole("heading", { name: "Add people" }),
-  ).toBeVisible();
-  expect(
-    screen.queryByRole("radio", { name: "Anyone with the link" }),
+    screen.queryByRole("option", { name: /Anyone with the link/ }),
   ).toBeNull();
 });
 
-it("an editor without share or setVisibility gets no Share button", async () => {
+it("an editor without share or setVisibility gets no editing controls in Share popover", async () => {
   server.use(
     serve({
       access: "editor",
@@ -173,28 +183,47 @@ it("an editor without share or setVisibility gets no Share button", async () => 
     }),
   );
   mount(viewerPath(art.id));
-  await screen.findByRole("heading", { name: art.title });
-  expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  await screen.findAllByRole("heading", { name: art.title });
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const popover = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(
+    within(popover).getByRole("button", { name: "Copy link" }),
+  ).toBeVisible();
+  expect(
+    within(popover).queryByRole("button", { name: /^Manage access,/ }),
+  ).toBeNull();
+  expect(within(popover).queryByText("Add people")).toBeNull();
+  expect(
+    within(popover).queryByRole("combobox", { name: "General access" }),
+  ).toBeNull();
 });
 
 it("#2509: in a shared space Restricted keeps the space's wording; the others read the same everywhere", async () => {
   open([
     serve({ access: "manager", space: eng, can: full, visibility: "private" }),
   ]);
-  const g = await group();
+  const select = await generalAccess();
+  const section = select.closest("section") as HTMLElement;
   expect(
-    within(g).getByRole("radio", { name: "Restricted" }),
-  ).toHaveAccessibleDescription(
-    "People with access to Engineering, and anyone you add.",
-  );
+    within(section).getByText(
+      "People with access to Engineering, and anyone you add.",
+    ),
+  ).toBeVisible();
   expect(
-    within(g).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-  ).toHaveAccessibleDescription("Every member of Acme Artifacts can open it.");
+    within(select).getByRole("option", {
+      name: "Restricted (only people added)",
+    }),
+  ).toBeInTheDocument();
   expect(
-    within(g).getByRole("radio", { name: "Anyone with the link" }),
-  ).toHaveAccessibleDescription(
-    "No login needed. It won't appear in search engines.",
-  );
+    within(select).getByRole("option", {
+      name: "Team (anyone in Acme Artifacts)",
+    }),
+  ).toBeInTheDocument();
+  expect(
+    within(select).getByRole("option", {
+      name: "Anyone with the link (Public)",
+    }),
+  ).toBeInTheDocument();
 });
 
 it("#2509: a personal space's Restricted line is 'Only you and anyone you add can open it.'", async () => {
@@ -211,19 +240,24 @@ it("#2509: a personal space's Restricted line is 'Only you and anyone you add ca
       visibility: "private",
     }),
   ]);
-  const g = await group();
+  const select = await generalAccess();
+  const section = select.closest("section") as HTMLElement;
   expect(
-    within(g).getByRole("radio", { name: "Restricted" }),
-  ).toHaveAccessibleDescription("Only you and anyone you add can open it.");
+    within(section).getByText("Only you and anyone you add can open it."),
+  ).toBeVisible();
   expect(
-    within(g).getByRole("radio", { name: "Anyone at Acme Artifacts" }),
-  ).toHaveAccessibleDescription("Every member of Acme Artifacts can open it.");
+    within(select).getByRole("option", {
+      name: "Team (anyone in Acme Artifacts)",
+    }),
+  ).toBeInTheDocument();
 });
 
 it("#2509: self-hosted lines are General access's own", async () => {
   open();
-  const g = await group();
+  const select = await generalAccess();
   expect(
-    within(g).getByRole("radio", { name: "Restricted" }),
-  ).toHaveAccessibleDescription("Only people you add can open it.");
+    within(select).getByRole("option", {
+      name: "Restricted (only people added)",
+    }),
+  ).toBeInTheDocument();
 });

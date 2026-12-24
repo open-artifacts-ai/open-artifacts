@@ -182,8 +182,19 @@ describe("the page agent in the who-is-notified dropdown (#3939)", () => {
       expect(p.list[0]?.body).toMatchObject({ notifyPageAgent: false }),
     );
     // The next note starts with the page agent again.
+    // Re-focus the collapsed flat-shelf note composer to inspect its trigger
+    // rather than the newly created thread's reply composer.
     await waitFor(() =>
-      expect(trigger()?.getAttribute("aria-label")).toBe("Who is notified"),
+      expect((noteBox(c) as HTMLTextAreaElement).value).toBe(""),
+    );
+    fireEvent.focus(noteBox(c));
+    const noteComposer = noteBox(c).closest("[data-oa-composer]");
+    await waitFor(() =>
+      expect(
+        noteComposer
+          ?.querySelector("[data-notify-trigger]")
+          ?.getAttribute("aria-label"),
+      ).toBe("Who is notified"),
     );
   });
 

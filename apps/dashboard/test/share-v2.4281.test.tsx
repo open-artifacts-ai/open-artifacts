@@ -199,7 +199,7 @@ describe("ShareV2 guest read-only notices (#5619)", () => {
     ).toBeVisible();
     expect(
       screen.getByText(
-        "Teammates get instant access; outside emails join as view-only guests.",
+        "We won't email them about this share. Copy the link and send it yourself.",
       ),
     ).toBeVisible();
   });

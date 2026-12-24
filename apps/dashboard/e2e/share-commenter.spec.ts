@@ -69,10 +69,16 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       await page.keyboard.press("Escape");
       await page.getByRole("textbox", { name: "Email" }).fill("sam@gmail.com");
       await expect(inviteRole(page)).toHaveText("Editor");
-      // ShareV2's compact guest guidance line for outside addresses.
+      // OA Product's line under an outside address. Email is off here, so
+      // codes are too: the Google-only line, beside "We won't email them".
       await expect(
         page.getByText(
-          "Outside guests get view-only access until they join your team.",
+          "Outside your team. sam@gmail.com opens this page with their Google account. They see only what you share. Free.",
+        ),
+      ).toBeVisible();
+      await expect(
+        page.getByText(
+          "We won't email them about this share. Copy the link and send it yourself.",
         ),
       ).toBeVisible();
       await expect(page.getByText(/a code we email them/)).toHaveCount(0);

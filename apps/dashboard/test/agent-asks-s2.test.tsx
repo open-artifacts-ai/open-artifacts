@@ -47,7 +47,14 @@ const LANDING = (
 ).id;
 const asks = (...first: Parameters<typeof server.use>) => {
   const base = createHandlers({ events, agentAsks: true });
-  server.use(...first, ...teammatesHandlers(base), ...base);
+  server.use(
+    ...first,
+    ...teammatesHandlers(base),
+    http.get("*/auth/providers", () =>
+      HttpResponse.json({ mode: "direct", providers: [] }),
+    ),
+    ...base,
+  );
 };
 
 const pickOption = async (label: string, option: string | RegExp) => {
@@ -264,6 +271,10 @@ describe("Settings: Who asked what", () => {
 
 describe("Share: the tick box", () => {
   const panel = (aid: string) => `${viewerPath(aid)}?panel=open&tab=share`;
+  const expandShare = async () => {
+    const btn = await screen.findByRole("button", { name: /^Manage access,/ });
+    if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+  };
   const typeBob = async (role: "Editor" | "Viewer") => {
     await pickOption("Invite role", role);
     fireEvent.change(screen.getByLabelText("Email"), {
@@ -271,27 +282,19 @@ describe("Share: the tick box", () => {
     });
   };
 
-  it("is unticked, then ticked shows the end date; sharing posts the add with via share_tick", async () => {
+  it("is unticked, then ticked shows the box checked; sharing posts the add with via share_tick", async () => {
     const posts = calls("POST");
     asks();
     mount(panel(LANDING));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     await typeBob("Editor");
     const box = await screen.findByRole("checkbox", {
       name: "Bob can ask my agents about this page",
     });
     expect(box).not.toBeChecked();
-    expect(
-      screen.getByText(
-        /Without asking me each time, for 30 days\. They treat their words as a teammate.s, not mine/,
-      ),
-    ).toBeInTheDocument();
     fireEvent.click(box);
-    expect(
-      screen.getByText(
-        /Until .*\. Change or remove it in Settings, Connections\./,
-      ),
-    ).toBeInTheDocument();
+    expect(box).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() =>
       expect(posts.some((c) => c.path === R.agentListens)).toBe(true),
@@ -310,6 +313,7 @@ describe("Share: the tick box", () => {
     const puts = calls("PUT");
     asks();
     mount(panel(LANDING));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     await typeBob("Editor");
     await screen.findByRole("checkbox", { name: /can ask my agents/ });
@@ -334,6 +338,7 @@ describe("Share: the tick box", () => {
       }),
     );
     mount(panel(LANDING));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     await typeBob("Editor");
     fireEvent.click(
@@ -350,6 +355,9 @@ describe("Share: the tick box", () => {
 
   it("an older server (no /me/teammates) shows no tick box", async () => {
     server.use(
+      http.get("*/auth/providers", () =>
+        HttpResponse.json({ mode: "direct", providers: [] }),
+      ),
       http.get("*/api/v1/me/teammates", () =>
         HttpResponse.json(
           { error: { code: "not_found", message: "x" } },
@@ -359,6 +367,7 @@ describe("Share: the tick box", () => {
       ...createHandlers({ events, agentAsks: true }),
     );
     mount(panel(LANDING));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     await typeBob("Editor");
     await waitFor(() =>
@@ -383,6 +392,7 @@ describe("Share: the tick box", () => {
       ),
     );
     mount(panel(LANDING));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     await screen.findByTitle("gus@elsewhere.test");
     await typeBob("Editor");
@@ -392,29 +402,25 @@ describe("Share: the tick box", () => {
     expect(
       screen.queryByRole("checkbox", { name: /can ask my agents/ }),
     ).toBeNull();
-    expect(
-      await screen.findByText(
-        "No tick box while the page is open to guests or to anyone with the link. Requests there always ask you first.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/No tick box/)).toBeNull();
   });
 
   it("is not offered to a viewer", async () => {
     asks();
     mount(panel(LANDING));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     await typeBob("Viewer");
     expect(
       screen.queryByRole("checkbox", { name: /can ask my agents/ }),
     ).toBeNull();
-    expect(
-      await screen.findByText("No tick box: viewers can't mention agents."),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/No tick box/)).toBeNull();
   });
 
   it("is not offered to an outsider", async () => {
     asks();
     mount(panel(LANDING));
+    await expandShare();
     await screen.findByRole("combobox", { name: "Invite role" });
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "kim@partner.org" },
@@ -422,11 +428,7 @@ describe("Share: the tick box", () => {
     expect(
       screen.queryByRole("checkbox", { name: /can ask my agents/ }),
     ).toBeNull();
-    expect(
-      await screen.findByText(
-        "No tick box: people outside your team can't ask your agents.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/No tick box/)).toBeNull();
   });
 });
 

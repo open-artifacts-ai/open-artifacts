@@ -186,7 +186,19 @@ it("a locked member can't share an artifact that isn't theirs: the server's can 
     ),
   ]);
   await screen.findAllByRole("heading", { name: arts[0].title });
-  expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  // Under TopNavV2, a viewer without share rights gets the copy-only Share popover.
+  const share = await screen.findByRole("button", { name: "Share" });
+  expect(share).toBeEnabled();
+  fireEvent.click(share);
+  const dialog = await screen.findByRole("dialog", { name: "Share artifact" });
+  expect(
+    within(dialog).getByRole("button", { name: "Copy link" }),
+  ).toBeEnabled();
+  expect(
+    within(dialog).queryByRole("button", { name: /^Manage access,/ }),
+  ).toBeNull();
+  expect(within(dialog).queryByText("Add people")).toBeNull();
+  expect(within(dialog).queryByLabelText("Email")).toBeNull();
 });
 
 const memberRow = async (name: string) => {

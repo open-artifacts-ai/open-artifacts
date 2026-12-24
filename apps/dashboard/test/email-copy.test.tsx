@@ -28,10 +28,16 @@ const FAILED = "The email didn't send. Copy the link and share it yourself.";
 
 /** Email on/off for the instance, and what invite/share responses report. */
 const serve = (mode: Mode) => {
-  if (mode === "disabled") return; // the harness's default handlers
+  const providers = http.get("*/auth/providers", () =>
+    HttpResponse.json({ mode: "direct", providers: [] }),
+  );
+  if (mode === "disabled") {
+    server.use(providers);
+    return; // the harness's default handlers
+  }
   // Email on; the shared mocks answer every invite and share with emailed:false.
   const on = createHandlers({ emailEnabled: true });
-  server.use(...on);
+  server.use(providers, ...on);
   if (mode === "failed") return;
   server.use(
     http.post(`*${R.members}`, async ({ request }) => {
@@ -127,6 +133,9 @@ describe("Share panel", () => {
     it(`${mode}: hint and confirmation`, async () => {
       serve(mode);
       mount(`${viewerPath(ID)}?panel=open&tab=share`);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Manage access,/ }),
+      );
       expect(
         await screen.findByText(mode === "disabled" ? NO_EMAIL : WILL_EMAIL),
       ).toBeInTheDocument();

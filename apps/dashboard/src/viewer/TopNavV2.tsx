@@ -60,7 +60,7 @@ import { apiFetch } from "../api/dashboardBuild";
 import { useViewerPin } from "../api/pins";
 import { useDeleteArtifact, useVersionInfo } from "../api/queries";
 import { useFlag, useKnownViewer } from "../api/useFlag";
-import { useCan, useHosted } from "../auth/permissions";
+import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
@@ -220,6 +220,12 @@ export function TopNavV2({
       Boolean(artifact.folderSealed),
     );
   const can = useCan(artifact);
+  const viewOnly = artifact.capabilities.db && !can.dataWrite;
+  const namedAccess =
+    authed && (!!artifact.space || artifact.access !== "owner")
+      ? ownAccessLabel(artifact)
+      : null;
+  const [viewOnlyOpen, setViewOnlyOpen] = useState(false);
   const memoryEnabled = useFlag("memory.enabled");
   const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
   const canManageShare =
@@ -228,11 +234,7 @@ export function TopNavV2({
     canManageShare && permissions ? permissions.requested.length : 0;
   const canDelete = authed && can.delete;
   const canCreate =
-    authed &&
-    !outsider &&
-    can.edit &&
-    hosted.cap === null &&
-    !hosted.soloPaused;
+    authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const relinkFlag = useFlag("artifacts.relink_agent");
   const canRelink =
     authed && !outsider && can.edit && !isMemoryLocked && relinkFlag;
@@ -665,11 +667,13 @@ export function TopNavV2({
           onClick={comments.onClick}
         >
           {comments.selecting ? (
-            <MessageSquarePlus size={14} />
+            <MessageSquarePlus aria-hidden="true" size={14} />
           ) : (
             <>
-              <MessageSquare size={14} />
-              <span className="cnt">{comments.open}</span>
+              <MessageSquare aria-hidden="true" size={14} />
+              {comments.open > 0 && (
+                <span className="cnt">{comments.open}</span>
+              )}
             </>
           )}
         </button>
@@ -779,6 +783,8 @@ export function TopNavV2({
                 permissions,
                 canManageShare,
                 isMemoryLocked,
+                namedAccess,
+                viewOnly,
                 copyLink,
               }}
             />
@@ -873,107 +879,104 @@ export function TopNavV2({
         className="flex h-9 items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 [@media(max-width:600px)]:hidden"
         data-topnav-bar1=""
       >
-        <nav
-          className="flex min-w-0 items-center gap-[5px] text-[length:12.5px]"
-          aria-label="Breadcrumb"
-        >
-          {!outsider && <InboxReturn />}
-          {!outsider && (
-            <>
-              <AppLink
-                href="/"
-                className="inline-flex items-center gap-1.5 font-semibold whitespace-nowrap text-foreground"
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 32 32"
-                  aria-hidden="true"
-                >
-                  <path
-                    fill="currentColor"
-                    d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"
-                  />
-                  <path
-                    fill="var(--oa-accent)"
-                    d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
-                  />
-                </svg>{" "}
-                Open Artifacts
-              </AppLink>
-              <span
-                className="text-muted-foreground/50 shrink-0"
+        {!outsider && (
+          <nav
+            className="flex min-w-0 items-center gap-[5px] text-[length:12.5px]"
+            aria-label="Breadcrumb"
+          >
+            <InboxReturn />
+            <AppLink
+              href="/"
+              className="inline-flex items-center gap-1.5 font-semibold whitespace-nowrap text-foreground"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 32 32"
                 aria-hidden="true"
               >
-                /
-              </span>
-              <AppLink
-                href="/"
-                className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
-              >
-                Library
-              </AppLink>
-              {breadcrumb.map((f) => (
-                <span key={f.id} className="contents">
-                  <span
-                    className="text-muted-foreground/50 shrink-0"
-                    aria-hidden="true"
-                  >
-                    /
-                  </span>
-                  <AppLink
-                    href={`/f/${encodeURIComponent(f.id)}`}
-                    className="truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
-                  >
-                    {f.name}
-                  </AppLink>
+                <path
+                  fill="currentColor"
+                  d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"
+                />
+                <path
+                  fill="var(--oa-accent)"
+                  d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
+                />
+              </svg>{" "}
+              Open Artifacts
+            </AppLink>
+            <span
+              className="text-muted-foreground/50 shrink-0"
+              aria-hidden="true"
+            >
+              /
+            </span>
+            <AppLink
+              href="/"
+              className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
+            >
+              Library
+            </AppLink>
+            {breadcrumb.map((f) => (
+              <span key={f.id} className="contents">
+                <span
+                  className="text-muted-foreground/50 shrink-0"
+                  aria-hidden="true"
+                >
+                  /
                 </span>
-              ))}
-              {leafFolder &&
-                !breadcrumb.some((b) => b.id === leafFolder.id) && (
-                  <>
-                    <span
-                      className="text-muted-foreground/50 shrink-0"
-                      aria-hidden="true"
+                <AppLink
+                  href={`/f/${encodeURIComponent(f.id)}`}
+                  className="truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
+                >
+                  {f.name}
+                </AppLink>
+              </span>
+            ))}
+            {leafFolder && !breadcrumb.some((b) => b.id === leafFolder.id) && (
+              <>
+                <span
+                  className="text-muted-foreground/50 shrink-0"
+                  aria-hidden="true"
+                >
+                  /
+                </span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="inline-flex max-w-[160px] items-center gap-1 truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
                     >
-                      /
-                    </span>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          className="inline-flex max-w-[160px] items-center gap-1 truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
-                        >
-                          <span className="truncate">{leafFolder.name}</span>
-                          <ChevronDown
-                            className="size-3 shrink-0 opacity-70"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start">
-                        <DropdownMenuItem
-                          onSelect={() =>
-                            go(`/f/${encodeURIComponent(leafFolder.id)}`)
-                          }
-                        >
-                          Open folder
-                        </DropdownMenuItem>
-                        {canMoveFolder && (
-                          <DropdownMenuItem
-                            disabled={gone}
-                            onSelect={() => setMovingFolder(true)}
-                          >
-                            Move to folder...
-                          </DropdownMenuItem>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </>
-                )}
-            </>
-          )}
-        </nav>
+                      <span className="truncate">{leafFolder.name}</span>
+                      <ChevronDown
+                        className="size-3 shrink-0 opacity-70"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        go(`/f/${encodeURIComponent(leafFolder.id)}`)
+                      }
+                    >
+                      Open folder
+                    </DropdownMenuItem>
+                    {canMoveFolder && (
+                      <DropdownMenuItem
+                        disabled={gone}
+                        onSelect={() => setMovingFolder(true)}
+                      >
+                        Move to folder…
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </nav>
+        )}
 
         <div className="flex shrink-0 items-center gap-[5px]">
           {!phone && live}
@@ -1113,11 +1116,35 @@ export function TopNavV2({
           )}
           {!phone && !editingTitle && docSync}
           {!phone && embedded && versionChip}
-          <VisibilityBadge
-            visibility={artifact.visibility}
-            org={org}
-            iconOnly={!!embedded}
-          />
+          {viewOnly ? (
+            <TooltipProvider>
+              <Tooltip open={viewOnlyOpen} onOpenChange={setViewOnlyOpen}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-view-only-cue=""
+                    className="inline-flex shrink-0 cursor-default items-center rounded-sm border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    onClick={() => setViewOnlyOpen((o) => !o)}
+                  >
+                    <VisibilityBadge
+                      visibility={artifact.visibility}
+                      org={org}
+                      iconOnly={!!embedded}
+                    />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" collisionPadding={8}>
+                  You can view this, but you can't change its data.
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : (
+            <VisibilityBadge
+              visibility={artifact.visibility}
+              org={org}
+              iconOnly={!!embedded}
+            />
+          )}
           {pin?.pinned && !phone && !embedded && <PinnedBadge />}
           {!embedded && publisher && (
             <PublisherLine
@@ -1211,6 +1238,8 @@ function ShareActions({
   permissions,
   canManageShare,
   isMemoryLocked,
+  namedAccess,
+  viewOnly,
   copyLink,
 }: {
   artifact: ArtifactSummary;
@@ -1219,6 +1248,8 @@ function ShareActions({
   permissions?: PermissionRequestsUi;
   canManageShare: boolean;
   isMemoryLocked: boolean;
+  namedAccess: string | null;
+  viewOnly: boolean;
   copyLink: () => void;
 }) {
   const review = permissions?.review ?? 0;
@@ -1244,14 +1275,16 @@ function ShareActions({
       at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement;
     if (!typing) setExpanded(true);
   }, [requests]);
-  const [label, description] = ACCESS(artifact.visibility, org, artifact.space);
+  const [, description] = ACCESS(artifact.visibility, org, artifact.space);
+  const summaryText =
+    artifact.visibility === "private" && !artifact.space
+      ? "Only invited people"
+      : description;
   const summary = (
     <>
       <VisibilityBadge visibility={artifact.visibility} org={org} />
       <span className="text-right text-[11.5px] text-muted-foreground">
-        {artifact.visibility === "private" && !artifact.space
-          ? "Only invited people"
-          : description}
+        {summaryText}
       </span>
     </>
   );
@@ -1262,14 +1295,27 @@ function ShareActions({
         <button
           type="button"
           className="access-summary"
-          aria-label={`Manage access, ${label}`}
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >
+          <span className="sr-only">Manage access, </span>
           {summary}
         </button>
       ) : (
         <div className="access-summary">{summary}</div>
+      )}
+      {namedAccess && (
+        <p
+          className="m-0 text-[12px] text-muted-foreground"
+          data-your-access=""
+        >
+          Your access · {namedAccess}
+        </p>
+      )}
+      {!canManageShare && viewOnly && (
+        <p className="m-0 text-[12px] text-muted-foreground">
+          You can view this, but you can't change its data.
+        </p>
       )}
       {canManageShare && !expanded && permissions?.requested.length ? (
         <button

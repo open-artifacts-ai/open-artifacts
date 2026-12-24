@@ -328,11 +328,27 @@ describe("live versions: the safe swap", () => {
     ).toBeNull();
   });
 
-  it("older-version banner: Restore confirms, restores, and moves to the new version", async () => {
+  it("older version has no duplicate banner; Restore via Versions history confirms, restores, and moves to the new version", async () => {
     const posts = calls("POST");
     await open(viewerPath(OWNED, 1));
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "New version" })).toBeTruthy();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Restore this version" }),
+      screen.getByRole("button", { name: "Version 1, not the latest" }),
+    );
+    const versionsList = await screen.findByRole("list", { name: "Versions" });
+    expect(
+      within(versionsList).getByRole("button", { name: /^v2 · Latest,/ }),
+    ).toBeTruthy();
+    const v1Row = within(versionsList).getByRole("button", {
+      name: /^v1 · /,
+    });
+    fireEvent.click(
+      within(v1Row.closest("li") as HTMLElement).getByRole("button", {
+        name: "Restore",
+      }),
     );
     // Nothing is sent before the confirm.
     expect(posts).toHaveLength(0);
@@ -341,10 +357,13 @@ describe("live versions: the safe swap", () => {
     );
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]?.path).toMatch(/\/versions\/1\/restore$/);
-    // v3 is current: the viewer is there, so the older-version strip is gone.
+    // v3 is current: the viewer is there, so return-to-latest is gone.
     await waitFor(() =>
-      expect(screen.queryByText(/an older version\./)).toBeNull(),
+      expect(screen.queryByRole("button", { name: "New version" })).toBeNull(),
     );
+    expect(
+      screen.queryByRole("button", { name: "Version 1, not the latest" }),
+    ).toBeNull();
   });
 
   it("a hello ahead of the shown version catches up (missed while away)", async () => {

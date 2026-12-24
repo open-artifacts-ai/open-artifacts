@@ -26,6 +26,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Check, ChevronDown, ChevronRight, Lock } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
+import { useAuthProviders } from "../../api/auth";
 import { ApiClientError } from "../../api/client";
 import { hasFeature, type ShareRecipient } from "../../api/contract";
 import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
@@ -41,8 +42,13 @@ import {
 import { useMyTeammates } from "../../api/teammates";
 import { useFlag } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
+import { emailEnabled } from "../../auth/emailEnabled";
 import { useCan } from "../../auth/permissions";
-import { signInWith, useSignInDomainList } from "../../auth/reach";
+import {
+  signInWith,
+  useSignInDomainList,
+  useSignInDomains,
+} from "../../auth/reach";
 import { useMe } from "../../auth/useMe";
 import { MemoryLockedShare } from "../../folders/MemoryLockedShare";
 import { firstName } from "../../foryou/held";
@@ -63,15 +69,53 @@ import {
   usePermissionSave,
 } from "../permissionRequests";
 import { ReadableLink } from "./ReadableLink";
-import { useInviteRecipient } from "./Share";
+import { ACCESS, useInviteRecipient } from "./Share";
 import {
   type NotEmailed,
   notEmailedLine,
   outsideAddress,
+  outsideLine,
   shareRoles,
   WORKSPACE_ONLY_ADMIN,
   workspaceOnlyNote,
 } from "./shareRoles";
+
+const MEMBERS_PAGE = "/settings/members";
+
+function RecipientLine({
+  email,
+  reason,
+  status,
+  admin,
+  domains,
+}: {
+  email: string;
+  reason: ShareRecipient["reason"];
+  status?: ShareRecipient["status"];
+  admin: boolean;
+  domains: string;
+}) {
+  if (status === "removed")
+    return `${email} was removed from this team, so they can't open this. An admin can restore them in Settings › Members.`;
+  if (status === "suspended")
+    return `${email}'s account is suspended, so they can't open this. An admin can restore it in Settings › Members.`;
+  return reason === "needs_invite" ? (
+    admin ? (
+      <>
+        {email} can't log in until they're a member.{" "}
+        <AppLink href={MEMBERS_PAGE} className="underline">
+          Invite them
+        </AppLink>
+      </>
+    ) : (
+      `${email} can't log in until they're a member. Ask an admin to invite them.`
+    )
+  ) : reason === "outside_domains" ? (
+    `${email} can't log in here, so they can't open this. Share with an address at ${domains} instead.`
+  ) : (
+    `No login method here fits ${email}, so they can't open this. Share with another address.`
+  );
+}
 
 const TEXT = "text-[length:var(--oa-text-sm)]";
 const CONTROL = `h-[30px] ${TEXT}`;
@@ -173,6 +217,7 @@ function PersonRow({
   email,
   line2,
   delivery,
+  note,
   isYou,
   right,
   showGuestTooltip,
@@ -183,44 +228,55 @@ function PersonRow({
   email: string;
   line2?: string | null;
   delivery?: React.ReactNode;
+  note?: string | null;
   isYou?: boolean;
   right: React.ReactNode;
   showGuestTooltip?: boolean;
 }) {
   const displayName = name ?? email;
   return (
-    <div className="flex items-start gap-[10px]">
-      <div className="mt-[1px] flex-none">{avatar}</div>
-      <div className="flex min-w-0 flex-1 flex-col gap-[1px]">
-        <div className="flex min-w-0 items-baseline gap-[5px]">
-          <span
-            className="truncate text-[13px] font-semibold"
-            title={displayName}
-          >
-            {displayName}
-          </span>
-          {handle && (
-            <span className="flex-none text-[12px] text-muted-foreground">
-              @{handle}
+    <div className="flex flex-col gap-[4px]">
+      <div className="flex items-start gap-[10px]">
+        <div className="mt-[1px] flex-none">{avatar}</div>
+        <div className="flex min-w-0 flex-1 flex-col gap-[1px]">
+          <div className="flex min-w-0 items-baseline gap-[5px]">
+            <span
+              className="truncate text-[13px] font-semibold"
+              title={displayName}
+            >
+              {displayName}
             </span>
-          )}
-          {isYou && (
-            <span className="flex-none text-[11px] text-muted-foreground">
-              (You)
-            </span>
-          )}
+            {handle && (
+              <span className="flex-none text-[12px] text-muted-foreground">
+                @{handle}
+              </span>
+            )}
+            {isYou && (
+              <span className="flex-none text-[11px] text-muted-foreground">
+                (You)
+              </span>
+            )}
+          </div>
+          {delivery ??
+            (line2 && (
+              <div className="flex min-w-0 items-center gap-[4px] text-[11.5px] text-muted-foreground">
+                <span className="min-w-0 truncate">{line2}</span>
+                {showGuestTooltip && <GuestTooltip />}
+              </div>
+            ))}
         </div>
-        {delivery ??
-          (line2 && (
-            <div className="flex min-w-0 items-center gap-[4px] text-[11.5px] text-muted-foreground">
-              <span className="min-w-0 truncate">{line2}</span>
-              {showGuestTooltip && <GuestTooltip />}
-            </div>
-          ))}
+        <div className="mt-[1px] flex flex-none items-center gap-[4px] whitespace-nowrap text-[12px] text-muted-foreground">
+          {right}
+        </div>
       </div>
-      <div className="mt-[1px] flex flex-none items-center gap-[4px] whitespace-nowrap text-[12px] text-muted-foreground">
-        {right}
-      </div>
+      {note && (
+        <p
+          role="status"
+          className="m-0 pl-[42px] text-[11.5px] text-muted-foreground"
+        >
+          {note}
+        </p>
+      )}
     </div>
   );
 }
@@ -498,6 +554,7 @@ export function ShareV2({
 }) {
   const { id } = artifact;
   const can = useCan(artifact);
+  const viewOnly = artifact.capabilities.db && !can.dataWrite;
   const vis = can.setVisibility;
   const people = can.share;
   const space = artifact.space;
@@ -558,8 +615,15 @@ export function ShareV2({
     });
   };
   const install = me?.instance.name ?? "";
+  const sends = emailEnabled(me);
   const guestsReadOnly = hasFeature(me, "guests_read_only");
+  const domains = useSignInDomains();
   const domainList = useSignInDomainList();
+  const providers = useAuthProviders().data?.providers ?? [];
+  const methods = {
+    google: providers.some((p) => p.id === "google"),
+    codes: sends && providers.some((p) => p.id === "email"),
+  };
   const { typed, memberList, handles, checkingHandle } = useInviteRecipient(
     email,
     compact,
@@ -582,6 +646,9 @@ export function ShareV2({
       domainList,
       isOrgAdmin(me) && domainList.length === 0 ? known : null,
     ) === true;
+  const outsideNote = typedOutside
+    ? outsideLine(typed ?? email.trim(), methods)
+    : null;
   const addListens = useAddListens();
   const [askTick, setAskTick] = useState(false);
   const hasListens = useMyTeammates(people && !!typed).isSuccess;
@@ -697,14 +764,18 @@ export function ShareV2({
   const [linkCopied, setLinkCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const copyLink = useCallback(() => {
-    navigator.clipboard.writeText(link).then(
-      () => {
-        setLinkCopied(true);
-        clearTimeout(copyTimer.current);
-        copyTimer.current = setTimeout(() => setLinkCopied(false), 1400);
-      },
-      () => toast({ title: "Couldn't copy", tone: "danger" }),
-    );
+    const failed = () =>
+      toast({
+        title: "Couldn't copy",
+        description: <span className="select-all">{link}</span>,
+        tone: "danger",
+      });
+    if (!navigator.clipboard) return failed();
+    navigator.clipboard.writeText(link).then(() => {
+      setLinkCopied(true);
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setLinkCopied(false), 1400);
+    }, failed);
   }, [link]);
 
   const cantSignIn =
@@ -780,6 +851,11 @@ export function ShareV2({
   return (
     <div className="oa-share flex h-full flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-[16px] overflow-y-auto px-[16px] pb-[20px] pt-[14px]">
+        {viewOnly && (
+          <p className="m-0 text-[11.5px] text-muted-foreground">
+            You can view this, but you can't change its data.
+          </p>
+        )}
         {people && outsideOff && me && (
           <OutsideOff workspace={me.instance.name} />
         )}
@@ -841,25 +917,27 @@ export function ShareV2({
               <div className="flex flex-col gap-[var(--oa-space-1)]">
                 <LabelledCheckbox
                   id="oa-ask-tick-v2"
-                  describedBy="oa-ask-tick-v2-hint"
                   label={`${tickWho} can ask my agents about this page`}
                   checked={askTick}
                   onCheckedChange={setAskTick}
                 />
               </div>
             )}
-            {(crossInstance || guestsReadOnly) && (
-              <p
-                hidden={compact && !email}
-                className="m-0 text-[11.5px] text-muted-foreground"
-              >
-                {crossInstance
-                  ? sharingGuidance(outsideOff)
-                  : typedOutside
-                    ? "Outside guests get view-only access until they join your team."
-                    : "Teammates get instant access; outside emails join as view-only guests."}
+            {!crossInstance && outsideNote && (
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                {outsideNote}
               </p>
             )}
+            <p
+              hidden={compact && !email}
+              className="m-0 text-[11.5px] text-muted-foreground"
+            >
+              {crossInstance
+                ? sharingGuidance(outsideOff)
+                : sends
+                  ? "We'll email them a link. You can also copy it and send it yourself."
+                  : "We won't email them about this share. Copy the link and send it yourself."}
+            </p>
           </section>
         )}
 
@@ -890,7 +968,15 @@ export function ShareV2({
             title={`Shared with ${shared.email}.`}
             onDismiss={() => setShared(null)}
           >
-            <p>{shared.email} can't sign in yet.</p>
+            <p>
+              <RecipientLine
+                email={shared.email}
+                reason={cantSignIn as ShareRecipient["reason"]}
+                status={shared.recipient?.status}
+                admin={isOrgAdmin(me)}
+                domains={domains}
+              />
+            </p>
           </Notice>
         ) : shared ? (
           <Notice
@@ -958,11 +1044,19 @@ export function ShareV2({
                   ? storedEditor
                     ? "Guest · views until they join"
                     : "Guest · view-only"
-                  : isGuest
-                    ? "Guest"
-                    : s.name
-                      ? s.email
-                      : null;
+                  : s.viewOnly && storedEditor
+                    ? "Can only view for now"
+                    : isGuest
+                      ? "Guest"
+                      : s.name
+                        ? s.email
+                        : null;
+                const justShared =
+                  shared?.email === s.email && shared.role === "editor";
+                const guestNote =
+                  justShared && guestReadOnly
+                    ? "Guests can only view. If they become a member, they'll be able to edit."
+                    : null;
 
                 return (
                   <PersonRow
@@ -978,6 +1072,7 @@ export function ShareV2({
                     handle={s.handle ?? null}
                     email={s.email}
                     line2={guestLine}
+                    note={guestNote}
                     delivery={
                       crossInstance && !outsideOff && s.delivery ? (
                         <Delivery row={s} />
@@ -1063,6 +1158,26 @@ export function ShareV2({
                   : "Load more folder access"}
               </Button>
             )}
+            {people && inheritedShares.isError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
+              >
+                <span>Could not load folder access</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void (inheritedShares.isFetchNextPageError
+                      ? inheritedShares.fetchNextPage()
+                      : inheritedShares.refetch())
+                  }
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
             {shares.isError && (
               <LoadError
                 title="Couldn't load who it's shared with."
@@ -1112,6 +1227,11 @@ export function ShareV2({
                   : artifact.visibility === "team"
                     ? `Team (anyone in ${install})`
                     : "Anyone with the link"}
+              </p>
+            )}
+            {artifact.visibility === "private" && space && (
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                {ACCESS("private", install, space)[1]}
               </p>
             )}
             {conflict && <ConflictNote />}

@@ -172,7 +172,8 @@ export function Versions({
     const parked = document.activeElement as HTMLElement | null;
     if (
       parked?.dataset.focus === "programmatic" &&
-      parked.getAttribute("role") === "tab"
+      (parked.getAttribute("role") === "tab" ||
+        parked.hasAttribute("data-flat-shelf"))
     )
       box.current?.focus();
   }, [ready, id]);
@@ -323,14 +324,20 @@ export function Versions({
                                 text={current ? "Latest" : msg || when}
                                 q={counting ? query : ""}
                               />
+                              {current && msg ? (
+                                <span className="sr-only">{`, ${msg}`}</span>
+                              ) : null}
                             </strong>
+                            <span className="sr-only">, </span>
                             <span title={exact}>
                               <Marked
                                 text={author(x)}
                                 q={counting ? query : ""}
                               />{" "}
                               · {when}
+                              <span className="sr-only">{`, ${exact}`}</span>
                             </span>
+                            <span className="sr-only">, </span>
                           </span>
                           <span>{viewed ? "Viewing" : "Open"}</span>
                         </>

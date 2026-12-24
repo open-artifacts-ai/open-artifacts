@@ -81,16 +81,16 @@ describe("the version chip", () => {
     );
   });
 
-  it("says how old a pinned version is", async () => {
+  it("keeps the pinned chip compact (no age) and exposes the date in the Versions row label", async () => {
     mount(viewerPath(OWNED, 1));
-    // The chip exists before the version list arrives and says only "v1" until
-    // then: wait for the date, re-reading the chip each time.
+    const c = await chip();
+    expect(c).toHaveAccessibleName("Version 1, not the latest");
+    expect(c).toHaveTextContent(/^v1Version 1, not the latest$/);
+    expect(c.textContent).not.toMatch(/Jan 2/);
+    fireEvent.click(c);
     // The row rule: relative under a week, else "Jan 2" (plus a year if not this one).
-    await chip();
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: /^Version: v/ }),
-      ).toHaveTextContent(/^v1 · Jan 2(, 2026)?$/),
+    expect(await row(1)).toHaveAccessibleName(
+      /^v1 · Initial version,.+ · Jan 2(, 2026)?, January 2(, 2026)? at .+,Viewing$/,
     );
   });
 
@@ -103,14 +103,18 @@ describe("the version chip", () => {
 });
 
 describe("rows", () => {
-  it("are buttons named with version, date, message and author; Current first", async () => {
+  it("are buttons named with version, message, author, dates and status; Latest first", async () => {
     mount(panel(OWNED));
     const [first, second] = await rows();
     expect(first).toHaveAccessibleName(
-      /^v2, Current, .+, .+ at .+, Update 2, Claude Code$/,
+      /^v2 · Latest, Update 2,Claude Code · .+, .+ at .+,Viewing$/,
     );
+    expect(first).toHaveTextContent("Latest");
+    expect(first).not.toHaveTextContent("Current");
     expect(first).toHaveAttribute("aria-current", "true");
-    expect(second).toHaveAccessibleName(/^v1, .+, Initial version, /);
+    expect(second).toHaveAccessibleName(
+      /^v1 · Initial version,.+ · .+, .+ at .+,Open$/,
+    );
     expect(second).not.toHaveAttribute("aria-current");
   });
 
@@ -280,10 +284,9 @@ describe("versionDate", () => {
   });
 });
 
-// #2118 item 11: a face beside each author, as in comment threads. A linked
-// agent: its animal; an unlinked one: the dashed tile; a person: initials in a
-// circle; an outsider's agent (no face fields): plain text.
-describe("faces in the version list", () => {
+// Flat Versions rows omit author avatars (no PartyFace or AuthorFace) and
+// preserve the author name in the row text and accessible label.
+describe("faces in the flat version list", () => {
   const [v2, v1] = fixtures.versions[OWNED];
   const agent = v2.agent ?? { name: "Claude Code", version: null };
   const serve = (list: unknown[]) =>
@@ -294,7 +297,7 @@ describe("faces in the version list", () => {
     );
   const rowOf = async (v: number) => row(v);
 
-  it("linked agent: animal tile", async () => {
+  it("linked agent: no avatar on flat row, author preserved in label", async () => {
     serve([
       {
         ...v2,
@@ -308,28 +311,29 @@ describe("faces in the version list", () => {
     ]);
     mount(panel(OWNED));
     const r = await rowOf(2);
-    expect(
-      r.querySelector("[data-avatar='agent'][data-animal='fox']"),
-    ).not.toBeNull();
+    expect(r.querySelector("[data-avatar]")).toBeNull();
+    expect(r.querySelector("[data-animal]")).toBeNull();
+    expect(r).toHaveTextContent(agent.name);
+    expect(r).toHaveAccessibleName(new RegExp(agent.name));
   });
 
-  it("unlinked agent: the dashed generic tile", async () => {
+  it("unlinked agent: no avatar on flat row, author preserved in label", async () => {
     serve([{ ...v2, agent: { ...agent, linked: false } }]);
     mount(panel(OWNED));
     const r = await rowOf(2);
-    expect(
-      r.querySelector("[data-avatar='agent'][data-linked='false']"),
-    ).not.toBeNull();
+    expect(r.querySelector("[data-avatar]")).toBeNull();
     expect(r.querySelector("[data-animal]")).toBeNull();
+    expect(r).toHaveTextContent(agent.name);
+    expect(r).toHaveAccessibleName(new RegExp(agent.name));
   });
 
-  it("person: initials in a circle", async () => {
+  it("person: no avatar on flat row, author preserved in label", async () => {
     serve([{ ...v1, version: 1, agent: null }]);
     mount(panel(OWNED));
     const r = await rowOf(1);
-    const c = r.querySelector("[data-avatar='']");
-    expect(c).not.toBeNull();
-    expect(c?.textContent).toMatch(/^[A-Z?]{1,2}$/);
+    expect(r.querySelector("[data-avatar]")).toBeNull();
+    expect(r).toHaveTextContent(v1.createdBy.name ?? "");
+    expect(r).toHaveAccessibleName(new RegExp(v1.createdBy.name ?? ""));
   });
 
   it("outsider or older server: an agent with no fields is plain text", async () => {
@@ -340,5 +344,6 @@ describe("faces in the version list", () => {
     const r = await rowOf(2);
     expect(r.querySelector("[data-avatar]")).toBeNull();
     expect(r).toHaveTextContent("Leo's agent");
+    expect(r).toHaveAccessibleName(/Leo's agent/);
   });
 });

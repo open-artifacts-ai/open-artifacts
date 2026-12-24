@@ -221,12 +221,24 @@ describe("a doc's Versions panel", () => {
     expect(await screen.findByTestId("doc-editor")).toBeInTheDocument();
   });
 
-  it("the older-version banner's Restore also goes through the room", async () => {
-    mount(viewerPath(DOC.id, 3));
+  it("older version has no duplicate banner; return-to-latest and Restore live in Versions history", async () => {
+    const router = mount(viewerPath(DOC.id, 3));
     const posts = calls("POST");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Restore this version" }),
-    );
+    const chip = await screen.findByRole("button", {
+      name: "Version 3, not the latest",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "New version" }),
+    ).toBeInTheDocument();
+    fireEvent.click(chip);
+    expect(await row(5)).toHaveTextContent("Latest");
+    const restore = within(
+      (await row(3)).closest("li") as HTMLElement,
+    ).getByRole("button", { name: "Restore" });
+    fireEvent.click(restore);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await findVisibleToast(
       "Restored v3. Nothing is lost: the doc as it was is kept as v5.",
@@ -234,6 +246,9 @@ describe("a doc's Versions panel", () => {
     expect(posts.map((c) => c.path)).toEqual([
       `/api/v1/artifacts/${DOC.id}/doc/versions/3/restore`,
     ]);
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(viewerPath(DOC.id)),
+    );
   });
 });
 
