@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.646.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.0...v0.646.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **agent-actions:** compute live role online state in pagePublisher ([#5797](https://github.com/open-artifacts-ai/open-artifacts/issues/5797)) ([#5799](https://github.com/open-artifacts-ai/open-artifacts/issues/5799)) ([4c6a37b](https://github.com/open-artifacts-ai/open-artifacts/commit/4c6a37b20b6667bbe9e86a19a195735d5959b7d1))
+
 ## [0.646.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.5...v0.646.0) (2026-12-24)
 
 
