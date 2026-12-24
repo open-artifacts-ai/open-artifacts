@@ -296,6 +296,8 @@ const WIDENS: Readonly<Record<string, string>> = {
     "marks the owner's own proposals dismissed, not access",
   "ai/memory-distill.ts:distillMemoryProposals":
     "updates the owner's own idempotent distill receipt status, not access",
+  "ai/memory-distill.ts:markStalePendingUnknown":
+    "transitions a stale pending memory_distill_receipts row to unknown status, not users.status or access",
   "page-reads/memory.ts:buildMemoryMetaStmts":
     "updates rejected always-on memory proposal status on edit/demote, not access",
   "page-reads/memory.ts:clearMemoryAlwaysOnStmts":
