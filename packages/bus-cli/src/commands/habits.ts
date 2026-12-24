@@ -4,6 +4,11 @@
 
 import { BRIEF_RULES } from "@oa/bus-protocol";
 import { type Ctx, say } from "../context.ts";
+import { withAgyConfigLock } from "../steps/agy-config-lock.ts";
+import {
+  isAgyPluginOwnedBy,
+  syncAgyPluginRules,
+} from "../steps/antigravity.ts";
 import {
   habitsOptedOut,
   type PluginHarness,
@@ -53,11 +58,23 @@ const show = (ctx: Ctx): number => {
   return 0;
 };
 
-/** `--habits`: clear the opt-out, remove old file blocks and any leftover plugin markers. */
-function turnOn(ctx: Ctx): number {
+/** `--habits`: clear the opt-out, remove old file blocks and any leftover plugin markers, restore agy plugin rules. */
+async function turnOn(ctx: Ctx): Promise<number> {
   setHabitsOptOut(ctx.home, false, stamp(ctx));
   const removed = removeHabitsBlocks(deps(ctx));
   removePluginHabits(deps(ctx));
+  const notes = [...removed.notes];
+  if (isAgyPluginOwnedBy(ctx.userHome, ctx.home)) {
+    try {
+      await withAgyConfigLock(ctx.userHome, () =>
+        syncAgyPluginRules(ctx.userHome, ctx.home, true),
+      );
+    } catch (e) {
+      notes.push(
+        `Could not update Antigravity plugin rules: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
   say(
     ctx,
     "Habits: on, sent by the bus. Nothing is written to your instruction files.",
@@ -65,12 +82,12 @@ function turnOn(ctx: Ctx): number {
       ? [HABITS_MOVED_LINE(removed.files.length)]
       : []),
   );
-  for (const n of removed.notes) say(ctx, n);
+  for (const n of notes) say(ctx, n);
   return 0;
 }
 
-/** `--no-habits`: opt out of bus-sent rules, remove old file blocks and leftover plugin markers. */
-function turnOff(ctx: Ctx): number {
+/** `--no-habits`: opt out of bus-sent rules, remove old file blocks, leftover plugin markers, and agy plugin rules. */
+async function turnOff(ctx: Ctx): Promise<number> {
   const r = removeHabits(deps(ctx));
   const proj = removeProjectHabits(deps(ctx));
   setHabitsOptOut(ctx.home, true, stamp(ctx));
@@ -83,7 +100,20 @@ function turnOff(ctx: Ctx): number {
   ];
   const offIn = r.plugins ?? [];
   const notes = [...r.notes, ...proj.notes];
-  if (r.incomplete) {
+  let incomplete = Boolean(r.incomplete);
+  if (isAgyPluginOwnedBy(ctx.userHome, ctx.home)) {
+    try {
+      await withAgyConfigLock(ctx.userHome, () =>
+        syncAgyPluginRules(ctx.userHome, ctx.home, false),
+      );
+    } catch (e) {
+      incomplete = true;
+      notes.push(
+        `Could not remove Antigravity plugin rules: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+  if (incomplete) {
     // Never "Habits off" while a legacy plugin marker may still be on.
     say(
       ctx,

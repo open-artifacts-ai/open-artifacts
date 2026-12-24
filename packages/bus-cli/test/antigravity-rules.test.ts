@@ -166,6 +166,36 @@ describe("the bus rules at an agy conversation's start (agy S4, #3043)", () => {
       injectSteps: [{ systemMessage: { systemMessage: agyWatchStep(line) } }],
     });
   });
+
+  it("SessionStart skips duplicate BRIEF_RULES when rules/AGENTS.md already matches (#5778)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const same = await run("SessionStart", {
+      pluginRules: () => BRIEF_RULES,
+    });
+    expect(same.out).toEqual(["{}"]);
+    expect(
+      readFileSync(join(same.ctx.home, "logs", "events.log"), "utf8"),
+    ).toContain("code=rules_plugin");
+
+    // Still injects watcher step when no watcher is live.
+    const line = "/h/.oa-bus/bin/oa-bus agy-watch";
+    const watchOnly = await run("SessionStart", {
+      pluginRules: () => BRIEF_RULES,
+      watcherLive: () => false,
+      watchLine: () => line,
+    });
+    expect(JSON.parse(watchOnly.out[0] as string)).toEqual({
+      injectSteps: [{ systemMessage: { systemMessage: agyWatchStep(line) } }],
+    });
+
+    // Still injects when daemon rules differ from the plugin rule file.
+    const custom = "Custom daemon rules";
+    const diff = await run("SessionStart", {
+      pluginRules: () => BRIEF_RULES,
+      hello: async () => ({ name: "agy", rules: custom }),
+    });
+    expect(diff.out).toEqual([injected(custom)]);
+  });
 });
 
 describe("the hook's log line (agy S4)", () => {

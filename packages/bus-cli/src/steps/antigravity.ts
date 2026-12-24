@@ -35,6 +35,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { busHome, resolveT3CodeHome } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
+import { BRIEF_RULES, habitsOff } from "@oa/bus-ipc";
 import { windowsCommand } from "./windows-command.ts";
 
 /** The plugin's folder name, which agy also keys its on/off switch by. */
@@ -116,6 +117,8 @@ export const AGY_PLUGIN_ASSETS: string = (() => {
 const SHIPPED = ["plugin.json", "logo.svg"];
 /** agy S3: the watcher's command line, which the hook tells the session to run. */
 export const AGY_WATCH_FILE = "watch-command.txt";
+/** #5778: always-on plugin rule file so BRIEF_RULES survives `/compact` in agy. */
+export const AGY_RULES_FILE = "rules/AGENTS.md";
 
 /** One shell word, quoted only when it has to be. */
 const word = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : sh(s));
@@ -136,12 +139,13 @@ export function agyWatchCommand(
   return argv.map(word).join(" ");
 }
 
-/** The plugin's files, as install writes them: the shipped ones and hooks.json. */
+/** The plugin's files, as install writes them: shipped files, hooks.json, watch line, and rules/AGENTS.md (unless opted out). */
 export function agyPluginFiles(
   busBin: string[],
   busHome: string,
   assets: string = AGY_PLUGIN_ASSETS,
   platform: string = process.platform,
+  includeRules: boolean = !habitsOff(busHome),
 ): Record<string, string> {
   const handler = {
     type: "command",
@@ -160,6 +164,7 @@ export function agyPluginFiles(
     ),
     "hooks.json": `${JSON.stringify(hooks, null, 2)}\n`,
     [AGY_WATCH_FILE]: `${agyWatchCommand(busBin, busHome, platform)}\n`,
+    ...(includeRules ? { [AGY_RULES_FILE]: BRIEF_RULES } : {}),
   };
 }
 
@@ -189,7 +194,12 @@ const readOr = (p: string) => {
 /** Atomic: a temp file in the folder, then a rename. Never through a symlink. */
 function put(dir: string, name: string, text: string) {
   const dest = join(dir, name);
-  mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+  const parent = dirname(dest);
+  if (parent !== dir && present(parent) && !isDir(parent))
+    throw new Error(
+      `${parent} is a symlink or not a directory; left it untouched`,
+    );
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
   try {
     if (lstatSync(dest).isSymbolicLink())
       throw new Error(`${dest} is a symlink; left it untouched`);
@@ -204,6 +214,28 @@ function put(dir: string, name: string, text: string) {
     rmSync(tmp, { force: true });
     throw e;
   }
+}
+
+const hasManagedRules = (dir: string): boolean => {
+  const parent = join(dir, dirname(AGY_RULES_FILE));
+  return isDir(parent) && present(join(dir, AGY_RULES_FILE));
+};
+
+/** Removes a managed file inside `dir` without traversing a symlinked parent; removes the parent subdir if emptied. */
+function removeManagedFile(dir: string, name: string): boolean {
+  const dest = join(dir, name);
+  const parent = dirname(dest);
+  if (parent !== dir) {
+    if (!present(parent) || !isDir(parent)) return false;
+  }
+  if (!present(dest)) return false;
+  rmSync(dest, { force: true });
+  if (parent !== dir) {
+    try {
+      rmdirSync(parent);
+    } catch {}
+  }
+  return true;
 }
 
 /**
@@ -232,11 +264,11 @@ export function agyPluginState(
     }
     return "current";
   }
-  return Object.entries(files).every(
+  const filesMatch = Object.entries(files).every(
     ([name, text]) => readOr(join(dir, name)) === text,
-  )
-    ? "current"
-    : "stale";
+  );
+  const rulesClean = AGY_RULES_FILE in files || !hasManagedRules(dir);
+  return filesMatch && rulesClean ? "current" : "stale";
 }
 
 /** Writes the plugin; true when a file changed. Throws for a folder not ours. */
@@ -255,7 +287,35 @@ export function installAgyPlugin(
     put(dir, AGY_PLUGIN_MARKER, MARKER_TEXT);
   for (const [name, text] of Object.entries(files))
     if (readOr(join(dir, name)) !== text) put(dir, name, text);
+  if (!(AGY_RULES_FILE in files)) removeManagedFile(dir, AGY_RULES_FILE);
   return true;
+}
+
+/**
+ * #5778: updates or removes only `rules/AGENTS.md` inside an existing managed
+ * Antigravity plugin owned by `ownerBusHome`. Leaves foreign, absent, or
+ * other-home plugins untouched. Throws if `rules/` or `rules/AGENTS.md` is a
+ * symlink/non-directory so callers can report incomplete opt-out/opt-in.
+ */
+export function syncAgyPluginRules(
+  home: string,
+  ownerBusHome: string,
+  enabled: boolean,
+): "updated" | "removed" | "unchanged" {
+  const dir = agyPluginDir(home);
+  if (!isAgyPluginOwnedBy(home, ownerBusHome)) return "unchanged";
+  const rulesDir = join(dir, dirname(AGY_RULES_FILE));
+  if (present(rulesDir) && !isDir(rulesDir)) {
+    throw new Error(
+      `${rulesDir} is a symlink or not a directory; left it untouched`,
+    );
+  }
+  if (!enabled) {
+    return removeManagedFile(dir, AGY_RULES_FILE) ? "removed" : "unchanged";
+  }
+  if (readOr(join(dir, AGY_RULES_FILE)) === BRIEF_RULES) return "unchanged";
+  put(dir, AGY_RULES_FILE, BRIEF_RULES);
+  return "updated";
 }
 
 /**
@@ -294,6 +354,7 @@ export function uninstallAgyPlugin(
   }
   for (const name of [...SHIPPED, "hooks.json", AGY_WATCH_FILE])
     rmSync(join(dir, name), { force: true });
+  removeManagedFile(dir, AGY_RULES_FILE);
   rmSync(join(dir, AGY_PLUGIN_MARKER), { force: true });
   try {
     rmdirSync(dir);

@@ -13,6 +13,7 @@ import {
   uninstallAgyRule,
 } from "./agy-rule.ts";
 import {
+  AGY_RULES_FILE,
   agyPluginDir,
   agyPluginFiles,
   agyWatchCommand,
@@ -170,6 +171,7 @@ function hooks(client: string, deps: DesktopAdapter, remove: boolean) {
     }
     case "antigravity": {
       check(join(agyPluginDir(home), "hooks.json"));
+      check(join(agyPluginDir(home), AGY_RULES_FILE));
       backup(agySettingsFile(home));
       const watch = agyWatchCommand(busBin, busHome);
       if (remove) {

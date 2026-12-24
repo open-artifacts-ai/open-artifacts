@@ -24,6 +24,7 @@ import {
 } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 import { HelloRefused, serveDaemon } from "@oa/bus-ipc";
+import { BRIEF_RULES } from "@oa/bus-protocol";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agyCall } from "../src/commands/agy-call.ts";
@@ -42,10 +43,13 @@ import {
 } from "../src/steps/adapters.ts";
 import {
   AGY_PLUGIN_MARKER,
+  AGY_RULES_FILE,
   agyHookCommand,
   agyPluginDir,
   agyPluginFiles,
   agyPluginProblem,
+  agyPluginState,
+  installAgyPlugin,
   uninstallAgyPlugin,
 } from "../src/steps/antigravity.ts";
 import { setHabitsOptOut } from "../src/steps/habits.ts";
@@ -91,6 +95,7 @@ describe("the oa-bus agy plugin (agy S2)", () => {
       logo: "logo.svg",
     });
     expect(read(join(dir, "logo.svg"))).toContain("<svg");
+    expect(read(join(dir, AGY_RULES_FILE))).toBe(BRIEF_RULES);
     expect(existsSync(join(dir, AGY_PLUGIN_MARKER))).toBe(true);
     const handler = {
       type: "command",
@@ -439,6 +444,97 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     );
     expect(agyPluginProblem(h)).toEqual({ dir, problem: "off" });
   });
+
+  it("persists BRIEF_RULES in rules/AGENTS.md, detects drift, honors opt-out, and preserves user rules files (#5778)", async () => {
+    const { h, deps, dir } = setup();
+    const busDir = join(h, ".oa-bus");
+    const rulesFile = join(dir, AGY_RULES_FILE);
+    const rulesDir = join(dir, "rules");
+
+    // Default install (habits on) writes rules/AGENTS.md.
+    await installAdapters(deps);
+    expect(read(rulesFile)).toBe(BRIEF_RULES);
+    expect(agyPluginState(h, agyPluginFiles(BIN, busDir))).toBe("current");
+
+    // Missing or edited rules/AGENTS.md is stale until install refreshes it.
+    writeFileSync(rulesFile, "drifted\n");
+    expect(checkAdapters(deps).antigravity).toBe("missing");
+    await installAdapters(deps);
+    expect(read(rulesFile)).toBe(BRIEF_RULES);
+    expect(checkAdapters(deps).antigravity).toBe("configured");
+
+    // Opt-out omits rules/AGENTS.md and treats a leftover rules/AGENTS.md as stale.
+    setHabitsOptOut(busDir, true, new Date().toISOString());
+    const offFiles = agyPluginFiles(BIN, busDir);
+    expect(AGY_RULES_FILE in offFiles).toBe(false);
+    expect(agyPluginState(h, offFiles)).toBe("stale");
+    expect(checkAdapters(deps).antigravity).toBe("missing");
+    installAgyPlugin(h, offFiles);
+    expect(existsSync(rulesFile)).toBe(false);
+    expect(existsSync(rulesDir)).toBe(false);
+    expect(checkAdapters(deps).antigravity).toBe("configured");
+
+    // Opt back in restores rules/AGENTS.md; uninstall removes it while keeping user files in rules/.
+    setHabitsOptOut(busDir, false, new Date().toISOString());
+    await installAdapters(deps);
+    writeFileSync(join(rulesDir, "mine.md"), "# user rule\n");
+    await uninstallAdapters(deps);
+    expect(existsSync(rulesFile)).toBe(false);
+    expect(read(join(rulesDir, "mine.md"))).toBe("# user rule\n");
+  });
+
+  it("install --no-habits removes rules/AGENTS.md, --habits restores it, and symlinks or foreign folders stay untouched (#5778)", async () => {
+    const { symlinkSync } = await import("node:fs");
+    const ctx = make();
+    expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
+    const dir = agyPluginDir(ctx.userHome);
+    const rulesFile = join(dir, AGY_RULES_FILE);
+    const rulesDir = join(dir, "rules");
+    expect(read(rulesFile)).toBe(BRIEF_RULES);
+
+    // --no-habits removes rules/AGENTS.md and empty rules/, keeping Antigravity wired.
+    expect(await install({ habits: "no" }, ctx)).toBe(0);
+    expect(existsSync(rulesFile)).toBe(false);
+    expect(existsSync(rulesDir)).toBe(false);
+    await doctor(ctx);
+    expect(ctx.all()).toContain("[[success]]✓[[/success]]  Antigravity wired");
+
+    // --habits restores rules/AGENTS.md.
+    expect(await install({ habits: "yes" }, ctx)).toBe(0);
+    expect(read(rulesFile)).toBe(BRIEF_RULES);
+
+    // Another bus home's --no-habits leaves this plugin's rules/AGENTS.md alone.
+    const other = make();
+    other.userHome = ctx.userHome;
+    other.home = join(ctx.userHome, ".oa-bus-other");
+    mkdirSync(other.home, { recursive: true, mode: 0o700 });
+    expect(await install({ habits: "no" }, other)).toBe(0);
+    expect(read(rulesFile)).toBe(BRIEF_RULES);
+
+    // A foreign plugin folder without the managed marker is never touched.
+    const foreign = make();
+    const fDir = agyPluginDir(foreign.userHome);
+    mkdirSync(join(fDir, "rules"), { recursive: true });
+    writeFileSync(join(fDir, AGY_RULES_FILE), "foreign\n");
+    expect(await install({ habits: "no" }, foreign)).toBe(0);
+    expect(read(join(fDir, AGY_RULES_FILE))).toBe("foreign\n");
+
+    // A symlinked rules/ directory fails closed (exit 1) without deleting the target.
+    const sym = make();
+    expect(await install({ label: LABEL, hub: HUB }, sym)).toBe(0);
+    const sDir = agyPluginDir(sym.userHome);
+    const targetDir = mkdtempSync(join(tmpdir(), "ob-agy-rules-sym-"));
+    writeFileSync(join(targetDir, "AGENTS.md"), "keep\n");
+    rmSync(join(sDir, "rules"), { recursive: true, force: true });
+    symlinkSync(targetDir, join(sDir, "rules"));
+    expect(await install({ habits: "no" }, sym)).toBe(1);
+    expect(read(join(targetDir, "AGENTS.md"))).toBe("keep\n");
+    expect(sym.all().join("\n")).toContain(
+      "Could not remove Antigravity plugin rules",
+    );
+    expect(existsSync(join(sDir, "rules"))).toBe(true);
+    rmSync(targetDir, { recursive: true, force: true });
+  });
 });
 
 function make(over: Partial<Ctx> = {}): Fake {
@@ -521,7 +617,7 @@ describe("install, doctor and uninstall --purge with the plugin (agy S2)", () =>
     async (optedOut) => {
       const ctx = make();
       await install({ label: LABEL, hub: HUB }, ctx);
-      setHabitsOptOut(ctx.home, optedOut, new Date().toISOString());
+      await install({ habits: optedOut ? "no" : "yes" }, ctx);
       ctx.env = {};
       await doctor(ctx);
       expect(ctx.all()).toContain(
