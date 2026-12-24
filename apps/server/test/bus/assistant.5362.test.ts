@@ -1686,9 +1686,67 @@ it("routes peer messages to @Assistant through BusHub using BYOK when env.AI is 
 it("exposes list_agents and one-way send_message to Library @Assistant with all bus guards (#5429)", async () => {
   const s = await scene();
   const { d, userId, a, run } = s;
-  await enableSearch(s);
   const auth = await mintHostedAiJobCaller(e, userId);
   if (!auth) throw Error("missing user");
+
+  // With ai.tool_search OFF: list_agents and plain send_message still work on
+  // Library turns, while busSelf (extended=true) returns null.
+  expect(await a.busSelf(userId)).toBeNull();
+  const searchOffModel = vi
+    .fn()
+    .mockResolvedValueOnce({
+      tool_calls: [
+        { name: "list_agents", arguments: {} },
+        {
+          name: "send_message",
+          arguments: { to: "Product", text: "One-way check without search" },
+        },
+      ],
+    })
+    .mockResolvedValue({ response: "Sent one-way." });
+  await runHostedAiTurn({
+    ...auth,
+    env: { ...e, AI: ai(searchOffModel), FLAG_OVERRIDES: flags },
+    entryPoint: "library",
+    prompt: "Check agents and message Product",
+    skipRateLimit: true,
+  });
+  const searchOffOutputs = searchOffModel.mock.calls[1][1].messages
+    .filter((m: { role: string }) => m.role === "tool")
+    .map((m: { content: string }) => JSON.parse(m.content));
+  expect(searchOffOutputs[0]).toEqual({
+    ok: true,
+    output: {
+      roster: expect.stringMatching(
+        /^<untrusted_content source="bus_roster">\n.*Product.*project.*\n<\/untrusted_content>$/,
+      ),
+    },
+  });
+  expect(searchOffOutputs[1]).toMatchObject({
+    ok: true,
+    output: {
+      ok: true,
+      to: "Product",
+      namespace: "project",
+      one_way: true,
+      note: expect.stringContaining("one-way"),
+    },
+  });
+  expect(await waitFor(d, "deliver")).toMatchObject({
+    to_ref: "peer",
+    namespace: "hosted",
+    body: "One-way check without search",
+  });
+
+  // With ai.tool_search ON: busSelf succeeds on the DO, while Library keeps
+  // the direct non-catalog tool surface (list_agents + one-way send_message).
+  await enableSearch(s);
+  expect(await a.busSelf(userId)).toMatchObject({
+    name: "Assistant",
+    namespace: "hosted",
+    global: true,
+    scope: "hosted",
+  });
 
   const model = vi
     .fn()
@@ -1778,7 +1836,13 @@ it("exposes list_agents and one-way send_message to Library @Assistant with all 
   });
   expect(toolOutputs[1]).toMatchObject({
     ok: true,
-    output: { ok: true, to: "Product", namespace: "project" },
+    output: {
+      ok: true,
+      to: "Product",
+      namespace: "project",
+      one_way: true,
+      note: expect.stringContaining("one-way"),
+    },
   });
   // replace_key rejected on Library sends.
   expect(toolOutputs[2]).toEqual({

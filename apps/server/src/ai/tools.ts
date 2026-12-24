@@ -880,7 +880,17 @@ export async function executeHostedAiTool(
           );
           if (!result) return unavailable;
           if (result.ok) bus.sent++;
-          return { ok: result.ok, output: { ...result } };
+          return {
+            ok: result.ok,
+            output:
+              result.ok && !(artifactId && threadId)
+                ? {
+                    ...result,
+                    one_way: true,
+                    note: "Sent one-way: replies will not post back here automatically.",
+                  }
+                : { ...result },
+          };
         } catch {
           return unavailable;
         }
