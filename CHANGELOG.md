@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.645.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.4...v0.645.5) (2026-12-24)
+
+
+### Bug Fixes
+
+* **bus:** run Claude Code clear waiting-hooks async with late-clear guard ([#5704](https://github.com/open-artifacts-ai/open-artifacts/issues/5704)) ([#5791](https://github.com/open-artifacts-ai/open-artifacts/issues/5791)) ([fa0e7f5](https://github.com/open-artifacts-ai/open-artifacts/commit/fa0e7f56790c6e4e1d476e755ab4009ba1305056))
+
 ## [0.645.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.3...v0.645.4) (2026-12-24)
 
 
