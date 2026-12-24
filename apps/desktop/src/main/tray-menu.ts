@@ -1,3 +1,5 @@
+import { formatQuickCaptureAccelerator } from "@oa/desktop-core";
+
 export type TraySyncStatus =
   | "synced"
   | "syncing"
@@ -46,6 +48,7 @@ const SAFE_FOLDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
   const isMac = state.platform === "darwin";
   const quickAccel = isMac ? "Cmd+K" : "Ctrl+K";
+  const quickCaptureAccel = formatQuickCaptureAccelerator(state.platform);
   const quitAccel = isMac ? "Cmd+Q" : "Alt+F4";
   const statusLabel =
     state.syncStatus === "synced"
@@ -92,6 +95,13 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
       type: "normal",
       label: "Quick Open",
       accelerator: quickAccel,
+      enabled: true,
+    },
+    {
+      id: "quick-capture",
+      type: "normal",
+      label: "Quick Capture",
+      accelerator: quickCaptureAccel,
       enabled: true,
     },
     {
