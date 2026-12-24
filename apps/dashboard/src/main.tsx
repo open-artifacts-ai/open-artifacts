@@ -1486,7 +1486,7 @@ const app = (
   <QueryClientProvider client={queryClient}>
     <RouterProvider router={router} />
     {/* Keep the recovery action available even if a lazy route fails. */}
-    <StaleTabNotice />
+    <StaleTabNotice history={router.history} />
   </QueryClientProvider>
 );
 // ?strict=off (mock mode only): render without StrictMode, so an e2e can tell

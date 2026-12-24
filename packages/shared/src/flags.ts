@@ -42,6 +42,7 @@ import { z } from "zod";
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
  * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
  * `app.stale_tab_reload`: a tab-local reload notice for newer dashboard builds (#4951).
+ * `dashboard.auto_reload`: silently auto-reload stale dashboard tabs when safe (#5739).
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
  * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
  * Off, both 404 (fail closed).
@@ -158,6 +159,8 @@ export const VIEWER_PERMISSION_REQUESTS_FLAG =
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 export const STALE_TAB_RELOAD_FLAG = "app.stale_tab_reload" as const;
+/** Runtime flag key for silently auto-reloading stale dashboard tabs (#5739). */
+export const DASHBOARD_AUTO_RELOAD_FLAG = "dashboard.auto_reload" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
 /** Runtime flag key for verified subscription rates and quote-bound Checkout (#5702). */
@@ -234,6 +237,7 @@ export const RUNTIME_FLAGS = [
   VIEWER_PERMISSION_REQUESTS_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   STALE_TAB_RELOAD_FLAG,
+  DASHBOARD_AUTO_RELOAD_FLAG,
   REFERRAL_INVITES_FLAG,
   GRANDFATHERED_PRICING_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
@@ -311,6 +315,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [VIEWER_PERMISSION_REQUESTS_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [STALE_TAB_RELOAD_FLAG]: false,
+  [DASHBOARD_AUTO_RELOAD_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
   [GRANDFATHERED_PRICING_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
@@ -376,6 +381,7 @@ export const RuntimeFlagsSchema = z.object({
   [VIEWER_PERMISSION_REQUESTS_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
+  [DASHBOARD_AUTO_RELOAD_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [GRANDFATHERED_PRICING_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
@@ -540,6 +546,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [VIEWER_PERMISSION_REQUESTS_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
+  [DASHBOARD_AUTO_RELOAD_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [GRANDFATHERED_PRICING_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },

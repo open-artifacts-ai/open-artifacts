@@ -97,6 +97,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "viewer.permission_requests": false,
       "app.command_palette": false,
       "app.stale_tab_reload": false,
+      "dashboard.auto_reload": false,
       "billing.referral_invites": false,
       "billing.grandfathered_pricing": false,
       "folders.project_links": false,
