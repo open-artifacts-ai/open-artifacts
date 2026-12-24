@@ -614,6 +614,7 @@ describe("an ask opened in the panel", () => {
     const posts = calls("POST");
     const { panel, card, ids } = await openAsk("Which layout do we ship?");
     fireEvent.click(within(card).getByRole("button", { name: /Compact hero/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Send now" }));
     await waitFor(() =>
       expect(panel.querySelector("[data-for-you-ask]")).toBeNull(),
     );
@@ -645,6 +646,7 @@ describe("an ask opened in the panel", () => {
     );
     expect(card).toHaveTextContent("Maya Chen decides");
     fireEvent.click(within(card).getByRole("button", { name: /two columns/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Send now" }));
     // Weighed in: it no longer waits for you, so the card closes and the row goes.
     await waitFor(() =>
       expect(panel.querySelector("[data-for-you-ask]")).toBeNull(),
@@ -669,6 +671,7 @@ describe("an ask opened in the panel", () => {
       ),
     );
     fireEvent.click(within(card).getByRole("button", { name: /Ship it/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Send now" }));
     expect(await within(card).findByRole("alert")).toHaveTextContent(
       "Couldn't send your answer. Reload the page and try again.",
     );
@@ -1014,6 +1017,7 @@ describe("failures and announcements", () => {
       name: /Yes, ship it/,
     });
     fireEvent.click(optBtn);
+    fireEvent.click(within(panel).getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(resolvePost).toBeDefined());
 
     // Server refuses with 409 AND the thread is now closed + removed from inbox.
