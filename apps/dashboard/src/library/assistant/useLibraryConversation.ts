@@ -1,4 +1,6 @@
 import type {
+  AiTurnPayer,
+  ByokFallbackReason,
   LibraryAskInput,
   LibraryAudience,
   LibraryCreateInput,
@@ -25,7 +27,8 @@ export type Turn = {
 };
 export type Preview = { draft: LibraryDraft; request: string };
 export type Failure =
-  | { kind: "error" | "limit" }
+  | { kind: "error"; message?: string }
+  | { kind: "limit" }
   | { kind: "create"; message: string };
 
 const HISTORY_TURNS = 4;
@@ -52,12 +55,14 @@ const replyLost = (err: unknown) =>
 
 export function useLibraryConversation({
   hosted,
+  byok = false,
   onAccessGone,
   onCreated,
   onAudienceChanged,
   onRefused,
 }: {
   hosted: boolean;
+  byok?: boolean;
   onAccessGone: () => void;
   onCreated: (id: string) => void;
   onAudienceChanged: () => void;
@@ -66,6 +71,10 @@ export function useLibraryConversation({
 }) {
   const qc = useQueryClient();
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [lastTurnPayer, setLastTurnPayer] = useState<{
+    payer: AiTurnPayer;
+    fallbackReason?: ByokFallbackReason;
+  } | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [q, setQ] = useState("");
   const [pending, setPending] = useState<string | null>(null);
@@ -98,6 +107,7 @@ export function useLibraryConversation({
     setPreview(null);
     setFailure(null);
     setRefusal(null);
+    setLastTurnPayer(null);
     setPending(prompt);
     setQ("");
     try {
@@ -110,6 +120,16 @@ export function useLibraryConversation({
         ctl.signal,
       );
       if (running.current !== ctl) return;
+      if (result.payer) {
+        setLastTurnPayer({
+          payer: result.payer,
+          ...(result.fallbackReason
+            ? { fallbackReason: result.fallbackReason }
+            : {}),
+        });
+      } else {
+        setLastTurnPayer(null);
+      }
       if (result.draft) setPreview({ draft: result.draft, request: prompt });
       else
         setTurns((t) => [
@@ -130,10 +150,32 @@ export function useLibraryConversation({
         isCreditsExhaustedError(err) || !!parseCreditsExhaustedError(err);
       const limited =
         !hosted &&
+        !byok &&
         err instanceof ApiClientError &&
         (err.code === "rate_limited" || err.status === 429);
       if (exhausted) setRefusal({ error: err, prompt });
-      setFailure({ kind: exhausted || limited ? "limit" : "error" });
+      if (exhausted || limited) {
+        setFailure({ kind: "limit" });
+      } else {
+        const providerError =
+          byok &&
+          err instanceof ApiClientError &&
+          (err.code === "rate_limited" ||
+            err.code === "ai_unavailable" ||
+            err.status === 429 ||
+            err.status === 503);
+        setFailure({
+          kind: "error",
+          ...(providerError && err.message
+            ? {
+                message: errorCopy(
+                  err,
+                  "Assistant couldn’t connect. Your prompt is still here.",
+                ),
+              }
+            : {}),
+        });
+      }
     } finally {
       if (running.current === ctl) {
         running.current = null;
@@ -167,6 +209,7 @@ export function useLibraryConversation({
       setCreate(null);
       setPreview(null);
       setTurns([]);
+      setLastTurnPayer(null);
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: ["folders"] });
       onCreated(id);
@@ -211,6 +254,7 @@ export function useLibraryConversation({
 
   return {
     turns,
+    lastTurnPayer,
     preview,
     q,
     setQ,

@@ -278,6 +278,8 @@ export type HostedAiTurnResult = {
   settlement?: HostedAiMeterSettlement;
   /** Who paid for this turn: OA credits, workspace key, or OA fallback from BYOK. */
   payer?: "oa" | "byok" | "oa_fallback";
+  /** Sanitized reason when a turn fell back from BYOK to Open Artifacts credits. */
+  fallbackReason?: "rate_limited" | "provider_error" | "timeout";
   effects: HostedAiToolSideEffects;
   connectorTrace?: ConnectorTrace;
   connectorPrompt?: ConnectorPrompt;
@@ -476,6 +478,8 @@ export async function runHostedAiTurn(
       })
     : null;
   let activeByok: ByokRoute | null = byokRoute;
+  let fallbackReason: "rate_limited" | "provider_error" | "timeout" | null =
+    null;
   let fellBackFromByok: {
     provider: ByokRoute["provider"];
     revision: number;
@@ -717,6 +721,12 @@ export async function runHostedAiTurn(
             : "Hosted AI metering is temporarily unavailable."),
       );
     }
+    fallbackReason =
+      failure.kind === "rate_limited"
+        ? "rate_limited"
+        : failure.kind === "timeout"
+          ? "timeout"
+          : "provider_error";
     fellBackFromByok = {
       provider: prevByok.provider,
       revision: prevByok.revision,
@@ -1830,6 +1840,7 @@ export async function runHostedAiTurn(
       },
       ...(settlement ? { settlement } : {}),
       payer: fellBackFromByok ? "oa_fallback" : activeByok ? "byok" : "oa",
+      ...(fallbackReason ? { fallbackReason } : {}),
       effects,
     };
   } catch (err) {

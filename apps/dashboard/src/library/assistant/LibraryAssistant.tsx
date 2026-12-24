@@ -1,4 +1,5 @@
 import {
+  AI_BYOK_FLAG,
   HOSTED_AI_AGENT_HANDLE,
   HOSTED_AI_ASK_PROMPT_MAX,
   type LibraryAudience,
@@ -20,12 +21,15 @@ import { Dialog } from "radix-ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HostedAiModelBadge, HostedAiModelPicker } from "../../ai/HostedAiBits";
 import { TurnCreditNotice } from "../../ai/TurnCreditNotice";
+import { byokComposerCueText, byokFallbackNoticeText } from "../../api/byok";
 import {
   useForgetLibraryAvailability,
   useLibraryAudience,
+  useLibraryAvailability,
   useRecheckLibraryAvailability,
 } from "../../api/libraryAssistant";
 import { useTurnCredits, useTurnRefusal } from "../../api/personalCredits";
+import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { Markdown } from "../../viewer/comments/Markdown";
 import {
@@ -185,6 +189,9 @@ export function LibraryAssistant({
   const canManageBilling =
     hosted && (me?.user.role === "owner" || me?.user.role === "admin");
   const tier = me?.instance.billing?.tier ?? "free";
+  const byokFlagOn = useFlag(AI_BYOK_FLAG);
+  const avail = useLibraryAvailability();
+  const byok = byokFlagOn ? (avail?.byok ?? null) : null;
   const forget = useForgetLibraryAvailability();
   const column = useColumn();
   const rim = useRimPause();
@@ -195,6 +202,7 @@ export function LibraryAssistant({
   const audienceRetry = useRef<() => void>(() => {});
   const chat = useLibraryConversation({
     hosted,
+    byok: Boolean(byok),
     onAccessGone: () => {
       onOpenChange(false);
       void forget();
@@ -209,7 +217,8 @@ export function LibraryAssistant({
     },
     onRefused: () => void recheck(),
   });
-  const { turns, preview, q, setQ, pending, create, failure } = chat;
+  const { turns, lastTurnPayer, preview, q, setQ, pending, create, failure } =
+    chat;
 
   const dest = {
     spaceId: destination.spaceId,
@@ -221,7 +230,8 @@ export function LibraryAssistant({
   );
   audienceRetry.current = who.retry;
 
-  const credits = useTurnCredits(me, canManageBilling, open);
+  const credits = useTurnCredits(me, canManageBilling, open && !byok);
+  const fallbackUsed = hosted && lastTurnPayer?.payer === "oa_fallback";
   const refused = useTurnRefusal(
     credits,
     {
@@ -284,13 +294,17 @@ export function LibraryAssistant({
   const started = turns.length > 0 || preview !== null || pending !== null;
   // A member with a private allowance keeps the prompt and sees their own
   // notice (#5579). Everyone else gets the plain limit state.
+  // Keep !byok strictly for pre-flight OA credit gating; never hide a
+  // server-returned 402 fallback exhaustion or provider error.
   const limit =
-    !credits.personal.scoped &&
-    (failure?.kind === "limit" ||
-      (hosted &&
-        credits.data !== undefined &&
-        !credits.data.unmetered &&
-        credits.data.totalRemainingCredits <= 0));
+    (failure?.kind === "limit" &&
+      (Boolean(byok) || !credits.personal.scoped)) ||
+    (!byok &&
+      !credits.personal.scoped &&
+      hosted &&
+      credits.data !== undefined &&
+      !credits.data.unmetered &&
+      credits.data.totalRemainingCredits <= 0);
   const busy = pending !== null;
   const agreeKey =
     preview && who.audience ? `${preview.draft.id}:${who.audience}` : null;
@@ -501,7 +515,8 @@ export function LibraryAssistant({
             )}
             {failure?.kind === "error" && (
               <Result bad>
-                Assistant couldn’t connect. Your prompt is still here.
+                {failure.message ??
+                  "Assistant couldn’t connect. Your prompt is still here."}
               </Result>
             )}
             {failure?.kind === "create" && (
@@ -526,7 +541,18 @@ export function LibraryAssistant({
               </Result>
             )}
           </div>
-          {!busy && !create && (
+          {!busy && !create && fallbackUsed && (
+            <div className="oa-lib-notice">
+              <div
+                role="status"
+                className="oa-byok-composer-notice"
+                data-byok-fallback-notice=""
+              >
+                {byokFallbackNoticeText(lastTurnPayer?.fallbackReason)}
+              </div>
+            </div>
+          )}
+          {!busy && !create && !byok && (
             <div className="oa-lib-notice">
               <TurnCreditNotice credits={credits} refused={refused} />
             </div>
@@ -535,7 +561,9 @@ export function LibraryAssistant({
             <div className="oa-lib-controls">
               <small className="oa-lib-cost">
                 {hosted
-                  ? "Redrafting uses another Assistant turn and may spend credits."
+                  ? byok
+                    ? "Redrafting sends another request to your workspace key."
+                    : "Redrafting uses another Assistant turn and may spend credits."
                   : "Redrafting sends another request to your configured model."}
               </small>
               <button
@@ -552,7 +580,7 @@ export function LibraryAssistant({
               <button
                 type="button"
                 className="oa-lib-btn oa-lib-solid oa-lib-push"
-                disabled={credits.blocked}
+                disabled={!byok && credits.blocked}
                 onClick={() => {
                   redrafting.current = true;
                   setPicked(null);
@@ -641,7 +669,7 @@ export function LibraryAssistant({
               className="oa-lib-compose"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!credits.blocked) void chat.send(q);
+                if (byok || !credits.blocked) void chat.send(q);
               }}
             >
               <textarea
@@ -667,7 +695,16 @@ export function LibraryAssistant({
                 }}
               />
               <footer>
-                {hosted ? (
+                {byok ? (
+                  <span
+                    className="oa-byok-composer-cue"
+                    data-byok-composer-cue=""
+                  >
+                    {fallbackUsed
+                      ? "Open Artifacts credits · DeepSeek v4.1 Flash"
+                      : byokComposerCueText(byok)}
+                  </span>
+                ) : hosted ? (
                   <HostedAiModelPicker
                     model="deepseek"
                     onChange={() => {}}
@@ -685,7 +722,7 @@ export function LibraryAssistant({
                 <button
                   type="submit"
                   className="oa-lib-btn oa-lib-solid oa-lib-push"
-                  disabled={!q.trim() || credits.blocked}
+                  disabled={!q.trim() || (!byok && credits.blocked)}
                 >
                   {failure?.kind === "error" ? (
                     "Retry"

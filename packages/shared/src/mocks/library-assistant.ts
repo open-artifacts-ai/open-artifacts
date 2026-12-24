@@ -3,6 +3,7 @@
 // limit", "mock wait"); a title "Lost" loses the create reply.
 import { delay, type HttpHandler, HttpResponse, http } from "msw";
 import type { LibraryCreateInput, LibraryDraft } from "../ai.js";
+import type { ByokPublicSummary } from "../byok.js";
 import type { RuntimeFlags } from "../flags.js";
 import { R } from "../routes.js";
 
@@ -14,8 +15,10 @@ const fail = (status: number, code: string) =>
 export function libraryAssistantMock(
   flags: () => Partial<RuntimeFlags>,
   pages: () => readonly Page[],
+  getByokSummary?: () => ByokPublicSummary | null,
 ): HttpHandler[] {
   const on = () => flags()["agents.hosted_ai"] === true;
+  const byokFlagOn = () => flags()["ai.byok"] === true;
   const preview = (
     format: LibraryDraft["format"],
     title: string,
@@ -48,6 +51,7 @@ export function libraryAssistantMock(
             available: true,
             docs: true,
             slides: true,
+            ...(byokFlagOn() ? { byok: getByokSummary?.() ?? null } : {}),
           })
         : fail(404, "not_found"),
     ),
@@ -78,13 +82,31 @@ export function libraryAssistantMock(
           ),
         });
       }
+      if (/mock fallback 429/i.test(prompt)) {
+        return HttpResponse.json({
+          reply: "Fallback reply after rate limit.",
+          sources: [],
+          payer: "oa_fallback",
+          fallbackReason: "rate_limited",
+        });
+      }
+      if (/mock fallback 503/i.test(prompt)) {
+        return HttpResponse.json({
+          reply: "Fallback reply after outage.",
+          sources: [],
+          payer: "oa_fallback",
+          fallbackReason: "provider_error",
+        });
+      }
       const source = pages()[0];
       const reply =
         "Use gold for Ask badges, with dark text. It reads the same in light and dark.";
+      const byok = byokFlagOn() ? getByokSummary?.() : null;
       return HttpResponse.json({
         reply,
         sources: source ? [{ id: source.id, title: source.title }] : [],
         saveable: { ...preview("doc", prompt.slice(0, 80)), content: reply },
+        ...(byok ? { payer: "byok" as const } : {}),
       });
     }),
     http.get(`*${R.aiLibraryAudience}`, ({ request }) => {

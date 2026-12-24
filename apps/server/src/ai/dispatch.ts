@@ -360,6 +360,14 @@ export async function runHostedAiAsk(args: {
     usage: turn.usage,
     ...(turn.connectorTrace ? { connectorTrace: turn.connectorTrace } : {}),
     ...(turn.connectorPrompt ? { connectorPrompt: turn.connectorPrompt } : {}),
+    ...(turn.payer === "byok" || turn.payer === "oa_fallback"
+      ? {
+          payer: turn.payer,
+          ...(turn.fallbackReason
+            ? { fallbackReason: turn.fallbackReason }
+            : {}),
+        }
+      : {}),
   };
 }
 

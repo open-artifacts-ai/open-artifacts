@@ -784,3 +784,178 @@ table.oa-ai-usage td.num {
 .oa-ai-mm-foot a:hover {
   text-decoration: underline;
 }
+
+/* Workspace BYOK settings & composer cues (#5711, DoR m8V2hX6uv79qZEyh). */
+.oa-byok {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--oa-divider);
+}
+.oa-byok-box {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  min-width: 0;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+}
+.oa-byok-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oa-byok-apart {
+  justify-content: space-between;
+}
+.oa-byok-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 640px) {
+  .oa-byok-cols {
+    grid-template-columns: 1fr;
+  }
+  .oa-byok-box {
+    gap: 17px;
+  }
+  .oa-byok-line {
+    row-gap: 12px;
+  }
+}
+.oa-byok-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.oa-byok-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.oa-byok-model {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+  overflow-wrap: anywhere;
+}
+.oa-byok-copy {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--oa-text-muted);
+  overflow-wrap: anywhere;
+}
+.oa-byok-cue {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  overflow-wrap: anywhere;
+}
+.oa-byok-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--oa-text);
+}
+.oa-byok-field input,
+.oa-byok-field select {
+  width: 100%;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border-strong);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font: inherit;
+  min-width: 0;
+}
+.oa-byok-field input:focus-visible,
+.oa-byok-field select:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+@media (pointer: coarse), (hover: none), (max-width: 640px) {
+  .oa-byok-field input,
+  .oa-byok-field select {
+    height: auto;
+    min-height: 38px;
+    font-size: max(16px, 1rem);
+  }
+}
+.oa-byok-switch-block {
+  display: grid;
+  gap: 6px;
+}
+.oa-byok-switch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.oa-byok-switch-label {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--oa-text);
+  cursor: pointer;
+}
+.oa-byok-status {
+  border-left: 2px solid currentColor;
+  padding-left: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.oa-byok-status.ok {
+  color: var(--oa-accent-fg);
+}
+.oa-byok-status.error,
+.oa-byok-error {
+  color: var(--oa-danger);
+}
+.oa-byok-dialog-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: color-mix(in srgb, #060a12 40%, transparent);
+}
+.oa-byok-dialog {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 81;
+  width: min(390px, 90vw);
+  border-radius: 12px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  box-shadow: var(--oa-shadow-2);
+}
+.oa-byok-dialog-pad {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  min-width: 0;
+}
+.oa-byok-composer-cue {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  overflow-wrap: anywhere;
+}
+.oa-byok-composer-notice {
+  border-left: 2px solid currentColor;
+  padding-left: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--oa-accent-fg);
+  margin-top: 6px;
+}

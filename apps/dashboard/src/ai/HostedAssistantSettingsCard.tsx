@@ -1,10 +1,12 @@
-import { HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
+import { AI_BYOK_FLAG, HOSTED_AI_AGENT_HANDLE } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import {
   HOSTED_AI_MODEL_OPTIONS,
   modelWeightOf,
   useAiCredits,
 } from "../api/ai";
+import { byokProviderShortLabel, useByokSettings } from "../api/byok";
+import { useLibraryAvailabilityQuery } from "../api/libraryAssistant";
 import { usePersonalCredits } from "../api/personalCredits";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
@@ -12,6 +14,7 @@ import { AssistantConnectors } from "../connectors/AssistantConnectors";
 import { AppLink } from "../library/AppLink";
 import { SettingsCard } from "../settings/ui";
 import { AssistantGithubReads } from "./AssistantGithubReads";
+import { ByokSettings } from "./ByokSettings";
 import { HostedAiMark } from "./HostedAiBits";
 import { PersonalCredits } from "./PersonalCredits";
 import "./hostedAi.css";
@@ -29,17 +32,78 @@ export function HostedAssistantSettingsCard() {
   const assistantOn = useFlag("agents.hosted_ai");
   const searchOn = useFlag("ai.tool_search");
   const readsOn = useFlag("ai.workspace_reads");
+  const byokFlagOn = useFlag(AI_BYOK_FLAG);
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
   const hosted = me?.instance.hosted === true;
-  const canManageBilling =
-    hosted && (me?.user.role === "owner" || me?.user.role === "admin");
+  const role = me?.user.role;
+  const isAdmin = role === "owner" || role === "admin";
+  const isMember = role === "member";
+  const canManageBilling = hosted && isAdmin;
   const planTier = me?.instance.billing?.tier ?? "free";
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  const personal = usePersonalCredits(me);
-  const creditsQ = useAiCredits(canManageBilling && !personal.scoped);
+  // Derive a single explicit routing state from confirmed BYOK lookup state
+  // (shared React Query keys, zero extra calls). Unknown/failed reads never
+  // fall through to OA DeepSeek badges, model grids, or credit queries.
+  const byokSettingsQ = useByokSettings(
+    byokFlagOn && hosted && isAdmin,
+    me?.user.id,
+  );
+  const libAvail = useLibraryAvailabilityQuery(
+    byokFlagOn && hosted && isMember,
+  );
+  const byokSettingsData =
+    byokFlagOn && hosted && isAdmin ? byokSettingsQ.data : undefined;
+  const adminByokActive = Boolean(
+    byokSettingsData?.configured &&
+      byokSettingsData.provider &&
+      byokSettingsData.model &&
+      byokSettingsData.eligibility.eligible,
+  );
+  const memberByok =
+    byokFlagOn && hosted && isMember && !libAvail.query.isError
+      ? (libAvail.query.data?.byok ?? null)
+      : null;
+
+  const routing: "checking" | "unavailable" | "byok" | "oa" =
+    !hosted || !byokFlagOn
+      ? "oa"
+      : isAdmin
+        ? byokSettingsQ.isPending
+          ? "checking"
+          : byokSettingsQ.isError || !byokSettingsQ.data
+            ? "unavailable"
+            : adminByokActive
+              ? "byok"
+              : "oa"
+        : isMember && libAvail.eligible
+          ? libAvail.query.isPending
+            ? "checking"
+            : libAvail.query.isError || !libAvail.query.data
+              ? "unavailable"
+              : memberByok
+                ? "byok"
+                : "oa"
+          : "oa";
+
+  const byokActive = routing === "byok";
+  const byokFallbackOn =
+    isAdmin && byokActive && byokSettingsData?.fallbackToOaCredits === true;
+  const byokProviderLabel = isAdmin
+    ? byokSettingsData?.provider
+      ? byokProviderShortLabel(byokSettingsData.provider, byokSettingsData)
+      : ""
+    : memberByok
+      ? byokProviderShortLabel(memberByok.provider)
+      : "";
+
+  const needCredits = routing === "oa" || byokFallbackOn;
+  const personal = usePersonalCredits(me, needCredits);
+  const creditsQ = useAiCredits(
+    canManageBilling && !personal.scoped && needCredits,
+  );
 
   // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
   if (meState.status === "loading" || (meState.status === "authed" && !me)) {
@@ -54,6 +118,10 @@ export function HostedAssistantSettingsCard() {
   const workspace = personal.scoped ? undefined : creditsQ.data;
   const creditsLeft = workspace?.totalRemainingCredits;
   const exhausted = typeof creditsLeft === "number" && creditsLeft <= 0;
+  const fallbackWeight = modelWeightOf(
+    "deepseek",
+    workspace?.modelCreditWeights,
+  );
 
   return (
     <SettingsCard id="oa-assistant-settings" title="Your built-in assistant">
@@ -67,6 +135,21 @@ export function HostedAssistantSettingsCard() {
         </p>
         {!hosted ? (
           <span className="oa-ai-model-tag ok">Self-hosted AI active</span>
+        ) : routing === "checking" ? (
+          <span className="oa-ai-model-tag" data-byok-routing-badge="checking">
+            Checking workspace routing…
+          </span>
+        ) : routing === "unavailable" ? (
+          <span
+            className="oa-ai-model-tag warn"
+            data-byok-routing-badge="unavailable"
+          >
+            Routing unavailable
+          </span>
+        ) : byokActive ? (
+          <span className="oa-ai-model-tag ok" data-byok-routing-badge="">
+            Workspace {byokProviderLabel} key active
+          </span>
         ) : isPaidPlan ? (
           <span className="oa-ai-model-tag acc">
             Paid tier · DeepSeek active
@@ -89,18 +172,48 @@ export function HostedAssistantSettingsCard() {
           </div>
         </div>
 
-        {personal.enabled && <PersonalCredits balance={personal.balance} />}
+        <ByokSettings hosted={hosted} role={me.user.role} userId={me.user.id} />
+
+        {needCredits && personal.enabled && (
+          <PersonalCredits balance={personal.balance} />
+        )}
         {hosted ? (
-          <div>
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
-                Model{" "}
-                {!personal.scoped && (
-                  <span className="font-normal text-[var(--oa-text-muted)]">
-                    · All models draw from one shared credit pool
-                    {typeof creditsLeft === "number" && (
-                      <>
-                        {" ("}
+          routing === "checking" ? (
+            isMember ? (
+              <div className="oa-byok" data-byok-settings="loading">
+                <div role="status" className="oa-byok-copy">
+                  Checking workspace settings…
+                </div>
+              </div>
+            ) : null
+          ) : routing === "unavailable" ? (
+            isMember ? (
+              <div className="oa-byok" data-byok-settings="error">
+                <div role="alert" className="oa-byok-copy oa-byok-error">
+                  Couldn’t load workspace settings.
+                </div>
+                <div className="oa-byok-line">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void libAvail.query.refetch()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              </div>
+            ) : null
+          ) : byokActive ? (
+            byokFallbackOn ? (
+              <div className="oa-ai-topup-row" data-byok-fallback-summary="">
+                <div>
+                  <div className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+                    Fallback · Open Artifacts credits
+                    {!personal.scoped && typeof creditsLeft === "number" && (
+                      <span className="font-normal text-[var(--oa-text-muted)]">
+                        {" "}
+                        (
                         <span
                           style={
                             exhausted
@@ -110,72 +223,106 @@ export function HostedAssistantSettingsCard() {
                         >
                           {creditsLeft.toLocaleString("en-US")} left
                         </span>
-                        {")"}
-                      </>
+                        )
+                      </span>
                     )}
+                  </div>
+                  <div className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+                    Only used if your workspace key hits a rate limit or outage.
+                    Fallback replies run on DeepSeek v4.1 Flash (
+                    {fallbackWeight}{" "}
+                    {fallbackWeight === 1 ? "credit" : "credits"} / reply).
+                  </div>
+                </div>
+              </div>
+            ) : null
+          ) : (
+            <div>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-text)]">
+                  Model{" "}
+                  {!personal.scoped && (
+                    <span className="font-normal text-[var(--oa-text-muted)]">
+                      · All models draw from one shared credit pool
+                      {typeof creditsLeft === "number" && (
+                        <>
+                          {" ("}
+                          <span
+                            style={
+                              exhausted
+                                ? { color: "var(--oa-warning)" }
+                                : undefined
+                            }
+                          >
+                            {creditsLeft.toLocaleString("en-US")} left
+                          </span>
+                          {")"}
+                        </>
+                      )}
+                    </span>
+                  )}
+                </span>
+                {!isPaidPlan && canManageBilling && (
+                  <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
+                    Upgrade to Solo, Team, or Business for higher allowances ·{" "}
+                    <AppLink
+                      href="/settings/plan"
+                      className="text-[var(--oa-accent-fg)] hover:underline"
+                    >
+                      Compare plans →
+                    </AppLink>
                   </span>
                 )}
-              </span>
-              {!isPaidPlan && canManageBilling && (
-                <span className="text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]">
-                  Upgrade to Solo, Team, or Business for higher allowances ·{" "}
-                  <AppLink
-                    href="/settings/plan"
-                    className="text-[var(--oa-accent-fg)] hover:underline"
-                  >
-                    Compare plans →
-                  </AppLink>
-                </span>
-              )}
-            </div>
+              </div>
 
-            <div
-              className="oa-ai-model-grid"
-              role="radiogroup"
-              aria-label="Assistant model"
-            >
-              {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
-                const disabled = Boolean(opt.comingSoon);
-                const checked = opt.key === "deepseek";
-                const weight = modelWeightOf(
-                  opt.key,
-                  workspace?.modelCreditWeights,
-                );
-                return (
-                  <label
-                    key={opt.key}
-                    className="oa-ai-model-opt"
-                    data-checked={checked ? "true" : undefined}
-                    data-disabled={disabled ? "true" : undefined}
-                  >
-                    <input
-                      type="radio"
-                      name="oa-assistant-model"
-                      className="sr-only"
-                      value={opt.key}
-                      checked={checked}
-                      disabled={disabled}
-                      onChange={() => {}}
-                    />
-                    <div>
-                      <b>
-                        {opt.name}
-                        {opt.comingSoon && (
-                          <span className="ml-1.5 inline-flex whitespace-nowrap rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
-                            Coming soon
-                          </span>
-                        )}
-                      </b>
-                      <small>{opt.description}</small>
-                    </div>
-                    <span className="oa-ai-credit-pill">
-                      {weight} {weight === 1 ? "credit" : "credits"} / reply
-                    </span>
-                  </label>
-                );
-              })}
+              <div
+                className="oa-ai-model-grid"
+                role="radiogroup"
+                aria-label="Assistant model"
+              >
+                {HOSTED_AI_MODEL_OPTIONS.map((opt) => {
+                  const disabled = Boolean(opt.comingSoon);
+                  const checked = opt.key === "deepseek";
+                  const weight = modelWeightOf(
+                    opt.key,
+                    workspace?.modelCreditWeights,
+                  );
+                  return (
+                    <label
+                      key={opt.key}
+                      className="oa-ai-model-opt"
+                      data-checked={checked ? "true" : undefined}
+                      data-disabled={disabled ? "true" : undefined}
+                    >
+                      <input
+                        type="radio"
+                        name="oa-assistant-model"
+                        className="sr-only"
+                        value={opt.key}
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={() => {}}
+                      />
+                      <div>
+                        <b>
+                          {opt.name}
+                          {opt.comingSoon && (
+                            <span className="ml-1.5 inline-flex whitespace-nowrap rounded-full bg-[var(--oa-sunken)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--oa-text-muted)]">
+                              Coming soon
+                            </span>
+                          )}
+                        </b>
+                        <small>{opt.description}</small>
+                      </div>
+                      <span className="oa-ai-credit-pill">
+                        {weight} {weight === 1 ? "credit" : "credits"} / reply
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )
         ) : (
           <div className="oa-ai-topup-row" data-selfhosted-ai-info="">
             <div>
