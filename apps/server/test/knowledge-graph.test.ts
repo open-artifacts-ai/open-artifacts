@@ -645,4 +645,54 @@ describe("Knowledge Graph Slice 1 (#5718)", () => {
     );
     expect(chRes.status).toBe(404);
   });
+
+  it("preserves body-extracted artifact_ref backlinks across folder-move metadata refreshes", async () => {
+    const owner = await makeUser("kgr2move");
+    const target = await makeArtifact(owner.user, "Move Target");
+    const source = await makeArtifact(owner.user, "Move Source");
+    const f1 = newId();
+    const f2 = newId();
+    await E.DB.batch([
+      E.DB.prepare(
+        "insert into folders (id, space_id, name, kind, depth, created_by, created_at, updated_at) values (?, ?, 'Folder One', 'normal', 1, ?, 1, 1), (?, ?, 'Folder Two', 'normal', 1, ?, 1, 1)",
+      ).bind(
+        f1,
+        owner.user.id,
+        owner.user.id,
+        f2,
+        owner.user.id,
+        owner.user.id,
+      ),
+      E.DB.prepare("update artifacts set folder_id = ? where id = ?").bind(
+        f1,
+        source.id,
+      ),
+    ]);
+
+    await indexArtifactGraph(E, source.id, {
+      bodyText: `Links to /a/${target.id}`,
+    });
+    expect((await getArtifactBacklinks(E, owner.caller, target.id)).total).toBe(
+      1,
+    );
+    const beforeEnts = await getArtifactEntities(E, owner.caller, source.id);
+    expect(beforeEnts.entities.map((e) => e.canonicalKey)).toContain(
+      `folder:${f1}`,
+    );
+
+    // Move to folder 2 and run metadata-only refresh (no bodyText / linkText).
+    await E.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(f2, source.id)
+      .run();
+    await indexArtifactGraph(E, source.id);
+
+    // Body-extracted backlink MUST survive; auto_folder MUST swap from f1 -> f2!
+    expect((await getArtifactBacklinks(E, owner.caller, target.id)).total).toBe(
+      1,
+    );
+    const afterEnts = await getArtifactEntities(E, owner.caller, source.id);
+    const afterKeys = afterEnts.entities.map((e) => e.canonicalKey);
+    expect(afterKeys).not.toContain(`folder:${f1}`);
+    expect(afterKeys).toContain(`folder:${f2}`);
+  });
 });

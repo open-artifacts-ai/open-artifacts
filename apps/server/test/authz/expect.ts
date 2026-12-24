@@ -497,6 +497,7 @@ const TEAM_ONLY_USER_WRITES = new Set([
   "PATCH /api/v1/me/inbox/filters/:id",
   "DELETE /api/v1/me/inbox/filters/:id",
   "POST /api/v1/me/inbox/bulk",
+  "PUT /api/v1/graph/rules/:scopeKind/:scopeId",
 ]);
 
 /** orgExpected's route guard and every rule after it, on any world. */

@@ -373,66 +373,70 @@ export async function indexArtifactGraph(
     return;
   }
 
-  // 1. Extract and sync `artifact_ref` links (title + description + raw linkText + bodyText).
+  // 1. Extract and sync `artifact_ref` links ONLY when bodyText or linkText is
+  // provided. Metadata-only refreshes (e.g., folder move) update `auto_folder`
+  // without wiping existing body-extracted backlinks.
   const combined = [
     art.title,
     art.description ?? "",
     opts?.bodyText ?? "",
   ].join("\n");
-  const linkSource = opts?.linkText
-    ? `${art.title}\n${art.description ?? ""}\n${opts.linkText}`
-    : combined;
-  const extractedLinks = extractInternalLinks(linkSource);
-  const slugTargets = await resolveSlugRefs(env, extractedLinks.slugRefs);
-  const validTargets = await filterValidGraphTargets(
-    env,
-    [...extractedLinks.ids, ...slugTargets],
-    artifactId,
-  );
-  const targetSet = new Set(validTargets);
-
-  const existingRefs = await env.DB.prepare(
-    `select id, target_artifact_id from artifact_links
-     where source_artifact_id = ?1 and source_comment_id is null and link_kind = 'artifact_ref'`,
-  )
-    .bind(artifactId)
-    .all<{ id: string; target_artifact_id: string }>();
-
-  const existingByTarget = new Map<string, string>();
-  const deleteIds: string[] = [];
-  for (const row of existingRefs.results) {
-    if (targetSet.has(row.target_artifact_id)) {
-      existingByTarget.set(row.target_artifact_id, row.id);
-    } else {
-      deleteIds.push(row.id);
-    }
-  }
-
-  const linkStmts: D1PreparedStatement[] = [];
-  for (const delId of deleteIds) {
-    linkStmts.push(
-      env.DB.prepare("delete from artifact_links where id = ?1").bind(delId),
+  if (opts?.bodyText !== undefined || opts?.linkText !== undefined) {
+    const linkSource = opts?.linkText
+      ? `${art.title}\n${art.description ?? ""}\n${opts.linkText}`
+      : combined;
+    const extractedLinks = extractInternalLinks(linkSource);
+    const slugTargets = await resolveSlugRefs(env, extractedLinks.slugRefs);
+    const validTargets = await filterValidGraphTargets(
+      env,
+      [...extractedLinks.ids, ...slugTargets],
+      artifactId,
     );
-  }
-  for (const targetId of validTargets) {
-    if (existingByTarget.has(targetId)) {
+    const targetSet = new Set(validTargets);
+
+    const existingRefs = await env.DB.prepare(
+      `select id, target_artifact_id from artifact_links
+       where source_artifact_id = ?1 and source_comment_id is null and link_kind = 'artifact_ref'`,
+    )
+      .bind(artifactId)
+      .all<{ id: string; target_artifact_id: string }>();
+
+    const existingByTarget = new Map<string, string>();
+    const deleteIds: string[] = [];
+    for (const row of existingRefs.results) {
+      if (targetSet.has(row.target_artifact_id)) {
+        existingByTarget.set(row.target_artifact_id, row.id);
+      } else {
+        deleteIds.push(row.id);
+      }
+    }
+
+    const linkStmts: D1PreparedStatement[] = [];
+    for (const delId of deleteIds) {
       linkStmts.push(
-        env.DB.prepare(
-          "update artifact_links set updated_at = ?1 where id = ?2",
-        ).bind(now, existingByTarget.get(targetId)),
-      );
-    } else {
-      linkStmts.push(
-        env.DB.prepare(
-          `insert into artifact_links (id, source_artifact_id, source_comment_id, source_thread_id, target_artifact_id, target_thread_id, target_comment_id, link_kind, created_by, created_at, updated_at)
-           values (?1, ?2, null, null, ?3, null, null, 'artifact_ref', null, ?4, ?4)
-           on conflict do nothing`,
-        ).bind(newId(), artifactId, targetId, now),
+        env.DB.prepare("delete from artifact_links where id = ?1").bind(delId),
       );
     }
-  }
-  if (linkStmts.length > 0) {
-    await env.DB.batch(linkStmts);
+    for (const targetId of validTargets) {
+      if (existingByTarget.has(targetId)) {
+        linkStmts.push(
+          env.DB.prepare(
+            "update artifact_links set updated_at = ?1 where id = ?2",
+          ).bind(now, existingByTarget.get(targetId)),
+        );
+      } else {
+        linkStmts.push(
+          env.DB.prepare(
+            `insert into artifact_links (id, source_artifact_id, source_comment_id, source_thread_id, target_artifact_id, target_thread_id, target_comment_id, link_kind, created_by, created_at, updated_at)
+             values (?1, ?2, null, null, ?3, null, null, 'artifact_ref', null, ?4, ?4)
+             on conflict do nothing`,
+          ).bind(newId(), artifactId, targetId, now),
+        );
+      }
+    }
+    if (linkStmts.length > 0) {
+      await env.DB.batch(linkStmts);
+    }
   }
 
   // 2. Deterministic exact entity signals (zero LLM cost).
@@ -1477,7 +1481,8 @@ export async function getEntityTimeline(
   const readableIds = readableArtRows.map((r) => r.artifactId);
   const readableIdSet = new Set(readableIds);
 
-  // Batch-load caller-readable lineage pointers for those artifacts.
+  // Batch-load caller-readable lineage pointers for those artifacts (1 bind param via json_each).
+  const readableIdsJson = JSON.stringify(readableIds);
   const lineageRows = await pageDb(env)
     .select({
       sourceArtifactId: artifactLinks.sourceArtifactId,
@@ -1487,13 +1492,7 @@ export async function getEntityTimeline(
     .where(
       and(
         eq(artifactLinks.linkKind, "supersedes_decision"),
-        sql`(${artifactLinks.sourceArtifactId} in (${sql.join(
-          readableIds.map((id) => sql`${id}`),
-          sql`, `,
-        )}) or ${artifactLinks.targetArtifactId} in (${sql.join(
-          readableIds.map((id) => sql`${id}`),
-          sql`, `,
-        )}))`,
+        sql`(${artifactLinks.sourceArtifactId} in (select value from json_each(${readableIdsJson})) or ${artifactLinks.targetArtifactId} in (select value from json_each(${readableIdsJson})))`,
       ),
     );
 
@@ -1505,6 +1504,7 @@ export async function getEntityTimeline(
   ].filter((id) => !readableIdSet.has(id));
   const allowedPeers = new Set(readableIds);
   if (peerIds.length > 0) {
+    const peerIdsJson = JSON.stringify(peerIds);
     const peerRows = await pageDb(env)
       .select({ id: artifacts.id })
       .from(artifacts)
@@ -1512,7 +1512,7 @@ export async function getEntityTimeline(
       .leftJoin(shares, callerShareOn(c))
       .where(
         and(
-          inArray(artifacts.id, peerIds),
+          sql`${artifacts.id} in (select value from json_each(${peerIdsJson}))`,
           isNull(artifacts.deletedAt),
           eq(artifacts.archived, 0),
           notSealedPageSql(),
@@ -1596,7 +1596,7 @@ export async function getEntityTimeline(
       .leftJoin(shares, callerShareOn(c))
       .where(
         and(
-          inArray(artifacts.id, readableIds),
+          sql`${artifacts.id} in (select value from json_each(${readableIdsJson}))`,
           sql`uw.kind = 'answer'`,
           isNull(artifacts.deletedAt),
           eq(artifacts.archived, 0),
@@ -1646,7 +1646,11 @@ export async function getEntityTimeline(
   timeline.sort((a, b) =>
     b.sortMs !== a.sortMs
       ? b.sortMs - a.sortMs
-      : b.itemKey.localeCompare(a.itemKey),
+      : b.itemKey < a.itemKey
+        ? -1
+        : b.itemKey > a.itemKey
+          ? 1
+          : 0,
   );
 
   const after = decodeCursor(opts?.cursor);

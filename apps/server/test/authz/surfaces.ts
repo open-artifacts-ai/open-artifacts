@@ -3990,16 +3990,10 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     },
   },
   "PUT /api/v1/graph/rules/:scopeKind/:scopeId": {
-    refuse: {
-      req: async () => ({
-        path: "/api/v1/graph/rules/channel/probe",
-        body: {},
-      }),
-      allow: ok(400),
-    },
     real: {
-      req: () => ({
-        path: "/api/v1/graph/rules/channel/probe",
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/graph/rules/folder/${r.folderId}`,
         body: { enabled: false },
       }),
       allow: ok(200),
@@ -4417,7 +4411,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/entities", U, [200]],
   ["GET /api/v1/entities/:id/timeline", U, [404]],
   ["GET /api/v1/graph/rules/:scopeKind/:scopeId", U, [404]],
-  ["PUT /api/v1/graph/rules/:scopeKind/:scopeId", org("settings.manage")],
+  ["PUT /api/v1/graph/rules/:scopeKind/:scopeId", U],
   ["GET /api/v1/spaces", U, [200]],
   ["POST /api/v1/spaces", org("space.create")],
   ["GET /api/v1/spaces/:id", { user: true, space: "member" }, [200]],

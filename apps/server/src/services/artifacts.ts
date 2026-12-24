@@ -1905,8 +1905,11 @@ export async function patch(
       );
       await maybeCleanupArtifactGraph(env, id, { preserveManual: true });
     } else if (p.archived === false) {
-      const { maybeIndexArtifactGraph } = await import("./knowledge-graph.js");
-      await maybeIndexArtifactGraph(env, id);
+      // Unarchive: enqueue full re-index (reads body from R2 so artifact_ref backlinks rebuild cleanly).
+      const { knowledgeGraphEnabled } = await import("./knowledge-graph.js");
+      if (await knowledgeGraphEnabled(env)) {
+        await later(ctx, enqueueIndex(env, id, a.currentVersion));
+      }
     }
   }
   if (
