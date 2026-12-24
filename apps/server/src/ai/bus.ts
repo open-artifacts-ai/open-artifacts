@@ -10,6 +10,7 @@ import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
+import { ApiError } from "../http/errors.js";
 import { mintHostedAiJobCaller } from "../page-reads/index.js";
 import { busOn } from "../services/bus.js";
 import { resolveByokRoute } from "./byok.js";
@@ -103,6 +104,13 @@ export async function busCaller(env: Env, userId: string, extended = false) {
   });
   if (!flags[HOSTED_AI_FLAG] || (extended && !flags[AI_TOOL_SEARCH_FLAG]))
     return null;
-  if (!env.AI?.run && !(await resolveByokRoute(env, flags))) return null;
+  let byokRoute: Awaited<ReturnType<typeof resolveByokRoute>>;
+  try {
+    byokRoute = await resolveByokRoute(env, flags);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "plan_read_only") return null;
+    throw err;
+  }
+  if (!env.AI?.run && !byokRoute) return null;
   return auth;
 }

@@ -183,11 +183,12 @@ export function classifyByokStatus(status: number): ByokErrorKind {
   return "rejected";
 }
 
-const ALLOWED_BYOK_PATHS = new Set([
-  "/messages",
-  "/chat/completions",
-  "/responses",
-]);
+const ALLOWED_BYOK_PATH: Record<ByokProvider, string> = {
+  anthropic: "/messages",
+  openai: "/responses",
+  openrouter: "/chat/completions",
+  custom: "/chat/completions",
+};
 export const BYOK_STEP_TIMEOUT_MS = 60_000;
 
 function combineSignals(
@@ -342,7 +343,7 @@ export function createByokSdkFetch(
         return fail(new ByokTransportError("blocked"));
       }
       subPath = reqUrl.pathname.slice(basePath.length);
-      if (!ALLOWED_BYOK_PATHS.has(subPath)) {
+      if (subPath !== ALLOWED_BYOK_PATH[target.provider]) {
         return fail(new ByokTransportError("blocked"));
       }
     } catch (e) {

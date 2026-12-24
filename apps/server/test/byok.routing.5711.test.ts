@@ -4,14 +4,17 @@
 // opt-in OA credit fallback on 429/5xx only. Zero real external calls, zero sleeps.
 import { env } from "cloudflare:workers";
 import {
+  AI_ASK_RESUME_FLAG,
   AI_BYOK_FLAG,
   type BillingStatus,
   type BillingTier,
   HOSTED_AI_DEFAULT_MODEL,
+  HOSTED_AI_FLAG,
   newId,
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { endTurn } from "../src/ai/admission.js";
+import { executeAnswer } from "../src/ai/answer.js";
 import { AssistantAgent } from "../src/ai/assistant-agent.js";
 import { busCaller } from "../src/ai/bus.js";
 import { activeRoleSource, roleSource } from "../src/ai/bus-role-access.js";
@@ -26,6 +29,7 @@ import {
   byokErrorToApiError,
   createByokSdkFetch,
 } from "../src/ai/byok-endpoint.js";
+import { createHostedAiMeter } from "../src/ai/credits.js";
 import {
   executeHostedAiCommentReplyJob,
   runHostedAiAsk,
@@ -49,6 +53,7 @@ import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { publish } from "../src/services/artifacts.js";
+import { addThread, listThread } from "../src/services/comments.js";
 import { clearBilling, fakeBilling } from "./billing-helpers.js";
 import {
   byokEnv,
@@ -711,15 +716,173 @@ describe("plan eligibility downgrade & suspension fail closed", () => {
     });
   });
 
-  it("refuses suspended workspace even with valid BYOK key", async () => {
-    const e = hostedEnv();
+  it("refuses suspended, lapsed, and payment_failed workspaces with a live BYOK row even when env.AI is bound", async () => {
+    const { AI, calls } = fakeAiBinding();
+    const e = hostedEnv({
+      AI,
+      FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true,${AI_BYOK_FLAG}=true,memory.enabled=true,folders.enabled=true,onboarding.context_bootstrap=true`,
+    });
     await withHostedBilling(async () => {
       await setHostedPlan("team", "active");
-      const { owner } = await saveKey(e, { provider: "openai" });
-      await setHostedPlan("team", "suspended");
-      expect(
-        await resolveByokRoute(e, { [AI_BYOK_FLAG]: true } as never, NOW),
-      ).toBeNull();
+      const { owner } = await saveKey(e, {
+        provider: "openai",
+        fallbackToOaCredits: false,
+      });
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      const { meter, reserves } = spyMeter(true);
+
+      const inactiveCases: Array<
+        [string, BillingTier, BillingStatus, Record<string, unknown>]
+      > = [
+        ["lapsed", "team", "lapsed", {}],
+        ["payment_failed", "team", "past_due", { graceUntil: NOW - 1 }],
+        ["suspended", "team", "suspended", {}],
+      ];
+      for (const [label, tier, status, extra] of inactiveCases) {
+        await setHostedPlan(tier, status, extra);
+        await expect(
+          resolveByokRoute(e, { [AI_BYOK_FLAG]: true } as never, NOW),
+          label,
+        ).rejects.toMatchObject({ code: "plan_read_only" });
+        await expect(
+          runHostedAiTurn({
+            env: e,
+            user: owner.user,
+            caller: reqCaller(owner.user),
+            prompt: "hi",
+            entryPoint: "doc_ask",
+            meter,
+            now: () => NOW,
+          }),
+          label,
+        ).rejects.toMatchObject({ code: "plan_read_only" });
+        await expect(
+          distillMemoryProposals({
+            env: e,
+            user: owner.user,
+            input: { version: 1, source: "paste", text: "Always use pnpm." },
+            meter,
+            now: () => NOW,
+          }),
+          label,
+        ).rejects.toMatchObject({ code: "plan_read_only" });
+        const avail = await libraryAvailability({
+          env: e,
+          user: owner.user,
+          caller: reqCaller(owner.user),
+        });
+        expect(avail.available, label).toBe(false);
+        expect(await busCaller(e, owner.user.id), label).toBeNull();
+        expect(
+          await activeRoleSource(
+            e,
+            owner.user.id,
+            roleSource(1, "page_1", "ns"),
+          ),
+          label,
+        ).toBe(false);
+
+        const page = await publish(
+          e,
+          owner.user,
+          {
+            title: `Inactive ${label}`,
+            format: "html",
+            content: "<p>Hello</p>",
+            visibility: "private",
+          },
+          null,
+        );
+        const viewer = {
+          userId: owner.user.id,
+          short: null,
+          caller: reqCaller(owner.user),
+          moderator: true,
+          guest: false,
+          capped: false,
+        };
+        const thread = await addThread(
+          e,
+          {
+            id: page.id,
+            format: "html",
+            currentVersion: page.version,
+          },
+          { kind: "user", id: owner.user.id, agent: null, typed: true },
+          viewer,
+          {
+            anchor: { kind: "note" },
+            body: "@Assistant help",
+            notifyPageAgent: false,
+          },
+          { moderator: true },
+        );
+        const answered = await executeAnswer(
+          e,
+          page.id,
+          {
+            threadId: thread.id,
+            requestId: thread.comments[0]!.id,
+            userId: owner.user.id,
+            commentId: thread.comments[0]!.id,
+            model: "custom-model",
+            expiresAt: NOW + 60_000,
+            tokensLeft: 10_000,
+            microUsdLeft: 0,
+          },
+          () => ({
+            requestId: thread.comments[0]!.id,
+            prompt: "help",
+            question: "Which?",
+            answer: {
+              at: new Date(NOW).toISOString(),
+              choice: "Yes",
+              optionId: "yes",
+            },
+          }),
+          undefined,
+          () => NOW,
+        );
+        expect(answered, label).toBe(false);
+        const after = await listThread(
+          e,
+          page.id,
+          viewer,
+          thread.id,
+          undefined,
+          { skipBus: true },
+        );
+        expect(after.threads[0]!.comments, label).toHaveLength(1);
+      }
+
+      // Free, Trial, and unpaid Solo return null (never execute BYOK) even with env.AI bound.
+      const unpaidCases: Array<
+        [string, BillingTier, BillingStatus, Record<string, unknown>]
+      > = [
+        ["free", "free", "active", {}],
+        ["trial", "trial", "active", { trialEndsAt: NOW + 86_400_000 }],
+        [
+          "solo_unpaid",
+          "solo",
+          "active",
+          {
+            soloTrialEndsAt: NOW + 86_400_000,
+            hasCustomer: false,
+            soloCheckedOut: false,
+          },
+        ],
+      ];
+      for (const [label, tier, status, extra] of unpaidCases) {
+        await setHostedPlan(tier, status, extra);
+        expect(
+          await resolveByokRoute(e, { [AI_BYOK_FLAG]: true } as never, NOW),
+          label,
+        ).toBeNull();
+      }
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(0);
+      expect(reserves).toHaveLength(0);
     });
   });
 });
@@ -834,6 +997,41 @@ describe("SSRF, redirect blocking & raw key non-leakage", () => {
         body: "{}",
       }),
     ).rejects.toMatchObject({ kind: "blocked" });
+    // Cross-provider paths must be blocked per provider.
+    const anthropicFetch = createByokSdkFetch(e, {
+      provider: "anthropic",
+      endpoint: "https://api.anthropic.com/v1",
+      apiKey: SECRET_KEY,
+    });
+    for (const bad of ["/responses", "/chat/completions"]) {
+      await expect(
+        anthropicFetch(`https://api.anthropic.com/v1${bad}`, {
+          method: "POST",
+          body: "{}",
+        }),
+      ).rejects.toMatchObject({ kind: "blocked" });
+    }
+    const openaiFetch = createByokSdkFetch(e, {
+      provider: "openai",
+      endpoint: "https://api.openai.com/v1",
+      apiKey: SECRET_KEY,
+    });
+    for (const bad of ["/messages", "/chat/completions"]) {
+      await expect(
+        openaiFetch(`https://api.openai.com/v1${bad}`, {
+          method: "POST",
+          body: "{}",
+        }),
+      ).rejects.toMatchObject({ kind: "blocked" });
+    }
+    for (const bad of ["/messages", "/responses"]) {
+      await expect(
+        validFetch(`https://llm.example.com/v1${bad}`, {
+          method: "POST",
+          body: "{}",
+        }),
+      ).rejects.toMatchObject({ kind: "blocked" });
+    }
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -1349,5 +1547,456 @@ describe("vision capability & safe defaults", () => {
     if (!skipped.attached) {
       expect(skipped.reason).toBe("This model cannot view images.");
     }
+  });
+});
+
+describe("R1 coverage: self-hosted unconfigured, mid-turn revocation/rotation, attribution, executeAnswer", () => {
+  it("fails closed on self-hosted with ai.byok ON when no BYOK key and no env.AI exist", async () => {
+    const e = selfHostedEnv({ AI: undefined });
+    const owner = await person("owner");
+    const avail = await libraryAvailability({
+      env: e,
+      user: owner.user,
+      caller: reqCaller(owner.user),
+    });
+    expect(avail.available).toBe(false);
+    expect(await busCaller(e, owner.user.id)).toBeNull();
+    await expect(
+      runHostedAiTurn({
+        env: e,
+        user: owner.user,
+        caller: reqCaller(owner.user),
+        prompt: "hi",
+        entryPoint: "doc_ask",
+        now: () => NOW,
+      }),
+    ).rejects.toMatchObject({ code: "ai_unavailable" });
+  });
+
+  it("aborts multi-step BYOK turn on mid-turn key rotation or member revocation, releases admission slot, logs telemetry, and never falls back", async () => {
+    for (const mode of ["rotation", "revocation"] as const) {
+      await clearByok();
+      await clearBilling();
+      billingFake = fakeBilling();
+      const { AI, calls } = fakeAiBinding();
+      const e = hostedEnv({ AI });
+      await withHostedBilling(async () => {
+        await setHostedPlan("team", "active");
+        const { owner } = await saveKey(e, {
+          provider: "custom",
+          endpoint: "https://llm.example.com/v1",
+          model: "my-custom-model",
+          fallbackToOaCredits: true,
+        });
+        const page = await publish(
+          e,
+          owner.user,
+          {
+            title: `Mid-turn ${mode}`,
+            format: "html",
+            content: "<p>Hello</p>",
+            visibility: "private",
+          },
+          null,
+        );
+        const { meter, reserves } = spyMeter(true);
+        const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+        let stepNum = 0;
+        vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+          stepNum += 1;
+          if (stepNum === 1) {
+            if (mode === "rotation") {
+              await stmt(
+                env.DB,
+                "update ai_byok_credentials set revision = revision + 1 where scope_owner = 'workspace'",
+              ).run();
+            } else {
+              await stmt(
+                env.DB,
+                "update users set status = 'suspended' where id = ?1",
+              )
+                .bind(owner.user.id)
+                .run();
+            }
+            return chatCompletionsText(
+              "",
+              { prompt_tokens: 90, completion_tokens: 15, cached_tokens: 10 },
+              [
+                {
+                  id: "tc_read_1",
+                  name: "get_artifact",
+                  arguments: JSON.stringify({ id: page.id }),
+                },
+              ],
+            );
+          }
+          throw new Error("should not reach step 2 fetch");
+        });
+
+        const err = await runHostedAiTurn({
+          env: e,
+          user: owner.user,
+          caller: reqCaller(owner.user),
+          prompt: "Inspect the page",
+          entryPoint: "doc_ask",
+          artifactId: page.id,
+          meter,
+          now: () => NOW,
+        }).catch((x: unknown) => x);
+
+        expect(err, mode).toBeInstanceOf(ApiError);
+        expect((err as ApiError).code, mode).toBe(
+          mode === "rotation" ? "ai_unavailable" : "forbidden",
+        );
+        expect(calls, mode).toHaveLength(0);
+        expect(reserves, mode).toHaveLength(0);
+
+        const activeSlots = await stmt(
+          env.DB,
+          "select count(*) as n from ai_turn_admissions where ended_at is null",
+        ).first<{ n: number }>();
+        expect(activeSlots?.n ?? 0, mode).toBe(0);
+
+        const usageLogs = logSpy.mock.calls
+          .map((c) => String(c[0]))
+          .filter((s) => s.includes("byok_turn_usage"));
+        expect(usageLogs.length, mode).toBe(1);
+        expect(usageLogs[0], mode).toContain('"inputTokens":90');
+        expect(usageLogs[0], mode).toContain('"stoppedReason":"unavailable"');
+        logSpy.mockRestore();
+      });
+    }
+  });
+
+  it("refreshes ctx.agent attribution on tool writes after mid-turn OA fallback", async () => {
+    const { AI } = fakeAiBinding();
+    const e = hostedEnv({ AI });
+    await withHostedBilling(async () => {
+      await setHostedPlan("team", "active");
+      const { owner } = await saveKey(e, {
+        provider: "custom",
+        endpoint: "https://llm.example.com/v1",
+        model: "my-custom-model",
+        fallbackToOaCredits: true,
+      });
+      const page = await publish(
+        e,
+        owner.user,
+        {
+          title: "Attribution fallback",
+          format: "html",
+          content: "<p>Hello</p>",
+          visibility: "private",
+        },
+        null,
+      );
+      const viewer = {
+        userId: owner.user.id,
+        short: null,
+        caller: reqCaller(owner.user),
+        moderator: true,
+        guest: false,
+        capped: false,
+      };
+      const thread = await addThread(
+        e,
+        { id: page.id, format: "html", currentVersion: page.version },
+        { kind: "user", id: owner.user.id, agent: null, typed: true },
+        viewer,
+        {
+          anchor: { kind: "note" },
+          body: "@Assistant add a comment",
+          notifyPageAgent: false,
+        },
+        { moderator: true },
+      );
+      let aiStep = 0;
+      const fallbackAi = {
+        async run() {
+          aiStep += 1;
+          if (aiStep === 1) {
+            return {
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        id: "tc_comment",
+                        type: "function",
+                        function: {
+                          name: "add_comment",
+                          arguments: JSON.stringify({
+                            id: page.id,
+                            threadId: thread.id,
+                            body: "Fallback reply",
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+              usage: { prompt_tokens: 40, completion_tokens: 10 },
+            };
+          }
+          return {
+            choices: [
+              {
+                message: { role: "assistant", content: "Done." },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 50, completion_tokens: 5 },
+          };
+        },
+      } as unknown as Ai;
+      const eWithAi = { ...e, AI: fallbackAi };
+      const { meter } = spyMeter(true);
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        jsonRes({ error: "overloaded" }, 503),
+      );
+      const turn = await runHostedAiTurn({
+        env: eWithAi,
+        user: owner.user,
+        caller: reqCaller(owner.user),
+        prompt: "add a comment",
+        entryPoint: "doc_ask",
+        artifactId: page.id,
+        threadId: thread.id,
+        meter,
+        now: () => NOW,
+      });
+      expect(turn.payer).toBe("oa_fallback");
+      expect(turn.model).toBe(HOSTED_AI_DEFAULT_MODEL);
+      const after = await listThread(e, page.id, viewer, thread.id, undefined, {
+        skipBus: true,
+      });
+      const reply = after.threads[0]!.comments[1]!;
+      expect(reply.author.model).toBe(HOSTED_AI_DEFAULT_MODEL);
+      expect(reply.author.hosted).toBe(true);
+    });
+  });
+
+  it("executeAnswer supports non-catalog BYOK models, sanitizes errors, logs telemetry, supports opt-in OA fallback, and avoids duplicate post on ContinuationLimit", async () => {
+    const e = hostedEnv({
+      FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true,${AI_BYOK_FLAG}=true,ai.connectors=false`,
+    });
+    await withHostedBilling(async () => {
+      await setHostedPlan("team", "active");
+      const { owner } = await saveKey(e, {
+        provider: "custom",
+        endpoint: "https://llm.example.com/v1",
+        model: "my-non-catalog-model",
+        fallbackToOaCredits: false,
+      });
+      const viewer = {
+        userId: owner.user.id,
+        short: null,
+        caller: reqCaller(owner.user),
+        moderator: true,
+        guest: false,
+        capped: false,
+      };
+      const makeThread = async (title: string) => {
+        const page = await publish(
+          e,
+          owner.user,
+          {
+            title,
+            format: "html",
+            content: "<p>Hello</p>",
+            visibility: "private",
+          },
+          null,
+        );
+        const thread = await addThread(
+          e,
+          { id: page.id, format: "html", currentVersion: page.version },
+          { kind: "user", id: owner.user.id, agent: null, typed: true },
+          viewer,
+          {
+            anchor: { kind: "note" },
+            body: "Which option?",
+            notifyPageAgent: false,
+          },
+          { moderator: true },
+        );
+        return { page, thread };
+      };
+      const liveFor = (requestId: string) => () => ({
+        requestId,
+        prompt: "Which option?",
+        question: "Pick one",
+        answer: {
+          at: new Date(NOW).toISOString(),
+          choice: "Option A",
+          optionId: "a",
+        },
+      });
+      const readComments = async (
+        targetEnv: Env,
+        pageId: string,
+        tid: string,
+      ) =>
+        (
+          await listThread(targetEnv, pageId, viewer, tid, undefined, {
+            skipBus: true,
+          })
+        ).threads[0]!.comments;
+
+      // 1) Happy path with non-catalog model + telemetry + activeModel stamp
+      const t1 = await makeThread("Answer BYOK ok");
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        chatCompletionsText("Continuing with Option A.", {
+          prompt_tokens: 77,
+          completion_tokens: 12,
+          cached_tokens: 7,
+        }),
+      );
+      const ok1 = await executeAnswer(
+        e,
+        t1.page.id,
+        {
+          threadId: t1.thread.id,
+          requestId: t1.thread.comments[0]!.id,
+          userId: owner.user.id,
+          commentId: t1.thread.comments[0]!.id,
+          model: "my-non-catalog-model",
+          expiresAt: NOW + 60_000,
+          tokensLeft: 10_000,
+          microUsdLeft: 0,
+        },
+        liveFor(t1.thread.comments[0]!.id),
+        undefined,
+        () => NOW,
+      );
+      expect(ok1).toBe(true);
+      const c1 = (await readComments(e, t1.page.id, t1.thread.id))[1]!;
+      expect(c1.body).toBe("Continuing with Option A.");
+      expect(c1.author.model).toBe("my-non-catalog-model");
+      const usageLogs = logSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((s) => s.includes("byok_turn_usage"));
+      expect(usageLogs).toHaveLength(1);
+      expect(usageLogs[0]).toContain('"entryPoint":"ask_answer"');
+      expect(usageLogs[0]).toContain('"inputTokens":77');
+      logSpy.mockRestore();
+
+      // 2) Sanitized error (no raw upstream secret leaked)
+      const t2 = await makeThread("Answer BYOK err");
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        jsonRes({ error: `bad key ${SECRET_KEY} secret-upstream-detail` }, 401),
+      );
+      const ok2 = await executeAnswer(
+        e,
+        t2.page.id,
+        {
+          threadId: t2.thread.id,
+          requestId: t2.thread.comments[0]!.id,
+          userId: owner.user.id,
+          commentId: t2.thread.comments[0]!.id,
+          model: "my-non-catalog-model",
+          expiresAt: NOW + 60_000,
+          tokensLeft: 10_000,
+          microUsdLeft: 0,
+        },
+        liveFor(t2.thread.comments[0]!.id),
+        undefined,
+        () => NOW,
+      );
+      expect(ok2).toBe(true);
+      const c2 = (await readComments(e, t2.page.id, t2.thread.id))[1]!;
+      expect(c2.body).not.toContain(SECRET_KEY);
+      expect(c2.body).not.toContain("secret-upstream-detail");
+      expect(c2.body).toContain("rejected");
+
+      // 3) Opt-in OA fallback on transient 503 uses HOSTED_AI_DEFAULT_MODEL
+      const { AI, calls } = fakeAiBinding("Recovered on OA fallback.");
+      const eFb = hostedEnv({
+        AI,
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true,${AI_BYOK_FLAG}=true,ai.connectors=false`,
+      });
+      await clearByok();
+      await saveKey(eFb, {
+        provider: "custom",
+        endpoint: "https://llm.example.com/v1",
+        model: "my-non-catalog-model",
+        fallbackToOaCredits: true,
+      });
+      const t3 = await makeThread("Answer BYOK fallback");
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        jsonRes({ error: "overloaded" }, 503),
+      );
+      const ok3 = await executeAnswer(
+        eFb,
+        t3.page.id,
+        {
+          threadId: t3.thread.id,
+          requestId: t3.thread.comments[0]!.id,
+          userId: owner.user.id,
+          commentId: t3.thread.comments[0]!.id,
+          model: "my-non-catalog-model",
+          expiresAt: NOW + 60_000,
+          tokensLeft: 10_000,
+          microUsdLeft: 500_000,
+        },
+        liveFor(t3.thread.comments[0]!.id),
+        undefined,
+        () => NOW,
+      );
+      expect(ok3).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.model).toBe(HOSTED_AI_DEFAULT_MODEL);
+      const c3 = (await readComments(eFb, t3.page.id, t3.thread.id))[1]!;
+      expect(c3.body).toBe("Recovered on OA fallback.");
+      expect(c3.author.model).toBe(HOSTED_AI_DEFAULT_MODEL);
+
+      // 4) ContinuationLimit during fallback returns true without posting duplicate expired reply
+      const eLimit = hostedEnv({
+        AI,
+        FLAG_OVERRIDES: `${HOSTED_AI_FLAG}=true,${AI_ASK_RESUME_FLAG}=true,${AI_BYOK_FLAG}=true,ai.connectors=false,ai.member_credits=true`,
+      });
+      await env.DB.prepare("update users set last_seen_at=? where id=?")
+        .bind(NOW, owner.user.id)
+        .run();
+      const realMeter = createHostedAiMeter(eLimit);
+      const hold = await realMeter.reserveTurn({
+        userId: owner.user.id,
+        tierOverride: "team",
+        seatCountOverride: 2,
+        estimatedMicroUsd: 2_000_000,
+        now: NOW,
+      });
+      const t4 = await makeThread("Answer BYOK continuation limit");
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        jsonRes({ error: "overloaded" }, 503),
+      );
+      const ok4 = await executeAnswer(
+        eLimit,
+        t4.page.id,
+        {
+          threadId: t4.thread.id,
+          requestId: t4.thread.comments[0]!.id,
+          userId: owner.user.id,
+          commentId: t4.thread.comments[0]!.id,
+          model: "my-non-catalog-model",
+          expiresAt: NOW + 60_000,
+          tokensLeft: 10_000,
+          microUsdLeft: 500_000,
+        },
+        liveFor(t4.thread.comments[0]!.id),
+        undefined,
+        () => NOW,
+      );
+      await realMeter.releaseTurn(hold.reservationId, NOW);
+      expect(ok4).toBe(true);
+      const t4Comments = await readComments(eLimit, t4.page.id, t4.thread.id);
+      // Only the original root comment should exist — no duplicate "Answer saved..." post!
+      expect(t4Comments).toHaveLength(1);
+    });
   });
 });

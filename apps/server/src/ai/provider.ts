@@ -59,13 +59,13 @@ function byokModelFor(
   const fetchFn = createByokSdkFetch(env, cred, { onError });
   if (cred.provider === "anthropic") {
     return createAnthropic({
-      apiKey: cred.apiKey,
+      apiKey: "byok",
       baseURL: cred.endpoint,
       fetch: fetchFn,
     })(cred.model);
   }
   const openai = createOpenAI({
-    apiKey: cred.apiKey,
+    apiKey: "byok",
     baseURL: cred.endpoint,
     fetch: fetchFn,
   });

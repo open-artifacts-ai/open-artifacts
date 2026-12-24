@@ -15,6 +15,7 @@ import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
+import { logInfo } from "../log.js";
 import {
   authorizePage,
   broadcastAiStatus,
@@ -25,7 +26,12 @@ import { addReply } from "../services/comments.js";
 import { mutedSet } from "../services/inbox-mutes.js";
 import { endTurn, type TurnAdmission } from "./admission.js";
 import { assistant } from "./assistant-stub.js";
-import { admitByokTurn, byokModelLimits, resolveByokRoute } from "./byok.js";
+import {
+  admitByokTurn,
+  type ByokRoute,
+  byokModelLimits,
+  resolveByokRoute,
+} from "./byok.js";
 import { byokErrorCanFallback, unwrapByokError } from "./byok-endpoint.js";
 import { noteMissedTurn } from "./continuation-notice.js";
 import { calculateTurnCostMicroUsd, createHostedAiMeter } from "./credits.js";
@@ -35,6 +41,7 @@ import { ContinuationLimit } from "./member-credits.js";
 import { isModel } from "./models.js";
 import { generateStep } from "./provider.js";
 import { wrapUntrustedContent } from "./tools.js";
+import { accountTurn, UNPRICED } from "./turn-accounting.js";
 import {
   invokeWorkersAiChat,
   type StepOutcome,
@@ -56,19 +63,14 @@ export async function executeAnswer(
   now: () => number = Date.now,
 ) {
   const { userId, threadId, model } = task;
-  if (!isModel(model)) return false;
+  let activeModel = model;
   const current = async () => {
     const auth = await mintHostedAiJobCaller(env, userId);
     if (!auth || !canConnect(auth.user)) return null;
     const flags = await runtimeFlags(env, auth.user, exec, {
       allowStale: false,
     });
-    if (
-      !flags[HOSTED_AI_FLAG] ||
-      !flags[AI_ASK_RESUME_FLAG] ||
-      (model !== HOSTED_AI_DEFAULT_MODEL && !flags[AI_CONNECTORS_FLAG])
-    )
-      return null;
+    if (!flags[HOSTED_AI_FLAG] || !flags[AI_ASK_RESUME_FLAG]) return null;
     const proof = await authorizePage(
       env,
       auth.caller,
@@ -95,7 +97,7 @@ export async function executeAnswer(
     const checked = await current();
     if (!checked) return false;
     const { caller, proof } = checked;
-    const agent = hostedAiAgentAttr(model);
+    const agent = hostedAiAgentAttr(activeModel);
     const moderator = can(
       proof.level,
       "comments.moderate",
@@ -126,6 +128,23 @@ export async function executeAnswer(
   };
   const first = await current();
   if (!first) return false;
+  let byokRoute: ByokRoute | null;
+  try {
+    byokRoute = await resolveByokRoute(env, first.flags, now());
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "plan_read_only") {
+      return post(err.message);
+    }
+    throw err;
+  }
+  if (
+    !byokRoute &&
+    (!isModel(model) ||
+      (model !== HOSTED_AI_DEFAULT_MODEL && !first.flags[AI_CONNECTORS_FLAG]))
+  ) {
+    return false;
+  }
+  activeModel = byokRoute ? byokRoute.model : model;
   const { prompt, question, answer } = first.context;
   const input: WorkersAiChatInput = {
     model,
@@ -149,15 +168,23 @@ export async function executeAnswer(
   };
   // Bound a single text request by UTF-8 bytes plus the message envelope.
   // The prompt is new, so none of it counts as cached.
-  const { workTokens, costMicroUsd: estimatedMicroUsd } =
-    calculateTurnCostMicroUsd(model, {
-      inputTokens:
-        new TextEncoder().encode(JSON.stringify(input.messages)).length + 512,
-      outputTokens: 512,
-    });
+  const estimateInput = {
+    inputTokens:
+      new TextEncoder().encode(JSON.stringify(input.messages)).length + 512,
+    outputTokens: 512,
+  };
+  const workTokens = byokRoute
+    ? accountTurn({ ...estimateInput, cachedInputTokens: 0 }, UNPRICED)
+        .workTokens
+    : calculateTurnCostMicroUsd(model, estimateInput).workTokens;
+  const oaModel = byokRoute ? HOSTED_AI_DEFAULT_MODEL : model;
+  const estimatedMicroUsd = isModel(oaModel)
+    ? calculateTurnCostMicroUsd(oaModel, estimateInput).costMicroUsd
+    : 0;
   const hosted = billingOn(env);
-  const byokRoute = await resolveByokRoute(env, first.flags, now());
-  const oaAvailable = typeof env.AI?.run === "function";
+  const oaAvailable =
+    typeof env.AI?.run === "function" &&
+    (oaModel === HOSTED_AI_DEFAULT_MODEL || Boolean(env.ASSISTANT_AGENT));
   if (!byokRoute && !oaAvailable) return post(expired);
   if (
     now() >= task.expiresAt ||
@@ -175,7 +202,6 @@ export async function executeAnswer(
   const meter = createHostedAiMeter(env);
   let byokAdmission: TurnAdmission | null = null;
   let reservation: string | null = null;
-  let activeModel = byokRoute ? byokRoute.model : model;
   const endByokAdmission = async () => {
     if (!byokAdmission) return;
     const id = byokAdmission.id;
@@ -188,7 +214,7 @@ export async function executeAnswer(
       .reserveTurn({
         continuation: true,
         userId,
-        model,
+        model: oaModel,
         estimatedMicroUsd,
         now: now(),
       })
@@ -214,7 +240,7 @@ export async function executeAnswer(
         userId,
         artifactId,
         threadId,
-        model,
+        model: oaModel,
         source: "answer",
         delivery: [task.requestId, task.commentId],
         reason: limit.reason,
@@ -256,9 +282,9 @@ export async function executeAnswer(
     if (!(await current())) return false;
     if (now() >= task.expiresAt) return await post(expired);
     const invokeOa = async () =>
-      model === HOSTED_AI_DEFAULT_MODEL
-        ? invokeWorkersAiChat(env, input)
-        : assistant(env, userId).step(input);
+      oaModel === HOSTED_AI_DEFAULT_MODEL
+        ? invokeWorkersAiChat(env, { ...input, model: oaModel })
+        : assistant(env, userId).step({ ...input, model: oaModel });
     let fellBack: {
       provider: string;
       revision: number;
@@ -276,6 +302,19 @@ export async function executeAnswer(
           byok: byokRoute,
           userId,
         });
+        logInfo("byok_turn_usage", {
+          provider: byokRoute.provider,
+          model: byokRoute.model,
+          revision: byokRoute.revision,
+          entryPoint: "ask_answer",
+          payer: "byok",
+          steps: 1,
+          stoppedReason: "completed",
+          inputTokens: outcome.usage.inputTokens,
+          cachedInputTokens: outcome.usage.cachedInputTokens,
+          outputTokens: outcome.usage.outputTokens,
+          workTokens: accountTurn(outcome.usage, UNPRICED).workTokens,
+        });
       } catch (err) {
         const mapped = unwrapByokError(err);
         if (
@@ -287,14 +326,16 @@ export async function executeAnswer(
           estimatedMicroUsd <= task.microUsdLeft
         ) {
           await endByokAdmission();
-          if ((await reserveOa()) !== "ok") return await post(expired);
+          const r = await reserveOa();
+          if (r === "missed") return true;
+          if (r !== "ok") return await post(expired);
           fellBack = {
             provider: byokRoute.provider,
             revision: byokRoute.revision,
             errorKind: mapped.kind,
             ...(mapped.status !== undefined ? { status: mapped.status } : {}),
           };
-          activeModel = model;
+          activeModel = oaModel;
           outcome = await invokeOa().catch(() => null);
         } else {
           return await post(mapped ? mapped.message : expired);

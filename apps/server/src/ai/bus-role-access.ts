@@ -11,6 +11,7 @@ import { canConnect } from "../auth/agents.js";
 import { capOfCaller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
+import { ApiError } from "../http/errors.js";
 import {
   assistantPrivateRecordPage,
   authorizePage,
@@ -61,7 +62,14 @@ export async function activeRoleSource(env: Env, userId: string, key: string) {
     allowStale: false,
   });
   if (!roleRequestsOn(flags)) return false;
-  if (!env.AI?.run && !(await resolveByokRoute(env, flags))) return false;
+  let byokRoute: Awaited<ReturnType<typeof resolveByokRoute>>;
+  try {
+    byokRoute = await resolveByokRoute(env, flags);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "plan_read_only") return false;
+    throw err;
+  }
+  if (!env.AI?.run && !byokRoute) return false;
   const proof = await authorizePage(env, auth.caller, page, "view").catch(
     () => null,
   );

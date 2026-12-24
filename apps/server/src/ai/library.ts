@@ -58,9 +58,19 @@ function requireEligible(env: Env, user: Member) {
 export async function libraryAvailability({ env, user, exec }: Args) {
   requireEligible(env, user);
   const flags = await runtimeFlags(env, user, exec, { allowStale: false });
+  let byokBlocked = false;
+  let hasByok = false;
+  try {
+    hasByok = (await resolveByokRoute(env, flags)) !== null;
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "plan_read_only") {
+      byokBlocked = true;
+    } else {
+      throw err;
+    }
+  }
   const available =
-    typeof env.AI?.run === "function" ||
-    (await resolveByokRoute(env, flags)) !== null;
+    !byokBlocked && (typeof env.AI?.run === "function" || hasByok);
   return {
     available,
     docs: await docsCreationEnabled(env, user, exec),

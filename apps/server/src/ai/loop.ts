@@ -645,6 +645,27 @@ export async function runHostedAiTurn(
   let contextFull = false;
   let counted = 0;
 
+  let agentAttr = hostedAiAgentAttr(model);
+  let toolCtx: HostedAiToolContext | null = null;
+  let byokUsageLogged = false;
+  const logByokUsage = (reason: HostedAiStoppedReason) => {
+    if (byokUsageLogged || !byokModelInvoked || !byokRoute) return;
+    byokUsageLogged = true;
+    logInfo("byok_turn_usage", {
+      provider: byokRoute.provider,
+      model: byokRoute.model,
+      revision: byokRoute.revision,
+      entryPoint,
+      payer: fellBackFromByok ? "oa_fallback" : "byok",
+      steps,
+      stoppedReason: reason,
+      inputTokens: byokLedger.reported.inputTokens,
+      cachedInputTokens: byokLedger.reported.cachedInputTokens,
+      outputTokens: byokLedger.reported.outputTokens,
+      workTokens: accountTurn(byokLedger.reported, UNPRICED).workTokens,
+    });
+  };
+
   const endByokAdmission = async () => {
     if (!byokAdmission) return;
     const id = byokAdmission.id;
@@ -705,6 +726,8 @@ export async function runHostedAiTurn(
     activeByok = null;
     model = HOSTED_AI_DEFAULT_MODEL;
     attribution = hostedAiAttributionLabel(model, hosted);
+    agentAttr = hostedAiAgentAttr(model);
+    if (toolCtx) toolCtx.agent = agentAttr;
     meter = fallbackMeter;
     reservationId = reserved.reservationId;
     originalReserve = reserved.reservedMicroUsd ?? 0;
@@ -861,7 +884,6 @@ export async function runHostedAiTurn(
   };
 
   const startedAt = now();
-  const agentAttr = hostedAiAgentAttr(model);
 
   try {
     await emitStatus("thinking", "Thinking...", true);
@@ -917,6 +939,7 @@ export async function runHostedAiTurn(
       images,
       bus,
     };
+    toolCtx = ctx;
     if (
       opts.triggerId &&
       (entryPoint === "doc_ask" || entryPoint === "comment_mention")
@@ -1732,21 +1755,7 @@ export async function runHostedAiTurn(
       }
     }
 
-    if (byokModelInvoked && byokRoute) {
-      logInfo("byok_turn_usage", {
-        provider: byokRoute.provider,
-        model: byokRoute.model,
-        revision: byokRoute.revision,
-        entryPoint,
-        payer: fellBackFromByok ? "oa_fallback" : "byok",
-        steps,
-        stoppedReason,
-        inputTokens: byokLedger.reported.inputTokens,
-        cachedInputTokens: byokLedger.reported.cachedInputTokens,
-        outputTokens: byokLedger.reported.outputTokens,
-        workTokens: accountTurn(byokLedger.reported, UNPRICED).workTokens,
-      });
-    }
+    logByokUsage(stoppedReason);
 
     // Only the last ordinary Ask in the initiating thread can resume a turn.
     // Wait for settlement so the follow-up cannot get a new time or credit budget.
@@ -1770,7 +1779,7 @@ export async function runHostedAiTurn(
         if (
           flags[HOSTED_AI_FLAG] &&
           flags[AI_ASK_RESUME_FLAG] &&
-          isModel(model)
+          (isModel(model) || activeByok !== null)
         ) {
           const proof = await authorizePage(
             env,
@@ -1825,6 +1834,7 @@ export async function runHostedAiTurn(
     };
   } catch (err) {
     await emitStatus("error", "Stopped", false);
+    logByokUsage("unavailable");
     if (meter && reservationId && !settled) {
       try {
         if (oaModelInvoked) {

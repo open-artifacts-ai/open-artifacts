@@ -38,7 +38,11 @@ import {
   openByokKey,
   sealByokKey,
 } from "./byok-crypto.js";
-import { ByokTransportError, byokEndpoint } from "./byok-endpoint.js";
+import {
+  ByokTransportError,
+  byokEndpoint,
+  byokErrorToApiError,
+} from "./byok-endpoint.js";
 import { probeByok } from "./byok-probe.js";
 import { DEFAULT_CREDIT_SCOPE, resolvePlanForCredits } from "./credits.js";
 import { isEligibleForHostedAi } from "./eligibility.js";
@@ -493,8 +497,11 @@ export function byokModelLimits(route: Pick<ByokRoute, "provider" | "model">): {
 /**
  * Resolves whether a turn should use the workspace's own key BEFORE admission.
  * Returns null immediately (zero DB reads) when `ai.byok` is off.
- * Returns null (failing closed to OA path) when no live key exists or when the
- * hosted plan is ineligible (e.g. downgraded to Free/Trial with a stale row).
+ * Returns null when no live key exists or when the hosted plan is ineligible
+ * with `needs_paid_plan` (Free, Trial, unpaid Solo).
+ * Throws `plan_read_only` (`plan_inactive`) when a live key exists on a
+ * lapsed, payment-failed, or suspended workspace so it fails closed instead of
+ * silently spending OA credits.
  * Never decrypts the key.
  */
 export async function resolveByokRoute(
@@ -506,7 +513,12 @@ export async function resolveByokRoute(
   const row = await readRow(env);
   if (!isLive(row)) return null;
   const elig = await byokEligibility(env, now);
-  if (!elig.eligible) return null;
+  if (!elig.eligible) {
+    if (elig.reason === "plan_inactive") {
+      throw byokErrorToApiError({ kind: "plan_inactive" });
+    }
+    return null;
+  }
   return {
     payer: "byok",
     provider: row.provider,
