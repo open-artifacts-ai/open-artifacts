@@ -1,6 +1,11 @@
 import { EmailCapturePutInputSchema, R } from "@oa/shared";
 import type { Context } from "hono";
-import { interactiveSession, requireUser } from "../auth/authz.js";
+import {
+  callerOf,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -20,7 +25,7 @@ function requireMemberSession(c: Context<AppEnv>) {
   c.header("Cache-Control", "private, no-store");
   if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
   const user = requireUser(c);
-  if (isGuestRole(user.role)) {
+  if (isGuestRole(user.role) || capOfCaller(callerOf(user)) !== null) {
     throw new ApiError("forbidden", "Only members can use email capture.");
   }
   return user;

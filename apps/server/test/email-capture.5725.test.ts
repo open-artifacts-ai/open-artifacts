@@ -12,10 +12,16 @@ import { parseMimeEmail } from "../src/email/mime.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
+  captureEmailDomain,
   handleInboundCaptureEmail,
   parseCaptureRecipient,
   sanitizeCaptureFolderName,
 } from "../src/services/email-capture.js";
+import {
+  eraseMember,
+  SYSTEM_ACTOR,
+  setUserStatus,
+} from "../src/services/members.js";
 import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
@@ -324,7 +330,8 @@ describe("email capture #5725 — REST API & inbound capture", () => {
     });
     const outcome = await handleInboundCaptureEmail(message, offEnv);
     expect(outcome).toEqual({ status: "rejected", reason: "feature_disabled" });
-    expect(rejected()).toContain("feature_disabled");
+    // SMTP bounce oracle guard: setReject always receives a uniform generic message.
+    expect(rejected()).toBe("Message rejected");
     expect(await countArtifactsFor(userId)).toBe(0);
   });
 
@@ -702,5 +709,300 @@ describe("email capture #5725 — REST API & inbound capture", () => {
       status: "rejected",
       reason: "rate_limit_hourly",
     });
+  });
+
+  it("blocks R1 spoofing, alignment, authserv-id, MIME-bomb, and domain-resolution attacks", () => {
+    // 1. Quoted display-name spoofing extracts real angle address
+    const spoofedDisplay = buildMultipartRaw({
+      authResults: [
+        "mx.cloudflare.net; spf=pass; dkim=pass header.d=example.com",
+      ],
+      from: '"Fake <alice@example.com>" <attacker@evil.test>',
+      to: `capture+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@${CAPTURE_DOMAIN}`,
+      subject: "Display spoof",
+      text: "hi",
+    });
+    const parsedDisplay = parseMimeEmail(spoofedDisplay);
+    expect(parsedDisplay.fromHeaderCount).toBe(1);
+    expect(parsedDisplay.fromAddresses).toEqual(["attacker@evil.test"]);
+
+    // 2. Duplicate From: header rejected
+    const dupFrom = enc.encode(
+      [
+        "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass header.d=example.com",
+        "From: alice@example.com",
+        "From: evil@attacker.test",
+        `To: capture+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@${CAPTURE_DOMAIN}`,
+        "Subject: Dup from",
+        "",
+        "body",
+      ].join("\r\n"),
+    );
+    const parsedDup = parseMimeEmail(dupFrom);
+    expect(parsedDup.fromHeaderCount).toBe(2);
+    expect(
+      verifyInboundSender({
+        authenticationResults: parsedDup.authenticationResults,
+        envelopeFrom: "alice@example.com",
+        fromHeaderCount: parsedDup.fromHeaderCount,
+        fromAddresses: parsedDup.fromAddresses,
+        senderPolicy: "any_verified",
+        memberEmail: "alice@example.com",
+      }),
+    ).toMatchObject({ ok: false, reason: "invalid_sender" });
+
+    // 3. Multi-address From: header rejected
+    const multiFrom = parseMimeEmail(
+      enc.encode(
+        [
+          "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass header.d=example.com",
+          "From: alice@example.com, bob@example.com",
+          `To: capture+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@${CAPTURE_DOMAIN}`,
+          "Subject: Multi from",
+          "",
+          "body",
+        ].join("\r\n"),
+      ),
+    );
+    expect(
+      verifyInboundSender({
+        authenticationResults: multiFrom.authenticationResults,
+        envelopeFrom: "alice@example.com",
+        fromHeaderCount: multiFrom.fromHeaderCount,
+        fromAddresses: multiFrom.fromAddresses,
+        senderPolicy: "any_verified",
+        memberEmail: "alice@example.com",
+      }),
+    ).toMatchObject({ ok: false, reason: "invalid_sender" });
+
+    // 4. any_verified rejects From: spoofing when DKIM aligns with evil.test, not company.com
+    expect(
+      verifyInboundSender({
+        authenticationResults: [
+          "mx.cloudflare.net; spf=pass; dkim=pass header.d=evil.test",
+        ],
+        envelopeFrom: "bounce@evil.test",
+        fromHeaderCount: 1,
+        fromAddresses: ["ceo@company.com"],
+        senderPolicy: "any_verified",
+        memberEmail: "alice@example.com",
+      }),
+    ).toMatchObject({ ok: false, reason: "dkim_unaligned" });
+
+    // 5. Missing header.d/header.i and bare-TLD header.d fail closed; quoted header.d & header.i pass
+    for (const ar of [
+      "mx.cloudflare.net; spf=pass; dkim=pass",
+      "mx.cloudflare.net; spf=pass; dkim=pass header.d=com",
+    ]) {
+      expect(
+        verifyInboundSender({
+          authenticationResults: [ar],
+          envelopeFrom: "alice@example.com",
+          fromHeaderCount: 1,
+          fromAddresses: ["alice@example.com"],
+          senderPolicy: "own_email_only",
+          memberEmail: "alice@example.com",
+        }),
+      ).toMatchObject({ ok: false, reason: "dkim_unaligned" });
+    }
+    expect(
+      verifyInboundSender({
+        authenticationResults: [
+          'mx.cloudflare.net; spf=pass (ip=1.2.3.4, helo=a); dkim=pass header.d="example.com"',
+        ],
+        envelopeFrom: "alice@example.com",
+        fromHeaderCount: 1,
+        fromAddresses: ["alice@example.com"],
+        senderPolicy: "own_email_only",
+        memberEmail: "alice@example.com",
+      }).ok,
+    ).toBe(true);
+    expect(
+      verifyInboundSender({
+        authenticationResults: [
+          'mx.cloudflare.net; spf=pass; dkim=pass header.i="sender@example.com"',
+        ],
+        envelopeFrom: "alice@mail.example.com",
+        fromHeaderCount: 1,
+        fromAddresses: ["alice@mail.example.com"],
+        senderPolicy: "own_email_only",
+        memberEmail: "alice@mail.example.com",
+      }).ok,
+    ).toBe(true);
+    // Narrower subdomain signer cannot authenticate parent domain sender
+    expect(
+      verifyInboundSender({
+        authenticationResults: [
+          'mx.cloudflare.net; spf=pass; dkim=pass header.i="sender@mail.example.com"',
+        ],
+        envelopeFrom: "alice@example.com",
+        fromHeaderCount: 1,
+        fromAddresses: ["alice@example.com"],
+        senderPolicy: "own_email_only",
+        memberEmail: "alice@example.com",
+      }),
+    ).toMatchObject({ ok: false, reason: "dkim_unaligned" });
+
+    // 6. Forged authserv-id rejected; custom trustedAuthserv accepted
+    expect(
+      verifyInboundSender({
+        authenticationResults: [
+          "mx.evil.test; spf=pass; dkim=pass header.d=example.com",
+        ],
+        envelopeFrom: "alice@example.com",
+        fromHeaderCount: 1,
+        fromAddresses: ["alice@example.com"],
+        senderPolicy: "own_email_only",
+        memberEmail: "alice@example.com",
+      }),
+    ).toMatchObject({ ok: false, reason: "untrusted_authserv" });
+    expect(
+      verifyInboundSender({
+        authenticationResults: [
+          "mx.custom-corp.test; spf=pass; dkim=pass header.d=example.com",
+        ],
+        envelopeFrom: "alice@example.com",
+        fromHeaderCount: 1,
+        fromAddresses: ["alice@example.com"],
+        senderPolicy: "own_email_only",
+        memberEmail: "alice@example.com",
+        trustedAuthserv: ["mx.custom-corp.test"],
+      }).ok,
+    ).toBe(true);
+
+    // 7. Boundary > 70 bytes ignored; MAX_MIME_PARTS short-circuits
+    const longBoundary = "b".repeat(71);
+    const overBoundary = parseMimeEmail(
+      enc.encode(
+        `From: a@b.com\r\nContent-Type: multipart/mixed; boundary="${longBoundary}"\r\n\r\n--${longBoundary}\r\nContent-Type: text/plain\r\n\r\nhi\r\n--${longBoundary}--\r\n`,
+      ),
+    );
+    expect(overBoundary.text).toBeNull();
+
+    const manyPartsLines = [
+      "From: a@b.com",
+      'Content-Type: multipart/mixed; boundary="p"',
+      "",
+    ];
+    for (let i = 0; i < 80; i++) {
+      manyPartsLines.push("--p", "Content-Type: text/plain", "", `part ${i}`);
+    }
+    manyPartsLines.push("--p--", "");
+    const manyParts = parseMimeEmail(enc.encode(manyPartsLines.join("\r\n")));
+    expect(manyParts.truncatedParts).toBe(true);
+
+    // 8. captureEmailDomain prefers APP_HOST over shared EMAIL_FROM domain
+    expect(
+      captureEmailDomain({
+        APP_HOST: "acme.open-artifacts.app",
+        EMAIL_FROM: "Open Artifacts <noreply@shared-platform.example>",
+        CAPTURE_EMAIL_DOMAIN: undefined,
+      }),
+    ).toBe("acme.open-artifacts.app");
+  });
+
+  it("enforces restricted GET 403, email_recycled, erase wipe, and generic SMTP reject", async () => {
+    resetFlagsMemoryCache();
+    const onEnv = makeEnv(FLAG_ON);
+    const email = `sec-${newId()}@example.com`;
+    const member = await login(email);
+    const admin = await login(`admin-${newId()}@example.com`, "owner");
+
+    const putRes = await fetchAndWait(
+      app,
+      makeReq("PUT", R.captureEmail, {
+        cookie: member.cookie,
+        body: { enabled: true },
+      }),
+      onEnv,
+    );
+    const cfg = EmailCaptureConfigSchema.parse(await putRes.json());
+    const to = cfg.address as string;
+
+    // Restricted member GET returns 403
+    await env.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(member.userId)
+      .run();
+    const restrictedGet = await fetchAndWait(
+      app,
+      makeReq("GET", R.captureEmail, { cookie: member.cookie }),
+      onEnv,
+    );
+    expect(restrictedGet.status).toBe(403);
+    await env.DB.prepare("update users set restricted_manual = 0 where id = ?")
+      .bind(member.userId)
+      .run();
+
+    // email_recycled member rejects inbound mail with generic bounce message
+    await env.DB.prepare("update users set email_recycled = 1 where id = ?")
+      .bind(member.userId)
+      .run();
+    const { message: recycledMsg, rejected: recycledReject } = makeEmailMessage(
+      {
+        from: email,
+        to,
+        raw: buildMultipartRaw({
+          authResults: [
+            "mx.cloudflare.net; spf=pass; dkim=pass header.d=example.com",
+          ],
+          from: email,
+          to,
+          subject: "Recycled email",
+          text: "Must reject",
+        }),
+      },
+    );
+    expect(await handleInboundCaptureEmail(recycledMsg, onEnv)).toEqual({
+      status: "rejected",
+      reason: "member_inactive",
+    });
+    expect(recycledReject()).toBe("Message rejected");
+    await env.DB.prepare("update users set email_recycled = 0 where id = ?")
+      .bind(member.userId)
+      .run();
+
+    // Comma inside Authentication-Results comment must NOT truncate dkim=pass
+    const { message: commaCommentMsg } = makeEmailMessage({
+      from: email,
+      to,
+      raw: buildMultipartRaw({
+        authResults: [
+          "mx.cloudflare.net; spf=pass (client IP, helo=mail.example.com); dkim=pass header.d=example.com",
+        ],
+        from: email,
+        to,
+        subject: "Comma in comment",
+        text: "Should capture cleanly.",
+      }),
+    });
+    expect(
+      (await handleInboundCaptureEmail(commaCommentMsg, onEnv)).status,
+    ).toBe("captured");
+
+    // Member erasure wipes email_capture_addresses (fresh member with no artifacts)
+    const erasable = await login(`erase-${newId()}@example.com`);
+    await fetchAndWait(
+      app,
+      makeReq("PUT", R.captureEmail, {
+        cookie: erasable.cookie,
+        body: { enabled: true },
+      }),
+      onEnv,
+    );
+    await setUserStatus(
+      onEnv,
+      erasable.userId,
+      "removed",
+      "admin_remove",
+      SYSTEM_ACTOR,
+    );
+    await eraseMember(onEnv, erasable.userId, SYSTEM_ACTOR);
+    const left = await env.DB.prepare(
+      "select count(*) as n from email_capture_addresses where user_id = ?",
+    )
+      .bind(erasable.userId)
+      .first<{ n: number }>();
+    expect(left?.n).toBe(0);
+    void admin;
   });
 });

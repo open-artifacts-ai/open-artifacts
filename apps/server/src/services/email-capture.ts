@@ -8,20 +8,34 @@ import {
   type EmailCaptureSenderPolicy,
   isValidCaptureToken,
   type Member,
-  newId,
   normalizeHost as normHost,
   stripNameControls,
 } from "@oa/shared";
-import { isGuestRole } from "../auth/policy.js";
+import {
+  callerOf,
+  capOfCaller,
+  planOfMember,
+  suspendedMember,
+} from "../auth/authz.js";
+import { isGuestRole, orgCan } from "../auth/policy.js";
+import { isViewOnly } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
-import { verifyInboundSender } from "../email/inbound-auth.js";
+import {
+  splitJoinedAuthResults,
+  verifyInboundSender,
+} from "../email/inbound-auth.js";
 import { type ParsedAttachment, parseMimeEmail } from "../email/mime.js";
 import { type Cap, refundAll, takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
-import { makeFolder, publishOrdinary } from "../page-reads/index.js";
+import {
+  type CapturedAttachmentInput,
+  makeFolder,
+  publishCapturedAttachment,
+  publishOrdinary,
+} from "../page-reads/index.js";
 import { htmlToText } from "./page-text.js";
 import { getUser } from "./users.js";
 
@@ -53,7 +67,9 @@ type CaptureOwnerRow = CaptureRow & {
   status: string;
   restricted_manual: number;
   restricted_sync: number;
+  email_recycled: number;
   erased_at: number | null;
+  erase_claimed_at: number | null;
 };
 
 /** Generate a 160-bit cryptographically random lowercase base32 token (32 chars). */
@@ -74,7 +90,11 @@ export function generateCaptureToken(): string {
   return out;
 }
 
-/** Resolve the domain used for personal capture email addresses. */
+/**
+ * Resolve the domain used for personal capture email addresses.
+ * Precedence: explicit `CAPTURE_EMAIL_DOMAIN`, then `APP_HOST` (avoids sharing
+ * a platform-wide `EMAIL_FROM` domain across hosted tenants), then `EMAIL_FROM`.
+ */
 export function captureEmailDomain(
   env: Pick<Env, "CAPTURE_EMAIL_DOMAIN" | "EMAIL_FROM" | "APP_HOST">,
 ): string {
@@ -83,6 +103,8 @@ export function captureEmailDomain(
     .toLowerCase()
     .replace(/^@+/, "");
   if (explicit) return explicit;
+  const appHost = normHost(env.APP_HOST ?? "");
+  if (appHost) return appHost;
   const from = (env.EMAIL_FROM ?? "").trim();
   const angle = /<[^<>@]+@([^<>@\s]+)>/i.exec(from);
   if (angle?.[1]) return angle[1].trim().toLowerCase();
@@ -93,7 +115,16 @@ export function captureEmailDomain(
       .replace(/[>\s]+$/g, "")
       .toLowerCase();
   }
-  return normHost(env.APP_HOST ?? "") || "localhost";
+  return "localhost";
+}
+
+function parseTrustedAuthservList(
+  env: Pick<Env, "CAPTURE_EMAIL_TRUSTED_AUTHSERV">,
+): string[] {
+  return (env.CAPTURE_EMAIL_TRUSTED_AUTHSERV ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 0);
 }
 
 export function formatCaptureAddress(
@@ -142,14 +173,12 @@ export function parseCaptureRecipient(
 export function sanitizeCaptureFolderName(raw: string | null): string {
   if (!raw) return DEFAULT_CAPTURE_FOLDER_NAME;
   let cleaned = stripNameControls(raw).trim();
-  // Remove slashes, backslashes, and anything outside safe folder tag chars.
   cleaned = cleaned
     .replace(/[/\\]/g, "")
     .replace(/[^a-zA-Z0-9._ -]/g, "")
     .replace(/\.\.+/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  // Strip leading/trailing dots and spaces so hidden/relative names are impossible.
   cleaned = cleaned.replace(/^[.\s]+|[.\s]+$/g, "");
   if (cleaned.length > CAPTURE_EMAIL_LIMITS.maxFolderTagChars) {
     cleaned = cleaned.slice(0, CAPTURE_EMAIL_LIMITS.maxFolderTagChars).trim();
@@ -157,7 +186,6 @@ export function sanitizeCaptureFolderName(raw: string | null): string {
   if (!cleaned || cleaned === "." || cleaned === "..") {
     return DEFAULT_CAPTURE_FOLDER_NAME;
   }
-  // Never target the sealed Memory root folder by email tag.
   if (cleaned.toLowerCase() === "memory") {
     return DEFAULT_CAPTURE_FOLDER_NAME;
   }
@@ -214,35 +242,38 @@ export async function updateCaptureEmailConfig(
   now = Date.now(),
 ): Promise<EmailCaptureConfig> {
   const existing = await readCaptureRow(env, userId);
+  const enabledParam =
+    input.enabled !== undefined ? (input.enabled ? 1 : 0) : null;
+  const policyParam: EmailCaptureSenderPolicy | null =
+    input.senderPolicy ?? null;
+
   if (!existing) {
     const token = generateCaptureToken();
-    const enabled = input.enabled === true ? 1 : 0;
-    const policy: EmailCaptureSenderPolicy =
-      input.senderPolicy ?? "own_email_only";
+    const enabled = enabledParam ?? 0;
+    const policy: EmailCaptureSenderPolicy = policyParam ?? "own_email_only";
+    // Atomic upsert: coalesce preserves whichever field a racing initial PUT set.
     await stmt(
       env.DB,
       `insert into email_capture_addresses
          (user_id, local_part_token, enabled, sender_policy, created_at, rotated_at, updated_at)
        values (?1, ?2, ?3, ?4, ?5, ?5, ?5)
        on conflict (user_id) do update set
-         enabled = ?3,
-         sender_policy = ?4,
+         enabled = coalesce(?6, email_capture_addresses.enabled),
+         sender_policy = coalesce(?7, email_capture_addresses.sender_policy),
          updated_at = ?5`,
     )
-      .bind(userId, token, enabled, policy, now)
+      .bind(userId, token, enabled, policy, now, enabledParam, policyParam)
       .run();
   } else {
-    const enabled =
-      input.enabled !== undefined ? (input.enabled ? 1 : 0) : existing.enabled;
-    const policy: EmailCaptureSenderPolicy =
-      input.senderPolicy ?? toPolicy(existing.sender_policy);
     await stmt(
       env.DB,
       `update email_capture_addresses
-       set enabled = ?2, sender_policy = ?3, updated_at = ?4
+       set enabled = coalesce(?2, enabled),
+           sender_policy = coalesce(?3, sender_policy),
+           updated_at = ?4
        where user_id = ?1`,
     )
-      .bind(userId, enabled, policy, now)
+      .bind(userId, enabledParam, policyParam, now)
       .run();
   }
   const updated = await readCaptureRow(env, userId);
@@ -274,14 +305,6 @@ export async function rotateCaptureEmailToken(
 
 // ------------------------------------------------------------ Attachment safety
 
-type VerifiedAttachment = {
-  filename: string;
-  entryPath: string;
-  contentType: string;
-  format: "pdf" | "image";
-  content: Uint8Array;
-};
-
 const ALLOWED_EXT: Record<string, string> = {
   "application/pdf": "pdf",
   "image/png": "png",
@@ -300,7 +323,6 @@ function sniffSafeAttachmentType(
   | "image/webp"
   | null {
   if (bytes.length < 4) return null;
-  // %PDF-
   if (
     bytes.length >= 5 &&
     bytes[0] === 0x25 &&
@@ -311,7 +333,6 @@ function sniffSafeAttachmentType(
   ) {
     return "application/pdf";
   }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     bytes.length >= 8 &&
     bytes[0] === 0x89 &&
@@ -325,11 +346,9 @@ function sniffSafeAttachmentType(
   ) {
     return "image/png";
   }
-  // JPEG: FF D8 FF
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return "image/jpeg";
   }
-  // GIF87a / GIF89a
   if (
     bytes.length >= 6 &&
     bytes[0] === 0x47 &&
@@ -341,7 +360,6 @@ function sniffSafeAttachmentType(
   ) {
     return "image/gif";
   }
-  // WEBP: RIFF....WEBP
   if (
     bytes.length >= 12 &&
     bytes[0] === 0x52 &&
@@ -388,12 +406,15 @@ function sanitizeAttachmentFilename(
   };
 }
 
-function selectSafeAttachments(rawAttachments: ParsedAttachment[]): {
-  accepted: VerifiedAttachment[];
+function selectSafeAttachments(
+  rawAttachments: ParsedAttachment[],
+  preSkipped: number,
+): {
+  accepted: CapturedAttachmentInput[];
   skipped: number;
 } {
-  const accepted: VerifiedAttachment[] = [];
-  let skipped = 0;
+  const accepted: CapturedAttachmentInput[] = [];
+  let skipped = preSkipped;
   let totalBytes = 0;
 
   for (const att of rawAttachments) {
@@ -406,7 +427,6 @@ function selectSafeAttachments(rawAttachments: ParsedAttachment[]): {
       skipped++;
       continue;
     }
-    // Explicitly reject SVG even if disguised; verify magic bytes match allowed PDF/raster image.
     if (att.contentType === "image/svg+xml") {
       skipped++;
       continue;
@@ -460,7 +480,6 @@ function sanitizeBodyMarkdown(
       .replace(/\n{4,}/g, "\n\n\n")
       .trim();
   } else if (html && html.trim().length > 0) {
-    // Strip executable/unsafe HTML tags & protocols via htmlToText (never store raw HTML).
     body = stripNameControls(htmlToText(html))
       .replace(/\r\n/g, "\n")
       .replace(/\n{4,}/g, "\n\n\n")
@@ -543,7 +562,6 @@ async function ensureCaptureFolder(
     });
     return created.id;
   } catch (e) {
-    // Concurrent capture won the folder creation race; re-read.
     if (e instanceof ApiError && e.code === "conflict") {
       const winner = await findExisting();
       if (winner) return winner.id;
@@ -596,28 +614,20 @@ export type InboundCaptureOutcome =
     }
   | { status: "rejected"; reason: string };
 
-/** Combine envelope Authentication-Results with parsed MIME headers safely. */
+/**
+ * Prefer parsed raw `Authentication-Results` headers (exact order, comments
+ * intact). Fall back to `message.headers.get("authentication-results")` only
+ * when raw contains none, splitting cleanly outside comments/quotes.
+ */
 function collectAuthResults(
   envelopeHeader: string | null,
   parsedHeaders: string[],
 ): string[] {
+  if (parsedHeaders.length > 0) return parsedHeaders;
   if (envelopeHeader?.trim()) {
-    // Headers.get() joins multiple same-name headers with ", ". Take only the
-    // outermost (first) Authentication-Results block before a ", <authserv>;" boundary.
-    const firstBlock = envelopeHeader
-      .trim()
-      .split(/,\s*(?=[^;,=]+;)/)[0]
-      ?.trim();
-    if (firstBlock) {
-      if (
-        parsedHeaders.length === 0 ||
-        !firstBlock.startsWith(parsedHeaders[0] as string)
-      ) {
-        return [firstBlock, ...parsedHeaders];
-      }
-    }
+    return splitJoinedAuthResults(envelopeHeader);
   }
-  return parsedHeaders;
+  return [];
 }
 
 function splitRateCaps(userId: string, now: number): Cap[] {
@@ -630,90 +640,18 @@ function splitRateCaps(userId: string, now: number): Cap[] {
   ];
 }
 
-async function publishCapturedAttachment(
-  env: Env,
-  user: Member,
-  parentId: string,
-  att: VerifiedAttachment,
-  now: number,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<boolean> {
-  const childId = newId();
-  const uploadId = newId();
-  const r2Key = `files/${childId}/${newId()}`;
-  let putDone = false;
-
-  try {
-    await env.FILES.put(r2Key, att.content, {
-      httpMetadata: { contentType: att.contentType },
-    });
-    putDone = true;
-
-    await env.DB.batch([
-      stmt(
-        env.DB,
-        `insert into reserved_artifacts (id, user_id, created_at, attach_to, attach_label)
-         values (?1, ?2, ?3, ?4, ?5)`,
-      ).bind(childId, user.id, now, parentId, att.filename),
-      stmt(
-        env.DB,
-        `insert into uploads (id, artifact_id, user_id, r2_key, size, content_type, path, created_at, received_at, consumed)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0)`,
-      ).bind(
-        uploadId,
-        childId,
-        user.id,
-        r2Key,
-        att.content.byteLength,
-        att.contentType,
-        att.entryPath,
-        now,
-      ),
-    ]);
-
-    await publishOrdinary(
-      env,
-      user,
-      {
-        id: childId,
-        title: att.filename,
-        format: att.format,
-        entry: att.entryPath,
-        files: { [att.entryPath]: { uploadId } },
-        visibility: "private",
-      },
-      null,
-      ctx,
-      "create",
-    );
-    return true;
-  } catch (err) {
-    if (putDone) {
-      await env.FILES.delete(r2Key).catch(() => {});
-    }
-    await env.DB.batch([
-      stmt(env.DB, "delete from uploads where id = ?1").bind(uploadId),
-      stmt(env.DB, "delete from reserved_artifacts where id = ?1").bind(
-        childId,
-      ),
-    ]).catch(() => {});
-    logWarn("email_capture_attachment_failed", err, {
-      format: att.format,
-    });
-    return false;
-  }
-}
-
 export async function handleInboundCaptureEmail(
   message: ForwardableEmailMessage,
   env: Env,
   ctx?: Pick<ExecutionContext, "waitUntil">,
   now = Date.now(),
 ): Promise<InboundCaptureOutcome> {
+  // Always send a uniform generic SMTP reject string so callers cannot probe
+  // whether a token exists, is disabled, rate-limited, or belongs to a user.
   const reject = (reason: string): InboundCaptureOutcome => {
     logInfo("email_capture_rejected", { reason });
     try {
-      message.setReject(`Rejected: ${reason}`);
+      message.setReject("Message rejected");
     } catch {
       // setReject may already have been called or unavailable in synthetic tests.
     }
@@ -747,12 +685,13 @@ export async function handleInboundCaptureEmail(
     return reject("invalid_domain");
   }
 
-  // 4. Resolve owner row and verify active non-guest member.
+  // 4. Resolve owner row and verify active, unrecycled, non-erasing, non-guest member.
   const ownerRow = await stmt(
     env.DB,
     `select c.user_id, c.local_part_token, c.enabled, c.sender_policy,
             c.created_at, c.rotated_at, c.updated_at,
-            u.role, u.status, u.restricted_manual, u.restricted_sync, u.erased_at
+            u.role, u.status, u.restricted_manual, u.restricted_sync,
+            u.email_recycled, u.erased_at, u.erase_claimed_at
      from email_capture_addresses c
      join users u on u.id = c.user_id
      where c.local_part_token = ?1`,
@@ -765,6 +704,8 @@ export async function handleInboundCaptureEmail(
   if (
     ownerRow.status !== "active" ||
     ownerRow.erased_at !== null ||
+    ownerRow.erase_claimed_at !== null ||
+    ownerRow.email_recycled !== 0 ||
     ownerRow.restricted_manual !== 0 ||
     ownerRow.restricted_sync !== 0 ||
     isGuestRole(ownerRow.role as Member["role"])
@@ -774,6 +715,17 @@ export async function handleInboundCaptureEmail(
 
   const user = await getUser(env, ownerRow.user_id);
   if (!user || isGuestRole(user.role)) return reject("member_inactive");
+
+  // Enforce orgCan + billing view-only lock before parsing or consuming rate limits.
+  if (
+    !orgCan(user, "artifact.create", {
+      cap: capOfCaller(callerOf(user)),
+      suspended: suspendedMember(user),
+    }) ||
+    isViewOnly(planOfMember(user)?.lock)
+  ) {
+    return reject("member_inactive");
+  }
 
   // 5. Re-evaluate capture.email for this specific member (no stale cache).
   const userFlags = await runtimeFlags(env, user, ctx, {
@@ -793,8 +745,11 @@ export async function handleInboundCaptureEmail(
     return reject(rawBytes === null ? "message_too_large" : "empty_message");
   }
 
-  // 7. Parse MIME + enforce strict SPF/DKIM & sender allowlist policy.
-  const parsed = parseMimeEmail(rawBytes);
+  // 7. Parse MIME (with bounded attachment decoding) + enforce strict SPF/DKIM & sender policy.
+  const parsed = parseMimeEmail(rawBytes, {
+    maxAttachmentBytes: CAPTURE_EMAIL_LIMITS.maxAttachmentBytes,
+    maxAttachments: CAPTURE_EMAIL_LIMITS.maxAttachments,
+  });
   const authHeaders = collectAuthResults(
     message.headers.get("authentication-results"),
     parsed.authenticationResults,
@@ -802,9 +757,12 @@ export async function handleInboundCaptureEmail(
   const authResult = verifyInboundSender({
     authenticationResults: authHeaders,
     envelopeFrom: message.from,
-    headerFrom: parsed.fromAddress,
+    fromHeaderCount: parsed.fromHeaderCount,
+    fromAddresses: parsed.fromAddresses,
     senderPolicy: toPolicy(ownerRow.sender_policy),
     memberEmail: user.email,
+    trustedAuthserv: parseTrustedAuthservList(env),
+    captureDomain: expectedDomain,
   });
   if (!authResult.ok) {
     return reject(authResult.reason);
@@ -834,7 +792,10 @@ export async function handleInboundCaptureEmail(
       ? new Date(parsedDateMs).toISOString()
       : new Date(now).toISOString();
 
-    const { accepted, skipped } = selectSafeAttachments(parsed.attachments);
+    const { accepted, skipped } = selectSafeAttachments(
+      parsed.attachments,
+      parsed.skippedAttachments,
+    );
     const body = sanitizeBodyMarkdown(parsed.text, parsed.html);
     const markdown = formatCapturedMarkdown({
       subject,
@@ -889,7 +850,6 @@ export async function handleInboundCaptureEmail(
       folder: folderName,
     };
   } catch (err) {
-    // Refund rate limit slot if artifact creation never committed.
     await refundAll(env, caps).catch(() => {});
     logWarn("email_capture_failed", err);
     return reject("capture_error");

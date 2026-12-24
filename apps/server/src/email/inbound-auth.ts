@@ -3,13 +3,14 @@ import type { EmailCaptureSenderPolicy } from "@oa/shared";
 
 // Strict inbound SPF + DKIM authentication and sender policy enforcement (#5725).
 // Reads only the outermost (topmost) `Authentication-Results` header added by
-// the receiving MTA so a sender-injected lower header cannot spoof a pass.
+// a trusted receiving MTA so a sender-injected header cannot spoof a pass.
 
 export type AuthCheckVerdict = {
   spf: string;
   dkim: string;
   dkimDomains: string[];
   envelopeFrom: string;
+  headerFrom: string;
 };
 
 export type AuthCheckResult =
@@ -18,6 +19,7 @@ export type AuthCheckResult =
       ok: false;
       reason:
         | "missing_auth_results"
+        | "untrusted_authserv"
         | "spf_not_pass"
         | "dkim_not_pass"
         | "dkim_unaligned"
@@ -27,7 +29,7 @@ export type AuthCheckResult =
     };
 
 /** Strip RFC 5322 parenthesized comments (supports nesting). */
-function stripComments(input: string): string {
+export function stripComments(input: string): string {
   let out = "";
   let depth = 0;
   let inQuotes = false;
@@ -67,31 +69,132 @@ function stripComments(input: string): string {
   return out;
 }
 
+/**
+ * Split a `Headers.get("authentication-results")`-joined string into individual
+ * header blocks only at top-level commas outside comments and quoted strings.
+ */
+export function splitJoinedAuthResults(joined: string): string[] {
+  const blocks: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < joined.length; i++) {
+    const ch = joined[i] as string;
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && (inQuotes || depth > 0)) {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (depth === 0 && ch === '"') {
+      inQuotes = !inQuotes;
+      cur += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth > 0) depth--;
+      else if (depth === 0 && ch === ",") {
+        if (cur.trim()) blocks.push(cur.trim());
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) blocks.push(cur.trim());
+  return blocks;
+}
+
 function emailDomain(addr: string): string | null {
   const at = addr.lastIndexOf("@");
   if (at <= 0 || at === addr.length - 1) return null;
-  return addr
+  const d = addr
     .slice(at + 1)
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/\.$/, "");
+  if (!d?.includes(".") || d.includes("..")) return null;
+  return d;
 }
 
-/** Relaxed domain alignment: exact match or subdomain of `alignedDomain`. */
+function isMultiLabelDomain(d: string): boolean {
+  const clean = d.trim().toLowerCase().replace(/\.$/, "");
+  if (!clean?.includes(".") || clean.includes("..")) return false;
+  const labels = clean.split(".");
+  return labels.length >= 2 && labels.every((l) => l.length > 0);
+}
+
+/** Relaxed domain alignment: rejects bare TLDs; requires exact match or subdomain. */
 function isDomainAligned(senderDomain: string, alignedDomain: string): boolean {
   const s = senderDomain.toLowerCase().replace(/\.$/, "");
   const d = alignedDomain.toLowerCase().replace(/\.$/, "");
-  if (!s || !d) return false;
+  if (!isMultiLabelDomain(s) || !isMultiLabelDomain(d)) return false;
   return s === d || s.endsWith(`.${d}`);
 }
 
+const DEFAULT_TRUSTED_AUTHSERV_SUFFIXES = [
+  "cloudflare.net",
+  "cloudflare.com",
+] as const;
+
+export function isTrustedAuthservId(
+  authservId: string | null,
+  opts?: {
+    trustedAuthserv?: readonly string[];
+    captureDomain?: string;
+  },
+): boolean {
+  if (!authservId) return false;
+  const id = authservId.trim().toLowerCase().replace(/\.$/, "");
+  if (!isMultiLabelDomain(id)) return false;
+
+  const allowed: string[] = [...DEFAULT_TRUSTED_AUTHSERV_SUFFIXES];
+  if (opts?.captureDomain && isMultiLabelDomain(opts.captureDomain)) {
+    allowed.push(opts.captureDomain.trim().toLowerCase().replace(/\.$/, ""));
+  }
+  if (opts?.trustedAuthserv) {
+    for (const entry of opts.trustedAuthserv) {
+      const clean = entry.trim().toLowerCase().replace(/\.$/, "");
+      if (isMultiLabelDomain(clean)) allowed.push(clean);
+    }
+  }
+  return allowed.some((suffix) => id === suffix || id.endsWith(`.${suffix}`));
+}
+
+function extractSigningDomain(part: string): string | null {
+  // Prefer header.d (may be quoted per RFC 8601, e.g. header.d="example.com").
+  const hd = /\bheader\.d\s*=\s*(?:"([^"]+)"|([^;\s)]+))/i.exec(part);
+  if (hd) {
+    const raw = (hd[1] ?? hd[2] ?? "").trim().replace(/^@+/, "").toLowerCase();
+    if (isMultiLabelDomain(raw)) return raw;
+  }
+  // Fallback to header.i (e.g. header.i=@example.com or header.i="u@example.com").
+  const hi = /\bheader\.i\s*=\s*(?:"([^"]+)"|([^;\s)]+))/i.exec(part);
+  if (hi) {
+    const raw = (hi[1] ?? hi[2] ?? "").trim().toLowerCase();
+    const at = raw.lastIndexOf("@");
+    const dom = at >= 0 ? raw.slice(at + 1) : raw;
+    if (isMultiLabelDomain(dom)) return dom;
+  }
+  return null;
+}
+
 export function parseAuthenticationResults(headerValue: string): {
+  authservId: string | null;
   spf: string | null;
   dkim: string[];
   dkimPassDomains: string[];
 } {
   const clean = stripComments(headerValue);
   const parts = clean.split(";").map((p) => p.trim());
-  // parts[0] is authserv-id; skip it.
+  const rawAuthserv = parts[0]?.trim().toLowerCase() ?? "";
+  const authservId = rawAuthserv || null;
   let spf: string | null = null;
   const dkim: string[] = [];
   const dkimPassDomains: string[] = [];
@@ -108,12 +211,12 @@ export function parseAuthenticationResults(headerValue: string): {
     } else if (method === "dkim") {
       dkim.push(status);
       if (status === "pass") {
-        const hd = /\bheader\.d\s*=\s*@?([a-z0-9.-]+)/i.exec(part);
-        if (hd?.[1]) dkimPassDomains.push(hd[1].toLowerCase());
+        const domain = extractSigningDomain(part);
+        if (domain) dkimPassDomains.push(domain);
       }
     }
   }
-  return { spf, dkim, dkimPassDomains };
+  return { authservId, spf, dkim, dkimPassDomains };
 }
 
 export function verifyInboundSender(input: {
@@ -121,15 +224,51 @@ export function verifyInboundSender(input: {
   authenticationResults: string[];
   /** SMTP envelope MAIL FROM (`message.from`). */
   envelopeFrom: string;
-  /** Parsed `From:` header email address, if present. */
-  headerFrom: string | null;
+  /** Number of `From:` headers present in the message. */
+  fromHeaderCount?: number;
+  /** All parsed `From:` header email addresses (strictly 1 required). */
+  fromAddresses?: string[];
+  /** Convenience single `From:` header address (when callers don't pass `fromAddresses`). */
+  headerFrom?: string | null;
   /** Member's configured sender allowlist policy. */
   senderPolicy: EmailCaptureSenderPolicy;
   /** Member's verified account email. */
   memberEmail: string;
+  /** Trusted receiving-MTA authserv-ids (plus Cloudflare Email Routing defaults). */
+  trustedAuthserv?: readonly string[];
+  /** Instance capture domain (also accepted as a trusted authserv-id suffix). */
+  captureDomain?: string;
 }): AuthCheckResult {
   const envEmail = normalizeEmail(input.envelopeFrom);
   if (!envEmail) return { ok: false, reason: "invalid_sender" };
+  const envDomain = emailDomain(envEmail);
+  if (!envDomain) return { ok: false, reason: "invalid_sender" };
+
+  // Require strictly ONE `From:` header containing strictly ONE valid email address
+  // under both `own_email_only` and `any_verified`.
+  const fromCount =
+    input.fromHeaderCount !== undefined
+      ? input.fromHeaderCount
+      : input.fromAddresses !== undefined
+        ? input.fromAddresses.length > 0
+          ? 1
+          : 0
+        : input.headerFrom
+          ? 1
+          : 0;
+  const fromList =
+    input.fromAddresses !== undefined
+      ? input.fromAddresses
+      : input.headerFrom
+        ? [input.headerFrom]
+        : [];
+  if (fromCount !== 1 || fromList.length !== 1) {
+    return { ok: false, reason: "invalid_sender" };
+  }
+  const headerEmail = normalizeEmail(fromList[0] as string);
+  if (!headerEmail) return { ok: false, reason: "invalid_sender" };
+  const headerDomain = emailDomain(headerEmail);
+  if (!headerDomain) return { ok: false, reason: "invalid_sender" };
 
   const topHeader = input.authenticationResults[0];
   if (!topHeader?.trim()) {
@@ -137,6 +276,15 @@ export function verifyInboundSender(input: {
   }
 
   const parsed = parseAuthenticationResults(topHeader);
+  if (
+    !isTrustedAuthservId(parsed.authservId, {
+      trustedAuthserv: input.trustedAuthserv,
+      captureDomain: input.captureDomain,
+    })
+  ) {
+    return { ok: false, reason: "untrusted_authserv" };
+  }
+
   const spf = parsed.spf ?? "none";
   const dkimPass = parsed.dkim.includes("pass");
   const dkimStatus = dkimPass ? "pass" : (parsed.dkim[0] ?? "none");
@@ -145,55 +293,56 @@ export function verifyInboundSender(input: {
     return {
       ok: false,
       reason: "spf_not_pass",
-      verdict: { spf, dkim: dkimStatus, envelopeFrom: envEmail },
+      verdict: {
+        spf,
+        dkim: dkimStatus,
+        envelopeFrom: envEmail,
+        headerFrom: headerEmail,
+      },
     };
   }
   if (!dkimPass) {
     return {
       ok: false,
       reason: "dkim_not_pass",
-      verdict: { spf, dkim: dkimStatus, envelopeFrom: envEmail },
+      verdict: {
+        spf,
+        dkim: dkimStatus,
+        envelopeFrom: envEmail,
+        headerFrom: headerEmail,
+      },
     };
   }
 
-  const envDomain = emailDomain(envEmail);
-  if (!envDomain) return { ok: false, reason: "invalid_sender" };
-
-  // When the receiving MTA reports DKIM signing domain(s) (header.d), require
-  // at least one passing signature aligned with the sender domain so a passing
-  // signature from an unrelated domain cannot authenticate this sender.
-  if (parsed.dkimPassDomains.length > 0) {
-    const headerFromEmail = input.headerFrom
-      ? normalizeEmail(input.headerFrom)
-      : null;
-    const headerDomain = headerFromEmail ? emailDomain(headerFromEmail) : null;
-    const alignedEnv = parsed.dkimPassDomains.some((d) =>
-      isDomainAligned(envDomain, d),
-    );
-    const alignedHeader =
-      headerDomain !== null &&
-      parsed.dkimPassDomains.some((d) => isDomainAligned(headerDomain, d));
-    if (
-      input.senderPolicy === "own_email_only"
-        ? !alignedEnv
-        : !alignedEnv && !alignedHeader
-    ) {
-      return {
-        ok: false,
-        reason: "dkim_unaligned",
-        verdict: {
-          spf,
-          dkim: dkimStatus,
-          dkimDomains: parsed.dkimPassDomains,
-          envelopeFrom: envEmail,
-        },
-      };
-    }
+  // Fail closed when no valid multi-label signing domain is present in any dkim=pass entry.
+  if (parsed.dkimPassDomains.length === 0) {
+    return {
+      ok: false,
+      reason: "dkim_unaligned",
+      verdict: {
+        spf,
+        dkim: dkimStatus,
+        dkimDomains: [],
+        envelopeFrom: envEmail,
+        headerFrom: headerEmail,
+      },
+    };
   }
+
+  const alignedHeader = parsed.dkimPassDomains.some((d) =>
+    isDomainAligned(headerDomain, d),
+  );
+  const alignedEnv = parsed.dkimPassDomains.some((d) =>
+    isDomainAligned(envDomain, d),
+  );
 
   if (input.senderPolicy === "own_email_only") {
     const memberEmail = normalizeEmail(input.memberEmail);
-    if (!memberEmail || envEmail !== memberEmail) {
+    if (
+      !memberEmail ||
+      envEmail !== memberEmail ||
+      headerEmail !== memberEmail
+    ) {
       return {
         ok: false,
         reason: "sender_mismatch",
@@ -202,23 +351,38 @@ export function verifyInboundSender(input: {
           dkim: dkimStatus,
           dkimDomains: parsed.dkimPassDomains,
           envelopeFrom: envEmail,
+          headerFrom: headerEmail,
         },
       };
     }
-    if (input.headerFrom) {
-      const headerEmail = normalizeEmail(input.headerFrom);
-      if (!headerEmail || headerEmail !== memberEmail) {
-        return {
-          ok: false,
-          reason: "sender_mismatch",
-          verdict: {
-            spf,
-            dkim: dkimStatus,
-            dkimDomains: parsed.dkimPassDomains,
-            envelopeFrom: envEmail,
-          },
-        };
-      }
+    if (!alignedEnv || !alignedHeader) {
+      return {
+        ok: false,
+        reason: "dkim_unaligned",
+        verdict: {
+          spf,
+          dkim: dkimStatus,
+          dkimDomains: parsed.dkimPassDomains,
+          envelopeFrom: envEmail,
+          headerFrom: headerEmail,
+        },
+      };
+    }
+  } else {
+    // any_verified: DKIM must strictly align with the visible From: header domain
+    // so evil.com cannot spoof `From: "CEO" <ceo@company.com>`.
+    if (!alignedHeader) {
+      return {
+        ok: false,
+        reason: "dkim_unaligned",
+        verdict: {
+          spf,
+          dkim: dkimStatus,
+          dkimDomains: parsed.dkimPassDomains,
+          envelopeFrom: envEmail,
+          headerFrom: headerEmail,
+        },
+      };
     }
   }
 
@@ -229,6 +393,7 @@ export function verifyInboundSender(input: {
       dkim: dkimStatus,
       dkimDomains: parsed.dkimPassDomains,
       envelopeFrom: envEmail,
+      headerFrom: headerEmail,
     },
   };
 }

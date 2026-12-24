@@ -518,3 +518,7 @@ export {
 export { signatureCommitGuard } from "./signature-review.js";
 
 export { readContinuationUpdates } from "./inbox-continuations.js";
+export {
+  type CapturedAttachmentInput,
+  publishCapturedAttachment,
+} from "./email-capture.js";
