@@ -562,11 +562,14 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   await versionsChip.click();
   await expect(versionsChip).toHaveAttribute("aria-expanded", "true");
   const versions = page.getByRole("complementary", { name: "Side panel" });
-  await versions.getByRole("button", { name: /^v2\s*,/ }).click();
+  await versions.getByRole("button", { name: /^v2\s*·/ }).click();
   await expect(page).toHaveURL(new RegExp(`${viewerPath(id, 2)}`));
   await expect(
     canvas.getByRole("button", { name: "Release summary", exact: true }),
   ).toHaveCount(2);
+  // On 390px phones, picking a version in the flat Versions sheet auto-closes it.
+  await versionsChip.click();
+  await expect(versionsChip).toHaveAttribute("aria-expanded", "true");
   await versions.getByRole("link", { name: "Compare with current" }).click();
   await expect(page).toHaveURL(/\/diff\/2\/3$/);
   await expect(
