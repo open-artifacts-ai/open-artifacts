@@ -376,5 +376,94 @@ for (const scheme of ["light", "dark"] as const) {
       );
       expect(overflowSheet).toBeLessThanOrEqual(0);
     });
+
+    test("long title with Suggesting mode pill at 390px truncates only the title without clipping or overlap", async ({
+      page,
+    }) => {
+      const longTitle =
+        "Quarterly planning notes: calibration study, harness results and the follow-ups nobody owns yet";
+      await page.addInitScript(
+        ({ id, title }) => {
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const res = await origFetch(input, init);
+            const url =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.href
+                  : input.url;
+            if (
+              (!init?.method || init.method.toUpperCase() === "GET") &&
+              url.includes(`/api/v1/artifacts/${id}`) &&
+              new URL(url, location.origin).pathname ===
+                `/api/v1/artifacts/${id}`
+            ) {
+              const json = (await res.clone().json()) as Record<
+                string,
+                unknown
+              >;
+              return new Response(JSON.stringify({ ...json, title }), {
+                status: res.status,
+                statusText: res.statusText,
+                headers: res.headers,
+              });
+            }
+            return res;
+          };
+        },
+        { id: LANDING, title: longTitle },
+      );
+      await page.goto(`/a/${LANDING}?mock=doc`);
+      const editor = page.locator(".ProseMirror");
+      await expect(editor).toBeVisible();
+
+      const mobileBar = page.locator("[data-topnav-mobile]");
+      const modePill = mobileBar.getByRole("button", {
+        name: /Document mode:/,
+      });
+      await expect(modePill).toBeVisible();
+      await modePill.click();
+      await page.locator("[data-mode-pick='suggesting']").click();
+      await expect(modePill).toHaveAttribute("data-doc-mode", "suggesting");
+      await expect(modePill).toHaveAccessibleName(/Document mode: Suggesting/);
+
+      const geometry = await mobileBar.evaluate((bar) => {
+        const wrap = bar.querySelector<HTMLElement>(".mob-title-wrap");
+        const title =
+          bar.querySelector<HTMLElement>("h1 [data-rename-title]") ??
+          bar.querySelector<HTMLElement>("h1");
+        const pill = bar.querySelector<HTMLElement>("[data-doc-mode]");
+        if (!wrap || !title || !pill)
+          throw new Error("missing mobile elements");
+        const wr = wrap.getBoundingClientRect();
+        const pr = pill.getBoundingClientRect();
+        return {
+          docOverflow:
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+          titleScrollWidth: title.scrollWidth,
+          titleClientWidth: title.clientWidth,
+          pillLeft: pr.left,
+          pillRight: pr.right,
+          pillScrollWidth: pill.scrollWidth,
+          pillClientWidth: pill.clientWidth,
+          wrapRight: wr.right,
+          viewportWidth: window.innerWidth,
+        };
+      });
+
+      expect(geometry.docOverflow).toBeLessThanOrEqual(0);
+      expect(geometry.titleScrollWidth).toBeGreaterThan(
+        geometry.titleClientWidth,
+      );
+      expect(geometry.pillLeft).toBeGreaterThanOrEqual(
+        geometry.wrapRight - 0.5,
+      );
+      expect(geometry.pillRight).toBeLessThanOrEqual(geometry.viewportWidth);
+      expect(geometry.pillScrollWidth).toBeLessThanOrEqual(
+        geometry.pillClientWidth + 1,
+      );
+    });
   });
 }

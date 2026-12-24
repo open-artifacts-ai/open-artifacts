@@ -526,7 +526,12 @@ export const SURFACES: readonly Surface[] = [
     async run(ctx) {
       const { view, ws, variant } = ctx;
       await open(ctx, `/a/${ws.html.id}`);
-      await view.getByRole("button", { name: "Edit artifact" }).click();
+      if (variant.viewport === "390") {
+        await view.getByRole("button", { name: "More actions" }).click();
+        await view.getByRole("menuitem", { name: "Edit", exact: true }).click();
+      } else {
+        await view.getByRole("button", { name: "Edit artifact" }).click();
+      }
       const banner = view.locator("[data-inline-edit-banner]");
       await expect(banner).toBeVisible();
       const heading = contentFrame(view).locator("#headline");

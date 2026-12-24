@@ -1121,6 +1121,9 @@ export function TopNavV2({
             viewOnly={viewOnly}
           />
         </div>
+        {phone && docMode && !editingTitle && (
+          <div className="flex shrink-0 items-center">{docMode}</div>
+        )}
         {phone && live}
         {publisher && (
           <button
