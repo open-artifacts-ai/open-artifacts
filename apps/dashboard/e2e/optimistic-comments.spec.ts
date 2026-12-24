@@ -71,7 +71,9 @@ for (const [w, h] of [[1280, 800]] as const)
         .filter({ hasText: "Posted with a slow server" });
       await expect(row).toBeVisible({ timeout: 500 });
       await expect(row).toHaveAttribute("data-sending", "");
-      await expect(box).toHaveValue("");
+      // Flat-shelf NoteComposer keeps the draft readonly until the server responds (#4858).
+      await expect(box).toHaveAttribute("readonly", "");
+      await expect(box).toHaveValue("Posted with a slow server");
       await row.scrollIntoViewIfNeeded();
       if (SHOTS)
         await page.screenshot({
@@ -84,6 +86,7 @@ for (const [w, h] of [[1280, 800]] as const)
       await expect(row).not.toHaveAttribute("data-sending", "", {
         timeout: 5000,
       });
+      await expect(box).toHaveValue("");
       await expect
         .poll(() =>
           page.evaluate(

@@ -63,7 +63,7 @@ for (const [w, h] of [[1280, 800]] as const)
           el.scrollTop = el.scrollHeight;
       }
     });
-    const head = page.locator("[data-comments-header]");
+    const head = page.locator('[data-flat-shelf] [role="tablist"]');
     await expect(head).toBeInViewport();
     await expect(head).toContainText("Comments");
   });

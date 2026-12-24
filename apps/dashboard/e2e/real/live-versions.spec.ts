@@ -67,8 +67,11 @@ const recordNotes = (page: Page) =>
     const look = () => {
       const now = performance.now();
       const on = new Set<number>();
-      for (const el of document.querySelectorAll(".oa-lchip")) {
-        const m = /Updated to v(\d+)/.exec(el.textContent ?? "");
+      for (const el of document.querySelectorAll(
+        ".oa-lchip, [data-versions-chip]",
+      )) {
+        const text = `${el.getAttribute("aria-label") ?? ""} ${el.textContent ?? ""}`;
+        const m = /Updated to v(\d+)/.exec(text);
         if (m && visible(el)) on.add(Number(m[1]));
       }
       for (const v of on) w.__oaNotes[v] ??= { shown: now };
@@ -81,7 +84,13 @@ const recordNotes = (page: Page) =>
         childList: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ["class", "style", "hidden", "data-preload"],
+        attributeFilter: [
+          "class",
+          "style",
+          "hidden",
+          "data-preload",
+          "aria-label",
+        ],
       }),
     );
   });
