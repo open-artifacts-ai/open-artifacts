@@ -20,7 +20,7 @@ import {
   recordDecisionRecipients,
 } from "../page-reads/index.js";
 import type { StoredActor, StoredAgent } from "../runtime/comments-store.js";
-import { agentFacesOf, busView, roleFacesOf } from "./bus.js";
+import { agentFacesOf, roleFacesOf } from "./bus.js";
 import { type DeliveryScope, deliverNotice } from "./bus-delivery.js";
 import { type AskerAddress, roleIdFromKey } from "./comment-agents.js";
 import { askUpdateText, type DecisionSource } from "./comment-notice.js";
@@ -93,14 +93,10 @@ export async function notifyDecisionRecipients(
         !isHostedAiAgentKey(linked.key)
       ) {
         const roleId = roleIdFromKey(linked.key);
-        // pagePublisher reports online=false for roles. Only wake a live
-        // linked holder, never an old publisher or an empty role mailbox.
-        const live = roleId
-          ? (await busView(env, userId, { roles: true })).agents.some(
-              (a) => a.roleId === roleId && a.state === "live",
-            )
-          : linked.online;
-        if (live) add(recipient(roleId, linked.identityId), "fallback");
+        // Only wake a live linked holder, never an old publisher or an empty
+        // role mailbox.
+        if (linked.online)
+          add(recipient(roleId, linked.identityId), "fallback");
       }
     }
     for (const id of await decisionFollowers(env, caller, access))

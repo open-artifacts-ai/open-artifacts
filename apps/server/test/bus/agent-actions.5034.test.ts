@@ -19,10 +19,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import type { Env } from "../../src/env.js";
+import { pagePublisher } from "../../src/page-reads/page-publisher.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { setAgentRequests } from "../../src/services/agent-requests.js";
 import { publish } from "../../src/services/artifacts.js";
-import { hubNoticeDelivery } from "../../src/services/bus.js";
+import * as busModule from "../../src/services/bus.js";
 import { installDelivery } from "../../src/services/bus-delivery.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
@@ -221,7 +222,7 @@ function observeNotices() {
   const old = installDelivery({
     deliver(env, userId, n, scope) {
       if (n.kind === "artifact_action") sent.push(n);
-      return hubNoticeDelivery.deliver(env, userId, n, scope);
+      return busModule.hubNoticeDelivery.deliver(env, userId, n, scope);
     },
   });
   resources.push(() => installDelivery(old));
@@ -852,6 +853,116 @@ describe.each([false, true])("agent actions (#5034) hosted=%s", (hosted) => {
       (await post(ev, u.id, u.cookie, { label: "No fallback" })).status,
     ).toBe(403);
     expect(sent).toHaveLength(1);
+  });
+
+  it("reports accurate online/ready/busy/away state for role publishers, including when agentsBusyOn misses or reports offline (#5797)", async () => {
+    const u = await linked(ev, "private", true);
+    const emptyBusy = {
+      identities: new Map(),
+      roles: new Map(),
+      names: new Map(),
+    };
+
+    // Live idle role holder -> online: true, ready (even when agentsBusyOn returns empty)
+    const pubLive = await pagePublisher(
+      ev,
+      { id: u.id, currentVersion: 1 },
+      { kind: "user", id: u.userId },
+    );
+    expect(pubLive).toMatchObject({ online: true, linked: true });
+    expect(
+      await read(await api(app, R.agentActions(u.id), u.cookie, {}, ev)),
+    ).toMatchObject({ status: { available: true, state: "ready" } });
+
+    const missSpy = vi
+      .spyOn(busModule, "agentsBusyOn")
+      .mockResolvedValueOnce(emptyBusy);
+    try {
+      expect(
+        await read(await api(app, R.agentActions(u.id), u.cookie, {}, ev)),
+      ).toMatchObject({ status: { available: true, state: "ready" } });
+      expect(missSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      missSpy.mockRestore();
+    }
+
+    // Explicit offline from agentsBusyOn still marks a live-looking target as away
+    if (!u.roleId) throw new Error("Missing roleId");
+    const offlineSpy = vi
+      .spyOn(busModule, "agentsBusyOn")
+      .mockResolvedValueOnce({
+        identities: new Map(),
+        roles: new Map([[u.roleId, { offline: true }]]),
+        names: new Map(),
+      });
+    try {
+      expect(
+        await read(await api(app, R.agentActions(u.id), u.cookie, {}, ev)),
+      ).toMatchObject({ status: { available: false, state: "away" } });
+      expect(offlineSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      offlineSpy.mockRestore();
+    }
+
+    // Live working role holder -> busy
+    u.bus.send({
+      v: 1,
+      id: "role-work",
+      type: "status",
+      from_ref: "calculator",
+      state: "working",
+    } as never);
+    await eventually(async () => {
+      expect(
+        await read(await api(app, R.agentActions(u.id), u.cookie, {}, ev)),
+      ).toMatchObject({ status: { available: true, state: "busy" } });
+    });
+
+    // Disconnected role holder -> online: false, away (both normal and when agentsBusyOn misses)
+    await u.disconnect(u.bus);
+    const pubAway = await pagePublisher(
+      ev,
+      { id: u.id, currentVersion: 1 },
+      { kind: "user", id: u.userId },
+    );
+    expect(pubAway).toMatchObject({ online: false, linked: true });
+    expect(
+      await read(await api(app, R.agentActions(u.id), u.cookie, {}, ev)),
+    ).toMatchObject({ status: { available: false, state: "away" } });
+
+    const awayMissSpy = vi
+      .spyOn(busModule, "agentsBusyOn")
+      .mockResolvedValueOnce(emptyBusy);
+    try {
+      expect(
+        await read(await api(app, R.agentActions(u.id), u.cookie, {}, ev)),
+      ).toMatchObject({ status: { available: false, state: "away" } });
+      expect(awayMissSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      awayMissSpy.mockRestore();
+    }
+
+    // Vacant role -> online: false, linked: false
+    const vacate = await api(
+      app,
+      R.busRoles,
+      u.cookie,
+      {
+        method: "PUT",
+        body: { namespace: u.namespace, name: "Forecaster", agentId: null },
+      },
+      ev,
+    );
+    expect(vacate.status).toBe(200);
+    const pubVacant = await pagePublisher(
+      ev,
+      { id: u.id, currentVersion: 1 },
+      { kind: "user", id: u.userId },
+    );
+    expect(pubVacant).toMatchObject({ online: false, linked: false });
+    expect(
+      await read(await api(app, R.agentActions(u.id), u.cookie, {}, ev)),
+    ).toMatchObject({ status: { available: false, state: "unlinked" } });
   });
 
   it.each(["deliver", "flag off", "unlink"] as const)(
