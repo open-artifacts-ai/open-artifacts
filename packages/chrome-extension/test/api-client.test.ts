@@ -3,6 +3,7 @@ import {
   buildPublishPayload,
   extractErrorMessage,
   OaApiClient,
+  OaApiError,
   sanitizeCommitMessage,
 } from "../src/lib/api-client.ts";
 import { getValidAuthClient } from "../src/lib/auth-client.ts";
@@ -348,6 +349,159 @@ describe("OaApiClient (PAT mode -> /api/v1/*)", () => {
       fetchFn: async () => new Response(null, { status: 404 }),
     });
     expect(await disabledClient.listFolders()).toEqual([]);
+  });
+
+  it("always sets credentials: 'omit' so browser cookies are never sent to OA", async () => {
+    const credentialsSeen: Array<RequestCredentials | undefined> = [];
+    const client = new OaApiClient({
+      instanceUrl: "https://oa.example.com",
+      accessToken: "oa_pat_tok",
+      authMode: "pat",
+      fetchFn: async (_input, init) => {
+        credentialsSeen.push(init?.credentials);
+        return new Response(
+          JSON.stringify({ user: { id: "u1", email: null, name: "Ada" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    await client.getMe();
+    expect(credentialsSeen).toEqual(["omit"]);
+  });
+
+  it("maps 401, 403, 413, 429 (with Retry-After), and 5xx responses to typed OaApiError", async () => {
+    const cases: Array<{
+      status: number;
+      kind: OaApiError["kind"];
+      headers?: Record<string, string>;
+      expectedRetryAfterMs?: number;
+    }> = [
+      { status: 401, kind: "unauthorized" },
+      { status: 403, kind: "forbidden" },
+      { status: 413, kind: "payload_too_large" },
+      {
+        status: 429,
+        kind: "rate_limited",
+        headers: { "Retry-After": "12" },
+        expectedRetryAfterMs: 12_000,
+      },
+      { status: 503, kind: "server_error" },
+    ];
+
+    for (const tc of cases) {
+      const client = new OaApiClient({
+        instanceUrl: "https://oa.example.com",
+        accessToken: "oa_pat_tok",
+        authMode: "pat",
+        fetchFn: async () =>
+          new Response(JSON.stringify({ message: `err-${tc.status}` }), {
+            status: tc.status,
+            headers: tc.headers,
+          }),
+      });
+      try {
+        await client.getMe();
+        expect.unreachable(`Expected HTTP ${tc.status} to throw`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(OaApiError);
+        const apiErr = err as OaApiError;
+        expect(apiErr.status).toBe(tc.status);
+        expect(apiErr.kind).toBe(tc.kind);
+        if (tc.expectedRetryAfterMs !== undefined) {
+          expect(apiErr.retryAfterMs).toBe(tc.expectedRetryAfterMs);
+        }
+      }
+    }
+  });
+
+  it("auto-resolves or creates the Captures folder and saves privately via saveCapture", async () => {
+    const requests: Array<{
+      method: string;
+      url: string;
+      body?: Record<string, unknown>;
+    }> = [];
+    const client = new OaApiClient({
+      instanceUrl: "https://oa.example.com",
+      accessToken: "oa_pat_tok",
+      authMode: "pat",
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body =
+          method === "POST" && init?.body
+            ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+            : undefined;
+        requests.push({ method, url, body });
+
+        if (method === "GET" && url.includes("/api/v1/folders")) {
+          return new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (method === "POST" && url.endsWith("/api/v1/folders")) {
+          return new Response(
+            JSON.stringify({
+              id: "fld_captures",
+              name: "Captures",
+              parentId: null,
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (method === "POST" && url.endsWith("/api/v1/uploads")) {
+          return new Response(
+            JSON.stringify({
+              uploadId: "up_cap_1",
+              artifactId: "art_cap_1",
+              url: "https://oa.example.com/api/v1/uploads/up_cap_1",
+              expiresAt: "2026-12-24T05:00:00Z",
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (method === "PUT") {
+          return new Response(null, { status: 204 });
+        }
+        if (method === "POST" && url.endsWith("/api/v1/artifacts")) {
+          return new Response(
+            JSON.stringify({
+              id: "art_cap_1",
+              version: 1,
+              url: "https://oa.example.com/a/art_cap_1",
+              title: "Clip",
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const saved = await client.saveCapture({
+      title: "Clip",
+      format: "markdown",
+      entry: "capture.md",
+      files: [
+        {
+          path: "capture.md",
+          bytes: new TextEncoder().encode("# Hello\n"),
+          contentType: "text/markdown; charset=utf-8",
+        },
+      ],
+    });
+
+    expect(saved.id).toBe("art_cap_1");
+    expect(
+      requests.find(
+        (r) => r.method === "POST" && r.url.endsWith("/api/v1/folders"),
+      )?.body,
+    ).toEqual({ name: "Captures" });
+    const artifactPost = requests.find(
+      (r) => r.method === "POST" && r.url.endsWith("/api/v1/artifacts"),
+    )?.body;
+    expect(artifactPost?.visibility).toBe("private");
+    expect(artifactPost?.folderId).toBe("fld_captures");
   });
 });
 

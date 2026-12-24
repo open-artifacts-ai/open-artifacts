@@ -1,7 +1,14 @@
-import type { TabCapturePayload } from "./capture-content.ts";
+import type {
+  MarkdownClipPayload,
+  TabCapturePayload,
+} from "./capture-content.ts";
 import { type PublishResult, sanitizeCommitMessage } from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
-import { CONTEXT_MENU_IDS, MAX_FILE_BYTES } from "./lib/constants.ts";
+import {
+  CONTEXT_MENU_IDS,
+  DEFAULT_CAPTURES_FOLDER_NAME,
+  MAX_FILE_BYTES,
+} from "./lib/constants.ts";
 import { sanitizeHtmlDocument } from "./lib/dom-sanitizer.ts";
 import {
   assertFileSizeWithinLimit,
@@ -9,7 +16,12 @@ import {
   detectRawFileType,
   readResponseBytesCapped,
 } from "./lib/file-capture.ts";
+import {
+  clipHtmlToMarkdown,
+  clipSelectionToMarkdown,
+} from "./lib/markdown-clipper.ts";
 import { signInWithOAuth } from "./lib/oauth.ts";
+import { normalizeScreenshotPayload } from "./lib/screenshot-capture.ts";
 import { renderSelectionHtml } from "./lib/selection-template.ts";
 import {
   getActiveInstance,
@@ -26,6 +38,17 @@ export type BackgroundMessage =
       type: "CAPTURE_ACTIVE_TAB";
       folderId?: string | null;
       publishAsNew?: boolean;
+    }
+  | {
+      type: "CLIP_MARKDOWN";
+      folderId?: string | null;
+      selectionOnly?: boolean;
+      note?: string;
+      publishAsNew?: boolean;
+    }
+  | {
+      type: "CAPTURE_SCREENSHOT";
+      folderId?: string | null;
     }
   | {
       type: "START_OAUTH";
@@ -449,10 +472,241 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }
 });
 
+async function clipTabAsMarkdown(
+  tab: chrome.tabs.Tab,
+  options: {
+    folderId?: string | null;
+    selectionOnly?: boolean;
+    note?: string;
+    publishAsNew?: boolean;
+  } = {},
+): Promise<PublishResult> {
+  const instance = await getActiveInstance();
+  if (!instance) {
+    throw new Error(
+      "No Open Artifacts instance configured. Open Extension Options to add one.",
+    );
+  }
+  const client = await getValidAuthClient(instance);
+  const tabUrl = tab.url;
+  if (
+    !tabUrl ||
+    (!tabUrl.startsWith("http://") && !tabUrl.startsWith("https://"))
+  ) {
+    throw new Error("Only http:// and https:// tabs can be clipped.");
+  }
+
+  let clipPayload: MarkdownClipPayload | null = null;
+  if (typeof tab.id === "number" && chrome.scripting?.executeScript) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ["capture-content.js"],
+      });
+      const results = await chrome.scripting.executeScript<
+        MarkdownClipPayload | null,
+        [{ selectionOnly?: boolean }]
+      >({
+        target: { tabId: tab.id },
+        args: [{ selectionOnly: options.selectionOnly }],
+        func: (opts: { selectionOnly?: boolean }) => {
+          const fn = (
+            globalThis as typeof globalThis & {
+              __oaClipTabMarkdown?: (arg?: {
+                selectionOnly?: boolean;
+              }) => MarkdownClipPayload;
+            }
+          ).__oaClipTabMarkdown;
+          return fn ? fn(opts) : null;
+        },
+      });
+      clipPayload = results[0]?.result ?? null;
+    } catch {
+      clipPayload = null;
+    }
+  }
+
+  if (!clipPayload) {
+    throw new Error("Could not read rendered content from this tab.");
+  }
+
+  if (options.selectionOnly && !clipPayload.selectionText.trim()) {
+    throw new Error("Select text on the page before clipping a selection.");
+  }
+
+  const clipped =
+    clipPayload.mode === "selection" && !clipPayload.html.trim()
+      ? clipSelectionToMarkdown(clipPayload.selectionText, {
+          sourceUrl: tabUrl,
+          pageTitle: clipPayload.title || tab.title,
+          note: options.note,
+          capturedAt: clipPayload.capturedAt,
+        })
+      : clipHtmlToMarkdown(clipPayload.html, {
+          sourceUrl: tabUrl,
+          pageTitle: clipPayload.title || tab.title,
+          selectionText: clipPayload.selectionText || undefined,
+          note: options.note,
+          capturedAt: clipPayload.capturedAt,
+          mode: clipPayload.mode,
+        });
+
+  const existingMapping = options.publishAsNew
+    ? null
+    : await getUrlArtifactMapping(instance.url, tabUrl);
+  const existingArtifactId = existingMapping?.artifactId;
+  const bytes = new TextEncoder().encode(clipped.markdown);
+
+  const result = await client.saveCapture({
+    title: clipped.title,
+    format: "markdown",
+    entry: "capture.md",
+    files: [
+      {
+        path: "capture.md",
+        bytes,
+        contentType: "text/markdown; charset=utf-8",
+      },
+    ],
+    existingArtifactId,
+    folderId: existingArtifactId ? undefined : options.folderId,
+    defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
+    message: sanitizeCommitMessage(
+      existingArtifactId
+        ? `Updated clip from ${clipped.sourceUrl ?? tabUrl}`
+        : `Clipped from ${clipped.sourceUrl ?? tabUrl}`,
+    ),
+  });
+
+  const safeResultUrl = assertInstanceTargetUrl(
+    instance.url,
+    result.url,
+    "artifact URL",
+  );
+  if (clipped.mode !== "selection") {
+    await setUrlArtifactMapping(instance.url, tabUrl, {
+      artifactId: result.id,
+      lastVersion: result.version,
+      title: result.title ?? clipped.title,
+      url: safeResultUrl,
+      updatedAt: clipped.capturedAt,
+    });
+  }
+  return { ...result, url: safeResultUrl };
+}
+
+async function captureVisibleScreenshot(
+  tab: chrome.tabs.Tab,
+  options: { folderId?: string | null } = {},
+): Promise<PublishResult> {
+  const instance = await getActiveInstance();
+  if (!instance) {
+    throw new Error(
+      "No Open Artifacts instance configured. Open Extension Options to add one.",
+    );
+  }
+  const client = await getValidAuthClient(instance);
+  const tabUrl = tab.url;
+  if (
+    !tabUrl ||
+    (!tabUrl.startsWith("http://") && !tabUrl.startsWith("https://"))
+  ) {
+    throw new Error("Only http:// and https:// tabs can be captured.");
+  }
+  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+    format: "png",
+  });
+  const normalized = normalizeScreenshotPayload({
+    dataUrl,
+    sourceUrl: tabUrl,
+    pageTitle: tab.title,
+  });
+  const result = await client.saveCapture({
+    title: normalized.title,
+    format: "image",
+    entry: normalized.filename,
+    files: [
+      {
+        path: normalized.filename,
+        bytes: normalized.bytes,
+        contentType: normalized.contentType,
+      },
+    ],
+    folderId: options.folderId,
+    defaultFolderName: DEFAULT_CAPTURES_FOLDER_NAME,
+    message: sanitizeCommitMessage(
+      `Screenshot from ${normalized.sourceUrl ?? tabUrl}`,
+    ),
+  });
+  const safeResultUrl = assertInstanceTargetUrl(
+    instance.url,
+    result.url,
+    "artifact URL",
+  );
+  return { ...result, url: safeResultUrl };
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const msg = message as BackgroundMessage | undefined;
   if (!msg || typeof msg !== "object" || !("type" in msg)) {
     return undefined;
+  }
+
+  if (msg.type === "CLIP_MARKDOWN") {
+    void (async () => {
+      try {
+        const [tab] = await chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        if (!tab) {
+          throw new Error("No active tab found.");
+        }
+        const data = await clipTabAsMarkdown(tab, {
+          folderId: msg.folderId,
+          selectionOnly: msg.selectionOnly,
+          note: msg.note,
+          publishAsNew: msg.publishAsNew,
+        });
+        sendResponse({
+          ok: true,
+          data,
+        } satisfies BackgroundResponse<PublishResult>);
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        } satisfies BackgroundResponse);
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === "CAPTURE_SCREENSHOT") {
+    void (async () => {
+      try {
+        const [tab] = await chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        if (!tab) {
+          throw new Error("No active tab found.");
+        }
+        const data = await captureVisibleScreenshot(tab, {
+          folderId: msg.folderId,
+        });
+        sendResponse({
+          ok: true,
+          data,
+        } satisfies BackgroundResponse<PublishResult>);
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        } satisfies BackgroundResponse);
+      }
+    })();
+    return true;
   }
 
   if (msg.type === "CAPTURE_ACTIVE_TAB") {

@@ -61,6 +61,25 @@ export {
   webPreferencesForZone,
 } from "./origins.ts";
 export {
+  buildQuickCaptureMarkdown,
+  type ClipboardReaderLike,
+  createQuickCaptureShortcutController,
+  DEFAULT_QUICK_CAPTURE_ACCELERATOR,
+  formatQuickCaptureAccelerator,
+  type GlobalShortcutLike,
+  MAX_QUICK_CAPTURE_IMAGE_BYTES,
+  MAX_QUICK_CAPTURE_TEXT_BYTES,
+  normalizeQuickCaptureImage,
+  QUICK_CAPTURE_FOLDER_NAME,
+  type QuickCapturePayload,
+  QuickCapturePayloadSchema,
+  type QuickCaptureShortcutController,
+  type QuickCaptureShortcutControllerOptions,
+  type QuickCaptureShortcutStatus,
+  readClipboardCapture,
+  sanitizeCaptureUrl,
+} from "./quick-capture.ts";
+export {
   type BusSpawnSpec,
   type BusSpawnSpecOptions,
   buildBusSpawnSpec,

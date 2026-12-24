@@ -45,6 +45,10 @@ declare namespace chrome {
       index?: number;
       active?: boolean;
     }): Promise<Tab>;
+    function captureVisibleTab(
+      windowId?: number,
+      options?: { format?: "png" | "jpeg"; quality?: number },
+    ): Promise<string>;
   }
 
   namespace contextMenus {
