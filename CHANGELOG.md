@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.645.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.644.0...v0.645.0) (2026-12-24)
+
+
+### Features
+
+* **ai:** expose three permission-filtered Knowledge Graph reads to Assistant ([#5772](https://github.com/open-artifacts-ai/open-artifacts/issues/5772)) ([095c39b](https://github.com/open-artifacts-ai/open-artifacts/commit/095c39bc26f61078976c01c4a78e0be9ef89ede2))
+* **dashboard:** [#5718](https://github.com/open-artifacts-ai/open-artifacts/issues/5718) Slice 2 Knowledge Graph Viewer UI & Entity Timeline ([#5771](https://github.com/open-artifacts-ai/open-artifacts/issues/5771)) ([ff723a2](https://github.com/open-artifacts-ai/open-artifacts/commit/ff723a2557ee051b1704645280950e602969a4c4))
+
 ## [0.644.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.643.0...v0.644.0) (2026-12-24)
 
 
