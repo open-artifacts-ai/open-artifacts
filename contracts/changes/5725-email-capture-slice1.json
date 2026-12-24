@@ -1,0 +1,11 @@
+{
+  "compatibility": "additive",
+  "tests": "Older snapshots default capture.email to false; all three /api/v1/capture/email* routes return 404 and inbound email() rejects with zero DB/R2 writes when off. email-capture.5725 tests cover flag off/on, rotation, +folder routing/sanitization, multipart MIME (text, HTML, PDF/PNG, SVG blocked), SPF/DKIM spoofing rejection, sender policies, rate/size caps, and user isolation. migration-0135 verifies 0135_capture_email.sql on empty and seeded DBs.",
+  "changes": [
+    "add migrations 0135_capture_email.sql",
+    "add routes GET /api/v1/capture/email",
+    "add routes POST /api/v1/capture/email/rotate",
+    "add routes PUT /api/v1/capture/email",
+    "add runtimeFlags capture.email"
+  ]
+}

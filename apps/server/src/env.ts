@@ -251,6 +251,8 @@ export interface Env {
   EMBED_ALLOW_SAME_SITE?: string;
   /** Sender for invite/share emails (an onboarded Email Service domain). */
   EMAIL_FROM?: string;
+  /** Optional inbound domain for Email-to-Artifact capture addresses (#5725). Defaults to EMAIL_FROM domain, then APP_HOST. */
+  CAPTURE_EMAIL_DOMAIN?: string;
   /**
    * Direct sign-in (auth/config.ts). Comma list of "access", "google",
    * "microsoft", "github", "apple", "email"; unset means "access" (Cloudflare
