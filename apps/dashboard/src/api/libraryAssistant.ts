@@ -15,11 +15,8 @@ import { useFlag, useMePassiveQuery } from "./useFlag";
 
 export const libraryAssistantQk = ["ai", "library"] as const;
 
-/**
- * Null unless this member can use the Assistant here right now. Unknown,
- * flag off, not set up and refused all read the same, so nothing shows.
- */
-export function useLibraryAvailability(active = true) {
+/** Raw query wrapper so Settings can distinguish pending/error from confirmed OA routing. */
+export function useLibraryAvailabilityQuery(active = true) {
   const flag = useFlag(HOSTED_AI_FLAG);
   const me = useMePassiveQuery().data;
   const eligible =
@@ -29,7 +26,7 @@ export function useLibraryAvailability(active = true) {
     // False for restricted and suspended members.
     me?.canConnect === true &&
     me.user.role !== "guest";
-  const q = useQuery({
+  const query = useQuery({
     queryKey: [...libraryAssistantQk, "availability", me?.user.id],
     enabled: eligible,
     retry: false,
@@ -37,7 +34,18 @@ export function useLibraryAvailability(active = true) {
     queryFn: ({ signal }) =>
       api.get(R.aiLibrary, LibraryAvailabilitySchema, signal),
   });
-  return eligible && !q.isError && q.data?.available ? q.data : null;
+  return { eligible, query };
+}
+
+/**
+ * Null unless this member can use the Assistant here right now. Unknown,
+ * flag off, not set up and refused all read the same, so nothing shows.
+ */
+export function useLibraryAvailability(active = true) {
+  const { eligible, query } = useLibraryAvailabilityQuery(active);
+  return eligible && !query.isError && query.data?.available
+    ? query.data
+    : null;
 }
 
 export function useForgetLibraryAvailability() {

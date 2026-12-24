@@ -6,7 +6,7 @@ import {
   useAiCredits,
 } from "../api/ai";
 import { byokProviderShortLabel, useByokSettings } from "../api/byok";
-import { useLibraryAvailability } from "../api/libraryAssistant";
+import { useLibraryAvailabilityQuery } from "../api/libraryAssistant";
 import { usePersonalCredits } from "../api/personalCredits";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
@@ -44,13 +44,16 @@ export function HostedAssistantSettingsCard() {
   const isPaidPlan =
     planTier === "solo" || planTier === "team" || planTier === "business";
 
-  // Drive parent badge and model/credit section from the same confirmed BYOK
-  // routing state as ByokSettings (shared React Query keys, zero extra calls).
+  // Derive a single explicit routing state from confirmed BYOK lookup state
+  // (shared React Query keys, zero extra calls). Unknown/failed reads never
+  // fall through to OA DeepSeek badges, model grids, or credit queries.
   const byokSettingsQ = useByokSettings(
     byokFlagOn && hosted && isAdmin,
     me?.user.id,
   );
-  const byokAvail = useLibraryAvailability(byokFlagOn && hosted && isMember);
+  const libAvail = useLibraryAvailabilityQuery(
+    byokFlagOn && hosted && isMember,
+  );
   const byokSettingsData =
     byokFlagOn && hosted && isAdmin ? byokSettingsQ.data : undefined;
   const adminByokActive = Boolean(
@@ -60,12 +63,34 @@ export function HostedAssistantSettingsCard() {
       byokSettingsData.eligibility.eligible,
   );
   const memberByok =
-    byokFlagOn && hosted && isMember ? (byokAvail?.byok ?? null) : null;
-  const byokActive = isAdmin ? adminByokActive : Boolean(memberByok);
+    byokFlagOn && hosted && isMember && !libAvail.query.isError
+      ? (libAvail.query.data?.byok ?? null)
+      : null;
+
+  const routing: "checking" | "unavailable" | "byok" | "oa" =
+    !hosted || !byokFlagOn
+      ? "oa"
+      : isAdmin
+        ? byokSettingsQ.isPending
+          ? "checking"
+          : byokSettingsQ.isError || !byokSettingsQ.data
+            ? "unavailable"
+            : adminByokActive
+              ? "byok"
+              : "oa"
+        : isMember && libAvail.eligible
+          ? libAvail.query.isPending
+            ? "checking"
+            : libAvail.query.isError || !libAvail.query.data
+              ? "unavailable"
+              : memberByok
+                ? "byok"
+                : "oa"
+          : "oa";
+
+  const byokActive = routing === "byok";
   const byokFallbackOn =
-    isAdmin &&
-    adminByokActive &&
-    byokSettingsData?.fallbackToOaCredits === true;
+    isAdmin && byokActive && byokSettingsData?.fallbackToOaCredits === true;
   const byokProviderLabel = isAdmin
     ? byokSettingsData?.provider
       ? byokProviderShortLabel(byokSettingsData.provider, byokSettingsData)
@@ -73,15 +98,11 @@ export function HostedAssistantSettingsCard() {
     : memberByok
       ? byokProviderShortLabel(memberByok.provider)
       : "";
-  const byokChecking =
-    byokFlagOn && hosted && isAdmin && byokSettingsQ.isPending;
 
-  const personal = usePersonalCredits(me);
+  const needCredits = routing === "oa" || byokFallbackOn;
+  const personal = usePersonalCredits(me, needCredits);
   const creditsQ = useAiCredits(
-    canManageBilling &&
-      !personal.scoped &&
-      !byokChecking &&
-      (!byokActive || byokFallbackOn),
+    canManageBilling && !personal.scoped && needCredits,
   );
 
   // Wait for /api/v1/me before deciding hosted vs self-hosted so hosted installs never flash Self-hosted copy.
@@ -114,7 +135,18 @@ export function HostedAssistantSettingsCard() {
         </p>
         {!hosted ? (
           <span className="oa-ai-model-tag ok">Self-hosted AI active</span>
-        ) : byokChecking ? null : byokActive ? (
+        ) : routing === "checking" ? (
+          <span className="oa-ai-model-tag" data-byok-routing-badge="checking">
+            Checking workspace routing…
+          </span>
+        ) : routing === "unavailable" ? (
+          <span
+            className="oa-ai-model-tag warn"
+            data-byok-routing-badge="unavailable"
+          >
+            Routing unavailable
+          </span>
+        ) : byokActive ? (
           <span className="oa-ai-model-tag ok" data-byok-routing-badge="">
             Workspace {byokProviderLabel} key active
           </span>
@@ -142,11 +174,37 @@ export function HostedAssistantSettingsCard() {
 
         <ByokSettings hosted={hosted} role={me.user.role} userId={me.user.id} />
 
-        {(!hosted || !byokActive) && personal.enabled && (
+        {needCredits && personal.enabled && (
           <PersonalCredits balance={personal.balance} />
         )}
         {hosted ? (
-          byokChecking ? null : byokActive ? (
+          routing === "checking" ? (
+            isMember ? (
+              <div className="oa-byok" data-byok-settings="loading">
+                <div role="status" className="oa-byok-copy">
+                  Checking workspace settings…
+                </div>
+              </div>
+            ) : null
+          ) : routing === "unavailable" ? (
+            isMember ? (
+              <div className="oa-byok" data-byok-settings="error">
+                <div role="alert" className="oa-byok-copy oa-byok-error">
+                  Couldn’t load workspace settings.
+                </div>
+                <div className="oa-byok-line">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void libAvail.query.refetch()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              </div>
+            ) : null
+          ) : byokActive ? (
             byokFallbackOn ? (
               <div className="oa-ai-topup-row" data-byok-fallback-summary="">
                 <div>

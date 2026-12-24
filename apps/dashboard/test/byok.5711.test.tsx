@@ -915,6 +915,243 @@ describe("BYOK Settings (#5711 Slice 3)", () => {
       view2.container.querySelector("[data-byok-routing-badge]"),
     ).toBeNull();
   });
+
+  it("shows checking state and blocks credit/DeepSeek UI while member library availability is pending", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "member" });
+    me.flags["ai.member_credits"] = true;
+    const gate: { resolve: ((res: Response) => void) | null } = {
+      resolve: null,
+    };
+    let billingHits = 0;
+    let personalHits = 0;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get("*/api/v1/billing/ai-credits", () => {
+        billingHits += 1;
+        return HttpResponse.json(mockCreditsView(400));
+      }),
+      http.get(`*${R.myAiCredits}`, () => {
+        personalHits += 1;
+        return HttpResponse.json({});
+      }),
+      http.get(
+        `*${R.aiLibrary}`,
+        async () =>
+          await new Promise<Response>((resolve) => {
+            gate.resolve = resolve;
+          }),
+      ),
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+
+    await waitFor(() => expect(gate.resolve).not.toBeNull());
+    expect(screen.getByText("Checking workspace routing…")).toBeTruthy();
+    expect(screen.getByText("Checking workspace settings…")).toBeTruthy();
+    expect(screen.queryByText(/Paid tier · DeepSeek active/)).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeNull();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+
+    // Resolve with active workspace key -> zero credit queries still!
+    gate.resolve?.(
+      HttpResponse.json({
+        available: true,
+        docs: true,
+        slides: false,
+        byok: { provider: "anthropic", model: "claude-sonnet-5-6" },
+      }),
+    );
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Paid tier · DeepSeek active/)).toBeNull();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+    assertCleanCopy(container);
+  });
+
+  it("shows unavailable with Retry and blocks credit/DeepSeek UI when member library availability returns 503", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "member" });
+    me.flags["ai.member_credits"] = true;
+    let fail = true;
+    let billingHits = 0;
+    let personalHits = 0;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get("*/api/v1/billing/ai-credits", () => {
+        billingHits += 1;
+        return HttpResponse.json(mockCreditsView(400));
+      }),
+      http.get(`*${R.myAiCredits}`, () => {
+        personalHits += 1;
+        return HttpResponse.json({});
+      }),
+      http.get(`*${R.aiLibrary}`, () =>
+        fail
+          ? HttpResponse.json(
+              { error: { code: "internal", message: "unavailable" } },
+              { status: 503 },
+            )
+          : HttpResponse.json({
+              available: true,
+              docs: true,
+              slides: false,
+              byok: { provider: "anthropic", model: "claude-sonnet-5-6" },
+            }),
+      ),
+    );
+
+    await renderWithApp(<HostedAssistantSettingsCard />, me);
+
+    expect(await screen.findByText("Routing unavailable")).toBeTruthy();
+    expect(screen.getByText("Couldn’t load workspace settings.")).toBeTruthy();
+    expect(screen.queryByText(/Paid tier · DeepSeek active/)).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeNull();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+
+    // Retry recovers cleanly to active workspace key.
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+  });
+
+  it("shows unavailable with Try again and blocks credit/DeepSeek UI when owner BYOK read returns 503", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "owner" });
+    me.flags["ai.member_credits"] = true;
+    const mock = createByokMock(
+      () => me.flags,
+      () => me,
+      {
+        configured: true,
+        revision: 1,
+        provider: "anthropic",
+        endpoint: "https://api.anthropic.com",
+        model: "claude-sonnet-5-6",
+        keyLast4: "7K2M",
+        fallbackToOaCredits: false,
+      },
+    );
+    let fail = true;
+    let billingHits = 0;
+    let personalHits = 0;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get("*/api/v1/billing/ai-credits", () => {
+        billingHits += 1;
+        return HttpResponse.json(mockCreditsView(400));
+      }),
+      http.get(`*${R.myAiCredits}`, () => {
+        personalHits += 1;
+        return HttpResponse.json({});
+      }),
+      http.get(`*${R.aiByok}`, () =>
+        fail
+          ? HttpResponse.json(
+              { error: { code: "internal", message: "unavailable" } },
+              { status: 503 },
+            )
+          : undefined,
+      ),
+      ...mock.handlers,
+    );
+
+    await renderWithApp(<HostedAssistantSettingsCard />, me);
+
+    expect(await screen.findByText("Routing unavailable")).toBeTruthy();
+    expect(screen.getByText("Couldn’t load workspace settings.")).toBeTruthy();
+    expect(screen.queryByText(/Paid tier · DeepSeek active/)).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Assistant model" }),
+    ).toBeNull();
+    expect(screen.queryByText(/1 credit \/ reply/)).toBeNull();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+
+    // Try again recovers cleanly to active workspace key.
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+  });
+
+  it("makes zero billing or personal credit requests for owner and member when ai.member_credits is on and workspace key has fallback off", async () => {
+    const ownerMe = mockMe({ hosted: true, tier: "team", role: "owner" });
+    ownerMe.flags["ai.member_credits"] = true;
+    const mock = createByokMock(
+      () => ownerMe.flags,
+      () => ownerMe,
+      {
+        configured: true,
+        revision: 1,
+        provider: "anthropic",
+        endpoint: "https://api.anthropic.com",
+        model: "claude-sonnet-5-6",
+        keyLast4: "7K2M",
+        fallbackToOaCredits: false,
+      },
+    );
+    let billingHits = 0;
+    let personalHits = 0;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(ownerMe)),
+      http.get("*/api/v1/billing/ai-credits", () => {
+        billingHits += 1;
+        return HttpResponse.json(mockCreditsView(400));
+      }),
+      http.get(`*${R.myAiCredits}`, () => {
+        personalHits += 1;
+        return HttpResponse.json({});
+      }),
+      ...mock.handlers,
+    );
+
+    const ownerView = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      ownerMe,
+    );
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+    ownerView.unmount();
+
+    const memberMe = mockMe({ hosted: true, tier: "team", role: "member" });
+    memberMe.flags["ai.member_credits"] = true;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(memberMe)),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          available: true,
+          docs: true,
+          slides: false,
+          byok: { provider: "anthropic", model: "claude-sonnet-5-6" },
+        }),
+      ),
+    );
+    await renderWithApp(<HostedAssistantSettingsCard />, memberMe);
+    expect(
+      await screen.findByText("Workspace Anthropic key active"),
+    ).toBeTruthy();
+    expect(billingHits).toBe(0);
+    expect(personalHits).toBe(0);
+  });
 });
 
 describe("BYOK Composer cues (#5711 Slice 3)", () => {
