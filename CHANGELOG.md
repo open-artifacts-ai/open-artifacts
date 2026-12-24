@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.637.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.637.0...v0.637.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **flags:** retire 6 Dec 21 soaked GA feature flags (Batch 1 of [#5334](https://github.com/open-artifacts-ai/open-artifacts/issues/5334)) ([#5740](https://github.com/open-artifacts-ai/open-artifacts/issues/5740)) ([a66466e](https://github.com/open-artifacts-ai/open-artifacts/commit/a66466eb6b4049a609dc755e46b3ab84a3c91e92))
+
 ## [0.637.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.636.0...v0.637.0) (2026-12-24)
 
 
