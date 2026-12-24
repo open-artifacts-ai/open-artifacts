@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.644.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.643.0...v0.644.0) (2026-12-24)
+
+
+### Features
+
+* **graph:** Knowledge Graph Slice 1 schema, backlinks, entities, lineage API & MCP ([#5718](https://github.com/open-artifacts-ai/open-artifacts/issues/5718)) ([#5758](https://github.com/open-artifacts-ai/open-artifacts/issues/5758)) ([f46b39e](https://github.com/open-artifacts-ai/open-artifacts/commit/f46b39e4fcb43fcf6cb9560e994928e89e3e8d58))
+
 ## [0.643.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.642.0...v0.643.0) (2026-12-24)
 
 
