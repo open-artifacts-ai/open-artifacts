@@ -386,6 +386,13 @@ export const SURFACES: readonly Surface[] = [
         await expect(inserted).toHaveCount(0);
         await expect(editor).toContainText(token);
       } finally {
+        // At 390px the suggestion click above opens the bottom sheet over the
+        // page; close it before clicking the mode pill in the top bar.
+        const close = view.getByRole("button", { name: "Close panel" });
+        if (await close.isVisible()) {
+          await close.click();
+          await expect(close).toHaveCount(0);
+        }
         // The mode is remembered: the next cell expects Editing.
         await setDocMode(view, "editing");
       }
@@ -460,6 +467,12 @@ export const SURFACES: readonly Surface[] = [
       const { view, ws, variant, leg, target, desktop } = ctx;
       await openDoc(ctx);
       await view.getByRole("button", { name: "Share", exact: true }).click();
+      const manage = view.getByRole("button", { name: /^Manage access,/ });
+      await expect(manage).toBeVisible();
+      if ((await manage.getAttribute("aria-expanded")) === "false") {
+        await manage.click();
+        await expect(manage).toHaveAttribute("aria-expanded", "true");
+      }
       // A made-up address under the test account's own domain.
       const email = `share-${variant.key}-${uniq()}@${leg.email.split("@")[1]}`;
       await view.getByRole("textbox", { name: "Email" }).fill(email);
