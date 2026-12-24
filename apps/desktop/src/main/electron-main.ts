@@ -11,12 +11,15 @@ import {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
   contentOriginsFromCsp,
+  createQuickCaptureShortcutController,
   DEEP_LINK_SCHEME,
   decideNavigation,
+  type GlobalShortcutLike,
   type HardenedWebPreferences,
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
+  readClipboardCapture,
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
@@ -193,7 +196,12 @@ export interface ElectronModuleLike {
     };
   };
 
-  clipboard?: { writeText(text: string): void };
+  clipboard?: {
+    writeText(text: string): void;
+    readText?(): string;
+    readImage?(): { isEmpty(): boolean; toDataURL(): string };
+  };
+  globalShortcut?: GlobalShortcutLike;
   nativeTheme?: NativeThemeLike;
   app: {
     isPackaged?: boolean;
@@ -1950,6 +1958,8 @@ export async function bootElectronDesktop(
       },
     },
     trayHost,
+    readClipboardCapture: () =>
+      electron.clipboard ? readClipboardCapture(electron.clipboard) : null,
     settings,
     reportFeedFailure: reportNotificationFailure,
     notification(test) {
@@ -2211,6 +2221,19 @@ export async function bootElectronDesktop(
   });
 
   runtimeRef = runtime;
+  const quickCaptureShortcut = createQuickCaptureShortcutController(
+    electron.globalShortcut,
+    () => {
+      void runtimeRef?.openQuickCapture().catch(() => {});
+    },
+    {
+      enabled: !headless,
+      onError: (reason) => {
+        logDesktop(busHome, `quick-capture shortcut ${reason}`);
+      },
+    },
+  );
+  quickCaptureShortcut.register();
   const mac = platform === "darwin";
   Menu?.setApplicationMenu?.(
     Menu.buildFromTemplate(applicationMenu(mac, runCommand)),
@@ -2262,6 +2285,7 @@ export async function bootElectronDesktop(
   let stopUpdates: (() => void) | undefined;
   app.on("will-quit", () => {
     quitting = true;
+    quickCaptureShortcut.dispose();
     stopUpdates?.();
     connectors.reset();
     signInRunSeq += 1;

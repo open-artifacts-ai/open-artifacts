@@ -9,6 +9,9 @@ export const MAX_COMMIT_MESSAGE_CHARS = 500; // Matches PublishInputSchema max 5
 export const MAX_FILENAME_CHARS = 128; // Safe filename length cap
 
 export const DEFAULT_VISIBILITY = "private" as const;
+export const DEFAULT_CAPTURES_FOLDER_NAME = "Captures";
+export const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024; // 10 MB PNG screenshot cap
+export const MAX_MARKDOWN_CLIP_BYTES = 5 * 1024 * 1024; // 5 MB Markdown clip cap
 export const OAUTH_SCOPE = "publish";
 export const OAUTH_CLIENT_NAME = "Open Artifacts Chrome Extension";
 
