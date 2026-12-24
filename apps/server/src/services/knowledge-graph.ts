@@ -362,3 +362,21 @@ export async function maybeCleanupArtifactGraph(
     logError("kg_cleanup_artifact_failed", e, { artifactId });
   }
 }
+
+/**
+ * Safely schedules a full re-index on unarchive when `knowledge.graph` is ON
+ * so body-extracted `artifact_ref` backlinks rebuild from R2 cleanly.
+ */
+export async function maybeReindexArtifactGraph(
+  env: Env,
+  artifactId: string,
+  version: number,
+): Promise<void> {
+  try {
+    if (!(await knowledgeGraphEnabled(env))) return;
+    const { enqueueIndex } = await import("./artifacts.js");
+    await enqueueIndex(env, artifactId, version);
+  } catch (e) {
+    logError("kg_reindex_artifact_failed", e, { artifactId, version });
+  }
+}

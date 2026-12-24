@@ -21,6 +21,7 @@ export * from "./design-measured.js";
 export * from "./design-surface.js";
 export * from "./desktop-release.js";
 export * from "./doc-frames.js";
+export * from "./email-capture.js";
 export * from "./errors.js";
 export * from "./flags.js";
 export * from "./formats.js";

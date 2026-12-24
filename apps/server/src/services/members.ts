@@ -1263,13 +1263,16 @@ const ERASE_WIPES = [
   `delete from reserved_artifacts where user_id = ?1`,
   // #5705: the order of their recent Library searches (page IDs only).
   `delete from library_search_cursors where user_id = ?1`,
+  // #5725: their rotatable personal inbound email capture address.
+  `delete from email_capture_addresses where user_id = ?1`,
   // #1218: the words they gave for forgetting a memory item (the users row
   // stays, so the cascade never fires), plus memory metadata and proposals.
   `delete from memory_forgets where user_id = ?1`,
   `delete from ask_effects where actor_id = ?1`,
   `delete from memory_always_on_proposals where user_id = ?1`,
   `delete from memory_meta where user_id = ?1`,
-  // #5643: proposals nobody decided, and the titles of decided ones.
+  // #5643: proposals nobody decided, the titles of decided ones, and distill receipts.
+  `delete from memory_distill_receipts where owner_id = ?1`,
   `delete from memory_proposals where owner_id = ?1`,
   `delete from memory_proposal_batches where owner_id = ?1`,
   ERASE_USER_WORDS_SQL,

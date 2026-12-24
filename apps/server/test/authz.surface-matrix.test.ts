@@ -555,11 +555,26 @@ const MEMORY_OFF_ROUTES = new Set([
   "PATCH /api/v1/memory/proposals/:id",
   "POST /api/v1/memory/proposals/review",
   "POST /api/v1/memory/proposals/distill",
+  "GET /api/v1/memory/proposals/distill/:receiptId",
   "POST /api/v1/artifacts/:id/memory-always-on",
 ]);
 const MEMORY_ON = {
   ...E,
   FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},memory.enabled=true`,
+};
+/**
+ * With capture.email off these answer 404 to everyone (#5725;
+ * email-capture.5725.test.ts proves member-only interactive access with it on).
+ */
+const CAPTURE_EMAIL_OFF = true;
+const CAPTURE_EMAIL_OFF_ROUTES = new Set([
+  "GET /api/v1/capture/email",
+  "PUT /api/v1/capture/email",
+  "POST /api/v1/capture/email/rotate",
+]);
+const CAPTURE_EMAIL_ON = {
+  ...E,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},capture.email=true`,
 };
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
@@ -786,6 +801,7 @@ const switchedOff = (route: string) => {
   if (!HAS_SHARING_GATE && route.includes(" /api/v1/xshare/")) return true;
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
   if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
+  if (CAPTURE_EMAIL_OFF && CAPTURE_EMAIL_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };
@@ -1625,7 +1641,9 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
     // Off, a policy-gated route answers 404 before it reads the header.
     const r = MEMORY_OFF_ROUTES.has(route)
       ? await fetchAndWait(worker as never, req, MEMORY_ON)
-      : await io.fetch?.(req);
+      : CAPTURE_EMAIL_OFF_ROUTES.has(route)
+        ? await fetchAndWait(worker as never, req, CAPTURE_EMAIL_ON)
+        : await io.fetch?.(req);
     const body = (await r?.json().catch(() => ({}))) as {
       error?: { code?: string };
     };

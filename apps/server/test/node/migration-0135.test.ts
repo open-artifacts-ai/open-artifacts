@@ -10,7 +10,7 @@ import {
 } from "../../scripts/migration-timing.ts";
 
 const directory = join(import.meta.dirname, "../../migrations");
-const target = "0135_knowledge_graph.sql";
+const target = "0135_capture_email.sql";
 
 function migrated(seed: number) {
   const db = new DatabaseSync(":memory:");
@@ -29,12 +29,12 @@ function migrated(seed: number) {
 }
 
 it.each([0, 0.002])(
-  "0135_knowledge_graph starts empty and changes no existing row or definition (seed=%s)",
+  "0135 starts empty and changes no existing row or definition (seed=%s)",
   (seed) => {
     const { db, rows, apply } = migrated(seed);
     const before = () =>
       rows(
-        "select type,name,sql from sqlite_master where name not like '%artifact_links%' and name not like '%entities%' and name not like '%kg_auto_extract%' order by type,name",
+        "select type,name,sql from sqlite_master where name not like 'email_capture_%' and tbl_name not like 'email_capture_%' order by type,name",
       ).map((s) => [
         s.sql,
         s.type === "table" && s.name !== "d1_migrations"
@@ -45,10 +45,7 @@ it.each([0, 0.002])(
       const was = before();
       apply();
       expect(before()).toEqual(was);
-      expect(rows("select * from artifact_links")).toEqual([]);
-      expect(rows("select * from entities")).toEqual([]);
-      expect(rows("select * from artifact_entities")).toEqual([]);
-      expect(rows("select * from kg_auto_extract_rules")).toEqual([]);
+      expect(rows("select * from email_capture_addresses")).toEqual([]);
       expect(rows("pragma foreign_key_check")).toEqual([]);
     } finally {
       closeDb(db);
@@ -56,35 +53,47 @@ it.each([0, 0.002])(
   },
 );
 
-it("cascades deletes cleanly and enforces graph constraints", () => {
+it("0135 enforces unique token, policy enum, enabled check, and cascade delete", () => {
   const { db, rows, apply } = migrated(0);
   try {
     apply();
-    db.exec(`
-      insert into users(id,email,name,role,created_at) values('u1','a@acme.com','A','member',1);
-      insert into artifacts(id,owner_id,title,format,current_version,created_at,updated_at) values
-        ('art1','u1','One','markdown',1,1,1),
-        ('art2','u1','Two','markdown',1,1,1);
-      insert into entities(id,kind,canonical_key,display_name,created_at,updated_at) values
-        ('e1','company','domain:acme.com','acme.com',1,1);
-      insert into artifact_links(id,source_artifact_id,target_artifact_id,link_kind,created_at,updated_at) values
-        ('l1','art1','art2','artifact_ref',1,1);
-      insert into artifact_entities(artifact_id,entity_id,source,status,confidence,created_at,updated_at) values
-        ('art1','e1','auto_domain','confirmed',1.0,1,1);
-    `);
-
-    // Self artifact_ref is rejected by CHECK constraint.
+    db.exec(
+      `insert into users(id,email,name,role,created_at) values
+         ('u1','u1@example.org','U1','member',1),
+         ('u2','u2@example.org','U2','member',1)`,
+    );
+    db.exec(
+      `insert into email_capture_addresses
+         (user_id,local_part_token,enabled,sender_policy,created_at,rotated_at,updated_at)
+       values ('u1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'own_email_only',1,1,1)`,
+    );
+    // Duplicate token refused
     expect(() =>
       db.exec(
-        "insert into artifact_links(id,source_artifact_id,target_artifact_id,link_kind,created_at,updated_at) values('l2','art1','art1','artifact_ref',1,1)",
+        `insert into email_capture_addresses
+           (user_id,local_part_token,enabled,sender_policy,created_at,rotated_at,updated_at)
+         values ('u2','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'own_email_only',1,1,1)`,
       ),
     ).toThrow();
-
-    // Deleting source artifact cascades artifact_links and artifact_entities.
-    db.exec("delete from artifacts where id = 'art1'");
-    expect(rows("select * from artifact_links")).toEqual([]);
-    expect(rows("select * from artifact_entities")).toEqual([]);
-    expect(rows("pragma foreign_key_check")).toEqual([]);
+    // Invalid sender_policy refused
+    expect(() =>
+      db.exec(
+        `insert into email_capture_addresses
+           (user_id,local_part_token,enabled,sender_policy,created_at,rotated_at,updated_at)
+         values ('u2','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',1,'anyone',1,1,1)`,
+      ),
+    ).toThrow();
+    // Invalid enabled refused
+    expect(() =>
+      db.exec(
+        `insert into email_capture_addresses
+           (user_id,local_part_token,enabled,sender_policy,created_at,rotated_at,updated_at)
+         values ('u2','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',2,'any_verified',1,1,1)`,
+      ),
+    ).toThrow();
+    // Cascade delete removes row with user
+    db.exec("delete from users where id = 'u1'");
+    expect(rows("select * from email_capture_addresses")).toEqual([]);
   } finally {
     closeDb(db);
   }

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_CAPTURES_FOLDER_NAME,
   DEFAULT_VISIBILITY,
   MAX_COMMIT_MESSAGE_CHARS,
   MAX_FILE_BYTES,
@@ -237,6 +238,79 @@ async function parseMcpJsonRpcResponse(
   return (await res.json()) as JsonRpcResponse;
 }
 
+export type OaApiErrorKind =
+  | "unauthorized"
+  | "forbidden"
+  | "payload_too_large"
+  | "rate_limited"
+  | "server_error"
+  | "bad_request"
+  | "unexpected_redirect"
+  | "unknown";
+
+export class OaApiError extends Error {
+  readonly status: number;
+  readonly kind: OaApiErrorKind;
+  readonly retryAfterMs?: number;
+
+  constructor(
+    message: string,
+    opts: { status: number; kind: OaApiErrorKind; retryAfterMs?: number },
+  ) {
+    super(message);
+    this.name = "OaApiError";
+    this.status = opts.status;
+    this.kind = opts.kind;
+    if (opts.retryAfterMs !== undefined) {
+      this.retryAfterMs = opts.retryAfterMs;
+    }
+  }
+}
+
+export function classifyHttpStatus(status: number): OaApiErrorKind {
+  if (status === 401) return "unauthorized";
+  if (status === 403) return "forbidden";
+  if (status === 413) return "payload_too_large";
+  if (status === 429) return "rate_limited";
+  if (status >= 500 && status <= 599) return "server_error";
+  if (status >= 400 && status < 500) return "bad_request";
+  if (status >= 300 && status < 400) return "unexpected_redirect";
+  return "unknown";
+}
+
+function parseRetryAfterMs(res: Response): number | undefined {
+  const header = res.headers.get("retry-after");
+  if (!header) return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.round(seconds * 1000);
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
+}
+
+async function toApiError(prefix: string, res: Response): Promise<OaApiError> {
+  const detail = await extractErrorMessage(res);
+  const kind = classifyHttpStatus(res.status);
+  const retryAfterMs = res.status === 429 ? parseRetryAfterMs(res) : undefined;
+  const label =
+    kind === "unauthorized"
+      ? `${prefix}: authentication required or token expired (${detail})`
+      : kind === "forbidden"
+        ? `${prefix}: access denied (${detail})`
+        : kind === "payload_too_large"
+          ? `${prefix}: capture exceeds server size limit (${detail})`
+          : kind === "rate_limited"
+            ? `${prefix}: rate limited, please retry shortly (${detail})`
+            : kind === "server_error"
+              ? `${prefix}: server error (${detail})`
+              : `${prefix}: ${detail}`;
+  return new OaApiError(label, { status: res.status, kind, retryAfterMs });
+}
+
 function isRedirectResponse(res: Response): boolean {
   return (
     res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)
@@ -279,12 +353,14 @@ export class OaApiClient {
     }
     const res = await this.fetchFn(targetUrl, {
       ...init,
+      credentials: "omit",
       redirect: "manual",
       headers,
     });
     if (isRedirectResponse(res)) {
-      throw new Error(
+      throw new OaApiError(
         `Refusing unexpected redirect (HTTP ${res.status || 302}) on authenticated request.`,
+        { status: res.status || 302, kind: "unexpected_redirect" },
       );
     }
     return res;
@@ -312,9 +388,7 @@ export class OaApiClient {
       }),
     });
     if (!res.ok) {
-      throw new Error(
-        `MCP request "${method}" failed: ${await extractErrorMessage(res)}`,
-      );
+      throw await toApiError(`MCP request "${method}" failed`, res);
     }
     const rpc = await parseMcpJsonRpcResponse(res);
     if (rpc.error) {
@@ -388,9 +462,7 @@ export class OaApiClient {
 
     const res = await this.authedFetch("/api/v1/me", { method: "GET" });
     if (!res.ok) {
-      throw new Error(
-        `Authentication check failed: ${await extractErrorMessage(res)}`,
-      );
+      throw await toApiError("Authentication check failed", res);
     }
     const data = (await res.json()) as {
       user?: { id?: string; email?: string | null; name?: string | null };
@@ -441,9 +513,7 @@ export class OaApiClient {
       return [];
     }
     if (!res.ok) {
-      throw new Error(
-        `Failed to load folders: ${await extractErrorMessage(res)}`,
-      );
+      throw await toApiError("Failed to load folders", res);
     }
     const data = (await res.json()) as {
       items?: FolderItem[];
@@ -455,6 +525,133 @@ export class OaApiClient {
         ? data.folders
         : [];
     return list.filter((f) => f.kind !== "sealed");
+  }
+
+  /**
+   * Creates a folder in the user's private My Artifacts space (or inside `parentId`).
+   * Matches `MakeFolderInputSchema` on `POST /api/v1/folders`.
+   */
+  async createFolder(name: string, parentId?: string): Promise<FolderItem> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("Folder name is required.");
+    }
+    const body: { name: string; parentId?: string } = { name: trimmed };
+    if (parentId) body.parentId = parentId;
+
+    if (this.authMode === "oauth") {
+      return this.mcpCallTool<FolderItem>("create_folder", body);
+    }
+
+    const res = await this.authedFetch("/api/v1/folders", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      throw await toApiError("Failed to create folder", res);
+    }
+    const created = (await res.json()) as FolderItem;
+    if (!created?.id) {
+      throw new Error("Invalid create folder response: missing id.");
+    }
+    return created;
+  }
+
+  /**
+   * Resolves an existing top-level folder matching `folderName` (default `"Captures"`),
+   * paginating `nextCursor` (bounded) and creating it if absent. On `409 Conflict`
+   * (concurrent create race), re-lists once to resolve the winner. Returns `null`
+   * when folders are disabled (`404`) or OAuth mode cannot enumerate top-level folders safely.
+   */
+  async resolveOrCreateCapturesFolder(
+    folderName = DEFAULT_CAPTURES_FOLDER_NAME,
+  ): Promise<FolderItem | null> {
+    if (this.authMode === "oauth") {
+      return null;
+    }
+    const target = folderName.trim().toLowerCase();
+    const findExisting = async (): Promise<FolderItem | null | "disabled"> => {
+      let cursor: string | null = null;
+      const MAX_PAGES = 20;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const query = cursor
+          ? `/api/v1/folders?limit=100&cursor=${encodeURIComponent(cursor)}`
+          : "/api/v1/folders?limit=100";
+        const res = await this.authedFetch(query, { method: "GET" });
+        if (res.status === 404) {
+          return "disabled";
+        }
+        if (!res.ok) {
+          throw await toApiError("Failed to resolve Captures folder", res);
+        }
+        const data = (await res.json()) as {
+          items?: FolderItem[];
+          folders?: FolderItem[];
+          nextCursor?: string | null;
+        };
+        const list = Array.isArray(data.items)
+          ? data.items
+          : Array.isArray(data.folders)
+            ? data.folders
+            : [];
+        const existing = list.find(
+          (f) => f.kind !== "sealed" && f.name.trim().toLowerCase() === target,
+        );
+        if (existing) {
+          return existing;
+        }
+        const next =
+          typeof data.nextCursor === "string" && data.nextCursor.trim()
+            ? data.nextCursor.trim()
+            : null;
+        if (!next || next === cursor) {
+          return null;
+        }
+        cursor = next;
+      }
+      return null;
+    };
+
+    const initial = await findExisting();
+    if (initial === "disabled") return null;
+    if (initial) return initial;
+
+    try {
+      return await this.createFolder(folderName);
+    } catch (err) {
+      if (err instanceof OaApiError && err.status === 404) {
+        return null;
+      }
+      if (err instanceof OaApiError && err.status === 409) {
+        const retried = await findExisting();
+        if (retried === "disabled") return null;
+        if (retried) return retried;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Saves a capture as a private (`visibility: "private"`) artifact, auto-resolving
+   * or creating the `Captures` folder when no explicit `folderId` is supplied.
+   */
+  async saveCapture(
+    req: Omit<PublishRequest, "visibility"> & {
+      defaultFolderName?: string;
+    },
+  ): Promise<PublishResult> {
+    let folderId = req.folderId;
+    if (!req.existingArtifactId && folderId === undefined) {
+      const folder = await this.resolveOrCreateCapturesFolder(
+        req.defaultFolderName ?? DEFAULT_CAPTURES_FOLDER_NAME,
+      );
+      folderId = folder?.id ?? null;
+    }
+    return this.publishFiles({
+      ...req,
+      folderId,
+      visibility: DEFAULT_VISIBILITY,
+    });
   }
 
   async createUpload(input: {
@@ -491,7 +688,7 @@ export class OaApiClient {
       body: JSON.stringify(body),
     });
     if (!res.ok) {
-      throw new Error(`Upload init failed: ${await extractErrorMessage(res)}`);
+      throw await toApiError("Upload init failed", res);
     }
     return (await res.json()) as UploadCreateResponse;
   }
@@ -515,17 +712,19 @@ export class OaApiClient {
     copy.set(bytes);
     const res = await this.fetchFn(safeUrl, {
       method: "PUT",
+      credentials: "omit",
       redirect: "manual",
       headers: { "Content-Type": contentType },
       body: copy,
     });
     if (isRedirectResponse(res)) {
-      throw new Error(
+      throw new OaApiError(
         `File upload refused unexpected redirect (HTTP ${res.status || 302}).`,
+        { status: res.status || 302, kind: "unexpected_redirect" },
       );
     }
     if (!res.ok) {
-      throw new Error(`File upload failed: ${await extractErrorMessage(res)}`);
+      throw await toApiError("File upload failed", res);
     }
   }
 
@@ -592,7 +791,7 @@ export class OaApiClient {
         body: JSON.stringify(payload.body),
       });
       if (!res.ok) {
-        throw new Error(`Publish failed: ${await extractErrorMessage(res)}`);
+        throw await toApiError("Publish failed", res);
       }
       result = (await res.json()) as PublishResult;
     }

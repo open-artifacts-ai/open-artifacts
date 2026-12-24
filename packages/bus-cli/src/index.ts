@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { BUS_CMD } from "@oa/bus-protocol";
+import { KNOWN_HARNESSES } from "@oa/local-scan";
 import type { ScanCommand } from "./commands/scan.ts";
 import { parseSshTargets } from "./commands/ssh-install.ts";
 
@@ -228,6 +229,8 @@ const FLAGS: Record<string, string[]> = {
     "memories",
     "since",
     "workspace",
+    "harnesses",
+    "transcripts-only",
     "out",
     "max-files",
     "json",
@@ -271,6 +274,8 @@ export function parse(argv: string[]): Command {
       memories: { type: "boolean", default: false },
       since: { type: "string" },
       workspace: { type: "string" },
+      harnesses: { type: "string" },
+      "transcripts-only": { type: "boolean", default: false },
       out: { type: "string" },
       "max-files": { type: "string" },
       "allow-config": { type: "string" },
@@ -518,6 +523,8 @@ type Values = {
   memories: boolean;
   since?: string;
   workspace?: string;
+  harnesses?: string;
+  "transcripts-only": boolean;
   out?: string;
   "max-files"?: string;
 };
@@ -719,9 +726,31 @@ function whole(value: string, most: number): number {
   return n;
 }
 
+const KNOWN_HARNESS_SET: ReadonlySet<string> = new Set(KNOWN_HARNESSES);
+
+function parseHarnesses(raw: string): string[] {
+  const names = raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (!names.length) throw new Error(SCAN_USAGE);
+  for (const name of names) {
+    if (!KNOWN_HARNESS_SET.has(name)) {
+      throw new Error(
+        `unknown harness: ${name} (known: ${KNOWN_HARNESSES.join(", ")})`,
+      );
+    }
+  }
+  return [...new Set(names)];
+}
+
 /** Exactly one of --artifacts and --memories, each with its own flags. */
 function scanCommand(v: Values, dir: string | undefined) {
-  const memoryOnly = v.since !== undefined || v.workspace !== undefined;
+  const memoryOnly =
+    v.since !== undefined ||
+    v.workspace !== undefined ||
+    v.harnesses !== undefined ||
+    v["transcripts-only"];
   if (v.artifacts === v.memories) throw new Error(SCAN_USAGE);
   if (v.artifacts ? memoryOnly : v["max-files"] !== undefined)
     throw new Error(SCAN_USAGE);
@@ -730,6 +759,10 @@ function scanCommand(v: Values, dir: string | undefined) {
     mode: v.artifacts ? ("artifacts" as const) : ("memories" as const),
     ...(dir !== undefined ? { dir } : {}),
     ...(v.workspace ? { workspace: v.workspace } : {}),
+    ...(v.harnesses !== undefined
+      ? { harnesses: parseHarnesses(v.harnesses) }
+      : {}),
+    ...(v["transcripts-only"] ? { transcriptsOnly: true } : {}),
     ...(v.since !== undefined
       ? { sinceDays: whole(v.since.replace(/d$/, ""), 365) }
       : {}),

@@ -326,7 +326,9 @@
     "0132_drop_page_chat.sql": "non-additive",
     "0133_ai_byok.sql": "additive-reviewed",
     "0134_library_search.sql": "additive-reviewed",
-    "0135_knowledge_graph.sql": "additive-reviewed"
+    "0135_capture_email.sql": "additive-reviewed",
+    "0136_memory_distill_receipts.sql": "additive-reviewed",
+    "0137_knowledge_graph.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -1280,6 +1282,13 @@
       "action": "mcp.connect",
       "auth": "org"
     },
+    "GET /api/v1/capture/email": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.email"
+      ]
+    },
     "GET /api/v1/desktop/feed": {
       "auth": "user",
       "runtimeFlags": [
@@ -1486,6 +1495,15 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
+        "memory.enabled",
+        "onboarding.context_bootstrap"
+      ]
+    },
+    "GET /api/v1/memory/proposals/distill/:receiptId": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai",
         "memory.enabled",
         "onboarding.context_bootstrap"
       ]
@@ -2228,6 +2246,13 @@
     "POST /api/v1/bus/stream-keys/requests/poll": {
       "auth": "signed"
     },
+    "POST /api/v1/capture/email/rotate": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.email"
+      ]
+    },
     "POST /api/v1/design": {
       "action": "artifact.create",
       "auth": "org"
@@ -2738,6 +2763,13 @@
       "auth": "org",
       "interactive": true
     },
+    "PUT /api/v1/capture/email": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.email"
+      ]
+    },
     "PUT /api/v1/directory/org-mappings/:groupId": {
       "action": "org.mappings",
       "auth": "org",
@@ -2922,6 +2954,10 @@
       "tier": "internal"
     },
     "bus.send_only": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "capture.email": {
       "defaultEnabled": false,
       "tier": "internal"
     },

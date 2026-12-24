@@ -2892,6 +2892,72 @@ export const memoryProposals = sqliteTable(
   ],
 );
 
+// #5725: per-user rotatable personal inbound email capture address.
+export const emailCaptureAddresses = sqliteTable(
+  "email_capture_addresses",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    localPartToken: text("local_part_token").notNull().unique(),
+    enabled: integer("enabled").notNull().default(1),
+    senderPolicy: text("sender_policy").notNull().default("own_email_only"),
+    createdAt: integer("created_at").notNull(),
+    rotatedAt: integer("rotated_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    check("email_capture_enabled_check", sql`${t.enabled} in (0, 1)`),
+    check(
+      "email_capture_sender_policy_check",
+      inList("sender_policy", ["own_email_only", "any_verified"]),
+    ),
+  ],
+);
+
+// #5643: idempotent distill receipts so dropped connections never double-charge.
+export const memoryDistillReceipts = sqliteTable(
+  "memory_distill_receipts",
+  {
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    receiptId: text("receipt_id").notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    status: text("status").notNull().default("pending"),
+    reservationId: text("reservation_id"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    resultJson: text("result_json"),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.ownerId, t.receiptId] }),
+    index("memory_distill_receipts_expiry").on(t.expiresAt),
+    check(
+      "memory_distill_receipts_status_check",
+      inList("status", ["pending", "completed", "failed", "unknown"]),
+    ),
+    check(
+      "memory_distill_receipts_input_tokens_check",
+      sql`${t.inputTokens} is null or ${t.inputTokens} >= 0`,
+    ),
+    check(
+      "memory_distill_receipts_output_tokens_check",
+      sql`${t.outputTokens} is null or ${t.outputTokens} >= 0`,
+    ),
+    check(
+      "memory_distill_receipts_result_check",
+      sql`${t.resultJson} is null or json_valid(${t.resultJson})`,
+    ),
+  ],
+);
+
 /** #5718 Knowledge Graph Slice 1: internal links and decision lineage. */
 export const artifactLinks = sqliteTable(
   "artifact_links",

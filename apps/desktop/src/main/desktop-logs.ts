@@ -91,6 +91,7 @@ type DesktopEvent =
   | `bus ${BusSupervisorState} restarts=${number} hub=${"connected" | "offline"}`
   | `sync ${FolderSyncStatus | "stopped"}`
   | `update ${"unavailable" | "failed"}`
+  | `quick-capture shortcut ${"already-in-use" | "error" | "unavailable" | "disabled"}`
   | `connector error ${ConnectorFailureStage | "disconnect" | "restart"}`;
 
 function desktopMessage(event: DesktopEvent) {

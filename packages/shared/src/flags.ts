@@ -98,6 +98,9 @@ import { z } from "zod";
  * `search.semantic_library`: Library search by meaning next to keywords (#5705).
  * Off, no page is embedded, no vector is queried and search is keyword only
  * (fail closed). It also needs the AI and RECALL_INDEX bindings.
+ * `capture.email`: Email-to-Artifact personal capture address (#5725). Off,
+ * the `/api/v1/capture/email*` routes 404 and inbound emails are rejected
+ * with zero DB or R2 writes (fail closed).
  * `knowledge.graph`: Cross-artifact backlinks, decision lineage (`supersedes`),
  * deterministic entity tagging, and permission-filtered entity timelines (#5718).
  * Off, all graph routes 404, graph MCP tools are omitted and fail closed, and
@@ -193,6 +196,8 @@ export const AI_BYOK_FLAG = "ai.byok" as const;
 export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
 /** Runtime flag key for Library search by meaning, fused with keywords (#5705). */
 export const SEMANTIC_LIBRARY_FLAG = "search.semantic_library" as const;
+/** Runtime flag key for Email-to-Artifact personal capture address (#5725). */
+export const CAPTURE_EMAIL_FLAG = "capture.email" as const;
 /** Runtime flag key for Knowledge Graph: backlinks, decision lineage, entities & timelines (#5718). */
 export const KNOWLEDGE_GRAPH_FLAG = "knowledge.graph" as const;
 
@@ -252,6 +257,7 @@ export const RUNTIME_FLAGS = [
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   SEMANTIC_LIBRARY_FLAG,
+  CAPTURE_EMAIL_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
 ] as const;
 
@@ -329,6 +335,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
   [SEMANTIC_LIBRARY_FLAG]: false,
+  [CAPTURE_EMAIL_FLAG]: false,
   [KNOWLEDGE_GRAPH_FLAG]: false,
 };
 
@@ -394,6 +401,7 @@ export const RuntimeFlagsSchema = z.object({
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
   [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
+  [CAPTURE_EMAIL_FLAG]: z.boolean().default(false),
   [KNOWLEDGE_GRAPH_FLAG]: z.boolean().default(false),
 });
 
@@ -558,6 +566,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
   [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
+  [CAPTURE_EMAIL_FLAG]: { tier: "internal" },
   [KNOWLEDGE_GRAPH_FLAG]: { tier: "internal" },
 };
 

@@ -20,6 +20,7 @@ import { mountAttachments } from "./attachments.js";
 import { mountAudit } from "./audit.js";
 import { mountAuth } from "./auth.js";
 import { mountBilling } from "./billing.js";
+import { mountCaptureEmail } from "./capture-email.js";
 import { mountCodes } from "./codes.js";
 import { mountCommentPictures } from "./comment-pictures.js";
 import { mountCommentUnsub } from "./comment-unsub.js";
@@ -73,6 +74,7 @@ export function mountRoutes(app: AppType): void {
   mountPush(app);
   mountMembers(app);
   mountSettings(app);
+  mountCaptureEmail(app);
   mountSites(app);
   mountOnboarding(app);
   mountSpaces(app);

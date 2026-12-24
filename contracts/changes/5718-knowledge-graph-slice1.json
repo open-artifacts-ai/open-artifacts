@@ -1,8 +1,8 @@
 {
   "compatibility": "additive",
-  "tests": "Knowledge Graph Slice 1 tests cover knowledge.graph off (404 routes, omitted MCP tools, zero DB writes), automatic /a/<id>, /@handle/slug and comment backlinks, bidirectional supersedes lineage, deterministic entity extraction (excluding consumer webmail and synthetic emails), reviewed opt-in suggested entity confirmation/dismissal, strict ACL isolation and sealed Memory exclusion, trash/archive cleanup, and migration 0135 on empty and populated databases.",
+  "tests": "Knowledge Graph Slice 1 tests cover knowledge.graph off (404 routes, omitted MCP tools, zero DB writes), automatic /a/<id>, /@handle/slug and comment backlinks, bidirectional supersedes lineage, deterministic entity extraction (excluding consumer webmail and synthetic emails), reviewed opt-in suggested entity confirmation/dismissal, strict ACL isolation and sealed Memory exclusion, trash/archive cleanup, and migration 0137 on empty and populated databases.",
   "changes": [
-    "add migrations 0135_knowledge_graph.sql",
+    "add migrations 0137_knowledge_graph.sql",
     "add runtimeFlags knowledge.graph",
     "add routes DELETE /api/v1/artifacts/:id/entities/:entityId",
     "add routes DELETE /api/v1/artifacts/:id/links/:targetId",

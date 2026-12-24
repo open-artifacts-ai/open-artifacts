@@ -251,6 +251,10 @@ export interface Env {
   EMBED_ALLOW_SAME_SITE?: string;
   /** Sender for invite/share emails (an onboarded Email Service domain). */
   EMAIL_FROM?: string;
+  /** Optional inbound domain for Email-to-Artifact capture addresses (#5725). Defaults to APP_HOST, then EMAIL_FROM domain. */
+  CAPTURE_EMAIL_DOMAIN?: string;
+  /** Optional comma-separated allowlist of trusted Authentication-Results authserv-ids (#5725). Cloudflare Email Routing and capture domain are always trusted. */
+  CAPTURE_EMAIL_TRUSTED_AUTHSERV?: string;
   /**
    * Direct sign-in (auth/config.ts). Comma list of "access", "google",
    * "microsoft", "github", "apple", "email"; unset means "access" (Cloudflare

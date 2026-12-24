@@ -20,6 +20,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     expect(Object.isFrozen(bridge.folders)).toBe(true);
     expect(Object.isFrozen(bridge.app)).toBe(true);
     expect(Object.isFrozen(bridge.window)).toBe(true);
+    expect(Object.isFrozen(bridge.capture)).toBe(true);
     expect(Object.isFrozen(bridge.events)).toBe(true);
 
     expect("invoke" in bridge).toBe(false);
@@ -107,6 +108,8 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.window.minimize();
     await bridge.window.maximize();
     await bridge.window.close();
+    await bridge.capture.openQuickCapture();
+    await bridge.capture.quickSave({ kind: "text", content: "snippet" });
 
     const invokedChannels = new Set(calls.map((c) => c.channel));
     expect(invokedChannels.has("app:drop")).toBe(false);

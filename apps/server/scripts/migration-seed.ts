@@ -2313,6 +2313,56 @@ export const RULES: Record<string, Rule> = {
         : null;
     },
   },
+  email_capture_addresses: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const user = c.users[i];
+      const at = c.time();
+      const alpha = "abcdefghijklmnopqrstuvwxyz234567";
+      let n = i;
+      let tok = "";
+      for (let j = 0; j < 32; j++) {
+        tok = alpha[n % 32] + tok;
+        n = Math.floor(n / 32);
+      }
+      return user
+        ? {
+            user_id: user.id,
+            local_part_token: tok,
+            enabled: 1,
+            sender_policy: i % 2 ? "any_verified" : "own_email_only",
+            created_at: at,
+            rotated_at: at,
+            updated_at: at,
+          }
+        : null;
+    },
+  },
+  memory_distill_receipts: {
+    rows: (c) => Math.min(c.users.length, 20),
+    row(i, c) {
+      const owner = c.users[i];
+      const at = c.time();
+      return owner
+        ? {
+            owner_id: owner.id,
+            receipt_id: `receipt-${i}`,
+            payload_hash: "0".repeat(64),
+            status: "completed",
+            reservation_id: null,
+            input_tokens: 100,
+            output_tokens: 50,
+            result_json:
+              '{"batchId":null,"staged":[],"skipped":[],"pending":0}',
+            error_code: null,
+            error_message: null,
+            created_at: at,
+            updated_at: at,
+            expires_at: at + 7 * 86_400_000,
+          }
+        : null;
+    },
+  },
   ai_credit_allocations: {
     rows: (c) => c.users.length,
     row(i, c) {

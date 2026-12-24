@@ -7,10 +7,12 @@ declare namespace chrome {
       message?: string;
     }
     const lastError: LastError | undefined;
+    const id: string;
     function getURL(path: string): string;
     function openOptionsPage(): Promise<void>;
     function sendMessage<T = unknown>(message: unknown): Promise<T>;
     interface MessageSender {
+      id?: string;
       tab?: tabs.Tab;
       url?: string;
     }
@@ -45,6 +47,10 @@ declare namespace chrome {
       index?: number;
       active?: boolean;
     }): Promise<Tab>;
+    function captureVisibleTab(
+      windowId?: number,
+      options?: { format?: "png" | "jpeg"; quality?: number },
+    ): Promise<string>;
   }
 
   namespace contextMenus {

@@ -56,6 +56,10 @@ export const R = {
     `/api/v1/me/inbox/mutes/${seg(kind)}/${seg(id)}`,
   /** GET -> NotificationPrefs; PUT NotificationPrefs -> NotificationPrefs. */
   meNotificationPrefs: "/api/v1/me/notification-prefs",
+  /** #5725 (404 while `capture.email` is off). GET -> EmailCaptureConfig (side-effect-free); PUT EmailCapturePutInput -> EmailCaptureConfig. Interactive browser member session only. */
+  captureEmail: "/api/v1/capture/email",
+  /** #5725 (404 while `capture.email` is off). POST -> EmailCaptureConfig: atomically rotates the personal capture token, immediately invalidating the previous address. Interactive browser member session only. */
+  captureEmailRotate: "/api/v1/capture/email/rotate",
   /** GET -> Teammates (#2577): the other team members, id, name and initials only (never an email). Members only; a guest gets 403. */
   meTeammates: "/api/v1/me/teammates",
   /** POST -> Onboarding (#2577): the caller was asked about "listens to" (once; idempotent). A person in a browser only. */
@@ -865,8 +869,11 @@ export const R = {
   memoryProposal: (id: string) => `/api/v1/memory/proposals/${seg(id)}`,
   /** POST ReviewMemoryProposalsInput -> ReviewMemoryProposalsOutput: approve, dismiss or dismiss_all (browser session only). Repeats are safe. */
   memoryProposalsReview: "/api/v1/memory/proposals/review",
-  /** POST MemoryDistillPacket (<= 64 KiB, redacted) -> StageMemoryProposalsOutput: the built-in agent drafts proposals and stages them (needs agents.hosted_ai too). */
+  /** POST MemoryDistillPacket (<= 64 KiB, redacted) -> StageMemoryProposalsOutput: the built-in agent drafts proposals and stages them (needs agents.hosted_ai too). Supports Idempotency-Key. */
   memoryProposalsDistill: "/api/v1/memory/proposals/distill",
+  /** GET -> MemoryDistillReceipt: check the outcome of a distill request on reconnect (caller's own receipts only; never re-runs the model). */
+  memoryProposalsDistillReceipt: (receiptId: string) =>
+    `/api/v1/memory/proposals/distill/${seg(receiptId)}`,
   aiPdf: (receipt: string) => `/api/v1/ai/pdf/${seg(receipt)}`,
   /** POST HostedAiDraftInput -> 201 HostedAiDraftResult (#5211): draft a v1 artifact via the hosted built-in agent (gated behind agents.hosted_ai). */
   aiDraft: "/api/v1/ai/draft",
