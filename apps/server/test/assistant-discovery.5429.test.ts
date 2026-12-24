@@ -3,6 +3,7 @@ import { HOSTED_AI_DEFAULT_MODEL, newId } from "@oa/shared";
 import { expect, it } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
+import { executeMcpRead } from "../src/ai/mcp-reads.js";
 import {
   HOSTED_EXCLUDED_DISK_TOOLS,
   isInline,
@@ -19,6 +20,7 @@ const enabled = [
   "agents.hosted_ai",
   "ai.tool_search",
   "ai.workspace_reads",
+  "knowledge.graph",
   "ai.guarded_authoring",
   "ai.connectors",
   "mcp.instance_config",
@@ -72,17 +74,9 @@ async function fixture(hosted: boolean): Promise<HostedAiToolContext> {
 // local role holder can request wider project reach. The hosted proposal
 // is design only. Fail on any new or stale exception to catalog parity.
 const localBus = ["fetch", "follow", "following", "propose_reach", "unfollow"];
-// #5718 Slice 1: Knowledge Graph MCP tools are gated behind knowledge.graph
-// (default false) and have no hosted Assistant adapter yet. They stay in
-// reservedNames and fail closed as unavailable in call_tool until a follow-up
-// adds Assistant read/review adapters.
-const knowledgeGraph = [
-  "get_backlinks",
-  "get_entity_timeline",
-  "link_artifacts",
-  "list_entities",
-  "tag_entity",
-];
+// #5718: linking and tagging need a separate private review path.
+const graphWrites = ["link_artifacts", "tag_entity"];
+const graphReads = ["get_backlinks", "get_entity_timeline", "list_entities"];
 const registry = oaInventory({ docs: true, spaces: true });
 const github = [
   "github_get_pr",
@@ -119,7 +113,7 @@ it.each([true, false])(
     // Exact equality also catches a local name that left the registry.
     const unavailable = hosted ? github : [];
     expect(missing.sort()).toEqual(
-      [...localBus, ...knowledgeGraph, ...unavailable].sort(),
+      [...localBus, ...graphWrites, ...unavailable].sort(),
     );
     const route = (name: string, args: Record<string, unknown>) =>
       routeTool(ctx, catalog, null, { id: newId(), name, arguments: args });
@@ -150,6 +144,7 @@ it.each([true, false])(
       if (
         name === "publish_artifact" ||
         name === "design_inspect" ||
+        graphReads.includes(name) ||
         name === "save_memory"
       ) {
         const full = registry.find((t) => t.name === name)?.schema();
@@ -226,3 +221,30 @@ it.each([true, false])(
     expect(schema.properties).not.toHaveProperty("files");
   },
 );
+
+it.each([
+  "knowledge.graph",
+  "ai.workspace_reads",
+  "ai.tool_search",
+  "agents.hosted_ai",
+])("drops graph reads when %s turns off after discovery", async (flag) => {
+  const ctx = await fixture(true);
+  const catalog = turnCatalog(ctx, await runtimeFlags(ctx.env, ctx.user), []);
+  ctx.env.FLAG_OVERRIDES = enabled.replace(`${flag}=true`, `${flag}=false`);
+  const disabled = turnCatalog(ctx, await runtimeFlags(ctx.env, ctx.user), []);
+  expect((await executeMcpRead(ctx, "list_entities", {})).ok).toBe(false);
+  for (const name of graphReads) {
+    expect(catalog.allowed.has(name), name).toBe(true);
+    expect(disabled.allowed.has(name), name).toBe(false);
+    expect(
+      await routeTool(ctx, catalog, null, {
+        id: newId(),
+        name: "call_tool",
+        arguments: { source: "oa", name, args: {} },
+      }),
+    ).toMatchObject({
+      kind: "reply",
+      content: expect.stringContaining("unavailable"),
+    });
+  }
+});
