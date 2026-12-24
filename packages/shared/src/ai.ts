@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  AiTurnPayerSchema,
+  ByokFallbackReasonSchema,
+  ByokPublicSummarySchema,
+} from "./byok.js";
 import { anchorInputSchema } from "./comments.js";
 import { ConnectorPromptSchema, ConnectorTraceSchema } from "./connectors.js";
 import { ArtifactSummarySchema, IdSchema } from "./schemas.js";
@@ -82,6 +87,9 @@ export const HostedAiAskResultSchema = z.object({
   stoppedReason: HostedAiStoppedReasonSchema,
   toolCalls: z.array(z.string()),
   usage: HostedAiTokenUsageSchema,
+  /** Present when ai.byok is active for this workspace or fallback occurred. */
+  payer: AiTurnPayerSchema.optional(),
+  fallbackReason: ByokFallbackReasonSchema.optional(),
 });
 export type HostedAiAskResult = z.infer<typeof HostedAiAskResultSchema>;
 
@@ -168,6 +176,9 @@ export const LibraryAskResultSchema = z.object({
   draft: LibraryDraftSchema.optional(),
   /** An answer as a Doc preview, for "Save as page". No second model call. */
   saveable: LibraryDraftSchema.optional(),
+  /** Present when ai.byok is active for this workspace or fallback occurred. */
+  payer: AiTurnPayerSchema.optional(),
+  fallbackReason: ByokFallbackReasonSchema.optional(),
 });
 export type LibraryAskResult = z.infer<typeof LibraryAskResultSchema>;
 
@@ -175,6 +186,8 @@ export const LibraryAvailabilitySchema = z.object({
   available: z.boolean(),
   docs: z.boolean(),
   slides: z.boolean(),
+  /** Non-secret workspace BYOK summary when ai.byok is on. Never contains endpoint or key info. */
+  byok: ByokPublicSummarySchema.nullable().optional(),
 });
 export type LibraryAvailability = z.infer<typeof LibraryAvailabilitySchema>;
 

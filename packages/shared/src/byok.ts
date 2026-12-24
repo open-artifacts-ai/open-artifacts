@@ -174,6 +174,23 @@ export const ByokEligibilitySchema = z.object({
 });
 export type ByokEligibility = z.infer<typeof ByokEligibilitySchema>;
 
+/** Non-secret summary for workspace members and composers. Never contains endpoint or key info. */
+export const ByokPublicSummarySchema = z.object({
+  provider: ByokProviderSchema,
+  model: z.string(),
+});
+export type ByokPublicSummary = z.infer<typeof ByokPublicSummarySchema>;
+
+export const AiTurnPayerSchema = z.enum(["oa", "byok", "oa_fallback"]);
+export type AiTurnPayer = z.infer<typeof AiTurnPayerSchema>;
+
+export const ByokFallbackReasonSchema = z.enum([
+  "rate_limited",
+  "provider_error",
+  "timeout",
+]);
+export type ByokFallbackReason = z.infer<typeof ByokFallbackReasonSchema>;
+
 /** GET R.aiByok, and the answer to a save or a removal. Never the key. */
 export const ByokSettingsSchema = z.object({
   configured: z.boolean(),

@@ -154,6 +154,7 @@ import {
   textHead,
 } from "../sniff.js";
 import { createAgentAsksMock } from "./agent-asks.js";
+import { type ByokMockState, createByokMock } from "./byok.js";
 import { createCommentMock } from "./comments.js";
 import { createEsigningMock, type EsigningMockOptions } from "./esigning.js";
 import type { ArtifactEventsMock } from "./events.js";
@@ -188,6 +189,8 @@ export type MockOptions = {
   commentGuestShare?: "viewer" | "commenter";
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
+  /** #5711: initial state for the workspace BYOK mock (gated by ai.byok). */
+  byok?: Partial<ByokMockState>;
   optionPicture?: boolean;
   /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
   picturedAsks?: boolean;
@@ -1365,11 +1368,17 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         : undefined;
     },
   });
+  const byokMock = createByokMock(
+    () => me.flags,
+    () => me,
+    opts.byok,
+  );
   return [
     ...pre,
     ...libraryAssistantMock(
       () => me.flags,
       () => artifacts,
+      byokMock.getSummary,
     ),
     ...forYouMock.handlers,
     ...(agentAsksMock?.handlers ?? []),
@@ -3071,6 +3080,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         headers: { "content-type": "application/x-ndjson; charset=utf-8" },
       });
     }),
+    ...byokMock.handlers,
     http.post("*/auth/logout", () => noContent()),
   ];
 }

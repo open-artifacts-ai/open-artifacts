@@ -1019,6 +1019,56 @@ async function startMocks() {
     update,
     // ?hosted=1 (or tokens, see hostedParam.ts): the hosted M1 mocks.
     hosted: parseHostedParam(hostedRaw),
+    // ?byok=connected|inactive|nostorage|fallback (#5711): initial BYOK mock state.
+    byok: (() => {
+      const b = params.get("byok");
+      if (!b) return undefined;
+      if (b === "connected" || b === "fallback") {
+        return {
+          configured: true,
+          revision: 1,
+          provider: "anthropic" as const,
+          endpoint: "https://api.anthropic.com/v1",
+          model: "claude-sonnet-5-6",
+          keyLast4: "7K2M",
+          fallbackToOaCredits: b === "fallback",
+          updatedAt: new Date().toISOString(),
+          storageReady: true,
+        };
+      }
+      if (b === "inactive") {
+        return {
+          configured: true,
+          revision: 1,
+          provider: "anthropic" as const,
+          endpoint: "https://api.anthropic.com/v1",
+          model: "claude-sonnet-5-6",
+          keyLast4: "7K2M",
+          fallbackToOaCredits: false,
+          updatedAt: new Date().toISOString(),
+          storageReady: true,
+          eligibilityOverride: "plan_inactive" as const,
+        };
+      }
+      if (b === "nostorage") {
+        return { storageReady: false };
+      }
+      if (b === "conflict") {
+        return {
+          configured: true,
+          revision: 1,
+          provider: "anthropic" as const,
+          endpoint: "https://api.anthropic.com/v1",
+          model: "claude-sonnet-5-6",
+          keyLast4: "7K2M",
+          fallbackToOaCredits: false,
+          updatedAt: new Date().toISOString(),
+          storageReady: true,
+          failNext: "conflict" as const,
+        };
+      }
+      return undefined;
+    })(),
     events,
     // ?mock=welcome (#2287): Welcome is seeded and named by the onboarding state.
     // &ticks=connect,name,publish,mention,ask (or stalled) sets how far it is; &opened=1 skips the first-open redirect; &bus=0 hides name and mention (never connected the bus).

@@ -1,6 +1,7 @@
 // #5425: the Library Assistant. One prompt reads the member's pages and either
 // answers with sources or returns a preview. Create saves exactly that preview.
 import {
+  AI_BYOK_FLAG,
   HOSTED_AI_DEFAULT_MODEL,
   type LibraryAskInput,
   type LibraryAskResult,
@@ -58,10 +59,11 @@ function requireEligible(env: Env, user: Member) {
 export async function libraryAvailability({ env, user, exec }: Args) {
   requireEligible(env, user);
   const flags = await runtimeFlags(env, user, exec, { allowStale: false });
+  const byokFlagOn = flags[AI_BYOK_FLAG] === true;
   let byokBlocked = false;
-  let hasByok = false;
+  let byokRoute: Awaited<ReturnType<typeof resolveByokRoute>> = null;
   try {
-    hasByok = (await resolveByokRoute(env, flags)) !== null;
+    byokRoute = await resolveByokRoute(env, flags);
   } catch (err) {
     if (err instanceof ApiError && err.code === "plan_read_only") {
       byokBlocked = true;
@@ -70,11 +72,18 @@ export async function libraryAvailability({ env, user, exec }: Args) {
     }
   }
   const available =
-    !byokBlocked && (typeof env.AI?.run === "function" || hasByok);
+    !byokBlocked && (typeof env.AI?.run === "function" || byokRoute !== null);
   return {
     available,
     docs: await docsCreationEnabled(env, user, exec),
     slides: flags["slides.enabled"] === true,
+    ...(byokFlagOn
+      ? {
+          byok: byokRoute
+            ? { provider: byokRoute.provider, model: byokRoute.model }
+            : null,
+        }
+      : {}),
   };
 }
 
@@ -173,12 +182,22 @@ export async function runLibraryAsk(
         : []),
     ],
   });
+  const byokMeta =
+    turn.payer === "byok" || turn.payer === "oa_fallback"
+      ? {
+          payer: turn.payer,
+          ...(turn.fallbackReason
+            ? { fallbackReason: turn.fallbackReason }
+            : {}),
+        }
+      : {};
   const preview = turn.effects.preview;
   if (preview)
     return {
       reply: "",
       sources: [],
       draft: await sign(env, user.id, preview),
+      ...byokMeta,
     };
   if (turn.stoppedReason === "unavailable")
     throw new ApiError(
@@ -192,6 +211,7 @@ export async function runLibraryAsk(
     ...(docs && turn.stoppedReason === "completed"
       ? { saveable: await sign(env, user.id, answerPage(args, turn, sources)) }
       : {}),
+    ...byokMeta,
   };
 }
 
