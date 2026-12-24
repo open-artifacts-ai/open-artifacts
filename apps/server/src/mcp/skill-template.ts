@@ -116,7 +116,6 @@ export const SKILL_TOKENS = [
   "followPr",
   "formatHabits",
   "docFormat",
-  "slidesFormat",
 ] as const;
 export type SkillToken = (typeof SKILL_TOKENS)[number];
 
@@ -224,7 +223,7 @@ const toolCount = (spaces: boolean) => {
 };
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/g;
 
-type ToolFlagName = "docs" | "docCreation" | "slides";
+type ToolFlagName = "docs" | "docCreation";
 
 /** Wraps an exact substring in build-time flag markers; throws if TOOL_DEFS drifts. */
 function gateText(
@@ -249,42 +248,21 @@ function gateText(
 /**
  * Applies install-capability and runtime-flag gating markers to a tool's
  * description and parameter line in /skill/tools.md so disabled features
- * (docs, slides) are never advertised when off.
+ * (docs) are never advertised when off.
  */
 function gatedToolCopy(
   name: string,
   desc: string,
   paramLine: string,
 ): { desc: string; paramLine: string } {
-  let d = desc;
+  const d = desc;
   let p = paramLine;
   switch (name) {
     case "publish_artifact":
-      d = gateText(
-        d,
-        "slides",
-        "Use explicit format: `slides` with an exported .html entry, root slides.json and relative assets. Bundle files are downloadable by viewers; keep speaker notes out of them. Optional top-level `presenterNotes` maps slide IDs to editor-only versioned notes, outside the bundle and search. Otherwise the",
-        "publish_artifact.description",
-        "The",
-      );
       p = gateText(p, "docCreation", '|"doc"', "publish_artifact.params(docs)");
-      p = gateText(p, "slides", '|"slides"', "publish_artifact.params(slides)");
-      p = gateText(
-        p,
-        "slides",
-        ', `presenterNotes?` { "<key>": string }',
-        "publish_artifact.params(presenterNotes)",
-      );
       break;
     case "list_artifacts":
       p = gateText(p, "docs", '|"doc"', "list_artifacts.params(docs)");
-      p = gateText(p, "slides", '|"slides"', "list_artifacts.params(slides)");
-      break;
-    case "search_artifacts":
-      p = gateText(p, "slides", '|"slides"', "search_artifacts.params(slides)");
-      break;
-    case "suggest_folder":
-      p = gateText(p, "slides", '|"slides"', "suggest_folder.params(slides)");
       break;
   }
   return { desc: d, paramLine: p };
@@ -496,7 +474,6 @@ export function renderSkillPartTemplate(
     mcpBody: T("mcpBody"),
     quota: T("quota"),
     docFormat: T("docFormat"),
-    slidesFormat: T("slidesFormat"),
   };
   const header = (title: string) =>
     `# Open Artifacts (${T("host")}): ${title}\n\nBack to core skill: ${T("origin")}/skill.md\n\n`;

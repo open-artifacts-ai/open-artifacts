@@ -19,6 +19,7 @@ test("hosted: Account and Workspace omit Spaces and default-off Directory", asyn
   await expect(nav.getByRole("link")).toHaveText([
     "Members",
     "Instance",
+    "Experimental",
     "Plan and billing",
     "Audit log",
   ]);
@@ -42,6 +43,7 @@ test("hosted: Directory tab appears when settings.directory is on", async ({
     "Members",
     "Directory",
     "Instance",
+    "Experimental",
     "Plan and billing",
     "Audit log",
   ]);

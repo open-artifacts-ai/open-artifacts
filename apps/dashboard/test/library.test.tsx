@@ -259,38 +259,8 @@ describe("Library", () => {
     );
   });
 
-  it("hides the Slides filter and card/row badge when its runtime flag is off", async () => {
-    const deck = {
-      ...arts[0],
-      title: "Flag-off deck",
-      format: "slides",
-    } as ArtifactSummary;
-    server.use(
-      http.get("*/api/v1/artifacts", () =>
-        page([deck, ...arts.slice(1)], null),
-      ),
-    );
-    mount("/");
-    const card = (await link("Flag-off deck")).closest("article");
-    expect(card).not.toBeNull();
-    expect(card).not.toHaveTextContent("Slides");
-    const pop = await openFilterPopover();
-    expect(within(pop).queryByRole("button", { name: "Slides" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "List view" }));
-    const row = (await link("Flag-off deck")).closest("article");
-    expect(row).not.toBeNull();
-    expect(row).not.toHaveTextContent("Slides");
-  });
-
   it("offers a Slides filter and labels the matching deck", async () => {
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: { ...fixtures.me.flags, "slides.enabled": true },
-        }),
-      ),
-    );
+    server.use(http.get("*/api/v1/me", () => HttpResponse.json(fixtures.me)));
     const deck = {
       ...arts[0],
       title: "Demo deck",

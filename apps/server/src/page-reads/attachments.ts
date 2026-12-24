@@ -21,7 +21,7 @@ import { sealedSql } from "./sealed.js";
 // read one of its live, unarchived parents. One hop: the parent's own level
 // (levelSql) decides, never another attachment link, so a chain or a cycle of
 // links grants nothing further. The caller (auth/authz.ts loadAccess) applies
-// it only while `artifacts.attachments` is on, only when the caller has no
+// it only when the caller has no
 // access of their own, and never to a sealed or trashed page.
 
 /** The most pages one page may hold as attachments. */

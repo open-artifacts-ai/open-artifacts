@@ -8,8 +8,7 @@ import { attach, detach, listAttachments } from "../services/attachments.js";
 import type { AppType } from "./index.js";
 
 /**
- * #4363 document attachments. The route gate already answered 404 while
- * `artifacts.attachments` is off and checked read (GET) or edit (POST,
+ * #4363 document attachments. The route gate checks read (GET) or edit (POST,
  * DELETE) on the page (ROUTE_POLICY); the service checks the attached page.
  */
 const param = (c: Context<AppEnv>, name: string): string => {

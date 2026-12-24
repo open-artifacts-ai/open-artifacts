@@ -164,15 +164,40 @@ export async function wireRichDeckMock(
   page: Page,
   opts: { theme: "light" | "dark"; hosted?: boolean },
 ) {
+  const appOrigin = `http://localhost:${Number(process.env.OA_E2E_PORT) || 5199}`;
+  const runtimeManifest = getRuntimeManifest();
+  const entryFile = runtimeManifest["src/index.ts"]?.file ?? "";
+  const deckHtml = RICH_DECK_HTML.replace(
+    "</head>",
+    `<script src="/_oa/runtime.js" data-oa-app-origin="${appOrigin}"></script>\n</head>`,
+  );
+
   await page.context().route("https://content.example.com/**", async (r) => {
+    const reqUrl = new URL(r.request().url());
+    if (reqUrl.pathname === "/_oa/runtime.js") {
+      await r.fulfill({
+        contentType: "application/javascript; charset=utf-8",
+        body: readFileSync(path.join(RUNTIME_DIST, entryFile), "utf8"),
+      });
+      return;
+    }
+    if (reqUrl.pathname.startsWith("/_oa/")) {
+      const file = reqUrl.pathname.slice("/_oa/".length);
+      await r.fulfill({
+        contentType: "application/javascript; charset=utf-8",
+        body: readFileSync(path.join(RUNTIME_DIST, file), "utf8"),
+      });
+      return;
+    }
     await r.fulfill({
       contentType: "text/html; charset=utf-8",
-      body: RICH_DECK_HTML,
+      body: deckHtml,
     });
   });
 
   await page.addInitScript(
     ({ id, manifest, html, theme, hosted }) => {
+      if (window.top !== window) return;
       localStorage.setItem("oa:theme", theme);
       const currentVersion = 2;
       const realFetch = window.fetch.bind(window);
@@ -192,7 +217,6 @@ export async function wireRichDeckMock(
               ...(hosted ? { mode: "hosted", hosted: true } : {}),
               flags: {
                 ...flags,
-                "slides.enabled": true,
                 "slides.manual_edit": true,
               },
             }),
@@ -313,10 +337,14 @@ export async function wireRichDeckMock(
     {
       id: DECK_ID,
       manifest: RICH_MANIFEST,
-      html: RICH_DECK_HTML,
+      html: deckHtml,
       theme: opts.theme,
       hosted: opts.hosted ?? false,
     },
+  );
+
+  await page.route(`**/api/v1/artifacts/${DECK_ID}/inline-edit/ws`, (r) =>
+    r.abort(),
   );
 }
 
@@ -428,9 +456,7 @@ export async function wireRichDeckInlineEditMock(
               ...(hosted ? { mode: "hosted", hosted: true } : {}),
               flags: {
                 ...flags,
-                "slides.enabled": true,
                 "slides.manual_edit": true,
-                "artifacts.inline_edit": true,
               },
             }),
             { status: 200, headers: { "content-type": "application/json" } },

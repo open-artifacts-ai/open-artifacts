@@ -58,7 +58,13 @@ export async function restViewerAgent(
 ): Promise<ViewerAgent | undefined> {
   const { user, tokenId, tokenLabel, authzAt } = c.var;
   if (!user || !tokenId || !authzAt) return;
-  if (!(await runtimeFlags(c.env, user, execCtx(c)))[VIEWER_PRESENCE_FLAG])
+  if (
+    !(
+      await runtimeFlags(c.env, user, execCtx(c), {
+        only: [VIEWER_PRESENCE_FLAG],
+      })
+    )[VIEWER_PRESENCE_FLAG]
+  )
     return;
   return viewerAgent(
     user,

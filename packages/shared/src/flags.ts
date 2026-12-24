@@ -18,8 +18,7 @@ import { z } from "zod";
  *
  * `docs.enabled`: Workers Free self-hosted Docs creation plus inline comment/Ask anchors (#2535) and direct agent edit highlights (#2118); hosted and Workers Paid Docs creation remains GA (#4843) and existing docs remain usable.
  * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
- * `slides.enabled`: Native Slides format and two-window presentation (#3526).
- * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
+ * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232).
  * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
@@ -36,15 +35,10 @@ import { z } from "zod";
  * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
- * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
- * artifacts with session-coalesced versioning (#4143).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
  * `analytics.onboarding`: hosted onboarding milestones and allowlisted setup steps (#5032).
- * `labs.early_access`: workspace self-enrollment in curated beta features
- * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
- * stored workspace opt-ins are ignored (fail closed).
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
  * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
  * `app.stale_tab_reload`: a tab-local reload notice for newer dashboard builds (#4951).
@@ -58,10 +52,6 @@ import { z } from "zod";
  * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
  * doc image upload and fetch routes 404, the Image trigger is omitted from
  * the floating bottom bar, and paste/drop ignores images (fail closed).
- * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
- * the attachment routes 404, `attachTo` and the attach tools are refused,
- * no attachment fields are returned and no read access is inherited from an
- * attachment's parent (fail closed).
  * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
  * with names, handles and guest tooltips, compact role dropdowns, plain-English
  * interactive page permissions, and a sticky Copy link footer.
@@ -115,8 +105,6 @@ export const ESIGNING_FLAG = "artifacts.esigning" as const;
 /** Standalone confirmations in Needs you and the interactive system Ask API. */
 export const SYSTEM_ASKS_FLAG = "asks.system" as const;
 export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
-/** Runtime flag key for surgical inline editing (#4143). */
-export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
 /** Host-confirmed interactive artifact requests to the linked agent (#5034). */
 export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 /** Viewer rosters on the artifact events socket and agent presence. */
@@ -125,23 +113,19 @@ export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
 export const MEMORY_FLAG = "memory.enabled" as const;
 /** Internal install rollout, independent of the Memory connection. */
 export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
-/** Runtime flag key for manual editing on Slide artifacts (#4232, requires `slides.enabled`). */
+/** Runtime flag key for manual editing on Slide artifacts (#4232). */
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 /** Runtime flag key for real-time Live Presentation mode on Slide artifacts (#5256). */
 export const SLIDES_LIVE_PRESENT_FLAG = "slides.live_present" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 export const ANALYTICS_ONBOARDING_FLAG = "analytics.onboarding" as const;
-/** Runtime flag key for workspace Early Access self-enrollment (#4308). */
-export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
 /** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*) and the app's feed (GET /api/v1/desktop/feed), #4270. */
 export const DESKTOP_APP_FLAG = "desktop.app" as const;
 /** Runtime flag key for Local folder sync & offline Yjs Doc persistence (#4270). */
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 /** Runtime flag key for per-user Library pins (#3929). */
 export const LIBRARY_PINS_FLAG = "library.pins" as const;
-/** Runtime flag key for document attachments on artifacts (#4363). */
-export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 /** Runtime flag key for redesigned Share panel (#4281). */
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 export const CROSS_INSTANCE_SHARING_FLAG = "sharing.cross_instance" as const;
@@ -185,9 +169,6 @@ export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
 /** Browser-confirmed bulk MCP filing. */
 export const BULK_MCP_MOVE_FLAG = "folders.bulk_mcp_move" as const;
 
-/** Web Profile appearance picker and persistent palette action (#4657). */
-export const THEME_PICKER_FLAG = "settings.theme_picker" as const;
-
 /** Settings > Directory UI and Google Workspace directory surfaces (Refs #4838). */
 export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
 
@@ -213,7 +194,6 @@ export const RUNTIME_FLAGS = [
   "docs.enabled",
   "design.enabled",
   DESIGN_HTML_ARTBOARDS_FLAG,
-  "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   SLIDES_LIVE_PRESENT_FLAG,
   "comments.permalinks",
@@ -226,18 +206,15 @@ export const RUNTIME_FLAGS = [
   ESIGNING_FLAG,
   SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
-  INLINE_EDIT_FLAG,
   AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
   MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
   ANALYTICS_ONBOARDING_FLAG,
-  LABS_EARLY_ACCESS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
   LIBRARY_PINS_FLAG,
-  ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
   CROSS_INSTANCE_SHARING_FLAG,
   RELINK_AGENT_FLAG,
@@ -256,9 +233,7 @@ export const RUNTIME_FLAGS = [
   GRANDFATHERED_PRICING_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
   BULK_MCP_MOVE_FLAG,
-  "asks.undo_send",
   "asks.decision_subscriptions",
-  THEME_PICKER_FLAG,
   SETTINGS_DIRECTORY_FLAG,
   HOSTED_AI_FLAG,
   AI_CONNECTORS_FLAG,
@@ -295,7 +270,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "docs.enabled": false,
   "design.enabled": false,
   [DESIGN_HTML_ARTBOARDS_FLAG]: false,
-  "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   [SLIDES_LIVE_PRESENT_FLAG]: false,
   "comments.permalinks": false,
@@ -308,18 +282,15 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ESIGNING_FLAG]: false,
   [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
-  [INLINE_EDIT_FLAG]: false,
   [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
   [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [ANALYTICS_ONBOARDING_FLAG]: false,
-  [LABS_EARLY_ACCESS_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
   [LIBRARY_PINS_FLAG]: false,
-  [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
   [CROSS_INSTANCE_SHARING_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
@@ -338,9 +309,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [GRANDFATHERED_PRICING_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   [BULK_MCP_MOVE_FLAG]: false,
-  "asks.undo_send": false,
   "asks.decision_subscriptions": false,
-  [THEME_PICKER_FLAG]: false,
   [SETTINGS_DIRECTORY_FLAG]: false,
   [HOSTED_AI_FLAG]: false,
   [AI_CONNECTORS_FLAG]: false,
@@ -365,7 +334,6 @@ export const RuntimeFlagsSchema = z.object({
   "docs.enabled": z.boolean().default(false),
   "design.enabled": z.boolean().default(false),
   [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
-  "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
   "comments.permalinks": z.boolean().default(false),
@@ -378,18 +346,15 @@ export const RuntimeFlagsSchema = z.object({
   [ESIGNING_FLAG]: z.boolean(),
   [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
-  [INLINE_EDIT_FLAG]: z.boolean().default(false),
   [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
   [ANALYTICS_ONBOARDING_FLAG]: z.boolean().default(false),
-  [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
-  [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [CROSS_INSTANCE_SHARING_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
@@ -408,9 +373,7 @@ export const RuntimeFlagsSchema = z.object({
   [GRANDFATHERED_PRICING_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
-  "asks.undo_send": z.boolean().default(false),
   "asks.decision_subscriptions": z.boolean().default(false),
-  [THEME_PICKER_FLAG]: z.boolean().default(false),
   [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
   [HOSTED_AI_FLAG]: z.boolean().default(false),
   [AI_CONNECTORS_FLAG]: z.boolean().default(false),
@@ -505,20 +468,12 @@ export const RUNTIME_FLAG_CATALOG: {
     stage: "preview",
   },
   [DESIGN_HTML_ARTBOARDS_FLAG]: { tier: "internal" },
-  "slides.enabled": {
-    tier: "beta",
-    title: "Slides",
-    description:
-      "Publish native slide decks and present them with a separate presenter window.",
-    stage: "beta",
-  },
   [SLIDES_MANUAL_EDIT_FLAG]: {
     tier: "beta",
     title: "Edit slides by hand",
     description:
       "Edit slide text and layout yourself on a visual canvas, with the same controls as Docs.",
     stage: "preview",
-    requires: ["slides.enabled"],
   },
   [SLIDES_LIVE_PRESENT_FLAG]: { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
@@ -548,13 +503,6 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [SYSTEM_ASKS_FLAG]: { tier: "internal" },
   [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
-  [INLINE_EDIT_FLAG]: {
-    tier: "beta",
-    title: "Inline text editing",
-    description:
-      "Fix text directly on HTML and Markdown artifacts without asking an agent to republish.",
-    stage: "beta",
-  },
   [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
   [MEMORY_FLAG]: {
@@ -567,11 +515,9 @@ export const RUNTIME_FLAG_CATALOG: {
   [SEMANTIC_RECALL_FLAG]: { tier: "internal" },
   [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
   [ANALYTICS_ONBOARDING_FLAG]: { tier: "internal" },
-  [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
-  [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [CROSS_INSTANCE_SHARING_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
@@ -590,9 +536,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [GRANDFATHERED_PRICING_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
-  "asks.undo_send": { tier: "internal" },
   "asks.decision_subscriptions": { tier: "internal" },
-  [THEME_PICKER_FLAG]: { tier: "internal" },
   [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
   [HOSTED_AI_FLAG]: { tier: "internal" },
   [AI_CONNECTORS_FLAG]: { tier: "internal" },
@@ -690,7 +634,7 @@ export type MemoryAlwaysOnLimitView = z.infer<
   typeof MemoryAlwaysOnLimitViewSchema
 >;
 
-/** GET R.settingsEarlyAccess (Owner/Admin; 404 while labs.early_access is off). */
+/** GET R.settingsEarlyAccess (Owner/Admin). */
 export const EarlyAccessViewSchema = z.object({
   autoEnroll: z.boolean(),
   features: z.array(EarlyAccessFeatureSchema),
@@ -727,6 +671,8 @@ export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
  * require removed keys without defaults in older `RuntimeFlagsSchema`
  * (`artifacts.pdf_export`, `comments.ask_cards_v2`, `asks.phase2`,
  * `folders.enabled`) as booleans, and shipped iOS builds read legacy GA keys.
+ * The six keys retired for #5334 default to `false` in older schemas, so a
+ * tab left open across the deploy would hide the feature without them.
  * Strictly excluded from `RUNTIME_FLAGS`, `DEFAULT_RUNTIME_FLAGS`,
  * `RuntimeFlagsSchema`, `RUNTIME_FLAG_CATALOG`, and Quonfig evaluation; remove
  * once old clients have aged out.
@@ -740,4 +686,10 @@ export const LEGACY_GA_WIRE_FLAGS = {
   "library.header_v2": true,
   "inbox.search_v2": true,
   "folders.enabled": true,
+  "asks.undo_send": true,
+  "settings.theme_picker": true,
+  "labs.early_access": true,
+  "artifacts.attachments": true,
+  "slides.enabled": true,
+  "artifacts.inline_edit": true,
 } as const;

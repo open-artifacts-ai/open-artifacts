@@ -753,12 +753,7 @@ describe("captureThumbnail", () => {
         format === "slides"
           ? (
               await publish(
-                {
-                  ...env,
-                  FLAG_OVERRIDES: [env.FLAG_OVERRIDES, "slides.enabled=true"]
-                    .filter(Boolean)
-                    .join(","),
-                } as Env,
+                env as Env,
                 owner,
                 {
                   title: "Slides cover",

@@ -113,9 +113,9 @@ export interface BridgeOptions {
   version: number;
   /** This version's format; the artifact's own is only the current version's. */
   formatOf?: () => string | undefined;
-  /** Whether the `slides.enabled` runtime flag is on (read live; fails closed). */
+  /** Whether Slides controls are offered to this viewer (read live; fails closed). */
   slidesEnabled?: () => boolean;
-  /** Whether direct in-place inline editing (`artifacts.inline_edit`) is allowed on this view. */
+  /** Whether direct in-place inline editing is allowed on this view. */
   inlineEditEnabled?: () => boolean;
   /** Surgical leaf-text patches emitted from the sandboxed content frame (#4143). */
   onInlineEditPatch?: (patches: BridgeInlineEditPatch[]) => void;

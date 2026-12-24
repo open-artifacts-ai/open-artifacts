@@ -1,8 +1,8 @@
 // #4308 Slice 2: Settings > Experimental (Design of Record KYp9xQ6zYJd1Jscu v2).
-// The tab and route behind labs.early_access for owners and admins, and the
-// page on GET/PATCH R.settingsEarlyAccess: optimistic toggles that refetch
-// /me, auto-enroll with per-feature opt-out, dependencies, the reassurance
-// note, and loading, empty and error states.
+// The tab and route (now always on after labs.early_access retired) for owners
+// and admins, and the page on GET/PATCH R.settingsEarlyAccess: optimistic toggles
+// that refetch /me, auto-enroll with per-feature opt-out, dependencies, the
+// reassurance note, and loading, empty and error states.
 import {
   DEFAULT_RUNTIME_FLAGS,
   type EarlyAccessFeature,
@@ -22,23 +22,19 @@ import { calls, installHarness, lastClient, mount, server } from "./harness";
 
 installHarness();
 
-const LABS = { "labs.early_access": true } as const;
-
-/** The stateful mocks with Early Access on (or `labs: false`). */
+/** The stateful mocks for Early Access. */
 function serve({
-  labs = true,
   role = "owner",
   prefs,
   flags = {},
 }: {
-  labs?: boolean;
   role?: Role;
   prefs?: Partial<LabsPrefs>;
   flags?: Record<string, boolean>;
 } = {}) {
   server.use(
     ...createHandlers({
-      flags: { ...(labs ? LABS : {}), ...flags },
+      flags,
       ...(prefs && { earlyAccess: prefs }),
     }),
   );
@@ -48,7 +44,7 @@ function serve({
         HttpResponse.json({
           ...fixtures.me,
           user: { ...fixtures.me.user, role },
-          flags: { ...DEFAULT_RUNTIME_FLAGS, ...(labs ? LABS : {}), ...flags },
+          flags: { ...DEFAULT_RUNTIME_FLAGS, ...flags },
         } satisfies Me),
       ),
     );
@@ -109,29 +105,6 @@ const loaded = () =>
   screen.findByRole("heading", { name: "Available features" });
 
 describe("Settings > Experimental: tab and route gate", () => {
-  it("labs.early_access off: no tab, and the route is Not found without calling the API", async () => {
-    serve({ labs: false });
-    const gets = calls("GET");
-    mount("/settings/experimental");
-    expect(await screen.findByText(/page not found/i)).toBeInTheDocument();
-    const nav = screen.queryByRole("navigation", { name: "Settings sections" });
-    if (nav)
-      expect(
-        within(nav).queryByRole("link", { name: /experimental/i }),
-      ).toBeNull();
-    expect(gets.some((c) => c.path === R.settingsEarlyAccess)).toBe(false);
-  });
-
-  it("labs.early_access off: an owner's tab row has no Experimental tab", async () => {
-    serve({ labs: false });
-    mount("/settings/profile");
-    const nav = await tabs();
-    await within(nav).findByRole("link", { name: "Profile" });
-    expect(
-      within(nav).queryByRole("link", { name: /experimental/i }),
-    ).toBeNull();
-  });
-
   it.each(["owner", "admin"] as const)(
     "%s sees the Experimental tab with the FlaskConical lab icon, current on its page",
     async (role) => {
@@ -208,7 +181,9 @@ describe("Settings > Experimental: the page", () => {
     const memory = await sw("Shared Memory");
     expect(memory).toHaveAttribute("aria-checked", "true");
     expect(memory).toHaveAccessibleDescription(/shared memory/);
-    expect(within(row("slides.enabled")).getByText("Beta")).toBeInTheDocument();
+    expect(
+      within(row("artifacts.slug_urls")).getByText("Beta"),
+    ).toBeInTheDocument();
     expect(
       within(row("design.enabled")).getByText("Preview"),
     ).toBeInTheDocument();
@@ -292,37 +267,104 @@ describe("Settings > Experimental: the page", () => {
 
   it("a feature whose parent is off is disabled with the dependency note; turning the parent on frees it", async () => {
     serve();
+    let parentOn = false;
+    const view = (): EarlyAccessView => ({
+      autoEnroll: false,
+      features: [
+        feature({
+          key: "parent.demo",
+          title: "Demo parent",
+          stage: "beta",
+          enabled: parentOn,
+          choice: parentOn ? "on" : null,
+        }),
+        feature({
+          key: "child.demo",
+          title: "Demo child",
+          stage: "preview",
+          requires: ["parent.demo"],
+          enabled: false,
+          choice: null,
+        }),
+      ],
+    });
+    server.use(
+      http.get(`*${R.settingsEarlyAccess}`, () => HttpResponse.json(view())),
+      http.patch(`*${R.settingsEarlyAccess}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          flags?: Record<string, boolean>;
+        };
+        if (body.flags && "parent.demo" in body.flags)
+          parentOn = !!body.flags["parent.demo"];
+        return HttpResponse.json(view());
+      }),
+    );
     mount("/settings/experimental");
-    const child = await sw("Edit slides by hand");
+    const child = await sw("Demo child");
     expect(child).toBeDisabled();
     expect(
-      within(row("slides.manual_edit")).getByText("Requires Slides"),
+      within(row("child.demo")).getByText("Requires Demo parent"),
     ).toBeInTheDocument();
-    expect(row("slides.manual_edit").textContent).toContain(
-      "Turn on Slides above to enable this feature.",
+    expect(row("child.demo").textContent).toContain(
+      "Turn on Demo parent above to enable this feature.",
     );
-    fireEvent.click(await sw("Slides"));
+    fireEvent.click(await sw("Demo parent"));
     await waitFor(() => expect(child).toBeEnabled());
-    expect(row("slides.manual_edit").textContent).not.toContain(
-      "Turn on Slides",
-    );
+    expect(row("child.demo").textContent).not.toContain("Turn on Demo parent");
   });
 
   it("turning a parent off cascades to what requires it, with the reassurance note", async () => {
-    serve({ prefs: { enabled: ["slides.enabled", "slides.manual_edit"] } });
+    serve();
+    let parentOn = true;
+    let childOn = true;
+    const view = (): EarlyAccessView => ({
+      autoEnroll: false,
+      features: [
+        feature({
+          key: "parent.demo",
+          title: "Demo parent",
+          stage: "beta",
+          enabled: parentOn,
+          choice: parentOn ? "on" : "off",
+        }),
+        feature({
+          key: "child.demo",
+          title: "Demo child",
+          stage: "preview",
+          requires: ["parent.demo"],
+          enabled: parentOn && childOn,
+          choice: childOn ? "on" : "off",
+        }),
+      ],
+    });
     const sent = patches();
+    server.use(
+      http.get(`*${R.settingsEarlyAccess}`, () => HttpResponse.json(view())),
+      http.patch(`*${R.settingsEarlyAccess}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          flags?: Record<string, boolean>;
+        };
+        if (body.flags && "parent.demo" in body.flags) {
+          parentOn = !!body.flags["parent.demo"];
+          if (!parentOn) childOn = false;
+        }
+        if (body.flags && "child.demo" in body.flags)
+          childOn = !!body.flags["child.demo"];
+        return HttpResponse.json(view());
+      }),
+    );
     mount("/settings/experimental");
-    const child = await sw("Edit slides by hand");
+    const child = await sw("Demo child");
     expect(child).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(await sw("Slides"));
+    fireEvent.click(await sw("Demo parent"));
     await waitFor(() => expect(child).toHaveAttribute("aria-checked", "false"));
-    const note = await within(row("slides.enabled")).findByRole("status");
+    const note = await within(row("parent.demo")).findByRole("status");
     expect(note.textContent).toContain(
-      "Turned off Slides and Edit slides by hand. Existing slide decks stay safe and readable.",
+      "Turned off Demo parent and Demo child.",
     );
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toEqual([
-        { flags: { "slides.enabled": false } },
+        { flags: { "parent.demo": false } },
       ]),
     );
     await waitFor(() => expect(child).toBeDisabled());
@@ -330,7 +372,7 @@ describe("Settings > Experimental: the page", () => {
     fireEvent.click(within(note).getByRole("button", { name: "Undo" }));
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toContainEqual({
-        flags: { "slides.enabled": true, "slides.manual_edit": true },
+        flags: { "parent.demo": true, "child.demo": true },
       }),
     );
     await waitFor(() => expect(child).toHaveAttribute("aria-checked", "true"));
@@ -359,39 +401,39 @@ describe("Settings > Experimental: the page", () => {
       autoEnroll: false,
       features: [
         feature({
-          key: "slides.manual_edit",
-          title: "Edit slides by hand",
+          key: "child.demo",
+          title: "Demo child",
           stage: "preview",
-          requires: ["slides.enabled"],
+          requires: ["parent.demo"],
         }),
       ],
     });
     mount("/settings/experimental");
-    const child = await sw("Edit slides by hand");
+    const child = await sw("Demo child");
     expect(child).toBeDisabled();
     expect(
-      within(row("slides.manual_edit")).getByText("Requires Slides"),
+      within(row("child.demo")).getByText("Requires parent.demo"),
     ).toBeInTheDocument();
-    expect(row("slides.manual_edit").textContent).toContain(
-      "Needs Slides, which is temporarily paused.",
+    expect(row("child.demo").textContent).toContain(
+      "Needs parent.demo, which is temporarily paused.",
     );
   });
 
   it("a parent the list doesn't carry but /me has on (graduated) leaves its dependent free", async () => {
-    serve({ flags: { "slides.enabled": true } });
+    serve({ flags: { "design.enabled": true } });
     serveView({
       autoEnroll: false,
       features: [
         feature({
-          key: "slides.manual_edit",
-          title: "Edit slides by hand",
-          requires: ["slides.enabled"],
+          key: "child.demo",
+          title: "Demo child",
+          requires: ["design.enabled"],
         }),
       ],
     });
     mount("/settings/experimental");
-    expect(await sw("Edit slides by hand")).toBeEnabled();
-    expect(row("slides.manual_edit").textContent).not.toMatch(/paused|Turn on/);
+    expect(await sw("Demo child")).toBeEnabled();
+    expect(row("child.demo").textContent).not.toMatch(/paused|Turn on/);
   });
 
   it("a row decided above the workspace is locked with Managed by server", async () => {
@@ -406,8 +448,8 @@ describe("Settings > Experimental: the page", () => {
           lockedBy: "operator",
         }),
         feature({
-          key: "slides.enabled",
-          title: "Slides",
+          key: "design.enabled",
+          title: "Design canvas",
           enabled: true,
           lockedBy: "rollout",
         }),
@@ -422,7 +464,7 @@ describe("Settings > Experimental: the page", () => {
     expect(row("memory.enabled").textContent).toContain(
       "Enabled by your server configuration (FLAG_OVERRIDES). Contact your operator to change.",
     );
-    expect(await sw("Slides")).toBeDisabled();
+    expect(await sw("Design canvas")).toBeDisabled();
     expect(screen.getByText("2 of 2 active")).toBeInTheDocument();
   });
 

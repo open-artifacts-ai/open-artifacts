@@ -8,7 +8,9 @@ export async function isBulkMoveEnabled(
   caller: Caller,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> {
-  const flags = await runtimeFlags(env, flagUserOf(caller), ctx);
+  const flags = await runtimeFlags(env, flagUserOf(caller), ctx, {
+    only: [BULK_MCP_MOVE_FLAG],
+  });
   return flags[BULK_MCP_MOVE_FLAG];
 }
 
@@ -21,7 +23,9 @@ export const isProjectLinksEnabled = async (
   caller: Caller,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> => {
-  const flags = await runtimeFlags(env, flagUserOf(caller), ctx);
+  const flags = await runtimeFlags(env, flagUserOf(caller), ctx, {
+    only: [FOLDER_PROJECT_LINKS_FLAG],
+  });
   return flags[FOLDER_PROJECT_LINKS_FLAG];
 };
 

@@ -21,7 +21,6 @@ describe("runtime flag registry (#3947)", () => {
       "docs.enabled",
       "design.enabled",
       "design.html_artboards",
-      "slides.enabled",
       "slides.manual_edit",
       "slides.live_present",
       "comments.permalinks",
@@ -34,18 +33,15 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.esigning",
       "asks.system",
       "inbox.slide_over_tray",
-      "artifacts.inline_edit",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
       "memory.enabled",
       "memory.semantic_recall",
       "analytics.mcp_tracking",
       "analytics.onboarding",
-      "labs.early_access",
       "desktop.app",
       "desktop.local_sync",
       "library.pins",
-      "artifacts.attachments",
       "share.panel_v2",
       "sharing.cross_instance",
       "artifacts.relink_agent",
@@ -64,9 +60,7 @@ describe("runtime flag registry (#3947)", () => {
       "billing.grandfathered_pricing",
       "folders.project_links",
       "folders.bulk_mcp_move",
-      "asks.undo_send",
       "asks.decision_subscriptions",
-      "settings.theme_picker",
       "settings.directory",
       "agents.hosted_ai",
       "ai.connectors",
@@ -167,24 +161,24 @@ describe("runtime flag registry (#3947)", () => {
     expect(
       RuntimeFlagsSchema.safeParse({
         ...DEFAULT_RUNTIME_FLAGS,
-        "slides.enabled": "true",
+        "slides.manual_edit": "true",
       }).success,
     ).toBe(false);
   });
 
-  it("RuntimeFlagsSchema defaults slides.enabled and artifacts.inline_edit to false when omitted (deploy skew)", () => {
+  it("RuntimeFlagsSchema defaults slides.manual_edit and design.enabled to false when omitted (deploy skew)", () => {
     const {
-      "slides.enabled": _omittedSlides,
+      "slides.manual_edit": _omittedSlides,
       "asks.system": _omittedSystemAsks,
-      "artifacts.inline_edit": _omittedInlineEdit,
+      "design.enabled": _omittedDesign,
       "artifacts.viewer_presence": _omittedViewerPresence,
       ...olderServerFlags
     } = DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
       ...DEFAULT_RUNTIME_FLAGS,
-      "slides.enabled": false,
+      "slides.manual_edit": false,
       "asks.system": false,
-      "artifacts.inline_edit": false,
+      "design.enabled": false,
     });
   });
 
@@ -306,7 +300,6 @@ describe("Early Access catalog (#4308)", () => {
       "analytics.mcp_tracking",
       "analytics.onboarding",
       "design.html_artboards",
-      "labs.early_access",
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "bus.send_only",
@@ -319,12 +312,10 @@ describe("Early Access catalog (#4308)", () => {
   it("offers the curated user-facing features as beta", () => {
     expect(earlyAccessFlagKeys()).toEqual([
       "design.enabled",
-      "slides.enabled",
       "slides.manual_edit",
       "artifacts.streams",
       "artifacts.slug_urls",
       "artifacts.esigning",
-      "artifacts.inline_edit",
       "memory.enabled",
     ]);
   });
@@ -356,7 +347,7 @@ describe("Early Access catalog (#4308)", () => {
   });
 
   it("graduates a beta flag out of Early Access once compiled on", () => {
-    const key = "slides.enabled";
+    const key = "slides.manual_edit";
     expect(runtimeFlagTier(key)).toBe("beta");
     const saved = DEFAULT_RUNTIME_FLAGS[key];
     try {
@@ -369,8 +360,8 @@ describe("Early Access catalog (#4308)", () => {
     }
   });
 
-  it("has slides.manual_edit require slides.enabled", () => {
-    expect(flagRequires("slides.manual_edit")).toEqual(["slides.enabled"]);
+  it("has slides.manual_edit require nothing now that Slides is GA", () => {
+    expect(flagRequires("slides.manual_edit")).toEqual([]);
   });
 
   it("only requires existing beta flags, with no cycles", () => {
@@ -399,12 +390,13 @@ describe("Early Access catalog (#4308)", () => {
     expect(
       EarlyAccessPatchSchema.safeParse({
         autoEnroll: true,
-        flags: { "slides.enabled": true },
+        flags: { "slides.manual_edit": true },
       }).success,
     ).toBe(true);
     expect(
-      EarlyAccessPatchSchema.safeParse({ flags: { "slides.enabled": "yes" } })
-        .success,
+      EarlyAccessPatchSchema.safeParse({
+        flags: { "slides.manual_edit": "yes" },
+      }).success,
     ).toBe(false);
   });
 });

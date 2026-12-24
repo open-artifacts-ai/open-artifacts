@@ -2,7 +2,6 @@ import {
   betaCatalogEntry,
   DEFAULT_RUNTIME_FLAGS,
   flagRequires,
-  LABS_EARLY_ACCESS_FLAG,
   type LabsPrefs,
   type Member,
   parseFlagOverrides,
@@ -43,8 +42,8 @@ import { readLabsPrefs } from "./labs.js";
  *      evaluator.ts) forces the flag off.
  *   3. Quonfig's own value for the flag when its rules matched, else the
  *      compiled default. `true` here is on (GA default or rollout).
- *   4. Workspace Early Access (`labs_flags`, labs.ts), only while
- *      `labs.early_access` is on and only for `beta` catalog flags: on when
+ *   4. Workspace Early Access (`labs_flags`, labs.ts), only for `beta`
+ *      catalog flags: on when
  *      listed in `enabled`, or `autoEnroll` and not in `disabled`, and every
  *      flag it `requires` resolves on. Otherwise off.
  * A Quonfig `false` is "not rolled out here", never a kill, so it does not
@@ -124,6 +123,13 @@ export interface RuntimeFlagOptions {
    * from cache. Use on write-authorization gates.
    */
   allowStale?: boolean;
+  /**
+   * When the caller reads only these flag keys, skip the `labs_flags` D1 read
+   * if none of them can be flipped by workspace Early Access (i.e. each is
+   * non-beta or already settled by operator override, kill switch, rollout, or
+   * compiled default).
+   */
+  only?: readonly RuntimeFlagKey[];
 }
 
 /**
@@ -198,9 +204,6 @@ export function resolveFlagsDetailed(
     return { value: false, source: "off" };
   };
 
-  // Workspace opt-ins apply only while Early Access itself is on (an
-  // internal flag, so the workspace layer never decides it).
-  const labs = base(LABS_EARLY_ACCESS_FLAG).value ? prefs : null;
   const memo = new Map<RuntimeFlagKey, Layered>();
   const resolving = new Set<RuntimeFlagKey>();
   const resolve = (key: RuntimeFlagKey): Layered => {
@@ -209,11 +212,11 @@ export function resolveFlagsDetailed(
     let out = base(key);
     if (
       out.source === "off" &&
-      labs &&
+      prefs &&
       betaCatalogEntry(key) &&
       !resolving.has(key) &&
-      (labs.enabled.includes(key) ||
-        (labs.autoEnroll && !labs.disabled.includes(key)))
+      (prefs.enabled.includes(key) ||
+        (prefs.autoEnroll && !prefs.disabled.includes(key)))
     ) {
       resolving.add(key);
       // A dependent is on only when everything it requires is on.
@@ -247,17 +250,25 @@ export function offlineFlags(
 }
 
 /**
- * Apply the workspace layer: reads `labs_flags` (cached) only when
- * `labs.early_access` is on before it, so an install with Early Access off
- * pays no D1 read.
+ * Apply the workspace layer: reads `labs_flags` (cached) only when at least
+ * one relevant flag is a `beta` flag still undecided (`source === "off"`).
+ * Non-beta flags and flags settled by override, kill switch, rollout, or
+ * compiled default can never be turned on by Early Access.
  */
 async function withWorkspace(
   env: Env,
   quonfig: SnapshotEvaluation | undefined,
   now?: () => number,
+  only?: readonly RuntimeFlagKey[],
 ): Promise<ResolvedFlags> {
   const before = resolveFlagsDetailed(env, quonfig, null);
-  if (!before.flags[LABS_EARLY_ACCESS_FLAG]) return before;
+  const keys = only ?? RUNTIME_FLAGS;
+  if (
+    !keys.some(
+      (key) => before.source[key] === "off" && betaCatalogEntry(key) !== null,
+    )
+  )
+    return before;
   const prefs = await readLabsPrefs(env, { now });
   return resolveFlagsDetailed(env, quonfig, prefs);
 }
@@ -420,10 +431,10 @@ function evaluateForUser(
 export async function cachedRuntimeFlags(
   env: Env,
   user: FlagUser,
-  opts: Pick<RuntimeFlagOptions, "cache" | "now"> = {},
+  opts: Pick<RuntimeFlagOptions, "cache" | "now" | "only"> = {},
 ): Promise<RuntimeFlags> {
   if (!env.QUONFIG_SDK_KEY)
-    return (await withWorkspace(env, undefined, opts.now)).flags;
+    return (await withWorkspace(env, undefined, opts.now, opts.only)).flags;
 
   const now = opts.now ?? (() => Date.now());
   const digest = await cacheDigest(env);
@@ -431,14 +442,24 @@ export async function cachedRuntimeFlags(
   const mem = memory.get(digest);
   if (mem && now() - mem.at < TTL_MS)
     return (
-      await withWorkspace(env, evaluateForUser(env, user, mem.snapshot), now)
+      await withWorkspace(
+        env,
+        evaluateForUser(env, user, mem.snapshot),
+        now,
+        opts.only,
+      )
     ).flags;
 
   const cached = await readCache(opts.cache ?? defaultCache(), digest);
   if (cached && now() - cached.at < TTL_MS) {
     remember(digest, cached);
     return (
-      await withWorkspace(env, evaluateForUser(env, user, cached.snapshot), now)
+      await withWorkspace(
+        env,
+        evaluateForUser(env, user, cached.snapshot),
+        now,
+        opts.only,
+      )
     ).flags;
   }
 
@@ -561,7 +582,7 @@ export async function runtimeFlagsDetailed(
       ...resolveFlagsDetailed(env, undefined, null),
       snapshotUnavailable: true,
     };
-  return withWorkspace(env, quonfig, opts.now);
+  return withWorkspace(env, quonfig, opts.now, opts.only);
 }
 
 /**

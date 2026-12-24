@@ -26,6 +26,7 @@ for (const w of [390, 1280]) {
     const card = await open(page, w, "pictured=1");
     const box = card.locator("[data-option-box]").first();
     await box.locator("[data-option]").click();
+    await card.getByRole("button", { name: "Send now" }).click();
     await expect(box.locator("[data-option-pick]")).toHaveText("✓ Your pick");
     await expect(box).not.toContainText("You weighed in");
     await expect(box.locator("[data-weigh-ins]")).toHaveCount(0);
@@ -39,6 +40,7 @@ for (const w of [390, 1280]) {
     const box = card.locator("[data-option-box]").first();
     await expect(box.locator("[data-weigh-names]")).toHaveText("Maya Chen");
     await box.locator("[data-option]").click();
+    await card.getByRole("button", { name: "Send now" }).click();
     await expect(box.locator("[data-option-pick]")).toHaveText("✓ Your pick");
     await expect(box.locator("[data-weigh-names]")).toHaveText(
       "Maya Chen weighed in",

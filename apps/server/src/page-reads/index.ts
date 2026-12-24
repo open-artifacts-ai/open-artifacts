@@ -442,7 +442,6 @@ export {
   buildSignatureRequestCreateStmts,
   connectInlineEditRoom,
   INLINE_EDIT_GC_GRACE_MS,
-  isInlineEditEnabled,
   type OnInlineEditCommitted,
   persistInlineEditFromRoom,
   readVersionSnapshotForSigning,

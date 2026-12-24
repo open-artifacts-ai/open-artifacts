@@ -5,9 +5,8 @@ import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
 
 /**
- * #4363 attach_artifact and detach_artifact. TOOL_POLICY answers a clean
- * disabled error while `artifacts.attachments` is off; the service checks
- * edit on the parent and read on the attached page.
+ * #4363 attach_artifact and detach_artifact. The service checks edit on the
+ * parent and read on the attached page.
  */
 export function registerAttachmentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool(

@@ -7,7 +7,6 @@ import {
   DESIGN_HTML_ARTBOARDS_FLAG,
   HOSTED_AI_FLAG,
   INBOX_READ_MAX_THREADS,
-  INLINE_EDIT_FLAG,
   isExpiredMessage,
   type Me,
   onPrintShortcut,
@@ -49,7 +48,7 @@ import { useMarkArtifactUpdatesRead } from "../api/inbox-read";
 import { firstName } from "../api/myOnboarding";
 import { useConfirmedData } from "../api/optimistic";
 import { qk, useArtifact, useVersionInfo } from "../api/queries";
-import { useFlag } from "../api/useFlag";
+import { useFlag, useKnownViewer } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
@@ -570,7 +569,7 @@ function Viewer({
   const slidesLoadedFrameRevRef = useRef(0);
   slidesLoadedFrameRevRef.current = slidesLoadedFrameRev;
   const lastLoadedSlidesFrameRevRef = useRef(0);
-  const slidesOn = useFlag("slides.enabled");
+  const knownViewer = useKnownViewer();
   const slidesManualEditFlag = useFlag(SLIDES_MANUAL_EDIT_FLAG);
   const effectiveSessionVer = Math.max(version, inlineSessionVer ?? version);
   const loadedVersionInfo = useVersionInfo(artifact.id, version).data;
@@ -585,7 +584,6 @@ function Viewer({
     (!explicitVersion || effectiveSessionVer === artifact.currentVersion
       ? artifact.format
       : undefined);
-  const attachmentsEnabled = useFlag("artifacts.attachments");
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
   useEffect(() => (embedded ? undefined : pinOuterScroll()), [embedded]);
@@ -594,7 +592,7 @@ function Viewer({
   const [pickedDesignMode, setPickedDesignMode] =
     useState<DesignPickedMode>("editing");
   const design = fmt === "design" && designEnabled;
-  const slides = fmt === "slides" && slidesOn;
+  const slides = fmt === "slides" && knownViewer;
   const slidesManualEditOn = slides && slidesManualEditFlag;
   const minimumDesignVersion =
     designCommitState.state[0].minimumSourceVersion ?? 0;
@@ -1062,7 +1060,6 @@ function Viewer({
   const esigningOn = useEsigningFlag();
   const canReadCmt = canReadComments(artifact);
   const showDocSuggestions = canReadCmt;
-  const inlineEditOn = useFlag(INLINE_EDIT_FLAG);
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
     versionInfo?.format ??
@@ -1084,7 +1081,7 @@ function Viewer({
   const canSourceFormat =
     fmt === "html" || fmt === "markdown" || fmt === "code";
   const baseCanInlineEdit =
-    inlineEditOn &&
+    knownViewer &&
     shown &&
     !chromeless &&
     gone === null &&
@@ -1199,7 +1196,7 @@ function Viewer({
     viewState,
   });
 
-  // #4232: Manual Slides editing behind Quonfig `slides.manual_edit` (requires `slides.enabled`).
+  // #4232: Manual Slides editing behind Quonfig `slides.manual_edit`.
   const canSlideModeSurface =
     slidesManualEditOn &&
     shown &&
@@ -1666,7 +1663,7 @@ function Viewer({
     !slideSourceMode &&
     !visualCanvasActive &&
     slidesEditor.deckHtml !== null &&
-    inlineEditOn;
+    knownViewer;
   const slidesInlineEdit = useInlineEdit({
     artifactId: artifact.id,
     version: viewingLatestForInlineEdit ? effectiveVersion : version,
@@ -1940,7 +1937,7 @@ function Viewer({
   const tab: PanelTab = !authed
     ? "comments"
     : topNavV2 &&
-        ((requestedTab === "attachments" && !attachmentsEnabled) ||
+        ((requestedTab === "attachments" && !knownViewer) ||
           (requestedTab === "comments" && !commentsTab))
       ? "details"
       : (requestedTab === "comments" && !commentsTab) ||
@@ -1988,8 +1985,8 @@ function Viewer({
   // Latest values for the effect: the parent's key remounts this on id/version change.
   const formatRef = useRef(vformat);
   formatRef.current = vformat;
-  const slidesOnRef = useRef(slidesOn);
-  slidesOnRef.current = slidesOn;
+  const knownViewerRef = useRef(knownViewer);
+  knownViewerRef.current = knownViewer;
   // A pending Share edit must never grant the frame new capabilities.
   const confirmed =
     useConfirmedData<ArtifactSummary>(qk.artifact(artifact.id)) ?? artifact;
@@ -2861,7 +2858,7 @@ function Viewer({
       onCapability: noteUse,
       version,
       formatOf: () => formatRef.current,
-      slidesEnabled: () => slidesOnRef.current,
+      slidesEnabled: () => knownViewerRef.current,
       inlineEditEnabled: () => canInlineEditRef.current,
       onInlineEditPatch: (patches) =>
         inlineEditRef.current.onFramePatches(patches),
@@ -3587,7 +3584,7 @@ function Viewer({
                     comments={commentsButton}
                     asks={asksButton}
                     onAttachments={
-                      attachmentsEnabled && authed
+                      authed
                         ? () =>
                             setPanel(
                               !(panelOpen && tab === "attachments"),
@@ -3736,7 +3733,7 @@ function Viewer({
                   />
                 </>
               )}
-              {attachmentsEnabled &&
+              {knownViewer &&
                 artifact.attachedTo &&
                 artifact.attachedTo.length > 0 && (
                   <BacklinkBar artifact={artifact} />
@@ -4641,7 +4638,7 @@ function Viewer({
                 }
                 tab={tab}
                 usedCaps={usedCaps}
-                attachmentsEnabled={attachmentsEnabled}
+                attachmentsEnabled={knownViewer}
                 onTab={(t) => setPanel(true, t)}
                 onClose={() => setPanel(false)}
                 returnFocus={

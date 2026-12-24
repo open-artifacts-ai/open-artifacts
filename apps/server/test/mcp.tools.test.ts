@@ -280,113 +280,58 @@ describe("MCP tools over PAT", () => {
   });
 
   it("publishes, lists and reads Slides and the version's slides.json", async () => {
-    const prevFlags = env.FLAG_OVERRIDES;
     const slideToken = `mcpslideonly${tag}`;
-    try {
-      env.FLAG_OVERRIDES = "slides.enabled=false";
-      const off = await tool(client, "publish_artifact", {
-        title: "Off deck",
+    const slides = JSON.stringify({
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        { id: "first", title: "First slide", text: slideToken, alt: [] },
+      ],
+    });
+    const { id } = sc<{ id: string }>(
+      await tool(client, "publish_artifact", {
+        title: "MCP Slides",
         format: "slides",
         entry: "deck.html",
         files: {
-          "deck.html": "<html>Deck</html>",
-          "slides.json": JSON.stringify({
-            schemaVersion: 1,
-            assets: [],
-            slides: [{ id: "first", title: "First", text: "", alt: [] }],
-          }),
+          "deck.html": "<html><h1>First slide</h1></html>",
+          "slides.json": slides,
         },
-      });
-      expect(off.isError).toBe(true);
-      expect(textOf(off)).toContain("Slides are disabled");
-      env.FLAG_OVERRIDES = [prevFlags, "slides.enabled=true"]
-        .filter(Boolean)
-        .join(",");
-      const slides = JSON.stringify({
-        schemaVersion: 1,
-        assets: [],
-        slides: [
-          { id: "first", title: "First slide", text: slideToken, alt: [] },
-        ],
-      });
-      const { id } = sc<{ id: string }>(
-        await tool(client, "publish_artifact", {
-          title: "MCP Slides",
-          format: "slides",
-          entry: "deck.html",
-          files: {
-            "deck.html": "<html><h1>First slide</h1></html>",
-            "slides.json": slides,
-          },
+      }),
+    );
+    await runIndex(id);
+    expect(
+      sc(
+        await tool(client, "get_artifact", {
+          id,
+          path: "slides.json",
+          version: 1,
         }),
-      );
-      await runIndex(id);
-      expect(
-        sc(
-          await tool(client, "get_artifact", {
-            id,
-            path: "slides.json",
-            version: 1,
-          }),
-        ),
-      ).toMatchObject({
-        artifact: { id, format: "slides" },
-        version: { version: 1, format: "slides", entry: "deck.html" },
-        content: slides,
-      });
-      expect(
-        sc(
-          await tool(client, "list_artifacts", {
-            format: "slides",
-            scope: "mine",
-          }),
-        ),
-      ).toMatchObject({
-        items: expect.arrayContaining([
-          expect.objectContaining({ id, format: "slides" }),
-        ]),
-      });
-      expect(
-        sc(await tool(client, "search_artifacts", { q: slideToken })),
-      ).toMatchObject({
-        items: expect.arrayContaining([
-          expect.objectContaining({ id, format: "slides" }),
-        ]),
-      });
-
-      // Flag off: unfiltered list/search must not return slide-only matches or slides format.
-      env.FLAG_OVERRIDES = "slides.enabled=false";
-      const offSearch = sc<{ items: { id: string }[] }>(
-        await tool(client, "search_artifacts", { q: slideToken }),
-      );
-      expect(offSearch.items.some((item) => item.id === id)).toBe(false);
-      const offList = sc<{ items: { id: string }[] }>(
-        await tool(client, "list_artifacts", { scope: "mine" }),
-      );
-      expect(offList.items.some((item) => item.id === id)).toBe(false);
-      const offListQ = sc<{ items: { id: string }[] }>(
-        await tool(client, "list_artifacts", { scope: "mine", q: slideToken }),
-      );
-      expect(offListQ.items.some((item) => item.id === id)).toBe(false);
-      expect(
-        (
-          await tool(client, "search_artifacts", {
-            q: slideToken,
-            format: "slides",
-          })
-        ).isError,
-      ).toBe(true);
-      expect(
-        (
-          await tool(client, "list_artifacts", {
-            format: "slides",
-            scope: "mine",
-          })
-        ).isError,
-      ).toBe(true);
-    } finally {
-      env.FLAG_OVERRIDES = prevFlags;
-    }
+      ),
+    ).toMatchObject({
+      artifact: { id, format: "slides" },
+      version: { version: 1, format: "slides", entry: "deck.html" },
+      content: slides,
+    });
+    expect(
+      sc(
+        await tool(client, "list_artifacts", {
+          format: "slides",
+          scope: "mine",
+        }),
+      ),
+    ).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id, format: "slides" }),
+      ]),
+    });
+    expect(
+      sc(await tool(client, "search_artifacts", { q: slideToken })),
+    ).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id, format: "slides" }),
+      ]),
+    });
   });
 
   it("a 3-file HTML artifact → list_versions has 1 version with 3 files", async () => {
@@ -1483,7 +1428,7 @@ describe("MCP tool annotations (#4216)", () => {
         GITHUB_APP_ID: "123",
         GITHUB_APP_PRIVATE_KEY: "fixture",
         FLAG_OVERRIDES:
-          "memory.enabled=1,artifacts.esigning=1,artifacts.streams=1,slides.enabled=1,mcp.instance_config=1,design.enabled=1,artifacts.react_runtime=1,artifacts.attachments=1,folders.bulk_mcp_move=1",
+          "memory.enabled=1,artifacts.esigning=1,artifacts.streams=1,mcp.instance_config=1,design.enabled=1,artifacts.react_runtime=1,folders.bulk_mcp_move=1",
       }),
     });
     const { tools } = await c.listTools();

@@ -74,6 +74,7 @@ for (const w of [1280, 390]) {
       await expect(decidedWin).toHaveCSS("border-top-color", greenBorder);
       await expect(decidedWin).toHaveCSS("background-color", greenFill);
       await weigh.getByRole("button", { name: /two columns/ }).click();
+      await weigh.getByRole("button", { name: "Send now" }).click();
       const line = weigh.locator("[data-ask-answer]");
       await expect(line).toHaveText(
         "Your view is in. Maya Chen decides.Change",

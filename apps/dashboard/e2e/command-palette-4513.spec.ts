@@ -14,8 +14,7 @@ test.beforeEach(async ({ page }) => {
 const LANDING = "Cd5fGhJkLm6nPqRs";
 const ON = "flags=app.command_palette";
 // Every + New gate open, so Quick actions match the DoR (docs on needs ?mock=newdoc).
-const FULL =
-  "mock=newdoc&flags=app.command_palette,slides.enabled,design.enabled";
+const FULL = "mock=newdoc&flags=app.command_palette,design.enabled";
 const OFF = "flags=app.command_palette=false";
 const SHOTS = process.env.OA_4513_SHOTS_DIR;
 
@@ -159,7 +158,7 @@ test.describe("app.command_palette ON", () => {
     );
   });
 
-  test("Quick actions follow the + New gates: all four with every flag on, none of them without", async ({
+  test("Quick actions follow the + New gates: all four with every flag on, only retired Slides without", async ({
     page,
   }) => {
     await page.goto(`/?${FULL}`);
@@ -172,7 +171,10 @@ test.describe("app.command_palette ON", () => {
     await page.goto(`/?${ON}`);
     await openPalette(page);
     await expect(
-      palette(page).getByRole("option", { name: /^New (Doc|Slides|Design)/ }),
+      palette(page).getByRole("option", { name: /^New Slides/ }),
+    ).toBeVisible();
+    await expect(
+      palette(page).getByRole("option", { name: /^New (Doc|Design)/ }),
     ).toHaveCount(0);
   });
 

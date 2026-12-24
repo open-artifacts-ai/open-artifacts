@@ -3837,20 +3837,14 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
     });
 
   describe("Unsend (#4672)", () => {
-    const unsend = (
-      id: string,
-      t: Thread,
-      user = owner,
-      at?: string,
-      enabled = true,
-    ) =>
+    const unsend = (id: string, t: Thread, user = owner, at?: string) =>
       baseApi(
         app,
         R.commentAnswer(id, t.id, t.comments[0]!.id) +
           (at ? "?at=" + encodeURIComponent(at) : ""),
         user.cookie,
         { method: "DELETE" },
-        { ...E, FLAG_OVERRIDES: "asks.undo_send=" + enabled },
+        E,
       );
     const indexed = (id: string, cid: string, u: U) =>
       E.DB.prepare(
@@ -3865,7 +3859,6 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
       await answer(s.id, t.id, cid, viewer, "compact");
       await answer(s.id, t.id, cid, owner, "wide");
       await ack(s.id, cid, sentNotices()[0]?.notice.target);
-      expect((await unsend(s.id, t, owner, undefined, false)).status).toBe(404);
       expect((await unsend(s.id, t, editor)).status).toBe(403);
       expect((await unsend(s.id, t, owner, "stale")).status).toBe(409);
       bus.clear();

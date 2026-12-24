@@ -38,7 +38,7 @@ export async function sharingEnabled(
     env,
     user ?? flagUserOf({ kind: "anonymous" }),
     ctx,
-    { allowStale: false },
+    { allowStale: false, only: [CROSS_INSTANCE_SHARING_FLAG] },
   );
   if (!flags[CROSS_INSTANCE_SHARING_FLAG]) return false;
   const plan = await readPlan(env);

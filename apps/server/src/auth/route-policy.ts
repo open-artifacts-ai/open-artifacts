@@ -155,6 +155,7 @@ export async function enforce(
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_BYOK_FLAG) &&
         !reqFlags.includes(HOSTED_AI_FLAG),
+      only: reqFlags,
     });
     for (const flagKey of reqFlags) {
       if (flags[flagKey] !== true) {
@@ -316,6 +317,7 @@ export const enforcePolicy = (
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_BYOK_FLAG) &&
           !reqFlags.includes(HOSTED_AI_FLAG),
+        only: reqFlags,
       });
       for (const flagKey of reqFlags) {
         if (flags[flagKey] !== true) throw notFound();

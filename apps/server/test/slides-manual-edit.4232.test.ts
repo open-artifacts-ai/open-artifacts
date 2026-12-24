@@ -19,28 +19,16 @@ import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 
-const BOTH_OFF_ENV: Env = {
+const MANUAL_OFF_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: "slides.enabled=false,slides.manual_edit=false",
+  FLAG_OVERRIDES: `${SLIDES_MANUAL_EDIT_FLAG}=false`,
 } as Env;
 
-const SLIDES_ONLY_ENV: Env = {
+const MANUAL_ON_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: "slides.enabled=true,slides.manual_edit=false",
-} as Env;
-
-const MANUAL_ONLY_ENV: Env = {
-  ...(env as object),
-  ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `slides.enabled=false,${SLIDES_MANUAL_EDIT_FLAG}=true`,
-} as Env;
-
-const BOTH_ON_ENV: Env = {
-  ...(env as object),
-  ENVIRONMENT: "dev",
-  FLAG_OVERRIDES: `slides.enabled=true,${SLIDES_MANUAL_EDIT_FLAG}=true`,
+  FLAG_OVERRIDES: `${SLIDES_MANUAL_EDIT_FLAG}=true`,
 } as Env;
 
 function sendReq(
@@ -141,11 +129,11 @@ describe("manual slides edit API (#4232 slice 1)", () => {
       email: `smed-stranger-${tag}@x.com`,
     };
 
-    const ownerMember = await getUser(BOTH_ON_ENV, owner.userId);
+    const ownerMember = await getUser(MANUAL_ON_ENV, owner.userId);
     if (!ownerMember) throw new Error("owner missing");
 
     const pat = await createPat(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       owner.userId,
       `slides-edit-pat-${tag}`,
       "full",
@@ -153,7 +141,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     ownerPat = pat.token;
 
     const slidePub = await publish(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       ownerMember,
       {
         title: "Color Deck",
@@ -175,21 +163,21 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     );
     slideArtifactId = slidePub.id;
 
-    await putShare(BOTH_ON_ENV, ownerMember, slideArtifactId, {
+    await putShare(MANUAL_ON_ENV, ownerMember, slideArtifactId, {
       email: editor.email,
       role: "editor",
     });
-    await putShare(BOTH_ON_ENV, ownerMember, slideArtifactId, {
+    await putShare(MANUAL_ON_ENV, ownerMember, slideArtifactId, {
       email: commenter.email,
       role: "commenter",
     });
-    await putShare(BOTH_ON_ENV, ownerMember, slideArtifactId, {
+    await putShare(MANUAL_ON_ENV, ownerMember, slideArtifactId, {
       email: viewer.email,
       role: "viewer",
     });
 
     const htmlPub = await publish(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       ownerMember,
       {
         title: "Plain HTML Page",
@@ -203,7 +191,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     htmlArtifactId = htmlPub.id;
   });
 
-  it("fails closed with 404 when slides.manual_edit or slides.enabled is off (signed-in AND signed-out)", async () => {
+  it("fails closed with 404 when slides.manual_edit is off (signed-in AND signed-out)", async () => {
     const body = {
       editSessionId: `sle-off-${tag}`,
       expectedVersion: 1,
@@ -211,29 +199,13 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     };
 
     for (const auth of [owner.cookie, null] as const) {
-      const r1 = await sendReq(
-        BOTH_OFF_ENV,
+      const res = await sendReq(
+        MANUAL_OFF_ENV,
         R.slidesEdit(slideArtifactId),
         auth,
         { method: "POST", body },
       );
-      expect(r1.status).toBe(404);
-
-      const r2 = await sendReq(
-        SLIDES_ONLY_ENV,
-        R.slidesEdit(slideArtifactId),
-        auth,
-        { method: "POST", body },
-      );
-      expect(r2.status).toBe(404);
-
-      const r3 = await sendReq(
-        MANUAL_ONLY_ENV,
-        R.slidesEdit(slideArtifactId),
-        auth,
-        { method: "POST", body },
-      );
-      expect(r3.status).toBe(404);
+      expect(res.status).toBe(404);
     }
   });
 
@@ -245,7 +217,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     };
 
     const anonRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       null,
       { method: "POST", body },
@@ -253,7 +225,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     expect(anonRes.status).toBe(401);
 
     const strangerRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       stranger.cookie,
       { method: "POST", body },
@@ -261,7 +233,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     expect(strangerRes.status).toBe(404);
 
     const viewerRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       viewer.cookie,
       { method: "POST", body },
@@ -269,7 +241,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     expect(viewerRes.status).toBe(403);
 
     const commenterRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       commenter.cookie,
       { method: "POST", body },
@@ -277,7 +249,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     expect(commenterRes.status).toBe(403);
 
     const patRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       ownerPat,
       { method: "POST", body },
@@ -287,7 +259,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     expect(patErr.error?.code).toBe("human_session_required");
 
     const htmlRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(htmlArtifactId),
       owner.cookie,
       { method: "POST", body },
@@ -313,7 +285,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // 1. First save allocates v2 and keeps untouched assets/logo.png + existing notes.
     const r1 = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       owner.cookie,
       {
@@ -342,7 +314,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // Verify untouched binary asset is still downloadable on v2.
     const assetRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.versionFile(slideArtifactId, 2, "assets/logo.png"),
       owner.cookie,
     );
@@ -350,7 +322,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // 2. Subsequent Speaker Notes edit in same session coalesces onto v2.
     const r2 = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       owner.cookie,
       {
@@ -376,7 +348,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // Verify Presenter Console endpoint reads the exact updated editor-only notes.
     const notesRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.presenterNotes(slideArtifactId, 2),
       editor.cookie,
     );
@@ -390,7 +362,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // Viewer still cannot read editor-only presenter notes.
     const viewerNotesRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.presenterNotes(slideArtifactId, 2),
       viewer.cookie,
     );
@@ -398,7 +370,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // 3. Rejects presenterNotes referencing a nonexistent slide ID.
     const badNoteRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       owner.cookie,
       {
@@ -414,7 +386,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // 4. Stale expectedVersion returns 409 version_conflict with currentVersion.
     const conflictRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       editor.cookie,
       {
@@ -435,7 +407,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // 5. Omitting presenterNotes on a subsequent bundle edit preserves existing notes (never wipes to {}).
     const preserveRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       owner.cookie,
       {
@@ -470,7 +442,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
       canonicalPresenterNotesJson(preserved.presenterNotes),
     );
     const coalesceNotesRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       owner.cookie,
       {
@@ -497,7 +469,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     // Second editor loaded v2 before Owner's coalesced notes edit: same version (2) and same
     // deck.html contentHash, but stale expectedNotesHash -> MUST return 409!
     const staleNotesHashRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       editor.cookie,
       {
@@ -516,7 +488,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     // 7. Editor saves a new notes-only version (v2 -> v3); Owner's stale expectedVersion: 2
     // with the unchanged deck.html contentHash MUST return 409 (never bypass 409!).
     const editorNotesRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       editor.cookie,
       {
@@ -535,7 +507,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     expect(editorV3.contentHash).toBe(preserved.contentHash);
 
     const staleOwnerNotesRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.slidesEdit(slideArtifactId),
       owner.cookie,
       {
@@ -557,7 +529,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // 8. Slide-ID + element-ID anchored comment persists stable slideId & elementId in anchor.
     const commentRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.comments(slideArtifactId),
       owner.cookie,
       {
@@ -580,7 +552,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // Reject invalid elementId in note anchor (400 invalid_anchor).
     const badAnchorRes = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.comments(slideArtifactId),
       owner.cookie,
       {
@@ -611,7 +583,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // A commenter suggests: 201 and the anchor round-trips intact.
     const posted = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.comments(slideArtifactId),
       commenter.cookie,
       {
@@ -628,7 +600,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // The commenter can withdraw (resolve) it; the owner can reopen and resolve.
     const withdraw = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.commentThread(slideArtifactId, thread.id),
       commenter.cookie,
       { method: "PATCH", body: { status: "resolved" } },
@@ -637,7 +609,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // A viewer cannot suggest.
     const asViewer = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.comments(slideArtifactId),
       viewer.cookie,
       {
@@ -649,7 +621,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // Not a slides page: 400 invalid_anchor.
     const onHtml = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.comments(htmlArtifactId),
       owner.cookie,
       {
@@ -668,7 +640,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
       { ...anchor, suggestionId: undefined },
     ]) {
       const res = await sendReq(
-        BOTH_ON_ENV,
+        MANUAL_ON_ENV,
         R.comments(slideArtifactId),
         owner.cookie,
         { method: "POST", body: { anchor: partial, body: "Incomplete" } },
@@ -678,7 +650,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
 
     // A raw-HTML payload is refused by the schema.
     const htmlPayload = await sendReq(
-      BOTH_ON_ENV,
+      MANUAL_ON_ENV,
       R.comments(slideArtifactId),
       owner.cookie,
       {

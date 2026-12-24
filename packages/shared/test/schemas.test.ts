@@ -409,7 +409,7 @@ describe("fix round 3", () => {
       needsDisplayName: true,
       flags: {
         "agents.consolidated_view": false,
-        "slides.enabled": false,
+        "slides.manual_edit": false,
         "auth.readonly_tokens": false,
         "artifacts.streams": false,
         "artifacts.slug_urls": false,
@@ -438,18 +438,16 @@ describe("fix round 3", () => {
     expect(m.MeSchema.safeParse(me).success).toBe(true);
     (inst.update as Record<string, unknown>).breaking = null;
     expect(m.MeSchema.safeParse(me).success).toBe(true);
-    // slides.enabled omitted by previous server during deploy skew → defaults to false.
-    const { "slides.enabled": _omitted, ...olderFlags } = me.flags;
+    // slides.manual_edit omitted by previous server during deploy skew → defaults to false.
+    const { "slides.manual_edit": _omitted, ...olderFlags } = me.flags;
     const parsedSkew = m.MeSchema.safeParse({ ...me, flags: olderFlags });
     expect(parsedSkew.success).toBe(true);
     if (parsedSkew.success) {
-      expect(parsedSkew.data.flags["slides.enabled"]).toBe(false);
       expect(parsedSkew.data.flags["slides.manual_edit"]).toBe(false);
       expect(parsedSkew.data.flags["analytics.mcp_tracking"]).toBe(false);
       expect(parsedSkew.data.flags["desktop.app"]).toBe(false);
       expect(parsedSkew.data.flags["desktop.local_sync"]).toBe(false);
       expect(parsedSkew.data.flags["library.pins"]).toBe(false);
-      expect(parsedSkew.data.flags["artifacts.attachments"]).toBe(false);
     }
   });
 });

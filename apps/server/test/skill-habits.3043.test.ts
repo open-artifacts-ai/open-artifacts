@@ -186,7 +186,7 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
 });
 
 // Match the staging host and flag profiles in the core skill budget test.
-const formats = "docs.enabled,slides.enabled";
+const formats = "docs.enabled";
 const parentAskRule =
   "Ephemeral subagents never post Asks. The linked parent session posts them so answers route back.";
 it.each([

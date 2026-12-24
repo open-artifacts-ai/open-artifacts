@@ -603,7 +603,6 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const { ask } = card;
   const design = useFlag("design.enabled");
   const signing = useFlag("artifacts.esigning");
-  const attachments = useFlag("artifacts.attachments");
   const review =
     card.kind === "assistant_access" && reads
       ? card.accessReview
@@ -611,7 +610,7 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
         ? card.trashReview
         : card.kind === "assistant_signature" && reads && signing
           ? card.signatureReview
-          : card.kind === "assistant_attachment" && reads && attachments
+          : card.kind === "assistant_attachment" && reads
             ? card.attachmentReview
             : card.kind === "assistant_ask_change" && reads
               ? card.askReview

@@ -9,7 +9,7 @@ import { expect, type Page, test } from "@playwright/test";
 const ID = "Cd5fGhJkLm6nPqRs";
 const FLAGS = {
   "flag on (viewer.top_nav_v2)": "viewer.top_nav_v2",
-  "flag off (TitleBar)": "artifacts.inline_edit=false",
+  "flag off (TitleBar)": "viewer.top_nav_v2=false",
 } as const;
 
 const trap = (page: Page, y: number) =>

@@ -8,7 +8,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../../api/queries";
-import { useFlag } from "../../api/useFlag";
+import { useKnownViewer } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
 import { sharedRoots, useCan, useHosted } from "../../auth/permissions";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
@@ -49,7 +49,7 @@ export function Details({
   const targets = useMoveTargets(artifact);
   const canMove = hasSharedRoots && can.move && targets.length > 0;
   const [moving, setMoving] = useState(false);
-  const slidesOn = useFlag("slides.enabled");
+  const knownViewer = useKnownViewer();
   const info = useVersionInfo(id, version).data;
   const format =
     info?.format ??
@@ -170,7 +170,9 @@ export function Details({
       )}
       <dl className="oa-dl">
         <dt>Format</dt>
-        <dd>{format === "slides" ? (slidesOn ? "Slides" : "html") : format}</dd>
+        <dd>
+          {format === "slides" ? (knownViewer ? "Slides" : "html") : format}
+        </dd>
         {flat ? (
           <>
             {(artifact.folder || artifact.folderBreadcrumb?.length) && (

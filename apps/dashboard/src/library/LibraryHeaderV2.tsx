@@ -284,20 +284,14 @@ type ActiveChip = {
 };
 
 export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
-  const slidesOn = useFlag("slides.enabled");
   const designOn = useFlag("design.enabled");
   const isPhone = useIsPhoneViewport();
   const [filterOpen, setFilterOpen] = useState(false);
   const [agentQuery, setAgentQuery] = useState("");
 
   const formats = useMemo(
-    () =>
-      FORMAT_OPTIONS.filter(
-        (f) =>
-          (f.value !== "slides" || slidesOn) &&
-          (f.value !== "design" || designOn),
-      ),
-    [slidesOn, designOn],
+    () => FORMAT_OPTIONS.filter((f) => f.value !== "design" || designOn),
+    [designOn],
   );
   const visOptions = useMemo(
     () => VISIBILITY_OPTIONS.filter((v) => v.value !== "team" || p.multiMember),

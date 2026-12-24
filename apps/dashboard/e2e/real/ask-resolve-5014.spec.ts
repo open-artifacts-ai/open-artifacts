@@ -65,7 +65,7 @@ async function openAsk(
     commentId: string;
   };
 
-  await trayFlag(page, true, undo);
+  await trayFlag(page, true);
   const start = Date.now();
   if (undo) await page.clock.install({ time: new Date(start) });
   const inlinePhone = phone && surface === "inline";
@@ -137,44 +137,36 @@ async function openAsk(
 }
 
 for (const surface of surfaces) {
-  for (const undo of [true, false]) {
-    test(`#5014 #5015 ${surface} saves the pick before resolving its thread (Undo ${undo ? "on" : "off"})`, async ({
-      page,
-      member,
-    }) => {
-      const { thread, choice, resolve, answerPath, writes, checkSaved } =
-        await openAsk(page, member, surface, { undo });
-      // Resolve must flush a frozen countdown or wait for a POST already
-      // in flight. Either way, keep the real POST on hold until we check.
-      const release = await holdWrite(page, answerPath);
-      try {
-        await choice.click();
-        const cancel = page.getByRole("button", { name: "Undo send" });
-        if (undo) {
-          await expect(cancel).toBeVisible();
-          expect(writes).toEqual([]);
-        } else {
-          await expect.poll(() => writes).toEqual(["POST"]);
-          await expect(cancel).toHaveCount(0);
-        }
-        await resolve.click();
-        await expect.poll(() => writes.length).toBeGreaterThan(0);
-        expect(writes).toEqual(["POST"]);
-        if (undo) await page.clock.resume();
-        await expect(resolve).toBeDisabled();
-        expect(writes).toEqual(["POST"]);
-      } finally {
-        release();
-      }
-      await expect
-        .poll(() => writes)
-        .toEqual(["POST", "answer 200", "PATCH", "resolve 200"]);
-      await expect(thread).toBeHidden();
-      await checkSaved("resolved");
-      if (surface === "Inbox")
-        await expect(page.locator("[data-inbox-tray]")).toBeVisible();
-    });
-  }
+  test(`#5014 #5015 ${surface} saves the pick before resolving its thread`, async ({
+    page,
+    member,
+  }) => {
+    const { thread, choice, resolve, answerPath, writes, checkSaved } =
+      await openAsk(page, member, surface, { undo: true });
+    // Resolve must flush a frozen countdown and wait for the real POST.
+    const release = await holdWrite(page, answerPath);
+    try {
+      await choice.click();
+      const cancel = page.getByRole("button", { name: "Undo send" });
+      await expect(cancel).toBeVisible();
+      expect(writes).toEqual([]);
+      await resolve.click();
+      await expect.poll(() => writes.length).toBeGreaterThan(0);
+      expect(writes).toEqual(["POST"]);
+      await page.clock.resume();
+      await expect(resolve).toBeDisabled();
+      expect(writes).toEqual(["POST"]);
+    } finally {
+      release();
+    }
+    await expect
+      .poll(() => writes)
+      .toEqual(["POST", "answer 200", "PATCH", "resolve 200"]);
+    await expect(thread).toBeHidden();
+    await checkSaved("resolved");
+    if (surface === "Inbox")
+      await expect(page.locator("[data-inbox-tray]")).toBeVisible();
+  });
 
   test(`#5014 ${surface} shows the Resolve error and retry in the phone sheet`, async ({
     page,
@@ -237,11 +229,13 @@ test("#5015 a refused immediate pick stops Resolve and shows the full error on t
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const { thread, choice, resolve, answerPath, writes, checkSaved } =
-    await openAsk(page, member, "Comments", { undo: false, phone: true });
+    await openAsk(page, member, "Comments", { undo: true, phone: true });
   const refuse = await holdWrite(page, answerPath, 409);
   try {
     await choice.click();
+    await page.getByRole("button", { name: "Send now" }).click();
     await expect.poll(() => writes).toEqual(["POST"]);
+    await page.clock.resume();
     await resolve.click();
     await expect(resolve).toBeDisabled();
   } finally {

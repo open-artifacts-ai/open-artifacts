@@ -312,7 +312,6 @@ export function Share({
   permissions?: PermissionRequestsUi;
 }) {
   const panelV2 = useFlag("share.panel_v2");
-  const attachmentsOn = useFlag("artifacts.attachments");
   const inner = panelV2 ? (
     <ShareV2
       compact={compact}
@@ -330,7 +329,7 @@ export function Share({
   );
   return (
     <>
-      {attachmentsOn && <ShareInheritanceNotice artifact={artifact} />}
+      <ShareInheritanceNotice artifact={artifact} />
       {inner}
     </>
   );

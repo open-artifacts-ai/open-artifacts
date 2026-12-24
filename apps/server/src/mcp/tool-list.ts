@@ -1,6 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
-  ARTIFACT_ATTACHMENTS_FLAG,
   BULK_MCP_MOVE_FLAG,
   ESIGNING_FLAG,
   MEMORY_FLAG,
@@ -24,8 +23,6 @@ export const FLAG_LISTED_TOOLS: Readonly<
   design_apply: "design.enabled",
   design_undo: "design.enabled",
   append_upload_chunk: REACT_RUNTIME_FLAG,
-  attach_artifact: ARTIFACT_ATTACHMENTS_FLAG,
-  detach_artifact: ARTIFACT_ATTACHMENTS_FLAG,
   request_signatures: ESIGNING_FLAG,
   signing_status: ESIGNING_FLAG,
   withdraw_signature_request: ESIGNING_FLAG,

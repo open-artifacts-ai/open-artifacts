@@ -17,9 +17,7 @@ const ALL_ON = [
   "design.enabled",
   "design.html_artboards",
   "docs.enabled",
-  "slides.enabled",
   "artifacts.react_runtime",
-  "artifacts.attachments",
   "artifacts.esigning",
   "artifacts.streams",
   "folders.bulk_mcp_move",
@@ -219,9 +217,9 @@ describe("flag-off tools (#5661)", () => {
         /not enabled/i,
       ],
       [
-        "detach_artifact",
-        { parentId: newId(), artifactId: newId() },
-        /artifacts\.attachments is disabled/,
+        "append_upload_chunk",
+        { uploadId: newId(), index: 0, data: "aGk=" },
+        /disabled|not enabled/i,
       ],
     ] as const) {
       const r = await tool(c, name, args);

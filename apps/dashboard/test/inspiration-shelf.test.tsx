@@ -687,30 +687,6 @@ describe("InspirationShelf (#4424)", () => {
       },
     );
 
-    it("keeps the deck usable as HTML when native Slides are disabled", async () => {
-      serveEmpty(flagOn({ "slides.enabled": false }));
-      const posts = calls("POST");
-      mount("/");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Founder / Ops" }),
-      );
-      const card = within(screen.getByTestId("example-card-qbr"));
-      expect(card.getByText("HTML Slides (6)")).toBeInTheDocument();
-      expect(card.getByText("Slide 2 / 6")).toBeInTheDocument();
-      fireEvent.click(card.getByRole("button", { name: "Copy to Library" }));
-      await waitFor(() =>
-        expect(
-          posts.find((p) => p.path === "/api/v1/artifacts")?.body,
-        ).toMatchObject({
-          format: "html",
-          files: {
-            "index.html": expect.stringContaining('data-slide-id="slide-6"'),
-            "example.js": expect.any(String),
-          },
-        }),
-      );
-    });
-
     it("clicking Copy to Library posts to artifacts", async () => {
       serveEmpty(flagOn());
       const posted = calls("POST");

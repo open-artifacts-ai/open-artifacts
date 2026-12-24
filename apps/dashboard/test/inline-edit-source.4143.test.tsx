@@ -1,6 +1,6 @@
 // #4143 Slice 4: Edit Source Escape Hatch (lazy CodeMirror 6 + multi-file bundle switcher
 // + sniff.ts UTF-8/binary validation + two-origin sandboxed preview + expectedVersion conflict).
-import { INLINE_EDIT_FLAG, type InlineEditSourceInput, R } from "@oa/shared";
+import { type InlineEditSourceInput, R } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -29,12 +29,8 @@ const LANDING = (() => {
   return found;
 })();
 
-function withInlineEditFlag(on: boolean) {
-  server.use(
-    ...createHandlers({
-      flags: { [INLINE_EDIT_FLAG]: on },
-    }),
-  );
+function withInlineEditFlag(_on: boolean) {
+  server.use(...createHandlers());
 }
 
 afterEach(() => {
@@ -178,19 +174,7 @@ describe("InlineEditBanner Edit Source toggle (#4143 Slice 4)", () => {
 });
 
 describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
-  it("renders zero Edit Source UI when artifacts.inline_edit is OFF", async () => {
-    withInlineEditFlag(false);
-    mount(`/a/${LANDING.id}`);
-    await screen.findByRole(
-      "heading",
-      { name: LANDING.title },
-      { timeout: FIRST_LOAD_MS },
-    );
-    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
-    expect(document.querySelector("[data-edit-source-pane]")).toBeNull();
-  });
-
-  it("hides Pen & Edit Source for Viewers even when flag is ON", async () => {
+  it("hides Pen & Edit Source for Viewers", async () => {
     server.use(
       http.get(`*${R.artifact(LANDING.id)}`, () =>
         HttpResponse.json({
@@ -208,7 +192,7 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
           },
         }),
       ),
-      ...createHandlers({ flags: { [INLINE_EDIT_FLAG]: true } }),
+      ...createHandlers(),
     );
     mount(`/a/${LANDING.id}`);
     await screen.findByRole(
@@ -279,7 +263,7 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
           });
         },
       ),
-      ...createHandlers({ flags: { [INLINE_EDIT_FLAG]: true } }),
+      ...createHandlers(),
     );
 
     mount(`/a/${codeId}`);
@@ -427,7 +411,7 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
           { status: 201 },
         );
       }),
-      ...createHandlers({ flags: { [INLINE_EDIT_FLAG]: true } }),
+      ...createHandlers(),
     );
 
     mount(`/a/${bundleId}`);

@@ -1,9 +1,4 @@
-import {
-  HOSTED_AI_FLAG,
-  LABS_EARLY_ACCESS_FLAG,
-  type Role,
-  SETTINGS_DIRECTORY_FLAG,
-} from "@oa/shared";
+import { HOSTED_AI_FLAG, type Role, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { FlaskConical } from "lucide-react";
 import { type ReactNode, useContext, useEffect } from "react";
@@ -50,7 +45,7 @@ const TABS: {
   usage?: true;
   /** #2619: self-hosted instances only (hidden when hosted). */
   selfHosted?: true;
-  /** #4308: only while labs.early_access is on; drawn with the lab icon. */
+  /** #4308: Experimental; drawn with the lab icon. */
   labs?: true;
 }[] = [
   {
@@ -171,7 +166,6 @@ export function SettingsLayout({
   // top-level Agents page, so its Settings tab goes away when the flag is on.
   const agentsConsolidated = useFlag("agents.consolidated_view");
   const preferences = usePreferencesAvailable();
-  const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
   const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
   const connectorsOn = useFlag("ai.connectors");
   const hostedAiOn = useFlag(HOSTED_AI_FLAG);
@@ -200,7 +194,6 @@ export function SettingsLayout({
       (!t.login || login) &&
       (!t.usage || !hasFeature(me, "usage_off")) &&
       (!t.selfHosted || !me?.instance.hosted) &&
-      (!t.labs || labs) &&
       (t.to !== "/settings/connections" || !noAgents),
   );
   const personal = (path: string) =>

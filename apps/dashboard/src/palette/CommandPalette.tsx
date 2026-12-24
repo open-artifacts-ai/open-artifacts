@@ -246,8 +246,6 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const [active, setActive] = useState(0);
 
   const guest = me.user.role === "guest";
-  const persistTheme = useFlag("settings.theme_picker");
-  const slidesEnabled = useFlag("slides.enabled");
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
   const access: PaletteAccess = {
@@ -258,7 +256,6 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     docs: create.docs,
     // Guests never see internal folders.
     foldersEnabled: !guest,
-    slidesEnabled,
     designEnabled,
     memoryEnabled,
   };
@@ -396,7 +393,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         newDesign: create.newDesign,
         newFolder: create.newFolder,
         upload: create.upload,
-        toggleTheme: () => toggleTheme(persistTheme),
+        toggleTheme,
       }),
     });
   })();

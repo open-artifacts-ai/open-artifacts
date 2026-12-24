@@ -1,0 +1,23 @@
+{
+  "compatibility": "compatible",
+  "tests": "All 6 flags are globally ON in Quonfig dev/staging/prod (due 2026-12-21); retiring keeps 100% of ON behavior and preserves /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Covered by shared, server, dashboard, and setup tunables tests.",
+  "changes": [
+    "remove runtimeFlags artifacts.attachments",
+    "remove runtimeFlags artifacts.inline_edit",
+    "remove runtimeFlags asks.undo_send",
+    "remove runtimeFlags labs.early_access",
+    "remove runtimeFlags settings.theme_picker",
+    "remove runtimeFlags slides.enabled",
+    "change routes DELETE /api/v1/artifacts/:id/attachments/:attachedId",
+    "change routes GET /api/v1/artifacts/:id/attachments",
+    "change routes GET /api/v1/artifacts/:id/inline-edit/ws",
+    "change routes GET /api/v1/settings/early-access",
+    "change routes PATCH /api/v1/settings/early-access",
+    "change routes POST /api/v1/artifacts/:id/attachments",
+    "change routes POST /api/v1/artifacts/:id/inline-edit",
+    "change routes POST /api/v1/artifacts/:id/inline-edit/source",
+    "change routes POST /api/v1/artifacts/:id/slides/edit",
+    "change tools attach_artifact",
+    "change tools detach_artifact"
+  ]
+}

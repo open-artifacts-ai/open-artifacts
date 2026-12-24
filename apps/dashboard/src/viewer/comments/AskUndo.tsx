@@ -8,7 +8,6 @@ import {
   useState,
 } from "react";
 import { PendingAnswer, type useAnswerAsk } from "../../api/comments";
-import { useFlag } from "../../api/useFlag";
 import { isSendingAsk, myPickOf } from "./askState";
 import "./askUndo.css";
 
@@ -21,7 +20,6 @@ export function useAskUndo(
   answer: ReturnType<typeof useAnswerAsk>,
   editing = false,
 ) {
-  const enabled = useFlag("asks.undo_send");
   const stage = useContext(PendingAnswer);
   const router = useRouter({ warn: false });
   const [draft, setDraft] = useState<{ id: string; seconds: number }>();
@@ -32,7 +30,6 @@ export function useAskUndo(
   const risky = ask?.confirm || ask?.options.some((o) => o.action);
   const pick = weighing && ask ? myPickOf(ask) : ask?.answer;
   const eligible =
-    enabled &&
     ask &&
     !immediate &&
     !risky &&
@@ -86,7 +83,7 @@ export function useAskUndo(
 
   const choose = (id: string, commit: () => void, restore: () => void) => {
     answer.flushDraft();
-    if (!enabled || immediate) return commit();
+    if (immediate) return commit();
     answer.reset();
     const cancel = stage?.(comment);
     const deadline = Date.now() + GRACE_MS;
@@ -116,7 +113,7 @@ export function useAskUndo(
   };
   const mutation = answer.variables;
   const retracting = !!mutation?.retractAt && answer.isPending;
-  const sending = enabled && answer.isPending && mutation?.waitForServer;
+  const sending = answer.isPending && mutation?.waitForServer;
   const selected = draft?.id ?? (sending ? mutation?.optionId : undefined);
   const busy = pending || !!sending || retracting;
   const noun = weighing ? "vote" : "answer";
@@ -129,7 +126,7 @@ export function useAskUndo(
     if (Date.now() >= expires) return refresh((n) => n + 1);
     answer.mutate({ thread, comment, retractAt: pick.at });
   };
-  const footer = !enabled ? null : draft ? (
+  const footer = draft ? (
     <div className="ask-undo">
       <div className="snack">
         <div className="count" role="status">
@@ -200,5 +197,5 @@ export function useAskUndo(
       )}
     </div>
   );
-  return { enabled, immediate, choose, selected, busy, footer, canUnsend };
+  return { immediate, choose, selected, busy, footer, canUnsend };
 }

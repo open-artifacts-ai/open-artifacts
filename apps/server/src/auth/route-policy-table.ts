@@ -5,7 +5,6 @@ import {
   AI_MEMBER_CREDITS_FLAG,
   AI_TOOL_SEARCH_FLAG,
   AI_WORKSPACE_READS_FLAG,
-  ARTIFACT_ATTACHMENTS_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -13,8 +12,6 @@ import {
   type ENV_FEATURE_FLAGS,
   FOLDER_PROJECT_LINKS_FLAG,
   HOSTED_AI_FLAG,
-  INLINE_EDIT_FLAG,
-  LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   MEMORY_FLAG,
@@ -503,15 +500,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "DELETE /api/v1/members/:id/restricted": { org: "restricted.member" },
   "PATCH /api/v1/settings": { org: "settings.manage" },
   // #4308: Settings -> Early Access. Owner or admin (403 admins_only for
-  // members and guests); 404 for everyone while labs.early_access is off.
+  // members and guests).
   "GET /api/v1/settings/early-access": {
     org: "settings.manage",
-    runtimeFlag: LABS_EARLY_ACCESS_FLAG,
     refuse: "admins_only",
   },
   "PATCH /api/v1/settings/early-access": {
     org: "settings.manage",
-    runtimeFlag: LABS_EARLY_ACCESS_FLAG,
     refuse: "admins_only",
   },
   "GET /api/v1/artifacts": { user: "list, filtered by listFilterSql" },
@@ -666,20 +661,16 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     user: "the caller's own pin row; interactive browser session (the handler)",
     runtimeFlag: LIBRARY_PINS_FLAG,
   },
-  // #4363 attachments (404 while artifacts.attachments is off). Listing: any
+  // #4363 attachments. Listing: any
   // reader of the page (the handler shows only what each caller may open).
   // Attaching and detaching: edit on the page; attaching also needs read on
   // the attached page (share on an attachment-only one: the handler).
-  [`GET ${ARTS}/attachments`]: art("view", {
-    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
-  }),
+  [`GET ${ARTS}/attachments`]: art("view"),
   [`POST ${ARTS}/attachments`]: art("publish", {
     ...signedIn,
-    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
   }),
   [`DELETE ${ARTS}/attachments/:attachedId`]: art("publish", {
     ...signedIn,
-    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
   }),
   // #5034: the handler additionally requires an interactive, non-embed session,
   // explicit opt-in, an owner-authored current version and a verified recipient.
@@ -782,29 +773,26 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     public:
       "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
   },
-  // #4143: surgical inline text editing (gated behind artifacts.inline_edit).
+  // #4143: surgical inline text editing.
   // Floor is view+signedIn so strangers get 404 (no oracle) while signed-in
   // viewers/commenters/guests get 403 forbidden in authorizeInlineEdit.
   [`POST ${ARTS}/inline-edit`]: art("view", {
     ...signedIn,
-    runtimeFlag: INLINE_EDIT_FLAG,
   }),
   [`POST ${ARTS}/inline-edit/source`]: art("view", {
     ...signedIn,
-    runtimeFlag: INLINE_EDIT_FLAG,
   }),
   [`GET ${ARTS}/inline-edit/ws`]: art("view", {
     ...signedIn,
-    runtimeFlag: INLINE_EDIT_FLAG,
   }),
-  // #4232: manual Slides editing (gated behind slides.enabled + slides.manual_edit).
-  // Both flags are checked before signedIn (401) and authz so signed-out callers
-  // get 404 fail-closed when either flag is off. Floor is view+signedIn so strangers
+  // #4232: manual Slides editing (gated behind slides.manual_edit).
+  // The flag is checked before signedIn (401) and authz so signed-out callers
+  // get 404 fail-closed when it is off. Floor is view+signedIn so strangers
   // get 404 (no oracle) while signed-in viewers/commenters/guests get 403 forbidden
   // in authorizeSlidesEdit.
   [`POST ${ARTS}/slides/edit`]: art("view", {
     ...signedIn,
-    runtimeFlag: ["slides.enabled", SLIDES_MANUAL_EDIT_FLAG],
+    runtimeFlag: SLIDES_MANUAL_EDIT_FLAG,
   }),
   // #5256: real-time Live Presentation control (gated behind slides.live_present).
   // Flag checked before signedIn (401) and authz so disabled installs return 404.
@@ -1500,11 +1488,9 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   // (share on an attachment-only one); off, a clean disabled error.
   attach_artifact: {
     user: "edit on parentId and read on artifactId (the service)",
-    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
   },
   detach_artifact: {
     user: "edit on parentId (the service)",
-    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
   },
   download_pdf: art("view"),
   request_signatures: art("publish", { runtimeFlag: "artifacts.esigning" }),

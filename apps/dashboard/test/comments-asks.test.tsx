@@ -6145,16 +6145,12 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     fireEvent.click(
       await within(c).findByRole("button", { name: "Add to your answer" }),
     );
-    expect(
-      within(c).getByRole("button", { name: "Add to my answer" }),
-    ).toBeDisabled();
+    expect(within(c).getByRole("button", { name: "Send" })).toBeDisabled();
     fireEvent.change(
       within(c).getByRole("textbox", { name: "Add to your answer" }),
       { target: { value: "  Include the archive  " } },
     );
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Add to my answer" }),
-    );
+    fireEvent.click(within(c).getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(sent).toEqual({
         addToAnswer: at,

@@ -354,9 +354,11 @@ export async function noteCommented(
 export async function seedWelcome(env: Env, user: Member): Promise<void> {
   if (isGuestRole(user.role)) return;
   try {
-    const quickStart = (await runtimeFlags(env, user))[
-      ONBOARDING_INSPIRATION_FLAG
-    ];
+    const quickStart = (
+      await runtimeFlags(env, user, undefined, {
+        only: [ONBOARDING_INSPIRATION_FLAG],
+      })
+    )[ONBOARDING_INSPIRATION_FLAG];
     const key = welcomeKey(user.id);
     const seeded = JSON.stringify({ userId: user.id, artifactId: "" });
     const skipped = JSON.stringify({ userId: "", artifactId: "" });

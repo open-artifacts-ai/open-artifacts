@@ -19,7 +19,6 @@ export function libraryAssistantMock(
 ): HttpHandler[] {
   const on = () => flags()["agents.hosted_ai"] === true;
   const byokFlagOn = () => flags()["ai.byok"] === true;
-  const slidesOn = () => flags()["slides.enabled"] === true;
   const preview = (
     format: LibraryDraft["format"],
     title: string,
@@ -51,7 +50,7 @@ export function libraryAssistantMock(
         ? HttpResponse.json({
             available: true,
             docs: true,
-            slides: slidesOn(),
+            slides: true,
             ...(byokFlagOn() ? { byok: getByokSummary?.() ?? null } : {}),
           })
         : fail(404, "not_found"),
@@ -69,7 +68,7 @@ export function libraryAssistantMock(
       if (format || /\b(make|create|write|draft|slides|deck)\b/i.test(prompt)) {
         const wanted =
           format ??
-          (/slides|deck/i.test(prompt) && slidesOn()
+          (/slides|deck/i.test(prompt)
             ? "slides"
             : /html|example/i.test(prompt)
               ? "html"

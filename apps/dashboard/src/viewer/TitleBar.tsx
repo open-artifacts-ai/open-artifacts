@@ -50,7 +50,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
-import { useFlag } from "../api/useFlag";
+import { useFlag, useKnownViewer } from "../api/useFlag";
 import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
@@ -670,12 +670,13 @@ export function TitleBar({
       : v1
         ? { person: v1.createdBy, createdAt: v1.createdAt }
         : { person: artifact.owner, createdAt: artifact.createdAt };
-  const slidesOn = useFlag("slides.enabled");
+  const knownViewer = useKnownViewer();
   const entry = info?.entry;
   const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
-  const iconFormat = rawFormat === "slides" && !slidesOn ? "html" : rawFormat;
+  const iconFormat =
+    rawFormat === "slides" && !knownViewer ? "html" : rawFormat;
   const deleting = useRef(false);
   const deleted = useRef(false);
   // Dropped only once the viewer has unmounted, so nothing refetches the 404.

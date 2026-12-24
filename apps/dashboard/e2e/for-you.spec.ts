@@ -164,6 +164,7 @@ test("mixed, Later and an answered ask at 1280 light", {
   await noSidewaysScroll(page);
   await shot("5-opened-ask");
   await p.getByRole("button", { name: /Yes, ship it/ }).click();
+  await p.getByRole("button", { name: "Send now" }).click();
   await expect(p.getByText("Nothing is waiting on you.")).toBeVisible();
   await expect(
     p.locator('[data-for-you-item="ask:fyAskComment1"]'),

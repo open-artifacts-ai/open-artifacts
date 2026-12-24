@@ -56,7 +56,6 @@ import type { ManifestEntry } from "../services/manifest.js";
 import { outsideAddress, outsideSharingOn } from "../services/outside.js";
 import { noteReferralStep } from "../services/referral-qualify.js";
 import { MAX_SHARES } from "../services/shares.js";
-import { isSlidesEnabled } from "../services/slides.js";
 import { assignArtifactSlug, isSlugUrlsEnabled } from "../services/slugs.js";
 import { requireSpaces } from "../services/spaces.js";
 import { thumbnailType } from "../services/thumbs.js";
@@ -190,8 +189,6 @@ export async function copyPage(
     .first<SrcVersionRow>();
   if (!srcVersion) throw notFound();
   const format = asDoc ? "markdown" : decodeVersionFormat(srcVersion);
-  if (format === "slides" && !(await isSlidesEnabled(env, who, ctx)))
-    throw new ApiError("bad_request", "Slides are disabled on this install.");
   const storage = encodeFormat(format);
 
   // Resolve target space (default: caller's personal space).

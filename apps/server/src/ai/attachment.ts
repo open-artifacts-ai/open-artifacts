@@ -1,6 +1,5 @@
 import {
   ANALYTICS_MCP_TRACKING_FLAG,
-  ARTIFACT_ATTACHMENTS_FLAG,
   AttachArtifactToolInputSchema,
   DetachArtifactToolInputSchema,
   type Member,
@@ -45,7 +44,7 @@ const denied: HostedAiToolOutcome = {
 };
 const changed = { state: "changed" } as const;
 export const attachmentAvailable = (flags: RuntimeFlags) =>
-  restoreAvailable(flags) && flags[ARTIFACT_ATTACHMENTS_FLAG];
+  restoreAvailable(flags);
 // A hosted owner can explicitly clear a label. Omission on an existing
 // link remains a no-op, as on interactive MCP.
 export const attachInput = AttachArtifactToolInputSchema.extend({

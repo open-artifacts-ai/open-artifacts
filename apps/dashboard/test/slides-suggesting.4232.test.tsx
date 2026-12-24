@@ -361,7 +361,6 @@ function setupDeck(opts: {
         ...fixtures.me,
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "slides.enabled": true,
           "comments.permalinks": opts.permalinks ?? false,
           [SLIDES_MANUAL_EDIT_FLAG]: opts.manualEdit ?? true,
         },

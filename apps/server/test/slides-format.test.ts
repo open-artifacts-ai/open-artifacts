@@ -25,14 +25,7 @@ let outsider: string;
 let editor: string;
 const editorEmail = `slides-editor-${tag}@x.com`;
 
-const originalFlags = env.FLAG_OVERRIDES;
-afterAll(() => {
-  env.FLAG_OVERRIDES = originalFlags;
-});
 beforeAll(async () => {
-  env.FLAG_OVERRIDES = [originalFlags, "slides.enabled=true"]
-    .filter(Boolean)
-    .join(",");
   owner = (await login(`slides-${tag}@x.com`, "member")).cookie;
   outsider = (await login(`outsider-${tag}@x.com`, "member")).cookie;
   editor = (await login(editorEmail, "member")).cookie;
@@ -540,53 +533,6 @@ it("keeps the current version and staged slots intact until every upload arrives
   expect(
     await (await api(app, R.versionFile(id, 2, manifestPath), owner)).text(),
   ).toBe(valid.files[manifestPath]);
-});
-
-it("fails closed with Slides off for REST and private notes", async () => {
-  const slideOnlyToken = `slideonly${tag}`;
-  const deck = await publish(R.artifacts, bundle(slideOnlyToken));
-  await indexVersionOrThrow(env, deck.id, 1);
-  const onSearch = (await (
-    await api(app, `${R.search}?q=${slideOnlyToken}`, owner)
-  ).json()) as { items: { id: string; format: string }[] };
-  expect(onSearch.items).toContainEqual(
-    expect.objectContaining({ id: deck.id, format: "slides" }),
-  );
-  const onList = (await (
-    await api(app, `${R.artifacts}?q=${slideOnlyToken}`, owner)
-  ).json()) as { items: { id: string; format: string }[] };
-  expect(onList.items).toContainEqual(
-    expect.objectContaining({ id: deck.id, format: "slides" }),
-  );
-  env.FLAG_OVERRIDES = "slides.enabled=false";
-  try {
-    expect((await post(R.artifacts, bundle("disabled"))).status).toBe(400);
-    expect((await api(app, `${R.artifacts}?format=slides`, owner)).status).toBe(
-      404,
-    );
-    expect(
-      (await api(app, `${R.search}?q=deck&format=slides`, owner)).status,
-    ).toBe(404);
-    expect((await api(app, R.presenterNotes(deck.id, 1), owner)).status).toBe(
-      404,
-    );
-    const offSearch = (await (
-      await api(app, `${R.search}?q=${slideOnlyToken}`, owner)
-    ).json()) as { items: { id: string; format: string }[] };
-    expect(offSearch.items.some((item) => item.id === deck.id)).toBe(false);
-    const offList = (await (await api(app, R.artifacts, owner)).json()) as {
-      items: { id: string; format: string }[];
-    };
-    expect(offList.items.some((item) => item.id === deck.id)).toBe(false);
-    const offListQ = (await (
-      await api(app, `${R.artifacts}?q=${slideOnlyToken}`, owner)
-    ).json()) as { items: { id: string; format: string }[] };
-    expect(offListQ.items.some((item) => item.id === deck.id)).toBe(false);
-  } finally {
-    env.FLAG_OVERRIDES = [originalFlags, "slides.enabled=true"]
-      .filter(Boolean)
-      .join(",");
-  }
 });
 
 it("marks a missing Slides manifest index_failed so the daily sweep does not requeue it", async () => {

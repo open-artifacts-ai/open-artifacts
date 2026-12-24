@@ -438,8 +438,8 @@ export function mountArtifacts(app: AppType): void {
     const s = await getSummary(c.env, proof);
     // #3929: the caller's pin (pinned, pinnedAt) while library.pins is on.
     await withPins(c.env, who, [s], execCtx(c));
-    // #4363: attachmentOnly and the readable parents while artifacts.attachments is on.
-    await withAttachmentFields(c.env, who, s, execCtx(c));
+    // #4363: attachmentOnly and the readable parents.
+    await withAttachmentFields(c.env, who, s);
     // #4263: the owner's importKey while artifacts.react_runtime is on.
     await withImportKeys(c.env, who, [s], execCtx(c));
     touchViewerAgentLater(c.env, execCtx(c), proof, await restViewerAgent(c));
@@ -465,11 +465,9 @@ export function mountArtifacts(app: AppType): void {
     const p = ArtifactPatchSchema.safeParse(raw);
     if (!p.success)
       throw new ApiError("bad_request", "Invalid request body", p.error.issues);
-    // #4363: `attachmentOnly: false` promotes an attachment into the Library
-    // (edit on the page; a bad_request while artifacts.attachments is off).
+    // #4363: `attachmentOnly: false` promotes an attachment into the Library.
     const { attachmentOnly, ...rest } = p.data;
-    if (attachmentOnly !== undefined)
-      await promote(c.env, callerOf(user), id, execCtx(c));
+    if (attachmentOnly !== undefined) await promote(c.env, callerOf(user), id);
     return c.json(await patch(c.env, user, id, rest, execCtx(c)));
   });
 
@@ -867,8 +865,8 @@ export function mountArtifacts(app: AppType): void {
     );
   });
 
-  // #4143: surgical inline text editing behind Quonfig `artifacts.inline_edit`.
-  // Interactive human owner/editor only (404 when flag off or non-viewable;
+  // #4143: surgical inline text editing.
+  // Interactive human owner/editor only (404 when non-viewable;
   // 403 human_session_required for PAT / OAuth agent tokens; 403 forbidden for
   // viewers/commenters/guests).
   app.post(`${ARTIFACT}/inline-edit`, async (c) => {
@@ -893,8 +891,8 @@ export function mountArtifacts(app: AppType): void {
     return c.json(result, result.coalesced ? 200 : 201);
   });
 
-  // #4143 Slice 4: raw source editing (HTML/bundles, Markdown, code) behind
-  // Quonfig `artifacts.inline_edit` (interactive human Owner/Editor only).
+  // #4143 Slice 4: raw source editing (HTML/bundles, Markdown, code)
+  // (interactive human Owner/Editor only).
   app.post(`${ARTIFACT}/inline-edit/source`, async (c) => {
     const user = requireUser(c);
     const who = requestCaller(c);
@@ -922,7 +920,7 @@ export function mountArtifacts(app: AppType): void {
   });
 
   // #4232: manual Slides bundle + presenterNotes editing behind Quonfig
-  // `slides.enabled` + `slides.manual_edit` (interactive human Owner/Editor only).
+  // `slides.manual_edit` (interactive human Owner/Editor only).
   app.post(`${ARTIFACT}/slides/edit`, async (c) => {
     const user = requireUser(c);
     const who = requestCaller(c);
@@ -944,7 +942,7 @@ export function mountArtifacts(app: AppType): void {
   });
 
   // #4143 Slice 3: real-time multi-editor sync & live presence WebSocket room
-  // behind Quonfig `artifacts.inline_edit` (interactive Owner/Editor only).
+  // (interactive Owner/Editor only).
   app.get(`${ARTIFACT}/inline-edit/ws`, async (c) => {
     const origin = c.req.header("origin");
     if (origin !== undefined && origin !== appOrigin(c.env)) {

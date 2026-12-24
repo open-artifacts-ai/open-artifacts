@@ -22,7 +22,6 @@ import {
   RUNTIME_DOC,
   RUNTIME_DOC_URI,
   sizeText,
-  slidesFormatLine,
 } from "../src/mcp/instructions.js";
 import {
   MCP_DEFAULT_JSON_BUDGET_BYTES,
@@ -253,7 +252,6 @@ describe("skill.md drift", () => {
           Boolean(features.docs),
           features.docCreation !== false,
         ),
-        slidesFormat: slidesFormatLine(Boolean(features.slides)),
       };
       const fresh = applyFeatureGates(renderSkillTemplate(spaces), {
         ...features,
@@ -303,7 +301,7 @@ describe("skill.md drift", () => {
 
       const onEnv = E({
         FEATURES,
-        FLAG_OVERRIDES: "docs.enabled,slides.enabled",
+        FLAG_OVERRIDES: "docs.enabled",
       });
       const cOn = await connect(pat, { env: onEnv });
       const { tools: onTools } = await cOn.listTools();
@@ -1428,20 +1426,17 @@ describe("GET /skill.md", () => {
     expect(post.headers.get("allow")).toBe("GET, HEAD");
   });
 
-  it("touches no D1 binding", async () => {
-    let touched = 0;
-    const DB = new Proxy(
-      {},
-      {
-        get() {
-          touched++;
-          throw new Error("D1 touched");
-        },
+  it("reads only the cached Early Access prefs from D1", async () => {
+    const sql: string[] = [];
+    const DB = {
+      prepare: (q: string) => {
+        sql.push(q);
+        return env.DB.prepare(q);
       },
-    );
+    };
     const r = await get(`${APP}/skill.md`, {}, E({ DB, PLAN: "paid" }));
     expect(r.status).toBe(200);
-    expect(touched).toBe(0);
+    expect(sql).toEqual([expect.stringContaining("from settings")]);
   });
 
   it("SKILL_MD=off: 404, no MCP resource, no pointer in the instructions", async () => {
@@ -1630,10 +1625,10 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       flagOn: boolean,
       expectCreation: boolean,
     ) => {
-      // With slides.enabled on, the full format enum in /skill/tools.md matches tools/list 1:1.
+      // The full format enum in /skill/tools.md matches tools/list 1:1.
       const envWithSlides = E({
         ...over,
-        FLAG_OVERRIDES: `slides.enabled,docs.enabled=${flagOn}`,
+        FLAG_OVERRIDES: `docs.enabled=${flagOn}`,
       });
       const c = await connect(pat, { env: envWithSlides });
       try {
@@ -1650,7 +1645,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       } finally {
         await c.close();
       }
-      // With default flags (slides off), doc presence still matches docsAvailable while slides stays omitted.
+      // With default flags, doc presence still matches docsAvailable and slides is always offered.
       const defaultEnv = E({
         ...over,
         FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled=${flagOn}`,
@@ -1666,7 +1661,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         expect(
           skillFormats.includes("slides"),
           `${label} default ${name}`,
-        ).toBe(false);
+        ).toBe(true);
       }
     };
 
@@ -1833,22 +1828,19 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
     expect((await get(`${APP}/skill/setup`)).status).toBe(404);
   });
 
-  it("part routes touch no D1 binding", async () => {
-    let touched = 0;
-    const DB = new Proxy(
-      {},
-      {
-        get() {
-          touched++;
-          throw new Error("D1 touched");
-        },
+  it("part routes read only the cached Early Access prefs from D1", async () => {
+    const sql: string[] = [];
+    const DB = {
+      prepare: (q: string) => {
+        sql.push(q);
+        return env.DB.prepare(q);
       },
-    );
+    };
     for (const p of SKILL_PARTS) {
       const r = await get(`${APP}/skill/${p}.md`, {}, E({ DB, PLAN: "paid" }));
       expect(r.status, p).toBe(200);
     }
-    expect(touched).toBe(0);
+    expect(sql).toEqual([expect.stringContaining("from settings")]);
   });
 });
 
@@ -2027,7 +2019,7 @@ describe("flag-aware format selection & collaboration habits", () => {
   afterEach(() => {
     DOC_SWITCH.creation = priorSwitch;
   });
-  it("all optional flags OFF: includes HTML, Ask cards, and GA Folders; omits Docs and Slides", async () => {
+  it("all optional flags OFF: includes HTML, Ask cards, GA Folders and Slides; omits Docs", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2052,84 +2044,13 @@ describe("flag-aware format selection & collaboration habits", () => {
       expect(text, `${label}: GA folderId`).toContain("folderId");
       expect(text, `${label}: no em dash`).not.toContain("\u2014");
       expect(text, `${label}: no raw tokens`).not.toContain("{{");
+      expect(text, `${label}: slides`).toContain("presenterNotes");
       // Disabled formats must not be advertised when their flag is OFF.
-      expect(text, `${label}: omits slides`).not.toContain("presenterNotes");
-      expect(text, `${label}: omits slides.json`).not.toContain("slides.json");
-      expect(text, `${label}: omits raw HTML decks`).not.toContain(
-        "HTML decks",
-      );
       expect(text, `${label}: omits edit_doc`).not.toContain("edit_doc");
     }
   });
 
-  it("slides.enabled ON: advertises Native Slides without advertising disabled Docs, with distinct ETag", async () => {
-    const offEnv = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: GA_SKILL_OFF,
-    });
-    const slidesEnv = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "slides.enabled",
-    });
-    const core = await skill(slidesEnv);
-    const files = await skillPart("files", slidesEnv);
-
-    expect(core).toContain("`slides`");
-    expect(core).toContain("presenterNotes");
-    expect(core).toContain("instead of raw HTML decks");
-    expect(core).not.toContain("edit_doc");
-
-    expect(files).toContain("native presentation decks");
-    expect(files).toContain("progressive builds");
-    expect(files).toContain("presenterNotes");
-    expect(files).toContain("slides.json");
-    expect(files).toContain("instead of hand-rolling raw HTML decks");
-    expect(files).not.toContain("edit_doc");
-
-    const offEtag = skillEtag(offEnv);
-    const slidesEtag = skillEtag(slidesEnv);
-    expect(slidesEtag).not.toBe(offEtag);
-    expect(slidesEtag).not.toMatch(/-f(?:ds|sl|fo)+-/);
-    expect(skillPartEtag("files", slidesEnv)).not.toBe(
-      skillPartEtag("files", offEnv),
-    );
-    expect(skillPartEtag("files", slidesEnv)).not.toMatch(/-f(?:ds|sl|fo)+-/);
-    // /skill/tools.md is flag-aware too (distinct opaque ETag), while
-    // flag-independent parts keep the same ETag across flag flips.
-    expect(skillPartEtag("tools", slidesEnv)).not.toBe(
-      skillPartEtag("tools", offEnv),
-    );
-    expect(skillPartEtag("tools", slidesEnv)).not.toMatch(/-f(?:ds|sl|fo)+-/);
-    expect(skillPartEtag("agents", slidesEnv)).toBe(
-      skillPartEtag("agents", offEnv),
-    );
-    const nm = await get(
-      `${APP}/skill.md`,
-      { headers: { "if-none-match": slidesEtag } },
-      slidesEnv,
-    );
-    expect(nm.status).toBe(304);
-    expect(nm.headers.get("cache-control")).toBe(
-      "public, max-age=0, must-revalidate",
-    );
-    const stale = await get(
-      `${APP}/skill.md`,
-      { headers: { "if-none-match": offEtag } },
-      slidesEnv,
-    );
-    expect(stale.status).toBe(200);
-    expect(stale.headers.get("cache-control")).toBe(
-      "public, max-age=0, must-revalidate",
-    );
-    const toolsRes = await get(`${APP}/skill/tools.md`, {}, slidesEnv);
-    expect(toolsRes.headers.get("cache-control")).toBe(
-      "public, max-age=0, must-revalidate",
-    );
-  });
-
-  it("Folders (GA): always advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
+  it("Folders (GA): always advertises folderId and suggest_folder without advertising disabled Docs", async () => {
     const baseEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2140,13 +2061,11 @@ describe("flag-aware format selection & collaboration habits", () => {
 
     expect(core).toContain("folderId");
     expect(core).toContain("suggest_folder");
-    expect(core).not.toContain("presenterNotes");
     expect(core).not.toContain("edit_doc");
 
     expect(files).toContain("Organize related artifacts into folders");
     expect(files).toContain("suggest_folder");
     expect(files).toContain("folderId");
-    expect(files).not.toContain("presenterNotes");
     expect(files).not.toContain("edit_doc");
   });
 
@@ -2201,14 +2120,14 @@ describe("flag-aware format selection & collaboration habits", () => {
       expect(insOff).toContain('"html"');
       expect(insOff).toContain("place_ask");
       expect(insOff).toContain("suggest_folder");
-      expect(insOff).not.toContain("presenterNotes");
+      expect(insOff).toContain("presenterNotes");
       expect(insOff).not.toContain("edit_doc");
       const rtOff = (
         (await cOff.readResource({ uri: RUNTIME_DOC_URI })).contents[0] as {
           text?: string;
         }
       )?.text;
-      expect(rtOff).not.toContain("slides.json");
+      expect(rtOff).toContain("slides.json");
       expect(rtOff).toContain("suggest_folder");
       expect(rtOff).not.toContain("- doc:");
     } finally {
@@ -2218,7 +2137,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const onEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.enabled,slides.enabled",
+      FLAG_OVERRIDES: "docs.enabled",
     });
     const cOn = await connect(pat, { env: onEnv });
     try {
@@ -2256,7 +2175,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     }
   });
 
-  it("/skill/tools.md gates slides docs and edit_doc on their flags while always advertising GA folder tools and params", async () => {
+  it("/skill/tools.md gates edit_doc on its flag while always advertising GA Slides and folder tools and params", async () => {
     const offEnv = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
@@ -2275,35 +2194,14 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(offMap.get("list_artifacts")).toContain("Pass folderId");
     expect(offMap.get("search_artifacts")).toContain("folderId");
 
-    // Slides docs and params are omitted when slides.enabled is OFF.
-    expect(toolsOff).not.toContain("slides.json");
-    expect(toolsOff).not.toContain("presenterNotes");
-    expect(toolsOff).not.toContain('"slides"');
-    expect(offMap.get("publish_artifact")).toContain(
-      "The entry decides the format:",
-    );
-    expect(offMap.get("publish_artifact")).not.toContain(
-      "Otherwise the entry decides",
-    );
-
-    // slides.enabled ON: adds Slides docs/params without enabling edit_doc.
-    const slidesEnv = E({
-      PLAN: "free",
-      DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "slides.enabled",
-    });
-    const toolsSlides = await skillPart("tools", slidesEnv);
-    const slidesMap = toolSections(toolsSlides);
-    expect(slidesMap.get("publish_artifact")).toContain("slides.json");
-    expect(slidesMap.get("publish_artifact")).toContain("presenterNotes");
-    expect(slidesMap.get("publish_artifact")).toContain('"slides"');
-    expect(slidesMap.get("list_artifacts")).toContain('"slides"');
-    expect(slidesMap.get("search_artifacts")).toContain('"slides"');
-    expect(slidesMap.get("suggest_folder")).toContain('"slides"');
-    expect(slidesMap.has("edit_doc")).toBe(false);
-    expect(skillPartEtag("tools", slidesEnv)).not.toBe(
-      skillPartEtag("tools", offEnv),
-    );
+    // Slides docs and params are GA (always advertised), without edit_doc.
+    expect(offMap.get("publish_artifact")).toContain("slides.json");
+    expect(offMap.get("publish_artifact")).toContain("presenterNotes");
+    expect(offMap.get("publish_artifact")).toContain('"slides"');
+    expect(offMap.get("list_artifacts")).toContain('"slides"');
+    expect(offMap.get("search_artifacts")).toContain('"slides"');
+    expect(offMap.get("suggest_folder")).toContain('"slides"');
+    expect(offMap.has("edit_doc")).toBe(false);
 
     // Docs ON advertises edit_doc with suggest: true.
     const docsOnEnv = E({
@@ -2334,7 +2232,6 @@ describe("flag-aware format selection & collaboration habits", () => {
   it("ask-card guidance preserves the no-recommendation exception on shares, deletes, and access/visibility changes", async () => {
     const ins = INSTRUCTIONS("paid", `${APP}/skill.md`, undefined, true, {
       docs: true,
-      slides: true,
     });
     expect(ins).toContain("add_comment with ask, or place_ask");
     const rt = RUNTIME_DOC("paid", `${APP}/skill.md`, undefined, true, {});
@@ -2352,7 +2249,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const expiredSnapshot = {
       configs: [
         {
-          key: "slides.enabled",
+          key: "design.enabled",
           default: { rules: [{ value: { value: true } }] },
         },
       ],
@@ -2373,16 +2270,16 @@ describe("flag-aware format selection & collaboration habits", () => {
       QUONFIG_ENV: "staging",
       FLAG_OVERRIDES: "",
     });
-    // 1. Seed a fresh snapshot at t = 1_000 with slides.enabled = true.
+    // 1. Seed a fresh snapshot at t = 1_000 with design.enabled = true.
     const first = await skillRuntimeFlags(sdkEnv, undefined, {
       cache,
       now: () => 1_000,
       fetchImpl: async () => new Response(JSON.stringify(expiredSnapshot)),
     });
-    expect(first["slides.enabled"]).toBe(true);
+    expect(first["design.enabled"]).toBe(true);
 
     // 2. After TTL (> 30s), if Quonfig is unreachable, allowStale: false fails closed
-    //    to defaults (slides.enabled = false) instead of serving the expired snapshot.
+    //    to defaults (design.enabled = false) instead of serving the expired snapshot.
     const failedRefresh = await skillRuntimeFlags(sdkEnv, undefined, {
       cache,
       now: () => 60_000,
@@ -2390,14 +2287,14 @@ describe("flag-aware format selection & collaboration habits", () => {
         throw new Error("quonfig unreachable");
       },
     });
-    expect(failedRefresh["slides.enabled"]).toBe(false);
+    expect(failedRefresh["design.enabled"]).toBe(false);
 
-    // 3. After TTL, if Quonfig flips slides.enabled = false, allowStale: false awaits
+    // 3. After TTL, if Quonfig flips design.enabled = false, allowStale: false awaits
     //    the fresh snapshot immediately rather than returning stale true via SWR.
     const flippedSnapshot = {
       configs: [
         {
-          key: "slides.enabled",
+          key: "design.enabled",
           default: { rules: [{ value: { value: false } }] },
         },
       ],
@@ -2408,7 +2305,7 @@ describe("flag-aware format selection & collaboration habits", () => {
       now: () => 120_000,
       fetchImpl: async () => new Response(JSON.stringify(flippedSnapshot)),
     });
-    expect(refreshed["slides.enabled"]).toBe(false);
+    expect(refreshed["design.enabled"]).toBe(false);
     resetFlagsMemoryCache();
   });
 
@@ -2428,27 +2325,24 @@ describe("flag-aware format selection & collaboration habits", () => {
         "memory.enabled=false",
         {
           docs: false,
-          slides: false,
           memory: false,
         },
       ],
       [
         "all-on-except-memory",
         "1",
-        "docs.enabled,slides.enabled,memory.enabled=false",
+        "docs.enabled,memory.enabled=false",
         {
           docs: true,
-          slides: true,
           memory: false,
         },
       ],
       [
         "all-on",
         "1",
-        "docs.enabled,slides.enabled,memory.enabled",
+        "docs.enabled,memory.enabled",
         {
           docs: true,
-          slides: true,
           memory: true,
         },
       ],

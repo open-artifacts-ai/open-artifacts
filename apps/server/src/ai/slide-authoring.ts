@@ -40,11 +40,7 @@ const Slides = z.strictObject({
 });
 
 export function slidesOn(flags: RuntimeFlags) {
-  return (
-    flags[HOSTED_AI_FLAG] &&
-    flags[AI_GUARDED_AUTHORING_FLAG] &&
-    flags["slides.enabled"]
-  );
+  return flags[HOSTED_AI_FLAG] && flags[AI_GUARDED_AUTHORING_FLAG];
 }
 // Show the model the same minimal valid file in both tool catalogs and
 // when it needs to repair a malformed bundle. Never echo files or notes.

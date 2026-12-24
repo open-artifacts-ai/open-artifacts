@@ -109,7 +109,17 @@ describe("GET /llms.txt", () => {
         },
       },
     );
-    expect((await get(`${APP}/llms.txt`, {}, E({ DB }))).status).toBe(200);
+    // labs.early_access is retired (always on), so memory.enabled (beta) reads
+    // workspace Early Access prefs from D1 unless settled by override/Quonfig.
+    expect(
+      (
+        await get(
+          `${APP}/llms.txt`,
+          {},
+          E({ DB, FLAG_OVERRIDES: "memory.enabled=false" }),
+        )
+      ).status,
+    ).toBe(200);
     expect(touched).toBe(0);
   });
 

@@ -9,7 +9,6 @@ import {
 } from "@oa/ui/shadcn";
 import { useState } from "react";
 import { useUpdateMe } from "../api/queries";
-import { useFlag } from "../api/useFlag";
 import { useSingleFlight } from "../api/useSingleFlight";
 import {
   NAME_MAX,
@@ -32,12 +31,11 @@ import { CARD, INSET, STACK } from "./ui";
 export function Profile() {
   useDocumentTitle("Profile");
   const state = useMe();
-  const appearance = useFlag("settings.theme_picker");
   if (state.status !== "authed") return null;
   return (
     <div className={`${STACK} max-w-[560px]`}>
       <ProfileForm key={state.me.user.id} me={state.me} />
-      {appearance && <Appearance />}
+      <Appearance />
       <KeyboardShortcuts />
       <SharingSettings me={state.me} />
       <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />

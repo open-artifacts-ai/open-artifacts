@@ -53,7 +53,6 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "memory.enabled": true,
       "ai.workspace_reads": true,
       "design.enabled": true,
-      "artifacts.attachments": true,
       "artifacts.esigning": true,
       [off]: false,
     },
@@ -880,7 +879,6 @@ it.each(["before", "after", "parent", "child", "title", "workspace"])(
   },
 );
 it.each([
-  "artifacts.attachments",
   "agents.hosted_ai",
   "ai.tool_search",
   "ai.workspace_reads",

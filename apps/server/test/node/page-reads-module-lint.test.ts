@@ -227,7 +227,6 @@ const API = [
   "inboxThreadStatements",
   "isAskUnanswered",
   "isDiscardedV1ProposalOption",
-  "isInlineEditEnabled",
   "isScopeCap",
   "isSlugUniqueConflict",
   "isWideningShareChange",

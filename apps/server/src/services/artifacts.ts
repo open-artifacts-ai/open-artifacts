@@ -128,7 +128,6 @@ import {
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
-import { isAttachmentsEnabled } from "./attachments.js";
 import { audit, dropAuditOfPage, userActor } from "./audit.js";
 import { isDesignEnabled } from "./design-enabled.js";
 import { apiFormat, refuseDocSettings } from "./doc-format.js";
@@ -137,7 +136,6 @@ import { notifyChanged } from "./follows.js";
 import type { ManifestEntry } from "./manifest.js";
 import { refuseMemoryCaps } from "./memory-shape.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
-import { isSlidesEnabled } from "./slides.js";
 import {
   clearSlugRedirectIfLiveStmt,
   ensureSlugOnRename,
@@ -1112,11 +1110,10 @@ type ArtifactFilters = Pick<
 export function artifactFilterConditions(
   caller: Caller,
   q: ArtifactFilters,
-  slidesEnabled = true,
   designEnabled = true,
 ) {
   const conds: SQL[] = [];
-  conds.push(...slidesFilterConditions(q.format, slidesEnabled, designEnabled));
+  conds.push(...slidesFilterConditions(q.format, designEnabled));
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
     conds.push(
@@ -1172,7 +1169,6 @@ export function listQuery(
   q: ListQuery,
   opts?: {
     excludeMemory?: boolean;
-    slidesEnabled?: boolean;
     designEnabled?: boolean;
     ids?: readonly string[];
   },
@@ -1183,12 +1179,7 @@ export function listQuery(
   const me = caller.kind === "user" ? caller.user.id : "";
   const conds: (SQL | undefined)[] = [
     ...listWhereConditions(caller, q, opts),
-    ...artifactFilterConditions(
-      caller,
-      q,
-      opts?.slidesEnabled ?? true,
-      opts?.designEnabled ?? true,
-    ),
+    ...artifactFilterConditions(caller, q, opts?.designEnabled ?? true),
     // Full-text over title/description/body (same sanitizer as search).
     q.q?.trim() ? ftsFilter(q.q) : undefined,
   ];
@@ -1249,22 +1240,10 @@ export async function list(
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  const [slidesOn, designOn] = await Promise.all([
-    isSlidesEnabled(env, caller),
-    isDesignEnabled(env, caller),
-  ]);
-  if (qIn.format === "slides" && !slidesOn)
-    throw new ApiError("not_found", "Not found");
+  const designOn = await isDesignEnabled(env, caller);
   if (qIn.format === "design" && !designOn)
     throw new ApiError("not_found", "Design is not enabled on this instance.");
   let q = qIn;
-  // #4363: attachment-only pages are listed only on request, and only while
-  // artifacts.attachments is on (off, the filter keeps them out).
-  if (
-    q.includeAttachments === true &&
-    !(await isAttachmentsEnabled(env, caller))
-  )
-    q = { ...q, includeAttachments: false };
   if (q.folderId !== undefined) {
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
@@ -1307,13 +1286,12 @@ export async function list(
     caller,
     q,
     [
-      ...artifactFilterConditions(caller, q, slidesOn, designOn),
+      ...artifactFilterConditions(caller, q, designOn),
       q.q?.trim() ? ftsFilter(q.q) : undefined,
     ],
     (batchQ, ids) =>
       listQuery(env, caller, batchQ, {
         excludeMemory: opts?.excludeMemory,
-        slidesEnabled: slidesOn,
         designEnabled: designOn,
         ids,
       }),

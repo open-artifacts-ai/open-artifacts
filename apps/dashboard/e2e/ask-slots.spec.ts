@@ -377,6 +377,7 @@ for (const width of [1100, 390]) {
       await expect(chip).toBeFocused();
       await chip.click();
       await details.getByRole("button", { name: "Ready to build" }).click();
+      await details.getByRole("button", { name: "Send now" }).click();
       await expect(details).toContainText("Decided: Ready to build");
       await close.click();
       const answeredChip = page.getByTitle("✓ Decided: Ready to build");

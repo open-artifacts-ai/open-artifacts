@@ -19,9 +19,12 @@ export async function checkAgentOptIn(
     );
   if (
     enabled &&
-    !(await runtimeFlags(env, member, ctx, { allowStale: false }))[
-      AGENT_ACTIONS_FLAG
-    ]
+    !(
+      await runtimeFlags(env, member, ctx, {
+        allowStale: false,
+        only: [AGENT_ACTIONS_FLAG],
+      })
+    )[AGENT_ACTIONS_FLAG]
   )
     throw new ApiError(
       "not_found",

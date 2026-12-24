@@ -76,7 +76,7 @@ export async function libraryAvailability({ env, user, exec }: Args) {
   return {
     available,
     docs: await docsCreationEnabled(env, user, exec),
-    slides: flags["slides.enabled"] === true,
+    slides: true,
     ...(byokFlagOn
       ? {
           byok: byokRoute
@@ -138,11 +138,11 @@ export async function runLibraryAsk(
 ): Promise<LibraryAskResult> {
   const { env, user, caller, input, exec, meter, now } = args;
   requireEligible(env, user);
-  const { docs, slides } = await libraryAvailability(args);
+  const { docs } = await libraryAvailability(args);
   const formats: LibraryDraftFormat[] = [
     ...(docs ? (["doc"] as const) : []),
     "html",
-    ...(slides ? (["slides"] as const) : []),
+    "slides",
   ];
   // Refused before the turn: a format nobody can save must not cost one.
   if (input.format && !formats.includes(input.format))

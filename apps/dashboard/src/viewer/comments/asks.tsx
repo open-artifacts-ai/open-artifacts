@@ -1532,7 +1532,7 @@ export function AskBlock({
       `[data-option="${CSS.escape(refocus)}"]`,
     );
     if (!el || el.disabled) {
-      if (!undo.enabled || !picked) return;
+      if (!picked) return;
       opts.current
         ?.closest("[data-ask]")
         ?.querySelector<HTMLButtonElement>("[data-change-answer]")
@@ -1542,7 +1542,7 @@ export function AskBlock({
     }
     el.focus({ preventScroll: true });
     setRefocus(null);
-  }, [refocus, answer.isPending, picked, undo.enabled]);
+  }, [refocus, answer.isPending, picked]);
   // A later answer, even one made elsewhere, ends the old failure and the Change mode.
   useEffect(() => {
     // The rollback after a failed pick (or a 409's refetch) returns to unanswered
@@ -1720,7 +1720,7 @@ export function AskBlock({
               thread: thread.id,
               comment: c.id,
               optionId,
-              waitForServer: undo.enabled,
+              waitForServer: true,
             });
           } catch (e) {
             throw new Error(answerError(e, errCtxRef.current));
@@ -1740,8 +1740,7 @@ export function AskBlock({
   const asked = ask.to.filter(
     (a) => a.kind === "agent" && a.linked !== undefined,
   );
-  const canAnswer =
-    mine && !ask.closed && !(undo.enabled && undo.immediate && ask.answer);
+  const canAnswer = mine && !ask.closed && !(undo.immediate && ask.answer);
   // "Something else", always drawn last; an agent's own "Other" stays a normal option.
   const ownId = OWN_ID;
   // #3796 (mock 72J9, "Only the decider gets them"): only the decider is
@@ -1792,7 +1791,7 @@ export function AskBlock({
     !(instanceConfigOn && ask.confirm === "passkey") &&
     (!ask.answer || changing) &&
     !undo.busy &&
-    !(undo.enabled && undo.immediate);
+    !undo.immediate;
   const options =
     offerOwn ||
     textOf(ask.answer) !== undefined ||
@@ -1939,7 +1938,7 @@ export function AskBlock({
       optionId,
       () =>
         answer.mutate(
-          { ...v, waitForServer: undo.enabled, keepalive: undo.enabled },
+          { ...v, waitForServer: true, keepalive: true },
           {
             onError: failed,
             onSuccess: () => {
@@ -2066,17 +2065,16 @@ export function AskBlock({
       decided
     />
   ) : null;
-  const undoFooter = undo.enabled;
   const editingAddendum = addendum && addendum.at === ask.answer?.at;
   const addBlock =
-    !(undo.enabled && undo.immediate) &&
+    !undo.immediate &&
     ask.canAddToAnswer &&
     ask.answer &&
     locked &&
     remaining > 0 &&
     (editingAddendum ? (
       <form
-        className={undoFooter ? "ask-undo-editor" : "flex flex-col gap-1"}
+        className="ask-undo-editor"
         onSubmit={(e) => {
           e.preventDefault();
           const trimmed = addendum.text.trim();
@@ -2111,7 +2109,7 @@ export function AskBlock({
           // biome-ignore lint/a11y/noAutofocus: the decider opened the field
           autoFocus
           aria-label="Add to your answer"
-          placeholder={undoFooter ? "Add context" : undefined}
+          placeholder="Add context"
           rows={3}
           className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
           maxLength={remaining}
@@ -2119,17 +2117,17 @@ export function AskBlock({
           disabled={answer.isPending}
           onChange={(e) => setAddendum({ ...addendum, text: e.target.value })}
         />
-        <div className={undoFooter ? "ask-undo-actions" : "flex gap-2"}>
+        <div className="ask-undo-actions">
           <Button
             size="xs"
             type="submit"
             disabled={!addendum.text.trim() || answer.isPending}
           >
-            {undoFooter ? "Send" : "Add to my answer"}
+            Send
           </Button>
           <Button
             size="xs"
-            variant={undoFooter ? "outline" : "link"}
+            variant="outline"
             type="button"
             disabled={answer.isPending}
             onClick={() => setAddendum(null)}
@@ -2153,11 +2151,7 @@ export function AskBlock({
     <Button
       size="xs"
       variant="link"
-      className={
-        weighing && !undoFooter
-          ? "h-auto p-0 text-[length:inherit] font-normal text-[var(--oa-accent-fg)] underline"
-          : "h-auto w-fit p-0 text-[13px] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
-      }
+      className="h-auto w-fit p-0 text-[13px] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
       data-change-answer=""
       onClick={() => setChanging(true)}
     >
@@ -2166,26 +2160,16 @@ export function AskBlock({
   );
   // Keep the action row when the timed bar disappears. A vote has only Change.
   const add = inFoot && addBlock;
-  const actions = !undoFooter ? (
-    <>
+  const actions = (change || add) && (
+    <div className="ask-undo-actions">
       {change}
+      {change && add && (
+        <span aria-hidden="true" className="dot text-[var(--oa-border-strong)]">
+          ·
+        </span>
+      )}
       {add}
-    </>
-  ) : (
-    (change || add) && (
-      <div className="ask-undo-actions">
-        {change}
-        {change && add && (
-          <span
-            aria-hidden="true"
-            className="dot text-[var(--oa-border-strong)]"
-          >
-            ·
-          </span>
-        )}
-        {add}
-      </div>
-    )
+    </div>
   );
   // #3804: in an ask with pictures, every option is a box (the mock's "po" row).
   const optBox = !ask.confirm && !risky && ask.options.some((o) => o.picture);
@@ -2835,32 +2819,28 @@ export function AskBlock({
           )}
         {!undo.busy && decidedCard && ask.answer && !risky && (
           <div className="mt-1 flex flex-col gap-1.5">
-            {editingAddendum && !undoFooter ? (
-              addBlock
-            ) : (
-              <div
-                data-ask-decided-links=""
-                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--oa-text-2)]"
+            <div
+              data-ask-decided-links=""
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--oa-text-2)]"
+            >
+              <span
+                data-ask-decided-foot=""
+                className="[overflow-wrap:anywhere]"
               >
-                <span
-                  data-ask-decided-foot=""
-                  className="[overflow-wrap:anywhere]"
-                >
-                  Decided {clockTime(ask.answer.at)}.
-                  {ask.answerDelivery?.state === "delivered" && askerAgentName
-                    ? ownDecided
-                      ? ` ${askerAgentName} was told and reads the text.`
-                      : ` ${askerAgentName} was told.`
-                    : ""}
+                Decided {clockTime(ask.answer.at)}.
+                {ask.answerDelivery?.state === "delivered" && askerAgentName
+                  ? ownDecided
+                    ? ` ${askerAgentName} was told and reads the text.`
+                    : ` ${askerAgentName} was told.`
+                  : ""}
+              </span>
+              {undo.canUnsend && askerAgentName && !ask.answerDelivery && (
+                <span className="basis-full text-muted-foreground">
+                  Waiting for delivery confirmation.
                 </span>
-                {undo.canUnsend && askerAgentName && !ask.answerDelivery && (
-                  <span className="basis-full text-muted-foreground">
-                    Waiting for delivery confirmation.
-                  </span>
-                )}
-                {editingAddendum ? addBlock : actions}
-              </div>
-            )}
+              )}
+              {editingAddendum ? addBlock : actions}
+            </div>
           </div>
         )}
         {!undo.busy && ask.canPass && !risky && !passInFoot && !ownDecided && (

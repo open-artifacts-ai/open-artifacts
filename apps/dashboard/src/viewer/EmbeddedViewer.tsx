@@ -1,6 +1,5 @@
 import { File } from "lucide-react";
 import { createContext, type ReactNode } from "react";
-import { useFlag } from "../api/useFlag";
 import { ArtifactLoader, CommentsSkeleton } from "./Loaders";
 
 // Version and timestamp picks belong to the same history entry as their row.
@@ -48,7 +47,6 @@ export function TrayPlaceholder({
   embedded: EmbeddedViewer;
   retry?: () => void;
 }) {
-  const files = useFlag("artifacts.attachments");
   return (
     <div className="oa-viewer">
       <div data-topnav-bar2="">
@@ -67,7 +65,7 @@ export function TrayPlaceholder({
           <div className="shelf-tabs-row" aria-hidden="true">
             <div className="shelf-tabs">
               <span className="stab">Comments</span>
-              {files && <span className="stab">Files</span>}
+              <span className="stab">Files</span>
               <span className="stab">Info</span>
             </div>
           </div>

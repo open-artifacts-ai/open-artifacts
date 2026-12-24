@@ -66,7 +66,7 @@ export async function trayAsks(pat: string) {
 
 // Scope the rollout to this one client in CI. The installation (including
 // the other Inbox specs), auth, metadata, comments and writes stay real.
-export async function trayFlag(page: Page, enabled: boolean, undoSend = true) {
+export async function trayFlag(page: Page, enabled: boolean) {
   await page.unroute(`**${R.me}`);
   // Electron's workspace cookies belong to its own session partition.
   const flags = page.url().startsWith(`${APP}/`)
@@ -75,11 +75,7 @@ export async function trayFlag(page: Page, enabled: boolean, undoSend = true) {
         R.me,
       )
     : (await (await page.request.get(APP + R.me)).json()).flags;
-  if (
-    flags?.["inbox.slide_over_tray"] === enabled &&
-    (!enabled || flags["asks.undo_send"] === undoSend)
-  )
-    return;
+  if (flags?.["inbox.slide_over_tray"] === enabled) return;
   await page.route(`**${R.me}`, async (route) => {
     const response = await route.fetch();
     const me = await response.json();
@@ -90,7 +86,6 @@ export async function trayFlag(page: Page, enabled: boolean, undoSend = true) {
         flags: {
           ...me.flags,
           "inbox.slide_over_tray": enabled,
-          "asks.undo_send": undoSend,
         },
       },
     });

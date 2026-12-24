@@ -102,13 +102,10 @@ export async function createUpload(
       throw new ApiError("space_forbidden", "You can't create artifacts");
   };
   // #4363: attachTo makes the new page an attachment of a page the caller
-  // can edit (a new page only; refused while artifacts.attachments is off).
+  // can edit (a new page only).
   // Checked here and again when the page is published from this upload.
   if (input.attachTo !== undefined) {
-    const { editableParent, requireAttachments } = await import(
-      "./attachments.js"
-    );
-    await requireAttachments(env, who);
+    const { editableParent } = await import("./attachments.js");
     if (artifactId !== undefined)
       throw new ApiError(
         "bad_request",

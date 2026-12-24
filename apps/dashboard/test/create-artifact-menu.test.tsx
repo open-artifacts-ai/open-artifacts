@@ -93,7 +93,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   describe("Sidebar Library [+] trigger", () => {
     it("opens from Library and from other routes like /inbox with all enabled flags", async () => {
       setupMe({
-        "slides.enabled": true,
         "design.enabled": true,
       });
       mount("/inbox");
@@ -127,9 +126,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("creates a blank Doc from Sidebar [+] on /inbox and navigates to /a/<id>", async () => {
-      setupMe({
-        "slides.enabled": true,
-      });
+      setupMe();
       const router = mount("/inbox");
       const posts = calls("POST");
 
@@ -151,8 +148,8 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       });
     });
 
-    it("creates a valid native Slides deck from Sidebar [+] when slides.enabled is ON", async () => {
-      setupMe({ "slides.enabled": true });
+    it("creates a valid native Slides deck from Sidebar [+]", async () => {
+      setupMe();
       const router = mount("/");
       const posts = calls("POST");
 
@@ -338,9 +335,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
   describe("Library Header v2 + New trigger", () => {
     it("opens the exact same shared CreateArtifactMenu and triggers Doc, Slides, New folder, and Upload", async () => {
-      setupMe({
-        "slides.enabled": true,
-      });
+      setupMe();
       const router = mount("/");
       const posts = calls("POST");
 
@@ -413,17 +408,16 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   });
 
   describe("Quonfig fail-closed flag gating", () => {
-    it("omits Docs, Slides, and Design on Workers Free when rollout flags are OFF even with stale Docs capability, while keeping GA New folder", async () => {
+    it("omits Docs and Design on Workers Free when rollout flags are OFF even with stale Docs capability, while keeping GA Slides and New folder", async () => {
       setupMe({
         "docs.enabled": false,
-        "slides.enabled": false,
       });
       mount("/");
 
       const plusBtn = await screen.findByRole("button", {
         name: "Create new artifact",
       });
-      expect(plusBtn).toHaveAttribute("title", "Create new artifact");
+      expect(plusBtn).toHaveAttribute("title", "New Slides...");
       fireEvent.click(plusBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
 
@@ -431,8 +425,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
         within(menu)
           .getAllByRole("menuitem")
           .map((el) => el.getAttribute("data-create-item")),
-      ).toEqual(["upload", "folder"]);
-      expect(within(menu).queryByText("Slides")).toBeNull();
+      ).toEqual(["slides", "upload", "folder"]);
       expect(within(menu).queryByText("New design")).toBeNull();
     });
 
@@ -445,7 +438,6 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
         setupMe(
           {
             "docs.enabled": false,
-            "slides.enabled": false,
           },
           {
             instance: {
@@ -468,14 +460,12 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
           within(menu)
             .getAllByRole("menuitem")
             .map((el) => el.getAttribute("data-create-item")),
-        ).toEqual(["doc", "upload", "folder"]);
+        ).toEqual(["doc", "slides", "upload", "folder"]);
       },
     );
 
-    it("gates Slides on slides.enabled while keeping GA New folder", async () => {
-      setupMe({
-        "slides.enabled": false,
-      });
+    it("omits Doc when instance docs are off", async () => {
+      setupMe({}, {}, null);
       mount("/");
 
       const plusBtn = await screen.findByRole("button", {
@@ -487,37 +477,13 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
         within(menu)
           .getAllByRole("menuitem")
           .map((el) => el.getAttribute("data-create-item")),
-      ).toEqual(["doc", "upload", "folder"]);
-    });
-
-    it("omits Doc and avoids orphan separator when instance docs are off", async () => {
-      setupMe(
-        {
-          "slides.enabled": false,
-        },
-        {},
-        null,
-      );
-      mount("/");
-
-      const plusBtn = await screen.findByRole("button", {
-        name: "Create new artifact",
-      });
-      fireEvent.click(plusBtn);
-      const menu = await screen.findByRole("menu", { name: "Create artifact" });
-      expect(
-        within(menu)
-          .getAllByRole("menuitem")
-          .map((el) => el.getAttribute("data-create-item")),
-      ).toEqual(["upload", "folder"]);
-      expect(within(menu).queryByRole("separator")).toBeNull();
+      ).toEqual(["slides", "upload", "folder"]);
     });
   });
 
   describe("FolderView + New shared menu & loading folder guard", () => {
     it("wires FolderView header + New to shared CreateArtifactMenu scoped to folderId", async () => {
       setupMe({
-        "slides.enabled": true,
         "design.enabled": true,
       });
       const router = mount("/f/FldQ4Launch00001");
@@ -561,9 +527,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       const folderGate = new Promise<void>((resolve) => {
         releaseFolder = resolve;
       });
-      setupMe({
-        "slides.enabled": true,
-      });
+      setupMe();
       server.use(
         http.get(`*${R.folder("FldPending000001")}`, async () => {
           await folderGate;
@@ -728,9 +692,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("hides Sidebar [+] immediately when an active folder query refreshes into a 404 error (no stale cached data)", async () => {
       let revoked = false;
-      setupMe({
-        "slides.enabled": true,
-      });
+      setupMe();
       server.use(
         http.get(`*${R.folder("FldRevoked000001")}`, () => {
           if (revoked) {
@@ -1218,9 +1180,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
   describe("Keyboard navigation & Escape focus return", () => {
     it("supports ArrowDown/ArrowUp wrapping, Home/End, and Escape focus return on Sidebar [+]", async () => {
-      setupMe({
-        "slides.enabled": true,
-      });
+      setupMe();
       mount("/");
 
       const plusBtn = await screen.findByRole("button", {
@@ -1264,9 +1224,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("returns focus to Library Header v2 + New button on Escape", async () => {
-      setupMe({
-        "slides.enabled": true,
-      });
+      setupMe();
       mount("/");
 
       const headerBtn = (await waitFor(() => {
@@ -1294,9 +1252,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     it("restores focus directly to mobile drawer [+] trigger on Escape at 390px without unmounting it", async () => {
       const restoreViewport = mockPhoneViewport(390);
       try {
-        setupMe({
-          "slides.enabled": true,
-        });
+        setupMe();
         mount("/inbox");
 
         const navToggle = await screen.findByRole("button", {
@@ -1354,9 +1310,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   describe("Member permission enforcement", () => {
     it("hides Sidebar [+] and Library + New for restricted members", async () => {
       setupMe(
-        {
-          "slides.enabled": true,
-        },
+        {},
         {
           auth: {
             method: "test",
@@ -1379,9 +1333,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("hides Sidebar [+] and Library + New for read-only users", async () => {
       setupMe(
-        {
-          "slides.enabled": true,
-        },
+        {},
         {
           auth: {
             method: "test",
@@ -1404,9 +1356,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
 
     it("hides Sidebar [+] and Library + New for guests", async () => {
       setupMe(
-        {
-          "slides.enabled": true,
-        },
+        {},
         {
           user: { ...fixtures.me.user, role: "guest" },
         },
@@ -1432,10 +1382,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
             sp.id === "SpEngNpQrSt2uVwX" ? { ...sp, myRole: "viewer" } : sp,
           ),
           instance: { ...m.instance, docs: "on" },
-          flags: {
-            ...m.flags,
-            "slides.enabled": true,
-          },
+          flags: m.flags,
         }),
         [
           http.get(`*${R.meTeammates}`, () =>

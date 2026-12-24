@@ -51,7 +51,6 @@ import {
   FLAG_SLUG_URLS,
   flagRequires,
   isRuntimeFlagKey,
-  LABS_EARLY_ACCESS_FLAG,
   type LabsPrefs,
   MEMORY_FLAG,
   type MemoryAlwaysOnLimitView,
@@ -289,7 +288,7 @@ export type MockOptions = {
   esigning?: boolean | EsigningMockOptions;
   /**
    * #4308: the workspace's stored Early Access prefs (R.settingsEarlyAccess,
-   * served while flags["labs.early_access"] is on). A beta flag `flags` sets
+   * served to owners and admins). A beta flag `flags` sets
    * true shows as locked by rollout. Each PATCH also updates Me.flags.
    */
   earlyAccess?: Partial<LabsPrefs>;
@@ -667,7 +666,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       .flatMap(withDependents),
   ];
   const earlyAccessGate = () => {
-    if (!me.flags[LABS_EARLY_ACCESS_FLAG]) return notFound();
     if (me.user.role !== "owner" && me.user.role !== "admin")
       return err(
         "admins_only",
@@ -685,8 +683,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     usageCount: opts.memoryAlwaysOn?.usageCount ?? 3,
   };
   const memoryAlwaysOnView = (): MemoryAlwaysOnLimitView | undefined => {
-    if (!me.flags[LABS_EARLY_ACCESS_FLAG] || !me.flags[MEMORY_FLAG])
-      return undefined;
+    if (!me.flags[MEMORY_FLAG]) return undefined;
     const limit = effectiveAlwaysOnLimit(memLimit.ceiling, memLimit.override);
     return {
       limit,
@@ -2780,8 +2777,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       clients.splice(i, 1);
       return noContent();
     }),
-    // #4308: Settings > Experimental. 404 while labs.early_access is off,
-    // 403 admins_only for members and guests, as on the server.
+    // #4308: Settings > Experimental. 403 admins_only for members and guests,
+    // as on the server.
     http.get(
       "*/api/v1/settings/early-access",
       () => earlyAccessGate() ?? HttpResponse.json(earlyAccessView()),
