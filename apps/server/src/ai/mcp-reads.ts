@@ -6,6 +6,7 @@ import {
   ESIGNING_FLAG,
   GetArtifactResultSchema,
   HOSTED_AI_FLAG,
+  KNOWLEDGE_GRAPH_FLAG,
   PdfExportResultSchema,
   parseGithubRepoFullName,
   R,
@@ -42,7 +43,13 @@ import {
 
 // Classify the result as well as the operation. New reads that mint download
 // credentials or require a distinct session need a safe result adapter first.
+const graphReads = new Set([
+  "get_backlinks",
+  "list_entities",
+  "get_entity_timeline",
+]);
 const pageReads = new Set([
+  "get_backlinks",
   "download_pdf",
   "get_artifact",
   "get_comment_picture",
@@ -73,6 +80,7 @@ export function usesMcpRead(name: string) {
     name === "load_memory" ||
     (READ_TOOLS.has(name) &&
       (githubReads.has(name) ||
+        graphReads.has(name) ||
         pageReads.has(name) ||
         core.has(name) ||
         [
@@ -107,6 +115,7 @@ function available(
     return flags["memory.enabled"];
   if (core.has(name)) return true;
   if (!flags[AI_WORKSPACE_READS_FLAG]) return false;
+  if (graphReads.has(name)) return flags[KNOWLEDGE_GRAPH_FLAG];
   if (githubReads.has(name)) return !!grant && githubReadsConfigured(env);
   switch (name) {
     case "list_spaces":
@@ -242,7 +251,10 @@ export async function executeMcpRead(
     if (external && !repo) return denied;
     const user = fresh.user;
 
-    const id = typeof args.id === "string" ? args.id : "";
+    // Backlinks scope both page checks to the MCP artifactId. The graph
+    // service filters linked pages, comments and entities for this caller.
+    const target = name === "get_backlinks" ? args.artifactId : args.id;
+    const id = typeof target === "string" ? target : "";
     const page = pageReads.has(name)
       ? await authorizePage(env, fresh.caller, id, "view")
       : null;
