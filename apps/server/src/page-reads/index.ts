@@ -263,6 +263,23 @@ export {
 } from "./version-api.js";
 export { seedPageSearch, syncPageTitle } from "./version-statement-api.js";
 export {
+  cleanupArtifactGraph,
+  getArtifactBacklinks,
+  getArtifactEntities,
+  getEntityTimeline,
+  getKgAutoExtractRule,
+  indexArtifactGraph,
+  indexCommentGraph,
+  linkSupersedesDecision,
+  listEntities,
+  removeCommentGraph,
+  reviewArtifactEntity,
+  setKgAutoExtractRule,
+  tagArtifactEntity,
+  unlinkSupersedesDecision,
+  untagArtifactEntity,
+} from "./knowledge-graph.js";
+export {
   libraryDestination,
   libraryPageMade,
   reserveLibraryPage,

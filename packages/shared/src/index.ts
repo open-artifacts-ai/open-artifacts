@@ -33,6 +33,7 @@ export * from "./inbox-query.js";
 export * from "./inbox-triage.js";
 export * from "./inline-edit.js";
 export * from "./instance-config.js";
+export * from "./knowledge-graph.js";
 export * from "./limits.js";
 export * from "./memory.js";
 export * from "./memory-proposals.js";

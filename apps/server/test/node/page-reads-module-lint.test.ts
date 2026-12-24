@@ -404,6 +404,22 @@ const API = [
   "purgeUploadChunks",
   "putChunk",
   "writeLinkedAgentOverride",
+  // #5718 Knowledge Graph Slice 1
+  "cleanupArtifactGraph",
+  "getArtifactBacklinks",
+  "getArtifactEntities",
+  "getEntityTimeline",
+  "getKgAutoExtractRule",
+  "indexArtifactGraph",
+  "indexCommentGraph",
+  "linkSupersedesDecision",
+  "listEntities",
+  "removeCommentGraph",
+  "reviewArtifactEntity",
+  "setKgAutoExtractRule",
+  "tagArtifactEntity",
+  "unlinkSupersedesDecision",
+  "untagArtifactEntity",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   BULK_MCP_MOVE_FLAG,
   ESIGNING_FLAG,
+  KNOWLEDGE_GRAPH_FLAG,
   MEMORY_FLAG,
   REACT_RUNTIME_FLAG,
   type RuntimeFlagKey,
@@ -30,6 +31,11 @@ export const FLAG_LISTED_TOOLS: Readonly<
   memory_search: MEMORY_FLAG,
   memory_read: MEMORY_FLAG,
   stream_health: STREAMS_FLAG,
+  get_backlinks: KNOWLEDGE_GRAPH_FLAG,
+  list_entities: KNOWLEDGE_GRAPH_FLAG,
+  get_entity_timeline: KNOWLEDGE_GRAPH_FLAG,
+  link_artifacts: KNOWLEDGE_GRAPH_FLAG,
+  tag_entity: KNOWLEDGE_GRAPH_FLAG,
 };
 
 /** The registered tools `tools/list` leaves out under `flags`. */

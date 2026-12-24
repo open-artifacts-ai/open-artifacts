@@ -12,6 +12,7 @@ import {
   type ENV_FEATURE_FLAGS,
   FOLDER_PROJECT_LINKS_FLAG,
   HOSTED_AI_FLAG,
+  KNOWLEDGE_GRAPH_FLAG,
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   MEMORY_FLAG,
@@ -672,6 +673,49 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`DELETE ${ARTS}/attachments/:attachedId`]: art("publish", {
     ...signedIn,
   }),
+  // #5718 Knowledge Graph Slice 1 (404 while knowledge.graph is off).
+  [`GET ${ARTS}/backlinks`]: art("view", {
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  }),
+  [`POST ${ARTS}/links`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  }),
+  [`DELETE ${ARTS}/links/:targetId`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  }),
+  [`GET ${ARTS}/entities`]: art("view", {
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  }),
+  [`POST ${ARTS}/entities`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  }),
+  [`PATCH ${ARTS}/entities/:entityId`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  }),
+  [`DELETE ${ARTS}/entities/:entityId`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  }),
+  "GET /api/v1/entities": {
+    user: "entities filtered strictly by readableSql and notSealedPageSql (#5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
+  "GET /api/v1/entities/:id/timeline": {
+    user: "entity timeline filtered strictly by readableSql and notSealedPageSql (#5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
+  "GET /api/v1/graph/rules/:scopeKind/:scopeId": {
+    user: "folder or channel read access checked by the service (#5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
+  "PUT /api/v1/graph/rules/:scopeKind/:scopeId": {
+    user: "folder edit or workspace admin/owner access checked by the service (#5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
   // #5034: the handler additionally requires an interactive, non-embed session,
   // explicit opt-in, an owner-authored current version and a verified recipient.
   [`GET ${ARTS}/agent-actions`]: art("publish", {
@@ -1590,5 +1634,26 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   propose_instance_change: {
     user: "caller's own prefs or passkey-confirmed SystemAsk for workspace config (#5431)",
     runtimeFlag: MCP_INSTANCE_CONFIG_FLAG,
+  },
+  // #5718 Knowledge Graph Slice 1 MCP tools (404 while knowledge.graph is off).
+  get_backlinks: {
+    user: "read on artifactId (the service, #5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
+  list_entities: {
+    user: "entities filtered strictly by readableSql and notSealedPageSql (#5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
+  get_entity_timeline: {
+    user: "entity timeline filtered strictly by readableSql and notSealedPageSql (#5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
+  link_artifacts: {
+    user: "edit on sourceArtifactId and read on targetArtifactId (the service, #5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
+  },
+  tag_entity: {
+    user: "edit on artifactId (the service, #5718)",
+    runtimeFlag: KNOWLEDGE_GRAPH_FLAG,
   },
 };

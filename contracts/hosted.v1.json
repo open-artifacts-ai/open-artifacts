@@ -325,7 +325,8 @@
     "0131_connector_handoff_header.sql": "additive-reviewed",
     "0132_drop_page_chat.sql": "non-additive",
     "0133_ai_byok.sql": "additive-reviewed",
-    "0134_library_search.sql": "additive-reviewed"
+    "0134_library_search.sql": "additive-reviewed",
+    "0135_knowledge_graph.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -750,6 +751,22 @@
       "anon401": true,
       "auth": "artifact"
     },
+    "DELETE /api/v1/artifacts/:id/entities/:entityId": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ],
+      "signedIn": true
+    },
+    "DELETE /api/v1/artifacts/:id/links/:targetId": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ],
+      "signedIn": true
+    },
     "DELETE /api/v1/artifacts/:id/pin": {
       "auth": "user",
       "interactive": true,
@@ -1060,6 +1077,13 @@
       "action": "view",
       "auth": "artifact"
     },
+    "GET /api/v1/artifacts/:id/backlinks": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
+    },
     "GET /api/v1/artifacts/:id/comments": {
       "action": "comments.read",
       "auth": "artifact",
@@ -1112,6 +1136,13 @@
         "desktop.local_sync"
       ],
       "signedIn": true
+    },
+    "GET /api/v1/artifacts/:id/entities": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
     },
     "GET /api/v1/artifacts/:id/events": {
       "action": "events",
@@ -1278,6 +1309,18 @@
       "action": "restricted.groups",
       "auth": "org"
     },
+    "GET /api/v1/entities": {
+      "auth": "user",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
+    },
+    "GET /api/v1/entities/:id/timeline": {
+      "auth": "user",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
+    },
     "GET /api/v1/folder-project-links": {
       "auth": "user",
       "runtimeFlags": [
@@ -1298,6 +1341,12 @@
     },
     "GET /api/v1/folders/:id/shares": {
       "auth": "user"
+    },
+    "GET /api/v1/graph/rules/:scopeKind/:scopeId": {
+      "auth": "user",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
     },
     "GET /api/v1/inbox/facets": {
       "auth": "user"
@@ -1690,6 +1739,14 @@
       "anon401": true,
       "auth": "artifact"
     },
+    "PATCH /api/v1/artifacts/:id/entities/:entityId": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ],
+      "signedIn": true
+    },
     "PATCH /api/v1/billing/ai-credits/auto-reload": {
       "action": "billing.manage",
       "auth": "org",
@@ -1956,6 +2013,14 @@
       "auth": "artifact",
       "signedIn": true
     },
+    "POST /api/v1/artifacts/:id/entities": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ],
+      "signedIn": true
+    },
     "POST /api/v1/artifacts/:id/folder": {
       "auth": "user"
     },
@@ -1969,6 +2034,14 @@
       "action": "view",
       "auth": "artifact",
       "interactive": true,
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/links": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ],
       "signedIn": true
     },
     "POST /api/v1/artifacts/:id/memory-always-on": {
@@ -2684,6 +2757,12 @@
     "PUT /api/v1/folders/:id/shares": {
       "auth": "user"
     },
+    "PUT /api/v1/graph/rules/:scopeKind/:scopeId": {
+      "auth": "user",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
+    },
     "PUT /api/v1/integrations/github/repos": {
       "action": "github.manage",
       "auth": "org"
@@ -2889,6 +2968,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "knowledge.graph": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "library.pins": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -3054,9 +3137,22 @@
       "action": "view",
       "auth": "artifact"
     },
+    "get_backlinks": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
+    },
     "get_comment_picture": {
       "action": "comments.read",
       "auth": "artifact"
+    },
+    "get_entity_timeline": {
+      "auth": "user",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
     },
     "get_folder": {
       "auth": "user"
@@ -3087,12 +3183,24 @@
         "mcp.instance_config"
       ]
     },
+    "link_artifacts": {
+      "auth": "user",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
+    },
     "list_artifacts": {
       "auth": "user"
     },
     "list_comments": {
       "action": "comments.read",
       "auth": "artifact"
+    },
+    "list_entities": {
+      "auth": "user",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
     },
     "list_spaces": {
       "auth": "user"
@@ -3198,6 +3306,13 @@
     },
     "suggest_folder": {
       "auth": "user"
+    },
+    "tag_entity": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "knowledge.graph"
+      ]
     },
     "trash_folder": {
       "auth": "user"

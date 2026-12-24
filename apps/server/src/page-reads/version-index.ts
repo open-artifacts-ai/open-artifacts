@@ -170,6 +170,17 @@ export async function indexPageVersion(
       ...guard,
     ),
   ]);
+  // #5718 Knowledge Graph Slice 1: extract backlinks & deterministic entities
+  // behind `knowledge.graph`. Zero DB queries when off.
+  if ("FLAG_OVERRIDES" in env || "QUONFIG" in env || "ENVIRONMENT" in env) {
+    const { maybeIndexArtifactGraph } = await import(
+      "../services/knowledge-graph.js"
+    );
+    await maybeIndexArtifactGraph(env as Env, artifactId, {
+      bodyText: body,
+      version,
+    });
+  }
 }
 
 /**

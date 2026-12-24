@@ -1,0 +1,24 @@
+{
+  "compatibility": "additive",
+  "tests": "Knowledge Graph Slice 1 tests cover knowledge.graph off (404 routes, omitted MCP tools, zero DB writes), automatic /a/<id>, /@handle/slug and comment backlinks, bidirectional supersedes lineage, deterministic entity extraction (excluding consumer webmail and synthetic emails), reviewed opt-in suggested entity confirmation/dismissal, strict ACL isolation and sealed Memory exclusion, trash/archive cleanup, and migration 0135 on empty and populated databases.",
+  "changes": [
+    "add migrations 0135_knowledge_graph.sql",
+    "add runtimeFlags knowledge.graph",
+    "add routes DELETE /api/v1/artifacts/:id/entities/:entityId",
+    "add routes DELETE /api/v1/artifacts/:id/links/:targetId",
+    "add routes GET /api/v1/artifacts/:id/backlinks",
+    "add routes GET /api/v1/artifacts/:id/entities",
+    "add routes GET /api/v1/entities",
+    "add routes GET /api/v1/entities/:id/timeline",
+    "add routes GET /api/v1/graph/rules/:scopeKind/:scopeId",
+    "add routes PATCH /api/v1/artifacts/:id/entities/:entityId",
+    "add routes POST /api/v1/artifacts/:id/entities",
+    "add routes POST /api/v1/artifacts/:id/links",
+    "add routes PUT /api/v1/graph/rules/:scopeKind/:scopeId",
+    "add tools get_backlinks",
+    "add tools get_entity_timeline",
+    "add tools link_artifacts",
+    "add tools list_entities",
+    "add tools tag_entity"
+  ]
+}

@@ -1,0 +1,349 @@
+import { env } from "cloudflare:workers";
+import { KNOWLEDGE_GRAPH_FLAG, newId } from "@oa/shared";
+import { describe, expect, it } from "vitest";
+import { callerOf } from "../src/auth/authz.js";
+import type { Env } from "../src/env.js";
+import app from "../src/index.js";
+
+const fetcher = app as unknown as Parameters<typeof api>[0];
+import {
+  cleanupArtifactGraph,
+  getArtifactBacklinks,
+  getArtifactEntities,
+  getEntityTimeline,
+  indexArtifactGraph,
+  indexCommentGraph,
+  linkSupersedesDecision,
+  listEntities,
+  removeCommentGraph,
+  reviewArtifactEntity,
+  tagArtifactEntity,
+  unlinkSupersedesDecision,
+} from "../src/page-reads/knowledge-graph.js";
+import { publish } from "../src/services/artifacts.js";
+import {
+  maybeCleanupArtifactGraph,
+  maybeIndexArtifactGraph,
+} from "../src/services/knowledge-graph.js";
+import { putShare } from "../src/services/shares.js";
+import { getUser } from "../src/services/users.js";
+import { api, login } from "./helpers.js";
+
+const E = env as unknown as Env;
+const kgEnv = (on = true): Env => ({
+  ...E,
+  FLAG_OVERRIDES: on
+    ? `${KNOWLEDGE_GRAPH_FLAG}=true`
+    : `${KNOWLEDGE_GRAPH_FLAG}=false`,
+});
+
+async function makeUser(prefix: string, domain = "acme.example") {
+  const email = `${prefix}-${newId().slice(0, 8)}@${domain}`;
+  const handle = `${prefix.replace(/[^a-z0-9]/gi, "").toLowerCase()}${newId().slice(0, 6).toLowerCase()}`;
+  const { userId, cookie } = await login(email, "member");
+  await E.DB.prepare("update users set handle = ? where id = ?")
+    .bind(handle, userId)
+    .run();
+  const user = await getUser(E, userId);
+  if (!user) throw new Error("Failed to load test user");
+  return { user, cookie, email, handle, caller: callerOf(user) };
+}
+
+async function makeArtifact(
+  user: Awaited<ReturnType<typeof makeUser>>["user"],
+  title: string,
+  content = "hello",
+) {
+  return publish(
+    E,
+    user,
+    { format: "markdown", title, content } as never,
+    null,
+  );
+}
+
+describe("Knowledge Graph Slice 1 (#5718)", () => {
+  it("fails closed with 404 and zero DB writes when knowledge.graph is off", async () => {
+    const owner = await makeUser("kgoff");
+    const art = await makeArtifact(owner.user, "Target");
+    const offEnv = kgEnv(false);
+
+    for (const [method, path] of [
+      ["GET", `/api/v1/artifacts/${art.id}/backlinks`],
+      ["POST", `/api/v1/artifacts/${art.id}/links`],
+      ["GET", `/api/v1/artifacts/${art.id}/entities`],
+      ["POST", `/api/v1/artifacts/${art.id}/entities`],
+      ["GET", "/api/v1/entities"],
+      ["GET", "/api/v1/entities/domain:acme.example/timeline"],
+      ["GET", `/api/v1/graph/rules/folder/${newId()}`],
+    ] as const) {
+      const res = await api(fetcher, path, owner.cookie, { method }, offEnv);
+      expect(res.status, `${method} ${path}`).toBe(404);
+    }
+
+    // Background hooks do zero work when flag is off.
+    await maybeIndexArtifactGraph(offEnv, art.id, {
+      bodyText: "Contact ceo@finqore.com",
+    });
+    await maybeCleanupArtifactGraph(offEnv, art.id);
+    const links = await E.DB.prepare(
+      "select count(*) as n from artifact_links where source_artifact_id = ?",
+    )
+      .bind(art.id)
+      .first<{ n: number }>("n");
+    const ents = await E.DB.prepare(
+      "select count(*) as n from artifact_entities where artifact_id = ?",
+    )
+      .bind(art.id)
+      .first<{ n: number }>("n");
+    expect(links).toBe(0);
+    expect(ents).toBe(0);
+  });
+
+  it("extracts /a/<id>, /@handle/slug, comment backlinks, and deterministic entities", async () => {
+    const owner = await makeUser("kgown", "finqore.com");
+    const guest = await makeUser("kggst", "gmail.com");
+
+    const target = await makeArtifact(owner.user, "Q4 Pricing Notes");
+    const slug = `q4-pricing-${newId().slice(0, 6).toLowerCase()}`;
+    await E.DB.prepare("update artifacts set slug = ? where id = ?")
+      .bind(slug, target.id)
+      .run();
+
+    const byId = await makeArtifact(owner.user, "Board Deck");
+    const bySlug = await makeArtifact(owner.user, "Renewal Proposal");
+
+    await indexArtifactGraph(E, target.id, {
+      bodyText: "Notes with stuart@finqore.com and personal friend@gmail.com.",
+    });
+    await indexArtifactGraph(E, byId.id, {
+      bodyText: `Links directly to /a/${target.id} and /a/${byId.id} (self ignored).`,
+    });
+    await indexArtifactGraph(E, bySlug.id, {
+      bodyText: `References /@${owner.handle}/${slug}.`,
+    });
+
+    await indexCommentGraph(E, {
+      artifactId: bySlug.id,
+      threadId: "t1",
+      commentId: "c1",
+      body: `Also see /a/${target.id}`,
+      authorEmail: guest.email,
+      authorName: "Guest",
+    });
+
+    const bl = await getArtifactBacklinks(E, owner.caller, target.id);
+    expect(bl.total).toBe(3);
+    expect(bl.backlinks.map((b) => b.sourceArtifactId).sort()).toEqual(
+      [byId.id, bySlug.id, bySlug.id].sort(),
+    );
+    expect(bl.backlinks.some((b) => b.linkKind === "comment_ref")).toBe(true);
+
+    // Deterministic entities: finqore.com company present, gmail.com excluded!
+    const artEnts = await getArtifactEntities(E, owner.caller, target.id);
+    const keys = artEnts.entities.map((e) => e.canonicalKey);
+    expect(keys).toContain("domain:finqore.com");
+    expect(keys).toContain("email:stuart@finqore.com");
+    expect(keys).not.toContain("domain:gmail.com");
+
+    // Removing comment drops comment_ref link.
+    await removeCommentGraph(E, bySlug.id, "c1");
+    const afterRemove = await getArtifactBacklinks(E, owner.caller, target.id);
+    expect(afterRemove.total).toBe(2);
+    expect(
+      afterRemove.backlinks.some((b) => b.linkKind === "comment_ref"),
+    ).toBe(false);
+  });
+
+  it("supports bidirectional supersedes decision lineage (create & unlink)", async () => {
+    const owner = await makeUser("kglin");
+    const older = await makeArtifact(owner.user, "Call Note");
+    const newer = await makeArtifact(owner.user, "Final Decision");
+
+    const created = await linkSupersedesDecision(E, owner.caller, newer.id, {
+      targetArtifactId: older.id,
+      linkKind: "supersedes_decision",
+      sourceThreadId: "t-new",
+      sourceCommentId: "c-new",
+      targetThreadId: "t-old",
+      targetCommentId: "c-old",
+    });
+    expect(created.direction).toBe("supersedes");
+
+    const newerView = await getArtifactBacklinks(E, owner.caller, newer.id);
+    expect(newerView.supersedes).toHaveLength(1);
+    expect(newerView.supersedes[0]?.artifactId).toBe(older.id);
+    expect(newerView.supersededBy).toHaveLength(0);
+
+    const olderView = await getArtifactBacklinks(E, owner.caller, older.id);
+    expect(olderView.supersededBy).toHaveLength(1);
+    expect(olderView.supersededBy[0]?.artifactId).toBe(newer.id);
+    expect(olderView.supersedes).toHaveLength(0);
+
+    await unlinkSupersedesDecision(E, owner.caller, newer.id, older.id);
+    const after = await getArtifactBacklinks(E, owner.caller, older.id);
+    expect(after.supersededBy).toHaveLength(0);
+  });
+
+  it("strictly enforces ACL isolation and excludes sealed Memory pages", async () => {
+    const owner = await makeUser("kgacl1", "secretco.example");
+    const reader = await makeUser("kgacl2", "partner.example");
+
+    const shared = await makeArtifact(owner.user, "Shared Target");
+    const privateLinker = await makeArtifact(
+      owner.user,
+      "Top Secret Board Memo",
+    );
+    const sealedFolderId = newId();
+    await E.DB.prepare(
+      "insert into folders (id, space_id, name, kind, depth, created_by, created_at, updated_at) values (?, ?, 'Memory', 'sealed', 1, ?, 1, 1)",
+    )
+      .bind(sealedFolderId, owner.user.id, owner.user.id)
+      .run();
+    const sealedPage = await makeArtifact(owner.user, "Private Memory Note");
+    await E.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(sealedFolderId, sealedPage.id)
+      .run();
+
+    await putShare(E, owner.user, shared.id, {
+      email: reader.email,
+      role: "viewer",
+    });
+
+    await indexArtifactGraph(E, privateLinker.id, {
+      bodyText: `Secretly links /a/${shared.id} and mentions alice@privateonly.example`,
+    });
+    await indexArtifactGraph(E, sealedPage.id, {
+      bodyText: `Sealed link /a/${shared.id} and mentions bob@sealedonly.example`,
+    });
+
+    // Reader sees ZERO backlinks and ZERO leaked counts from private or sealed pages.
+    const readerBl = await getArtifactBacklinks(E, reader.caller, shared.id);
+    expect(readerBl.total).toBe(0);
+    expect(readerBl.backlinks).toEqual([]);
+
+    // Owner ALSO sees zero links/entities from sealed Memory page!
+    const ownerBl = await getArtifactBacklinks(E, owner.caller, shared.id);
+    expect(ownerBl.backlinks.map((b) => b.sourceArtifactId)).toEqual([
+      privateLinker.id,
+    ]);
+    expect(
+      ownerBl.backlinks.some((b) => b.sourceArtifactId === sealedPage.id),
+    ).toBe(false);
+
+    // Reader cannot see privateonly.example or sealedonly.example in entity list or timeline.
+    const readerEntities = await listEntities(E, reader.caller);
+    const rKeys = readerEntities.entities.map((e) => e.canonicalKey);
+    expect(rKeys).not.toContain("domain:privateonly.example");
+    expect(rKeys).not.toContain("domain:sealedonly.example");
+
+    await expect(
+      getEntityTimeline(E, reader.caller, "domain:privateonly.example"),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      getEntityTimeline(E, owner.caller, "domain:sealedonly.example"),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("supports reviewed_opt_in suggested entities and never clobbers dismissed rows", async () => {
+    const owner = await makeUser("kgrev");
+    const art = await makeArtifact(owner.user, "Call Summary");
+
+    // capture_ai defaults to status: "suggested" (pending review).
+    const suggested = await tagArtifactEntity(E, owner.caller, art.id, {
+      kind: "company",
+      displayName: "FinQore.com",
+      source: "capture_ai",
+      evidence: "Mentioned in transcript",
+    });
+    expect(suggested.status).toBe("suggested");
+
+    // Suggested entities do NOT appear in confirmed entity directory or timeline yet.
+    await expect(
+      getEntityTimeline(E, owner.caller, "domain:finqore.com"),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    // Confirming makes it visible in timeline.
+    const confirmed = await reviewArtifactEntity(
+      E,
+      owner.caller,
+      art.id,
+      suggested.entityId,
+      "confirmed",
+    );
+    expect(confirmed.status).toBe("confirmed");
+    const tl = await getEntityTimeline(E, owner.caller, "domain:finqore.com");
+    expect(tl.items).toHaveLength(1);
+    expect(tl.items[0]?.artifactId).toBe(art.id);
+
+    // Dismissing hides it and re-indexing does NOT resurrect it.
+    await reviewArtifactEntity(
+      E,
+      owner.caller,
+      art.id,
+      suggested.entityId,
+      "dismissed",
+    );
+    await indexArtifactGraph(E, art.id, {
+      bodyText: "Follow up with stuart@finqore.com",
+    });
+    const ents = await getArtifactEntities(E, owner.caller, art.id, {
+      includeDismissed: true,
+    });
+    const finqore = ents.entities.find(
+      (e) => e.canonicalKey === "domain:finqore.com",
+    );
+    expect(finqore?.status).toBe("dismissed");
+  });
+
+  it("cleans up links and entities on trash/archive and supports opt-in folder rules", async () => {
+    const owner = await makeUser("kgclean", "clean.example");
+    const a1 = await makeArtifact(owner.user, "Source");
+    const a2 = await makeArtifact(owner.user, "Target");
+    const onEnv = kgEnv(true);
+
+    await indexArtifactGraph(E, a1.id, { bodyText: `See /a/${a2.id}` });
+    expect((await getArtifactBacklinks(E, owner.caller, a2.id)).total).toBe(1);
+
+    await cleanupArtifactGraph(E, a1.id);
+    expect((await getArtifactBacklinks(E, owner.caller, a2.id)).total).toBe(0);
+    expect(
+      (await getArtifactEntities(E, owner.caller, a1.id)).entities,
+    ).toEqual([]);
+
+    // Folder auto-extract rule defaults to off (false) and toggles cleanly via REST.
+    const folderId = newId();
+    await E.DB.prepare(
+      "insert into folders (id, space_id, name, kind, depth, created_by, created_at, updated_at) values (?, ?, 'Projects', 'normal', 1, ?, 1, 1)",
+    )
+      .bind(folderId, owner.user.id, owner.user.id)
+      .run();
+
+    const getOff = await api(
+      fetcher,
+      `/api/v1/graph/rules/folder/${folderId}`,
+      owner.cookie,
+      undefined,
+      onEnv,
+    );
+    expect(getOff.status).toBe(200);
+    expect(await getOff.json()).toMatchObject({
+      scopeKind: "folder",
+      scopeId: folderId,
+      enabled: false,
+    });
+
+    const putOn = await api(
+      fetcher,
+      `/api/v1/graph/rules/folder/${folderId}`,
+      owner.cookie,
+      {
+        method: "PUT",
+        body: { enabled: true },
+      },
+      onEnv,
+    );
+    expect(putOn.status).toBe(200);
+    expect(await putOn.json()).toMatchObject({ enabled: true });
+  });
+});
