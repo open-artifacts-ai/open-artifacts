@@ -73,6 +73,7 @@ describe("runtime flag registry (#3947)", () => {
       "onboarding.context_bootstrap",
       "search.semantic_library",
       "capture.email",
+      "knowledge.graph",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

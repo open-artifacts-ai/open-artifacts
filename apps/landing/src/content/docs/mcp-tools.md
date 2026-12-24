@@ -379,6 +379,16 @@ For example, ask "What are our current sharing settings?" Review the current and
 - `manage_connectors`: manages personal connectors with `action` (list, start a browser OAuth flow, stage a custom connector for browser secret entry, toggle attachments or write policy, or disconnect). Never accepts API keys, bearer tokens, or custom headers.
 - `propose_instance_change`: applies reversible personal preference changes (`profile`, `notifications`, or `assistant`) when untainted, or stages a passkey-confirmed Ask card with an exact diff for workspace admin and billing changes or any write after reading untrusted content. Takes `section`, `operation`, `patch`, `reason`, `requestId`, and optional `targetId`.
 
+## Knowledge graph
+
+When the knowledge graph is enabled, these tools expose caller-readable backlinks, decision lineage, canonical entities, and chronological entity timelines. Sealed Memory pages and unreadable artifacts are always excluded.
+
+- `get_backlinks`: lists caller-readable artifacts and comments linking to an artifact (`artifactId`), plus bidirectional supersedes and superseded-by decision lineage. Accepts optional `limit` and `cursor`.
+- `list_entities`: lists canonical people, companies, and projects linked to artifacts you can read, with counts reflecting readable, non-sealed artifacts only. Accepts optional `kind`, `q`, `limit`, and `cursor`.
+- `get_entity_timeline`: returns a permission-filtered chronological timeline of accessible artifacts and Ask decisions for a person, company, or project (`entity` as ID, canonical key, email, domain, or display name). Accepts optional `kinds`, `since`, `before`, `limit`, and `cursor`.
+- `link_artifacts`: creates or removes an explicit supersedes decision lineage link between two readable artifacts (`action` of link or unlink, `sourceArtifactId`, `targetArtifactId`, and optional thread/comment IDs). Requires edit access on the source artifact.
+- `tag_entity`: attaches an explicit entity or a suggested extraction awaiting review to an artifact, confirms or dismisses a suggested entity, or removes an entity link (`action` of tag, untag, confirm, or dismiss, with `artifactId` and relevant entity fields). Requires edit access on the artifact.
+
 ## REST API
 
 The dashboard and scripts use `/api/v1/` for artifact operations. Use `/mcp` to post an Ask and `/memory/mcp` to save a private note.

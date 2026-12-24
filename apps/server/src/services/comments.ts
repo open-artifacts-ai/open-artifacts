@@ -6126,6 +6126,16 @@ export async function editComment(
     held: c.held,
   });
   invalidateAskSlotsCache(artifactId, env);
+  if (!c.held) {
+    const { maybeIndexCommentGraph } = await import("./knowledge-graph.js");
+    await maybeIndexCommentGraph(env, {
+      artifactId,
+      threadId,
+      commentId: c.id,
+      body: c.body,
+      authorUserId: who.kind === "user" ? who.id : null,
+    });
+  }
   const out = await commentView(env, c, viewer);
   if (assistantEdit)
     await recheck(
@@ -6176,6 +6186,8 @@ export async function deleteComment(
     commentId,
     root: r?.root === true,
   });
+  const { maybeRemoveCommentGraph } = await import("./knowledge-graph.js");
+  await maybeRemoveCommentGraph(env, artifactId, commentId);
 }
 
 /** A new thread; records the commenter for the first-run checklist (#2287). */
@@ -6201,6 +6213,16 @@ export async function addThread(
   // fresh activity, including onboarding and mention notifications.
   if (opts.mobile && !written) return t;
   if (written) args[5]?.written?.(written);
+  if (written && !written.held) {
+    const { maybeIndexCommentGraph } = await import("./knowledge-graph.js");
+    await maybeIndexCommentGraph(args[0], {
+      artifactId: args[1].id,
+      threadId: t.id,
+      commentId: written.id,
+      body: written.body,
+      authorUserId: args[2].kind === "user" ? args[2].id : null,
+    });
+  }
   // A thread on someone's seeded Welcome: it is no longer untouched (#2632).
   await markWelcomeTouched(args[0], args[1].id);
   // Only the person's own comment counts, never one an agent posted for them.
@@ -6249,6 +6271,16 @@ export async function addReply(
   );
   if (opts.mobile && !written) return c;
   if (written) args[7]?.written?.(written);
+  if (written && !written.held) {
+    const { maybeIndexCommentGraph } = await import("./knowledge-graph.js");
+    await maybeIndexCommentGraph(args[0], {
+      artifactId: args[1],
+      threadId: args[2],
+      commentId: written.id,
+      body: written.body,
+      authorUserId: args[3].kind === "user" ? args[3].id : null,
+    });
+  }
   if (args[3].kind === "user" && !args[3].agent)
     await noteCommented(args[0], args[3].id, args[1]);
   await noteTypedComment(args[0], args[3], args[1], written, opts.after?.ctx);

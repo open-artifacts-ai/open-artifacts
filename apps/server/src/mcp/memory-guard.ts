@@ -167,6 +167,9 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
     exempt:
       "updates personal prefs or stages a passkey SystemAsk for workspace config; names no artifact",
   },
+  // #5718 Knowledge Graph Slice 1: neither artifact may be a sealed memory item.
+  link_artifacts: { targets: ["sourceArtifactId", "targetArtifactId"] },
+  tag_entity: { targets: ["artifactId"] },
 };
 
 const ID = ["param.id"] as const;
@@ -308,6 +311,16 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     exempt:
       "drops the caller's own pin row, never the page; browser sessions only",
   },
+  // #5718 Knowledge Graph Slice 1 REST writes.
+  "POST /api/v1/artifacts/:id/links": {
+    targets: ["param.id", "body.targetArtifactId"],
+  },
+  "DELETE /api/v1/artifacts/:id/links/:targetId": {
+    targets: ["param.id", "param.targetId"],
+  },
+  "POST /api/v1/artifacts/:id/entities": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/entities/:entityId": { targets: ID },
+  "DELETE /api/v1/artifacts/:id/entities/:entityId": { targets: ID },
   // #4363: the link row on the parent; neither page may be a memory item.
   "POST /api/v1/artifacts/:id/attachments": {
     targets: ["param.id", "body.artifactId"],

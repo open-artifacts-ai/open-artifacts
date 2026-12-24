@@ -188,6 +188,11 @@ const WIDENS: Readonly<Record<string, string>> = {
     "a read: in-SQL move authority predicate",
   "page-reads/folder-shares.ts:shareRightFrag":
     "a read: in-SQL share authority predicate",
+  // #5718: updates artifact_entities.status (entity review state), never users.status or access.
+  "page-reads/knowledge-graph.ts:tagArtifactEntity":
+    "writes artifact_entities.status (entity link review state), never user status or permissions",
+  "page-reads/knowledge-graph.ts:reviewArtifactEntity":
+    "writes artifact_entities.status (entity link review state), never user status or permissions",
   "page-reads/confirm-effect.ts:SPACE_RANK_EXPR":
     "a read: in-SQL effective space role rank for effect computation",
   "page-reads/confirm-effect.ts:SENDER_CAN_EDIT_EXPR":

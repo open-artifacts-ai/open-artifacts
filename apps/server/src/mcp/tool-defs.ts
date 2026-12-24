@@ -27,7 +27,9 @@ import {
   DownloadPdfToolInputSchema,
   EditCommentInputSchema,
   GetArtifactInputSchema,
+  GetBacklinksToolInputSchema,
   GetCommentPictureInputSchema,
+  GetEntityTimelineToolInputSchema,
   GetFolderInputSchema,
   GithubGetChecksInputSchema,
   GithubGetDiffInputSchema,
@@ -37,7 +39,9 @@ import {
   IdInputSchema,
   InspectInstanceConfigInputSchema,
   LIMITS,
+  LinkArtifactsToolInputSchema,
   ListCommentsInputSchema,
+  ListEntitiesToolInputSchema,
   ListSpacesInputSchema,
   ListUserDecisionsInputSchema,
   ListVersionsInputSchema,
@@ -65,6 +69,7 @@ import {
   SigningStatusToolInputSchema,
   StreamHealthInputSchema,
   SuggestFolderInputSchema,
+  TagEntityToolInputSchema,
   UnshareInputSchema,
   WithdrawAskInputSchema,
   WithdrawSignatureRequestToolInputSchema,
@@ -1079,6 +1084,85 @@ export const TOOL_DEFS = [
     },
     description:
       "Change personal preferences (profile, notifications, assistant), or stage a passkey-confirmed Ask card with an exact diff for workspace admin and billing changes and for any write made after reading untrusted content.",
+  },
+  {
+    name: "get_backlinks",
+    inputSchema: GetBacklinksToolInputSchema,
+    example: { artifactId: "abc123def456ghij" },
+    annotations: {
+      title: "Get Backlinks",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "List caller-readable artifacts and comments linking to an artifact, plus bidirectional supersedes / supersededBy decision lineage. Excludes unreadable and sealed Memory artifacts.",
+  },
+  {
+    name: "list_entities",
+    inputSchema: ListEntitiesToolInputSchema,
+    example: { kind: "company", q: "acme" },
+    annotations: {
+      title: "List Entities",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "List canonical people, companies, and projects linked to artifacts you can read. Counts reflect only readable, non-sealed artifacts.",
+  },
+  {
+    name: "get_entity_timeline",
+    inputSchema: GetEntityTimelineToolInputSchema,
+    example: { entity: "domain:acme.com" },
+    annotations: {
+      title: "Get Entity Timeline",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Return a permission-filtered chronological timeline of accessible artifacts and Ask decisions for a person, company, or project.",
+  },
+  {
+    name: "link_artifacts",
+    inputSchema: LinkArtifactsToolInputSchema,
+    example: {
+      action: "link",
+      sourceArtifactId: "new123456789abcd",
+      targetArtifactId: "def123456789abcd",
+    },
+    annotations: {
+      title: "Link Artifacts",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Create or remove an explicit supersedes decision lineage link between two artifacts you can read (edit access required on sourceArtifactId).",
+  },
+  {
+    name: "tag_entity",
+    inputSchema: TagEntityToolInputSchema,
+    example: {
+      action: "tag",
+      artifactId: "abc123def456ghij",
+      kind: "company",
+      displayName: "acme.com",
+    },
+    annotations: {
+      title: "Tag Entity",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Attach an explicit entity or capture_ai suggestion (pending review) to an artifact, confirm or dismiss a suggested entity, or remove an entity link.",
   },
 ] as const satisfies readonly ToolDefShape[];
 

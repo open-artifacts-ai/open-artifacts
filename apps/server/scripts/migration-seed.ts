@@ -2185,6 +2185,88 @@ export const RULES: Record<string, Rule> = {
         : null;
     },
   },
+  // #5718 Knowledge Graph Slice 1.
+  artifact_links: {
+    rows: (c) => (c.artifacts.length >= 2 ? 1 : 0),
+    row(i, c) {
+      const src = c.artifacts[i];
+      const dst = c.artifacts[i + 1];
+      return src && dst
+        ? {
+            id: `kg-link-${i}`,
+            source_artifact_id: src.id,
+            source_comment_id: null,
+            source_thread_id: null,
+            target_artifact_id: dst.id,
+            target_thread_id: null,
+            target_comment_id: null,
+            link_kind: "artifact_ref",
+            created_by: null,
+            created_at: c.time(),
+            updated_at: c.time(),
+          }
+        : null;
+    },
+  },
+  entities: {
+    rows: () => 2,
+    row(i, c) {
+      return i === 0
+        ? {
+            id: `kg-ent-${i}`,
+            kind: "company",
+            canonical_key: "domain:acme.example",
+            display_name: "acme.example",
+            aliases_json: "[]",
+            created_at: c.time(),
+            updated_at: c.time(),
+          }
+        : {
+            id: `kg-ent-${i}`,
+            kind: "person",
+            canonical_key: "email:seed@acme.example",
+            display_name: "Seed User",
+            aliases_json: "[]",
+            created_at: c.time(),
+            updated_at: c.time(),
+          };
+    },
+  },
+  artifact_entities: {
+    rows: (c) => (c.artifacts.length >= 1 ? 1 : 0),
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page
+        ? {
+            artifact_id: page.id,
+            entity_id: "kg-ent-0",
+            source: "auto_domain",
+            status: "confirmed",
+            confidence: 1.0,
+            evidence: "seed@acme.example",
+            created_by: null,
+            reviewed_by: null,
+            reviewed_at: null,
+            created_at: c.time(),
+            updated_at: c.time(),
+          }
+        : null;
+    },
+  },
+  kg_auto_extract_rules: {
+    rows: () => 1,
+    row(i, c) {
+      return {
+        id: `kg-rule-${i}`,
+        scope_kind: "folder",
+        scope_id: `kg-folder-${i}`,
+        enabled: 0,
+        updated_by: null,
+        created_at: c.time(),
+        updated_at: c.time(),
+      };
+    },
+  },
   // #5643: one open batch and one waiting proposal per member.
   memory_proposal_batches: {
     rows: (c) => c.users.length,

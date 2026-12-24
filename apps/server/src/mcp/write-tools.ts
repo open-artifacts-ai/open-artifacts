@@ -43,6 +43,8 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "bus_role_propose",
   "manage_connectors",
   "propose_instance_change",
+  "link_artifacts",
+  "tag_entity",
 ]);
 
 /** The tools that only read. */
@@ -72,6 +74,9 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "memory_read",
   "stream_health",
   "inspect_instance_config",
+  "get_backlinks",
+  "list_entities",
+  "get_entity_timeline",
 ]);
 
 /**
