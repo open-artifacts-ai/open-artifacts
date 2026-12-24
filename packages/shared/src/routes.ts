@@ -56,6 +56,10 @@ export const R = {
     `/api/v1/me/inbox/mutes/${seg(kind)}/${seg(id)}`,
   /** GET -> NotificationPrefs; PUT NotificationPrefs -> NotificationPrefs. */
   meNotificationPrefs: "/api/v1/me/notification-prefs",
+  /** #5725 (404 while `capture.email` is off). GET -> EmailCaptureConfig (side-effect-free); PUT EmailCapturePutInput -> EmailCaptureConfig. Interactive browser member session only. */
+  captureEmail: "/api/v1/capture/email",
+  /** #5725 (404 while `capture.email` is off). POST -> EmailCaptureConfig: atomically rotates the personal capture token, immediately invalidating the previous address. Interactive browser member session only. */
+  captureEmailRotate: "/api/v1/capture/email/rotate",
   /** GET -> Teammates (#2577): the other team members, id, name and initials only (never an email). Members only; a guest gets 403. */
   meTeammates: "/api/v1/me/teammates",
   /** POST -> Onboarding (#2577): the caller was asked about "listens to" (once; idempotent). A person in a browser only. */

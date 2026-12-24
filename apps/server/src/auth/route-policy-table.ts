@@ -5,6 +5,7 @@ import {
   AI_MEMBER_CREDITS_FLAG,
   AI_TOOL_SEARCH_FLAG,
   AI_WORKSPACE_READS_FLAG,
+  CAPTURE_EMAIL_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -273,6 +274,19 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "DELETE /api/v1/me/inbox/mutes": { user: "the caller" },
   "DELETE /api/v1/me/inbox/mutes/:kind/:id": { user: "the caller" },
   "PUT /api/v1/me/notification-prefs": { user: "the caller" },
+  // #5725: the caller's own personal inbound email capture address. 404 while capture.email is off.
+  "GET /api/v1/capture/email": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_EMAIL_FLAG,
+  },
+  "PUT /api/v1/capture/email": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_EMAIL_FLAG,
+  },
+  "POST /api/v1/capture/email/rotate": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_EMAIL_FLAG,
+  },
   // #2512 S5: the caller's own browsers; 404 push_unavailable with no VAPID key; changes need a browser session (handler).
   "GET /api/v1/me/push/key": { user: "the caller" },
   "POST /api/v1/me/push/test": { user: "the caller" },
@@ -1256,6 +1270,9 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/memory/proposals",
   "PATCH /api/v1/memory/proposals/:id",
   "POST /api/v1/memory/proposals/review",
+  "GET /api/v1/capture/email",
+  "PUT /api/v1/capture/email",
+  "POST /api/v1/capture/email/rotate",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",
