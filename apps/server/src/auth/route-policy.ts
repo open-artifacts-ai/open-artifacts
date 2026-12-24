@@ -3,6 +3,7 @@ import {
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
   AnswerBodySchema,
+  CAPTURE_EMAIL_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   HOSTED_AI_FLAG,
   isId,
@@ -151,6 +152,7 @@ export async function enforce(
     const flags = await runtimeFlags(env, flagUserOf(who), ctx, {
       allowStale:
         !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+        !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
         !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_BYOK_FLAG) &&
@@ -313,6 +315,7 @@ export const enforcePolicy = (
       const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
         allowStale:
           !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
+          !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
           !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_BYOK_FLAG) &&

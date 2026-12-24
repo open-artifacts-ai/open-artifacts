@@ -293,6 +293,7 @@ const API = [
   "publicOgForPage",
   "publicServableRaw",
   "publicServableSql",
+  "publishCapturedAttachment",
   "purgeFolders",
   "purgeSealed",
   "putFolderShare",
