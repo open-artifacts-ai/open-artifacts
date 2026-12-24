@@ -1133,7 +1133,7 @@ export const TOOL_DEFS = [
     example: {
       action: "link",
       sourceArtifactId: "new123456789abcd",
-      targetArtifactId: "old123456789abcd",
+      targetArtifactId: "def123456789abcd",
     },
     annotations: {
       title: "Link Artifacts",

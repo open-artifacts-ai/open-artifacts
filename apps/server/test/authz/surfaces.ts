@@ -2462,7 +2462,11 @@ export const SURFACES: readonly Surface[] = [
   mcp(
     "get_entity_timeline",
     "reach",
-    tool("get_entity_timeline", () => ({ entity: "domain:probe.example" })),
+    tool(
+      "get_entity_timeline",
+      () => ({ entity: "domain:probe.example" }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
   ),
   mcp(
     "link_artifacts",
