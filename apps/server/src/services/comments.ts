@@ -2297,6 +2297,9 @@ const commentOfRaw = (
               users,
             ),
             delivery: m.state as MentionDelivery,
+            ...(m.state === "gone" && m.dropped
+              ? { dropped: true as const }
+              : {}),
           })),
         }
       : {}),
@@ -4265,6 +4268,59 @@ async function unholdOnce(
 }
 
 /**
+ * #5779: resolves a stored thread participant to its live bus address and
+ * verified identity (or the live holder of a role it handed off), with parity
+ * to `askingAddress()` so a participant that joined as `agent:` and later
+ * renamed, became `global`, moved namespace, or handed off its role still
+ * receives `thread_reply` notices, while never delivering to an unrelated
+ * session that reused its old name.
+ */
+async function resolveReplyTarget(
+  env: Env,
+  p: StoredParticipant,
+): Promise<{
+  address: BusAddress;
+  identityId?: string;
+  originAt?: number;
+} | null> {
+  const origin = p.joinedAt ? Date.parse(p.joinedAt) : Number.NaN;
+  const originAt = Number.isFinite(origin) ? { originAt: origin } : {};
+  const fallbackAddress = { namespace: p.namespace, name: p.name };
+  const identityId = p.identity?.identityId;
+  if (roleIdFromKey(p.key) || !identityId)
+    return { address: fallbackAddress, ...originAt };
+  const face = (await agentFacesOf(env, p.owner, [identityId])).get(identityId);
+  const current = face?.name;
+  if (!current) {
+    const holder = await roleHolderFor(
+      env,
+      p.owner,
+      identityId,
+      Number.isFinite(origin) ? origin : Date.now(),
+    );
+    if (holder)
+      return {
+        address: { namespace: holder.namespace, name: holder.name },
+        ...(holder.identityId ? { identityId: holder.identityId } : {}),
+        ...originAt,
+      };
+    // Hub answered with intervals only (session purged) and no live role holder.
+    if (face) return null;
+    // Hub did not answer for this identity (timeout/error/unseeded): keep the
+    // stored address WITH identityId so the hub enforces the identity atomically.
+    return { address: fallbackAddress, identityId, ...originAt };
+  }
+  const address = {
+    namespace: face.namespace ?? p.namespace,
+    name: current,
+  };
+  if (!BusAddressSchema.safeParse(address).success) return null;
+  const at = await agentIdentityOf(env, p.owner, address);
+  if (at?.identityId !== identityId) return null;
+  return { address, identityId, ...originAt };
+}
+
+/**
  * #1900: a reply from a person (a signed-in member typing or calling without an
  * agent, or a guest) tells the thread's participant agents, except the ones
  * this same comment already reached (mention, ask, reply to the
@@ -4313,7 +4369,7 @@ async function threadReply(
       ...(r.held ?? []).map((h) => ({ kind: "agent" as const, ...h.agent })),
     ];
     const lctx = await legacyRoleCtx(env, roleScope);
-    const reached: RosterAgent[] = [];
+    const eligible: StoredParticipant[] = [];
     const heldNow: { agent: HeldAgent; way: string }[] = [];
     const users = new Map<string, boolean>();
     // #2559: a comment not typed by a person wakes only its author's own agents.
@@ -4368,24 +4424,13 @@ async function threadReply(
           !!(await accessLevel(env, callerOf(user), a.id));
         users.set(p.owner, ok);
       }
-      if (ok)
-        reached.push({
-          key: p.key,
-          name: p.name,
-          online: false,
-          userId: p.owner,
-          address: { namespace: p.namespace, name: p.name },
-          // #3132: a moved role takes only threads joined while it was held.
-          ...(p.joinedAt && Number.isFinite(Date.parse(p.joinedAt))
-            ? { originAt: Date.parse(p.joinedAt) }
-            : {}),
-        });
+      if (ok) eligible.push(p);
     }
     heldHere = heldNow;
     // #2733: the holds were taken with the participants (fail closed). Let go
     // of the other people's agents we decided not to hold: if that write
     // fails (once retried) they stay held, masked and undelivered, so they are
-    // dropped from `reached` and the notice never goes out.
+    // dropped from `eligible` and the notice never goes out.
     const release = due
       .filter(
         (p) =>
@@ -4396,68 +4441,111 @@ async function threadReply(
     if (release.length > 0) {
       const freed = await unholdOnce(env, a.id, c.id, release);
       if (!freed)
-        for (let i = reached.length - 1; i >= 0; i--)
-          if (release.includes((reached[i] as RosterAgent).key))
-            reached.splice(i, 1);
+        for (let i = eligible.length - 1; i >= 0; i--)
+          if (release.includes((eligible[i] as StoredParticipant).key))
+            eligible.splice(i, 1);
     }
     if (heldNow.length > 0)
       await recordHolds(env, c.author.ref, a.id, threadId, c.id, heldNow);
+    const resolvedTargets = await Promise.all(
+      eligible.map(async (p) => ({
+        p,
+        resolved: await resolveReplyTarget(env, p),
+      })),
+    );
+    const reached: RosterAgent[] = [];
+    const unresolved: StoredParticipant[] = [];
+    for (const { p, resolved } of resolvedTargets) {
+      if (!resolved) {
+        unresolved.push(p);
+        continue;
+      }
+      reached.push({
+        key: p.key,
+        name: p.name,
+        online: false,
+        userId: p.owner,
+        address: resolved.address,
+        ...(resolved.identityId ? { identityId: resolved.identityId } : {}),
+        ...(resolved.originAt !== undefined
+          ? { originAt: resolved.originAt }
+          : {}),
+      });
+    }
     // The rows exist (queued) before any notice goes out, as a mention's do, so
     // a daemon's ack that beats the write below still finds its row to settle.
-    await call(() =>
-      stub(env, a.id).commentsReplyTargets({
-        threadId,
-        commentId: c.id,
-        targets: reached.map((agent) => ({
-          p: due.find((d) => d.key === agent.key) as StoredParticipant,
-          state: "queued",
-        })),
-      }),
-    ).catch(() => c);
-    const version = Math.max(1, a.currentVersion);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<DeliveryState>((res) => {
-      timer = setTimeout(() => res("dropped"), NOTICE_BUDGET_MS);
-    });
-    let outs: DeliveryState[];
-    try {
-      outs = await Promise.all(
-        reached.map((agent) =>
-          Promise.all([
-            Promise.race([
-              notifyAgent(
-                env,
-                a.id,
-                version,
-                threadId,
-                c.id,
-                "thread_reply",
-                agent,
-                isTyped(c.author) && c.author.ref === agent.userId,
-                c.body,
-                askPictureSummary(c.ask),
-              ),
-              late,
-            ]),
-            // Never delays delivery: the record is raced against `late` (best effort).
-            Promise.race([listedFrom(env, a.id, c, agent), late]),
-          ]).then(([o]) => o),
-        ),
-      );
-    } finally {
-      clearTimeout(timer);
+    if (reached.length > 0 || unresolved.length > 0)
+      await call(() =>
+        stub(env, a.id).commentsReplyTargets({
+          threadId,
+          commentId: c.id,
+          targets: [
+            ...reached.map((agent) => ({
+              p: due.find((d) => d.key === agent.key) as StoredParticipant,
+              state: "queued",
+            })),
+            ...unresolved.map((p) => ({ p, state: "gone" })),
+          ],
+        }),
+      ).catch(() => c);
+    let outs: DeliveryState[] = [];
+    if (reached.length > 0) {
+      const version = Math.max(1, a.currentVersion);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<DeliveryState>((res) => {
+        timer = setTimeout(() => res("dropped"), NOTICE_BUDGET_MS);
+      });
+      try {
+        outs = await Promise.all(
+          reached.map((agent) =>
+            Promise.all([
+              Promise.race([
+                notifyAgent(
+                  env,
+                  a.id,
+                  version,
+                  threadId,
+                  c.id,
+                  "thread_reply",
+                  agent,
+                  isTyped(c.author) && c.author.ref === agent.userId,
+                  c.body,
+                  askPictureSummary(c.ask),
+                ),
+                late,
+              ]),
+              // Never delays delivery: the record is raced against `late` (best effort).
+              Promise.race([listedFrom(env, a.id, c, agent), late]),
+            ]).then(([o]) => o),
+          ),
+        );
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    out = await call(() =>
-      stub(env, a.id).commentsTargetStates({
-        threadId,
-        commentId: c.id,
-        states: reached.map((agent, i) => ({
-          kind: "reply" as const,
-          key: agent.key,
-          state: stateOf(outs[i] ?? "dropped"),
-        })),
-      }),
-    ).catch(() => c);
+    if (reached.length > 0 || unresolved.length > 0)
+      out = await call(() =>
+        stub(env, a.id).commentsTargetStates({
+          threadId,
+          commentId: c.id,
+          states: [
+            ...reached.map((agent, i) => ({
+              kind: "reply" as const,
+              key: agent.key,
+              state: stateOf(outs[i] ?? "dropped"),
+              ...(outs[i] === "dropped" || outs[i] === undefined
+                ? { dropped: true }
+                : {}),
+            })),
+            ...unresolved.map((p) => ({
+              kind: "reply" as const,
+              key: p.key,
+              state: "gone",
+              dropped: true,
+            })),
+          ],
+        }),
+      ).catch(() => c);
     // Spent for a notice that went out or is held; given back for the rest.
     const back = [
       ...due.filter((p) => !reached.some((x) => x.key === p.key)),

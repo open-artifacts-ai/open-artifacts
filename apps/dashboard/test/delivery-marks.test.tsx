@@ -11,6 +11,7 @@ import {
   HELD_AFTER_MS,
   MentionedText,
   newProblems,
+  settleCommentForDisplay,
 } from "../src/viewer/comments/asks";
 
 const ag = (
@@ -916,5 +917,71 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
       1,
     );
     expect(problemRow?.querySelectorAll("[data-animal]")).toHaveLength(0);
+  });
+});
+
+describe("#5779 immediate drop vs hold expiry copy", () => {
+  it("immediate drop on a reply uses 'not on the bus' copy, never 'offline too long'", () => {
+    const dropped = { ...ag("Runtime", "gone"), dropped: true as const };
+    const c = comment("c1", { notified: [dropped] });
+    expect(render(<Delivery c={c} />).container.textContent).toBe(
+      "Runtime isn't on the bus anymore. Mention another agent.",
+    );
+    const { container } = render(<DeliveryFaces told={[dropped]} />);
+    fireEvent.mouseEnter(container.querySelector("button") as Element);
+    expect(container.querySelector("[data-told]")?.textContent).toBe(
+      "Runtime: not on the bus",
+    );
+  });
+
+  it("hold-TTL expiry on a reply keeps the 'offline too long' copy", () => {
+    const expired = ag("Vega", "gone");
+    const c = comment("c1", { notified: [expired] });
+    expect(render(<Delivery c={c} />).container.textContent).toBe(
+      "Vega didn't get this: it was offline too long. @-mention it to try again.",
+    );
+    const { container } = render(<DeliveryFaces told={[expired]} />);
+    fireEvent.mouseEnter(container.querySelector("button") as Element);
+    expect(container.querySelector("[data-told]")?.textContent).toBe(
+      "Vega: expired, offline too long",
+    );
+  });
+
+  it("strips dropped when a later reply from the same agent suppresses gone to seen", () => {
+    const c1 = comment("c1", {
+      notified: [
+        {
+          ...ag("Runtime", "gone"),
+          for: "Leo",
+          dropped: true as const,
+        },
+      ],
+    });
+    const c2 = comment("c2", {
+      author: {
+        kind: "agent",
+        name: "Runtime",
+        for: "Leo",
+        linked: true,
+        animal: { id: "fox", color: 1 },
+        me: false,
+      },
+    });
+    const settled = settleCommentForDisplay(c1, [c1, c2]);
+    expect(settled.notified?.[0]?.delivery).toBe("seen");
+    expect(settled.notified?.[0]?.dropped).toBeUndefined();
+  });
+
+  it("wraps long agent names on dropped problem rows with overflow-wrap:anywhere", () => {
+    const longName = "RuntimeOnAnExtremelyLongMachineNameWithNoSpaces";
+    const dropped = { ...ag(longName, "gone"), dropped: true as const };
+    const { container } = render(
+      <Delivery c={comment("c1", { notified: [dropped] })} />,
+    );
+    const li = container.querySelector("li[data-notified]");
+    expect(li?.className).toContain("[overflow-wrap:anywhere]");
+    expect(li?.textContent).toBe(
+      `${longName} isn't on the bus anymore. Mention another agent.`,
+    );
   });
 });

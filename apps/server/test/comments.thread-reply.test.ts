@@ -12,7 +12,11 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
-import { withdrawTargets } from "../src/runtime/comments-store.js";
+import {
+  refundAskerIfAllGone,
+  settleThreadTargetsForAgent,
+  withdrawTargets,
+} from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import type { AgentAttr } from "../src/services/agent-usage.js";
 import { publish } from "../src/services/artifacts.js";
@@ -1199,5 +1203,548 @@ describe("the thread's agents, removable (#2035)", () => {
     bus.clear();
     await reply(s.id, t.id, viewer);
     expect(names()).toEqual(["Claude"]);
+  });
+});
+
+describe("thread_reply live identity/role resolution and drop vs expiry (#5779)", () => {
+  const list = async (id: string, u: { cookie: string } | null) =>
+    (await (await api(app, R.comments(id), u?.cookie ?? null)).json()) as {
+      threads: Thread[];
+    };
+  const makeFixture = async (hubStub: Record<string, unknown>) => {
+    const a = await publish(
+      E,
+      owner.member,
+      {
+        title: "doc-5779",
+        format: "html",
+        content: "<p>The quick brown fox</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const machineId = newId();
+    await E.DB.prepare(
+      "insert into bus_machines (id, user_id, label, token_hash, created_at, last_used_at) values (?, ?, 'm', ?, ?, ?)",
+    )
+      .bind(machineId, owner.userId, newId(), Date.now(), Date.now())
+      .run();
+    const eHub = {
+      ...E,
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => hubStub,
+      },
+    } as unknown as Env;
+    const cleanup = () =>
+      E.DB.prepare("delete from bus_machines where id = ?")
+        .bind(machineId)
+        .run();
+    return { id: a.id, eHub, cleanup };
+  };
+
+  it("delivers to a participant's current live global name/namespace with toIdentity and keeps the stored target key", async () => {
+    const { agentKey } = await import("../src/services/comment-agents.js");
+    let renamed = false;
+    const fx = await makeFixture({
+      snapshot: async () => ({
+        machines: [],
+        agents: [
+          {
+            namespace: renamed ? "ns-global" : "ns-old",
+            name: renamed ? "Runtime" : "old-session",
+            state: "live",
+            running: true,
+            machineLabel: "laptop",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        links: [],
+      }),
+      namesOf: async (ids: string[]) =>
+        ids.includes("id-rt-1")
+          ? [
+              {
+                identityId: "id-rt-1",
+                name: renamed ? "Runtime" : "old-session",
+                namespace: renamed ? "ns-global" : "ns-old",
+              },
+            ]
+          : [],
+      identityOf: async (ns: string, name: string) => {
+        if (renamed && ns === "ns-global" && name === "Runtime")
+          return { identityId: "id-rt-1", kind: "claude" };
+        if (!renamed && ns === "ns-old" && name === "old-session")
+          return { identityId: "id-rt-1", kind: "claude" };
+        // Different session took the old name after rename.
+        if (renamed && ns === "ns-old" && name === "old-session")
+          return { identityId: "id-impostor", kind: "claude" };
+        return null;
+      },
+      roleHolderFor: async () => null,
+      rolesOf: async () => [],
+    });
+    try {
+      const oldKey = await agentKey(fx.id, owner.userId, {
+        namespace: "ns-old",
+        name: "old-session",
+      });
+      const t = await addThread(
+        fx.eHub,
+        { id: fx.id, currentVersion: 1, format: "html" },
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        { anchor: { kind: "note" }, body: "hi", mentions: [{ key: oldKey }] },
+        { moderator: true },
+      );
+      // Session renames and becomes global in a new namespace.
+      renamed = true;
+      bus.clear();
+      const rep = await addReply(
+        fx.eHub,
+        fx.id,
+        t.id,
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        "follow up",
+        {},
+        { moderator: true },
+      );
+      const sent = threadReplies();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.notice.to).toEqual({
+        namespace: "ns-global",
+        name: "Runtime",
+      });
+      expect(sent[0]?.notice.toIdentity).toBe("id-rt-1");
+      expect(sent[0]?.notice.target).toEqual({ kind: "reply", key: oldKey });
+      expect(sent[0]?.notice.originAt).toBeDefined();
+      expect(rep.notified?.[0]?.key).toBe(oldKey);
+      expect(rep.notified?.[0]?.delivery).toBe("delivered");
+      expect(rep.notified?.[0]?.dropped).toBeUndefined();
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("never delivers when identityOf reports a different session at the resolved name, marks dropped, and refunds", async () => {
+    const { agentKey } = await import("../src/services/comment-agents.js");
+    let hijacked = false;
+    const fx = await makeFixture({
+      snapshot: async () => ({
+        machines: [],
+        agents: [
+          {
+            namespace: "ns-old",
+            name: "Shared",
+            state: "live",
+            running: true,
+            machineLabel: "laptop",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        links: [],
+      }),
+      namesOf: async (ids: string[]) =>
+        ids.includes("id-orig")
+          ? [{ identityId: "id-orig", name: "Shared", namespace: "ns-old" }]
+          : [],
+      identityOf: async () => ({
+        identityId: hijacked ? "id-impostor" : "id-orig",
+        kind: "claude",
+      }),
+      roleHolderFor: async () => null,
+      rolesOf: async () => [],
+    });
+    try {
+      const key = await agentKey(fx.id, owner.userId, {
+        namespace: "ns-old",
+        name: "Shared",
+      });
+      const t = await addThread(
+        fx.eHub,
+        { id: fx.id, currentVersion: 1, format: "html" },
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        { anchor: { kind: "note" }, body: "hi", mentions: [{ key }] },
+        { moderator: true },
+      );
+      hijacked = true;
+      bus.clear();
+      const rep = await addReply(
+        fx.eHub,
+        fx.id,
+        t.id,
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        "private reply",
+        {},
+        { moderator: true },
+      );
+      expect(threadReplies()).toHaveLength(0);
+      expect(rep.notified?.[0]).toMatchObject({
+        key,
+        delivery: "gone",
+        dropped: true,
+      });
+      expect(await counts(fx.id)).toBe(0);
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("forwards a purged agent participant to its live role holder via roleHolderFor", async () => {
+    const { agentKey } = await import("../src/services/comment-agents.js");
+    let handedOff = false;
+    const fx = await makeFixture({
+      snapshot: async () => ({
+        machines: [],
+        agents: [
+          {
+            namespace: "ns-old",
+            name: "old-rt",
+            state: "live",
+            running: true,
+            machineLabel: "laptop",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        links: [],
+      }),
+      namesOf: async (ids: string[]) =>
+        ids.includes("id-rt-old")
+          ? handedOff
+            ? [
+                {
+                  identityId: "id-rt-old",
+                  intervals: [
+                    {
+                      roleId: "2222222222222222",
+                      role: "Runtime",
+                      namespace: "ns-old",
+                      since: 0,
+                      until: Date.now() + 60_000,
+                    },
+                  ],
+                },
+              ]
+            : [
+                {
+                  identityId: "id-rt-old",
+                  name: "old-rt",
+                  namespace: "ns-old",
+                },
+              ]
+          : [],
+      identityOf: async () => ({ identityId: "id-rt-old", kind: "claude" }),
+      roleHolderFor: async (id: string) =>
+        handedOff && id === "id-rt-old"
+          ? {
+              namespace: "ns-hq",
+              name: "Runtime",
+              identityId: "id-rt-next",
+            }
+          : null,
+      rolesOf: async () => [],
+    });
+    try {
+      const key = await agentKey(fx.id, owner.userId, {
+        namespace: "ns-old",
+        name: "old-rt",
+      });
+      const t = await addThread(
+        fx.eHub,
+        { id: fx.id, currentVersion: 1, format: "html" },
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        { anchor: { kind: "note" }, body: "hi", mentions: [{ key }] },
+        { moderator: true },
+      );
+      handedOff = true;
+      bus.clear();
+      const rep = await addReply(
+        fx.eHub,
+        fx.id,
+        t.id,
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        "after handoff",
+        {},
+        { moderator: true },
+      );
+      const sent = threadReplies();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.notice.to).toEqual({
+        namespace: "ns-hq",
+        name: "Runtime",
+      });
+      expect(sent[0]?.notice.toIdentity).toBe("id-rt-next");
+      expect(sent[0]?.notice.target).toEqual({ kind: "reply", key });
+      expect(rep.notified?.[0]?.delivery).toBe("delivered");
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("drops a purged agent participant with no role holder cleanly (gone + dropped, refunded)", async () => {
+    const { agentKey } = await import("../src/services/comment-agents.js");
+    let purged = false;
+    const fx = await makeFixture({
+      snapshot: async () => ({
+        machines: [],
+        agents: [
+          {
+            namespace: "ns-old",
+            name: "old-rt",
+            state: "live",
+            running: true,
+            machineLabel: "laptop",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        links: [],
+      }),
+      namesOf: async (ids: string[]) =>
+        ids.includes("id-rt-gone")
+          ? purged
+            ? [{ identityId: "id-rt-gone", intervals: [] }]
+            : [
+                {
+                  identityId: "id-rt-gone",
+                  name: "old-rt",
+                  namespace: "ns-old",
+                },
+              ]
+          : [],
+      identityOf: async () => ({ identityId: "id-rt-gone", kind: "claude" }),
+      roleHolderFor: async () => null,
+      rolesOf: async () => [],
+    });
+    try {
+      const key = await agentKey(fx.id, owner.userId, {
+        namespace: "ns-old",
+        name: "old-rt",
+      });
+      const t = await addThread(
+        fx.eHub,
+        { id: fx.id, currentVersion: 1, format: "html" },
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        { anchor: { kind: "note" }, body: "hi", mentions: [{ key }] },
+        { moderator: true },
+      );
+      purged = true;
+      bus.clear();
+      const rep = await addReply(
+        fx.eHub,
+        fx.id,
+        t.id,
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        "hello?",
+        {},
+        { moderator: true },
+      );
+      expect(threadReplies()).toHaveLength(0);
+      expect(rep.notified?.[0]).toMatchObject({
+        key,
+        delivery: "gone",
+        dropped: true,
+      });
+      expect(await counts(fx.id)).toBe(0);
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("keeps toRoleId (no toIdentity) for role-keyed participants", async () => {
+    const { roleKey } = await import("../src/services/comment-agents.js");
+    const roleId = "2222222222222222";
+    const fx = await makeFixture({
+      snapshot: async () => ({
+        machines: [],
+        agents: [
+          {
+            namespace: "ns-owner",
+            name: "Runtime",
+            role: "Runtime",
+            roleId,
+            state: "live",
+            running: true,
+            machineLabel: "laptop",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        links: [],
+      }),
+      namesOf: async () => [],
+      identityOf: async () => null,
+      roleHolderFor: async () => null,
+      rolesOf: async () => [],
+    });
+    try {
+      const rKey = await roleKey(fx.id, owner.userId, "ns-owner", roleId);
+      const t = await addThread(
+        fx.eHub,
+        { id: fx.id, currentVersion: 1, format: "html" },
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        { anchor: { kind: "note" }, body: "hi", mentions: [{ key: rKey }] },
+        { moderator: true },
+      );
+      bus.clear();
+      const rep = await addReply(
+        fx.eHub,
+        fx.id,
+        t.id,
+        { kind: "user", id: owner.userId, typed: true },
+        viewerOf(owner),
+        "role reply",
+        {},
+        { moderator: true },
+      );
+      const sent = threadReplies();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.notice.toRoleId).toBe(roleId);
+      expect(sent[0]?.notice.toIdentity).toBeUndefined();
+      expect(sent[0]?.notice.target).toEqual({ kind: "reply", key: rKey });
+      expect(rep.notified?.[0]?.delivery).toBe("delivered");
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("distinguishes immediate drop (dropped: true) from hold expiry (dropped undefined), and clears dropped on late delivered ack", async () => {
+    const s = await setup();
+    const t = (await (
+      await post(s.id, editor, { mentions: [{ key: s.claude }] })
+    ).json()) as Thread;
+    // 1. Immediate drop on POST -> gone + dropped: true.
+    bus.clear();
+    bus.outcome = "dropped";
+    const droppedReply = (await (
+      await reply(s.id, t.id, viewer)
+    ).json()) as Comment;
+    expect(droppedReply.notified?.[0]).toMatchObject({
+      key: s.claude,
+      delivery: "gone",
+      dropped: true,
+    });
+    // Late delivered ack lifts gone -> delivered and clears dropped.
+    await runtimeStub(E, s.id).commentsTargetSettle({
+      commentId: droppedReply.id,
+      kind: "reply",
+      key: s.claude,
+      state: "delivered",
+    });
+    const afterAck = (await list(s.id, owner)).threads[0]?.comments.find(
+      (x) => x.id === droppedReply.id,
+    );
+    expect(afterAck?.notified?.[0]?.delivery).toBe("delivered");
+    expect(afterAck?.notified?.[0]?.dropped).toBeUndefined();
+
+    // 2. Held -> later expired via commentsTargetSettle('gone') -> gone, NO dropped flag.
+    await age(s.id);
+    bus.clear();
+    bus.outcome = "held";
+    const heldReply = (await (
+      await reply(s.id, t.id, viewer)
+    ).json()) as Comment;
+    expect(heldReply.notified?.[0]?.delivery).toBe("queued");
+    await runtimeStub(E, s.id).commentsTargetSettle({
+      commentId: heldReply.id,
+      kind: "reply",
+      key: s.claude,
+      state: "gone",
+    });
+    const afterExpiry = (await list(s.id, owner)).threads[0]?.comments.find(
+      (x) => x.id === heldReply.id,
+    );
+    expect(afterExpiry?.notified?.[0]?.delivery).toBe("gone");
+    expect(afterExpiry?.notified?.[0]?.dropped).toBeUndefined();
+  });
+
+  it("refundAskerIfAllGone ignores 'dropped' marker rows and cleans up 'dropped' on seen and withdrawn", async () => {
+    const s = await setup();
+    const t = (await (
+      await post(s.id, editor, { mentions: [{ key: s.claude }] })
+    ).json()) as Thread;
+    bus.clear();
+    bus.outcome = "dropped";
+    const r1 = (await (await reply(s.id, t.id, viewer)).json()) as Comment;
+    expect(r1.notified?.[0]).toMatchObject({
+      key: s.claude,
+      delivery: "gone",
+      dropped: true,
+    });
+
+    const sql = <T>(f: (q: SqlStorage) => T) =>
+      runInDurableObject(
+        runtimeStub(E, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (_i, state) => f(state.storage.sql),
+      );
+    const droppedCount = (commentId: string) =>
+      sql(
+        (q) =>
+          q
+            .exec<{ n: number }>(
+              "select count(*) as n from comment_targets where comment_id = ? and kind = 'dropped' and key = ?",
+              commentId,
+              s.claude,
+            )
+            .toArray()[0]?.n ?? 0,
+      );
+
+    // 1. refundAskerIfAllGone still refunds when an asker target sits alongside a dropped reply marker.
+    expect(await droppedCount(r1.id)).toBe(1);
+    await sql((q) => {
+      q.exec(
+        "insert or replace into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity) values (?, ?, 'asker', 'agent:asker1', 'Asker', 'gone', ?, null)",
+        r1.id,
+        t.id,
+        owner.userId,
+      );
+      q.exec(
+        "insert or replace into comment_asker_notices (thread_id, last_at, prev_at, n) values (?, ?, null, 1)",
+        t.id,
+        r1.createdAt,
+      );
+      refundAskerIfAllGone(q, r1.id);
+    });
+    const askerCount = await sql(
+      (q) =>
+        q
+          .exec<{ n: number }>(
+            "select n from comment_asker_notices where thread_id = ?",
+            t.id,
+          )
+          .toArray()[0]?.n,
+    );
+    expect(askerCount).toBe(0);
+
+    // 2. settleThreadTargetsForAgent deletes the 'dropped' marker when moving to seen.
+    const settled = await sql((q) =>
+      settleThreadTargetsForAgent(q, t.id, {
+        owner: owner.userId,
+        identityId: "id-pub-secret-1",
+        keys: [s.claude],
+        commentIds: [r1.id],
+      }),
+    );
+    expect(settled).toEqual([{ commentId: r1.id, key: s.claude }]);
+    expect(await droppedCount(r1.id)).toBe(0);
+
+    // 3. withdrawTargets deletes the 'dropped' marker when withdrawing a gone reply target.
+    await age(s.id);
+    bus.clear();
+    bus.outcome = "dropped";
+    const r2 = (await (await reply(s.id, t.id, viewer)).json()) as Comment;
+    expect(await droppedCount(r2.id)).toBe(1);
+    await sql((q) =>
+      withdrawTargets(q, t.id, s.claude, [{ commentId: r2.id, kind: "reply" }]),
+    );
+    expect(await droppedCount(r2.id)).toBe(0);
   });
 });

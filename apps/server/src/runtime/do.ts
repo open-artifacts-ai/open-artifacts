@@ -4894,6 +4894,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       state: string;
       /** #2577: the hub had the agent recorded as away when it accepted the notice. */
       away?: boolean;
+      /** #5779: the reply notice dropped immediately rather than expiring while queued. */
+      dropped?: boolean;
     }[];
   }): StoredComment {
     this.ensureSchema();
@@ -4906,6 +4908,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           s.key,
           s.state,
           s.away === true,
+          s.dropped === true,
         );
       const c = getComment(this.sql, a.threadId, a.commentId);
       if (!c) fail("not_found", "Not found");

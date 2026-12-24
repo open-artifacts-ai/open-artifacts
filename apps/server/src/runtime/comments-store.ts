@@ -262,6 +262,8 @@ export type StoredTarget = {
   lastFace?: StoredFace;
   /** #2577: the bus had this agent recorded as away when the notice was accepted to wait for it (comment_targets kind "away"). Only read while `state` is still queued. */
   away?: true;
+  /** #5779: the notice dropped immediately instead of expiring while queued (comment_targets kind "dropped"). Only read while `state` is still gone. */
+  dropped?: true;
 };
 
 export type StoredReactionRow = {
@@ -789,10 +791,11 @@ function attachExtras(
         c.ask.history = withLegacy(c.ask, hist.get(c.id) ?? [], c.author.ref);
   }
   const away = new Set<string>();
+  const dropped = new Set<string>();
   for (const r of sql.exec<TargetRow>(
     `select g.comment_id, g.kind, g.key, g.name, g.state, g.owner, g.identity, g.last_face as lastFace
      from comment_targets g
-     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
+     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'dropped', 'asked', 'answer', 'page') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
     ids,
   )) {
     const c = byId.get(r.comment_id);
@@ -819,6 +822,10 @@ function attachExtras(
     }
     if (r.kind === "away") {
       away.add(`${r.comment_id}\n${r.key}`);
+      continue;
+    }
+    if (r.kind === "dropped") {
+      dropped.add(`${r.comment_id}\n${r.key}`);
       continue;
     }
     if (r.kind === "page") {
@@ -853,9 +860,14 @@ function attachExtras(
     else c.mentions = [...(c.mentions ?? []), t];
   }
   // The away evidence counts for a target that is still queued, nothing else.
-  for (const c of comments)
+  // The dropped marker counts for a reply target that is still gone, nothing else (#5779).
+  for (const c of comments) {
     for (const m of [...(c.mentions ?? []), ...(c.asked ?? [])])
       if (m.state === "queued" && away.has(`${c.id}\n${m.key}`)) m.away = true;
+    for (const m of c.notified ?? [])
+      if (m.state === "gone" && dropped.has(`${c.id}\n${m.key}`))
+        m.dropped = true;
+  }
   // #3999: attach reactions ordered by creation time.
   const allowedEmojis: ReadonlySet<string> = new Set(COMMENT_REACTION_EMOJIS);
   for (const r of sql.exec<{
@@ -1989,6 +2001,8 @@ export function setTargetState(
   state: string,
   /** #2577: the bus had recorded the agent as away and accepted the notice to wait. Kept only for a mention or ask target that is (still) queued. */
   away = false,
+  /** #5779: the reply notice dropped immediately rather than expiring while queued. Kept only for a reply target that is (still) gone. */
+  dropped = false,
 ): void {
   if (away && state === "queued" && (kind === "mention" || kind === "asked"))
     sql.exec(
@@ -1997,6 +2011,21 @@ export function setTargetState(
         where comment_id = ? and kind = ? and key = ? and state = 'queued'`,
       commentId,
       kind,
+      key,
+    );
+  if (dropped && state === "gone" && kind === "reply")
+    sql.exec(
+      `insert or ignore into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
+       select comment_id, thread_id, 'dropped', key, '', 'noted', null, null from comment_targets
+        where comment_id = ? and kind = ? and key = ? and state in ('queued', 'gone')`,
+      commentId,
+      kind,
+      key,
+    );
+  else if (kind === "reply" && (state === "delivered" || state === "seen"))
+    sql.exec(
+      "delete from comment_targets where comment_id = ? and kind = 'dropped' and key = ?",
+      commentId,
       key,
     );
   // A late write never undoes a daemon's ack that landed first (#1752):
@@ -2045,7 +2074,7 @@ export function settleTarget(
   // notifyAgent names a direct ask's ack kind "mention": it settles the ask
   // target of the same key too (a no-op when the comment has none).
   const asked = kind === "mention" ? "asked" : kind;
-  return (
+  const moved =
     sql.exec(
       "update comment_targets set state = ? where comment_id = ? and kind in (?, ?) and key = ? and (state = 'queued' or (? = 'delivered' and state = 'gone'))",
       state,
@@ -2054,8 +2083,14 @@ export function settleTarget(
       asked,
       key,
       state,
-    ).rowsWritten > 0
-  );
+    ).rowsWritten > 0;
+  if (moved && kind === "reply" && state === "delivered")
+    sql.exec(
+      "delete from comment_targets where comment_id = ? and kind = 'dropped' and key = ?",
+      commentId,
+      key,
+    );
+  return moved;
 }
 
 /**
@@ -2136,7 +2171,7 @@ export function settleThreadTargetsForAgent(
 
   for (const r of rows) {
     sql.exec(
-      "delete from comment_targets where thread_id = ? and comment_id = ? and kind = 'away' and key = ?",
+      "delete from comment_targets where thread_id = ? and comment_id = ? and kind in ('away', 'dropped') and key = ?",
       threadId,
       r.commentId,
       r.key,
@@ -2161,7 +2196,7 @@ export function refundAskerIfAllGone(sql: SqlStorage, commentId: string): void {
   if (!c) return;
   const open = sql
     .exec(
-      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer', 'page') and state not in ('gone', 'withdrawn') limit 1",
+      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'dropped', 'asked', 'answer', 'page') and state not in ('gone', 'withdrawn') limit 1",
       commentId,
     )
     .toArray();
@@ -2225,7 +2260,13 @@ export function withdrawTargets(
     // A target the Worker already gave up on ("gone") was refunded then: it
     // becomes withdrawn without a second refund.
     if (!move(t, "queued")) {
-      move(t, "gone");
+      if (move(t, "gone") && t.kind === "reply")
+        sql.exec(
+          "delete from comment_targets where thread_id = ? and comment_id = ? and kind = 'dropped' and key = ?",
+          threadId,
+          t.commentId,
+          key,
+        );
       continue;
     }
     if (t.kind === "asker") askers.add(t.commentId);
