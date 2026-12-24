@@ -2,9 +2,20 @@
 // from the plugin's SessionStart hook (`oa-bus agy-hello`), as one system
 // message agy keeps in the conversation. No file holds them. Fake process
 // table and daemon: no real agy runs.
-import { mkdirSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BRIEF_RULES, BRIEF_RULES_MAX_BYTES } from "@oa/bus-protocol";
+import {
+  BRIEF_RULES,
+  BRIEF_RULES_MAX_BYTES,
+  MEMORY_RULES,
+} from "@oa/bus-protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
   type AgyHelloDeps,
@@ -12,7 +23,8 @@ import {
   agyHookOutput,
   agyWatchStep,
 } from "../src/commands/agy-hello.ts";
-import { fakeCtx } from "./fake.ts";
+import { AGY_RULES_FILE, agyPluginDir } from "../src/steps/antigravity.ts";
+import { fakeCtx, HUB, LABEL, TOKEN } from "./fake.ts";
 
 const REF = "0b7e6a9c-1f2d-4c3b-9a8e-7d6c5b4a3f21";
 const TABLE: Record<number, { ppid: number; name: string } | null> = {
@@ -195,6 +207,84 @@ describe("the bus rules at an agy conversation's start (agy S4, #3043)", () => {
       hello: async () => ({ name: "agy", rules: custom }),
     });
     expect(diff.out).toEqual([injected(custom)]);
+
+    // Still injects MEMORY_RULES when workspace has /memory/mcp wired and plugin only holds BRIEF_RULES.
+    const memCtx = fakeCtx();
+    mkdirSync(memCtx.home, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(memCtx.home, "machine.json"),
+      JSON.stringify({
+        hub: HUB,
+        label: LABEL,
+        machine_id: "m",
+        machine_token: TOKEN,
+      }),
+      { mode: 0o600 },
+    );
+    mkdirSync(join(memCtx.userHome, ".gemini", "config"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    writeFileSync(
+      join(memCtx.userHome, ".gemini", "config", "mcp_config.json"),
+      JSON.stringify({
+        mcpServers: {
+          pages: { serverUrl: `${HUB}/mcp` },
+          memory: { serverUrl: `${HUB}/memory/mcp` },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const mem = await run(
+      "SessionStart",
+      { pluginRules: () => BRIEF_RULES },
+      memCtx,
+    );
+    expect(mem.out).toEqual([injected(MEMORY_RULES)]);
+  });
+
+  it("readPluginRules honors explicit PLUGIN_ROOT without fallback and ignores symlinks (#5778)", async () => {
+    const ctx = fakeCtx();
+    const fallbackDir = agyPluginDir(ctx.userHome);
+    mkdirSync(join(fallbackDir, "rules"), { recursive: true });
+    writeFileSync(join(fallbackDir, AGY_RULES_FILE), BRIEF_RULES);
+
+    // Explicit PLUGIN_ROOT missing rules/AGENTS.md must NOT fall back to agyPluginDir(userHome).
+    const isolated = mkdtempSync(join(tmpdir(), "ob-agy-plugin-root-"));
+    try {
+      ctx.env.PLUGIN_ROOT = isolated;
+      const missing = await run("SessionStart", {}, ctx);
+      expect(missing.out).toEqual([injected(BRIEF_RULES)]);
+
+      // Symlinked rules/AGENTS.md inside PLUGIN_ROOT must be ignored.
+      const symFileCtx = fakeCtx();
+      const targetDir = mkdtempSync(join(tmpdir(), "ob-agy-rules-target-"));
+      try {
+        const target = join(targetDir, "AGENTS.md");
+        writeFileSync(target, BRIEF_RULES);
+        mkdirSync(join(isolated, "rules"), { recursive: true });
+        symlinkSync(target, join(isolated, AGY_RULES_FILE));
+        symFileCtx.env.PLUGIN_ROOT = isolated;
+        const symFileRes = await run("SessionStart", {}, symFileCtx);
+        expect(symFileRes.out).toEqual([injected(BRIEF_RULES)]);
+
+        // Symlinked rules/ directory inside PLUGIN_ROOT must also be ignored.
+        const symDirCtx = fakeCtx();
+        const isolatedDir = mkdtempSync(join(tmpdir(), "ob-agy-plugin-symd-"));
+        try {
+          symlinkSync(targetDir, join(isolatedDir, "rules"));
+          symDirCtx.env.PLUGIN_ROOT = isolatedDir;
+          const symDirRes = await run("SessionStart", {}, symDirCtx);
+          expect(symDirRes.out).toEqual([injected(BRIEF_RULES)]);
+        } finally {
+          rmSync(isolatedDir, { recursive: true, force: true });
+        }
+      } finally {
+        rmSync(targetDir, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(isolated, { recursive: true, force: true });
+    }
   });
 });
 

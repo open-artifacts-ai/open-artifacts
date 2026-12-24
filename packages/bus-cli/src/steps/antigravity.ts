@@ -175,6 +175,13 @@ const isDir = (p: string) => {
     return false;
   }
 };
+const isRegularFile = (p: string) => {
+  try {
+    return lstatSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
 const present = (p: string) => {
   try {
     lstatSync(p);
@@ -190,22 +197,38 @@ const readOr = (p: string) => {
     return undefined;
   }
 };
-
-/** Atomic: a temp file in the folder, then a rename. Never through a symlink. */
-function put(dir: string, name: string, text: string) {
+/** Reads a managed plugin file without traversing symlinked parents/leaves or blocking on FIFOs. */
+const readManagedOr = (dir: string, name: string): string | undefined => {
   const dest = join(dir, name);
   const parent = dirname(dest);
-  if (parent !== dir && present(parent) && !isDir(parent))
+  if (parent !== dir && !isDir(parent)) return undefined;
+  try {
+    return readRegularFileNonBlocking(dest, { noFollow: true });
+  } catch {
+    return undefined;
+  }
+};
+/** Throws if a managed file's parent subdir is a symlink/non-directory or the file is a symlink/non-regular file. */
+function assertManagedPath(dir: string, name: string): void {
+  const dest = join(dir, name);
+  const parent = dirname(dest);
+  if (parent !== dir && present(parent) && !isDir(parent)) {
     throw new Error(
       `${parent} is a symlink or not a directory; left it untouched`,
     );
-  mkdirSync(parent, { recursive: true, mode: 0o700 });
-  try {
-    if (lstatSync(dest).isSymbolicLink())
-      throw new Error(`${dest} is a symlink; left it untouched`);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
+  if (present(dest) && !isRegularFile(dest)) {
+    throw new Error(
+      `${dest} is a symlink or not a regular file; left it untouched`,
+    );
+  }
+}
+
+/** Atomic: a temp file in the folder, then a rename. Never through a symlink or non-regular file. */
+function put(dir: string, name: string, text: string) {
+  assertManagedPath(dir, name);
+  const dest = join(dir, name);
+  mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   const tmp = `${dest}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     writeFileSync(tmp, text, { mode: 0o644, flag: "wx" });
@@ -218,17 +241,35 @@ function put(dir: string, name: string, text: string) {
 
 const hasManagedRules = (dir: string): boolean => {
   const parent = join(dir, dirname(AGY_RULES_FILE));
+  if (present(parent) && !isDir(parent)) return true;
   return isDir(parent) && present(join(dir, AGY_RULES_FILE));
 };
 
-/** Removes a managed file inside `dir` without traversing a symlinked parent; removes the parent subdir if emptied. */
-function removeManagedFile(dir: string, name: string): boolean {
+/**
+ * Removes a managed regular file inside `dir` and removes its parent subdir if emptied.
+ * Strict by default: throws on symlink/non-directory parents or symlink/non-regular targets.
+ * Pass `{ strict: false }` for best-effort cleanup that leaves unsafe paths untouched.
+ */
+function removeManagedFile(
+  dir: string,
+  name: string,
+  opts?: { strict?: boolean },
+): boolean {
   const dest = join(dir, name);
   const parent = dirname(dest);
-  if (parent !== dir) {
-    if (!present(parent) || !isDir(parent)) return false;
+  if (parent !== dir && present(parent) && !isDir(parent)) {
+    if (opts?.strict === false) return false;
+    throw new Error(
+      `${parent} is a symlink or not a directory; left it untouched`,
+    );
   }
   if (!present(dest)) return false;
+  if (!isRegularFile(dest)) {
+    if (opts?.strict === false) return false;
+    throw new Error(
+      `${dest} is a symlink or not a regular file; left it untouched`,
+    );
+  }
   rmSync(dest, { force: true });
   if (parent !== dir) {
     try {
@@ -254,7 +295,7 @@ export function agyPluginState(
   if (files === undefined) {
     // The bus's argv unknown: check that the hook runs `agy-hello`, pinned to
     // a home (agy S2b), and no longer carries the removed PreToolUse hook (#3393).
-    const raw = readOr(join(dir, "hooks.json")) ?? "";
+    const raw = readManagedOr(dir, "hooks.json") ?? "";
     if (!parseAgyPluginHome(raw)?.pinned) return "stale";
     try {
       const doc = JSON.parse(raw) as Record<string, Record<string, unknown>>;
@@ -265,13 +306,13 @@ export function agyPluginState(
     return "current";
   }
   const filesMatch = Object.entries(files).every(
-    ([name, text]) => readOr(join(dir, name)) === text,
+    ([name, text]) => readManagedOr(dir, name) === text,
   );
   const rulesClean = AGY_RULES_FILE in files || !hasManagedRules(dir);
   return filesMatch && rulesClean ? "current" : "stale";
 }
 
-/** Writes the plugin; true when a file changed. Throws for a folder not ours. */
+/** Writes the plugin; true when a file changed. Throws for a folder not ours or unsafe managed paths. */
 export function installAgyPlugin(
   home: string,
   files: Record<string, string>,
@@ -285,8 +326,10 @@ export function installAgyPlugin(
   // The marker first: a half-written folder is still ours to finish or remove.
   if (!present(join(dir, AGY_PLUGIN_MARKER)))
     put(dir, AGY_PLUGIN_MARKER, MARKER_TEXT);
-  for (const [name, text] of Object.entries(files))
-    if (readOr(join(dir, name)) !== text) put(dir, name, text);
+  for (const [name, text] of Object.entries(files)) {
+    assertManagedPath(dir, name);
+    if (readManagedOr(dir, name) !== text) put(dir, name, text);
+  }
   if (!(AGY_RULES_FILE in files)) removeManagedFile(dir, AGY_RULES_FILE);
   return true;
 }
@@ -294,8 +337,9 @@ export function installAgyPlugin(
 /**
  * #5778: updates or removes only `rules/AGENTS.md` inside an existing managed
  * Antigravity plugin owned by `ownerBusHome`. Leaves foreign, absent, or
- * other-home plugins untouched. Throws if `rules/` or `rules/AGENTS.md` is a
- * symlink/non-directory so callers can report incomplete opt-out/opt-in.
+ * other-home plugins untouched. Throws if `rules/` is a symlink/non-directory
+ * or `rules/AGENTS.md` is a symlink/non-regular file so callers can report
+ * incomplete opt-out/opt-in.
  */
 export function syncAgyPluginRules(
   home: string,
@@ -304,16 +348,11 @@ export function syncAgyPluginRules(
 ): "updated" | "removed" | "unchanged" {
   const dir = agyPluginDir(home);
   if (!isAgyPluginOwnedBy(home, ownerBusHome)) return "unchanged";
-  const rulesDir = join(dir, dirname(AGY_RULES_FILE));
-  if (present(rulesDir) && !isDir(rulesDir)) {
-    throw new Error(
-      `${rulesDir} is a symlink or not a directory; left it untouched`,
-    );
-  }
+  assertManagedPath(dir, AGY_RULES_FILE);
   if (!enabled) {
     return removeManagedFile(dir, AGY_RULES_FILE) ? "removed" : "unchanged";
   }
-  if (readOr(join(dir, AGY_RULES_FILE)) === BRIEF_RULES) return "unchanged";
+  if (readManagedOr(dir, AGY_RULES_FILE) === BRIEF_RULES) return "unchanged";
   put(dir, AGY_RULES_FILE, BRIEF_RULES);
   return "updated";
 }
@@ -329,7 +368,7 @@ export function isAgyPluginOwnedBy(
   const dir = agyPluginDir(home);
   const state = agyPluginState(home, undefined);
   if (state === "absent" || state === "foreign") return false;
-  const raw = readOr(join(dir, "hooks.json"));
+  const raw = readManagedOr(dir, "hooks.json");
   const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
   return Boolean(
     route && route.home === busHome({ OA_BUS_HOME: ownerBusHome }),
@@ -354,7 +393,7 @@ export function uninstallAgyPlugin(
   }
   for (const name of [...SHIPPED, "hooks.json", AGY_WATCH_FILE])
     rmSync(join(dir, name), { force: true });
-  removeManagedFile(dir, AGY_RULES_FILE);
+  removeManagedFile(dir, AGY_RULES_FILE, { strict: false });
   rmSync(join(dir, AGY_PLUGIN_MARKER), { force: true });
   try {
     rmdirSync(dir);

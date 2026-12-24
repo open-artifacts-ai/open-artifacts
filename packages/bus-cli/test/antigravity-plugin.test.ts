@@ -519,21 +519,77 @@ describe("the oa-bus agy plugin (agy S2)", () => {
     expect(await install({ habits: "no" }, foreign)).toBe(0);
     expect(read(join(fDir, AGY_RULES_FILE))).toBe("foreign\n");
 
-    // A symlinked rules/ directory fails closed (exit 1) without deleting the target.
+    // A symlinked rules/ directory fails closed (exit 1) for both --no-habits and --habits without touching target.
     const sym = make();
     expect(await install({ label: LABEL, hub: HUB }, sym)).toBe(0);
     const sDir = agyPluginDir(sym.userHome);
     const targetDir = mkdtempSync(join(tmpdir(), "ob-agy-rules-sym-"));
-    writeFileSync(join(targetDir, "AGENTS.md"), "keep\n");
+    writeFileSync(join(targetDir, "AGENTS.md"), BRIEF_RULES);
     rmSync(join(sDir, "rules"), { recursive: true, force: true });
     symlinkSync(targetDir, join(sDir, "rules"));
+    expect(agyPluginState(sym.userHome, agyPluginFiles(BIN, sym.home))).toBe(
+      "stale",
+    );
+    expect(() =>
+      installAgyPlugin(sym.userHome, agyPluginFiles(BIN, sym.home)),
+    ).toThrow(/symlink or not a directory/);
+    expect(await install({ habits: "yes" }, sym)).toBe(1);
+    expect(sym.all().join("\n")).toContain(
+      "Could not update Antigravity plugin rules",
+    );
     expect(await install({ habits: "no" }, sym)).toBe(1);
-    expect(read(join(targetDir, "AGENTS.md"))).toBe("keep\n");
     expect(sym.all().join("\n")).toContain(
       "Could not remove Antigravity plugin rules",
     );
+    expect(agyPluginState(sym.userHome, agyPluginFiles(BIN, sym.home))).toBe(
+      "stale",
+    );
+    expect(() =>
+      installAgyPlugin(sym.userHome, agyPluginFiles(BIN, sym.home)),
+    ).toThrow(/symlink or not a directory/);
+    expect(read(join(targetDir, "AGENTS.md"))).toBe(BRIEF_RULES);
+    expect(existsSync(join(sDir, "rules"))).toBe(true);
+    expect(uninstallAgyPlugin(sym.userHome, sym.home)).toBe(true);
+    expect(read(join(targetDir, "AGENTS.md"))).toBe(BRIEF_RULES);
     expect(existsSync(join(sDir, "rules"))).toBe(true);
     rmSync(targetDir, { recursive: true, force: true });
+
+    // A symlinked rules/AGENTS.md file fails closed for state, install, --habits, --no-habits, and uninstall.
+    const symFile = make();
+    expect(await install({ label: LABEL, hub: HUB }, symFile)).toBe(0);
+    const sfDir = agyPluginDir(symFile.userHome);
+    const targetFileDir = mkdtempSync(join(tmpdir(), "ob-agy-rules-symf-"));
+    const targetFile = join(targetFileDir, "AGENTS.md");
+    writeFileSync(targetFile, BRIEF_RULES);
+    const sfRules = join(sfDir, AGY_RULES_FILE);
+    rmSync(sfRules, { force: true });
+    symlinkSync(targetFile, sfRules);
+    expect(
+      agyPluginState(symFile.userHome, agyPluginFiles(BIN, symFile.home)),
+    ).toBe("stale");
+    expect(() =>
+      installAgyPlugin(symFile.userHome, agyPluginFiles(BIN, symFile.home)),
+    ).toThrow(/symlink or not a regular file/);
+    expect(await install({ habits: "yes" }, symFile)).toBe(1);
+    expect(symFile.all().join("\n")).toContain(
+      "Could not update Antigravity plugin rules",
+    );
+    expect(await install({ habits: "no" }, symFile)).toBe(1);
+    expect(symFile.all().join("\n")).toContain(
+      "Could not remove Antigravity plugin rules",
+    );
+    expect(
+      agyPluginState(symFile.userHome, agyPluginFiles(BIN, symFile.home)),
+    ).toBe("stale");
+    expect(() =>
+      installAgyPlugin(symFile.userHome, agyPluginFiles(BIN, symFile.home)),
+    ).toThrow(/symlink or not a regular file/);
+    expect(existsSync(sfRules)).toBe(true);
+    expect(read(targetFile)).toBe(BRIEF_RULES);
+    expect(uninstallAgyPlugin(symFile.userHome, symFile.home)).toBe(true);
+    expect(existsSync(sfRules)).toBe(true);
+    expect(read(targetFile)).toBe(BRIEF_RULES);
+    rmSync(targetFileDir, { recursive: true, force: true });
   });
 });
 

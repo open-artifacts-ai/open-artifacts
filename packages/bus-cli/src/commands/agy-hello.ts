@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   type AgyConversation,
   agyAppDataDir,
@@ -35,6 +35,7 @@ import {
   AGY_RULES_FILE,
   AGY_WATCH_FILE,
   agyPluginDir,
+  readRegularFileNonBlocking,
 } from "../steps/antigravity.ts";
 import { sessionRules } from "../steps/memory.ts";
 
@@ -109,15 +110,16 @@ function readWatchLine(dirs: (string | undefined)[]): string | undefined {
   }
   return undefined;
 }
-/** #5778: reads the plugin's managed rules/AGENTS.md when present. */
-function readPluginRules(dirs: (string | undefined)[]): string | undefined {
-  for (const dir of dirs) {
-    if (!dir) continue;
-    try {
-      return readFileSync(join(dir, AGY_RULES_FILE), "utf8");
-    } catch {}
+/** #5778: reads the plugin's managed rules/AGENTS.md without traversing symlinks or blocking on FIFOs. */
+function readPluginRules(dir: string | undefined): string | undefined {
+  if (!dir) return undefined;
+  const dest = join(dir, AGY_RULES_FILE);
+  try {
+    if (!lstatSync(dirname(dest)).isDirectory()) return undefined;
+    return readRegularFileNonBlocking(dest, { noFollow: true });
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 /** Reads stdin to its end, bounded in size and time. */
 export function readStdin(): Promise<string> {
@@ -184,7 +186,7 @@ const defaults = (ctx: Ctx): AgyHelloDeps => ({
   watchLine: () =>
     readWatchLine([ctx.env.PLUGIN_ROOT, agyPluginDir(ctx.userHome)]),
   pluginRules: () =>
-    readPluginRules([ctx.env.PLUGIN_ROOT, agyPluginDir(ctx.userHome)]),
+    readPluginRules(ctx.env.PLUGIN_ROOT || agyPluginDir(ctx.userHome)),
 });
 
 /** The event agy ran the hook for, from its payload's `hookEventName`. */

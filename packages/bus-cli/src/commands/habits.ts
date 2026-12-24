@@ -64,16 +64,29 @@ async function turnOn(ctx: Ctx): Promise<number> {
   const removed = removeHabitsBlocks(deps(ctx));
   removePluginHabits(deps(ctx));
   const notes = [...removed.notes];
+  let incomplete = false;
   if (isAgyPluginOwnedBy(ctx.userHome, ctx.home)) {
     try {
       await withAgyConfigLock(ctx.userHome, () =>
         syncAgyPluginRules(ctx.userHome, ctx.home, true),
       );
     } catch (e) {
+      incomplete = true;
       notes.push(
         `Could not update Antigravity plugin rules: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
+  }
+  if (incomplete) {
+    say(
+      ctx,
+      ...(removed.files.length > 0
+        ? [HABITS_MOVED_LINE(removed.files.length)]
+        : []),
+      "Habits are turned on, but could not finish updating all plugins (see below).",
+    );
+    for (const n of notes) say(ctx, n);
+    return 1;
   }
   say(
     ctx,
