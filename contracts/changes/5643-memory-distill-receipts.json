@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Migration 0136 tests upgrade populated SQLite, dedicated and workspace databases and verify no existing table or row changes. Distill receipt tests cover Idempotency-Key replay (no double charge), payload mismatch conflict, receipt status lookup scoping and flag-off 404, remaining-slot cap, valid empty JSON vs malformed output, and negation-preserving dedup.",
+  "changes": [
+    "add migrations 0136_memory_distill_receipts.sql",
+    "add routes GET /api/v1/memory/proposals/distill/:receiptId"
+  ]
+}

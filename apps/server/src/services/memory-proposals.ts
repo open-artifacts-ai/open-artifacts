@@ -294,7 +294,7 @@ export async function stageMemoryProposals(
                     where p.owner_id = b.owner_id and p.status = 'pending') < ${MEMORY_PROPOSAL_LIMITS.batchItems}
               and not exists (select 1 from memory_proposals p
                     where p.owner_id = b.owner_id and p.status = 'pending'
-                      and p.title = ? and p.project_key is ?)${guard}`,
+                      and p.title = ? and p.summary = ? and p.project_key is ?)${guard}`,
         ).bind(
           i.id,
           opts.source,
@@ -310,6 +310,7 @@ export async function stageMemoryProposals(
           now,
           owner.id,
           i.title,
+          i.summary,
           i.project,
           ...guardParams,
         ),

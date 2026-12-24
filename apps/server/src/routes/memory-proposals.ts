@@ -1,4 +1,5 @@
 import {
+  DistillReceiptIdSchema,
   MEMORY_PROPOSAL_LIMITS,
   type Member,
   MemoryDistillInputSchema,
@@ -8,7 +9,10 @@ import {
   StageMemoryProposalsInputSchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { distillMemoryProposals } from "../ai/memory-distill.js";
+import {
+  distillMemoryProposals,
+  getMemoryDistillReceipt,
+} from "../ai/memory-distill.js";
 import { canConnect } from "../auth/agents.js";
 import { interactiveSession, requireUser } from "../auth/authz.js";
 
@@ -76,6 +80,20 @@ export function mountMemoryProposals(app: AppType): void {
 
   app.post(R.memoryProposalsDistill, async (c) => {
     const user = member(c);
+    const rawKey =
+      c.req.header("Idempotency-Key") ?? c.req.header("X-Idempotency-Key");
+    let receiptId: string | undefined;
+    if (rawKey !== undefined) {
+      const parsed = DistillReceiptIdSchema.safeParse(rawKey);
+      if (!parsed.success) {
+        throw new ApiError(
+          "bad_request",
+          "Invalid Idempotency-Key header (8-128 chars, letters, digits, . _ : -).",
+          { reason: "invalid_receipt_id" },
+        );
+      }
+      receiptId = parsed.data;
+    }
     const tooLarge = () =>
       new ApiError("bad_request", "The packet is over 64 KiB", {
         reason: "packet_too_large",
@@ -92,8 +110,23 @@ export function mountMemoryProposals(app: AppType): void {
       MEMORY_PROPOSAL_LIMITS.packetBytes
     )
       throw tooLarge();
-    const out = await distillMemoryProposals({ env: c.env, user, input });
-    return c.json(out, out.staged.length ? 201 : 200);
+    const out = await distillMemoryProposals({
+      env: c.env,
+      user,
+      input,
+      ...(receiptId ? { receiptId } : {}),
+    });
+    if (out.receiptId) c.header("X-Receipt-Id", out.receiptId);
+    return c.json(out, !out.replayed && out.staged.length ? 201 : 200);
+  });
+
+  app.get("/api/v1/memory/proposals/distill/:receiptId", async (c) => {
+    const user = member(c);
+    const parsed = DistillReceiptIdSchema.safeParse(c.req.param("receiptId"));
+    if (!parsed.success) throw new ApiError("not_found", "Not found");
+    const receipt = await getMemoryDistillReceipt(c.env, user.id, parsed.data);
+    if (!receipt) throw new ApiError("not_found", "Not found");
+    return c.json(receipt);
   });
 
   app.patch("/api/v1/memory/proposals/:id", async (c) => {

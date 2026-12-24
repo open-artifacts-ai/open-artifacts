@@ -326,7 +326,8 @@
     "0132_drop_page_chat.sql": "non-additive",
     "0133_ai_byok.sql": "additive-reviewed",
     "0134_library_search.sql": "additive-reviewed",
-    "0135_capture_email.sql": "additive-reviewed"
+    "0135_capture_email.sql": "additive-reviewed",
+    "0136_memory_distill_receipts.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -1444,6 +1445,15 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
+        "memory.enabled",
+        "onboarding.context_bootstrap"
+      ]
+    },
+    "GET /api/v1/memory/proposals/distill/:receiptId": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "runtimeFlags": [
+        "agents.hosted_ai",
         "memory.enabled",
         "onboarding.context_bootstrap"
       ]

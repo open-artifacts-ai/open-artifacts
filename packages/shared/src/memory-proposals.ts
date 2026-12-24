@@ -283,6 +283,41 @@ export interface StageMemoryProposalsOutput {
   skipped: SkippedMemoryProposal[];
   /** Proposals waiting for the owner now. */
   pending: number;
+  /** Set on distill calls so reconnects can inspect the outcome without repaying. */
+  receiptId?: string;
+  /** True when this response replayed a previously completed distill receipt. */
+  replayed?: boolean;
+}
+
+export const DistillReceiptIdSchema = z
+  .string()
+  .trim()
+  .min(8)
+  .max(128)
+  .regex(/^[A-Za-z0-9._:-]+$/);
+
+export const MemoryDistillReceiptStatusSchema = z.enum([
+  "pending",
+  "completed",
+  "failed",
+  "unknown",
+]);
+export type MemoryDistillReceiptStatus = z.infer<
+  typeof MemoryDistillReceiptStatusSchema
+>;
+
+/** GET R.memoryProposalsDistillReceipt(id): owner's own distill attempt receipt. */
+export interface MemoryDistillReceipt {
+  receiptId: string;
+  status: MemoryDistillReceiptStatus;
+  result?: StageMemoryProposalsOutput;
+  errorCode?: string;
+  errorMessage?: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
 }
 
 /**
@@ -327,14 +362,157 @@ export interface ReviewMemoryProposalsOutput {
 const wordsOf = (s: string) =>
   new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 
+const NEGATION_RE =
+  /\b(?:never|not|no|don't|dont|doesn't|doesnt|won't|wont|can't|cant|cannot|shouldn't|shouldnt|mustn't|mustnt|avoid|stop|forbid|forbidden|prohibit|prohibited|disable|disabled|ban|banned|deny|denied|block|blocked|reject|exclude|without|nunca|jam[aá]s|jamais|niemals|nie|evita|evite|vermeide)\b/i;
+
+const NEGATION_WORDS = new Set([
+  "never",
+  "not",
+  "no",
+  "dont",
+  "doesnt",
+  "wont",
+  "cant",
+  "cannot",
+  "shouldnt",
+  "mustnt",
+  "avoid",
+  "stop",
+  "forbid",
+  "forbidden",
+  "prohibit",
+  "prohibited",
+  "disable",
+  "disabled",
+  "ban",
+  "banned",
+  "deny",
+  "denied",
+  "block",
+  "blocked",
+  "reject",
+  "exclude",
+  "without",
+  "nunca",
+  "jamas",
+  "jamais",
+  "niemals",
+  "nie",
+  "evita",
+  "evite",
+  "vermeide",
+]);
+
+const POLARITY_MODIFIERS = new Set([
+  ...NEGATION_WORDS,
+  "don",
+  "doesn",
+  "won",
+  "can",
+  "shouldn",
+  "mustn",
+  "always",
+  "must",
+  "do",
+  "does",
+  "enable",
+  "enabled",
+  "allow",
+  "allowed",
+  "require",
+  "required",
+  "include",
+  "keep",
+  "siempre",
+  "toujours",
+  "immer",
+  "sempre",
+]);
+
+const ANTONYM_PAIRS: readonly [ReadonlySet<string>, ReadonlySet<string>][] = [
+  [
+    new Set(["always", "siempre", "toujours", "immer", "sempre"]),
+    new Set(["never", "nunca", "jamais", "niemals", "nie"]),
+  ],
+  [new Set(["enable", "enabled"]), new Set(["disable", "disabled"])],
+  [
+    new Set(["allow", "allowed", "permit", "permitted"]),
+    new Set([
+      "forbid",
+      "forbidden",
+      "prohibit",
+      "prohibited",
+      "ban",
+      "banned",
+      "deny",
+      "denied",
+      "block",
+      "blocked",
+    ]),
+  ],
+  [new Set(["include", "included"]), new Set(["exclude", "excluded"])],
+  [
+    new Set(["require", "required"]),
+    new Set(["forbid", "forbidden", "ban", "banned", "avoid"]),
+  ],
+  [new Set(["on"]), new Set(["off"])],
+];
+
+const hasNegation = (text: string) => NEGATION_RE.test(text);
+
+const stripModifiers = (words: ReadonlySet<string>) => {
+  const out = new Set<string>();
+  for (const w of words)
+    if (!POLARITY_MODIFIERS.has(w) && w !== "t") out.add(w);
+  return out;
+};
+
+const jaccard = (a: ReadonlySet<string>, b: ReadonlySet<string>) => {
+  let both = 0;
+  for (const w of a) if (b.has(w)) both++;
+  const all = a.size + b.size - both;
+  return all > 0 ? both / all : 0;
+};
+
+function hasOppositePolarity(
+  a: { title: string; summary: string },
+  b: { title: string; summary: string },
+): boolean {
+  const wa = wordsOf(`${a.title} ${a.summary}`);
+  const wb = wordsOf(`${b.title} ${b.summary}`);
+  for (const [pos, neg] of ANTONYM_PAIRS) {
+    const aPos = [...pos].some((w) => wa.has(w));
+    const aNeg = [...neg].some((w) => wa.has(w));
+    const bPos = [...pos].some((w) => wb.has(w));
+    const bNeg = [...neg].some((w) => wb.has(w));
+    if ((aPos && !aNeg && bNeg && !bPos) || (aNeg && !aPos && bPos && !bNeg)) {
+      return true;
+    }
+  }
+  const negSummaryDiffers = hasNegation(a.summary) !== hasNegation(b.summary);
+  const negTitleDiffers = hasNegation(a.title) !== hasNegation(b.title);
+  if (negSummaryDiffers || negTitleDiffers) {
+    const sa = wordsOf(a.summary);
+    const sb = wordsOf(b.summary);
+    const coreSim = Math.max(
+      jaccard(stripModifiers(sa), stripModifiers(sb)),
+      jaccard(stripModifiers(wa), stripModifiers(wb)),
+    );
+    if (coreSim >= 0.5) return true;
+  }
+  return false;
+}
+
 /**
  * Two items say the same thing: the same title words, or 70% of the words of
- * title and summary together. One shared word is not a duplicate.
+ * title and summary together. One shared word is not a duplicate, and opposite
+ * or negated rules ("always use X" vs "never use X") are never merged.
  */
 export function isSameMemory(
   a: { title: string; summary: string },
   b: { title: string; summary: string },
 ): boolean {
+  if (hasOppositePolarity(a, b)) return false;
   const [ta, tb] = [wordsOf(a.title), wordsOf(b.title)];
   if (ta.size > 0 && ta.size === tb.size && [...ta].every((w) => tb.has(w)))
     return true;
@@ -342,8 +520,5 @@ export function isSameMemory(
     wordsOf(`${a.title} ${a.summary}`),
     wordsOf(`${b.title} ${b.summary}`),
   ];
-  let both = 0;
-  for (const w of x) if (y.has(w)) both++;
-  const all = x.size + y.size - both;
-  return all > 0 && both / all >= 0.7;
+  return jaccard(x, y) >= 0.7;
 }

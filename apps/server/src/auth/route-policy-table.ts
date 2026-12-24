@@ -620,6 +620,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "mcp.connect",
     runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG, HOSTED_AI_FLAG],
   },
+  "GET /api/v1/memory/proposals/distill/:receiptId": {
+    org: "mcp.connect",
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG, HOSTED_AI_FLAG],
+  },
   "PATCH /api/v1/memory/proposals/:id": {
     org: "mcp.connect",
     runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
