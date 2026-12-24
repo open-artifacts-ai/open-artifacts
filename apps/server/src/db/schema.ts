@@ -16,6 +16,7 @@ import {
   index,
   integer,
   primaryKey,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -2954,5 +2955,125 @@ export const memoryDistillReceipts = sqliteTable(
       "memory_distill_receipts_result_check",
       sql`${t.resultJson} is null or json_valid(${t.resultJson})`,
     ),
+  ],
+);
+
+/** #5718 Knowledge Graph Slice 1: internal links and decision lineage. */
+export const artifactLinks = sqliteTable(
+  "artifact_links",
+  {
+    id: text("id").primaryKey(),
+    sourceArtifactId: text("source_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    sourceCommentId: text("source_comment_id"),
+    sourceThreadId: text("source_thread_id"),
+    targetArtifactId: text("target_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    targetThreadId: text("target_thread_id"),
+    targetCommentId: text("target_comment_id"),
+    linkKind: text("link_kind").notNull(),
+    createdBy: text("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_artifact_links_target").on(
+      t.targetArtifactId,
+      t.updatedAt,
+      t.sourceArtifactId,
+    ),
+    index("idx_artifact_links_source").on(t.sourceArtifactId, t.linkKind),
+    check(
+      "artifact_links_kind_check",
+      inList("link_kind", [
+        "artifact_ref",
+        "comment_ref",
+        "supersedes_decision",
+      ]),
+    ),
+  ],
+);
+
+/** #5718 Knowledge Graph Slice 1: canonical people, companies, and projects. */
+export const entities = sqliteTable(
+  "entities",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    canonicalKey: text("canonical_key").notNull().unique(),
+    displayName: text("display_name").notNull(),
+    aliasesJson: text("aliases_json").notNull().default("[]"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_entities_kind_name").on(t.kind, t.displayName),
+    check(
+      "entities_kind_check",
+      inList("kind", ["person", "company", "project"]),
+    ),
+    check("entities_aliases_check", sql`json_valid(${t.aliasesJson})`),
+  ],
+);
+
+/** #5718 Knowledge Graph Slice 1: confirmed and suggested artifact-entity links. */
+export const artifactEntities = sqliteTable(
+  "artifact_entities",
+  {
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    entityId: text("entity_id")
+      .notNull()
+      .references(() => entities.id, { onDelete: "cascade" }),
+    source: text("source").notNull(),
+    status: text("status").notNull().default("confirmed"),
+    confidence: real("confidence").notNull().default(1.0),
+    evidence: text("evidence"),
+    createdBy: text("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reviewedBy: text("reviewed_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reviewedAt: integer("reviewed_at"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artifactId, t.entityId] }),
+    index("idx_artifact_entities_entity").on(t.entityId, t.status, t.updatedAt),
+    index("idx_artifact_entities_artifact_status").on(t.artifactId, t.status),
+  ],
+);
+
+/** #5718 Knowledge Graph Slice 1: off-by-default auto-extract rules per folder or channel. */
+export const kgAutoExtractRules = sqliteTable(
+  "kg_auto_extract_rules",
+  {
+    id: text("id").primaryKey(),
+    scopeKind: text("scope_kind").notNull(),
+    scopeId: text("scope_id").notNull(),
+    enabled: integer("enabled").notNull().default(0),
+    updatedBy: text("updated_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("kg_auto_extract_rules_scope_unique").on(
+      t.scopeKind,
+      t.scopeId,
+    ),
+    check(
+      "kg_auto_extract_scope_check",
+      inList("scope_kind", ["folder", "channel"]),
+    ),
+    check("kg_auto_extract_enabled_check", sql`${t.enabled} in (0, 1)`),
   ],
 );

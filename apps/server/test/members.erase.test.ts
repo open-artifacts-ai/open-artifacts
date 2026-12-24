@@ -1141,3 +1141,71 @@ it("reclaims a member's assigned share without reducing purchased credits (#5579
       .first("prepaid_balance_micro_usd"),
   ).toBe(7500000);
 });
+
+it("wipes Knowledge Graph PII and nulls actor references on member erasure (#5718)", async () => {
+  const email = `kg-erase-${newId().slice(0, 8).toLowerCase()}@acme.example`;
+  const { userId } = await login(email, "member");
+  const artId = newId();
+  const targetId = newId();
+  const emailEntId = newId();
+  const domainEntId = newId();
+  const linkId = newId();
+  const ruleId = newId();
+  const now = Date.now();
+
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET status = 'removed' WHERE id = ?").bind(
+      userId,
+    ),
+    env.DB.prepare(
+      "INSERT INTO artifacts(id, owner_id, title, format, current_version, created_at, updated_at) VALUES (?, ?, 'Owner Doc', 'markdown', 1, ?, ?), (?, ?, 'Target Doc', 'markdown', 1, ?, ?)",
+    ).bind(artId, owner.userId, now, now, targetId, owner.userId, now, now),
+    env.DB.prepare(
+      "INSERT INTO entities(id, kind, canonical_key, display_name, created_at, updated_at) VALUES (?, 'person', ?, 'Erase Me', ?, ?)",
+    ).bind(emailEntId, `email:${email}`, now, now),
+    env.DB.prepare(
+      "INSERT INTO entities(id, kind, canonical_key, display_name, created_at, updated_at) VALUES (?, 'company', 'domain:kg-erase-co.example', 'kg-erase-co.example', ?, ?)",
+    ).bind(domainEntId, now, now),
+    env.DB.prepare(
+      "INSERT INTO artifact_entities(artifact_id, entity_id, source, status, confidence, evidence, created_by, reviewed_by, reviewed_at, created_at, updated_at) VALUES (?, ?, 'explicit', 'confirmed', 1.0, ?, ?, ?, ?, ?, ?)",
+    ).bind(artId, emailEntId, email, userId, userId, now, now, now),
+    env.DB.prepare(
+      "INSERT INTO artifact_entities(artifact_id, entity_id, source, status, confidence, evidence, created_by, reviewed_by, reviewed_at, created_at, updated_at) VALUES (?, ?, 'auto_domain', 'confirmed', 1.0, ?, ?, ?, ?, ?, ?)",
+    ).bind(artId, domainEntId, email, userId, userId, now, now, now),
+    env.DB.prepare(
+      "INSERT INTO artifact_links(id, source_artifact_id, target_artifact_id, link_kind, created_by, created_at, updated_at) VALUES (?, ?, ?, 'supersedes_decision', ?, ?, ?)",
+    ).bind(linkId, artId, targetId, userId, now, now),
+    env.DB.prepare(
+      "INSERT INTO kg_auto_extract_rules(id, scope_kind, scope_id, enabled, updated_by, created_at, updated_at) VALUES (?, 'channel', 'kg-erase-ch', 1, ?, ?, ?)",
+    ).bind(ruleId, userId, now, now),
+  ]);
+
+  expect((await erase(userId, admin.cookie)).status).toBe(204);
+
+  // Person email entity is deleted (cascading its artifact_entities link).
+  expect(
+    await env.DB.prepare("SELECT count(*) as n FROM entities WHERE id = ?")
+      .bind(emailEntId)
+      .first("n"),
+  ).toBe(0);
+  // Domain entity stays, but evidence + actor references are wiped.
+  expect(
+    await env.DB.prepare(
+      "SELECT evidence, created_by, reviewed_by FROM artifact_entities WHERE artifact_id = ? AND entity_id = ?",
+    )
+      .bind(artId, domainEntId)
+      .first(),
+  ).toEqual({ evidence: null, created_by: null, reviewed_by: null });
+  expect(
+    await env.DB.prepare("SELECT created_by FROM artifact_links WHERE id = ?")
+      .bind(linkId)
+      .first(),
+  ).toEqual({ created_by: null });
+  expect(
+    await env.DB.prepare(
+      "SELECT updated_by FROM kg_auto_extract_rules WHERE id = ?",
+    )
+      .bind(ruleId)
+      .first(),
+  ).toEqual({ updated_by: null });
+});

@@ -23,6 +23,7 @@ const ALL_ON = [
   "folders.bulk_mcp_move",
   "mcp.instance_config",
   "onboarding.context_bootstrap",
+  "knowledge.graph",
 ];
 const flags = (on: boolean) =>
   ALL_ON.map((f) => `${f}=${on || f === "memory.enabled" ? 1 : 0}`).join(",");

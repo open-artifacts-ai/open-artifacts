@@ -1297,6 +1297,15 @@ const ERASE_WIPES = [
   // #4363: the links they made stay (the pages' editors own them); only the
   // maker's id goes (the users row stays, so ON DELETE SET NULL never fires).
   `update artifact_attachments set attached_by = null where attached_by = ?1`,
+  // #5718: Knowledge Graph Slice 1 member erasure wipes (the users row stays,
+  // so ON DELETE SET NULL never fires). Null actor refs, clear matching email
+  // evidence on company/person rows, and remove the erased user's email entity.
+  `update artifact_links set created_by = null where created_by = ?1`,
+  `update artifact_entities set created_by = null where created_by = ?1`,
+  `update artifact_entities set reviewed_by = null where reviewed_by = ?1`,
+  `update kg_auto_extract_rules set updated_by = null where updated_by = ?1`,
+  `update artifact_entities set evidence = null where lower(trim(evidence)) = (select lower(trim(email)) from users where id = ?1)`,
+  `delete from entities where canonical_key = 'email:' || (select lower(trim(email)) from users where id = ?1)`,
   // The users_personal_space trigger copied their name or address into it.
   `update spaces set name = '' where id = ?1 and kind = 'personal'`,
 ].map((w) => `${w} and ${ERASABLE}`);

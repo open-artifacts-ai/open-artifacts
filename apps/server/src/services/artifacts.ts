@@ -1899,6 +1899,18 @@ export async function patch(
       );
       await withdrawRejectedMemoryAlwaysOnCards(env, id, patchNow);
     }
+    if (p.archived === true) {
+      const { maybeCleanupArtifactGraph } = await import(
+        "./knowledge-graph.js"
+      );
+      await maybeCleanupArtifactGraph(env, id, { preserveManual: true });
+    } else if (p.archived === false) {
+      // Unarchive: enqueue full re-index (reads body from R2 so artifact_ref backlinks rebuild cleanly).
+      const { maybeReindexArtifactGraph } = await import(
+        "./knowledge-graph.js"
+      );
+      await later(ctx, maybeReindexArtifactGraph(env, id, a.currentVersion));
+    }
   }
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
@@ -2209,6 +2221,10 @@ export async function softDelete(
     if (live) throw notFound();
   }
   if (res[0]?.meta.changes) opts.decision?.onTrash?.(now);
+  if (res[0]?.meta.changes) {
+    const { maybeCleanupArtifactGraph } = await import("./knowledge-graph.js");
+    await maybeCleanupArtifactGraph(env, id, { preserveManual: true });
+  }
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id, env);
   // Includes forget_memory. The delete trigger already durably queued the

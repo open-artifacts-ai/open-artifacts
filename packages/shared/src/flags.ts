@@ -102,6 +102,10 @@ import { z } from "zod";
  * `capture.email`: Email-to-Artifact personal capture address (#5725). Off,
  * the `/api/v1/capture/email*` routes 404 and inbound emails are rejected
  * with zero DB or R2 writes (fail closed).
+ * `knowledge.graph`: Cross-artifact backlinks, decision lineage (`supersedes`),
+ * deterministic entity tagging, and permission-filtered entity timelines (#5718).
+ * Off, all graph routes 404, graph MCP tools are omitted and fail closed, and
+ * zero graph DB queries run.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -197,6 +201,8 @@ export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
 export const SEMANTIC_LIBRARY_FLAG = "search.semantic_library" as const;
 /** Runtime flag key for Email-to-Artifact personal capture address (#5725). */
 export const CAPTURE_EMAIL_FLAG = "capture.email" as const;
+/** Runtime flag key for Knowledge Graph: backlinks, decision lineage, entities & timelines (#5718). */
+export const KNOWLEDGE_GRAPH_FLAG = "knowledge.graph" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -256,6 +262,7 @@ export const RUNTIME_FLAGS = [
   CONTEXT_BOOTSTRAP_FLAG,
   SEMANTIC_LIBRARY_FLAG,
   CAPTURE_EMAIL_FLAG,
+  KNOWLEDGE_GRAPH_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -334,6 +341,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [CONTEXT_BOOTSTRAP_FLAG]: false,
   [SEMANTIC_LIBRARY_FLAG]: false,
   [CAPTURE_EMAIL_FLAG]: false,
+  [KNOWLEDGE_GRAPH_FLAG]: false,
 };
 
 /**
@@ -400,6 +408,7 @@ export const RuntimeFlagsSchema = z.object({
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
   [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
   [CAPTURE_EMAIL_FLAG]: z.boolean().default(false),
+  [KNOWLEDGE_GRAPH_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -565,6 +574,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
   [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
   [CAPTURE_EMAIL_FLAG]: { tier: "internal" },
+  [KNOWLEDGE_GRAPH_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

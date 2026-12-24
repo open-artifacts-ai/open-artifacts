@@ -168,6 +168,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
       "capture.email": false,
+      "knowledge.graph": false,
     });
   });
 });
@@ -767,6 +768,7 @@ describe("GET /api/v1/me flags payload", () => {
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
       "capture.email": false,
+      "knowledge.graph": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

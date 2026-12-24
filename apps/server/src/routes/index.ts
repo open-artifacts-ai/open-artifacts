@@ -33,6 +33,7 @@ import { mountDocImages } from "./doc-images.js";
 import { mountFolders } from "./folders.js";
 import { mountGithub } from "./github.js";
 import { mountInboxSearch } from "./inbox-search.js";
+import { mountKnowledgeGraph } from "./knowledge-graph.js";
 import { mountMe } from "./me.js";
 import { mountMembers } from "./members.js";
 import { mountMemoryProposals } from "./memory-proposals.js";
@@ -82,6 +83,7 @@ export function mountRoutes(app: AppType): void {
   mountArtifacts(app);
   mountPins(app);
   mountAttachments(app);
+  mountKnowledgeGraph(app);
   mountDocImages(app);
   mountEsigning(app);
   mountFolders(app);
