@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.645.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.0...v0.645.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **flags:** retire soaked viewer.top_nav_v2 and share.panel_v2 flags ([#4799](https://github.com/open-artifacts-ai/open-artifacts/issues/4799), [#4802](https://github.com/open-artifacts-ai/open-artifacts/issues/4802)) ([#5755](https://github.com/open-artifacts-ai/open-artifacts/issues/5755)) ([5332248](https://github.com/open-artifacts-ai/open-artifacts/commit/5332248e57f39aa9d0987b7422b5d9eb1f988260))
+
 ## [0.645.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.644.0...v0.645.0) (2026-12-24)
 
 
