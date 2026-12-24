@@ -117,7 +117,7 @@ function RoleSelect({
       <SelectTrigger
         aria-label={label}
         size="sm"
-        className="w-full text-[length:var(--oa-text-sm)]"
+        className="w-full border-border px-[9px] py-0 text-[length:var(--oa-text-sm)] font-normal shadow-none data-[size=sm]:h-7 dark:border-[var(--oa-border)] [&_svg]:size-[15px] [&_svg]:opacity-55"
       >
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
@@ -192,7 +192,7 @@ const COLS = "min-[721px]:grid-cols-[minmax(0,1fr)_112px_136px_28px]";
 /** Column labels shown above the rows on desktop only. */
 const HEADER_ROW = `grid items-center gap-[10px] pb-[7px] ${muted} max-[720px]:hidden ${COLS}`;
 /** The design's 28px action column stays beside Role on a phone. */
-const ROW = `grid min-h-[52px] items-center gap-[10px] border-0 border-t border-border py-[var(--oa-space-2)] max-[720px]:grid-cols-[minmax(0,1fr)_112px_28px] max-[720px]:gap-y-[6px] max-[720px]:[&>:first-child]:col-span-full max-[720px]:[&>:nth-child(2)]:col-start-2 max-[720px]:[&>:nth-child(2)]:row-start-2 ${COLS}`;
+const ROW = `grid min-h-[52px] items-center gap-[10px] border-0 border-t border-border py-[10px] max-[720px]:grid-cols-[minmax(0,1fr)_112px_28px] max-[720px]:gap-y-[8px] max-[720px]:py-[12px] max-[720px]:[&>:first-child]:col-span-full max-[720px]:[&>:nth-child(2)]:col-start-2 max-[720px]:[&>:nth-child(2)]:row-start-2 ${COLS}`;
 
 /** The Restricted badge: warning-soft, unlike the neutral role badges. */
 const RESTRICTED_BADGE =
@@ -233,7 +233,7 @@ function Row({
   frozen,
   staff = false,
 }: {
-  /** #2632: the viewer is an owner or admin: the Setup column shows. */
+  /** #2632: the viewer is an owner or admin: gates "Copy the setup line" in the More menu. */
   staff?: boolean;
   otherOwners: Member[];
   /** The plan locked the instance (cap "plan"): reads stay, every write control is off. */
@@ -298,7 +298,7 @@ function Row({
   return (
     <li className={ROW}>
       <div className="flex min-w-0 items-center gap-[10px]">
-        <UserAvatar name={m.name} email={m.email} />
+        <UserAvatar name={m.name} email={m.email} size={28} />
         <div className="min-w-0">
           <b className="flex min-w-0 items-center gap-x-[6px] font-medium max-[600px]:flex-wrap">
             <span className="truncate" title={label}>
@@ -363,7 +363,7 @@ function Row({
       )}
       <span
         data-activity={pending ? "invited" : "activity"}
-        className={`text-[length:var(--oa-text-xs)] ${pending ? "text-[var(--oa-accent-fg)]" : "text-muted-foreground"} max-[720px]:col-start-1 max-[720px]:row-start-2 max-[720px]:pl-[34px]`}
+        className={`text-[length:var(--oa-text-xs)] ${pending ? "text-[var(--oa-accent-fg)]" : "text-muted-foreground"} max-[720px]:col-start-1 max-[720px]:row-start-2 max-[720px]:pl-[38px]`}
       >
         {why && (
           <span className="mb-[4px] hidden flex-wrap items-center gap-x-[6px] text-muted-foreground max-[600px]:flex">
@@ -695,108 +695,111 @@ export function Members() {
           }
         />
       )}
-      <SettingsCard
-        id="oa-members-h"
-        title="Members"
-        subtitle={
-          !showRemoved && q.data
-            ? q.data.length === 1
-              ? "1 person"
-              : `${q.data.length} people`
-            : undefined
-        }
-        focusable
-        action={
-          <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
-            {admin && (showRemoved || removed.length > 0) && (
-              <Button
-                size="sm"
-                variant={showRemoved ? "secondary" : "ghost"}
-                aria-pressed={showRemoved}
-                className="text-[length:var(--oa-text-sm)]"
-                onClick={() => setShowRemoved((v) => !v)}
-              >
-                Removed ({removed.length})
-              </Button>
-            )}
-            {/* Only once the login settings have answered: the label (and the
-                dialog it opens) never changes under a reader or a click. */}
-            {!loginSettings.isPending && (
-              <Button
-                size="sm"
-                className="text-[length:var(--oa-text-sm)]"
-                disabled={frozen}
-                onClick={() => setInviting(true)}
-              >
-                {/* #2520: a server with login settings gets Product's name. */}
-                {loginSettings.data ? INVITE.button : "Add member"}
-              </Button>
-            )}
-          </div>
-        }
-      >
-        {showRemoved ? (
-          removedQ.isError ? (
-            <p role="alert" className={errorText}>
-              Couldn't load removed people.
-            </p>
-          ) : removed.length === 0 ? (
-            <p className={`m-0 ${muted}`}>Nobody is removed.</p>
-          ) : (
-            <ul className="grid p-0" aria-label="Removed people">
-              {removed.map((m) => (
-                <RemovedRow key={m.id} m={m} owner={owner} />
-              ))}
-            </ul>
-          )
-        ) : (
-          <>
-            {/* Design: why some rows are read-only, for anyone but the owner. */}
-            {!owner &&
-              q.data?.some(
-                (m) =>
-                  m.id !== me?.id && (m.role === "admin" || m.role === "owner"),
-              ) && <p className={`m-0 ${muted}`}>{ADMIN_ONLY}</p>}
-            {q.isError ? (
+      <div className="min-w-0 [&_[data-slot=card-content]]:px-4 [&_[data-slot=card-header]]:px-4 max-[600px]:[&_[data-slot=card-content]]:px-3 max-[600px]:[&_[data-slot=card-header]]:px-3">
+        <SettingsCard
+          id="oa-members-h"
+          title="Members"
+          subtitle={
+            !showRemoved && q.data
+              ? q.data.length === 1
+                ? "1 person"
+                : `${q.data.length} people`
+              : undefined
+          }
+          focusable
+          action={
+            <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
+              {admin && (showRemoved || removed.length > 0) && (
+                <Button
+                  size="sm"
+                  variant={showRemoved ? "secondary" : "ghost"}
+                  aria-pressed={showRemoved}
+                  className="text-[length:var(--oa-text-sm)]"
+                  onClick={() => setShowRemoved((v) => !v)}
+                >
+                  Removed ({removed.length})
+                </Button>
+              )}
+              {/* Only once the login settings have answered: the label (and the
+                  dialog it opens) never changes under a reader or a click. */}
+              {!loginSettings.isPending && (
+                <Button
+                  size="sm"
+                  className="text-[length:var(--oa-text-sm)]"
+                  disabled={frozen}
+                  onClick={() => setInviting(true)}
+                >
+                  {/* #2520: a server with login settings gets Product's name. */}
+                  {loginSettings.data ? INVITE.button : "Add member"}
+                </Button>
+              )}
+            </div>
+          }
+        >
+          {showRemoved ? (
+            removedQ.isError ? (
               <p role="alert" className={errorText}>
-                Couldn't load members.
+                Couldn't load removed people.
               </p>
-            ) : q.data && q.data.length === 0 ? (
-              <p className={`m-0 ${muted}`}>No members yet.</p>
+            ) : removed.length === 0 ? (
+              <p className={`m-0 ${muted}`}>Nobody is removed.</p>
             ) : (
-              <div className="min-w-0">
-                {q.data && q.data.length > 0 && (
-                  <div className={HEADER_ROW} aria-hidden="true">
-                    <span>Person</span>
-                    <span>Role</span>
-                    <span>Activity</span>
-                    <span />
-                  </div>
-                )}
-                <ul className="grid p-0">
-                  {q.data?.map((m) => (
-                    <Row
-                      key={m.id}
-                      m={m}
-                      you={m.id === me?.id}
-                      spaces={spaces}
-                      owner={owner || (frozen && me?.role === "owner")}
-                      otherOwners={activeOwners.filter(
-                        (other) => other.id !== m.id,
-                      )}
-                      frozen={frozen}
-                      staff={admin}
-                    />
-                  ))}
-                </ul>
-              </div>
-            )}
-          </>
-        )}
-        {inviting && !frozen && (
-          <InviteDialog onClose={() => setInviting(false)} />
-        )}
-      </SettingsCard>
+              <ul className="grid p-0" aria-label="Removed people">
+                {removed.map((m) => (
+                  <RemovedRow key={m.id} m={m} owner={owner} />
+                ))}
+              </ul>
+            )
+          ) : (
+            <>
+              {/* Design: why some rows are read-only, for anyone but the owner. */}
+              {!owner &&
+                q.data?.some(
+                  (m) =>
+                    m.id !== me?.id &&
+                    (m.role === "admin" || m.role === "owner"),
+                ) && <p className={`m-0 ${muted}`}>{ADMIN_ONLY}</p>}
+              {q.isError ? (
+                <p role="alert" className={errorText}>
+                  Couldn't load members.
+                </p>
+              ) : q.data && q.data.length === 0 ? (
+                <p className={`m-0 ${muted}`}>No members yet.</p>
+              ) : (
+                <div className="min-w-0">
+                  {q.data && q.data.length > 0 && (
+                    <div className={HEADER_ROW} aria-hidden="true">
+                      <span>Person</span>
+                      <span>Role</span>
+                      <span>Activity</span>
+                      <span />
+                    </div>
+                  )}
+                  <ul className="grid p-0">
+                    {q.data?.map((m) => (
+                      <Row
+                        key={m.id}
+                        m={m}
+                        you={m.id === me?.id}
+                        spaces={spaces}
+                        owner={owner || (frozen && me?.role === "owner")}
+                        otherOwners={activeOwners.filter(
+                          (other) => other.id !== m.id,
+                        )}
+                        frozen={frozen}
+                        staff={admin}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+          {inviting && !frozen && (
+            <InviteDialog onClose={() => setInviting(false)} />
+          )}
+        </SettingsCard>
+      </div>
     </div>
   );
 }
