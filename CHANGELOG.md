@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.643.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.642.0...v0.643.0) (2026-12-24)
+
+
+### Features
+
+* **dashboard:** [#5643](https://github.com/open-artifacts-ai/open-artifacts/issues/5643) Slice 3B transcript-only Memory review UI ([#5765](https://github.com/open-artifacts-ai/open-artifacts/issues/5765)) ([845f387](https://github.com/open-artifacts-ai/open-artifacts/commit/845f3879a515a7d76715821bebc0739f869b20d8))
+
 ## [0.642.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.641.0...v0.642.0) (2026-12-24)
 
 
