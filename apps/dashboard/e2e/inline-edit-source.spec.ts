@@ -432,7 +432,7 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
     expect(cmChunkUrls).toEqual([]);
 
     // Enter inline edit, then click Edit source
-    await page.locator("[data-inline-edit-pen]").click();
+    await page.getByRole("button", { name: "Edit artifact" }).click();
     await expect(
       page.locator("[data-inline-edit-source-toggle]"),
     ).toBeVisible();
@@ -561,7 +561,7 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
       page.getByRole("heading", { name: "Release Checklist" }),
     ).toBeVisible();
 
-    await page.locator("[data-inline-edit-pen]").click();
+    await page.getByRole("button", { name: "Edit artifact" }).click();
     await page.locator("[data-inline-edit-source-toggle]").click();
 
     await expect(page.locator("[data-edit-source-pane]")).toBeVisible();
@@ -607,7 +607,7 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
     ).toBeVisible();
 
     // Clicking Pen on a `code` artifact opens CodeMirror 6 directly (no inline-edit intermediary)
-    await page.locator("[data-inline-edit-pen]").click();
+    await page.getByRole("button", { name: "Edit artifact" }).click();
     await expect(page.locator("[data-edit-source-pane]")).toBeVisible();
     await expect(
       page.locator('[data-source-codemirror][data-source-lang-loaded="py"]'),
@@ -649,7 +649,8 @@ test.describe("Edit Source escape hatch (#4143 Slice 4)", () => {
       page.getByRole("heading", { name: "Q4 Revenue Dashboard" }),
     ).toBeVisible();
 
-    await page.locator("[data-inline-edit-pen]").click();
+    await page.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
     await page.locator("[data-inline-edit-source-toggle]").click();
 
     await expect(page.locator("[data-edit-source-pane]")).toBeVisible();

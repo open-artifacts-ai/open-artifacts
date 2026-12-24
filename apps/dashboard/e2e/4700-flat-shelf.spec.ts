@@ -120,9 +120,7 @@ for (const width of [390, 1280]) {
           shelf.getByRole("button", { name: /^Asks/ }),
         ).toHaveAttribute("aria-pressed", "true");
         await expect(note).toHaveValue("Keep my draft");
-        if (width === 390)
-          await expect(shelf.locator("[data-thread]").first()).toBeInViewport();
-        else await expect(post).toBeInViewport({ ratio: 1 });
+        await expect(shelf.locator("[data-thread]").first()).toBeInViewport();
         await expect(shelf.locator("[data-resolved-line]")).toHaveCount(0);
         await expect(shelf.locator("[data-thread]").first()).toBeVisible();
       }
@@ -130,10 +128,12 @@ for (const width of [390, 1280]) {
         await shelf.getByRole("button", { name: "Close panel" }).click();
       await page.getByRole("button", { name: "More actions" }).click();
       const menu = page.getByRole("menu");
-      for (const name of ["Make a copy", "Delete"])
-        await expect(menu.getByRole("menuitem", { name })).toHaveCount(
-          id === owner ? 1 : 0,
-        );
+      await expect(
+        menu.getByRole("menuitem", { name: "Make a copy" }),
+      ).toHaveCount(1);
+      await expect(menu.getByRole("menuitem", { name: "Delete" })).toHaveCount(
+        id === owner ? 1 : 0,
+      );
       await menu.getByRole("menuitem", { name: "Version history" }).click();
       await expect(shelf.getByRole("tablist")).toHaveCount(0);
       await expect(shelf.getByRole("list", { name: "Versions" })).toBeVisible();

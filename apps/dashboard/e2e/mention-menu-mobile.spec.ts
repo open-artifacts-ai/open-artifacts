@@ -143,7 +143,10 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
     await sheet.evaluate((s) => {
       for (const el of s.querySelectorAll<HTMLElement>("*")) {
         const o = getComputedStyle(el).overflowY;
-        if (o === "auto" || o === "scroll") {
+        if (
+          (o === "auto" || o === "scroll") &&
+          el.scrollHeight > el.clientHeight
+        ) {
           el.scrollTop = el.scrollHeight;
           break;
         }
@@ -172,7 +175,10 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
     await sheet.evaluate((s) => {
       for (const el of s.querySelectorAll<HTMLElement>("*")) {
         const o = getComputedStyle(el).overflowY;
-        if (o === "auto" || o === "scroll") {
+        if (
+          (o === "auto" || o === "scroll") &&
+          el.scrollHeight > el.clientHeight
+        ) {
           el.scrollTop = el.scrollHeight;
           break;
         }
@@ -242,7 +248,10 @@ test.describe("mention menu on scrolled phone comments sheet", () => {
     await sheet.evaluate((s) => {
       for (const el of s.querySelectorAll<HTMLElement>("*")) {
         const o = getComputedStyle(el).overflowY;
-        if (o === "auto" || o === "scroll") {
+        if (
+          (o === "auto" || o === "scroll") &&
+          el.scrollHeight > el.clientHeight
+        ) {
           el.scrollTop = Math.max(0, el.scrollTop - 40);
           break;
         }

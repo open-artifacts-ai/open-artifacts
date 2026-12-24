@@ -362,7 +362,7 @@ for (const scheme of ["light", "dark"] as const) {
       const heading = frame.locator('[data-oa-id="hero-heading"]');
       await expect(heading).toBeVisible();
 
-      const pen = page.locator("[data-inline-edit-pen]");
+      const pen = page.getByRole("button", { name: "Edit artifact" });
       await expect(pen).toBeVisible();
       await expect(pen).toHaveAttribute("aria-pressed", "false");
       await snap(page, `s2-desktop-${scheme}-pen-visible`);
@@ -493,7 +493,7 @@ for (const scheme of ["light", "dark"] as const) {
       const mdH1 = frame.locator("article.oa-doc h1");
       await expect(mdH1).toBeVisible();
 
-      const pen = page.locator("[data-inline-edit-pen]");
+      const pen = page.getByRole("button", { name: "Edit artifact" });
       await expect(pen).toBeVisible();
       await pen.click();
       await expect(page.locator("[data-inline-edit-banner]")).toBeVisible();
@@ -603,7 +603,7 @@ for (const scheme of ["light", "dark"] as const) {
       const frame = page.frameLocator("iframe.oa-vframe");
       await expect(frame.locator('[data-oa-id="hero-heading"]')).toBeVisible();
 
-      await page.locator("[data-inline-edit-pen]").click();
+      await page.getByRole("button", { name: "Edit artifact" }).click();
       const presence = page.locator("[data-inline-edit-presence]");
       await expect(presence).toBeVisible();
       await expect(presence).toContainText("AR");
@@ -670,11 +670,10 @@ for (const scheme of ["light", "dark"] as const) {
       const frame = page.frameLocator("iframe.oa-vframe");
       await expect(frame.locator('[data-oa-id="hero-heading"]')).toBeVisible();
 
-      const pen = page.locator("[data-inline-edit-pen]");
-      await expect(pen).toBeVisible();
       await expectNoHorizontalOverflow(page);
 
-      await pen.click();
+      await page.getByRole("button", { name: "More actions" }).click();
+      await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
       await expect(page.locator("[data-inline-edit-banner]")).toBeVisible();
       await expectNoHorizontalOverflow(page);
       await snap(page, `s2-mobile-${scheme}-html-editing`);
@@ -740,7 +739,8 @@ for (const scheme of ["light", "dark"] as const) {
       const frame = page.frameLocator("iframe.oa-vframe");
       await expect(frame.locator('[data-oa-id="hero-heading"]')).toBeVisible();
 
-      await page.locator("[data-inline-edit-pen]").click();
+      await page.getByRole("button", { name: "More actions" }).click();
+      await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
       const presence = page.locator("[data-inline-edit-presence]");
       await expect(presence).toBeVisible();
       await expect(presence).toContainText("2 live");

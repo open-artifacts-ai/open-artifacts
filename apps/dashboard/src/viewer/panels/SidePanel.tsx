@@ -224,16 +224,16 @@ export function SidePanel({
           return;
         const to =
           returnFocusRef.current?.() ??
-          (sheetOpen.current
-            ? host?.querySelector<HTMLElement>(
-                '[data-topnav-mobile] button[title="Comments"]',
-              )
-            : null) ??
           (opener?.isConnected
             ? opener
-            : host?.querySelector<HTMLElement>(
-                "[data-versions-chip], [data-viewer-more]",
-              ));
+            : sheetOpen.current
+              ? host?.querySelector<HTMLElement>(
+                  '[data-topnav-mobile] button[title="Comments"]',
+                )
+              : null) ??
+          host?.querySelector<HTMLElement>(
+            "[data-versions-chip], [data-viewer-more]",
+          );
         if (host?.closest("[inert]")) return;
         to?.focus();
       });

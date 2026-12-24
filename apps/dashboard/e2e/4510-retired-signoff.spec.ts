@@ -23,31 +23,28 @@ const open = async (page: Page, width: number, theme: "light" | "dark") => {
   await page.emulateMedia({ colorScheme: theme });
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
   await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
-  await page
-    .getByRole("button", {
-      name: width <= 600 ? /asks? for you$|comments/i : /^Comments/,
-    })
-    .click();
-  return width <= 600
-    ? page.getByRole("dialog")
-    : page.locator("aside").filter({ has: page.getByRole("tab") });
+  await page.getByRole("button", { name: /^Comments/ }).click();
+  return page.getByRole("complementary", { name: "Side panel" });
 };
 
 for (const width of [1280, 390]) {
   for (const theme of ["light", "dark"] as const) {
-    test(`${width}px ${theme}: Decisions has no Split or Sign-off chip`, async ({
+    test(`${width}px ${theme}: flat shelf replaces Decisions and has no Split or Sign-off chip`, async ({
       page,
     }) => {
       const pane = await open(page, width, theme);
-      const tab = page.getByRole("tab", { name: /Decisions/ }).first();
-      await tab.click();
-      const filters = page.getByRole("group", { name: "Filter decisions" });
+      await expect(page.getByRole("tab", { name: /Decisions/ })).toHaveCount(0);
+      const filters = page.getByRole("group", { name: "Filter comments" });
       await expect(filters).toBeVisible();
-      await expect(filters.getByRole("button")).toHaveCount(2);
+      await expect(filters.getByRole("button")).toHaveCount(3);
       await expect(filters).not.toContainText(/Split|Sign-?off/i);
-      await expect(
-        page.locator("[data-decision]").filter({ hasText: QUESTION }),
-      ).toHaveCount(0);
+      await filters.getByRole("button", { name: /^Asks/ }).click();
+      // #4510: historical sign-off remains readable in its thread (no Split/Sign-off filter chip).
+      const signOff = page
+        .locator("[data-thread]")
+        .filter({ hasText: QUESTION });
+      await expect(signOff).toHaveCount(1);
+      await expect(signOff.locator("[data-option]")).toHaveCount(0);
       await shot(pane.first(), `decisions-${width}-${theme}`);
     });
 

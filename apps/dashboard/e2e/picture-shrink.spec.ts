@@ -93,6 +93,7 @@ async function open(page: Page) {
   await page.getByRole("button", { name: /^Comments/ }).click();
   const box = page.getByRole("textbox", { name: "Comment on the whole page" });
   await expect(box).toBeVisible();
+  await box.focus();
   const card = box.locator(
     "xpath=ancestor::div[.//input[@data-attach-input]][1]",
   );

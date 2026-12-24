@@ -26,8 +26,13 @@ async function shareViaApi(pat: string, id: string, email: string) {
   expect(res.ok, await res.text()).toBe(true);
 }
 
-async function revokeViaMenu(page: Page, id: string, email: string) {
-  const picker = page.getByRole("combobox", { name: `Role for ${email}` });
+async function revokeViaMenu(
+  page: Page,
+  id: string,
+  email: string,
+  label = email,
+) {
+  const picker = page.getByRole("combobox", { name: `Role for ${label}` });
   await picker.click();
   const deleted = page.waitForResponse(
     (r) =>
@@ -136,7 +141,7 @@ test("revoking a guest's last share signs them out", async ({
   await page.goto(`/a/${id}`);
   await page.getByRole("button", { name: "Share", exact: true }).click();
   await page.getByRole("button", { name: /Manage access/ }).click();
-  await revokeViaMenu(page, id, guest);
+  await revokeViaMenu(page, id, guest, `E2E ${guest.split("@")[0]}`);
 
   // The guest is deactivated with their last share: the session is gone.
   const shared = await g.request.get(`${APP}${R.artifacts}?scope=shared`, {

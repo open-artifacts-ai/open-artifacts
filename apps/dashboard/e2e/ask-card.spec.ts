@@ -70,24 +70,19 @@ for (const width of [1280, 800, 390]) {
           contentType: "image/png",
         });
       }
+      // Flat shelf replaces the Decisions tab with Filter comments (All / Asks / Resolved).
+      // Decided (answered, unresolved) asks stay visible under All.
       await page
-        .getByRole("tab", { name: /Decisions/ })
-        .first()
+        .getByRole("group", { name: "Filter comments" })
+        .getByRole("button", { name: /^All/ })
         .click();
-      const decision = page
-        .locator("[data-decision]")
+      const thread = page
+        .locator("[data-thread]")
         .filter({ hasText: "Which plan card is shown first?" });
-      await decision.getByRole("button").click();
-      const thread = page.locator("[data-decision-thread]");
       await expect(thread.locator("[data-decided-tag]")).toBeVisible();
 
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=decisions");
-      // Once the waiting ask loads, the phone uses its label on the Comments button.
-      await page
-        .getByRole("button", {
-          name: width === 390 ? /asks? for you$/ : /^Comments/,
-        })
-        .click();
+      await page.getByRole("button", { name: /^Comments/ }).click();
       const verified = page
         .locator("[data-comment]")
         .filter({ hasText: "Deploy v0.171 to production?" });

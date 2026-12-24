@@ -585,9 +585,9 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
             `[aria-label="Versions"] button[data-version="${overridden.version}"]`,
           )
           .tap();
-        await review
-          .getByRole("button", { name: "Close panel", exact: true })
-          .tap();
+        await expect(
+          review.getByRole("button", { name: "Close panel", exact: true }),
+        ).toHaveCount(0);
         const phoneWorkspace = review.getByRole("region", {
           name: "Design workspace",
           exact: true,
@@ -628,13 +628,26 @@ test("edits a three-card Portal Main and preserves instance geometry, content an
           await review.screenshot({
             path: join(output, `linked-${browserName}-pinned-${width}.png`),
           });
-        const closeComments = review.getByRole("button", {
-          name: "Close comments",
+        const closePanel = review.getByRole("button", {
+          name: "Close panel",
           exact: true,
         });
-        if (await closeComments.isVisible()) await closeComments.tap();
+        if (await closePanel.isVisible()) await closePanel.tap();
+        const versionsChip = review.locator("[data-versions-chip]");
+        if (await versionsChip.isVisible()) {
+          await versionsChip.tap();
+        } else {
+          await review
+            .getByRole("button", { name: "More actions", exact: true })
+            .tap();
+          await review
+            .getByRole("menuitem", { name: "Version history", exact: true })
+            .tap();
+        }
         await review
-          .getByRole("button", { name: "Back to current", exact: true })
+          .locator(
+            `[aria-label="Versions"] button[data-version="${latest.version}"]`,
+          )
           .tap();
         await expect(
           review.getByRole("button", {
