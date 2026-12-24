@@ -32,7 +32,7 @@ import {
   type TestPeoplePurgeResult,
   TestSessionInputSchema,
 } from "@oa/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { callerOf } from "../auth/authz.js";
 import { emailKey, ipKey } from "../auth/codes.js";
@@ -968,14 +968,14 @@ export function mountTestHooks(app: AppType): void {
           erasedAt: users.erasedAt,
         })
         .from(users)
-        .where(eq(users.email, email))
+        .where(and(eq(users.email, email), ne(users.role, "owner")))
         .get();
       if (!row || row.erasedAt !== null || row.status !== "active") {
         await audit(env, hook, ip, "refused", { email });
         return refused("user_refused");
       }
       const member = await getUser(env, row.id);
-      if (!member || member.role === "owner") {
+      if (!member) {
         await audit(env, hook, ip, "refused", { email });
         return refused("user_refused");
       }
