@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.636.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.635.0...v0.636.0) (2026-12-24)
+
+
+### Features
+
+* **ai:** route @Assistant turns through workspace BYOK keys with opt-in fallback ([#5711](https://github.com/open-artifacts-ai/open-artifacts/issues/5711)) ([#5743](https://github.com/open-artifacts-ai/open-artifacts/issues/5743)) ([407e72a](https://github.com/open-artifacts-ai/open-artifacts/commit/407e72abbd3d8f3a79876c1537f5af11a73505eb))
+
 ## [0.635.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.634.0...v0.635.0) (2026-12-24)
 
 
