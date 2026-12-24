@@ -706,6 +706,7 @@ export function AskAgentComposer({
     setSubmitError(null);
     setSubmitNotice(null);
     setHostedExhausted(null);
+    setByokFallbackNotice(null);
 
     const anchor: AnchorInput =
       capturedAnchor.kind === "whole"
@@ -751,14 +752,18 @@ export function AskAgentComposer({
         }
         if (askAbortRef.current === ctrl) askAbortRef.current = null;
         if (isCreditsExhaustedError(err)) {
-          if (assistantCreditsQ.personal.scoped) return;
+          if (!byok && assistantCreditsQ.personal.scoped) return;
           const d = parseCreditsExhaustedError(err);
           setHostedExhausted({
             planTier: d?.planTier ?? planTier,
             canTopUp: canManageAiBilling && (d?.canTopUp ?? true),
             canUpgrade: canManageAiBilling && (d?.canUpgrade ?? true),
           });
-        } else if (!isHostedInstance && isSelfHostedAiLimitError(err)) {
+        } else if (
+          !isHostedInstance &&
+          !byok &&
+          isSelfHostedAiLimitError(err)
+        ) {
           setHostedExhausted({
             planTier,
             canTopUp: false,
@@ -967,7 +972,9 @@ export function AskAgentComposer({
                 const isHostedOpt = hostedAiOn && isHostedAiAgent(agent);
                 const sub = isHostedOpt
                   ? isHostedInstance
-                    ? `Built-in assistant · ${effectiveWeight} ${effectiveWeight === 1 ? "credit" : "credits"}`
+                    ? byokFlagOn && (byok ?? byokAvail?.byok)
+                      ? "Built-in assistant · Workspace key"
+                      : `Built-in assistant · ${effectiveWeight} ${effectiveWeight === 1 ? "credit" : "credits"}`
                     : "Built-in assistant · Self-hosted"
                   : [agent.session, agent.product, agent.machine]
                       .filter(Boolean)
@@ -1302,8 +1309,7 @@ export function AskAgentComposer({
         <TurnCreditNotice credits={assistantCreditsQ} refused={turnRefused} />
       )}
       {isHostedTarget &&
-        !byok &&
-        !assistantCreditsQ.personal.scoped &&
+        (Boolean(byok) || !assistantCreditsQ.personal.scoped) &&
         hostedExhausted && (
           <HostedAiCreditsExhaustedCard
             hosted={isHostedInstance}

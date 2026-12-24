@@ -133,24 +133,29 @@ function ByokAdminSettings({
   const [fallbackDraft, setFallbackDraft] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
-  const [ceremony, setCeremony] = useState<"idle" | "starting" | "verifying">(
-    "idle",
-  );
+  const [ceremony, setCeremony] = useState<
+    "idle" | "starting" | "verifying" | "saving"
+  >("idle");
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const resetTestRef = useRef(testMutation.reset);
+  resetTestRef.current = testMutation.reset;
 
   const settings = query.data;
 
   // Sync saved fallback flag whenever fresh server data lands outside edit mode.
+  const settingsRevision = settings?.revision;
+  const settingsFallback = settings?.fallbackToOaCredits;
   useEffect(() => {
-    if (!settings || editing) return;
-    setFallbackDraft(hosted ? settings.fallbackToOaCredits : false);
-  }, [settings, editing, hosted]);
+    if (settingsRevision === undefined || editing) return;
+    setFallbackDraft(hosted ? Boolean(settingsFallback) : false);
+  }, [settingsRevision, settingsFallback, editing, hosted]);
 
-  // Clear write-only key material and abort any in-flight passkey check on unmount.
+  // Clear write-only key material, mutation cache, and abort any in-flight passkey check on unmount.
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      resetTestRef.current();
       setApiKey("");
     };
   }, []);
@@ -200,6 +205,7 @@ function ByokAdminSettings({
     setRotating(false);
     setApiKey("");
     setNotice(null);
+    testMutation.reset();
     if (settings) {
       setFallbackDraft(hosted ? settings.fallbackToOaCredits : false);
     }
@@ -207,10 +213,11 @@ function ByokAdminSettings({
 
   const reloadSettings = async () => {
     setNotice(null);
-    setNeedsRefresh(false);
     setApiKey("");
+    testMutation.reset();
     const res = await query.refetch();
     if (res.data) {
+      setNeedsRefresh(false);
       setEditing(false);
       setRotating(false);
       setFallbackDraft(hosted ? res.data.fallbackToOaCredits : false);
@@ -324,6 +331,8 @@ function ByokAdminSettings({
           message: copy.message,
           showReload: copy.isConflict,
         });
+      } finally {
+        testMutation.reset();
       }
       return;
     }
@@ -340,6 +349,8 @@ function ByokAdminSettings({
         message: copy.message,
         showReload: copy.isConflict,
       });
+    } finally {
+      testMutation.reset();
     }
   };
 
@@ -387,6 +398,7 @@ function ByokAdminSettings({
   };
 
   const dismissConfirm = () => {
+    if (ceremony === "saving") return;
     if (ceremony !== "idle") {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -446,6 +458,8 @@ function ByokAdminSettings({
       return;
     }
 
+    abortRef.current = null;
+    setCeremony("saving");
     try {
       const next =
         action.kind === "remove"
@@ -464,7 +478,6 @@ function ByokAdminSettings({
               revision: action.revision,
               assertion: passkey.assertion,
             });
-      abortRef.current = null;
       setCeremony("idle");
       setConfirm(null);
       setApiKey("");
@@ -482,7 +495,6 @@ function ByokAdminSettings({
             : "Workspace settings saved.",
       });
     } catch (e) {
-      abortRef.current = null;
       setCeremony("idle");
       setConfirm(null);
       setApiKey("");
@@ -502,13 +514,35 @@ function ByokAdminSettings({
     }
   };
 
+  const refreshBanner = needsRefresh ? (
+    <div
+      role="alert"
+      className="oa-byok-status error"
+      data-byok-reload-banner=""
+    >
+      <span>
+        The last change may not have completed. Reload before trying again.
+      </span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="ml-2"
+        disabled={query.isFetching}
+        onClick={() => void reloadSettings()}
+      >
+        {query.isFetching ? "Reloading…" : "Reload"}
+      </Button>
+    </div>
+  ) : null;
+
   const statusNotice = notice ? (
     <div
       role={notice.tone === "error" ? "alert" : "status"}
       className={`oa-byok-status ${notice.tone}`}
     >
       <span>{notice.message}</span>
-      {notice.showReload && (
+      {notice.showReload && !needsRefresh && (
         <Button
           type="button"
           size="sm"
@@ -555,7 +589,7 @@ function ByokAdminSettings({
     <Dialog.Root
       open={confirm !== null}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) dismissConfirm();
+        if (!nextOpen && ceremony !== "saving") dismissConfirm();
       }}
     >
       <Dialog.Portal>
@@ -564,6 +598,12 @@ function ByokAdminSettings({
           className="oa-byok-dialog"
           aria-label="Confirm change"
           onEscapeKeyDown={(e) => {
+            if (ceremony !== "idle") e.preventDefault();
+          }}
+          onPointerDownOutside={(e) => {
+            if (ceremony !== "idle") e.preventDefault();
+          }}
+          onInteractOutside={(e) => {
             if (ceremony !== "idle") e.preventDefault();
           }}
         >
@@ -586,7 +626,11 @@ function ByokAdminSettings({
               <div role="status" className="oa-byok-status ok">
                 {ceremony === "starting"
                   ? "Starting passkey verification…"
-                  : "Waiting for your passkey…"}
+                  : ceremony === "verifying"
+                    ? "Waiting for your passkey…"
+                    : confirm?.kind === "remove"
+                      ? "Removing workspace key…"
+                      : "Saving workspace settings…"}
               </div>
             )}
             <div className="oa-byok-line">
@@ -594,7 +638,7 @@ function ByokAdminSettings({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={ceremony === "starting"}
+                disabled={ceremony === "starting" || ceremony === "saving"}
                 onClick={dismissConfirm}
               >
                 Cancel
@@ -605,7 +649,13 @@ function ByokAdminSettings({
                 disabled={ceremony !== "idle"}
                 onClick={() => void runConfirmWithPasskey()}
               >
-                {ceremony === "idle" ? "Continue with passkey" : "Verifying…"}
+                {ceremony === "idle"
+                  ? "Continue with passkey"
+                  : ceremony === "saving"
+                    ? confirm?.kind === "remove"
+                      ? "Removing…"
+                      : "Saving…"
+                    : "Verifying…"}
               </Button>
             </div>
           </div>
@@ -655,6 +705,7 @@ function ByokAdminSettings({
         <div role="alert" className="oa-byok-status error">
           Using your own model key is paused until the plan is paid.
         </div>
+        {refreshBanner}
         {statusNotice}
         <div className="oa-byok-line">
           <Button size="sm" variant="outline" asChild>
@@ -785,7 +836,7 @@ function ByokAdminSettings({
             <input
               id={`${fieldId}-api-key`}
               type="password"
-              autoComplete="new-password"
+              autoComplete="off"
               spellCheck={false}
               placeholder={
                 canSubmitWithoutKey
@@ -809,6 +860,7 @@ function ByokAdminSettings({
           Testing sends one short request to the provider. Provider charges may
           apply.
         </p>
+        {refreshBanner}
         {statusNotice}
         <div className="oa-byok-line">
           <Button
@@ -856,6 +908,7 @@ function ByokAdminSettings({
         <p className="oa-byok-copy">
           Testing sends one short request. Provider charges may apply.
         </p>
+        {refreshBanner}
         {statusNotice}
         <div className="oa-byok-line">
           {fallbackDirty && (
@@ -924,6 +977,7 @@ function ByokAdminSettings({
           configured.
         </div>
       )}
+      {refreshBanner}
       {statusNotice}
       {dialogNode}
     </div>

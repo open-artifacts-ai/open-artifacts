@@ -37,7 +37,12 @@ export type ByokMockState = {
   /** Override eligibility (e.g. simulate plan_inactive in tests). */
   eligibilityOverride?: ByokEligibility["reason"];
   /** Force the next PUT/DELETE/challenge to return a specific error code. */
-  failNext?: "conflict" | "no_passkey" | "server_error" | null;
+  failNext?:
+    | "conflict"
+    | "no_passkey"
+    | "passkey_cooling"
+    | "server_error"
+    | null;
 };
 
 export function createByokMock(
@@ -169,10 +174,14 @@ export function createByokMock(
       const input: ByokChallengeInput = parsed.data;
       if (state.failNext === "no_passkey") {
         state.failNext = null;
+        return err(409, "no_passkey", "Add a passkey in your settings first");
+      }
+      if (state.failNext === "passkey_cooling") {
+        state.failNext = null;
         return err(
-          403,
-          "no_passkey",
-          "A registered passkey is required to change the workspace key.",
+          409,
+          "passkey_cooling",
+          "A new passkey can approve 24 hours after it is added",
         );
       }
       if (state.failNext === "conflict" || input.revision !== state.revision) {

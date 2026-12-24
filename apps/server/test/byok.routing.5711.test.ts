@@ -36,7 +36,7 @@ import {
   runHostedAiDraft,
 } from "../src/ai/dispatch.js";
 import { TurnImages } from "../src/ai/images.js";
-import { libraryAvailability } from "../src/ai/library.js";
+import { libraryAvailability, runLibraryAsk } from "../src/ai/library.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import { distillMemoryProposals } from "../src/ai/memory-distill.js";
 import type {
@@ -1997,6 +1997,190 @@ describe("R1 coverage: self-hosted unconfigured, mid-turn revocation/rotation, a
       const t4Comments = await readComments(eLimit, t4.page.id, t4.thread.id);
       // Only the original root comment should exist — no duplicate "Answer saved..." post!
       expect(t4Comments).toHaveLength(1);
+    });
+  });
+
+  describe("Option (B) public BYOK summary & turn payer/fallbackReason metadata (#5711)", () => {
+    it("libraryAvailability omits byok with 0 DB reads when flag off, exposes strictly {provider,model} when active, and returns null/fails closed on tombstoned, ineligible, and plan_inactive", async () => {
+      // 1) Active self-hosted BYOK -> strictly { provider, model } (no endpoint, keyLast4, or apiKey)
+      const e = selfHostedEnv();
+      const { owner, auth } = await saveKey(e, {
+        provider: "custom",
+        endpoint: "https://llm.example.com/v1",
+        model: "my-non-catalog-model",
+      });
+      const activeAvail = await libraryAvailability({
+        env: e,
+        user: owner.user,
+        caller: reqCaller(owner.user),
+      });
+      expect(activeAvail.available).toBe(true);
+      expect(activeAvail.byok).toEqual({
+        provider: "custom",
+        model: "my-non-catalog-model",
+      });
+      expect(Object.keys(activeAvail.byok ?? {}).sort()).toEqual([
+        "model",
+        "provider",
+      ]);
+
+      // 2) Flag off -> byok key omitted completely + zero D1 reads to ai_byok_credentials
+      const offEnv = selfHostedEnv({
+        FLAG_OVERRIDES: "agents.hosted_ai=true,ai.byok=false",
+      });
+      const prepareSpy = vi.spyOn(offEnv.DB, "prepare");
+      const offAvail = await libraryAvailability({
+        env: offEnv,
+        user: owner.user,
+        caller: reqCaller(owner.user),
+      });
+      expect("byok" in offAvail).toBe(false);
+      expect(
+        prepareSpy.mock.calls.filter(([sql]) =>
+          String(sql).includes("ai_byok_credentials"),
+        ),
+      ).toHaveLength(0);
+      prepareSpy.mockRestore();
+
+      // 3) Tombstoned (removed) key -> byok: null
+      await remove(e, owner, auth, 1);
+      const removedAvail = await libraryAvailability({
+        env: e,
+        user: owner.user,
+        caller: reqCaller(owner.user),
+      });
+      expect(removedAvail.byok).toBeNull();
+
+      // 4) Hosted ineligible (free plan, needs_paid_plan) -> byok: null
+      await clearByok();
+      await withHostedBilling(async () => {
+        const hTeam = hostedEnv();
+        const { owner: hOwner } = await saveKey(hTeam, {
+          provider: "anthropic",
+          model: "claude-sonnet-5-6",
+        });
+        await setHostedPlan("free", "active");
+        const freeAvail = await libraryAvailability({
+          env: hTeam,
+          user: hOwner.user,
+          caller: reqCaller(hOwner.user),
+        });
+        expect(freeAvail.byok).toBeNull();
+
+        // 5) Hosted plan_inactive (suspended with live key) -> byok: null and available: false (fail closed)
+        await setHostedPlan("team", "suspended");
+        const inactiveAvail = await libraryAvailability({
+          env: hTeam,
+          user: hOwner.user,
+          caller: reqCaller(hOwner.user),
+        });
+        expect(inactiveAvail.byok).toBeNull();
+        expect(inactiveAvail.available).toBe(false);
+      });
+    });
+
+    it("runLibraryAsk and runHostedAiAsk return payer and fallbackReason metadata", async () => {
+      await withHostedBilling(async () => {
+        await setHostedPlan("team", "active");
+        const { AI } = fakeAiBinding("Fallback reply.");
+        const e = hostedEnv({ AI });
+        const { owner } = await saveKey(e, {
+          provider: "anthropic",
+          model: "claude-sonnet-5-6",
+          fallbackToOaCredits: true,
+        });
+        const caller = reqCaller(owner.user);
+        const pub = await publish(
+          e,
+          owner.user,
+          {
+            title: "Option B Test Page",
+            format: "markdown",
+            content: "# Hello\nBody text",
+            visibility: "private",
+          },
+          null,
+        );
+        const proof = {
+          artifact: {
+            id: pub.id,
+            title: "Option B Test Page",
+            format: "markdown",
+            comments: 1,
+            currentVersion: pub.version,
+          },
+          level: "owner",
+          sealed: false,
+        } as never;
+
+        // Direct BYOK turn -> payer: "byok", no fallbackReason
+        const meterDirect = spyMeter(true);
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+          anthropicText("Direct BYOK library reply."),
+        );
+        const libDirect = await runLibraryAsk({
+          env: e,
+          user: owner.user,
+          caller,
+          input: { prompt: "Summarize" },
+          meter: meterDirect.meter,
+          now: () => NOW,
+        });
+        expect(libDirect.payer).toBe("byok");
+        expect(libDirect.fallbackReason).toBeUndefined();
+        expect(meterDirect.reserves).toHaveLength(0);
+
+        // Fallback on 429 -> payer: "oa_fallback", fallbackReason: "rate_limited"
+        const meterLibFb = spyMeter(true);
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+          jsonRes({ error: { message: "rate limit" } }, 429),
+        );
+        const libFb = await runLibraryAsk({
+          env: e,
+          user: owner.user,
+          caller,
+          input: { prompt: "Summarize again" },
+          meter: meterLibFb.meter,
+          now: () => NOW,
+        });
+        expect(libFb.payer).toBe("oa_fallback");
+        expect(libFb.fallbackReason).toBe("rate_limited");
+        expect(meterLibFb.reserves).toHaveLength(1);
+
+        // runHostedAiAsk direct BYOK turn -> payer: "byok", no fallbackReason
+        const meterAskDirect = spyMeter(true);
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+          anthropicText("Direct BYOK ask reply."),
+        );
+        const askDirect = await runHostedAiAsk({
+          env: e,
+          user: owner.user,
+          caller,
+          proof,
+          input: { prompt: "Hello" },
+          meter: meterAskDirect.meter,
+          now: () => NOW,
+        });
+        expect(askDirect.payer).toBe("byok");
+        expect(askDirect.fallbackReason).toBeUndefined();
+
+        // runHostedAiAsk fallback on 503 -> payer: "oa_fallback", fallbackReason: "provider_error"
+        const meterAskFb = spyMeter(true);
+        vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+          jsonRes({ error: { message: "overloaded" } }, 503),
+        );
+        const askFb = await runHostedAiAsk({
+          env: e,
+          user: owner.user,
+          caller,
+          proof,
+          input: { prompt: "Hello again" },
+          meter: meterAskFb.meter,
+          now: () => NOW,
+        });
+        expect(askFb.payer).toBe("oa_fallback");
+        expect(askFb.fallbackReason).toBe("provider_error");
+      });
     });
   });
 });

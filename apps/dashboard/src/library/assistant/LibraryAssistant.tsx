@@ -202,6 +202,7 @@ export function LibraryAssistant({
   const audienceRetry = useRef<() => void>(() => {});
   const chat = useLibraryConversation({
     hosted,
+    byok: Boolean(byok),
     onAccessGone: () => {
       onOpenChange(false);
       void forget();
@@ -293,15 +294,17 @@ export function LibraryAssistant({
   const started = turns.length > 0 || preview !== null || pending !== null;
   // A member with a private allowance keeps the prompt and sees their own
   // notice (#5579). Everyone else gets the plain limit state.
-  // When running on the workspace key, OA credit exhaustion does not block turns.
+  // Keep !byok strictly for pre-flight OA credit gating; never hide a
+  // server-returned 402 fallback exhaustion or provider error.
   const limit =
-    !byok &&
-    !credits.personal.scoped &&
-    (failure?.kind === "limit" ||
-      (hosted &&
-        credits.data !== undefined &&
-        !credits.data.unmetered &&
-        credits.data.totalRemainingCredits <= 0));
+    (failure?.kind === "limit" &&
+      (Boolean(byok) || !credits.personal.scoped)) ||
+    (!byok &&
+      !credits.personal.scoped &&
+      hosted &&
+      credits.data !== undefined &&
+      !credits.data.unmetered &&
+      credits.data.totalRemainingCredits <= 0);
   const busy = pending !== null;
   const agreeKey =
     preview && who.audience ? `${preview.draft.id}:${who.audience}` : null;
@@ -512,7 +515,8 @@ export function LibraryAssistant({
             )}
             {failure?.kind === "error" && (
               <Result bad>
-                Assistant couldn’t connect. Your prompt is still here.
+                {failure.message ??
+                  "Assistant couldn’t connect. Your prompt is still here."}
               </Result>
             )}
             {failure?.kind === "create" && (
@@ -557,7 +561,9 @@ export function LibraryAssistant({
             <div className="oa-lib-controls">
               <small className="oa-lib-cost">
                 {hosted
-                  ? "Redrafting uses another Assistant turn and may spend credits."
+                  ? byok
+                    ? "Redrafting sends another request to your workspace key."
+                    : "Redrafting uses another Assistant turn and may spend credits."
                   : "Redrafting sends another request to your configured model."}
               </small>
               <button
@@ -574,7 +580,7 @@ export function LibraryAssistant({
               <button
                 type="button"
                 className="oa-lib-btn oa-lib-solid oa-lib-push"
-                disabled={credits.blocked}
+                disabled={!byok && credits.blocked}
                 onClick={() => {
                   redrafting.current = true;
                   setPicked(null);
@@ -663,7 +669,7 @@ export function LibraryAssistant({
               className="oa-lib-compose"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!credits.blocked) void chat.send(q);
+                if (byok || !credits.blocked) void chat.send(q);
               }}
             >
               <textarea

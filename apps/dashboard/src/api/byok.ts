@@ -90,25 +90,18 @@ export function byokErrorCopy(
   fallback = "Something went wrong. Check workspace settings and try again.",
 ): { message: string; isConflict: boolean; isUncertain: boolean } {
   if (err instanceof ApiClientError) {
-    if (err.code === "conflict" || err.status === 409) {
+    if (err.code === "no_passkey" || err.code === "passkey_cooling") {
       return {
-        message: "Settings changed elsewhere. Reload before saving.",
-        isConflict: true,
+        message:
+          err.message ||
+          "A registered passkey is required to change the workspace key.",
+        isConflict: false,
         isUncertain: false,
       };
     }
     if (err.code === "passkey_required") {
       return {
         message: "Confirm this change with your passkey.",
-        isConflict: false,
-        isUncertain: false,
-      };
-    }
-    if (err.code === "no_passkey" || err.code === "passkey_cooling") {
-      return {
-        message:
-          err.message ||
-          "A registered passkey is required to change the workspace key.",
         isConflict: false,
         isUncertain: false,
       };
@@ -128,6 +121,13 @@ export function byokErrorCopy(
           err.message ||
           "Using your own model key is paused until the plan is paid.",
         isConflict: false,
+        isUncertain: false,
+      };
+    }
+    if (err.code === "conflict" || (err.status === 409 && !err.code)) {
+      return {
+        message: "Settings changed elsewhere. Reload before saving.",
+        isConflict: true,
         isUncertain: false,
       };
     }
@@ -183,6 +183,7 @@ export function useByokTest() {
     mutationFn: (input: ByokTestInput) =>
       api.send("POST", R.aiByokTest, input, ByokTestResultSchema),
     retry: false,
+    gcTime: 0,
   });
 }
 
@@ -252,13 +253,6 @@ export async function obtainByokPasskeyAssertion(
       };
     }
     if (err instanceof ApiClientError) {
-      if (err.code === "conflict" || err.status === 409) {
-        return {
-          ok: false,
-          reason: "conflict",
-          message: "Settings changed elsewhere. Reload before saving.",
-        };
-      }
       if (err.code === "no_passkey") {
         return {
           ok: false,
@@ -275,6 +269,13 @@ export async function obtainByokPasskeyAssertion(
           message:
             err.message ||
             "A registered passkey is required to change the workspace key.",
+        };
+      }
+      if (err.code === "conflict" || (err.status === 409 && !err.code)) {
+        return {
+          ok: false,
+          reason: "conflict",
+          message: "Settings changed elsewhere. Reload before saving.",
         };
       }
       return {

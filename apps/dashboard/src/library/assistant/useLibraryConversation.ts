@@ -27,7 +27,8 @@ export type Turn = {
 };
 export type Preview = { draft: LibraryDraft; request: string };
 export type Failure =
-  | { kind: "error" | "limit" }
+  | { kind: "error"; message?: string }
+  | { kind: "limit" }
   | { kind: "create"; message: string };
 
 const HISTORY_TURNS = 4;
@@ -54,12 +55,14 @@ const replyLost = (err: unknown) =>
 
 export function useLibraryConversation({
   hosted,
+  byok = false,
   onAccessGone,
   onCreated,
   onAudienceChanged,
   onRefused,
 }: {
   hosted: boolean;
+  byok?: boolean;
   onAccessGone: () => void;
   onCreated: (id: string) => void;
   onAudienceChanged: () => void;
@@ -104,6 +107,7 @@ export function useLibraryConversation({
     setPreview(null);
     setFailure(null);
     setRefusal(null);
+    setLastTurnPayer(null);
     setPending(prompt);
     setQ("");
     try {
@@ -146,10 +150,32 @@ export function useLibraryConversation({
         isCreditsExhaustedError(err) || !!parseCreditsExhaustedError(err);
       const limited =
         !hosted &&
+        !byok &&
         err instanceof ApiClientError &&
         (err.code === "rate_limited" || err.status === 429);
       if (exhausted) setRefusal({ error: err, prompt });
-      setFailure({ kind: exhausted || limited ? "limit" : "error" });
+      if (exhausted || limited) {
+        setFailure({ kind: "limit" });
+      } else {
+        const providerError =
+          byok &&
+          err instanceof ApiClientError &&
+          (err.code === "rate_limited" ||
+            err.code === "ai_unavailable" ||
+            err.status === 429 ||
+            err.status === 503);
+        setFailure({
+          kind: "error",
+          ...(providerError && err.message
+            ? {
+                message: errorCopy(
+                  err,
+                  "Assistant couldn’t connect. Your prompt is still here.",
+                ),
+              }
+            : {}),
+        });
+      }
     } finally {
       if (running.current === ctl) {
         running.current = null;
@@ -183,6 +209,7 @@ export function useLibraryConversation({
       setCreate(null);
       setPreview(null);
       setTurns([]);
+      setLastTurnPayer(null);
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: ["folders"] });
       onCreated(id);

@@ -231,6 +231,7 @@ describe("BYOK Settings (#5711 Slice 3)", () => {
     expect(screen.getByText("One key for everyone")).toBeTruthy();
     const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
     expect(keyInput.type).toBe("password");
+    expect(keyInput.autocomplete).toBe("off");
     expect(keyInput.value).toBe("");
 
     // Switching to Custom shows Base URL + Model ID and clears key.
@@ -511,6 +512,141 @@ describe("BYOK Settings (#5711 Slice 3)", () => {
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
   });
 
+  it("distinguishes HTTP 409 no_passkey and passkey_cooling from revision conflicts", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "owner" });
+    const mock = createByokMock(
+      () => me.flags,
+      () => me,
+      {
+        configured: true,
+        revision: 2,
+        provider: "anthropic",
+        endpoint: "https://api.anthropic.com",
+        model: "claude-sonnet-5-6",
+        keyLast4: "7K2M",
+        failNext: "no_passkey",
+      },
+    );
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      ...mock.handlers,
+    );
+    await renderWithApp(<HostedAssistantSettingsCard />, me);
+    await screen.findByText(/Anthropic · •••• 7K2M/);
+
+    // 409 no_passkey
+    fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
+    let dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Continue with passkey" }),
+    );
+    expect(
+      await screen.findByText("Add a passkey in your settings first"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Settings changed elsewhere/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+
+    // 409 passkey_cooling
+    mock.state.failNext = "passkey_cooling";
+    fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
+    dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Continue with passkey" }),
+    );
+    expect(
+      await screen.findByText(
+        "A new passkey can approve 24 hours after it is added",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Settings changed elsewhere/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+  });
+
+  it("keeps Reload recovery banner visible after uncertain 500 write and locks dialog during saving", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "owner" });
+    const mock = createByokMock(
+      () => me.flags,
+      () => me,
+    );
+    const putGate: { resolve: ((res: Response) => void) | null } = {
+      resolve: null,
+    };
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.put(`*${R.aiByok}`, async () => {
+        return await new Promise<Response>((resolve) => {
+          putGate.resolve = resolve;
+        });
+      }),
+      ...mock.handlers,
+    );
+
+    const { container } = await renderWithApp(
+      <HostedAssistantSettingsCard />,
+      me,
+    );
+    await screen.findByText("Open Artifacts credits");
+    fireEvent.click(screen.getByRole("button", { name: "Bring your own key" }));
+    fireEvent.change(screen.getByLabelText("API key"), {
+      target: { value: "sk-ant-valid-key-7K2M" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save with passkey" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Continue with passkey" }),
+    );
+
+    // Wait for the in-flight PUT ("saving" ceremony phase).
+    await waitFor(() => expect(putGate.resolve).not.toBeNull());
+    expect(within(dialog).getByText("Saving workspace settings…")).toBeTruthy();
+    const cancelBtn = within(dialog).getByRole("button", {
+      name: "Cancel",
+    }) as HTMLButtonElement;
+    expect(cancelBtn.disabled).toBe(true);
+    // Escape must not close the dialog while saving.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    // Clicking Cancel must not dismiss the dialog while saving.
+    fireEvent.click(cancelBtn);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    // Resolve with 500 (uncertain write).
+    putGate.resolve?.(
+      HttpResponse.json(
+        { error: { code: "internal_error", message: "boom" } },
+        { status: 500 },
+      ),
+    );
+
+    expect(
+      await screen.findByText(
+        "The last change may not have completed. Reload before trying again.",
+      ),
+    ).toBeTruthy();
+    expect(container.querySelector("[data-byok-reload-banner]")).toBeTruthy();
+
+    // Editing a field or clicking Cancel must NOT dismiss the Reload banner.
+    fireEvent.change(screen.getByLabelText("API key"), {
+      target: { value: "sk-ant-retry-key-8888" },
+    });
+    expect(container.querySelector("[data-byok-reload-banner]")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(container.querySelector("[data-byok-reload-banner]")).toBeTruthy();
+
+    // Clicking Reload recovers cleanly once the refetch succeeds.
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() =>
+      expect(container.querySelector("[data-byok-reload-banner]")).toBeNull(),
+    );
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Bring your own key",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+
   it("disables save when storageReady is false", async () => {
     const me = mockMe({ hosted: true, tier: "team", role: "owner" });
     const mock = createByokMock(
@@ -619,6 +755,134 @@ describe("BYOK Composer cues (#5711 Slice 3)", () => {
     expect(
       screen.getByText("Open Artifacts credits · DeepSeek v4.1 Flash"),
     ).toBeTruthy();
+
+    // Sending another turn clears the stale fallback notice.
+    server.use(
+      http.post(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          reply: "Direct BYOK reply.",
+          sources: [],
+          payer: "byok",
+        }),
+      ),
+    );
+    fireEvent.change(screen.getByLabelText("Prompt"), {
+      target: { value: "Follow up" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByText("Direct BYOK reply.")).toBeTruthy();
+    expect(
+      screen.queryByText(/Used Open Artifacts credits for this reply/),
+    ).toBeNull();
+    expect(
+      screen.getByText("Workspace Anthropic key · Claude Sonnet 5.6"),
+    ).toBeTruthy();
+  });
+
+  it("surfaces self-hosted BYOK 429/503 errors visibly in LibraryAssistant", async () => {
+    const me = mockMe({ hosted: false, role: "member" });
+    let nextStatus = 429;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          available: true,
+          docs: true,
+          slides: false,
+          byok: { provider: "anthropic", model: "claude-sonnet-5-6" },
+        }),
+      ),
+      http.post(`*${R.aiLibrary}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: nextStatus === 429 ? "rate_limited" : "ai_unavailable",
+              message:
+                nextStatus === 429
+                  ? "The provider reached its rate limit."
+                  : "The provider is temporarily unavailable.",
+            },
+          },
+          { status: nextStatus },
+        ),
+      ),
+    );
+    await renderWithApp(
+      <LibraryAssistant
+        destination={{ label: "My Library", readOnly: false }}
+        docs
+        slides={false}
+        open
+        onOpenChange={() => {}}
+        hidden={false}
+        onCreated={() => {}}
+      />,
+      me,
+    );
+    await screen.findByText("Workspace Anthropic key · Claude Sonnet 5.6");
+
+    // 429 provider rate limit
+    fireEvent.change(screen.getByLabelText("Prompt"), {
+      target: { value: "First try" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(
+      await screen.findByText("The provider reached its rate limit."),
+    ).toBeTruthy();
+
+    // 503 provider unavailable
+    nextStatus = 503;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByText("The provider is temporarily unavailable."),
+    ).toBeTruthy();
+  });
+
+  it("surfaces hosted BYOK fallback 402 insufficient_credits visibly in LibraryAssistant", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "member" });
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          available: true,
+          docs: true,
+          slides: false,
+          byok: { provider: "anthropic", model: "claude-sonnet-5-6" },
+        }),
+      ),
+      http.post(`*${R.aiLibrary}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "insufficient_credits",
+              message: "Not enough Open Artifacts credits for fallback.",
+            },
+          },
+          { status: 402 },
+        ),
+      ),
+    );
+    await renderWithApp(
+      <LibraryAssistant
+        destination={{ label: "My Library", readOnly: false }}
+        docs
+        slides={false}
+        open
+        onOpenChange={() => {}}
+        hidden={false}
+        onCreated={() => {}}
+      />,
+      me,
+    );
+    await screen.findByText("Workspace Anthropic key · Claude Sonnet 5.6");
+
+    fireEvent.change(screen.getByLabelText("Prompt"), {
+      target: { value: "Summarize" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(
+      await screen.findByText("No credits left. Check Plan & Billing."),
+    ).toBeTruthy();
   });
 
   it("shows workspace key cue and fallback notice in DocBottomBar AskAgentComposer", async () => {
@@ -712,5 +976,174 @@ describe("BYOK Composer cues (#5711 Slice 3)", () => {
     await waitFor(() => {
       assertCleanCopy(container);
     });
+  });
+
+  it("surfaces self-hosted BYOK 429/503 errors visibly in DocBottomBar AskAgentComposer", async () => {
+    const me = mockMe({ hosted: false, role: "member" });
+    let nextStatus = 429;
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get("*/api/v1/artifacts/art_1/agents", () =>
+        HttpResponse.json([
+          {
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            online: true,
+            state: "online",
+            hosted: true,
+            product: "Self-hosted · DeepSeek v4.1 Flash",
+            model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+            lastActiveAt: null,
+            machine: null,
+            folder: null,
+            startedAt: null,
+            owner: null,
+            askState: "listening",
+          },
+        ]),
+      ),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          available: true,
+          docs: true,
+          slides: false,
+          byok: { provider: "openai", model: "gpt-6.1-terra" },
+        }),
+      ),
+      http.post("*/api/v1/artifacts/art_1/ai/ask", () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: nextStatus === 429 ? "rate_limited" : "ai_unavailable",
+              message:
+                nextStatus === 429
+                  ? "Provider rate limit reached on workspace key."
+                  : "Workspace key provider is unavailable.",
+            },
+          },
+          { status: nextStatus },
+        ),
+      ),
+    );
+    await renderWithApp(
+      <AskAgentComposer
+        selection={{
+          choice: { kind: "default" },
+          setChoice: vi.fn(),
+          last: null,
+        }}
+        artifactId="art_1"
+        title="Q1 Plan"
+        version={1}
+        isEmptyDoc={false}
+        capturedAnchor={{ kind: "whole", label: "Whole doc" }}
+        canMention
+        synced
+        guest={false}
+        mac
+        composerRef={createRef()}
+        askInputRef={createRef()}
+        onClose={vi.fn()}
+      />,
+      me,
+    );
+    await screen.findByText("Workspace OpenAI key · GPT-6.1 Terra");
+
+    fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
+      target: { value: "Summarize" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    expect(
+      await screen.findByText("Provider rate limit reached on workspace key."),
+    ).toBeTruthy();
+
+    nextStatus = 503;
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    expect(
+      await screen.findByText("Workspace key provider is unavailable."),
+    ).toBeTruthy();
+  });
+
+  it("surfaces hosted BYOK fallback 402 insufficient_credits visibly in DocBottomBar AskAgentComposer", async () => {
+    const me = mockMe({ hosted: true, tier: "team", role: "owner" });
+    server.use(
+      http.get("*/api/v1/me", () => HttpResponse.json(me)),
+      http.get("*/api/v1/artifacts/art_1/agents", () =>
+        HttpResponse.json([
+          {
+            key: HOSTED_AI_AGENT_KEY,
+            name: "Assistant",
+            online: true,
+            state: "online",
+            hosted: true,
+            product: "Hosted · DeepSeek v4.1 Flash",
+            model: "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+            lastActiveAt: null,
+            machine: null,
+            folder: null,
+            startedAt: null,
+            owner: null,
+            askState: "listening",
+          },
+        ]),
+      ),
+      http.get(`*${R.aiLibrary}`, () =>
+        HttpResponse.json({
+          available: true,
+          docs: true,
+          slides: false,
+          byok: { provider: "openai", model: "gpt-6.1-terra" },
+        }),
+      ),
+      http.post("*/api/v1/artifacts/art_1/ai/ask", () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "insufficient_credits",
+              message: "Out of credits for fallback.",
+              details: {
+                planTier: "team",
+                canTopUp: true,
+                canUpgrade: false,
+              },
+            },
+          },
+          { status: 402 },
+        ),
+      ),
+    );
+    const { container } = await renderWithApp(
+      <AskAgentComposer
+        selection={{
+          choice: { kind: "default" },
+          setChoice: vi.fn(),
+          last: null,
+        }}
+        artifactId="art_1"
+        title="Q1 Plan"
+        version={1}
+        isEmptyDoc={false}
+        capturedAnchor={{ kind: "whole", label: "Whole doc" }}
+        canMention
+        synced
+        guest={false}
+        mac
+        composerRef={createRef()}
+        askInputRef={createRef()}
+        onClose={vi.fn()}
+      />,
+      me,
+    );
+    await screen.findByText("Workspace OpenAI key · GPT-6.1 Terra");
+
+    fireEvent.change(screen.getByLabelText("Ask Agent prompt"), {
+      target: { value: "Summarize" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-hosted-ai-exhausted="hosted"]'),
+      ).toBeTruthy(),
+    );
   });
 });
