@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.645.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.1...v0.645.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **bus/agy:** persist BRIEF_RULES in oa-bus plugin rules/AGENTS.md across /compact ([#5778](https://github.com/open-artifacts-ai/open-artifacts/issues/5778)) ([#5780](https://github.com/open-artifacts-ai/open-artifacts/issues/5780)) ([32f3cd3](https://github.com/open-artifacts-ai/open-artifacts/commit/32f3cd369345097c0ac754c57f2c15c7ddf163b9))
+
 ## [0.645.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.645.0...v0.645.1) (2026-12-24)
 
 
