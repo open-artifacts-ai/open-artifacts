@@ -49,7 +49,18 @@ async function installKnowledgeGraphMocks(
       };
       (window as unknown as { __kgHits: KgHits }).__kgHits = hits;
       let ruleEnabled = false;
-      let entitiesList = empty
+      let entitiesList: Array<{
+        entityId: string;
+        kind: string;
+        canonicalKey: string;
+        displayName: string;
+        source: string;
+        status: string;
+        confidence: number;
+        evidence: string | null;
+        reviewedAt: string | null;
+        updatedAt: string;
+      }> = empty
         ? []
         : [
             {
@@ -224,17 +235,30 @@ async function installKnowledgeGraphMocks(
             typeof init?.body === "string"
               ? (JSON.parse(init.body) as { status: "confirmed" | "dismissed" })
               : { status: "confirmed" as const };
+          const existing = entitiesList.find((e) => e.entityId === entityId);
+          const updated = existing
+            ? {
+                ...existing,
+                status: body.status,
+                reviewedAt: "2026-12-24T07:00:00.000Z",
+                updatedAt: "2026-12-24T07:00:00.000Z",
+              }
+            : {
+                entityId,
+                kind: "project",
+                canonicalKey: `project:${entityId}`,
+                displayName: entityId,
+                source: "capture_ai",
+                status: body.status,
+                confidence: 0.85,
+                evidence: null,
+                reviewedAt: "2026-12-24T07:00:00.000Z",
+                updatedAt: "2026-12-24T07:00:00.000Z",
+              };
           entitiesList = entitiesList
-            .map((e) =>
-              e.entityId === entityId ? { ...e, status: body.status } : e,
-            )
+            .map((e) => (e.entityId === entityId ? updated : e))
             .filter((e) => e.status !== "dismissed");
-          return jsonRes({
-            entityId,
-            status: body.status,
-            reviewedAt: "2026-12-24T07:00:00.000Z",
-            updatedAt: "2026-12-24T07:00:00.000Z",
-          });
+          return jsonRes(updated);
         }
         if (entPatchMatch && method === "DELETE") {
           entitiesList = entitiesList.filter(
@@ -434,7 +458,14 @@ test.describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     await page.locator("[data-connections-btn]").click();
     const panel = page.locator("[data-connections-panel]");
     await expect(panel).toBeVisible();
+    await expect(page.locator("aside[data-conn-sheet]")).toBeVisible();
+    await expect(panel.locator(".oa-conn-grabber")).toBeVisible();
     await expect(panel.getByText("FinQore")).toBeVisible();
+    // Verify the sheet sits above SheetBackdrop and is interactive.
+    await panel.getByRole("button", { name: "FinQore", exact: true }).click();
+    await expect(panel.getByText("Company · finqore.com")).toBeVisible();
+    await panel.locator("[data-conn-back]").click();
+    await expect(panel.getByText("Exact matches · Free")).toBeVisible();
     const overflow = await page.evaluate(
       () =>
         document.documentElement.scrollWidth >

@@ -14,6 +14,16 @@
   line-height: 1.5;
 }
 
+.oa-conn-grabber {
+  display: block;
+  flex: none;
+  width: 36px;
+  height: 4px;
+  margin: 7px auto 0;
+  border-radius: 5px;
+  background: var(--oa-border);
+}
+
 .oa-conn-head {
   position: sticky;
   top: 0;
@@ -147,6 +157,12 @@
   cursor: pointer;
 }
 
+.oa-conn-tag-label:disabled,
+.oa-conn-tag-remove:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .oa-conn-tag-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -154,8 +170,8 @@
   max-width: 240px;
 }
 
-.oa-conn-tag-label:hover,
-.oa-conn-tag-remove:hover {
+.oa-conn-tag-label:hover:not(:disabled),
+.oa-conn-tag-remove:hover:not(:disabled) {
   background: color-mix(in srgb, var(--oa-text) 6%, transparent);
 }
 
@@ -206,10 +222,6 @@
   white-space: nowrap;
 }
 
-.oa-conn-ai-actions .oa-conn-btn-bare {
-  padding-inline: 5px;
-}
-
 .oa-conn-btn:hover:not(:disabled) {
   border-color: var(--oa-border-strong);
   background: var(--oa-surface-2);
@@ -252,6 +264,10 @@
   background: var(--oa-surface-2);
   border-color: transparent;
   color: var(--oa-text);
+}
+
+.oa-conn-ai-actions .oa-conn-btn-bare {
+  padding-inline: 5px;
 }
 
 .oa-conn-btn-icon {
@@ -357,6 +373,19 @@
   margin: 5px 0 10px;
 }
 
+.oa-conn-collision {
+  margin: 8px 0 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-conn-collision-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
 .oa-conn-switch {
   position: relative;
   display: inline-flex;
@@ -433,15 +462,15 @@
 }
 
 /* Active tint on the TopNavV2 connections entry button (matches HRRUvvZTtdwpvWxs). */
-.oa-viewer button.vbtn[data-connections-btn][aria-expanded="true"],
-button.vbtn[data-connections-btn][aria-expanded="true"] {
+button.vbtn[data-connections-btn][aria-expanded="true"],
+.oa-viewer button.vbtn[data-connections-btn][aria-expanded="true"] {
   background: var(--oa-accent-soft);
   color: var(--oa-accent-fg);
   border-color: transparent;
 }
 
-.oa-viewer button.vbtn[data-connections-btn][aria-expanded="true"]:hover,
-button.vbtn[data-connections-btn][aria-expanded="true"]:hover {
+button.vbtn[data-connections-btn][aria-expanded="true"]:hover,
+.oa-viewer button.vbtn[data-connections-btn][aria-expanded="true"]:hover {
   background: var(--oa-accent-soft);
   color: var(--oa-accent-fg);
   border-color: transparent;
@@ -461,8 +490,32 @@ button.vbtn[data-connections-btn][aria-expanded="true"]:hover {
   overflow: hidden;
 }
 
-/* Mobile transparent 44px touch targets (visible faces remain compact 24-28px). */
+/* Mobile rounded bottom sheet matching HRRUvvZTtdwpvWxs v1 (inset below viewer toolbar). */
 @media (max-width: 600px) {
+  aside[data-conn-sheet] {
+    position: absolute;
+    top: 32px;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    border-radius: 14px 14px 0 0;
+    border: 0;
+    box-shadow: 0 -4px 24px rgb(0 0 0 / 0.16);
+    background: var(--oa-surface);
+    z-index: 30;
+    overflow: hidden;
+  }
+
+  aside[data-conn-sheet] .oa-conn {
+    border-radius: 14px 14px 0 0;
+  }
+
+  aside[data-conn-sheet] .oa-conn-head {
+    padding-top: 8px;
+    padding-bottom: 10px;
+  }
+
   .oa-conn-section {
     padding-block: 18px;
   }
@@ -484,6 +537,7 @@ button.vbtn[data-connections-btn][aria-expanded="true"]:hover {
     min-width: 28px;
   }
 
+  /* Transparent 44px touch targets (visible faces remain compact 24-28px). */
   .oa-conn-btn::after,
   .oa-conn-tag-label::after,
   .oa-conn-tag-remove::after,

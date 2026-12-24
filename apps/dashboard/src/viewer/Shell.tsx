@@ -50,7 +50,7 @@ import { firstName } from "../api/myOnboarding";
 import { useConfirmedData } from "../api/optimistic";
 import { qk, useArtifact, useVersionInfo } from "../api/queries";
 import { useFlag, useKnownViewer } from "../api/useFlag";
-import { useCan } from "../auth/permissions";
+import { useCan, useHosted } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
@@ -586,6 +586,7 @@ function Viewer({
       ? artifact.format
       : undefined);
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
+  const hostedInfo = useHosted();
   const knowledgeGraphOn = useFlag(KNOWLEDGE_GRAPH_FLAG) && !embedded;
   // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
   useEffect(() => (embedded ? undefined : pinOuterScroll()), [embedded]);
@@ -4661,7 +4662,12 @@ function Viewer({
                 outsider={authed && role === "guest"}
                 hosted={hosted}
                 canManageChannelRules={
-                  authed && (role === "admin" || role === "owner")
+                  authed &&
+                  !readOnly &&
+                  !hostedInfo.readOnly &&
+                  hostedInfo.cap === null &&
+                  !hostedInfo.soloPaused &&
+                  (role === "admin" || role === "owner")
                 }
                 onTab={(t) => setPanel(true, t)}
                 onClose={() => setPanel(false)}

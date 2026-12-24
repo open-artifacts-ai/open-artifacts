@@ -165,7 +165,10 @@ export function SidePanel({
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
+  const phone = usePhone();
   const sheet = useCommentsSheet(flat, tab);
+  const connSheet =
+    flat && phone && tab === "connections" && connectionsEnabled;
   const attachmentsQuery = useAttachments(
     artifact.id,
     attachmentsEnabled && authed,
@@ -258,6 +261,7 @@ export function SidePanel({
       // Below 960px the panel covers the frame unless it is a phone sheet.
       className="relative flex w-[var(--oa-comments-w)] flex-none flex-col overflow-hidden border-0 border-l border-l-[var(--oa-border)] bg-card outline-none max-[959.98px]:absolute max-[959.98px]:inset-0 max-[959.98px]:z-10 max-[959.98px]:w-auto max-[959.98px]:border-l-0"
       data-flat-shelf={flat ? "" : undefined}
+      data-conn-sheet={connSheet ? "" : undefined}
       data-sheet-height={sheet.height}
       data-shelf-keyboard={sheet.keyboard}
       onFocusCapture={(e) => {
@@ -287,6 +291,7 @@ export function SidePanel({
       {flat ? (
         <FlatShelf
           sheet={sheet.active}
+          connSheet={connSheet}
           {...{
             artifact,
             version,
@@ -481,7 +486,7 @@ export function SidePanel({
   );
   return (
     <>
-      {sheet.active && <SheetBackdrop flat onClose={onClose} />}
+      {(sheet.active || connSheet) && <SheetBackdrop flat onClose={onClose} />}
       {panel}
     </>
   );
@@ -489,6 +494,7 @@ export function SidePanel({
 
 function FlatShelf({
   sheet,
+  connSheet = false,
   artifact,
   version,
   authed = true,
@@ -506,6 +512,7 @@ function FlatShelf({
   onLatest,
 }: {
   sheet: boolean;
+  connSheet?: boolean;
   artifact: ArtifactSummary;
   version: number;
   authed?: boolean;
@@ -530,6 +537,7 @@ function FlatShelf({
         outsider={outsider}
         hosted={hosted}
         canManageChannelRules={canManageChannelRules}
+        sheet={connSheet}
         onClose={onClose}
       />
     );

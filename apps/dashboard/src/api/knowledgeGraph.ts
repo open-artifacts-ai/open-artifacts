@@ -4,7 +4,7 @@ import {
   type ArtifactEntitiesResponse,
   ArtifactEntitiesResponseSchema,
   type ArtifactEntityItem,
-  type EntityItemSchema,
+  ArtifactEntityItemSchema,
   type EntityKind,
   type EntityTimelineKind,
   EntityTimelineResponseSchema,
@@ -12,6 +12,7 @@ import {
   KgAutoExtractRuleSchema,
   type KgAutoExtractScopeKind,
   type LineageLinkItem,
+  LineageLinkItemSchema,
   type LinkArtifactInput,
   ListEntitiesResponseSchema,
   type ReviewEntityInput,
@@ -24,7 +25,6 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { z } from "zod";
 import { api } from "./client";
 
 const BACKLINKS_PATH = (
@@ -102,46 +102,12 @@ export const kgKeys = {
     ["kg", "artifact-entities", artifactId] as const,
   entities: (kind?: EntityKind, q?: string) =>
     ["kg", "entities", kind ?? "", q ?? ""] as const,
+  allTimelines: ["kg", "timeline"] as const,
   timeline: (entityRef: string, kinds?: EntityTimelineKind[]) =>
     ["kg", "timeline", entityRef, (kinds ?? []).join(",")] as const,
   rule: (scopeKind: KgAutoExtractScopeKind, scopeId: string) =>
     ["kg", "rule", scopeKind, scopeId] as const,
 };
-
-const LinkMutationResponseSchema = z
-  .object({
-    id: z.string(),
-    sourceArtifactId: z.string().optional(),
-    targetArtifactId: z.string().optional(),
-    linkKind: z.string().optional(),
-    createdAt: z.string().optional(),
-  })
-  .passthrough();
-
-const EntityMutationResponseSchema = z
-  .object({
-    entityId: z.string(),
-    kind: z.enum(["person", "company", "project"]).optional(),
-    canonicalKey: z.string().optional(),
-    displayName: z.string().optional(),
-    source: z
-      .enum([
-        "auto_member",
-        "auto_commenter",
-        "auto_domain",
-        "auto_folder",
-        "auto_project",
-        "explicit",
-        "capture_ai",
-      ])
-      .optional(),
-    status: z.enum(["confirmed", "suggested", "dismissed"]),
-    confidence: z.number().optional(),
-    evidence: z.string().nullable().optional(),
-    reviewedAt: z.string().nullable().optional(),
-    updatedAt: z.string().optional(),
-  })
-  .passthrough();
 
 export function useBacklinks(
   artifactId: string,
@@ -244,7 +210,7 @@ export function useTagEntity(artifactId: string) {
         "POST",
         ARTIFACT_ENTITIES_PATH(artifactId),
         input,
-        EntityMutationResponseSchema,
+        ArtifactEntityItemSchema,
       ),
     onMutate: async (input) => {
       await qc.cancelQueries({ queryKey: key });
@@ -275,30 +241,16 @@ export function useTagEntity(artifactId: string) {
     onError: (_err, _input, ctx) => {
       if (ctx?.prev !== undefined) qc.setQueryData(key, ctx.prev);
     },
-    onSuccess: (res, input, ctx) => {
+    onSuccess: (res, _input, ctx) => {
       qc.setQueryData<ArtifactEntitiesResponse>(key, (cur) => {
         const list = cur?.entities ?? [];
-        const withoutTemp = list.filter(
+        const withoutDupes = list.filter(
           (e) => e.entityId !== ctx?.tempId && e.entityId !== res.entityId,
         );
-        const reconciled: ArtifactEntityItem = {
-          entityId: res.entityId,
-          kind: res.kind ?? input.kind,
-          canonicalKey:
-            res.canonicalKey ??
-            input.canonicalKey ??
-            `${input.kind}:${input.displayName.toLowerCase()}`,
-          displayName: res.displayName ?? input.displayName,
-          source: res.source ?? input.source ?? "explicit",
-          status: res.status,
-          confidence: res.confidence ?? input.confidence ?? 1,
-          evidence: res.evidence ?? input.evidence ?? null,
-          reviewedAt: res.reviewedAt ?? null,
-          updatedAt: res.updatedAt ?? new Date().toISOString(),
-        };
-        return { artifactId, entities: [...withoutTemp, reconciled] };
+        return { artifactId, entities: [...withoutDupes, res] };
       });
       void qc.invalidateQueries({ queryKey: key });
+      void qc.invalidateQueries({ queryKey: kgKeys.allTimelines });
     },
   });
 }
@@ -318,7 +270,7 @@ export function useReviewEntity(artifactId: string) {
         "PATCH",
         ARTIFACT_ENTITY_PATH(artifactId, entityId),
         { status },
-        EntityMutationResponseSchema,
+        ArtifactEntityItemSchema,
       ),
     onMutate: async ({ entityId, status }) => {
       await qc.cancelQueries({ queryKey: key });
@@ -343,26 +295,16 @@ export function useReviewEntity(artifactId: string) {
       if (ctx?.prev !== undefined) qc.setQueryData(key, ctx.prev);
     },
     onSuccess: (res) => {
-      qc.setQueryData<ArtifactEntitiesResponse>(key, (cur) =>
-        cur
-          ? {
-              ...cur,
-              entities: cur.entities
-                .map((e) =>
-                  e.entityId === res.entityId
-                    ? {
-                        ...e,
-                        status: res.status,
-                        reviewedAt: res.reviewedAt ?? e.reviewedAt,
-                        updatedAt: res.updatedAt ?? e.updatedAt,
-                      }
-                    : e,
-                )
-                .filter((e) => e.status !== "dismissed"),
-            }
-          : cur,
-      );
+      qc.setQueryData<ArtifactEntitiesResponse>(key, (cur) => {
+        if (!cur) return cur;
+        const rest = cur.entities.filter((e) => e.entityId !== res.entityId);
+        return {
+          ...cur,
+          entities: res.status === "dismissed" ? rest : [...rest, res],
+        };
+      });
       void qc.invalidateQueries({ queryKey: key });
+      void qc.invalidateQueries({ queryKey: kgKeys.allTimelines });
     },
   });
 }
@@ -391,6 +333,7 @@ export function useUntagEntity(artifactId: string) {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: key });
+      void qc.invalidateQueries({ queryKey: kgKeys.allTimelines });
     },
   });
 }
@@ -410,7 +353,7 @@ export function useCreateSupersedesLink(artifactId: string) {
         "POST",
         ARTIFACT_LINKS_PATH(artifactId),
         body,
-        LinkMutationResponseSchema,
+        LineageLinkItemSchema,
       );
     },
     onMutate: async (input) => {
@@ -434,10 +377,13 @@ export function useCreateSupersedesLink(artifactId: string) {
         if (!cur || cur.pages.length === 0) return cur;
         const [first, ...rest] = cur.pages;
         if (!first) return cur;
+        const withoutSame = first.supersedes.filter(
+          (l) => l.artifactId !== input.targetArtifactId,
+        );
         return {
           ...cur,
           pages: [
-            { ...first, supersedes: [optimistic, ...first.supersedes] },
+            { ...first, supersedes: [optimistic, ...withoutSame] },
             ...rest,
           ],
         };
@@ -452,20 +398,19 @@ export function useCreateSupersedesLink(artifactId: string) {
         if (!cur || cur.pages.length === 0) return cur;
         const [first, ...rest] = cur.pages;
         if (!first) return cur;
+        const deduped = first.supersedes.filter(
+          (l) =>
+            l.id !== ctx?.tempId &&
+            l.id !== res.id &&
+            l.artifactId !== res.artifactId,
+        );
         return {
           ...cur,
-          pages: [
-            {
-              ...first,
-              supersedes: first.supersedes.map((l) =>
-                l.id === ctx?.tempId ? { ...l, id: res.id } : l,
-              ),
-            },
-            ...rest,
-          ],
+          pages: [{ ...first, supersedes: [res, ...deduped] }, ...rest],
         };
       });
       void qc.invalidateQueries({ queryKey: key });
+      void qc.invalidateQueries({ queryKey: kgKeys.allTimelines });
     },
   });
 }
@@ -504,6 +449,7 @@ export function useRemoveSupersedesLink(artifactId: string) {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: key });
+      void qc.invalidateQueries({ queryKey: kgKeys.allTimelines });
     },
   });
 }
@@ -541,5 +487,3 @@ export function useUpdateGraphRule(
     },
   });
 }
-
-export type { EntityItemSchema };

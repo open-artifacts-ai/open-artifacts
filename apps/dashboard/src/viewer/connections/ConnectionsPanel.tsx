@@ -35,7 +35,8 @@ import {
   useUpdateGraphRule,
 } from "../../api/knowledgeGraph";
 import { useSearch } from "../../api/queries";
-import { useCan } from "../../auth/permissions";
+import { useMePassiveQuery } from "../../api/useFlag";
+import { useCan, useHosted } from "../../auth/permissions";
 import { AppLink } from "../../library/AppLink";
 import "./connections.css";
 
@@ -49,6 +50,8 @@ type PanelView =
       name: string;
     };
 
+type CollisionChoice = "existing" | "new";
+
 const ENTITY_KIND_LABELS: Record<EntityKind, string> = {
   company: "Company",
   person: "Person",
@@ -61,15 +64,44 @@ function shortDate(iso: string): string {
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+function canonicalDetail(canonicalKey: string): string | null {
+  for (const prefix of ["domain:", "email:", "folder:", "project:"]) {
+    if (canonicalKey.startsWith(prefix)) {
+      const v = canonicalKey.slice(prefix.length).trim();
+      return v || null;
+    }
+  }
+  return null;
+}
+
 function entitySubLabel(kind: EntityKind, canonicalKey: string): string {
   const label = ENTITY_KIND_LABELS[kind];
-  if (canonicalKey.startsWith("domain:")) {
-    return `${label} · ${canonicalKey.slice("domain:".length)}`;
-  }
-  if (canonicalKey.startsWith("email:")) {
-    return `${label} · ${canonicalKey.slice("email:".length)}`;
+  const detail = canonicalDetail(canonicalKey);
+  if (
+    detail &&
+    (canonicalKey.startsWith("domain:") || canonicalKey.startsWith("email:"))
+  ) {
+    return `${label} · ${detail}`;
   }
   return label;
+}
+
+function entityIdentityHint(entity: ArtifactEntityItem): string {
+  const label = ENTITY_KIND_LABELS[entity.kind];
+  const detail = canonicalDetail(entity.canonicalKey);
+  return detail ? `${label} · ${detail}` : label;
+}
+
+function normName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function isTempEntity(entityId: string): boolean {
+  return entityId.startsWith("temp-");
+}
+
+function isTempLink(linkId: string): boolean {
+  return linkId.startsWith("temp-link-");
 }
 
 function itemHref(artifactId: string, threadId?: string | null): string {
@@ -136,6 +168,7 @@ function LineageRow({
   canUnlink: boolean;
   onUnlink?: () => void;
 }) {
+  const pending = isTempLink(item.id);
   const thread =
     item.direction === "supersedes" ? item.targetThreadId : item.sourceThreadId;
   return (
@@ -166,6 +199,7 @@ function LineageRow({
           aria-label={`Remove link to ${item.title}`}
           title="Remove link"
           data-unlink-decision=""
+          disabled={pending}
           onClick={onUnlink}
         >
           <X size={13} aria-hidden="true" />
@@ -198,7 +232,8 @@ function LinkDecisionPicker({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const search = useSearch({ q: query, limit: 8 });
+  const trimmed = query.trim();
+  const search = useSearch({ q: trimmed, limit: 8 });
   const results = (search.data?.items ?? []).filter(
     (a) => a.id !== artifactId && !existingIds.has(a.id),
   );
@@ -224,7 +259,7 @@ function LinkDecisionPicker({
         aria-label="Search pages to link"
         data-link-decision-search=""
       />
-      {query.trim().length > 0 && (
+      {trimmed.length > 0 && (
         <div className="flex flex-col gap-1">
           {search.isLoading && (
             <span className="oa-conn-small">Searching...</span>
@@ -591,6 +626,7 @@ export function ConnectionsPanel({
   outsider = false,
   hosted = false,
   canManageChannelRules = false,
+  sheet = false,
   onClose,
 }: {
   artifact: ArtifactSummary;
@@ -598,15 +634,33 @@ export function ConnectionsPanel({
   outsider?: boolean;
   hosted?: boolean;
   canManageChannelRules?: boolean;
+  sheet?: boolean;
   onClose: () => void;
 }) {
   const can = useCan(artifact);
+  const hostedInfo = useHosted();
+  const meQ = useMePassiveQuery();
+  const billingSuspended =
+    meQ.data?.instance.billing?.status === "suspended" ||
+    meQ.data?.instance.billing?.reason === "suspended";
+  const isRestricted = hostedInfo.cap === "restricted";
   const guestView = !authed || outsider;
-  const canEdit = authed && !outsider && can.edit;
+  const canMutate =
+    !hostedInfo.readOnly &&
+    hostedInfo.cap === null &&
+    !hostedInfo.soloPaused &&
+    !billingSuspended;
+  const canEdit = authed && !outsider && canMutate && can.edit;
   const canReadEntities = authed && !outsider;
+  const canShowChannelRule = !guestView && !isRestricted;
+  const effectiveCanManageChannelRules = canMutate && canManageChannelRules;
 
   const [view, setView] = useState<PanelView>({ kind: "main" });
-  const [msg, setMsg] = useState<{
+  const [entityMsg, setEntityMsg] = useState<{
+    text: string;
+    tone: "success" | "error";
+  } | null>(null);
+  const [decisionMsg, setDecisionMsg] = useState<{
     text: string;
     tone: "success" | "error";
   } | null>(null);
@@ -615,10 +669,14 @@ export function ConnectionsPanel({
   const [tagKind, setTagKind] = useState<EntityKind>("company");
   const [linkingDecision, setLinkingDecision] = useState(false);
   const [extractNote, setExtractNote] = useState<string | null>(null);
+  const [collisionChoices, setCollisionChoices] = useState<
+    Record<string, CollisionChoice>
+  >({});
 
   const backlinksQ = useBacklinks(artifact.id, { enabled: true });
   const entitiesQ = useArtifactEntities(artifact.id, {
     enabled: canReadEntities,
+    includeSuggested: canEdit,
   });
 
   const tagEntity = useTagEntity(artifact.id);
@@ -638,6 +696,37 @@ export function ConnectionsPanel({
   const confirmedEntities = allEntities.filter((e) => e.status === "confirmed");
   const suggestedEntities = allEntities.filter((e) => e.status === "suggested");
 
+  // Count confirmed names so duplicate confirmed chips always show identity hints.
+  const confirmedNameCounts = new Map<string, number>();
+  for (const e of confirmedEntities) {
+    const k = normName(e.displayName);
+    confirmedNameCounts.set(k, (confirmedNameCounts.get(k) ?? 0) + 1);
+  }
+
+  // Detect ambiguous same-name collisions on suggested entities.
+  const collisions = new Map<string, ArtifactEntityItem>();
+  for (const s of suggestedEntities) {
+    const k = normName(s.displayName);
+    const existingMatch = confirmedEntities.find(
+      (c) => normName(c.displayName) === k && c.entityId !== s.entityId,
+    );
+    const peerSuggested = suggestedEntities.find(
+      (other) =>
+        normName(other.displayName) === k && other.entityId !== s.entityId,
+    );
+    if (existingMatch) {
+      collisions.set(s.entityId, existingMatch);
+    } else if (peerSuggested) {
+      collisions.set(s.entityId, peerSuggested);
+    }
+  }
+
+  const unresolvedCollisions = suggestedEntities.filter(
+    (s) => collisions.has(s.entityId) && !collisionChoices[s.entityId],
+  );
+  const canConfirmSuggestions =
+    suggestedEntities.length > 0 && unresolvedCollisions.length === 0;
+
   const folder = artifact.folder ?? null;
   const channelScopeId = artifact.space?.id ?? "default";
   const channelScopeName = artifact.space?.name ?? "Workspace captures";
@@ -656,12 +745,13 @@ export function ConnectionsPanel({
         : "Connections";
 
   const handleUntag = (entity: ArtifactEntityItem) => {
-    setMsg(null);
+    if (isTempEntity(entity.entityId)) return;
+    setEntityMsg(null);
     untagEntity.mutate(entity.entityId, {
       onSuccess: () =>
-        setMsg({ text: "Removed from this page.", tone: "success" }),
+        setEntityMsg({ text: "Removed from this page.", tone: "success" }),
       onError: (err) =>
-        setMsg({
+        setEntityMsg({
           text: errorMessage(
             err,
             "Couldn't remove tag. Existing tags are unchanged.",
@@ -675,20 +765,26 @@ export function ConnectionsPanel({
     entity: ArtifactEntityItem,
     status: "confirmed" | "dismissed",
   ) => {
-    setMsg(null);
+    setEntityMsg(null);
     reviewEntity.mutate(
       { entityId: entity.entityId, status },
       {
-        onSuccess: () =>
-          setMsg({
+        onSuccess: () => {
+          setCollisionChoices((prev) => {
+            const next = { ...prev };
+            delete next[entity.entityId];
+            return next;
+          });
+          setEntityMsg({
             text:
               status === "confirmed"
                 ? "Link confirmed on this page."
                 : "Suggestion dismissed.",
             tone: "success",
-          }),
+          });
+        },
         onError: (err) =>
-          setMsg({
+          setEntityMsg({
             text: errorMessage(err, "Couldn't update suggestion."),
             tone: "error",
           }),
@@ -697,18 +793,29 @@ export function ConnectionsPanel({
   };
 
   const handleConfirmAll = async () => {
-    setMsg(null);
+    if (!canConfirmSuggestions) return;
+    setEntityMsg(null);
     const targets = [...suggestedEntities];
     try {
       for (const s of targets) {
-        await reviewEntity.mutateAsync({
-          entityId: s.entityId,
-          status: "confirmed",
-        });
+        const choice = collisionChoices[s.entityId];
+        if (choice === "existing") {
+          // Dismiss the duplicate suggestion so the existing confirmed entity stays linked.
+          await reviewEntity.mutateAsync({
+            entityId: s.entityId,
+            status: "dismissed",
+          });
+        } else {
+          await reviewEntity.mutateAsync({
+            entityId: s.entityId,
+            status: "confirmed",
+          });
+        }
       }
-      setMsg({ text: "Links confirmed on this page.", tone: "success" });
+      setCollisionChoices({});
+      setEntityMsg({ text: "Links confirmed on this page.", tone: "success" });
     } catch (err) {
-      setMsg({
+      setEntityMsg({
         text: errorMessage(err, "Couldn't confirm all suggestions."),
         tone: "error",
       });
@@ -716,7 +823,7 @@ export function ConnectionsPanel({
   };
 
   const handleDismissAll = async () => {
-    setMsg(null);
+    setEntityMsg(null);
     const targets = [...suggestedEntities];
     try {
       for (const s of targets) {
@@ -725,9 +832,10 @@ export function ConnectionsPanel({
           status: "dismissed",
         });
       }
-      setMsg({ text: "Suggestions dismissed.", tone: "success" });
+      setCollisionChoices({});
+      setEntityMsg({ text: "Suggestions dismissed.", tone: "success" });
     } catch (err) {
-      setMsg({
+      setEntityMsg({
         text: errorMessage(err, "Couldn't dismiss suggestions."),
         tone: "error",
       });
@@ -738,7 +846,7 @@ export function ConnectionsPanel({
     e.preventDefault();
     const trimmed = tagName.trim();
     if (!trimmed) return;
-    setMsg(null);
+    setEntityMsg(null);
     tagEntity.mutate(
       {
         kind: tagKind,
@@ -750,10 +858,10 @@ export function ConnectionsPanel({
         onSuccess: () => {
           setTagName("");
           setAddingTag(false);
-          setMsg({ text: "Tag added to this page.", tone: "success" });
+          setEntityMsg({ text: "Tag added to this page.", tone: "success" });
         },
         onError: (err) =>
-          setMsg({
+          setEntityMsg({
             text: errorMessage(err, "Couldn't add tag."),
             tone: "error",
           }),
@@ -762,9 +870,49 @@ export function ConnectionsPanel({
   };
 
   const payer = payerCopy(hosted);
+  const ruleLinks =
+    folder || canShowChannelRule ? (
+      <div className="oa-conn-ai-actions" data-rule-links="">
+        {folder && (
+          <button
+            type="button"
+            className="oa-conn-btn oa-conn-btn-bare"
+            data-folder-rule-btn=""
+            onClick={() =>
+              setView({
+                kind: "rule",
+                scopeKind: "folder",
+                scopeId: folder.id,
+                name: folder.name,
+              })
+            }
+          >
+            Folder rule
+          </button>
+        )}
+        {canShowChannelRule && (
+          <button
+            type="button"
+            className="oa-conn-btn oa-conn-btn-bare"
+            data-channel-rule-btn=""
+            onClick={() =>
+              setView({
+                kind: "rule",
+                scopeKind: "channel",
+                scopeId: channelScopeId,
+                name: channelScopeName,
+              })
+            }
+          >
+            Channel rule
+          </button>
+        )}
+      </div>
+    ) : null;
 
   return (
     <div className="oa-conn" data-connections-panel="">
+      {sheet && <span className="oa-conn-grabber" aria-hidden="true" />}
       <div className="oa-conn-head">
         <div className="oa-conn-head-l">
           {view.kind !== "main" && (
@@ -808,7 +956,9 @@ export function ConnectionsPanel({
             scopeName={view.name}
             hosted={hosted}
             canManage={
-              view.scopeKind === "folder" ? canEdit : canManageChannelRules
+              view.scopeKind === "folder"
+                ? canEdit
+                : effectiveCanManageChannelRules
             }
             onBack={() => setView({ kind: "main" })}
           />
@@ -835,39 +985,54 @@ export function ConnectionsPanel({
                   </p>
                 ) : confirmedEntities.length > 0 ? (
                   <div className="oa-conn-tags">
-                    {confirmedEntities.map((entity) => (
-                      <span
-                        key={entity.entityId}
-                        className="oa-conn-tag"
-                        data-entity-chip=""
-                      >
-                        <button
-                          type="button"
-                          className="oa-conn-tag-label"
-                          onClick={() =>
-                            setView({
-                              kind: "timeline",
-                              entityId: entity.entityId,
-                              fallbackName: entity.displayName,
-                            })
-                          }
+                    {confirmedEntities.map((entity) => {
+                      const pending = isTempEntity(entity.entityId);
+                      const needsHint =
+                        (confirmedNameCounts.get(
+                          normName(entity.displayName),
+                        ) ?? 0) > 1;
+                      const detail = canonicalDetail(entity.canonicalKey);
+                      const chipLabel =
+                        needsHint && detail
+                          ? `${entity.displayName} (${detail})`
+                          : entity.displayName;
+                      return (
+                        <span
+                          key={entity.entityId}
+                          className="oa-conn-tag"
+                          data-entity-chip=""
+                          title={entityIdentityHint(entity)}
                         >
-                          {entity.displayName}
-                        </button>
-                        {canEdit && (
                           <button
                             type="button"
-                            className="oa-conn-tag-remove"
-                            aria-label={`Remove ${entity.displayName}`}
-                            title={`Remove ${entity.displayName}`}
-                            data-entity-remove=""
-                            onClick={() => handleUntag(entity)}
+                            className="oa-conn-tag-label"
+                            disabled={pending}
+                            onClick={() =>
+                              setView({
+                                kind: "timeline",
+                                entityId: entity.entityId,
+                                fallbackName: entity.displayName,
+                              })
+                            }
                           >
-                            <X size={12} aria-hidden="true" />
+                            {chipLabel}
                           </button>
-                        )}
-                      </span>
-                    ))}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              className="oa-conn-tag-remove"
+                              aria-label={`Remove ${chipLabel}`}
+                              title={`Remove ${chipLabel}`}
+                              data-entity-remove=""
+                              disabled={pending}
+                              onClick={() => handleUntag(entity)}
+                            >
+                              <X size={12} aria-hidden="true" />
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
                   </div>
                 ) : (
                   <p>No tags yet.</p>
@@ -938,60 +1103,123 @@ export function ConnectionsPanel({
                     </div>
                   </form>
                 )}
-                {msg && (
+                {entityMsg && (
                   <p
-                    role={msg.tone === "error" ? "alert" : "status"}
+                    role={entityMsg.tone === "error" ? "alert" : "status"}
                     className={
-                      msg.tone === "error" ? "oa-conn-error" : "oa-conn-success"
+                      entityMsg.tone === "error"
+                        ? "oa-conn-error"
+                        : "oa-conn-success"
                     }
                     data-conn-status=""
                   >
-                    {msg.text}
+                    {entityMsg.text}
                   </p>
                 )}
 
                 <div className="oa-conn-ai-divider" data-ai-extract-section="">
                   <h3>Optional AI extraction</h3>
-                  {suggestedEntities.length > 0 ? (
-                    <div className="oa-conn-note" data-suggestions-card="">
-                      <h3>Review suggestions</h3>
-                      <p>Only confirmed links appear on the page.</p>
-                      <div className="oa-conn-tags">
-                        {suggestedEntities.map((s) => (
-                          <span
-                            key={s.entityId}
-                            className="oa-conn-tag"
-                            data-suggested-chip=""
-                            title={s.evidence ?? undefined}
-                          >
-                            <span className="oa-conn-tag-static">
-                              {s.displayName}
-                            </span>
-                            {canEdit && (
-                              <button
-                                type="button"
-                                className="oa-conn-tag-remove"
-                                aria-label={`Dismiss ${s.displayName}`}
-                                data-suggested-dismiss=""
-                                onClick={() => handleReview(s, "dismissed")}
+                  {canEdit && suggestedEntities.length > 0 ? (
+                    <>
+                      <div className="oa-conn-note" data-suggestions-card="">
+                        <h3>Review suggestions</h3>
+                        <p>Only confirmed links appear on the page.</p>
+                        <div className="oa-conn-tags">
+                          {suggestedEntities.map((s) => {
+                            const choice = collisionChoices[s.entityId];
+                            const detail = canonicalDetail(s.canonicalKey);
+                            const label =
+                              choice === "new"
+                                ? `${s.displayName} · New ${s.kind}`
+                                : detail && collisions.has(s.entityId)
+                                  ? `${s.displayName} (${detail})`
+                                  : s.displayName;
+                            return (
+                              <span
+                                key={s.entityId}
+                                className="oa-conn-tag"
+                                data-suggested-chip=""
+                                title={s.evidence ?? entityIdentityHint(s)}
                               >
-                                <X size={12} aria-hidden="true" />
-                              </button>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                      {canEdit ? (
-                        <div className="oa-conn-flex">
-                          <button
-                            type="button"
-                            className="oa-conn-btn oa-conn-btn-primary"
-                            disabled={reviewEntity.isPending}
-                            data-confirm-suggestions=""
-                            onClick={() => void handleConfirmAll()}
-                          >
-                            Confirm links
-                          </button>
+                                <span className="oa-conn-tag-static">
+                                  {label}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="oa-conn-tag-remove"
+                                  aria-label={`Dismiss ${s.displayName}`}
+                                  data-suggested-dismiss=""
+                                  onClick={() => handleReview(s, "dismissed")}
+                                >
+                                  <X size={12} aria-hidden="true" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                        {suggestedEntities.map((s) => {
+                          const match = collisions.get(s.entityId);
+                          if (!match) return null;
+                          const choice = collisionChoices[s.entityId];
+                          const sDetail = canonicalDetail(s.canonicalKey);
+                          return (
+                            <div
+                              key={`col-${s.entityId}`}
+                              className="oa-conn-collision"
+                              data-collision-prompt={s.entityId}
+                            >
+                              <span className="oa-conn-collision-title">
+                                Which {s.displayName}?
+                              </span>
+                              <p>
+                                Existing {entityIdentityHint(match)}
+                                {sDetail ? ` vs suggested ${sDetail}` : ""}
+                              </p>
+                              <div className="oa-conn-flex">
+                                <button
+                                  type="button"
+                                  className={`oa-conn-btn ${choice === "existing" ? "oa-conn-btn-on" : ""}`}
+                                  aria-pressed={choice === "existing"}
+                                  data-collision-existing={s.entityId}
+                                  onClick={() =>
+                                    setCollisionChoices((prev) => ({
+                                      ...prev,
+                                      [s.entityId]: "existing",
+                                    }))
+                                  }
+                                >
+                                  Link to existing
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`oa-conn-btn ${choice === "new" ? "oa-conn-btn-on" : ""}`}
+                                  aria-pressed={choice === "new"}
+                                  data-collision-new={s.entityId}
+                                  onClick={() =>
+                                    setCollisionChoices((prev) => ({
+                                      ...prev,
+                                      [s.entityId]: "new",
+                                    }))
+                                  }
+                                >
+                                  Create new
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        <div className="oa-conn-flex mt-3">
+                          {canConfirmSuggestions && (
+                            <button
+                              type="button"
+                              className="oa-conn-btn oa-conn-btn-primary"
+                              disabled={reviewEntity.isPending}
+                              data-confirm-suggestions=""
+                              onClick={() => void handleConfirmAll()}
+                            >
+                              Confirm links
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="oa-conn-btn oa-conn-btn-bare"
@@ -1002,10 +1230,9 @@ export function ConnectionsPanel({
                             Dismiss
                           </button>
                         </div>
-                      ) : (
-                        <p>Pending review by an editor.</p>
-                      )}
-                    </div>
+                      </div>
+                      {ruleLinks && <div className="mt-2">{ruleLinks}</div>}
+                    </>
                   ) : (
                     <>
                       <p>{payer} Review suggestions before linking.</p>
@@ -1047,21 +1274,23 @@ export function ConnectionsPanel({
                             Folder rule
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className="oa-conn-btn oa-conn-btn-bare"
-                          data-channel-rule-btn=""
-                          onClick={() =>
-                            setView({
-                              kind: "rule",
-                              scopeKind: "channel",
-                              scopeId: channelScopeId,
-                              name: channelScopeName,
-                            })
-                          }
-                        >
-                          Channel rule
-                        </button>
+                        {canShowChannelRule && (
+                          <button
+                            type="button"
+                            className="oa-conn-btn oa-conn-btn-bare"
+                            data-channel-rule-btn=""
+                            onClick={() =>
+                              setView({
+                                kind: "rule",
+                                scopeKind: "channel",
+                                scopeId: channelScopeId,
+                                name: channelScopeName,
+                              })
+                            }
+                          >
+                            Channel rule
+                          </button>
+                        )}
                       </div>
                     </>
                   )}
@@ -1132,13 +1361,26 @@ export function ConnectionsPanel({
                     </button>
                   )}
                 </div>
+                {decisionMsg && (
+                  <p
+                    role={decisionMsg.tone === "error" ? "alert" : "status"}
+                    className={
+                      decisionMsg.tone === "error"
+                        ? "oa-conn-error"
+                        : "oa-conn-success"
+                    }
+                    data-decision-status=""
+                  >
+                    {decisionMsg.text}
+                  </p>
+                )}
                 {canEdit && linkingDecision && (
                   <LinkDecisionPicker
                     artifactId={artifact.id}
                     existingIds={existingLinkedIds}
                     onClose={() => setLinkingDecision(false)}
                     onPick={(target) => {
-                      setMsg(null);
+                      setDecisionMsg(null);
                       createLink.mutate(
                         {
                           targetArtifactId: target.id,
@@ -1148,12 +1390,12 @@ export function ConnectionsPanel({
                         },
                         {
                           onSuccess: () =>
-                            setMsg({
+                            setDecisionMsg({
                               text: "Decision link added.",
                               tone: "success",
                             }),
                           onError: (err) =>
-                            setMsg({
+                            setDecisionMsg({
                               text: errorMessage(
                                 err,
                                 "Couldn't link decision.",
@@ -1192,10 +1434,16 @@ export function ConnectionsPanel({
                             item={item}
                             canUnlink={canEdit}
                             onUnlink={() => {
-                              setMsg(null);
+                              if (isTempLink(item.id)) return;
+                              setDecisionMsg(null);
                               removeLink.mutate(item.artifactId, {
+                                onSuccess: () =>
+                                  setDecisionMsg({
+                                    text: "Decision link removed.",
+                                    tone: "success",
+                                  }),
                                 onError: (err) =>
-                                  setMsg({
+                                  setDecisionMsg({
                                     text: errorMessage(
                                       err,
                                       "Couldn't remove decision link.",

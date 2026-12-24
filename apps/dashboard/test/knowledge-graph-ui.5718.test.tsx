@@ -1,6 +1,7 @@
 import {
   type ArtifactBacklinksResponse,
   type ArtifactEntitiesResponse,
+  type ArtifactEntityItem,
   type EntityTimelineResponse,
   type KgAutoExtractRule,
   KNOWLEDGE_GRAPH_FLAG,
@@ -20,8 +21,14 @@ import { arts, installHarness, mount, server } from "./harness";
 
 installHarness();
 
-const art = arts.find((a) => a.title === "Landing page") ?? arts[0]!;
+const art = arts.find((a) => a.title === "Landing page") ?? arts[0];
+if (!art) throw new Error("Missing artifact fixture");
 const otherArt = arts.find((a) => a.id !== art.id) ?? art;
+
+function mustEl<T extends Element>(el: T | null, label: string): T {
+  if (!el) throw new Error(`Expected element: ${label}`);
+  return el;
+}
 
 const sampleBacklinks: ArtifactBacklinksResponse = {
   artifactId: art.id,
@@ -186,6 +193,10 @@ function setupMock({
   hosted = true,
   role = "owner",
   canEdit = true,
+  readOnly = false,
+  cap = null,
+  billingStatus,
+  billingReason,
   folder = { id: "fldBilling123456", name: "Billing", parentId: null },
   entities = sampleEntities,
   backlinks = sampleBacklinks,
@@ -194,6 +205,10 @@ function setupMock({
   hosted?: boolean;
   role?: "owner" | "admin" | "member" | "guest";
   canEdit?: boolean;
+  readOnly?: boolean;
+  cap?: "restricted" | "guest" | "plan" | null;
+  billingStatus?: "active" | "suspended";
+  billingReason?: string;
   folder?: { id: string; name: string; parentId: string | null } | null;
   entities?: ArtifactEntitiesResponse;
   backlinks?: ArtifactBacklinksResponse;
@@ -201,7 +216,9 @@ function setupMock({
   const hits = {
     backlinks: 0,
     entities: 0,
+    includeSuggested: null as string | null,
     timeline: 0,
+    timelineRefs: [] as string[],
     ruleGet: 0,
     rulePut: 0,
   };
@@ -215,6 +232,19 @@ function setupMock({
     enabled: false,
     updatedAt: null,
   };
+  const billing =
+    billingStatus || billingReason
+      ? {
+          tier: "team",
+          status: billingStatus ?? "active",
+          trialEndsAt: null,
+          graceUntil: null,
+          creatorsThisMonth: 4,
+          readOnly:
+            billingReason === "solo_unpaid" || billingStatus === "suspended",
+          reason: billingReason ?? null,
+        }
+      : fixtures.me.instance.billing;
 
   // Register specific overrides BEFORE createHandlers so MSW matches them first.
   server.use(
@@ -222,7 +252,17 @@ function setupMock({
       HttpResponse.json({
         ...fixtures.me,
         user: { ...fixtures.me.user, role },
-        instance: { ...fixtures.me.instance, hosted },
+        auth: {
+          method: "test",
+          readOnly,
+          cap: cap ?? null,
+          expiresAt: null,
+        },
+        instance: {
+          ...fixtures.me.instance,
+          hosted,
+          ...(billing ? { billing } : {}),
+        },
         flags: {
           ...fixtures.me.flags,
           "viewer.top_nav_v2": true,
@@ -251,8 +291,11 @@ function setupMock({
       hits.backlinks++;
       return HttpResponse.json(backlinks);
     }),
-    http.get(`*/api/v1/artifacts/${art.id}/entities`, () => {
+    http.get(`*/api/v1/artifacts/${art.id}/entities`, ({ request }) => {
       hits.entities++;
+      hits.includeSuggested = new URL(request.url).searchParams.get(
+        "includeSuggested",
+      );
       return HttpResponse.json(entityState);
     }),
     http.post(`*/api/v1/artifacts/${art.id}/entities`, async ({ request }) => {
@@ -262,13 +305,13 @@ function setupMock({
         source?: "explicit" | "capture_ai";
         status?: "confirmed" | "suggested";
       };
-      const created = {
+      const created: ArtifactEntityItem = {
         entityId: `ent_${body.displayName.toLowerCase().replace(/\W+/g, "_")}`,
         kind: body.kind,
         canonicalKey: `${body.kind}:${body.displayName.toLowerCase()}`,
         displayName: body.displayName,
-        source: body.source ?? ("explicit" as const),
-        status: body.status ?? ("confirmed" as const),
+        source: body.source ?? "explicit",
+        status: body.status ?? "confirmed",
         confidence: 1,
         evidence: null,
         reviewedAt: null,
@@ -287,27 +330,47 @@ function setupMock({
           status: "confirmed" | "dismissed";
         };
         const id = String(params.entityId);
-        entityState = {
-          ...entityState,
-          entities: entityState.entities
-            .map((e) => (e.entityId === id ? { ...e, status: body.status } : e))
-            .filter((e) => e.status !== "dismissed"),
-        };
-        return HttpResponse.json({
-          entityId: id,
+        const existing = entityState.entities.find((e) => e.entityId === id);
+        if (!existing) {
+          return HttpResponse.json(
+            { error: { code: "not_found", message: "Not found" } },
+            { status: 404 },
+          );
+        }
+        const updated: ArtifactEntityItem = {
+          ...existing,
           status: body.status,
           reviewedAt: "2026-12-24T07:00:00.000Z",
           updatedAt: "2026-12-24T07:00:00.000Z",
-        });
+        };
+        entityState = {
+          ...entityState,
+          entities: entityState.entities
+            .map((e) => (e.entityId === id ? updated : e))
+            .filter((e) => e.status !== "dismissed"),
+        };
+        return HttpResponse.json(updated);
       },
     ),
-    http.get("*/api/v1/entities/:id/timeline", ({ request }) => {
+    http.get("*/api/v1/entities/:id/timeline", ({ params, request }) => {
       hits.timeline++;
+      const id = String(params.id);
+      hits.timelineRefs.push(id);
       const url = new URL(request.url);
       if (url.searchParams.get("cursor") === "cursor_page_2") {
         return HttpResponse.json(sampleTimelinePage2);
       }
-      return HttpResponse.json(sampleTimelinePage1);
+      return HttpResponse.json({
+        ...sampleTimelinePage1,
+        entity: {
+          ...sampleTimelinePage1.entity,
+          id,
+          canonicalKey:
+            id === "ent_finqore_org"
+              ? "domain:finqore.org"
+              : "domain:finqore.com",
+        },
+      });
     }),
     http.get("*/api/v1/graph/rules/:scopeKind/:scopeId", () => {
       hits.ruleGet++;
@@ -361,22 +424,20 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     setupMock({ flagOn: true, hosted: true });
     mount(viewerPath(art.id));
 
-    const entry = await waitFor(() => {
-      const btn = document.querySelector<HTMLButtonElement>(
-        "[data-connections-btn]",
-      );
-      expect(btn).not.toBeNull();
-      return btn!;
-    });
+    const entry = await waitFor(() =>
+      mustEl(
+        document.querySelector<HTMLButtonElement>("[data-connections-btn]"),
+        "connections button",
+      ),
+    );
     fireEvent.click(entry);
 
-    const panel = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        "[data-connections-panel]",
-      );
-      expect(el).not.toBeNull();
-      return el!;
-    });
+    const panel = await waitFor(() =>
+      mustEl(
+        document.querySelector<HTMLElement>("[data-connections-panel]"),
+        "connections panel",
+      ),
+    );
     await within(panel).findByText("FinQore");
     expect(within(panel).getByText("Exact matches · Free")).toBeTruthy();
     expect(within(panel).getByText(/Uses workspace AI credits\./)).toBeTruthy();
@@ -393,13 +454,12 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     setupMock({ flagOn: true, hosted: false });
     mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
 
-    const panel = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        "[data-connections-panel]",
-      );
-      expect(el).not.toBeNull();
-      return el!;
-    });
+    const panel = await waitFor(() =>
+      mustEl(
+        document.querySelector<HTMLElement>("[data-connections-panel]"),
+        "connections panel",
+      ),
+    );
     await within(panel).findByText("FinQore");
     expect(
       within(panel).getByText(
@@ -408,7 +468,7 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     ).toBeTruthy();
   });
 
-  it("supports reviewing opt-in suggestions (confirm)", async () => {
+  it("supports reviewing opt-in suggestions (confirm) with full ArtifactEntityItem response and keeps rule links visible", async () => {
     const patchSpy = vi.fn();
     setupMock({
       flagOn: true,
@@ -431,21 +491,29 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
         ],
       },
     });
-    const origPatch = server.use.bind(server);
-    let current = "suggested";
-    origPatch(
+    let current: "suggested" | "confirmed" = "suggested";
+    server.use(
       http.patch(
         `*/api/v1/artifacts/${art.id}/entities/:entityId`,
         async ({ params, request }) => {
-          const body = (await request.json()) as { status: string };
-          current = body.status;
+          const body = (await request.json()) as {
+            status: "confirmed" | "dismissed";
+          };
+          if (body.status === "confirmed") current = "confirmed";
           patchSpy(params.entityId, body.status);
-          return HttpResponse.json({
+          const full: ArtifactEntityItem = {
             entityId: String(params.entityId),
+            kind: "project",
+            canonicalKey: "project:renewals",
+            displayName: "Renewals",
+            source: "capture_ai",
             status: body.status,
+            confidence: 0.85,
+            evidence: "Mentioned in brief",
             reviewedAt: "2026-12-24T07:00:00.000Z",
             updatedAt: "2026-12-24T07:00:00.000Z",
-          });
+          };
+          return HttpResponse.json(full);
         },
       ),
       http.get(`*/api/v1/artifacts/${art.id}/entities`, () =>
@@ -474,15 +542,129 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
 
     await screen.findByText("Review suggestions");
     expect(screen.getByText("Renewals")).toBeTruthy();
-    fireEvent.click(document.querySelector("[data-confirm-suggestions]")!);
+    // Folder rule and Channel rule stay reachable while suggestions are open.
+    expect(document.querySelector("[data-folder-rule-btn]")).not.toBeNull();
+    expect(document.querySelector("[data-channel-rule-btn]")).not.toBeNull();
+
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-confirm-suggestions]"),
+        "confirm suggestions",
+      ),
+    );
 
     await waitFor(() =>
       expect(patchSpy).toHaveBeenCalledWith("ent_renewals", "confirmed"),
     );
     await waitFor(() =>
-      expect(screen.queryByText("Review suggestions")).toBeNull(),
+      expect(document.querySelector("[data-suggestions-card]")).toBeNull(),
     );
     expect(screen.getByText("Links confirmed on this page.")).toBeTruthy();
+  });
+
+  it("blocks ambiguous FinQore collision until resolved: Link to existing keeps existing timeline", async () => {
+    const hits = setupMock({
+      flagOn: true,
+      entities: {
+        artifactId: art.id,
+        entities: [
+          ...sampleEntities.entities,
+          {
+            entityId: "ent_finqore_org",
+            kind: "company",
+            canonicalKey: "domain:finqore.org",
+            displayName: "FinQore",
+            source: "capture_ai",
+            status: "suggested",
+            confidence: 0.82,
+            evidence: "Mentioned finqore.org",
+            reviewedAt: null,
+            updatedAt: "2026-12-22T12:00:00.000Z",
+          },
+        ],
+      },
+    });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+
+    await screen.findByText("Which FinQore?");
+    expect(screen.getByText(/Existing Company · finqore\.com/)).toBeTruthy();
+    expect(document.querySelector("[data-confirm-suggestions]")).toBeNull();
+
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-collision-existing='ent_finqore_org']"),
+        "Link to existing",
+      ),
+    );
+    const confirmBtn = await waitFor(() =>
+      mustEl(
+        document.querySelector("[data-confirm-suggestions]"),
+        "confirm suggestions",
+      ),
+    );
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-suggestions-card]")).toBeNull(),
+    );
+    // Only the original confirmed FinQore remains, and clicking opens its timeline.
+    const chips = document.querySelectorAll("[data-entity-chip]");
+    expect(chips.length).toBe(3);
+    fireEvent.click(screen.getByRole("button", { name: "FinQore" }));
+    await screen.findByText("Company · finqore.com");
+    expect(hits.timelineRefs).toEqual(["ent_finqore"]);
+  });
+
+  it("blocks ambiguous FinQore collision until resolved: Create new creates distinct chip with identity hint", async () => {
+    const hits = setupMock({
+      flagOn: true,
+      entities: {
+        artifactId: art.id,
+        entities: [
+          ...sampleEntities.entities,
+          {
+            entityId: "ent_finqore_org",
+            kind: "company",
+            canonicalKey: "domain:finqore.org",
+            displayName: "FinQore",
+            source: "capture_ai",
+            status: "suggested",
+            confidence: 0.82,
+            evidence: "Mentioned finqore.org",
+            reviewedAt: null,
+            updatedAt: "2026-12-22T12:00:00.000Z",
+          },
+        ],
+      },
+    });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+
+    await screen.findByText("Which FinQore?");
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-collision-new='ent_finqore_org']"),
+        "Create new",
+      ),
+    );
+    const confirmBtn = await waitFor(() =>
+      mustEl(
+        document.querySelector("[data-confirm-suggestions]"),
+        "confirm suggestions",
+      ),
+    );
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-suggestions-card]")).toBeNull(),
+    );
+    // Both FinQore chips are distinguishable by domain hint.
+    await screen.findByRole("button", { name: "FinQore (finqore.com)" });
+    const newChip = await screen.findByRole("button", {
+      name: "FinQore (finqore.org)",
+    });
+    fireEvent.click(newChip);
+    await screen.findByText("Company · finqore.org");
+    expect(hits.timelineRefs).toEqual(["ent_finqore_org"]);
   });
 
   it("rolls back optimistic tag removal and shows error feedback on server refusal", async () => {
@@ -498,8 +680,7 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
 
     await screen.findByText("FinQore");
-    const rmBtn = screen.getByRole("button", { name: "Remove FinQore" });
-    fireEvent.click(rmBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Remove FinQore" }));
 
     await screen.findByText("Server refused removal.");
     expect(screen.getByText("FinQore")).toBeTruthy();
@@ -514,21 +695,19 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
         async ({ request }) => {
           const body = (await request.json()) as Record<string, unknown>;
           postSpy(body);
-          return HttpResponse.json(
-            {
-              entityId: "ent_acme",
-              kind: "company",
-              canonicalKey: "company:acme",
-              displayName: "Acme Corp",
-              source: "explicit",
-              status: "confirmed",
-              confidence: 1,
-              evidence: null,
-              reviewedAt: null,
-              updatedAt: "2026-12-24T07:00:00.000Z",
-            },
-            { status: 201 },
-          );
+          const created: ArtifactEntityItem = {
+            entityId: "ent_acme",
+            kind: "company",
+            canonicalKey: "company:acme",
+            displayName: "Acme Corp",
+            source: "explicit",
+            status: "confirmed",
+            confidence: 1,
+            evidence: null,
+            reviewedAt: null,
+            updatedAt: "2026-12-24T07:00:00.000Z",
+          };
+          return HttpResponse.json(created, { status: 201 });
         },
       ),
       http.get(`*/api/v1/artifacts/${art.id}/entities`, () =>
@@ -557,11 +736,16 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
 
     await screen.findByText("FinQore");
-    fireEvent.click(document.querySelector("[data-add-tag-btn]")!);
-    fireEvent.change(document.querySelector("[data-add-tag-input]")!, {
-      target: { value: "Acme Corp" },
-    });
-    fireEvent.click(document.querySelector("[data-add-tag-submit]")!);
+    fireEvent.click(
+      mustEl(document.querySelector("[data-add-tag-btn]"), "Add tag"),
+    );
+    fireEvent.change(
+      mustEl(document.querySelector("[data-add-tag-input]"), "tag input"),
+      { target: { value: "Acme Corp" } },
+    );
+    fireEvent.click(
+      mustEl(document.querySelector("[data-add-tag-submit]"), "tag submit"),
+    );
 
     await waitFor(() =>
       expect(postSpy).toHaveBeenCalledWith(
@@ -576,6 +760,42 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     await screen.findByText("Acme Corp");
   });
 
+  it("renders Decision history unlink error alert inside Decision history section", async () => {
+    setupMock({ flagOn: true });
+    server.use(
+      http.delete(`*/api/v1/artifacts/${art.id}/links/${otherArt.id}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "internal",
+              message: "Couldn't remove link right now.",
+            },
+          },
+          { status: 500 },
+        ),
+      ),
+    );
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+
+    const section = await waitFor(() =>
+      mustEl(
+        document.querySelector<HTMLElement>("[data-decisions-section]"),
+        "decisions section",
+      ),
+    );
+    await within(section).findByText("Choose pricing language");
+    fireEvent.click(
+      mustEl(
+        section.querySelector("[data-unlink-decision]"),
+        "unlink decision",
+      ),
+    );
+
+    const alert = await within(section).findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't remove link right now.");
+    expect(within(section).getByText("Choose pricing language")).toBeTruthy();
+  });
+
   it("opens Entity timeline from a chip and paginates with Load more", async () => {
     const hits = setupMock({ flagOn: true });
     mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
@@ -588,7 +808,9 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     expect(screen.getByText("Launch checklist")).toBeTruthy();
     expect(hits.timeline).toBe(1);
 
-    fireEvent.click(document.querySelector("[data-timeline-load-more]")!);
+    fireEvent.click(
+      mustEl(document.querySelector("[data-timeline-load-more]"), "Load more"),
+    );
     await screen.findByText("FinQore renewal call");
     expect(hits.timeline).toBe(2);
   });
@@ -607,18 +829,26 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
 
     await screen.findByText("FinQore");
-    fireEvent.click(document.querySelector("[data-folder-rule-btn]")!);
+    fireEvent.click(
+      mustEl(document.querySelector("[data-folder-rule-btn]"), "Folder rule"),
+    );
 
     await screen.findByText("Folder settings");
     await screen.findByText("Off · Extract manually on any item");
-    fireEvent.click(document.querySelector("[data-kg-rule-switch]")!);
+    fireEvent.click(
+      mustEl(document.querySelector("[data-kg-rule-switch]"), "rule switch"),
+    );
     await screen.findByText("Turn on for Billing?");
-    fireEvent.click(document.querySelector("[data-kg-rule-confirm-yes]")!);
+    fireEvent.click(
+      mustEl(
+        document.querySelector("[data-kg-rule-confirm-yes]"),
+        "confirm yes",
+      ),
+    );
 
     await waitFor(() => expect(hits.rulePut).toBe(1));
     await screen.findByText("On · New items only");
 
-    // Now test 403 rollback when turning off.
     server.use(
       http.put("*/api/v1/graph/rules/:scopeKind/:scopeId", () =>
         HttpResponse.json(
@@ -627,7 +857,9 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
         ),
       ),
     );
-    fireEvent.click(document.querySelector("[data-kg-rule-switch]")!);
+    fireEvent.click(
+      mustEl(document.querySelector("[data-kg-rule-switch]"), "rule switch"),
+    );
     await screen.findByText("You do not have permission for this action.");
     expect(
       document
@@ -636,15 +868,72 @@ describe("Knowledge Graph Slice 2 UI (#5718)", () => {
     ).toBe("true");
   });
 
-  it("hides mutation controls for read-only viewers and hides entities/decisions for guests", async () => {
-    // Read-only member
-    setupMock({ flagOn: true, role: "member", canEdit: false });
+  it("enforces permission isolation for readOnly, restricted, soloPaused, suspended, read-only member, and guest", async () => {
+    // Read-only member: no mutation controls, includeSuggested=false
+    const roHits = setupMock({
+      flagOn: true,
+      role: "member",
+      canEdit: false,
+    });
     mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
     await screen.findByText("FinQore");
+    expect(roHits.includeSuggested).toBe("false");
     expect(document.querySelector("[data-entity-remove]")).toBeNull();
     expect(document.querySelector("[data-add-tag-btn]")).toBeNull();
     expect(document.querySelector("[data-extract-entities-btn]")).toBeNull();
     expect(document.querySelector("[data-link-decision-btn]")).toBeNull();
+    cleanup();
+
+    // readOnly session token (even with owner role & canEdit true)
+    setupMock({ flagOn: true, role: "owner", canEdit: true, readOnly: true });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+    await screen.findByText("FinQore");
+    expect(document.querySelector("[data-entity-remove]")).toBeNull();
+    expect(document.querySelector("[data-add-tag-btn]")).toBeNull();
+    fireEvent.click(
+      mustEl(document.querySelector("[data-channel-rule-btn]"), "Channel rule"),
+    );
+    await screen.findByText("Capture settings");
+    expect(
+      document
+        .querySelector<HTMLButtonElement>("[data-kg-rule-switch]")
+        ?.hasAttribute("disabled"),
+    ).toBe(true);
+    cleanup();
+
+    // Restricted cap hides Channel rule entirely
+    setupMock({
+      flagOn: true,
+      role: "member",
+      canEdit: false,
+      cap: "restricted",
+    });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+    await screen.findByText("FinQore");
+    expect(document.querySelector("[data-channel-rule-btn]")).toBeNull();
+    cleanup();
+
+    // Suspended billing blocks mutations and disables channel rule switch
+    setupMock({
+      flagOn: true,
+      role: "owner",
+      canEdit: true,
+      billingStatus: "suspended",
+      billingReason: "suspended",
+    });
+    mount(`${viewerPath(art.id)}?panel=open&tab=connections`);
+    await screen.findByText("FinQore");
+    expect(document.querySelector("[data-entity-remove]")).toBeNull();
+    expect(document.querySelector("[data-add-tag-btn]")).toBeNull();
+    fireEvent.click(
+      mustEl(document.querySelector("[data-channel-rule-btn]"), "Channel rule"),
+    );
+    await screen.findByText("Capture settings");
+    expect(
+      document
+        .querySelector<HTMLButtonElement>("[data-kg-rule-switch]")
+        ?.hasAttribute("disabled"),
+    ).toBe(true);
     cleanup();
 
     // Guest: sees ONLY backlinks, ZERO fetches to /entities
