@@ -1,4 +1,5 @@
 import { workerPlanOf } from "@oa/shared";
+import { rewrapByok } from "./ai/byok.js";
 import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
@@ -20,6 +21,7 @@ import {
   drainRecallDeletes,
   embedMemoryPages,
   embedUserWords,
+  indexLibrary,
   reconcileUserWords,
   sweepSupersededInlineEditKeys,
 } from "./page-reads/index.js";
@@ -62,10 +64,13 @@ import { drainSharing } from "./services/xshare-out.js";
  * any pause from the previous stage before touching the index. */
 async function embedRecall(env: Env): Promise<void> {
   if (env.RECALL_INDEX) await drainRecallDeletes(env);
-  if (!(await recallEnabled(env))) return;
-  await reconcileUserWords(env);
-  await embedUserWords(env);
-  await embedMemoryPages(env);
+  if (await recallEnabled(env)) {
+    await reconcileUserWords(env);
+    await embedUserWords(env);
+    await embedMemoryPages(env);
+  }
+  // Library pages (#5705) last: their own flag, quota and pause.
+  await indexLibrary(env);
 }
 
 /**
@@ -394,6 +399,8 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  *    (10), leaving 1 (< BACKSTOP_FIXED=2) so the backstop yields to the alarm
  *    the purge's writes armed. A night with nothing to purge leaves the
  *    backstop 10: one drain run of 8 plus its 2 fixed checks.
+ * rewrapByok (#5711) is outside the count: it runs nothing unless an operator
+ * is rotating BYOK_ENCRYPTION_KEY, and then one read, plus one write once.
  * Whatever a task cannot start stays queued and resumes the next night.
  * Free: 37 + 2 + 11 = 50.
  */
@@ -446,6 +453,8 @@ function daily(
       expirePending(env, now, { cron: true }),
       sweepAuditEvents(env, now),
       sweepGithubData(env, now),
+      // #5711: after a BYOK_ENCRYPTION_KEY rotation, the saved key moves to the new version.
+      rewrapByok(env),
       githubReadsConfigured(env) ? checkGithubAppPermissions(env, now) : null,
       // #2632: the one setup reminder, three days after a first login.
       sendSetupReminders(env, now),

@@ -14,7 +14,6 @@ import {
 } from "@oa/shared";
 import { deriveKey } from "../auth/keys.js";
 import type { Env } from "../env.js";
-import { runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import {
   authorizePage,

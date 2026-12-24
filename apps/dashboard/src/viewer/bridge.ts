@@ -905,6 +905,10 @@ export function createBridge(opts: BridgeOptions) {
     if (inFlight >= MAX_IN_FLIGHT)
       return fail(m.id, "rate_limited", "Too many concurrent calls");
     const agent = METHOD_CAPABILITY[method] === "agent";
+    // #5710: a page trying to send a request asks for Agent actions, as a db
+    // call asks for db, so revoking it later asks again. A status or history
+    // check is only a look, so it is not a request.
+    if (method === "agent.request") opts.onCapability?.("agent");
     if (agent && !agentEnabled()) {
       if (method === "agent.status") return ok(m.id, AGENT_UNAVAILABLE);
       if (method === "agent.recent") return ok(m.id, []);

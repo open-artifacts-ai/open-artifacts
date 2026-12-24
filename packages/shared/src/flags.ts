@@ -55,6 +55,11 @@ import { z } from "zod";
  * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
  * with names, handles and guest tooltips, compact role dropdowns, plain-English
  * interactive page permissions, and a sticky Copy link footer.
+ * `viewer.permission_requests`: the interactive page permission prompt below
+ * the viewer toolbar and the gold dot on Share when a page calls a runtime
+ * capability that is not enabled (#5710, DoR KM84VGVaxBGjbJgC v3). Needs
+ * `viewer.top_nav_v2`. Off, the toolbar and Share render exactly as before
+ * (fail closed).
  * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
  * TitleBar publisher chip without republishing (#4286). Off, the PUT
  * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
@@ -88,6 +93,11 @@ import { z } from "zod";
  * `settings.directory`: Settings > Directory tab, `/settings/directory` route,
  * Google Workspace disconnect row, and directory sync/thaw banners (Refs #4838).
  * Off by default (fail closed) until `/api/v1/directory/connect` is fixed.
+ * `ai.byok`: a workspace's own model provider key (#5711), set by owners and
+ * admins. Off, the `/api/v1/ai/byok` routes 404 (fail closed).
+ * `search.semantic_library`: Library search by meaning next to keywords (#5705).
+ * Off, no page is embedded, no vector is queried and search is keyword only
+ * (fail closed). It also needs the AI and RECALL_INDEX bindings.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -139,6 +149,9 @@ export const MOBILE_NATIVE_TRIAGE_FLAG = "mobile.native_triage" as const;
 export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
 /** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
+/** Runtime flag key for the interactive page permission prompt and Share dot (#5710). Needs `viewer.top_nav_v2`. */
+export const VIEWER_PERMISSION_REQUESTS_FLAG =
+  "viewer.permission_requests" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 export const STALE_TAB_RELOAD_FLAG = "app.stale_tab_reload" as const;
@@ -170,8 +183,12 @@ export const AI_WORKSPACE_READS_FLAG = "ai.workspace_reads" as const;
 export const AI_GUARDED_AUTHORING_FLAG = "ai.guarded_authoring" as const;
 export const AI_TOOL_SEARCH_FLAG = "ai.tool_search" as const;
 export const AI_MEMBER_CREDITS_FLAG = "ai.member_credits" as const;
+/** Runtime flag key for bringing your own model provider key (#5711). */
+export const AI_BYOK_FLAG = "ai.byok" as const;
 /** Runtime flag key for OA Instance Config MCP with default @Assistant access (#5431). */
 export const MCP_INSTANCE_CONFIG_FLAG = "mcp.instance_config" as const;
+/** Runtime flag key for Library search by meaning, fused with keywords (#5705). */
+export const SEMANTIC_LIBRARY_FLAG = "search.semantic_library" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -209,6 +226,7 @@ export const RUNTIME_FLAGS = [
   MOBILE_NATIVE_TRIAGE_FLAG,
   MOBILE_NATIVE_ACTIONS_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
+  VIEWER_PERMISSION_REQUESTS_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   STALE_TAB_RELOAD_FLAG,
   REFERRAL_INVITES_FLAG,
@@ -224,8 +242,10 @@ export const RUNTIME_FLAGS = [
   AI_GUARDED_AUTHORING_FLAG,
   AI_TOOL_SEARCH_FLAG,
   AI_MEMBER_CREDITS_FLAG,
+  AI_BYOK_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
+  SEMANTIC_LIBRARY_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -282,6 +302,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_NATIVE_TRIAGE_FLAG]: false,
   [MOBILE_NATIVE_ACTIONS_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
+  [VIEWER_PERMISSION_REQUESTS_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [STALE_TAB_RELOAD_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
@@ -297,8 +318,10 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_GUARDED_AUTHORING_FLAG]: false,
   [AI_TOOL_SEARCH_FLAG]: false,
   [AI_MEMBER_CREDITS_FLAG]: false,
+  [AI_BYOK_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
+  [SEMANTIC_LIBRARY_FLAG]: false,
 };
 
 /**
@@ -343,6 +366,7 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_NATIVE_TRIAGE_FLAG]: z.boolean().default(false),
   [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
+  [VIEWER_PERMISSION_REQUESTS_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
@@ -358,8 +382,10 @@ export const RuntimeFlagsSchema = z.object({
   [AI_GUARDED_AUTHORING_FLAG]: z.boolean().default(false),
   [AI_TOOL_SEARCH_FLAG]: z.boolean().default(false),
   [AI_MEMBER_CREDITS_FLAG]: z.boolean().default(false),
+  [AI_BYOK_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
+  [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -503,6 +529,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_NATIVE_TRIAGE_FLAG]: { tier: "internal" },
   [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
+  [VIEWER_PERMISSION_REQUESTS_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
@@ -518,8 +545,10 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_GUARDED_AUTHORING_FLAG]: { tier: "internal" },
   [AI_TOOL_SEARCH_FLAG]: { tier: "internal" },
   [AI_MEMBER_CREDITS_FLAG]: { tier: "internal" },
+  [AI_BYOK_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
+  [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

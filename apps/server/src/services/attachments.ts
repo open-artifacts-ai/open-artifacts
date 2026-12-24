@@ -8,7 +8,6 @@ import {
 } from "@oa/shared";
 import { type Access, authorize, type Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
-import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import {
   type AttachmentRow,
@@ -26,8 +25,6 @@ import { apiFormat } from "./doc-format.js";
 // Every read and write starts from authorize() on the pages involved; the
 // one rule that widens access (an attachment-only page read through a parent)
 // lives in auth/authz.ts loadAccess and page-reads/attachments.ts.
-
-type Ctx = Pick<ExecutionContext, "waitUntil">;
 
 const notFound = () => new ApiError("not_found", "Not found");
 
@@ -191,7 +188,6 @@ export async function promote(
   env: Env,
   caller: Caller,
   id: string,
-  ctx?: Ctx,
 ): Promise<void> {
   const page = await authorize(env, caller, id, "publish");
   if (page.artifact.attachmentOnly === 1) await promoteAttachment(env, id);

@@ -53,6 +53,7 @@ describe("runtime flag registry (#3947)", () => {
       "mobile.native_triage",
       "mobile.native_actions",
       "viewer.top_nav_v2",
+      "viewer.permission_requests",
       "app.command_palette",
       "app.stale_tab_reload",
       "billing.referral_invites",
@@ -68,8 +69,10 @@ describe("runtime flag registry (#3947)", () => {
       "ai.guarded_authoring",
       "ai.tool_search",
       "ai.member_credits",
+      "ai.byok",
       "mcp.instance_config",
       "onboarding.context_bootstrap",
+      "search.semantic_library",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -96,6 +99,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.guarded_authoring",
     "ai.tool_search",
     "ai.member_credits",
+    "ai.byok",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {
@@ -292,6 +296,7 @@ describe("Early Access catalog (#4308)", () => {
     for (const key of [
       "docs.enabled",
       "memory.semantic_recall",
+      "search.semantic_library",
       "analytics.mcp_tracking",
       "analytics.onboarding",
       "design.html_artboards",

@@ -853,6 +853,12 @@ export const R = {
   aiConnectorRefresh: (id: string) =>
     `/api/v1/ai/connectors/${seg(id)}/refresh`,
   aiGithubReads: "/api/v1/ai/github-reads",
+  /** #5711, behind ai.byok (404 off); owner or admin, browser session only. GET -> ByokSettings (never the key); PUT ByokPutInput and DELETE ByokDeleteInput -> ByokSettings, each with a passkey. */
+  aiByok: "/api/v1/ai/byok",
+  /** POST ByokChallengeInput -> PasskeyChallenge for that exact save or removal (#5711). */
+  aiByokChallenge: "/api/v1/ai/byok/challenge",
+  /** POST ByokTestInput -> ByokTestResult: one small billed request to the provider (#5711). */
+  aiByokTest: "/api/v1/ai/byok/test",
   /** #5643, behind onboarding.context_bootstrap (404 off). GET -> MemoryProposalsOutput: the caller's own waiting proposals, browser session only. POST StageMemoryProposalsInput -> StageMemoryProposalsOutput (201 when anything was staged): never saves a memory. */
   memoryProposals: "/api/v1/memory/proposals",
   /** PATCH MemoryProposalEdit -> MemoryProposal: the owner edits a waiting proposal (browser session only; 404 for anyone else, 409 once decided). */

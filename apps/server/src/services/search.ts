@@ -14,6 +14,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   authorize,
   type Caller,
+  capOfCaller,
   checkListSpace,
   levelSql,
   listFilterSql,
@@ -34,9 +35,15 @@ import {
   artifactColumns,
   asksForMeSql,
   attachmentFilterSql,
+  decodeLibraryCursor,
   folderRefsBatch,
   folderSubtreeSql,
+  pageOpeningSql,
+  pageVectorSql,
+  type SearchCredential,
+  searchSlice,
   seedPageSearch,
+  stillReadable,
   syncPageTitle,
 } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
@@ -55,6 +62,7 @@ import {
 } from "./artifacts.js";
 import { isDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
+import { librarySearchEnabled } from "./library-search.js";
 
 /**
  * The FTS5 table (migration 0000; kept out of schema.ts so drizzle-kit leaves
@@ -354,6 +362,72 @@ export async function extractText(
   return finish(out);
 }
 
+/** Headings read from one page, at most, and the longest markup of one. */
+const MAX_HEADINGS = 400;
+const MAX_HEADING_CHARS = 2000;
+
+/** Comments and inert elements out, as HtmlText does, but the tags stay. */
+function dropInert(html: string): string {
+  let out = "";
+  let pos = 0;
+  for (let n = 0; n < MAX_SKIPS; n++) {
+    SKIP_OPEN.lastIndex = pos;
+    const open = SKIP_OPEN.exec(html);
+    if (!open) return out + html.slice(pos);
+    out += html.slice(pos, open.index);
+    const close = open[1] ? CLOSE[open[1].toLowerCase()] : /-->/g;
+    if (!close) return out;
+    close.lastIndex = open.index + open[0].length;
+    const end = close.exec(html);
+    if (!end) return out;
+    pos = end.index + end[0].length;
+  }
+  return out;
+}
+
+/**
+ * The headings of a page's source, in order (#5705): h1 to h6 of HTML, and
+ * `#` lines of Markdown outside code fences. Other formats have none. The
+ * search table keeps flat text, so the Library index reads these itself.
+ */
+export function extractHeadings(format: Format, source: string): string[] {
+  const out: string[] = [];
+  if (format === "html") {
+    const html = dropInert(source);
+    const open = /<h([1-6])\b[^<>]*>/gi;
+    // Counts every opening tag, closed or not, to bound the work.
+    for (let n = 0; n < MAX_HEADINGS && open.exec(html); n++) {
+      // Look a bounded way ahead, so unclosed headings stay linear.
+      const rest = html.slice(
+        open.lastIndex,
+        open.lastIndex + MAX_HEADING_CHARS,
+      );
+      const end = rest.search(/<\/h[1-6]\s*>/i);
+      if (end >= 0)
+        out.push(
+          stripMarks(
+            collapse(decodeEntities(stripTags(rest.slice(0, end)))),
+          ).trim(),
+        );
+    }
+  } else if (format === "markdown" || format === "doc") {
+    let fence: string | null = null;
+    for (const line of source.split("\n")) {
+      const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      if (mark) {
+        if (!fence) fence = mark;
+        else if (mark[0] === fence[0] && mark.length >= fence.length)
+          fence = null;
+        continue;
+      }
+      const h = fence ? null : /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
+      if (h) out.push((h[1] as string).replace(/[ \t]+#+[ \t]*$/, "").trim());
+      if (out.length >= MAX_HEADINGS) break;
+    }
+  }
+  return out.filter(Boolean);
+}
+
 // ----------------------------------------------------------------- indexing
 
 /**
@@ -449,7 +523,7 @@ export async function searchOwners(
 export const MAX_OFFSET = 1000;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 
-const encodeOffset = (o: number) =>
+export const encodeOffset = (o: number) =>
   btoa(JSON.stringify({ o }))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
@@ -517,6 +591,8 @@ export function searchQuery(
   filters: Partial<SearchQuery> & {
     folderSpaceId?: string;
     excludeMemory?: boolean;
+    /** #5705: only these pages, on top of every other filter. */
+    only?: SQL;
   } = {},
   designEnabled = true,
   nowMs = Date.now(),
@@ -540,9 +616,11 @@ export function searchQuery(
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
-      sb: m ? snip(3) : sql<string>`''`,
+      // A page found by meaning shows its opening: it has no matching words.
+      sb: m ? snip(3) : filters.only ? pageOpeningSql() : sql<string>`''`,
       sd: m ? snip(2) : sql<string>`''`,
       st: m ? snip(1) : sql<string>`''`,
+      vector: filters.only ? pageVectorSql() : sql<string | null>`null`,
     })
     .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
@@ -581,6 +659,7 @@ export function searchQuery(
         ...(filters.asks === "for_me" ? asksForMeSql(caller) : []),
         // #4363: attachment-only pages only on request (search() gates it).
         attachmentFilterSql(filters.includeAttachments),
+        filters.only,
       ),
     )
     .orderBy(
@@ -601,7 +680,8 @@ export function searchQuery(
  * through listFilterSql(caller, "all") (live, visible rows only; one space
  * with `spaceId`; the caller's own connection with `agentVia`), ordered by
  * bm25 then id, with an offset cursor capped at
- * MAX_OFFSET.
+ * MAX_OFFSET. With `search.semantic_library` on, a query that reads as
+ * language is also matched by meaning (searchSlice).
  */
 export async function search(
   env: Env,
@@ -615,6 +695,8 @@ export async function search(
     maxBytes?: number;
     folderSpaceId?: string;
     excludeMemory?: boolean;
+    /** The connection's credential, read again before fused results go out. */
+    credential?: SearchCredential;
   },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
@@ -625,7 +707,12 @@ export async function search(
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
-  const offset = cursor === undefined ? 0 : decodeOffset(cursor);
+  const library = await librarySearchEnabled(env);
+  const libraryCursor =
+    library && cursor !== undefined && decodeLibraryCursor(cursor) !== null;
+  const offset =
+    cursor === undefined || libraryCursor ? 0 : decodeOffset(cursor);
+  let sealedFolder = false;
   if (opts?.folderId !== undefined) {
     // #1499: the folder level decides (rule 9); 404 for a folder the caller
     // cannot open. The folder fixes the space, and the search covers its subtree.
@@ -633,6 +720,7 @@ export async function search(
       excludeMemory: opts.excludeMemory,
     });
     await checkFolderSpace(env, caller, access, spaceId);
+    sealedFolder = access.folder.kind !== "normal";
     // The folder's space is checked inside the subtree set (searchQuery), not
     // as a space filter on every page of the space.
     spaceId = undefined;
@@ -646,19 +734,41 @@ export async function search(
   // the existing per-request owner lookup budget and resume at the next row.
   const pageSize =
     opts?.agent === undefined ? limit : Math.min(limit, NAMES_OWNERS_MAX);
-  const rows = await searchQuery(
-    env,
-    caller,
+  const {
+    maxBytes: _bytes,
+    credential,
+    limit: _limit,
+    cursor: _cursor,
+    ...filters
+  } = opts ?? {};
+  const slice = await searchSlice(env, caller, {
+    library,
+    q,
     m,
+    cursor,
     offset,
-    pageSize,
-    spaceId,
-    agentVia,
-    opts,
-    designOn,
-  );
-  const page = rows.slice(0, pageSize);
-  const next = offset + pageSize;
+    limit: pageSize,
+    scope: [filters, spaceId, agentVia, capOfCaller(caller)],
+    mayTrim: opts?.maxBytes !== undefined,
+    fusable:
+      filters.sort !== "updated" &&
+      filters.agent === undefined &&
+      filters.asks === undefined &&
+      !sealedFolder,
+    rows: (m, offset, limit, only) =>
+      searchQuery(
+        env,
+        caller,
+        m,
+        offset,
+        limit,
+        spaceId,
+        agentVia,
+        only ? { ...opts, only } : opts,
+        designOn,
+      ),
+  });
+  const page = slice.rows.map(({ r }) => r);
   const lastFaces = await lastAgentFaces(
     env,
     caller,
@@ -669,13 +779,13 @@ export async function search(
     .filter((id): id is string => id !== null);
   const folderRefsMap =
     folderIds.length > 0 ? await folderRefsBatch(env, caller, folderIds) : null;
-  const items: SearchHit[] = [];
-  const itemOffsets: number[] = [];
+  let items: SearchHit[] = [];
+  let itemOffsets: number[] = [];
   const copiedPairs: {
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
-  for (const [idx, r] of page.entries()) {
+  for (const { r, at, kind } of slice.rows) {
     const { level } = r;
     if (!level) continue;
     const out = toSummary(
@@ -727,12 +837,27 @@ export async function search(
     const hit: SearchHit = {
       ...decorated,
       snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
+      ...(kind ? { matchKind: kind } : {}),
     };
     copiedPairs.push({ row: r.a, out: hit });
     items.push(hit);
-    itemOffsets.push(offset + idx + 1);
+    itemOffsets.push(at);
   }
   await resolveCopiedDescriptions(env, caller, copiedPairs);
+  if (slice.fused) {
+    // The last read before the answer: nothing is fetched after it.
+    const open = await stillReadable(
+      env,
+      caller,
+      items.map((i) => i.id),
+      { excludeMemory: opts?.excludeMemory, credential },
+    );
+    itemOffsets = itemOffsets.filter((_, i) =>
+      open.has((items[i] as SearchHit).id),
+    );
+    items = items.filter((i) => open.has(i.id));
+  }
+  const nextCursor = slice.next === null ? null : slice.cursor(slice.next);
   if (opts?.maxBytes !== undefined && items.length > 0) {
     const {
       items: kept,
@@ -740,16 +865,10 @@ export async function search(
       oversized,
     } = fitItemsToBudget(items, 96, opts.maxBytes, summarizeOversizedArtifact);
     if (trimmed || oversized) {
-      const nextOff = itemOffsets[kept.length - 1] ?? offset + kept.length;
+      const nextOff = itemOffsets[kept.length - 1] ?? slice.start + kept.length;
       return {
         items: kept,
-        nextCursor: trimmed
-          ? nextOff <= MAX_OFFSET
-            ? encodeOffset(nextOff)
-            : null
-          : rows.length > pageSize && next <= MAX_OFFSET
-            ? encodeOffset(next)
-            : null,
+        nextCursor: trimmed ? slice.cursor(nextOff) : nextCursor,
       };
     }
   }
@@ -758,7 +877,6 @@ export async function search(
     // validated by the tests, not per hit in production.
     // Rows the policy denies are dropped (belt and braces with listFilterSql).
     items,
-    nextCursor:
-      rows.length > pageSize && next <= MAX_OFFSET ? encodeOffset(next) : null,
+    nextCursor,
   };
 }

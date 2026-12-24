@@ -182,9 +182,44 @@ describe("agent API (#5034)", () => {
       await expect(agent.request({ label: "Go" })).rejects.toMatchObject({
         code: "capability_denied",
       });
-      expect(sent().some((m) => m.type === "call")).toBe(false);
+      // Only a trusted v16 shell hears that the page tried (#5710), and then
+      // only the bare attempt. Status and history never call.
+      const calls = sent().filter((m) => m.type === "call");
+      expect(calls.map((m) => m.method)).toEqual(
+        protocol === 16 && origin === appOrigin ? ["agent.request"] : [],
+      );
     },
   );
+
+  it("#5710: a refused agent.request tells the trusted shell the page tried, with none of the page's data", async () => {
+    const agent = await boot(false);
+    await expect(
+      agent.request({
+        label: "Example",
+        prompt: "private words",
+        data: { secret: 1 },
+      }),
+    ).rejects.toMatchObject({
+      code: "capability_denied",
+      message: "Agent actions unavailable",
+    });
+    await flush();
+    expect(parent.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        nonce: N,
+        method: "agent.request",
+        params: {},
+      }),
+      appOrigin,
+    );
+    expect(JSON.stringify(sent())).not.toContain("private words");
+    expect(JSON.stringify(sent())).not.toContain("secret");
+    // A look at the status or the history is not an attempt.
+    const before = sent().length;
+    await agent.status();
+    await agent.recentRuns();
+    expect(sent().length).toBe(before);
+  });
 
   it.each(["body", "other", "removed", "background"])(
     "returns focus only to a still-connected trigger in a focused frame (%s)",

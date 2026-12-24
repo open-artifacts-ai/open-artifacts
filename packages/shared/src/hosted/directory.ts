@@ -319,6 +319,8 @@ export const AuditActionSchema = z.enum([
   "github.repo.access",
   "github.grant",
   "github.read",
+  "ai.byok.save",
+  "ai.byok.remove",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 

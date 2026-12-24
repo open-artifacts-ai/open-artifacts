@@ -121,6 +121,7 @@ export const SHAPE = {
   ai_credit_accounts: 1, // #5212: workspace prepaid AI credit account
   ai_credit_allowances: 12, // #5212: monthly non-rollover allowance grants
   ai_credit_reservations: 200, // #5212: recent in-flight/settled AI turn reservations
+  ai_turn_admissions: 200, // #5711: recent turns on the workspace's own key
   ai_credit_ledger: 5_000, // #5212: immutable AI usage & top-up ledger rows
   github_repos: 100,
   github_repo_access: 500,
@@ -2143,6 +2144,47 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  // #5705: a page waiting to be indexed, so it holds no vector ID.
+  library_search_state: {
+    rows: (c) => c.artifacts.length,
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page
+        ? {
+            artifact_id: page.id,
+            source_seq: 1,
+            indexed_seq: 0,
+            projection_hash: null,
+            active_id: null,
+            priority: i % 2,
+            due_at: 0,
+            attempts: 0,
+          }
+        : null;
+    },
+  },
+  library_search_changes: {
+    rows: (c) => c.artifacts.length,
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page ? { artifact_id: page.id } : null;
+    },
+  },
+  library_search_cursors: {
+    rows: (c) => c.users.length,
+    row(i, c) {
+      const owner = c.users[i];
+      return owner
+        ? {
+            id: `library-cursor-${i}`,
+            user_id: owner.id,
+            digest: "0".repeat(64),
+            results: '{"hits":[],"tail":false}',
+            expires_at: c.time(),
+          }
+        : null;
+    },
+  },
   // #5643: one open batch and one waiting proposal per member.
   memory_proposal_batches: {
     rows: (c) => c.users.length,
@@ -2238,6 +2280,41 @@ export const RULES: Record<string, Rule> = {
         created_at: t,
         expires_at: t + 120_000,
         settled_at: t + 1_000,
+      };
+    },
+  },
+  ai_byok_credentials: {
+    rows: () => 1,
+    row(_i, c) {
+      const t = c.time();
+      return {
+        scope_owner: "workspace",
+        provider: "anthropic",
+        endpoint: "https://api.anthropic.com/v1",
+        model: "claude-opus-5-6",
+        key_ciphertext: "1.seed",
+        key_version: "1",
+        key_last4: "seed",
+        fallback_to_oa_credits: 0,
+        revision: 1,
+        tombstone: 0,
+        created_at: t,
+        updated_at: t,
+      };
+    },
+  },
+  ai_turn_admissions: {
+    rows: (c) => c.count("ai_turn_admissions"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      const t = c.time();
+      return {
+        id: c.id("adm"),
+        scope_id: "workspace",
+        user_id: u ? u.id : "u_seed",
+        created_at: t,
+        expires_at: t + 180_000,
+        ended_at: i % 5 === 0 ? null : t + 1_000,
       };
     },
   },

@@ -246,6 +246,39 @@ describe("calls", () => {
     expect(used).toEqual(["db", "storage"]);
   });
 
+  it("reports Agent actions only when a page tries to send a request (#5710)", async () => {
+    const used: string[] = [];
+    const b = createBridge({
+      iframe,
+      url: URL_,
+      artifact: ART,
+      version: 1,
+      viewer: VIEWER,
+      theme: "light",
+      onPdfText: vi.fn(),
+      onThumb: vi.fn(),
+      onCapability: (cap) => used.push(cap),
+    });
+    live.push(b);
+    // A look at the status or the history is not a request.
+    call("agent.status", {}, "a");
+    call("agent.recent", {}, "b");
+    await flush();
+    expect(used).toEqual([]);
+    call("agent.request", { text: "Summarize" }, "c");
+    await flush();
+    expect(used).toEqual(["agent"]);
+    // Asked again with the grant on (and later revoked): it still reports, as
+    // db, storage and viewer do.
+    b.setArtifact({
+      ...ART,
+      capabilities: { ...ART.capabilities, agent: true },
+    });
+    call("agent.request", { text: "Summarize" }, "d");
+    await flush();
+    expect(used).toEqual(["agent", "agent"]);
+  });
+
   it("capability_denied makes zero fetches", async () => {
     mk();
     call("storage.get", { key: "k" });

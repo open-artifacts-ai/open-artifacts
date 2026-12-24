@@ -41,6 +41,7 @@ import { directoryAlertEmail } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
+import type { SearchCredential } from "../page-reads/index.js";
 import { audit, userActor } from "../services/audit.js";
 import { directoryTenantAllowsSession } from "../services/directory.js";
 import { getSettings } from "../services/members.js";
@@ -93,6 +94,8 @@ export type AppVariables = {
   sessionHd?: string | null;
   /** The user's session_epoch, read with the user row (content-url binds it, P3 T11); null when anonymous. */
   sessionEpoch: number | null;
+  /** Cookie session ID (SessionPayload.sid) for mid-flight revocation rechecks (#5705); null otherwise. */
+  sessionSid?: string | null;
   /**
    * When this request's authorization began (ms): stamped by the policy gate
    * before the session read, so a revocation written after any access read
@@ -369,6 +372,28 @@ const ANONYMOUS = mintRequestCaller({ kind: "anonymous" });
 export const requestCaller = (c: Context<AppEnv>): RequestCaller =>
   c.var.caller ?? ANONYMOUS;
 
+/** Live PAT or cookie session proof for mid-flight search rechecks (#5705). */
+export function restSearchCredential(
+  c: Context<AppEnv>,
+): SearchCredential | undefined {
+  if (c.var.authMethod === "pat" && c.var.tokenId) {
+    return { kind: "rest_pat", tokenId: c.var.tokenId };
+  }
+  if (
+    c.var.authMethod &&
+    c.var.authMethod !== "pat" &&
+    c.var.sessionSid &&
+    c.var.sessionEpoch !== null
+  ) {
+    return {
+      kind: "rest_session",
+      sid: c.var.sessionSid,
+      sessionEpoch: c.var.sessionEpoch,
+    };
+  }
+  return undefined;
+}
+
 export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   await resolveSession(c);
   await next();
@@ -420,6 +445,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   c.set("sessionGeneration", null);
   c.set("sessionHd", null);
   c.set("sessionEpoch", null);
+  c.set("sessionSid", null);
   c.set("breakGlass", false);
   // Embed mode: anonymous regardless of cookie or Bearer (a downgrade only).
   if (isEmbedRequest(c.req.raw)) return;
@@ -514,6 +540,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       c.set("sessionGeneration", s.g ?? null);
       c.set("sessionHd", s.h ?? null);
       c.set("sessionEpoch", row.sessionEpoch);
+      c.set("sessionSid", s.sid);
     }
   }
 }
@@ -685,6 +712,7 @@ function setCookieUser(c: Context<AppEnv>, s: Session, row: UserWithEpoch) {
   c.set("sessionGeneration", s.g ?? null);
   c.set("sessionHd", s.h ?? null);
   c.set("sessionEpoch", row.sessionEpoch);
+  c.set("sessionSid", s.sid);
 }
 
 export const CSRF_HEADER = "X-OA-Request";
@@ -759,6 +787,16 @@ const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore|merge)$/],
 ];
 
+/**
+ * #5711: what removing the workspace's own model key takes. A plan-capped owner
+ * or admin may still do it, under a suspension too: it only takes a secret
+ * back. The prompt route refuses them a save (ai/byok.ts).
+ */
+const BYOK_REMOVALS: ReadonlySet<string> = new Set([
+  `DELETE ${R.aiByok}`,
+  `POST ${R.aiByokChallenge}`,
+]);
+
 /** The billing routes a plan-capped owner or admin may still mutate. */
 const BILLING_MUTATIONS: ReadonlySet<string> = new Set([
   `POST ${R.billingCheckout}`,
@@ -820,6 +858,13 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
       BILLING_MUTATIONS.has(`${m} ${path}`) &&
       c.var.user &&
       orgCan(c.var.user, "billing.manage", { cap })
+    )
+      return next();
+    if (
+      cap === "plan" &&
+      BYOK_REMOVALS.has(`${m} ${path}`) &&
+      c.var.user &&
+      orgCan(c.var.user, "byok.remove", { cap })
     )
       return next();
     // Otherwise a clear 403 (the caller can see what they can't change),

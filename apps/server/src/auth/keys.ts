@@ -52,13 +52,18 @@ const KEY_OWNERS = {
   // From DIRECTORY_TOKEN_KEY instead (directoryKey below): the AES-GCM key
   // sealing the directory refresh token at rest.
   "oa:directory-token": "directory",
+  // #5711, from BYOK_ENCRYPTION_KEY instead (byokKey below): the AES-GCM key
+  // sealing the workspace's model key, and the MAC that ties a passkey prompt
+  // to the key being saved.
+  "oa:byok": "byok",
+  "oa:byok-confirm": "byok",
 } as const satisfies Record<string, KeyOwner>;
-type KeyOwner = "session" | "content" | "directory";
+type KeyOwner = "session" | "content" | "directory" | "byok";
 export type KeyLabel = keyof typeof KEY_OWNERS;
 type LabelsOf<O extends KeyOwner> = {
   [L in KeyLabel]: (typeof KEY_OWNERS)[L] extends O ? L : never;
 }[KeyLabel];
-/** The labels keyed by CONTENT_SIGNING_KEY (contentKey); oa:directory-token is DIRECTORY_TOKEN_KEY's; every other label is SESSION_SECRET's. */
+/** The labels keyed by CONTENT_SIGNING_KEY (contentKey); oa:directory-token is DIRECTORY_TOKEN_KEY's; the oa:byok ones are BYOK_ENCRYPTION_KEY's; every other label is SESSION_SECRET's. */
 export type ContentKeyLabel = LabelsOf<"content">;
 type SessionKeyLabel = LabelsOf<"session">;
 
@@ -73,6 +78,7 @@ const SESSION_LABELS: ReadonlySet<string> = new Set(labelsOf("session"));
 const OWNER_FN: Readonly<Record<string, string>> = {
   content: "contentKey",
   directory: "directoryKey",
+  byok: "byokKey",
 };
 
 const HKDF_SALT = "open-artifacts/hkdf/v1";
@@ -276,6 +282,24 @@ export function directoryKey(
       new Error("DIRECTORY_TOKEN_KEY must be at least 32 characters"),
     );
   return cached(k, "oa:directory-token");
+}
+
+/** The minimum length of BYOK_ENCRYPTION_KEY and its predecessor (32 random bytes). */
+export const MIN_BYOK_KEY_LENGTH = 32;
+
+/**
+ * A key derived from one version of BYOK_ENCRYPTION_KEY (#5711; same HKDF).
+ * Takes the secret, not the env: a rotation reads under the old one.
+ */
+export function byokKey(
+  secret: string | undefined,
+  label: LabelsOf<"byok">,
+): Promise<string> {
+  if (typeof secret !== "string" || secret.length < MIN_BYOK_KEY_LENGTH)
+    return Promise.reject(
+      new Error("BYOK_ENCRYPTION_KEY must be at least 32 characters"),
+    );
+  return cached(secret, label);
 }
 
 async function cached(secret: string, label: KeyLabel): Promise<string> {

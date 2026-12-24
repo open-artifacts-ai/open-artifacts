@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.634.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.633.1...v0.634.0) (2026-12-23)
+
+
+### Features
+
+* **ai:** store a workspace's own model key, with its API and turn guards ([#5711](https://github.com/open-artifacts-ai/open-artifacts/issues/5711)) ([#5735](https://github.com/open-artifacts-ai/open-artifacts/issues/5735)) ([7eba750](https://github.com/open-artifacts-ai/open-artifacts/commit/7eba7507a38123833c95571fbf9b9bf15dee702e))
+
+## [0.633.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.633.0...v0.633.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **library:** lift the Assistant panel above the phone keyboard ([#5709](https://github.com/open-artifacts-ai/open-artifacts/issues/5709)) ([#5736](https://github.com/open-artifacts-ai/open-artifacts/issues/5736)) ([037098a](https://github.com/open-artifacts-ai/open-artifacts/commit/037098adba8cd88b8d913e3a6e90c95eafe839da))
+
+## [0.633.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.632.1...v0.633.0) (2026-12-23)
+
+
+### Features
+
+* **viewer,share:** add interactive page permission request prompt and Share indicator ([#5710](https://github.com/open-artifacts-ai/open-artifacts/issues/5710)) ([#5716](https://github.com/open-artifacts-ai/open-artifacts/issues/5716)) ([80666d1](https://github.com/open-artifacts-ai/open-artifacts/commit/80666d11effc1bf905ac10426c8e900eb842ffcb))
+
+## [0.632.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.632.0...v0.632.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **agent-actions:** complete reply and data runs on the agent's comment or data write ([#5715](https://github.com/open-artifacts-ai/open-artifacts/issues/5715)) ([#5732](https://github.com/open-artifacts-ai/open-artifacts/issues/5732)) ([56ce017](https://github.com/open-artifacts-ai/open-artifacts/commit/56ce017b4a9003f0bdded08b04572ad96888610e))
+
 ## [0.632.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.631.0...v0.632.0) (2026-12-23)
 
 

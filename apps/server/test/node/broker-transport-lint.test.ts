@@ -19,6 +19,8 @@ const HELPER = "auth/broker-transport.ts";
 
 /** `file: enclosing function: first argument` → what it fetches. */
 const FETCHES: Record<string, string> = {
+  "ai/byok-endpoint.ts: byokFetch: `${base}${path}`":
+    "the model provider for the workspace's own key: checked HTTPS address, redirects refused (#5711)",
   "ai/ssrf.ts: guardedFetch: alias":
     "HTTPS connector and OAuth traffic, including validated manual redirects",
   "auth/broker-transport.ts: brokerFetch: req":

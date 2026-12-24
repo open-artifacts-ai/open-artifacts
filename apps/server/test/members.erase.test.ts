@@ -242,6 +242,10 @@ async function fullyLoaded() {
     env.DB.prepare(
       "insert into assistant_github_grants(owner,revision,app_id,updated_at) values(?1,?2,'100',1)",
     ).bind(id, newId()),
+    // #5711: a turn that ran on the workspace's own key.
+    env.DB.prepare(
+      "insert into ai_turn_admissions(id,scope_id,user_id,created_at,expires_at) values(?1,'workspace',?2,1,2)",
+    ).bind(newId(), id),
     // #5643: a proposal nobody decided.
     env.DB.prepare(
       "insert into memory_proposal_batches(id,owner_id,created_at,updated_at) values(?1,?2,1,1)",
@@ -259,6 +263,10 @@ async function fullyLoaded() {
 const leftovers = async (id: string, email: string) => ({
   githubGrants: await count(
     "select count(*) n from assistant_github_grants where owner=?",
+    id,
+  ),
+  turnAdmissions: await count(
+    "select count(*) n from ai_turn_admissions where user_id = ?",
     id,
   ),
   memoryProposals: await count(
@@ -314,6 +322,7 @@ const leftovers = async (id: string, email: string) => ({
 });
 const NONE = {
   githubGrants: 0,
+  turnAdmissions: 0,
   memoryProposals: 0,
   sharesTo: 0,
   spaceMembers: 0,
@@ -331,6 +340,7 @@ const NONE = {
 };
 const ALL = {
   githubGrants: 1,
+  turnAdmissions: 1,
   memoryProposals: 2,
   sharesTo: 1,
   spaceMembers: 2,

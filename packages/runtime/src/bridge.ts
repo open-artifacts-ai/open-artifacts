@@ -56,6 +56,13 @@ export interface Bridge {
   /** #2408: the shell's own protocol, or 0 until it says (an older shell never does). */
   shellProtocol(): number;
   agentEnabled(): boolean;
+  /**
+   * #5710: tell a trusted shell this page tried `agent.request` while Agent
+   * actions are off, so its owner can be asked. Nothing from the page goes
+   * with it, and the page's own call still rejects. The empty params fail the
+   * shell's check, so it can't open a proposal even if a grant just landed.
+   */
+  agentAttempt(): void;
   call<M extends RuntimeMethod>(
     method: M,
     params: RuntimeParams<M>,
@@ -190,6 +197,27 @@ export function createBridge(
     appOrigin,
     shellProtocol: () => shellProto,
     agentEnabled: () => agentWelcome && agentProtocol,
+    agentAttempt() {
+      if (raw || !appOrigin || !agentProtocol || agentWelcome) return;
+      void schemas.then((s) => {
+        if (!s) return;
+        try {
+          win.parent.postMessage(
+            {
+              oa: 1,
+              type: "call",
+              id: newCallId(),
+              method: "agent.request",
+              params: {},
+              nonce,
+            },
+            appOrigin,
+          );
+        } catch {
+          // The page can't be told anything more than the rejection it gets.
+        }
+      });
+    },
     call(method, params) {
       if (raw) return Promise.reject(noShell());
       const id = newCallId();

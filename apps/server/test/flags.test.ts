@@ -146,6 +146,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "mobile.native_triage": false,
       "mobile.native_actions": false,
       "viewer.top_nav_v2": false,
+      "viewer.permission_requests": false,
       "app.command_palette": false,
       "app.stale_tab_reload": false,
       "billing.referral_invites": false,
@@ -161,8 +162,10 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "ai.guarded_authoring": false,
       "ai.tool_search": false,
       "ai.member_credits": false,
+      "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
+      "search.semantic_library": false,
     });
   });
 });
@@ -740,6 +743,7 @@ describe("GET /api/v1/me flags payload", () => {
       "mobile.native_triage": false,
       "mobile.native_actions": false,
       "viewer.top_nav_v2": false,
+      "viewer.permission_requests": false,
       "app.command_palette": false,
       "app.stale_tab_reload": false,
       "billing.referral_invites": false,
@@ -755,8 +759,10 @@ describe("GET /api/v1/me flags payload", () => {
       "ai.guarded_authoring": false,
       "ai.tool_search": false,
       "ai.member_credits": false,
+      "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
+      "search.semantic_library": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

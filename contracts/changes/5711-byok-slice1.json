@@ -1,0 +1,13 @@
+{
+  "compatibility": "additive",
+  "tests": "Older snapshots default ai.byok to false, and every route is a 404 while it is off. byok.5711 and byok.guards.5711 tests cover flag off and on, plan eligibility, owner and admin access, the passkey, sealing and key rotation, address checks, redirects, connection test outcomes, key secrecy, and the turn caps with no credits held. The migration only adds two tables, and an instance without BYOK_ENCRYPTION_KEY keeps working and refuses to save a key.",
+  "changes": [
+    "add migrations 0133_ai_byok.sql",
+    "add routes DELETE /api/v1/ai/byok",
+    "add routes GET /api/v1/ai/byok",
+    "add routes POST /api/v1/ai/byok/challenge",
+    "add routes POST /api/v1/ai/byok/test",
+    "add routes PUT /api/v1/ai/byok",
+    "add runtimeFlags ai.byok"
+  ]
+}

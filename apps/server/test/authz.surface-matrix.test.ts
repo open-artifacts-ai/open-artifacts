@@ -888,17 +888,18 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
   });
 });
 
-describe("personal connectors and PDF receipts require a browser session", () => {
+describe("personal connectors, model keys and PDF receipts require a browser session", () => {
   const routes = Object.keys(ROUTE_POLICY).filter(
     (route) =>
       route.includes(" /api/v1/ai/connectors") ||
       route.includes(" /api/v1/ai/github-reads") ||
+      route.includes(" /api/v1/ai/byok") ||
       route.includes(" /api/v1/ai/pdf/"),
   );
   it.each(["PAT", "MCP OAuth"] as const)(
-    "refuses %s on every connector, GitHub grant and private PDF route",
+    "refuses %s on every connector, GitHub grant, model key and private PDF route",
     async (kind) => {
-      expect(routes).toHaveLength(15);
+      expect(routes).toHaveLength(20);
       const email =
         kind === "PAT"
           ? "connectorpat@example.com"

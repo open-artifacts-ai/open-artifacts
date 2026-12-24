@@ -63,7 +63,12 @@ import {
   readCapped,
 } from "../http/body.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import {
+  type AppEnv,
+  execCtx,
+  requestCaller,
+  restSearchCredential,
+} from "../http/middleware.js";
 import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
   applyInlineEdit,
@@ -389,6 +394,7 @@ export function mountArtifacts(app: AppType): void {
                 sort: q.data.sort === "updated" ? "updated" : undefined,
                 includeAttachments: q.data.includeAttachments,
                 excludeMemory,
+                credential: restSearchCredential(c),
               },
             ),
           ),
@@ -461,8 +467,7 @@ export function mountArtifacts(app: AppType): void {
       throw new ApiError("bad_request", "Invalid request body", p.error.issues);
     // #4363: `attachmentOnly: false` promotes an attachment into the Library.
     const { attachmentOnly, ...rest } = p.data;
-    if (attachmentOnly !== undefined)
-      await promote(c.env, callerOf(user), id, execCtx(c));
+    if (attachmentOnly !== undefined) await promote(c.env, callerOf(user), id);
     return c.json(await patch(c.env, user, id, rest, execCtx(c)));
   });
 

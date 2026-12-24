@@ -94,6 +94,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "mobile.native_triage": false,
       "mobile.native_actions": false,
       "viewer.top_nav_v2": false,
+      "viewer.permission_requests": false,
       "app.command_palette": false,
       "app.stale_tab_reload": false,
       "billing.referral_invites": false,
@@ -109,8 +110,10 @@ describe("evaluateSnapshot (#3947)", () => {
       "ai.guarded_authoring": false,
       "ai.tool_search": false,
       "ai.member_credits": false,
+      "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
+      "search.semantic_library": false,
     });
   });
 

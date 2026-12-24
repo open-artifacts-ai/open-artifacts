@@ -161,6 +161,12 @@ export interface Env {
   RECALL_INDEX?: Vectorize;
   /** Embedding inputs per install per UTC day (default 512, hosted maximum 512). */
   RECALL_DAILY_LIMIT?: string;
+  /**
+   * Library pages embedded per install per UTC day for search by meaning
+   * (default and hosted maximum 3072; services/library-search.ts). Separate
+   * from RECALL_DAILY_LIMIT. "0" stops indexing.
+   */
+  LIBRARY_DAILY_LIMIT?: string;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;
   /**
@@ -362,6 +368,19 @@ export interface Env {
   DIRECTORY_BROKER_URL?: string;
   /** The sealing key's version, in the AD (install:version); default "1". */
   DIRECTORY_TOKEN_KEY_VERSION?: string;
+  /**
+   * #5711: the key sealing a workspace's own model key at rest (32+ random
+   * characters; HKDF "oa:byok"). Unset: no model key can be saved.
+   */
+  BYOK_ENCRYPTION_KEY?: string;
+  /** Its version, part of the sealed value's additional data; default "1". */
+  BYOK_ENCRYPTION_KEY_VERSION?: string;
+  /**
+   * During a rotation: the key and version before this one. Values sealed
+   * under it still open, and are sealed again under the current one.
+   */
+  BYOK_ENCRYPTION_KEY_PREVIOUS?: string;
+  BYOK_ENCRYPTION_KEY_PREVIOUS_VERSION?: string;
   /**
    * Self-host direct transport only: the install's own Google app for
    * directory consent. HOSTED=1 with either set resolves to no directory.

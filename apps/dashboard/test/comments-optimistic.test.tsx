@@ -1024,7 +1024,6 @@ describe("picking an option on an ask shows at once", () => {
     await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
     blockRefetch = true;
     const getsBeforeResolve = getCount;
-    await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
     answer = pick("a");
     const serverComment = ask(answer).comments[0] as Comment;
     await act(async () => {

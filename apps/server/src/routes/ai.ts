@@ -19,6 +19,7 @@ import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { authorizePage, libraryDestination } from "../page-reads/index.js";
+import { mountAiByok } from "./ai-byok.js";
 import { mountAssistantGithub } from "./ai-github.js";
 import type { AppType } from "./index.js";
 
@@ -86,6 +87,7 @@ function mountLibraryAssistant(app: AppType): void {
  */
 export function mountAi(app: AppType): void {
   mountAssistantGithub(app);
+  mountAiByok(app);
   mountLibraryAssistant(app);
   // "Draft with AI": creates a v1 artifact/doc from a user prompt.
   app.post(R.aiDraft, async (c) => {
