@@ -37,6 +37,7 @@ import {
   FolderInput,
   Info,
   Link,
+  Link2,
   type LucideIcon,
   Maximize2,
   MessageSquare,
@@ -145,10 +146,13 @@ export function TopNavV2({
   freshTitle = false,
   onFreshTitleEnter,
   onAttachments,
+  connections,
 }: {
   embedded?: EmbeddedViewer;
   /** #4505: opens the Attachments panel tab; present only for a signed-in viewer. */
   onAttachments?: () => void;
+  /** #5718: opens the Connections panel; present only when knowledge.graph is on. */
+  connections?: { open: boolean; onClick: () => void };
   inlineEdit?: { active: boolean; onToggle: () => void; disabled?: boolean };
   docSync?: ReactNode;
   docMode?: ReactNode;
@@ -627,12 +631,40 @@ export function TopNavV2({
         </button>
       )}
       {!phone && newVersionButton}
+      {!phone && !embedded && connections && (
+        <button
+          type="button"
+          className="vbtn icon"
+          title="Connections"
+          aria-label="Connections"
+          aria-expanded={connections.open}
+          data-connections-btn=""
+          disabled={gone}
+          onClick={connections.onClick}
+        >
+          <Link2 size={14} aria-hidden="true" />
+        </button>
+      )}
       {!phone && !embedded && versionChip}
       {!phone && (
         <>
           <span className="vsep" />
           {docMode}
         </>
+      )}
+      {phone && !embedded && connections && (
+        <button
+          type="button"
+          className="vbtn icon"
+          title="Connections"
+          aria-label="Connections"
+          aria-expanded={connections.open}
+          data-connections-btn=""
+          disabled={gone}
+          onClick={connections.onClick}
+        >
+          <Link2 size={14} aria-hidden="true" />
+        </button>
       )}
       {waiting && (
         <button
