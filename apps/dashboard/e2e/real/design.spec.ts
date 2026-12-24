@@ -2206,6 +2206,10 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
       page.getByText("You're commenting on version 3."),
     ).toBeVisible();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    // Collapsing the composer can leave the pointer over the author trigger;
+    // move away so the PersonCard hover popover does not cover "Show in page".
+    await page.mouse.move(0, 0);
+    await expect(page.locator("[data-person-card]")).toHaveCount(0);
     await page
       .getByRole("button", { name: "Show in page: Mobile headline" })
       .click();
