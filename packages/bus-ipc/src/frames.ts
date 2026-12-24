@@ -394,6 +394,17 @@ export const SetWaitingRequest = z.strictObject({
   type: z.literal("set_waiting"),
   agent_ref: AGENT_REF,
   waiting: AgentWaitingInputSchema.nullable(),
+  /**
+   * #5704: Hook-process start time in epoch ms (never prompt content). Used by
+   * the daemon to drop a late async clear that predates a newer permission wait.
+   */
+  at_ms: z.number().finite().nonnegative().optional(),
+  /**
+   * #5704: Optional monotonic Linux `/proc/self/stat` field 22 (`starttime`)
+   * ticks of the hook process (same host/boot as the daemon). Stamped by the
+   * kernel at fork() and immune to NTP jumps and Node startup delay.
+   */
+  start_ticks: z.string().regex(/^\d+$/).max(32).optional(),
 });
 export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
 

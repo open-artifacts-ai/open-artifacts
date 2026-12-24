@@ -1,4 +1,5 @@
-import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import { readFileSync } from "node:fs";
+import { daemonSocketPath, statStartTicks } from "@oa/bus-adapter-claude-code";
 import { daemonSetWaiting } from "@oa/bus-ipc";
 import {
   AgentRefSchema,
@@ -113,9 +114,43 @@ export function parseClaudeWaitingHook(
   return undefined;
 }
 
+export type WaitingHookOrder = {
+  atMs: number;
+  startTicks?: string;
+};
+
+/**
+ * #5704: captures the hook process's start ordering metadata (never prompt
+ * content) so a late async clear hook cannot erase a newer permission wait.
+ * On Linux, `/proc/self/stat` field 22 (`starttime`) is stamped by the kernel
+ * at fork(), eliminating Node startup jitter and NTP skew.
+ */
+export function defaultWaitingHookOrder(
+  platform: NodeJS.Platform = process.platform,
+  readSelfStat: () => string = () => readFileSync("/proc/self/stat", "utf8"),
+  now: () => number = Date.now,
+  uptime: () => number = process.uptime,
+): WaitingHookOrder {
+  const atMs = Math.max(0, Math.round(now() - uptime() * 1000));
+  if (platform === "linux") {
+    try {
+      const ticks = statStartTicks(readSelfStat());
+      if (ticks !== null) return { atMs, startTicks: ticks };
+    } catch {
+      // Fall back to atMs only when /proc/self/stat is unavailable.
+    }
+  }
+  return { atMs };
+}
+
 export type WaitingHookDeps = {
   stdin: () => Promise<string>;
-  send: (agentRef: string, waiting: AgentWaitingInput | null) => Promise<void>;
+  send: (
+    agentRef: string,
+    waiting: AgentWaitingInput | null,
+    order?: WaitingHookOrder,
+  ) => Promise<void>;
+  order: () => WaitingHookOrder;
 };
 
 /**
@@ -127,14 +162,27 @@ export async function waitingHook(
   ctx: Ctx,
   deps?: Partial<WaitingHookDeps>,
 ): Promise<number> {
+  const order = (deps?.order ?? defaultWaitingHookOrder)();
   const stdin = deps?.stdin ?? readStdin;
   const send =
     deps?.send ??
-    (async (agentRef: string, waiting: AgentWaitingInput | null) => {
+    (async (
+      agentRef: string,
+      waiting: AgentWaitingInput | null,
+      hookOrder?: WaitingHookOrder,
+    ) => {
       await daemonSetWaiting({
         path: daemonSocketPath(ctx.home),
         agentRef,
         waiting,
+        ...(hookOrder !== undefined
+          ? {
+              atMs: hookOrder.atMs,
+              ...(hookOrder.startTicks !== undefined
+                ? { startTicks: hookOrder.startTicks }
+                : {}),
+            }
+          : {}),
         timeoutMs: DAEMON_WAIT_MS,
       });
     });
@@ -148,7 +196,7 @@ export async function waitingHook(
   const signal = parseClaudeWaitingHook(text);
   if (!signal) return 0;
   try {
-    await send(signal.agentRef, signal.waiting);
+    await send(signal.agentRef, signal.waiting, order);
   } catch {
     // Fail open: a down daemon or older daemon never interrupts Claude Code.
   }

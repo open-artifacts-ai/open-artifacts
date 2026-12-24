@@ -557,6 +557,8 @@ export function daemonSetWaiting(opts: {
   path: string;
   agentRef: string;
   waiting: AgentWaitingInput | null;
+  atMs?: number;
+  startTicks?: string;
   timeoutMs?: number;
 }): Promise<boolean> {
   return new Promise((resolve, reject) => {
@@ -577,7 +579,17 @@ export function daemonSetWaiting(opts: {
     );
     sock.once("connect", () =>
       sock.write(
-        `${JSON.stringify({ v: 1, id: "waiting", type: "set_waiting", agent_ref: opts.agentRef, waiting: opts.waiting })}\n`,
+        `${JSON.stringify({
+          v: 1,
+          id: "waiting",
+          type: "set_waiting",
+          agent_ref: opts.agentRef,
+          waiting: opts.waiting,
+          ...(opts.atMs !== undefined ? { at_ms: opts.atMs } : {}),
+          ...(opts.startTicks !== undefined
+            ? { start_ticks: opts.startTicks }
+            : {}),
+        })}\n`,
       ),
     );
     sock.on("data", (chunk) => {

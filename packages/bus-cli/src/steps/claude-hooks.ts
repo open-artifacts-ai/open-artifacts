@@ -1,7 +1,9 @@
-// #3363: Claude Code permission-wait hooks in ~/.claude/settings.json.
+// #3363, #5704: Claude Code permission-wait hooks in ~/.claude/settings.json.
 // Installs our `oa-bus waiting-hook` command on PermissionRequest,
 // Notification (permission_prompt), and the activity/clear events
-// (PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop).
+// (PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop) — the clear events
+// run with `"async": true` so tool calls never wait on them and closing or
+// interrupting a session cannot surface a false hook error.
 //
 // Ownership: the exact command string we wrote is recorded in
 // `<busHome>/install.json` under `claudeWaitingHooks: { command }`.
@@ -19,12 +21,12 @@ import { readInstallFile, updateInstallFile } from "./step.ts";
 import { windowsCommand } from "./windows-command.ts";
 
 export const CLAUDE_WAITING_HOOK_EVENTS = [
-  { event: "PermissionRequest", matcher: "" },
-  { event: "Notification", matcher: "permission_prompt" },
-  { event: "PostToolUse", matcher: "" },
-  { event: "PostToolUseFailure", matcher: "" },
-  { event: "UserPromptSubmit", matcher: "" },
-  { event: "Stop", matcher: "" },
+  { event: "PermissionRequest", matcher: "", async: false },
+  { event: "Notification", matcher: "permission_prompt", async: false },
+  { event: "PostToolUse", matcher: "", async: true },
+  { event: "PostToolUseFailure", matcher: "", async: true },
+  { event: "UserPromptSubmit", matcher: "", async: true },
+  { event: "Stop", matcher: "", async: true },
 ] as const;
 
 type HookRecord = { command?: string };
@@ -139,7 +141,7 @@ export function claudeWaitingHookCoverage(opts: {
   if (!isRecord(hooks)) return "unsupported";
   const command = readRecord(opts.busHome)?.command;
   let complete = true;
-  for (const { event, matcher } of CLAUDE_WAITING_HOOK_EVENTS) {
+  for (const { event, matcher, async: isAsync } of CLAUDE_WAITING_HOOK_EVENTS) {
     const groups = hooks[event] === undefined ? [] : hooks[event];
     if (!validGroups(groups)) return "unsupported";
     let count = 0;
@@ -151,6 +153,7 @@ export function claudeWaitingHookCoverage(opts: {
         if (
           hook.type !== "command" ||
           (group.matcher ?? "") !== matcher ||
+          (isAsync ? hook.async !== true : hook.async === true) ||
           group.disabled === true ||
           hook.disabled === true ||
           hook.enabled === false ||
@@ -187,7 +190,7 @@ export function installClaudeWaitingHooks(opts: {
   let skipped = false;
   let installed = false;
   const hooks: Record<string, unknown> = { ...(existingHooks ?? {}) };
-  for (const { event, matcher } of CLAUDE_WAITING_HOOK_EVENTS) {
+  for (const { event, matcher, async: isAsync } of CLAUDE_WAITING_HOOK_EVENTS) {
     const cur = hooks[event] === undefined ? [] : hooks[event];
     if (!validGroups(cur)) {
       skipped = true;
@@ -197,7 +200,13 @@ export function installClaudeWaitingHooks(opts: {
     const base = stripExactCommands(cur, owned);
     const ours: HookGroup = {
       matcher,
-      hooks: [{ type: "command", command: cmd }],
+      hooks: [
+        {
+          type: "command",
+          command: cmd,
+          ...(isAsync ? { async: true } : {}),
+        },
+      ],
     };
     hooks[event] = [...base, ours];
   }

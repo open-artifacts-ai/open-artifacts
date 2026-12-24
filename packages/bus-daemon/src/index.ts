@@ -309,7 +309,12 @@ import {
   type Timer,
 } from "./sent.ts";
 import type { LaneSkillRefresher } from "./skill-refresh.ts";
-import { AgentStatusRelay, STATUS_COPY } from "./status.ts";
+import {
+  AgentStatusRelay,
+  STATUS_COPY,
+  shouldAcceptWaiting,
+  type WaitingOrder,
+} from "./status.ts";
 import {
   AgyTransport,
   type AgyTransport as AgyTransportT,
@@ -1323,7 +1328,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // Every close goes through here: a closed agent's rate limit mark goes with it.
     for (const ref of limited.keys())
       if (!agents.byRef(ref)?.live) clearLimited(ref);
-    for (const m of [renameFrames, renameHeldUntil])
+    for (const m of [renameFrames, renameHeldUntil, waitingOrder])
       for (const ref of m.keys()) if (!agents.byRef(ref)?.live) m.delete(ref);
     for (const lane of lanes.all()) sendSessions(lane);
     busyChanged();
@@ -2429,6 +2434,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const renameFrames = new Map<string, number[]>();
   /** After the hub's rate_limited on a rename: no rename for that ref until this time. */
   const renameHeldUntil = new Map<string, number>();
+  /** #5704: Ordering metadata for the last accepted `set_waiting` per live agent ref. */
+  const waitingOrder = new Map<string, WaitingOrder>();
   /**
    * A Claude `/rename` after connect (#1635): the session file's name changed
    * since the last tick. One `rename` per change; the hub's answer (a `-2`,
@@ -4574,12 +4581,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ? null
         : BRIEF_RULES;
     },
-    // #3363: harness hook reporting a live agent waiting on a permission prompt.
+    // #3363, #5704: harness hook reporting a live agent waiting on a permission
+    // prompt (or clearing it). Drops stale updates so a late async clear hook
+    // cannot erase a newer permission wait.
     onSetWaiting: (req) => {
       const rec = agents.byRef(req.agent_ref);
       if (!rec || !rec.live) return { applied: false };
       const lane = laneOfRef(rec.ref);
       if (!lane || !lane.hub.open || !lane.waitingPermission)
+        return { applied: false };
+      const next: WaitingOrder = {
+        waiting: req.waiting !== null,
+        ...(req.at_ms !== undefined ? { atMs: req.at_ms } : {}),
+        ...(req.start_ticks !== undefined
+          ? { startTicks: BigInt(req.start_ticks) }
+          : {}),
+      };
+      if (!shouldAcceptWaiting(waitingOrder.get(rec.ref), next))
         return { applied: false };
       const ok = sendOn(lane, {
         v: 1,
@@ -4588,6 +4606,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         from_ref: rec.ref,
         waiting: req.waiting,
       });
+      if (ok) waitingOrder.set(rec.ref, next);
       return { applied: ok };
     },
     // #3530: local CLI (`oa-bus restore`, `oa-bus start`) querying live count,
