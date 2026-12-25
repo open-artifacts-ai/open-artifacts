@@ -21,6 +21,7 @@ import {
   CommentListSchema,
   CommentSchema,
   CommentThreadSchema,
+  HumanAskInputSchema,
   ListQuerySchema,
   NewThreadBodySchema,
   R,
@@ -545,21 +546,30 @@ describe("asks and mentions (#1535)", () => {
     ).toBe(false);
   });
 
-  it("the REST bodies do not take an ask", async () => {
+  it("the REST bodies accept a structured HumanAskInput (#2666) while rejecting agent-only action options", async () => {
     const withAsk = { body: "x", ask: ask("u") };
-    expect(ReplyBodySchema.parse(withAsk)).not.toHaveProperty("ask");
+    expect(ReplyBodySchema.parse(withAsk).ask).toEqual(ask("u"));
     expect(
-      NewThreadBodySchema.parse({ ...withAsk, anchor: { kind: "note" } }),
-    ).not.toHaveProperty("ask");
+      NewThreadBodySchema.parse({ ...withAsk, anchor: { kind: "note" } }).ask,
+    ).toEqual(ask("u"));
+    expect(
+      ReplyBodySchema.safeParse({
+        body: "x",
+        ask: {
+          ...ask("u"),
+          options: [
+            { id: "a", label: "A", action: "merge" },
+            { id: "b", label: "B" },
+          ],
+        },
+      }).success,
+    ).toBe(false);
     use();
     const r = await send("POST", base, {
       anchor: { kind: "note" },
       ...withAsk,
     });
     expect(r.status).toBe(201);
-    expect(
-      CommentThreadSchema.parse(await r.json()).comments[0]?.ask,
-    ).toBeUndefined();
   });
 
   it("mentions shape; assign is stripped, not stored", () => {
@@ -756,17 +766,129 @@ describe("ask.decider reason (#3801)", () => {
   });
 });
 
-it("drops a person ask from the browser comment bodies (asks are agent-only)", () => {
-  const body = "Which plan?";
-  const personAsk = { decider: "me", options: ["First", "Second"] };
-  expect(ReplyBodySchema.parse({ body, personAsk })).not.toHaveProperty(
-    "personAsk",
-  );
-  const thread = NewThreadBodySchema.parse({
-    anchor: { kind: "note" },
-    body,
-    personAsk,
+describe("human REST ask input (#2666)", () => {
+  const base = {
+    question: "Which rollout plan should we pick?",
+    options: [
+      { id: "gradual", label: "Gradual rollout", detail: "Start with 10%" },
+      { id: "full", label: "Full rollout" },
+    ],
+    to: [{ key: "me" }],
+  };
+
+  it("rejects agent-only, server-only, retired, highStakes, and reserved fields on HumanAskInputSchema", () => {
+    for (const bad of [
+      {
+        ...base,
+        options: [
+          { id: "send", label: "Send", action: "merge" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          {
+            id: "send",
+            label: "Send",
+            highStakes: { reason: "Emails customers" },
+          },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          { id: "send", label: "Send", passkey: true },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          { id: "other", label: "Other" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          { id: "__own", label: "Own words sentinel" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          { id: "confirm_folder_move_123", label: "Move" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          { id: "send_signing_invites_123", label: "Send" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          { id: "confirm_memory_always_on_123", label: "Save" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      { ...base, confirm: "passkey" },
+      { ...base, irreversible: true },
+      { ...base, shape: "signoff" },
+      { ...base, signoffAction: "open waitlist" },
+      { ...base, slot: "hero" },
+      { ...base, replaces: "abc123" },
+      { ...base, notify: [{ key: "agent:0123456789abcdef0123456789abcdef" }] },
+      { ...base, highStakes: true },
+      {
+        ...base,
+        memoryProposal: {
+          kind: "always_on_memory",
+          ruleText: "Always reply briefly.",
+          ruleChars: 21,
+          currentAlwaysOnChars: 0,
+        },
+      },
+      {
+        ...base,
+        connectorApproval: {
+          kind: "connector_write",
+          approvalId: "ap1",
+          connectorId: "c1",
+          connectorName: "Slack",
+          toolName: "post_message",
+          callCount: 1,
+          argsSummary: {},
+          options: { approveOnce: "approve_once", cancel: "cancel" },
+        },
+      },
+    ]) {
+      expect(HumanAskInputSchema.safeParse(bad).success).toBe(false);
+    }
   });
-  expect(thread).not.toHaveProperty("personAsk");
-  expect(thread).not.toHaveProperty("ask");
+
+  it("accepts structured ask on NewThreadBodySchema and ReplyBodySchema while dropping retired personAsk", () => {
+    const body = "Which plan?";
+    const personAsk = { decider: "me", options: ["First", "Second"] };
+    expect(ReplyBodySchema.parse({ body, personAsk })).not.toHaveProperty(
+      "personAsk",
+    );
+    const thread = NewThreadBodySchema.parse({
+      anchor: { kind: "note" },
+      body: "",
+      ask: base,
+    });
+    expect(thread.ask?.options[0]?.label).toBe("Gradual rollout");
+    const reply = ReplyBodySchema.parse({
+      body: "",
+      ask: base,
+    });
+    expect(reply.ask?.question).toBe(base.question);
+  });
 });
