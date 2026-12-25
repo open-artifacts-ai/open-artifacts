@@ -304,7 +304,7 @@ export function coveringEntry(
 }
 
 type WorktreeLookup =
-  | { state: "worktree"; primary: string }
+  | { state: "worktree"; checkout: string; primary: string }
   | { state: "none" }
   | { state: "untrusted" };
 
@@ -592,7 +592,19 @@ function worktreeEntry(target: string, check: GitFileCheck): WorktreeLookup {
   }
   if (!isThisWorktree) return { state: "none" };
   const primary = basename(common) === ".git" ? dirname(common) : common;
-  return { state: "worktree", primary };
+  return { state: "worktree", checkout, primary };
+}
+
+/**
+ * The linked worktree holding `dir` and its main checkout, or undefined when
+ * `dir` is not in a worktree the repo itself registers (#3239).
+ */
+export function registeredWorktree(
+  dir: string,
+  check: GitFileCheck = {},
+): { checkout: string; primary: string } | undefined {
+  const wt = worktreeEntry(dir, check);
+  return wt.state === "worktree" ? wt : undefined;
 }
 
 /** Whether the main instance in `h` has valid, non-revoked credentials. */
