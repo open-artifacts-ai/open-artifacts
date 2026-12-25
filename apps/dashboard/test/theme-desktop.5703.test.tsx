@@ -109,4 +109,32 @@ describe("Appearance reaches Desktop (#5703)", () => {
         .reportThemePreference,
     ).not.toHaveBeenCalled();
   });
+
+  it("inherits Desktop Appearance without overwriting browser storage or clobbering Desktop on fresh origins (#4657)", () => {
+    const report = vi.fn(async () => {});
+    win.oaDesktop = {
+      isDesktop: true,
+      themePreference: "dark",
+      reportThemePreference: report,
+    };
+    const stop = installThemeSync();
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
+
+    // Live push from Desktop Settings applies immediately without overwriting browser storage.
+    window.dispatchEvent(
+      new CustomEvent("oa-desktop-theme", { detail: { preference: "light" } }),
+    );
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
+
+    window.dispatchEvent(
+      new CustomEvent("oa-desktop-theme", { detail: { preference: "system" } }),
+    );
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    expect(localStorage.getItem(key)).toBeNull();
+    stop();
+  });
 });

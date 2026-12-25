@@ -60,7 +60,7 @@ export function saveTheme(preference: ThemePreference): boolean {
 }
 
 export function installThemeSync() {
-  const sync = () => {
+  const syncFromStorage = () => {
     try {
       const preference = normalize(localStorage.getItem(key));
       apply(preference);
@@ -69,18 +69,39 @@ export function installThemeSync() {
       // Storage is unavailable. Leave the last applied choice in place.
     }
   };
+  const sync = () => {
+    // When Desktop supplies its per-computer Appearance preference, inherit it
+    // without overwriting browser storage or clobbering Desktop on fresh origins.
+    try {
+      const desktop = window.oaDesktop;
+      if (desktop?.isDesktop && desktop.themePreference !== undefined) {
+        apply(normalize(desktop.themePreference));
+        return;
+      }
+    } catch {
+      // Fall back to localStorage below.
+    }
+    syncFromStorage();
+  };
+  const onDesktopTheme = (event: Event) => {
+    const detail = (event as CustomEvent<{ preference?: string }>).detail;
+    apply(normalize(detail?.preference));
+  };
   const onStorage = (event: StorageEvent) => {
     if (event.key !== key && event.key !== null) return;
     if (event.storageArea && event.storageArea !== localStorage) return;
-    sync();
+    syncFromStorage();
   };
   window.addEventListener("storage", onStorage);
   // The bridge can arrive after this runs, and a reload injects it again.
   window.addEventListener("oa-desktop-ready", sync);
+  // Desktop Settings can change Appearance live without overwriting browser storage.
+  window.addEventListener("oa-desktop-theme", onDesktopTheme);
   // Catch a change made in another tab while the bundle was loading.
   sync();
   return () => {
     window.removeEventListener("storage", onStorage);
     window.removeEventListener("oa-desktop-ready", sync);
+    window.removeEventListener("oa-desktop-theme", onDesktopTheme);
   };
 }

@@ -62,5 +62,18 @@ export function createThemeController(opts: {
       // ignores a repeat of the same theme.
       notify();
     },
+    /**
+     * Persists first and throws if disk storage fails, keeping the previous
+     * selection active so Desktop Settings can show its Retry recovery bar.
+     */
+    setStrict(next: unknown) {
+      const value = parseThemePreference(next);
+      writeFileSync(opts.file, value, { mode: 0o600 });
+      if (value !== preference) {
+        preference = value;
+        if (native) native.themeSource = value;
+      }
+      notify();
+    },
   };
 }

@@ -1,9 +1,15 @@
 import { PassThrough } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import type { DaemonClient } from "@oa/bus-ipc";
+import {
+  BUS_RECOVERY,
+  type DaemonClient,
+  DaemonSilentError,
+  HelloRefused,
+  T3CODE_REFUSALS,
+} from "@oa/bus-ipc";
 import { afterEach, expect, it, vi } from "vitest";
 import { commentMail, peerRule } from "../../bus-ipc/test/notice-sample.ts";
-import { MailTransport } from "../src/stdio.ts";
+import { formatStdioToolError, MailTransport } from "../src/stdio.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -145,4 +151,37 @@ it("does not drain or acknowledge mail on a replacement link while stdout is blo
   expect(response).toContain("comment new");
   expect(response).not.toContain("comment old");
   expect(next.ack.mock.calls).toEqual([["new"]]);
+});
+
+it("routes daemon socket and handshake failures through daemonFailure (#5310)", () => {
+  const t3Refused = new HelloRefused({
+    v: 1,
+    id: "hello",
+    type: "error",
+    code: "forbidden",
+    message: T3CODE_REFUSALS.t3code_token_missing,
+  });
+  expect(formatStdioToolError(t3Refused)).toBe(
+    `Open Artifacts bus did not accept this thread: ${T3CODE_REFUSALS.t3code_token_missing}`,
+  );
+
+  const revoked = new HelloRefused({
+    v: 1,
+    id: "hello",
+    type: "error",
+    code: "machine_revoked",
+    message: "raw internal secret",
+  });
+  expect(formatStdioToolError(revoked)).toBe(BUS_RECOVERY.revoked);
+
+  const enoent = Object.assign(new Error("connect ENOENT /tmp/sock"), {
+    code: "ENOENT",
+  });
+  expect(formatStdioToolError(enoent, "/nonexistent-oa-bus-home")).toBe(
+    BUS_RECOVERY.stopped,
+  );
+
+  expect(formatStdioToolError(new DaemonSilentError("silent"))).toContain(
+    "timed out",
+  );
 });

@@ -898,11 +898,16 @@ export async function bootElectronDesktop(
     : {};
   // Applied before any window exists so every surface starts on the saved
   // Appearance. The sink is set once the window and settings panel exist.
-  let themeSink: ((theme: ResolvedTheme) => void) | undefined;
+  let themeSink:
+    | ((state: {
+        preference: import("@oa/desktop-core").ThemePreference;
+        theme: ResolvedTheme;
+      }) => void)
+    | undefined;
   const themeController = createThemeController({
     nativeTheme: electron.nativeTheme,
     file: join(userDataDir, "theme-preference"),
-    onChange: ({ theme }) => themeSink?.(theme),
+    onChange: (state) => themeSink?.(state),
   });
   const mainWindow = new BrowserWindow({
     ...hiddenWindow,
@@ -961,10 +966,22 @@ export async function bootElectronDesktop(
   // Matches --oa-bg so the panel never flashes the wrong canvas.
   const panelBackground = (theme: ResolvedTheme) =>
     theme === "dark" ? "#131518" : "#eef0f3";
-  themeSink = (theme) => {
+  const workspaceDocs = new Set<ReturnType<typeof workspaceDocument>>();
+  let lastPushedThemePreference:
+    | import("@oa/desktop-core").ThemePreference
+    | undefined;
+  themeSink = ({ preference, theme }) => {
     panel?.setBackgroundColor?.(panelBackground(theme));
-    if (!mainWindow.webContents.isDestroyed?.())
+    if (!mainWindow.webContents.isDestroyed?.()) {
       mainWindow.webContents.send("app:state-changed", { theme });
+      if (preference !== lastPushedThemePreference) {
+        lastPushedThemePreference = preference;
+        mainWindow.webContents.send("app:state-changed", {
+          themePreference: preference,
+        });
+      }
+    }
+    for (const doc of workspaceDocs) doc.setTheme(preference);
   };
   function clearSlot(owner: unknown) {
     if (!slot || slot.owner !== owner) return;
@@ -1639,6 +1656,10 @@ export async function bootElectronDesktop(
       }
       return keepRunning;
     },
+    {
+      get: () => themeController.preference(),
+      set: (next) => themeController.setStrict(next),
+    },
   );
   let pickerOpen = false;
   // Only fixed categories and numeric HTTP statuses can enter this log.
@@ -1909,7 +1930,12 @@ export async function bootElectronDesktop(
         platform === "darwin",
         valid,
         () => historyState,
+        () => themeController.preference(),
       );
+      workspaceDocs.add(document);
+      wc.on("destroyed", () => {
+        workspaceDocs.delete(document);
+      });
       const setHistoryState = (canGoBack: boolean, canGoForward: boolean) => {
         historyState = {
           canGoBack: canGoBack === true,

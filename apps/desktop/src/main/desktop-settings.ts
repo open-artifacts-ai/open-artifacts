@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import type { ThemePreference } from "@oa/desktop-core";
 import { logDesktop } from "./desktop-logs.ts";
 import type { ElectronModuleLike } from "./electron-main.ts";
 import type { SettingsAction } from "./ipc-router.ts";
@@ -86,6 +87,10 @@ export function desktopSettings(
   bus: string,
   busHome: string,
   tray?: (toggle: boolean) => boolean | null,
+  theme?: {
+    get(): ThemePreference;
+    set(next: ThemePreference): void;
+  },
 ) {
   const { app, shell } = e;
   const win = platform === "win32";
@@ -109,6 +114,20 @@ export function desktopSettings(
         if (!app.isPackaged) throw new Error();
         installTools(bin, process.execPath, bus, win);
       }
+      if (
+        action === "theme-system" ||
+        action === "theme-light" ||
+        action === "theme-dark"
+      ) {
+        if (!theme) throw new Error("Theme unavailable");
+        const next: ThemePreference =
+          action === "theme-light"
+            ? "light"
+            : action === "theme-dark"
+              ? "dark"
+              : "system";
+        theme.set(next);
+      }
       return {
         version: desktopVersion(app),
         system:
@@ -117,6 +136,7 @@ export function desktopSettings(
           process.arch,
         tray: tray?.(action === "tray"),
         login: supported ? app.getLoginItemSettings?.().openAtLogin : null,
+        themePreference: theme?.get() ?? "system",
         bin:
           platform === "darwin"
             ? bin

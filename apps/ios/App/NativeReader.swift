@@ -937,9 +937,11 @@ struct ReaderSurface<Canvas: View>: View {
       VStack(spacing: 12) {
         ReaderBubble(size: 32).foregroundStyle(OA.muted)
         Text("Start the conversation").font(.oa(17, .bold))
-        Text(model.canWriteComments
-             ? "Add a comment or highlight a passage in the memo."
-             : "No comments on this page yet.")
+        Text(ReaderThreadFilter.emptyCommentPrompt(
+          title: model.title,
+          pageNoun: model.actions?.pageNoun,
+          canWriteComments: model.canWriteComments
+        ))
           .font(.oa(14)).foregroundStyle(OA.text2)
       }.multilineTextAlignment(.center).padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 200)
     case .asks:

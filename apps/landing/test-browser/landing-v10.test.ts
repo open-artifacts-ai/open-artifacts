@@ -64,6 +64,45 @@ for (const width of [1440, 390]) {
       expect(
         await page
           .locator(
+            '.hero-top nav a[href="/pricing"], .hero-top nav a[href="/download/"]',
+          )
+          .evaluateAll((els) =>
+            els.map((e) => [e.textContent?.trim(), e.getAttribute("href")]),
+          ),
+      ).toEqual([
+        ["Pricing", "/pricing"],
+        ["Download", "/download/"],
+      ]);
+      expect(
+        await page
+          .locator("footer nav a")
+          .evaluateAll((els) =>
+            els.map((e) => [e.textContent?.trim(), e.getAttribute("href")]),
+          ),
+      ).toEqual([
+        [
+          "Docs",
+          "https://docs.open-artifacts.com/getting-started/what-is-open-artifacts",
+        ],
+        ["Pricing", "/pricing"],
+        ["Download", "/download/"],
+        ["GitHub", "https://github.com/open-artifacts-ai/open-artifacts"],
+        ["Privacy", "/privacy/"],
+        ["Terms", "/terms/"],
+        ["DPA", "/dpa/"],
+      ]);
+      expect(await page.locator(".hero-top .nav-download").isVisible()).toBe(
+        true,
+      );
+      expect(await page.locator(".hero-top [data-signup]").isVisible()).toBe(
+        width > 760,
+      );
+      expect(
+        await page.locator('#bar a[href="/download/"]').textContent(),
+      ).toBe("Download");
+      expect(
+        await page
+          .locator(
             'a[href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts"]',
           )
           .count(),
@@ -241,6 +280,53 @@ for (const width of [1440, 390]) {
   }
 }
 
+it("keeps every /pricing/ top nav link inside the sky panel at tablet widths", async () => {
+  for (const width of [761, 768, 820]) {
+    const page = await browser.newPage({
+      viewport: { width, height: 900 },
+      colorScheme: "light",
+    });
+    await page.goto(new URL("/pricing/", base).href);
+    await page.evaluate(() => document.fonts.ready);
+    const layout = await page.evaluate(() => {
+      const sky = document
+        .querySelector(".pp-top .sky")
+        ?.getBoundingClientRect();
+      const links = [
+        ...document.querySelectorAll<HTMLAnchorElement>(".pp-top .nav a"),
+      ].map((a) => ({
+        text: a.textContent?.trim(),
+        left: a.getBoundingClientRect().left,
+        right: a.getBoundingClientRect().right,
+      }));
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        skyLeft: sky?.left ?? 0,
+        links,
+      };
+    });
+    expect(layout.scrollWidth, `${width}px scrollWidth`).toBe(width);
+    expect(layout.links.map((l) => l.text)).toEqual([
+      "Docs",
+      "Pricing",
+      "Download",
+      "GitHub",
+      "Get started",
+    ]);
+    for (const link of layout.links) {
+      expect(
+        link.left,
+        `${width}px ${link.text} stays right of .sky`,
+      ).toBeGreaterThan(layout.skyLeft);
+      expect(
+        link.right,
+        `${width}px ${link.text} stays inside viewport`,
+      ).toBeLessThanOrEqual(width);
+    }
+    await page.close();
+  }
+});
+
 it("preserves old deep links, search parameters and back navigation", async () => {
   const page = await browser.newPage({ reducedMotion: "reduce" });
   await page.goto(base.href);
@@ -295,7 +381,7 @@ it("keeps Home and Pricing browser-first without signed installers", async () =>
 });
 
 it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
-  "keeps the browser path on %s when only Mac installers are signed",
+  "keeps the browser path with a quiet Download Desktop fallback on %s when only Mac installers are signed",
   async (userAgent) => {
     const page = await browser.newPage({
       userAgent,
@@ -311,10 +397,40 @@ it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
     });
     for (const path of ["/", "/pricing/"]) {
       await page.goto(new URL(path, base).href);
-      expect(await page.locator("[data-download]:visible").count()).toBe(0);
-      expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual(
-        ["Open in your browser"],
-      );
+      const closer = page.locator("#get .cta a:visible");
+      expect(await closer.allInnerTexts()).toEqual([
+        "Open in your browser",
+        "Download Desktop",
+      ]);
+      expect(
+        await closer.evaluateAll((els) =>
+          els.map((e) => [e.className, e.getAttribute("href")]),
+        ),
+      ).toEqual([
+        ["btn btn-white", expect.stringMatching(/^https:\/\//)],
+        ["btn btn-glass", "/download/"],
+      ]);
+      if (path === "/") {
+        const heroCta = page.locator(".hero .cta a:visible");
+        expect(await heroCta.allInnerTexts()).toEqual([
+          "Try the demo",
+          "Open in your browser",
+          "Download Desktop",
+        ]);
+        expect(
+          await heroCta.evaluateAll((els) =>
+            els.map((e) => [
+              e.className,
+              e.getAttribute("href"),
+              e.getAttribute("aria-haspopup"),
+            ]),
+          ),
+        ).toEqual([
+          ["btn btn-white", "#asks", null],
+          ["btn btn-glass", expect.stringMatching(/^https:\/\//), null],
+          ["btn btn-glass", "/download/", null],
+        ]);
+      }
     }
     await page.close();
   },
@@ -392,17 +508,50 @@ it("offers eligible installers in place when a Mac withholds its chip", async ()
   await page.close();
 });
 
-it("keeps unsupported desktops and phones on the browser path", async () => {
-  for (const [platform, architecture, bitness] of [
-    ["Linux", "x86", "64"],
-    ["Chrome OS", "x86", "64"],
-    ["Windows", "arm", "64"],
-    ["Windows", "x86", "32"],
-    ["Android", "arm", "64"],
-  ]) {
-    const page = await browser.newPage({ userAgent: platform });
+it("shows quiet Download Desktop after demo and browser buttons on phones and unsupported desktops", async () => {
+  for (const [
+    label,
+    userAgent,
+    platform,
+    architecture,
+    bitness,
+    maxTouchPoints,
+  ] of [
+    ["Linux", "Mozilla/5.0 (X11; Linux x86_64)", "Linux", "x86", "64", 0],
+    ["Chrome OS", "Chrome OS", "Chrome OS", "x86", "64", 0],
+    ["Windows ARM", "Windows", "Windows", "arm", "64", 0],
+    ["Windows 32-bit", "Windows", "Windows", "x86", "32", 0],
+    [
+      "Android",
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9)",
+      "Android",
+      "arm",
+      "64",
+      5,
+    ],
+    [
+      "iPhone",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+      "iOS",
+      "arm",
+      "64",
+      5,
+    ],
+    [
+      "iPad",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      "macOS",
+      "arm",
+      "64",
+      5,
+    ],
+  ] as const) {
+    const page = await browser.newPage({ userAgent });
     await page.addInitScript(
-      ({ platform, architecture, bitness }) => {
+      ({ platform, architecture, bitness, maxTouchPoints }) => {
+        Object.defineProperty(navigator, "maxTouchPoints", {
+          value: maxTouchPoints,
+        });
         Object.defineProperty(navigator, "userAgentData", {
           value: {
             platform,
@@ -410,7 +559,7 @@ it("keeps unsupported desktops and phones on the browser path", async () => {
           },
         });
       },
-      { platform, architecture, bitness },
+      { platform, architecture, bitness, maxTouchPoints },
     );
     await mockInstallers(page, {
       "mac-arm64": "/apple.dmg",
@@ -419,12 +568,42 @@ it("keeps unsupported desktops and phones on the browser path", async () => {
     });
     for (const path of ["/", "/pricing/"]) {
       await page.goto(new URL(path, base).href);
-      expect(await page.locator("[data-download]:visible").count()).toBe(0);
-      expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual(
-        ["Open in your browser"],
-      );
-      if (path === "/")
-        expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+      const closer = page.locator("#get .cta a:visible");
+      expect(await closer.allInnerTexts(), `${label} ${path}`).toEqual([
+        "Open in your browser",
+        "Download Desktop",
+      ]);
+      expect(
+        await closer.evaluateAll((els) =>
+          els.map((e) => [e.className, e.getAttribute("href")]),
+        ),
+        `${label} ${path}`,
+      ).toEqual([
+        ["btn btn-white", expect.stringMatching(/^https:\/\//)],
+        ["btn btn-glass", "/download/"],
+      ]);
+      if (path === "/") {
+        const heroCta = page.locator(".hero .cta a:visible");
+        expect(await heroCta.allInnerTexts(), label).toEqual([
+          "Try the demo",
+          "Open in your browser",
+          "Download Desktop",
+        ]);
+        expect(
+          await heroCta.evaluateAll((els) =>
+            els.map((e) => [
+              e.className,
+              e.getAttribute("href"),
+              e.getAttribute("aria-haspopup"),
+            ]),
+          ),
+          label,
+        ).toEqual([
+          ["btn btn-white", "#asks", null],
+          ["btn btn-glass", expect.stringMatching(/^https:\/\//), null],
+          ["btn btn-glass", "/download/", null],
+        ]);
+      }
     }
     await page.close();
   }
@@ -458,10 +637,33 @@ it("offers matching installers and a chooser for Macs with no chip hint", async 
       "win-x64": "/setup.exe",
     });
     await page.goto(base.href);
+    const expectedLabel = !architecture
+      ? "Download Desktop"
+      : platform === "Windows"
+        ? "Download for Windows"
+        : "Download for Mac";
     const links = page.locator("[data-download]");
     expect(
       await links.evaluateAll((els) => els.map((e) => e.getAttribute("href"))),
     ).toEqual(Array(2).fill(file ? `/${file}` : "/download/"));
+    expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
+      expectedLabel,
+      "Try the demo",
+    ]);
+    expect(
+      await page
+        .locator(".hero .cta a:visible")
+        .evaluateAll((els) => els.map((e) => e.className)),
+    ).toEqual(["btn btn-white", "btn btn-glass"]);
+    expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual([
+      expectedLabel,
+      "Open in your browser",
+    ]);
+    expect(
+      await page
+        .locator("#get .cta a:visible")
+        .evaluateAll((els) => els.map((e) => e.className)),
+    ).toEqual(["btn btn-white", "btn btn-glass"]);
     expect(await page.locator("[data-demo]").isVisible()).toBe(true);
     expect(await page.locator("[data-browser]").isHidden()).toBe(true);
     expect(await links.first().isVisible()).toBe(true);
@@ -492,6 +694,15 @@ it("offers matching installers and a chooser for Macs with no chip hint", async 
       file ? `/${file}` : "/download/",
     );
     expect(await links.isVisible()).toBe(true);
+    expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual([
+      expectedLabel,
+      "Open in your browser",
+    ]);
+    expect(
+      await page
+        .locator("#get .cta a:visible")
+        .evaluateAll((els) => els.map((e) => e.className)),
+    ).toEqual(["btn btn-white", "btn btn-glass"]);
     await page.close();
   }
 });
@@ -702,7 +913,10 @@ it("keeps Linux and iPhone browser-first even when desktop-first is enabled (#58
       preview: ["mac-arm64", "win-x64"],
     });
     await page.goto(base.href);
-    expect(await page.locator(".hero [data-download]:visible").count()).toBe(0);
+    const dl = page.locator(".hero [data-download]");
+    expect(await dl.getAttribute("href")).toBe("/download/");
+    expect((await dl.innerText()).trim()).toBe("Download Desktop");
+    expect(await dl.getAttribute("class")).toContain("btn-glass");
     expect(await page.locator(".hero [data-browser]").isVisible()).toBe(true);
     expect((await page.locator(".hero .plat").innerText()).trim()).toBe(
       "Open source. Works with any agent.",

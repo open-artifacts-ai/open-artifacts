@@ -677,6 +677,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [os] = useState<DesktopOs>(detectOs);
   const [nativeChrome] = useState(() => detectNativeChrome(os));
   const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
+  const [themePreference, setThemePreference] = useState<
+    import("@oa/desktop-core").ThemePreference | undefined
+  >(undefined);
   const [requestedSection, setRequestedSection] = useState<Section>();
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
   const exitSettings = useCallback(() => setScreen("workspace"), []);
@@ -1089,6 +1092,15 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         ) {
           // Main resolved the dashboard Appearance against the OS.
           setTheme(payload.theme);
+          return;
+        }
+        if (
+          "themePreference" in payload &&
+          (payload.themePreference === "system" ||
+            payload.themePreference === "light" ||
+            payload.themePreference === "dark")
+        ) {
+          setThemePreference(payload.themePreference);
           return;
         }
         if ("settingsClosed" in payload && payload.settingsClosed) {
@@ -2310,6 +2322,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       settingsView={(apps, reviewHelper) =>
         bridge && workspaceOrigin ? (
           <SettingsView
+            themePreference={themePreference}
             updateDetail={updateDetail}
             portal={portal ?? undefined}
             os={os}

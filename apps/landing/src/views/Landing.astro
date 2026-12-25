@@ -26,6 +26,7 @@ import "@oa/ui/fonts.css";
 import "../styles/landing.css";
 
 const downloads = await landingDownloads();
+const hasDownloads = Object.keys(downloads).length > 0;
 const preview = await landingPreviewInstallers();
 const overview = videos.get("/");
 const desktopFirst = import.meta.env.ONBOARDING_DESKTOP_FIRST === "1";
@@ -49,6 +50,7 @@ const desktopFirst = import.meta.env.ONBOARDING_DESKTOP_FIRST === "1";
     <a class="hide-s" href="#bus">Bus</a>
     <a class="hide-s" href="#live">Live work</a>
     <a class="hide-s" href="/pricing">Pricing</a>
+    <a class="hide-s" href="/download/">Download</a>
     <a class="hide-s" target="_blank" rel="noopener" href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts">Docs</a>
     <ThemeToggle />
     <a class="btn btn-ink btn-sm" href="#get">Get started</a>
@@ -57,7 +59,7 @@ const desktopFirst = import.meta.env.ONBOARDING_DESKTOP_FIRST === "1";
 
 <main class="tiles" id="main">
 
-  <Hero signup={signup}>
+  <Hero signup={signup} hasDownloads={hasDownloads}>
     {overview && <Overview video={overview} />}
   </Hero>
   <Statement />
@@ -67,7 +69,7 @@ const desktopFirst = import.meta.env.ONBOARDING_DESKTOP_FIRST === "1";
   <LiveWork />
   <Signatures />
   <Facts />
-  <Closer />
+  <Closer hasDownloads={hasDownloads} />
 </main>
 
 <Footer />

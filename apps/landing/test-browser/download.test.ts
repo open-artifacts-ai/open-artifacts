@@ -487,4 +487,27 @@ describe("homepage entry", () => {
     ).toBe(file("mac-arm64.dmg"));
     await page.close();
   });
+
+  it("shows Download in nav/footer and quiet Download Desktop buttons on Linux", async () => {
+    const page = await open("unsigned", "linux");
+    expect(
+      await page
+        .locator(".hero-top .nav-download")
+        .getAttribute("aria-current"),
+    ).toBe("page");
+    await page.goto(`${sites.unsigned.base}/`);
+    expect(await page.locator(".hero .cta a:visible").allInnerTexts()).toEqual([
+      "Try the demo",
+      "Open in your browser",
+      "Download Desktop",
+    ]);
+    expect(
+      await page.locator(".hero [data-download]").getAttribute("href"),
+    ).toBe("/download/");
+    expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual([
+      "Open in your browser",
+      "Download Desktop",
+    ]);
+    await page.close();
+  });
 });
