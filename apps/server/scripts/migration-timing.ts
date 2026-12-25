@@ -183,6 +183,25 @@ export function seedRelease(db: DatabaseSync, scale = 1) {
           };
         },
       },
+      bus_send_keys: {
+        rows: (c) =>
+          Math.min(Math.max(1, Math.round(500 * scale)), c.busMachines.length),
+        row(i, c) {
+          const m = c.busMachines[i];
+          if (!m) return null;
+          return {
+            user_id: m.userId,
+            name: `alert-${i}`,
+            token_hash: `${c.id("bs")}${i}`,
+            epoch: 0,
+            machine_id: m.id,
+            agent_id: c.id("ba"),
+            namespace: "releases",
+            agent_name: "Manager",
+            created_at: c.time(),
+          };
+        },
+      },
     },
   });
 }
