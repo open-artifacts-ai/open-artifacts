@@ -10,7 +10,10 @@ import {
   R,
 } from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
-import { runHostedAiAsk } from "../src/ai/dispatch.js";
+import {
+  executeHostedAiCommentReplyJob,
+  runHostedAiAsk,
+} from "../src/ai/dispatch.js";
 import { runHostedAiTurn } from "../src/ai/loop.js";
 import type { HostedAiMeter } from "../src/ai/meter-types.js";
 import { createApp } from "../src/app.js";
@@ -946,6 +949,13 @@ describe("Assistant turns", () => {
         },
         null,
       );
+      const target = await ask(
+        deck.id,
+        { kind: "note", slideId: "cover", elementId: "heading" },
+        "Target",
+      );
+      expect(target.response).toContain("confirmation_required");
+      expect(await name()).toBe("Coordinates");
       const edit = await ask(
         deck.id,
         {
@@ -965,6 +975,54 @@ describe("Assistant turns", () => {
       expect(edit.context).toContain("Updated heading");
       expect(edit.response).toContain("confirmation_required");
       expect(await name()).toBe("Coordinates");
+    },
+  );
+
+  it.each(["reply", "job"])(
+    "uses the stored suggestion anchor for a %s",
+    async (path) => {
+      const { user, cookie } = await person("member");
+      const page = await newPage(user);
+      const prompt = "Update my name";
+      const { e, steps } = scripted([rename("Suggested")]);
+      const root = await post(e, R.comments(page.id), cookie, {
+        body: prompt,
+        anchor: { kind: "note", suggestionId: "from-page" },
+      });
+      expect(root.status).toBe(201);
+      const thread = await root.json<{
+        id: string;
+        comments: { id: string }[];
+      }>();
+      if (path === "reply") {
+        const caller = mintRequestCaller(callerOf(user));
+        await runHostedAiAsk({
+          env: e,
+          user,
+          caller,
+          proof: await authorizePage(e, caller, page.id, "comments.write"),
+          input: { prompt, threadId: thread.id, anchor: { kind: "note" } },
+          interactive: true,
+          meter,
+        });
+      } else {
+        expect(
+          await executeHostedAiCommentReplyJob({
+            env: e,
+            artifactId: page.id,
+            userId: user.id,
+            threadId: thread.id,
+            commentId: thread.comments[0].id,
+            prompt,
+            meter,
+          }),
+        ).toBe(true);
+      }
+      expect(JSON.stringify(steps[0].messages)).toContain("from-page");
+      expect(steps.at(-1)?.messages.at(-1)?.content).toContain(
+        "confirmation_required",
+      );
+      expect((await getProfile(e, user.id)).displayName).toBeNull();
     },
   );
 

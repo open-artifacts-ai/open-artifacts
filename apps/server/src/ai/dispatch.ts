@@ -1,5 +1,4 @@
 import {
-  type AnchorInput,
   type AssistantCreditDenial,
   COMMENT_BODY_MAX,
   COMMENT_DELETED_BODY,
@@ -104,7 +103,6 @@ async function threadContext(args: {
   artifactId: string;
   threadId: string;
   commentId?: string;
-  anchor?: AnchorInput;
   model?: string;
   prompt: string;
   onOwnTrigger?: (id: string) => void;
@@ -167,11 +165,12 @@ async function threadContext(args: {
     body: c.body.slice(0, 1200),
     truncated: c.body.length > 1200,
   }));
-  const anchor = args.anchor ?? thread.anchor;
+  // Replies cannot replace the anchor validated and stamped at thread creation.
+  const { anchor } = thread;
   // Page text in an anchor is a read, even when the member owns the page.
-  // Only metadata and coordinates can skip the settings confirmation guard.
+  // Slide and suggestion IDs can also come from page content.
   const metadataOnly =
-    (anchor.kind === "note" && !anchor.slideEdit) ||
+    (anchor.kind === "note" && Object.keys(anchor).length === 1) ||
     anchor.kind === "pin" ||
     (anchor.kind === "drawing" && anchor.quote === undefined);
   const lines = [
@@ -291,7 +290,6 @@ export async function runHostedAiAsk(args: {
     artifactId: artifact.id,
     threadId,
     commentId,
-    anchor: input.anchor,
     model: input.model,
     prompt: input.prompt,
   });
