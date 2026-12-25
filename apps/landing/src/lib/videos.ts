@@ -75,9 +75,10 @@ export function siteVideos(
 }
 
 function readManifest(path?: string): Record<string, unknown> {
-  if (!path) return {};
+  const target = path?.trim();
+  if (!target) return {};
   try {
-    return JSON.parse(readFileSync(path, "utf8")) ?? {};
+    return JSON.parse(readFileSync(target, "utf8")) ?? {};
   } catch {
     console.warn(
       "Could not read LANDING_VIDEO_MANIFEST. Omitting video slots.",

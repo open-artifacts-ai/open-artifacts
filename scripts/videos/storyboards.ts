@@ -125,7 +125,10 @@ export const films = {
   },
   setup: {
     title: "Five-minute first run",
-    destinations: ["/docs/get-started", "/download"],
+    destinations: [
+      "https://docs.open-artifacts.com/getting-started/what-is-open-artifacts",
+      "/download",
+    ],
     poster: "ready",
     shots: [
       [
@@ -204,7 +207,7 @@ export const films = {
   },
   comments: {
     title: "Comments, Asks and live reload",
-    destinations: ["/docs/asks-and-comments"],
+    destinations: ["https://docs.open-artifacts.com/comments-and-asks/asks"],
     poster: "posted",
     shots: [
       [
@@ -283,7 +286,9 @@ export const films = {
   },
   formats: {
     title: "Docs, Slides and interactive pages",
-    destinations: ["/docs/formats"],
+    destinations: [
+      "https://docs.open-artifacts.com/working-with-artifacts/presentations-and-signatures",
+    ],
     poster: "presenter",
     shots: [
       [
@@ -362,7 +367,10 @@ export const films = {
   },
   memory: {
     title: "Shared Memory and the agent bus",
-    destinations: ["/docs/memory", "/docs/agent-bus"],
+    destinations: [
+      "https://docs.open-artifacts.com/working-with-artifacts/memory",
+      "https://docs.open-artifacts.com/technical-details/the-bus",
+    ],
     poster: "project",
     shots: [
       [
@@ -459,7 +467,9 @@ export const films = {
   },
   sharing: {
     title: "Sharing, folders and e-signing",
-    destinations: ["/docs/sharing"],
+    destinations: [
+      "https://docs.open-artifacts.com/working-with-artifacts/share-an-artifact",
+    ],
     poster: "restricted",
     shots: [
       [

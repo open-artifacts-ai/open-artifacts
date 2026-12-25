@@ -7,11 +7,11 @@ Leo chose [“Scripted UI recordings hosted on Cloudflare Stream or R2”](https
 | ID | Length | Story | Intended placement |
 | --- | ---: | --- | --- |
 | `launch` | 1:25 | Start in Desktop, connect OpenCode, make a checklist, request napkins, watch them appear and answer on a phone | Landing hero and social |
-| `setup` | 1:00 | Install on Mac, create a workspace and get a first comment back | `/docs/get-started`, `/download` |
-| `comments` | 1:00 | Select words, pin the map, compare quiet and active tabs, drag the mobile sheet and answer an Ask | `/docs/asks-and-comments` |
-| `formats` | 1:00 | Co-edit a Doc, present two slides with private notes and keep checklist data across versions | `/docs/formats` |
-| `memory` | 1:15 | Compare global and project notes, approve an Always-on rule and hand a question to another machine | `/docs/memory`, `/docs/agent-bus` |
-| `sharing` | 1:00 | Compare link access, preview folder sharing and review the signer and document version | `/docs/sharing` |
+| `setup` | 1:00 | Install on Mac, create a workspace and get a first comment back | `docs.open-artifacts.com/getting-started/what-is-open-artifacts`, `/download` |
+| `comments` | 1:00 | Select words, pin the map, compare quiet and active tabs, drag the mobile sheet and answer an Ask | `docs.open-artifacts.com/comments-and-asks/asks` |
+| `formats` | 1:00 | Co-edit a Doc, present two slides with private notes and keep checklist data across versions | `docs.open-artifacts.com/working-with-artifacts/presentations-and-signatures` |
+| `memory` | 1:15 | Compare global and project notes, approve an Always-on rule and hand a question to another machine | `docs.open-artifacts.com/working-with-artifacts/memory`, `docs.open-artifacts.com/technical-details/the-bus` |
+| `sharing` | 1:00 | Compare link access, preview folder sharing and review the signer and document version | `docs.open-artifacts.com/working-with-artifacts/share-an-artifact` |
 
 ## Run from the repository root
 
@@ -46,7 +46,7 @@ Open `scripts/videos/dist/index.html` in a browser with H.264 playback. Select a
 ## What is real in the recording
 
 - Playwright runs the built apps against the dashboard's [disposable Wrangler fixture](../../apps/dashboard/e2e/real/fixtures.ts). Local overrides enable the relevant surfaces only inside these dev Workers. The bus stories use the self-hosted fixture. Formats and sharing use the hosted Team fixture. The browser allows loopback requests and serves the two `.test` origins from local builds. External requests are blocked.
-- The guide and Desktop use their built markup. A test IPC bridge supplies the Desktop sign-in return and connector state. Cut over Finder, Google and chat entry to keep identity and machine configuration out of frame. The edit cuts back to Desktop in under a second. It makes no claim about provisioning time.
+- Desktop uses its built markup and a test IPC bridge supplies sign-in return and connector state. The Get started guide is rendered offline from `apps/landing/src/content/docs/get-started.md`. Cut over Finder, Google and chat entry to keep identity and machine configuration out of frame. The edit cuts back to Desktop in under a second. It makes no claim about provisioning time.
 - Scripted MCP clients publish the sample pages. Local bus sessions register as Planner and Reviewer on two simulated machines. The capture waits for actual delivery, the viewer's update signals and a server-confirmed choice. The Docs scene uses a second signed-in browser context. Live data is stored by the real page API.
 - All names and addresses are fictional. Visibility examples are separate local pages. Folder and signing previews stop before invitations are sent. The capture never reads the operator's client profile, sends email or changes a production flag.
 
@@ -86,7 +86,15 @@ For optional voiceover, read the timed lines in order. Record a WAV with pauses 
 
 `pnpm --filter @oa/videos review` also writes `scripts/videos/dist/landing.json`. It lists the title, timed narration and available themes for each cut that passed the review checks. Missing files, outdated shots or mismatched captions keep that theme out of the manifest. With just one complete theme, both appearances use that cut.
 
-The static site omits the players by default. After the [Cloudflare handoff](https://github.com/open-artifacts-ai/open-artifacts/issues/4943), supply the manifest for the published cuts and their same-origin URL prefix at build time. Keep `<theme>/<id>/{video.mp4,poster.png,captions.en.vtt}` together under that prefix. Serve MP4s with byte ranges and captions as `text/vtt`. The site's content security policy restricts media and posters to its own origin.
+The static site omits the players by default. After publishing verified cuts to the Cloudflare R2 bucket bound as `VIDEOS_BUCKET` on `open-artifacts-landing`, supply `LANDING_VIDEO_MANIFEST` and `LANDING_VIDEO_BASE_URL` (for example `/videos/v1`) at build time. The landing Worker (`apps/landing/src/worker.ts`) serves `/videos/*` from `VIDEOS_BUCKET` with byte-range `206 Partial Content` support, `text/vtt; charset=utf-8` captions, immutable cache headers, and strict key sanitization (failing closed with `404` when `VIDEOS_BUCKET` is absent). The site's content security policy keeps media and posters same-origin.
+
+To preview the R2 upload plan without writing any objects, run:
+
+```sh
+pnpm --filter @oa/videos publish:r2 -- --bucket open-artifacts-videos --prefix v1 --dry-run
+```
+
+Remove `--dry-run` when ready to upload all verified cuts and `landing.json` to R2.
 
 To preview the [overview and five tutorials](https://github.com/open-artifacts-ai/open-artifacts/issues/4882) locally after recording, run these commands from the repository root.
 

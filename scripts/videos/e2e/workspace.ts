@@ -18,6 +18,7 @@ import {
 } from "../../../apps/dashboard/e2e/real/mcp-client.ts";
 import type { FilmId } from "../storyboards.ts";
 import type { Take } from "./camera.ts";
+import { renderGetStartedGuide } from "./guide.ts";
 
 export type Scene = { page: Page; take: Take; agent: Agent };
 const users: Record<FilmId | "editor", string> = {
@@ -36,15 +37,29 @@ export async function setup(page: Page, name: keyof typeof users) {
     const { origin, pathname } = new URL(route.request().url());
     if (origin === APP || origin === `http://${CONTENT_HOST}`)
       return route.continue();
-    if (origin === "https://desktop.test" || origin === "https://guide.test") {
-      const root =
-        origin === "https://desktop.test"
-          ? "desktop/dist/renderer"
-          : "landing/dist";
+    if (origin === "https://guide.test") {
+      if (
+        pathname === "/getting-started/what-is-open-artifacts/" ||
+        pathname === "/docs/get-started/"
+      ) {
+        return route.fulfill({
+          status: 200,
+          contentType: "text/html; charset=utf-8",
+          body: renderGetStartedGuide(),
+        });
+      }
       return route.fulfill({
         path: join(
-          "../../apps",
-          root,
+          "../../apps/landing/dist",
+          pathname,
+          pathname.endsWith("/") ? "index.html" : "",
+        ),
+      });
+    }
+    if (origin === "https://desktop.test") {
+      return route.fulfill({
+        path: join(
+          "../../apps/desktop/dist/renderer",
           pathname,
           pathname.endsWith("/") ? "index.html" : "",
         ),
