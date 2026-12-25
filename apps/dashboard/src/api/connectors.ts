@@ -16,6 +16,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { z } from "zod";
+import { startErrorTitle } from "../connectors/oauthErrors";
 import { toast } from "../layout/toast";
 import { api } from "./client";
 import { useMePassiveQuery } from "./useFlag";
@@ -146,6 +147,7 @@ function authorize(url: string) {
   window.location.assign(target.href);
 }
 export function useConnectorOAuth() {
+  const client = useQueryClient();
   return useMutation({
     mutationFn: async (
       input: ({ presetId: string } | { connectorId: string }) & {
@@ -160,11 +162,11 @@ export function useConnectorOAuth() {
       );
       authorize(response.authorizeUrl);
     },
-    onError: () =>
-      toast({
-        title: "Couldn't start authorization. Try again.",
-        tone: "danger",
-      }),
+    onError: (error) => {
+      toast({ title: startErrorTitle(error), tone: "danger" });
+      // A failed start can remove a half-made connector. Show the real list.
+      void client.invalidateQueries({ queryKey: connectorsKey });
+    },
   });
 }
 

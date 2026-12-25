@@ -44,6 +44,8 @@ For `<preset>` in `github`, `slack`:
   Verifies install registration, Ed25519 assertion over `POST /connectors/<preset>/redeem`, 60 s skew, broker state, and `H(nonce || challenge)`. Exchanges the authorization code with the preset's token endpoint and returns sanitized `{ access_token, token_type, expires_in?, refresh_token?, scope? }` (`400 exchange_failed` on upstream error or Slack `ok: false`).
 - `POST /connectors/<preset>/refresh` (headers `X-OA-Kid`, `X-OA-Sig`)
   Verifies install registration, Ed25519 assertion over `POST /connectors/<preset>/refresh`, and 60 s skew. Refreshes tokens with the preset's token endpoint so the client secret never leaves the broker.
+- `POST /connectors/<preset>/status` (headers `X-OA-Kid`, `X-OA-Sig`)
+  Verifies install registration, Ed25519 assertion over `POST /connectors/<preset>/status`, and 60 s skew, then returns `{ "configured": boolean }`: whether this broker holds the preset's client id and secret. Only the boolean leaves. An install uses it to show the preset as unavailable instead of starting a flow that can only end in `not_configured`. An older broker answers 404 and the install runs the flow anyway.
 
 ## Bindings and vars
 
