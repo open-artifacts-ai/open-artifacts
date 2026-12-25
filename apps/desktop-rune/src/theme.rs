@@ -11,6 +11,18 @@ use rune::{Color, ColorScheme};
 use serde::{Deserialize, Serialize};
 
 const MAX_THEME_FILE_BYTES: u64 = 32;
+pub const APPEARANCE_SAVE_ERROR_COPY: &str =
+    "Couldn’t save appearance. Your last choice is still active.";
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
 
 /// Per-computer Desktop Appearance preference (`#4657` / `#5888`), matching
 /// `@oa/desktop-core` `ThemePreference = "system" | "light" | "dark"`.
@@ -113,6 +125,19 @@ impl ThemePreferenceStore {
         let Ok(file) = fs::File::open(&self.path) else {
             return ThemePreference::System;
         };
+        let Ok(opened_meta) = file.metadata() else {
+            return ThemePreference::System;
+        };
+        if !opened_meta.file_type().is_file() || opened_meta.len() > MAX_THEME_FILE_BYTES {
+            return ThemePreference::System;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if opened_meta.dev() != meta.dev() || opened_meta.ino() != meta.ino() {
+                return ThemePreference::System;
+            }
+        }
         let mut bytes = Vec::new();
         if file
             .take(MAX_THEME_FILE_BYTES + 1)
@@ -128,8 +153,9 @@ impl ThemePreferenceStore {
         ThemePreference::parse_lossy(text)
     }
 
-    /// Writes `preference` atomically with `0o600` permissions on Unix. Fails closed if the
-    /// target path is a symlink or parent directory cannot be written.
+    /// Writes `preference` atomically with `0o600` permissions on Unix using a CSPRNG-suffixed
+    /// exclusively created tempfile (`O_CREAT | O_EXCL`). Fails closed if the target path is a
+    /// symlink/directory or parent directory cannot be written.
     pub fn save(&self, preference: ThemePreference) -> Result<(), String> {
         if let Ok(meta) = fs::symlink_metadata(&self.path)
             && (meta.file_type().is_symlink() || meta.file_type().is_dir())
@@ -137,14 +163,29 @@ impl ThemePreferenceStore {
             return Err("Refusing to write theme preference to symlink or directory".into());
         }
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Could not prepare theme settings folder: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)
+                    .map_err(|e| format!("Could not prepare theme settings folder: {e}"))?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Could not prepare theme settings folder: {e}"))?;
+            }
         }
-        let tmp = self
-            .path
-            .with_extension(format!("pref.{}.tmp", std::process::id()));
+        let mut suffix_raw = [0u8; 16];
+        rune_rand::fill_os_random(&mut suffix_raw)
+            .map_err(|e| format!("OS CSPRNG unavailable for theme tempfile: {e:?}"))?;
+        let tmp_suffix = encode_hex_lower(&suffix_raw);
+        let tmp = self.path.with_extension(format!("pref.{tmp_suffix}.tmp"));
         let mut open_opts = fs::OpenOptions::new();
-        open_opts.write(true).create(true).truncate(true);
+        // Exclusive creation (`O_CREAT | O_EXCL`) refuses pre-planted symlinks or collisions.
+        open_opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -223,6 +264,12 @@ impl ThemeSyncController {
         self.failed_preference = None;
     }
 
+    /// Records a simulated persistence error (used by headless visual verification scenes).
+    pub fn set_save_error_for_scene(&mut self, attempted: ThemePreference) {
+        self.save_error = Some(APPEARANCE_SAVE_ERROR_COPY.to_owned());
+        self.failed_preference = Some(attempted);
+    }
+
     pub const fn color_scheme(&self) -> ColorScheme {
         self.preference.to_color_scheme()
     }
@@ -238,7 +285,7 @@ impl ThemeSyncController {
         if let Some(store) = &self.store
             && let Err(_err) = store.save(next)
         {
-            let msg = "Could not save appearance setting on this computer.".to_owned();
+            let msg = APPEARANCE_SAVE_ERROR_COPY.to_owned();
             self.save_error = Some(msg.clone());
             self.failed_preference = Some(next);
             return Err(msg);
@@ -250,18 +297,24 @@ impl ThemeSyncController {
         Ok(changed)
     }
 
-    /// Applies a `themePreference` change reported by the embedded web workspace bridge.
-    /// Marks `last_pushed_to_webview` so native chrome syncs without bouncing an echo back.
-    pub fn apply_from_workspace_bridge(&mut self, next: ThemePreference) -> bool {
+    /// Applies a `themePreference` change reported by the embedded web workspace bridge using the
+    /// same write-first rollback semantics as Desktop Settings. Marks `last_pushed_to_webview` on
+    /// success so native chrome syncs without bouncing an echo back.
+    pub fn apply_from_workspace_bridge(&mut self, next: ThemePreference) -> Result<bool, String> {
+        if let Some(store) = &self.store
+            && let Err(_err) = store.save(next)
+        {
+            let msg = APPEARANCE_SAVE_ERROR_COPY.to_owned();
+            self.save_error = Some(msg.clone());
+            self.failed_preference = Some(next);
+            return Err(msg);
+        }
         let changed = self.preference != next;
         self.preference = next;
         self.last_pushed_to_webview = Some(next);
         self.save_error = None;
         self.failed_preference = None;
-        if let Some(store) = &self.store {
-            let _ = store.save(next);
-        }
-        changed
+        Ok(changed)
     }
 
     /// Returns `Some(pref)` when the embedded webview needs a push update (deduplicated to avoid
@@ -394,12 +447,15 @@ pub mod fonts {
     pub const XS: TextStyle = TextStyle::new(11.5, 400.0);
     pub const XS_MEDIUM: TextStyle = TextStyle::new(11.5, 500.0);
     pub const XS_SEMI: TextStyle = TextStyle::new(11.5, 600.0);
+    pub const STEP: TextStyle = TextStyle::new(12.0, 400.0);
+    pub const STEP_ACTIVE: TextStyle = TextStyle::new(12.0, 600.0);
     pub const SM: TextStyle = TextStyle::new(13.0, 400.0);
     pub const SM_MEDIUM: TextStyle = TextStyle::new(13.0, 500.0);
     pub const SM_SEMI: TextStyle = TextStyle::new(13.0, 600.0);
     pub const MD: TextStyle = TextStyle::new(14.0, 400.0);
     pub const MD_SEMI: TextStyle = TextStyle::new(14.0, 600.0);
     pub const LG_SEMI: TextStyle = TextStyle::new(16.0, 600.0);
+    pub const H18_SEMI: TextStyle = TextStyle::new(18.0, 600.0);
     pub const XL_SEMI: TextStyle = TextStyle::new(20.0, 600.0);
     pub const MONO_XS: TextStyle = TextStyle::new(11.0, 500.0).mono();
     pub const MONO_SM: TextStyle = TextStyle::new(12.0, 400.0).mono();

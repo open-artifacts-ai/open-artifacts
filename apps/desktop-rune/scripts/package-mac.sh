@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CRATE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 APP_NAME="Open Artifacts"
-BUNDLE_ID="com.openartifacts.desktop"
+BUNDLE_ID="app.open-artifacts.desktop"
 URL_SCHEME="open-artifacts"
 BINARY_NAME="open-artifacts-desktop"
 
@@ -233,6 +233,12 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 </plist>
 EOF
 
+SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
+IS_SIGNED="false"
+if [[ "${DRY_RUN}" -eq 0 && -n "${SIGN_IDENTITY}" && "${SIGN_IDENTITY}" != "-" ]]; then
+  IS_SIGNED="true"
+fi
+
 cat > "${RESOURCES_DIR}/bundle-manifest.json" <<EOF
 {
   "appName": "${APP_NAME}",
@@ -242,7 +248,7 @@ cat > "${RESOURCES_DIR}/bundle-manifest.json" <<EOF
   "arch": "${ARCH}",
   "urlScheme": "${URL_SCHEME}",
   "shell": "rune",
-  "signed": false,
+  "signed": ${IS_SIGNED},
   "dryRun": $([[ "${DRY_RUN}" -eq 1 ]] && echo "true" || echo "false")
 }
 EOF
@@ -264,8 +270,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
 fi
 
 # Unsigned dogfood builds use ad-hoc signing (zero secrets required).
-SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
-if [[ -n "${SIGN_IDENTITY}" && "${SIGN_IDENTITY}" != "-" ]]; then
+if [[ "${IS_SIGNED}" == "true" ]]; then
   codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
 else
   codesign --force --sign - "${APP_BUNDLE}"

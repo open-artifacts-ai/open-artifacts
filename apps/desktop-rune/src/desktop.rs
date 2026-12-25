@@ -9,7 +9,7 @@ use rune::{
     AppHandle, CloseResponse, Key, KeyEvent, MenuItem, QuitReason, QuitResponse, Shortcut, Tray,
     TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
 };
-use rune_notify::{Identity, Notification};
+use rune_notify::Identity;
 
 use crate::auth::{DesktopHandoffLink, exchange_desktop_handoff_code, loopback_http_client};
 use crate::bus_bridge::probe_bus_home;
@@ -175,25 +175,6 @@ pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
 pub fn register_notifications() {
     let identity = Identity::new(APP_ID, "Open Artifacts").activation("open-artifacts");
     let _ = rune_notify::register(&identity);
-}
-
-pub fn post_test_notification(s: &mut AppState) {
-    let Some(handle) = s.app_handle.clone() else {
-        s.status_line = "Notification simulated (headless mode)".into();
-        return;
-    };
-    let _ = rune::task::spawn("oa-notify", move || {
-        let note = Notification::new("oa-test", "Open Artifacts Desktop (Rune)")
-            .body("Native notifications are connected.");
-        let ok = rune_notify::post(&note);
-        handle.update(move |s: &mut AppState, _| {
-            s.status_line = if ok {
-                "Posted native OS notification".into()
-            } else {
-                "Native OS notification unavailable (bundle required on macOS)".into()
-            };
-        });
-    });
 }
 
 /// Spawns an off-UI-thread probe against the local `oa-bus` daemon (Unix socket or

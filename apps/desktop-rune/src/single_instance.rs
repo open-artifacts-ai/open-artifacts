@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -291,12 +291,36 @@ fn ensure_private_ipc_dir(ipc_dir: &Path) -> Result<(), SingleInstanceError> {
             "IPC directory path must not be a symlink or file".into(),
         ));
     }
-    fs::create_dir_all(ipc_dir)
-        .map_err(|e| SingleInstanceError::Io(format!("Failed to create IPC dir: {e}")))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(ipc_dir, fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(ipc_dir)
+            .map_err(|e| SingleInstanceError::Io(format!("Failed to create IPC dir: {e}")))?;
+        let post_meta = fs::symlink_metadata(ipc_dir)
+            .map_err(|e| SingleInstanceError::Io(format!("Failed to verify IPC dir: {e}")))?;
+        if post_meta.file_type().is_symlink() || !post_meta.file_type().is_dir() {
+            return Err(SingleInstanceError::Io(
+                "IPC directory path must not be a symlink or file".into(),
+            ));
+        }
+        fs::set_permissions(ipc_dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+            SingleInstanceError::Io(format!("Failed to secure IPC dir permissions: {e}"))
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(ipc_dir)
+            .map_err(|e| SingleInstanceError::Io(format!("Failed to create IPC dir: {e}")))?;
+        let post_meta = fs::symlink_metadata(ipc_dir)
+            .map_err(|e| SingleInstanceError::Io(format!("Failed to verify IPC dir: {e}")))?;
+        if post_meta.file_type().is_symlink() || !post_meta.file_type().is_dir() {
+            return Err(SingleInstanceError::Io(
+                "IPC directory path must not be a symlink or file".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -333,6 +357,25 @@ pub fn read_ipc_secret(ipc_dir: &Path) -> Result<Option<String>, SingleInstanceE
     let handle = fs::File::open(&file).map_err(|e| {
         SingleInstanceError::InvalidSecret(format!("Failed to open ipc-secret: {e}"))
     })?;
+    // Close the symlink_metadata -> File::open TOCTOU window in 100% safe Rust by verifying
+    // the opened file descriptor's own metadata (and matching device/inode identity on Unix).
+    let opened_meta = handle.metadata().map_err(|e| {
+        SingleInstanceError::InvalidSecret(format!("Failed to verify opened ipc-secret: {e}"))
+    })?;
+    if !opened_meta.file_type().is_file() || opened_meta.len() > MAX_SECRET_FILE_BYTES {
+        return Err(SingleInstanceError::InvalidSecret(
+            "ipc-secret changed or exceeded maximum size during open".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened_meta.dev() != meta.dev() || opened_meta.ino() != meta.ino() {
+            return Err(SingleInstanceError::InvalidSecret(
+                "ipc-secret identity changed between stat and open".into(),
+            ));
+        }
+    }
     let mut bytes = Vec::new();
     handle
         .take(MAX_SECRET_FILE_BYTES + 1)
@@ -366,11 +409,19 @@ pub fn ensure_ipc_secret(ipc_dir: &Path) -> Result<String, SingleInstanceError> 
     rune_rand::fill_os_random(&mut raw).map_err(|e| {
         SingleInstanceError::InvalidSecret(format!("OS CSPRNG unavailable for ipc-secret: {e:?}"))
     })?;
+    let mut suffix_raw = [0u8; 16];
+    rune_rand::fill_os_random(&mut suffix_raw).map_err(|e| {
+        SingleInstanceError::InvalidSecret(format!(
+            "OS CSPRNG unavailable for ipc-secret tempfile: {e:?}"
+        ))
+    })?;
     let secret = encode_hex_lower(&raw);
+    let tmp_suffix = encode_hex_lower(&suffix_raw);
     let target = canonical_dir_path(ipc_dir).join(IPC_SECRET_FILE);
-    let tmp = target.with_extension(format!("secret.{}.tmp", std::process::id()));
+    let tmp = target.with_extension(format!("secret.{tmp_suffix}.tmp"));
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    // Exclusive creation (`O_CREAT | O_EXCL`) refuses pre-planted symlinks or collisions.
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -668,7 +719,7 @@ impl SingleInstanceIpcServer {
             let worker_secret = ipc_secret.clone();
             let emit = Arc::new(on_message);
 
-            let handle = thread::Builder::new()
+            let handle = std::thread::Builder::new()
                 .name("oa-single-instance-ipc".into())
                 .spawn(move || {
                     let mut seen_nonces = ConsumedStateRegistry::new();
@@ -707,6 +758,11 @@ impl SingleInstanceIpcServer {
             })
         }
 
+        // Safe-std-Rust Windows note: `SingleInstanceIpcServer` prepares the per-user `ipc-secret`
+        // and deterministic `\\.\pipe\oa-desktop-<24hex>` endpoint and shares the cross-platform
+        // `handle_ipc_stream` / `exchange_ipc_request_over_stream` HMAC framing. Hosting a live
+        // Win32 `CreateNamedPipeW` server requires OS FFI (kept outside `#![forbid(unsafe_code)]`
+        // until Rune exposes a safe named-pipe server primitive).
         #[cfg(not(unix))]
         {
             let _ = (allow_dev_http, on_message);

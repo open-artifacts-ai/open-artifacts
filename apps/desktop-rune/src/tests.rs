@@ -2,13 +2,15 @@
 //! Rune `Runtime` visual/interaction/occlusion tests for Open Artifacts Desktop (Rune).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use rune::{CloseResponse, Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime, Tx};
 
 use crate::bus_bridge::{
-    BusRuntimeState, BusSupervisorMachine, build_bus_spawn_spec, parse_bus_status_reply,
-    sanitize_bus_env, verify_contained_path,
+    BusRuntimeState, BusSupervisorMachine, build_bus_spawn_spec, sanitize_bus_env,
+    verify_contained_path,
 };
 use crate::desktop::{on_close_request, on_key, on_quit_request};
 use crate::instances::{
@@ -652,11 +654,19 @@ fn webview_bridge_and_permissions_block_sandboxed_artifact_subframes() {
     assert!(!slot.suppressed_by_overlay);
     assert!(slot.allowed_content_origins.is_empty());
     assert!(slot.sandbox_iframe_origin.is_none());
-    assert_eq!(
-        slot.inspect_handle_kind(),
-        NativeHostHandleKind::UnavailableHeadless
-    );
-    assert!(!slot.has_display_handle());
+    #[cfg(target_os = "windows")]
+    {
+        assert_eq!(slot.inspect_handle_kind(), NativeHostHandleKind::Win32);
+        assert!(slot.has_display_handle());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        assert_eq!(
+            slot.inspect_handle_kind(),
+            NativeHostHandleKind::UnavailableHeadless
+        );
+        assert!(!slot.has_display_handle());
+    }
     let before_partition = slot.active_partition.clone();
     let before_url = slot.active_url.clone();
     assert!(!slot.bind_tab(
@@ -797,7 +807,7 @@ fn bus_spawn_containment_env_sanitization_and_backoff_supervisor() {
 
     // Valid contained path succeeds.
     let resolved = verify_contained_path(&dir, "runtime/oa-bus.mjs", true).unwrap();
-    assert!(resolved.ends_with("runtime/oa-bus.mjs"));
+    assert!(resolved.ends_with(Path::new("runtime").join("oa-bus.mjs")));
 
     // Traversal, absolute paths, and symlink escapes outside base_dir rejected.
     assert!(verify_contained_path(&dir, "../etc/passwd", false).is_err());
@@ -821,27 +831,41 @@ fn bus_spawn_containment_env_sanitization_and_backoff_supervisor() {
     parent_env.insert("LD_PRELOAD".into(), "/tmp/evil.so".into());
     parent_env.insert("AWS_SECRET_ACCESS_KEY".into(), "topsecret".into());
 
-    let clean = sanitize_bus_env(&parent_env, Path::new("/tmp/oa-bus-home")).unwrap();
+    let host_bus_home = dir.join("oa-bus-home");
+    let clean = sanitize_bus_env(&parent_env, &host_bus_home).unwrap();
     assert_eq!(
         clean.get("OA_BUS_HOME").map(String::as_str),
-        Some("/tmp/oa-bus-home")
+        Some(host_bus_home.to_string_lossy().as_ref())
     );
     assert_eq!(clean.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
     assert!(!clean.contains_key("NODE_OPTIONS"));
     assert!(!clean.contains_key("LD_PRELOAD"));
     assert!(!clean.contains_key("AWS_SECRET_ACCESS_KEY"));
 
+    let host_runtime = std::env::current_exe().unwrap();
     let spec = build_bus_spawn_spec(
-        Path::new("/usr/bin/node"),
+        &host_runtime,
         &dir,
         "runtime/oa-bus.mjs",
-        Path::new("/tmp/oa-bus-home"),
+        &host_bus_home,
         &["daemon".into()],
         &parent_env,
         true,
     )
     .unwrap();
     assert_eq!(spec.args.last().map(String::as_str), Some("daemon"));
+
+    // Explicit Unix platform policy check runs identically on all hosts including Windows CI.
+    let unix_clean = crate::bus_bridge::sanitize_bus_env_for_platform(
+        &parent_env,
+        Path::new("/tmp/oa-bus-home"),
+        crate::bus_bridge::BusTargetPlatform::Unix,
+    )
+    .unwrap();
+    assert_eq!(
+        unix_clean.get("OA_BUS_HOME").map(String::as_str),
+        Some("/tmp/oa-bus-home")
+    );
 
     // Backoff state machine escalates exponentially and caps at max_restarts.
     let mut sup = BusSupervisorMachine::default();
@@ -865,6 +889,8 @@ fn bus_unix_socket_probe_speaks_bus_ipc_status_protocol() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
+
+    use crate::bus_bridge::parse_bus_status_reply;
 
     let sock_path = std::env::temp_dir().join(format!("oa-rune-bus-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&sock_path);
@@ -1126,9 +1152,11 @@ fn all_named_visual_scenes_layout_without_panics_at_desktop_and_compact_widths()
         "quit-guard",
         "signin",
         "onboarding-handoff",
-        "handoff-confirm",
+        "onboarding-step-2",
+        "onboarding-step-3",
         "settings-appearance",
         "settings-appearance-dark",
+        "settings-appearance-error",
         "tray",
         "tab-failed",
         "update-ready",
@@ -1572,12 +1600,9 @@ fn live_loopback_oauth_server_handles_forged_requests_and_exchanges_token_with_c
 #[test]
 fn bus_windows_env_named_pipe_hmac_and_live_child_supervision() {
     use std::io::Cursor;
-    use std::sync::mpsc;
-    use std::time::Duration;
 
     use crate::bus_bridge::{
-        BusTargetPlatform, LiveSidecarSupervisor, SidecarKind, SidecarLaunchConfig,
-        SupervisorEvent, compute_pipe_status_proof, exchange_bus_status_over_stream,
+        BusTargetPlatform, compute_pipe_status_proof, exchange_bus_status_over_stream,
         read_pipe_secret, sanitize_bus_env_for_platform, verify_contained_path_for_platform,
         verify_pipe_status_proof, windows_daemon_pipe_path,
     };
@@ -1738,6 +1763,13 @@ fn bus_windows_env_named_pipe_hmac_and_live_child_supervision() {
 
     #[cfg(unix)]
     {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use crate::bus_bridge::{
+            LiveSidecarSupervisor, SidecarKind, SidecarLaunchConfig, SupervisorEvent,
+        };
+
         // Live child-process supervision with a real contained script (zero sleeps!).
         let script = resources_dir.join("runtime").join("mock-sidecar.sh");
         std::fs::write(
@@ -2007,9 +2039,18 @@ fn platform_webview_adapters_enforce_policy_handles_and_coordinator() {
     coord.detach(&mut slot);
     assert!(!slot.native_view.is_occupied());
 
-    // macOS, Windows, and Linux adapters fail cleanly without live OS window handles,
-    // and enforce identical partition plans + fail-closed policies via `prepare_plan`.
+    // macOS, Windows, and Linux adapters enforce exact native handle types and fail-closed
+    // policies (on Windows, `rune::NativeView::new()` eagerly backs a Win32 HWND).
     let mut mac = MacosWkWebViewAdapter::new();
+    #[cfg(target_os = "windows")]
+    assert_eq!(
+        mac.attach(&slot.native_view, &config),
+        Err(WebViewPlatformError::WrongHostHandleKind {
+            expected: "AppKit",
+            actual: NativeHostHandleKind::Win32,
+        })
+    );
+    #[cfg(not(target_os = "windows"))]
     assert_eq!(
         mac.attach(&slot.native_view, &config),
         Err(WebViewPlatformError::HostHandleUnavailable)
@@ -2028,6 +2069,14 @@ fn platform_webview_adapters_enforce_policy_handles_and_coordinator() {
     );
 
     let mut win = WindowsWebView2Adapter::new();
+    #[cfg(target_os = "windows")]
+    {
+        let attached = win.attach(&slot.native_view, &config).unwrap();
+        assert_eq!(attached.driver, PlatformWebViewDriver::WebView2);
+        assert_eq!(attached.storage_partition, storage.partition_id);
+        win.detach(&slot.native_view);
+    }
+    #[cfg(not(target_os = "windows"))]
     assert_eq!(
         win.attach(&slot.native_view, &config),
         Err(WebViewPlatformError::HostHandleUnavailable)
@@ -2055,6 +2104,15 @@ fn platform_webview_adapters_enforce_policy_handles_and_coordinator() {
     assert_eq!(win.rebind_count(), 1);
 
     let mut linux = LinuxWebKitAdapter::new();
+    #[cfg(target_os = "windows")]
+    assert_eq!(
+        linux.attach(&slot.native_view, &config),
+        Err(WebViewPlatformError::WrongHostHandleKind {
+            expected: "X11 or Wayland",
+            actual: NativeHostHandleKind::Win32,
+        })
+    );
+    #[cfg(not(target_os = "windows"))]
     assert_eq!(
         linux.attach(&slot.native_view, &config),
         Err(WebViewPlatformError::HostHandleUnavailable)
@@ -2306,7 +2364,7 @@ fn security_r2_windows_pipe_fails_closed_without_secret_and_bounds_pipe_secret_r
 
     use crate::bus_bridge::{
         exchange_bus_status_over_stream, is_windows_named_pipe_path, parse_bus_status_reply,
-        parse_bus_status_reply_verified, read_pipe_secret, windows_daemon_pipe_path,
+        parse_bus_status_reply_verified, read_pipe_secret,
     };
 
     let pipe = Path::new(r"\\.\pipe\oa-bus-0123456789abcdef01234567");
@@ -2373,6 +2431,7 @@ fn security_r2_windows_pipe_fails_closed_without_secret_and_bounds_pipe_secret_r
 
     #[cfg(unix)]
     {
+        use crate::bus_bridge::windows_daemon_pipe_path;
         use std::os::unix::fs::symlink;
         let linked_home = dir.join("linked-home");
         symlink(&real_home, &linked_home).unwrap();
@@ -2883,11 +2942,29 @@ fn phase3_handoff_deep_link_parser_origin_validation_and_token_exchange() {
     );
     assert_eq!(active_state.screen, DesktopScreen::Workspace);
 
-    // Fresh/unauthenticated shell requires explicit confirmation for untrusted origins.
+    // Fresh/unauthenticated shell requires explicit native OS confirmation for untrusted origins.
     let mut fresh = AppState::default_demo();
     fresh.registry = crate::instances::InstanceRegistryState::empty();
     fresh.tab_managers.clear();
     fresh.screen = DesktopScreen::SignIn;
+
+    // Native OS dialog prompt matches shipped Electron `confirmHandoffOrigin` verbatim, defaulting to Cancel.
+    let prompt = crate::auth::build_handoff_confirm_prompt("https://acme.open-artifacts.app");
+    assert_eq!(
+        prompt.message,
+        "Sign in to https://acme.open-artifacts.app?"
+    );
+    assert_eq!(
+        prompt.detail,
+        "Open Artifacts Desktop was asked to sign in to https://acme.open-artifacts.app and connect this computer. Only continue if you clicked Open in Desktop from your own workspace."
+    );
+    assert_eq!(prompt.buttons, ["Cancel", "Sign in"]);
+    assert_eq!(prompt.default_button_index, 0);
+    assert_eq!(prompt.cancel_button_index, 0);
+    let native_msg = crate::auth::NativeHandoffConfirmDialog::build_message_dialog(
+        "https://acme.open-artifacts.app",
+    );
+    assert_eq!(native_msg.default_button_index(), Some(0));
 
     let untrusted_url = format!(
         "open-artifacts://handoff?origin=https%3A%2F%2Facme.open-artifacts.app&code={valid_code}"
@@ -2896,26 +2973,63 @@ fn phase3_handoff_deep_link_parser_origin_validation_and_token_exchange() {
         parse_open_artifacts_deep_link_with_options(&untrusted_url, false),
         Some(DeepLinkTarget::Handoff(_))
     ));
-    assert!(fresh.handle_deep_link(&untrusted_url));
-    assert_eq!(fresh.screen, DesktopScreen::SignIn);
-    let pending = fresh
-        .pending_handoff
-        .as_ref()
-        .expect("confirmation required");
-    assert_eq!(pending.link.origin, "https://acme.open-artifacts.app");
-    assert!(!pending.trusted);
 
-    // Cancelling leaves code unconsumed; re-triggering asks again; confirming consumes once.
+    // Default headless `NativeHandoffConfirmDialog` fails closed (Cancel), never consumes the code,
+    // and `last_deep_link` strictly redacts query values so `code=` is never retained in AppState.
+    assert!(!fresh.handle_deep_link(&untrusted_url));
+    assert!(fresh.pending_handoff.is_none());
+    let stored_diag = fresh.last_deep_link.as_deref().unwrap();
+    assert!(
+        !stored_diag.contains(&valid_code),
+        "last_deep_link must redact handoff code: {stored_diag}"
+    );
+    assert!(stored_diag.contains("code=%3Credacted%3E") || stored_diag.contains("code=<redacted>"));
+
+    // Explicit Cancel via FixedHandoffConfirmDialog(false) also fails closed without consuming code.
+    fresh.handoff_confirm_dialog =
+        std::sync::Arc::new(crate::auth::FixedHandoffConfirmDialog(false));
+    assert!(!fresh.handle_deep_link(&untrusted_url));
+    assert!(fresh.pending_handoff.is_none());
+
+    // Direct state-machine transition still reports AwaitingOriginConfirmation cleanly.
+    let parsed_untrusted = parse_desktop_handoff_link(&untrusted_url, false).unwrap();
+    assert_eq!(
+        fresh.handle_onboarding_handoff(parsed_untrusted.clone()),
+        HandoffOutcome::AwaitingOriginConfirmation {
+            origin: "https://acme.open-artifacts.app".into(),
+        }
+    );
     fresh.reject_pending_handoff();
     assert!(fresh.pending_handoff.is_none());
-    assert!(fresh.handle_deep_link(&untrusted_url));
-    let confirmed = fresh.confirm_pending_handoff().unwrap();
-    assert_eq!(confirmed.origin, "https://acme.open-artifacts.app");
 
-    // Replaying the same code fails closed with Replayed.
+    // Explicit OS dialog approval ("Sign in") consumes the single-use code once; replay fails closed.
+    fresh.handoff_confirm_dialog =
+        std::sync::Arc::new(crate::auth::FixedHandoffConfirmDialog(true));
+    assert!(fresh.handle_deep_link(&untrusted_url));
+    assert!(fresh.pending_handoff.is_none());
     assert_eq!(
-        fresh.handle_onboarding_handoff(confirmed),
+        fresh.handle_onboarding_handoff(parsed_untrusted),
         HandoffOutcome::Rejected(AuthError::Replayed)
+    );
+
+    // Cold primary launch argv dispatch handles deep links and redacts secrets cleanly.
+    let mut cold_state = AppState::default_demo();
+    assert!(cold_state.dispatch_launch_deep_link([
+        "open-artifacts-desktop",
+        "--ignored",
+        "open-artifacts://a/cold4997",
+    ]));
+    assert_eq!(
+        cold_state.last_deep_link.as_deref(),
+        Some("open-artifacts://a/cold4997")
+    );
+    assert!(
+        cold_state
+            .tabs_for_window(None)
+            .unwrap()
+            .active_tab()
+            .url
+            .ends_with("/a/cold4997")
     );
 
     // Finishing handoff stores token in OS keychain and lands cleanly on Onboarding step 1.
@@ -3081,10 +3195,12 @@ fn phase3_two_way_theme_preference_sync_persistence_and_rollback() {
         assert_eq!(mode, 0o600, "theme-preference file must be 0600");
     }
 
-    // Pointing store at an existing directory forces strict write-first failure and clean rollback.
+    // Pointing store at an existing directory forces strict write-first failure and clean rollback
+    // for BOTH Desktop Settings UI and the embedded workspace bridge!
     let failing_path = dir.join("unwritable-dir");
     std::fs::create_dir_all(&failing_path).unwrap();
-    let mut failing_ctrl = ThemeSyncController::with_store(ThemePreferenceStore::new(failing_path));
+    let mut failing_ctrl =
+        ThemeSyncController::with_store(ThemePreferenceStore::new(failing_path.clone()));
     assert_eq!(failing_ctrl.preference(), ThemePreference::System);
     assert!(
         failing_ctrl
@@ -3101,6 +3217,31 @@ fn phase3_two_way_theme_preference_sync_persistence_and_rollback() {
         failing_ctrl.failed_preference(),
         Some(ThemePreference::Dark)
     );
+    assert!(
+        failing_ctrl
+            .apply_from_workspace_bridge(ThemePreference::Light)
+            .is_err(),
+        "workspace bridge update must also enforce write-first rollback on store failure"
+    );
+    assert_eq!(failing_ctrl.preference(), ThemePreference::System);
+    assert_eq!(
+        failing_ctrl.failed_preference(),
+        Some(ThemePreference::Light)
+    );
+    let mut failing_state = AppState::default_demo();
+    failing_state.theme_sync =
+        ThemeSyncController::with_store(ThemePreferenceStore::new(failing_path));
+    assert!(
+        failing_state
+            .apply_workspace_bridge_request(
+                WorkspaceBridgeRequest::Theme {
+                    preference: WorkspaceThemePreference::Dark,
+                },
+                None,
+            )
+            .is_err()
+    );
+    assert_eq!(failing_state.theme_preference(), ThemePreference::System);
 
     // Full two-way sync across AppState, primary & secondary WebViews, and profile persistence.
     let mut state = AppState::default_demo();
@@ -3189,7 +3330,6 @@ fn phase3_two_way_theme_preference_sync_persistence_and_rollback() {
 #[test]
 fn phase3_single_instance_authenticated_ipc_and_tray_model() {
     use std::io::{Cursor, Read, Write};
-    use std::time::Duration;
 
     use crate::auth::ConsumedStateRegistry;
     use crate::desktop::{TrayMenuEntry, TrayMenuModel};
@@ -3338,13 +3478,41 @@ fn phase3_single_instance_authenticated_ipc_and_tray_model() {
     .unwrap();
     assert!(reply.ok);
 
-    // Live Unix domain socket forwarding test (0o600 socket, single-instance lock, zero sleeps).
+    // Live Unix domain socket forwarding test (0o700 dir, 0o600 secret & socket, single-instance lock, zero sleeps).
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{PermissionsExt, symlink};
         use std::sync::mpsc;
+        use std::time::Duration;
 
-        use crate::single_instance::{SingleInstanceIpcServer, try_forward_to_primary};
+        use crate::single_instance::{
+            IPC_SECRET_FILE, SingleInstanceIpcServer, read_ipc_secret, try_forward_to_primary,
+        };
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "single-instance IPC dir must be 0700");
+        let secret_mode = std::fs::metadata(dir.join(IPC_SECRET_FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            secret_mode, 0o600,
+            "single-instance ipc-secret must be 0600"
+        );
+
+        // Refuses symlinked IPC directory and symlinked ipc-secret (safe-Rust TOCTOU hardening).
+        let sym_dir = dir.join("sym-ipc-dir");
+        symlink(&dir, &sym_dir).unwrap();
+        assert!(ensure_ipc_secret(&sym_dir).is_err());
+        let sym_secret_dir = dir.join("sym-secret-holder");
+        std::fs::create_dir_all(&sym_secret_dir).unwrap();
+        symlink(
+            dir.join(IPC_SECRET_FILE),
+            sym_secret_dir.join(IPC_SECRET_FILE),
+        )
+        .unwrap();
+        assert!(read_ipc_secret(&sym_secret_dir).is_err());
 
         let (tx, rx) = mpsc::channel();
         let server = SingleInstanceIpcServer::start(&dir, false, move |msg| {
@@ -3590,57 +3758,76 @@ fn phase3_headless_runtime_new_scenes_and_packaging_dry_run() {
     use crate::state::OnboardingStep;
     use crate::theme::ThemePreference;
 
-    // 1. Onboarding handoff 3-step flow interactions + copy hygiene.
+    // 1. Onboarding #5851 3-step Desktop first-run flow (all 3 steps + exact Electron copy, no logo/host header).
     let mut state = AppState::default_demo();
     state.apply_scene("onboarding-handoff");
     let mut rt = Runtime::new(state, view, (1040.0, 720.0), env_light());
     rt.frame(0.0);
-    let onboarding_tree = rt.accessibility_json().to_string();
-    assert!(onboarding_tree.contains("Connect your AI apps"));
-    assert!(!onboarding_tree.contains('—'));
-    assert!(!onboarding_tree.contains("PKCE"));
+    let step1_tree = rt.accessibility_json().to_string();
+    assert!(step1_tree.contains("1 Connect AI apps"));
+    assert!(step1_tree.contains("2 Import memories"));
+    assert!(step1_tree.contains("3 First page"));
+    assert!(step1_tree.contains("Connect your AI apps"));
+    assert!(step1_tree.contains("We found these on this computer."));
+    assert!(step1_tree.contains("Found"));
+    assert!(!step1_tree.contains("hq.open-artifacts.app"));
+    assert!(!step1_tree.contains('—'));
+    assert!(!step1_tree.contains("PKCE"));
     rt.click("onboard-continue-apps");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.onboarding_step, OnboardingStep::ImportMemories);
+    let step2_tree = rt.accessibility_json().to_string();
+    assert!(step2_tree.contains("Bring what your agents should know"));
+    assert!(step2_tree.contains("Optional. Nothing is sent until you review it."));
+    assert!(step2_tree.contains("Scan"));
     rt.click("onboard-skip-memories");
     rt.frame(2.0 / 60.0);
     assert_eq!(rt.state.onboarding_step, OnboardingStep::FirstPage);
+    let step3_tree = rt.accessibility_json().to_string();
+    assert!(step3_tree.contains("Make your first page"));
+    assert!(step3_tree.contains("Starter page"));
+    assert!(step3_tree.contains("Copy prompt"));
     rt.click("onboard-open-workspace");
     rt.frame(3.0 / 60.0);
     assert_eq!(rt.state.screen, DesktopScreen::Workspace);
 
-    // 2. Untrusted handoff confirmation modal displays exact origin and defaults cleanly to Cancel.
-    let mut confirm_state = AppState::default_demo();
-    confirm_state.apply_scene("handoff-confirm");
-    let mut confirm_rt = Runtime::new(confirm_state, view, (960.0, 680.0), env_light());
-    confirm_rt.frame(0.0);
-    let confirm_tree = confirm_rt.accessibility_json().to_string();
-    assert!(confirm_tree.contains("Confirm workspace sign-in"));
-    assert!(confirm_tree.contains("https://acme-team.open-artifacts.app"));
-    assert!(!confirm_tree.contains('—'));
-    confirm_rt.click("handoff-confirm-cancel");
-    confirm_rt.frame(1.0 / 60.0);
-    assert!(confirm_rt.state.pending_handoff.is_none());
-
-    // 3. Settings > General 3-way Appearance picker switches System -> Dark -> Light cleanly.
+    // 2. Settings > Startup & tray Appearance picker (#4657 / #5888 verbatim copy + Retry state).
     let mut pref_state = AppState::default_demo();
     pref_state.apply_scene("settings-appearance");
     let mut pref_rt = Runtime::new(pref_state, view, (1280.0, 800.0), env_light());
     pref_rt.frame(0.0);
     let pref_tree = pref_rt.accessibility_json().to_string();
-    assert!(pref_tree.contains("Only on this computer."));
+    assert!(pref_tree.contains("Startup & tray"));
+    assert!(pref_tree.contains("These settings apply to this computer."));
+    assert!(pref_tree.contains("Follows your system. Only on this computer."));
+    assert!(!pref_tree.contains("Syncs with embedded workspace settings."));
+    assert!(!pref_tree.contains("Desktop alerts"));
+    assert!(!pref_tree.contains("Send test"));
+    assert!(pref_tree.contains("Start Open Artifacts at login"));
     assert!(!pref_tree.contains('—'));
     assert_eq!(pref_rt.state.theme_preference(), ThemePreference::System);
     pref_rt.click("theme-dark");
     pref_rt.frame(1.0 / 60.0);
     assert_eq!(pref_rt.state.theme_preference(), ThemePreference::Dark);
     assert!(pref_rt.state.is_dark(false));
+    let dark_tree = pref_rt.accessibility_json().to_string();
+    assert!(dark_tree.contains("Overrides your system. Only on this computer."));
     pref_rt.click("theme-light");
     pref_rt.frame(2.0 / 60.0);
     assert_eq!(pref_rt.state.theme_preference(), ThemePreference::Light);
     assert!(!pref_rt.state.is_dark(true));
 
-    // 4. Packaging script dry-run validation.
+    // Appearance Retry error scene renders exact shipped Electron alert + Retry action.
+    let mut err_state = AppState::default_demo();
+    err_state.apply_scene("settings-appearance-error");
+    let mut err_rt = Runtime::new(err_state, view, (1280.0, 800.0), env_light());
+    err_rt.frame(0.0);
+    let err_tree = err_rt.accessibility_json().to_string();
+    assert!(err_tree.contains("Couldn’t save appearance. Your last choice is still active."));
+    assert!(err_tree.contains("Retry"));
+    assert!(!err_tree.contains('—'));
+
+    // 3. Packaging script dry-run validation.
     #[cfg(unix)]
     {
         let out_dir = std::env::temp_dir().join(format!("oa-rune-pkg-test-{}", std::process::id()));
@@ -3669,7 +3856,7 @@ fn phase3_headless_runtime_new_scenes_and_packaging_dry_run() {
                 .join("Info.plist"),
         )
         .unwrap();
-        assert!(plist.contains("com.openartifacts.desktop"));
+        assert!(plist.contains("<string>app.open-artifacts.desktop</string>"));
         assert!(plist.contains("<string>open-artifacts</string>"));
         assert!(plist.contains("<string>0.661.0</string>"));
         let _ = std::fs::remove_dir_all(&out_dir);

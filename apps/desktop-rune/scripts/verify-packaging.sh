@@ -29,10 +29,11 @@ for arch in arm64 x64; do
   [[ -f "${manifest}" ]] || { echo "error: missing bundle-manifest.json in ${app_bundle}" >&2; exit 1; }
   [[ -f "${receipt}" ]] || { echo "error: missing dry-run sha256 receipt ${receipt}" >&2; exit 1; }
 
-  grep -q "<string>com.openartifacts.desktop</string>" "${plist}"
+  grep -q "<string>app.open-artifacts.desktop</string>" "${plist}"
   grep -q "<string>open-artifacts</string>" "${plist}"
   grep -q "<string>Open Artifacts</string>" "${plist}"
   grep -q "<string>0.661.0</string>" "${plist}"
+  grep -q "\"bundleId\": \"app.open-artifacts.desktop\"" "${manifest}"
   grep -q "\"arch\": \"${arch}\"" "${manifest}"
   grep -q "\"signed\": false" "${manifest}"
 done
@@ -42,7 +43,9 @@ WIN_SCRIPT="${SCRIPT_DIR}/package-win.ps1"
 [[ -f "${WIN_SCRIPT}" ]] || { echo "error: missing ${WIN_SCRIPT}" >&2; exit 1; }
 grep -q 'app.open-artifacts.desktop' "${WIN_SCRIPT}"
 grep -q 'open-artifacts' "${WIN_SCRIPT}"
-grep -q 'Get-FileHash -Algorithm SHA256' "${WIN_SCRIPT}"
+grep -q '@=hex(2):' "${WIN_SCRIPT}"
+grep -q 'Compress-Archive -LiteralPath' "${WIN_SCRIPT}"
+grep -q 'Get-FileHash -Algorithm SHA256 -LiteralPath' "${WIN_SCRIPT}"
 
 if command -v pwsh >/dev/null 2>&1; then
   win_out="${TMP_DIR}/win-x64"

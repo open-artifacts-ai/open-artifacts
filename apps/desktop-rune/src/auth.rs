@@ -1354,6 +1354,81 @@ pub fn exchange_desktop_handoff_code(
     parse_token_exchange_response(response, normalized, allow_dev_http)
 }
 
+/// Exact native OS confirmation prompt for untrusted `open-artifacts://handoff` origins,
+/// matching shipped Electron `confirmHandoffOrigin` (`apps/desktop/src/main/electron-main.ts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffConfirmPrompt {
+    pub title: &'static str,
+    pub message: String,
+    pub detail: String,
+    pub buttons: [&'static str; 2],
+    pub default_button_index: usize,
+    pub cancel_button_index: usize,
+}
+
+/// Builds the canonical native OS confirmation prompt for an unrecognized handoff `origin`.
+/// Always presents `["Cancel", "Sign in"]` defaulting to index `0` (`Cancel`).
+pub fn build_handoff_confirm_prompt(origin: &str) -> HandoffConfirmPrompt {
+    HandoffConfirmPrompt {
+        title: "Open Artifacts",
+        message: format!("Sign in to {origin}?"),
+        detail: format!(
+            "Open Artifacts Desktop was asked to sign in to {origin} and connect this computer. Only continue if you clicked Open in Desktop from your own workspace."
+        ),
+        buttons: ["Cancel", "Sign in"],
+        default_button_index: 0,
+        cancel_button_index: 0,
+    }
+}
+
+/// Native OS dialog adapter for confirming untrusted `open-artifacts://handoff` origins.
+/// Mirrors Electron's `dialog.showMessageBox` (`confirmHandoffOrigin`), failing closed (`false`)
+/// whenever dismissed, cancelled, or running headless.
+pub trait HandoffConfirmDialog: Send + Sync {
+    fn confirm_handoff_origin(&self, origin: &str) -> bool;
+}
+
+/// Production native OS dialog adapter backed by [`rune::MessageDialog`] (`NSAlert` on macOS,
+/// `TaskDialogIndirect` / `MessageBoxW` on Windows, `zenity` / `kdialog` on Linux).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeHandoffConfirmDialog;
+
+impl NativeHandoffConfirmDialog {
+    /// Builds the exact [`rune::MessageDialog`] presented for `origin`, with `"Cancel"` as the
+    /// default button (`default_button_index() == Some(0)`).
+    pub fn build_message_dialog(origin: &str) -> rune::MessageDialog {
+        let prompt = build_handoff_confirm_prompt(origin);
+        rune::MessageDialog::info(prompt.message)
+            .title(prompt.title)
+            .detail(prompt.detail)
+            .button(rune::MessageButton::default_action(prompt.buttons[0]))
+            .button(rune::MessageButton::new(prompt.buttons[1]))
+    }
+}
+
+impl HandoffConfirmDialog for NativeHandoffConfirmDialog {
+    fn confirm_handoff_origin(&self, origin: &str) -> bool {
+        // Never spawn blocking OS alert windows during unit tests or headless CLI runs.
+        if cfg!(test) || rune::is_headless() {
+            return false;
+        }
+        let dialog = Self::build_message_dialog(origin);
+        // Fail closed: ONLY an explicit click on button 1 ("Sign in") returns `true`.
+        // Cancel (0), Escape/Dismissed, or headless/Unsupported all return `false`.
+        matches!(dialog.try_show(), rune::MessageResult::Clicked(1))
+    }
+}
+
+/// Deterministic test stub for [`HandoffConfirmDialog`].
+#[derive(Clone, Copy, Debug)]
+pub struct FixedHandoffConfirmDialog(pub bool);
+
+impl HandoffConfirmDialog for FixedHandoffConfirmDialog {
+    fn confirm_handoff_origin(&self, _origin: &str) -> bool {
+        self.0
+    }
+}
+
 /// Builds a loopback/dev HTTP client with bounded headers and zero automatic redirects.
 pub fn loopback_http_client() -> Client {
     Client::with_config(

@@ -24,7 +24,7 @@ $UrlScheme = "open-artifacts"
 $CargoBinName = "open-artifacts-desktop.exe"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $CargoToml = Get-Content -Raw -Path (Join-Path $CrateDir "Cargo.toml")
+    $CargoToml = Get-Content -Raw -LiteralPath (Join-Path $CrateDir "Cargo.toml")
     if ($CargoToml -match '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') {
         $Version = $Matches[1]
     }
@@ -71,7 +71,7 @@ New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
 $DestExe = Join-Path $StageDir $ExeName
 if ($DryRun) {
-    Set-Content -Path $DestExe -Value "Dry-run placeholder for Open Artifacts Desktop ($Version, win-$Arch)" -Encoding UTF8
+    Set-Content -LiteralPath $DestExe -Value "Dry-run placeholder for Open Artifacts Desktop ($Version, win-$Arch)" -Encoding UTF8
 } else {
     Copy-Item -LiteralPath $Binary -Destination $DestExe -Force
 }
@@ -88,9 +88,13 @@ $Manifest = [ordered]@{
     dryRun    = [bool]$DryRun
 }
 $ManifestPath = Join-Path $StageDir "bundle-manifest.json"
-($Manifest | ConvertTo-Json -Depth 4) + "`n" | Set-Content -Path $ManifestPath -Encoding UTF8
+($Manifest | ConvertTo-Json -Depth 4) + "`n" | Set-Content -LiteralPath $ManifestPath -Encoding UTF8
 
 # Per-user HKCU URL protocol registration template (requires no administrator elevation).
+# Emit REG_EXPAND_SZ (`hex(2):...`, UTF-16LE NUL-terminated) so Windows Shell expands %LOCALAPPDATA%.
+$CommandTemplate = "`"%LOCALAPPDATA%\Open Artifacts\$ExeName`" `"%1`""
+$CommandBytes = [System.Text.Encoding]::Unicode.GetBytes($CommandTemplate + "`0")
+$CommandHex = ($CommandBytes | ForEach-Object { "{0:x2}" -f $_ }) -join ","
 $ProtocolReg = @"
 Windows Registry Editor Version 5.00
 
@@ -99,15 +103,15 @@ Windows Registry Editor Version 5.00
 "URL Protocol"=""
 
 [HKEY_CURRENT_USER\Software\Classes\$UrlScheme\shell\open\command]
-@="\"%LOCALAPPDATA%\\Open Artifacts\\$ExeName\" \"%1\""
+@=hex(2):$CommandHex
 "@
-Set-Content -Path (Join-Path $StageDir "register-protocol.reg") -Value $ProtocolReg -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $StageDir "register-protocol.reg") -Value $ProtocolReg -Encoding UTF8
 
-Compress-Archive -Path $StageDir -DestinationPath $ZipPath -Force
+Compress-Archive -LiteralPath $StageDir -DestinationPath $ZipPath -Force
 
-$Hash = (Get-FileHash -Algorithm SHA256 -Path $ZipPath).Hash.ToLowerInvariant()
+$Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
 $ShaPath = "$ZipPath.sha256"
-Set-Content -Path $ShaPath -Value "$Hash  $ZipName" -Encoding ASCII
+Set-Content -LiteralPath $ShaPath -Value "$Hash  $ZipName" -Encoding ASCII
 
 if ($DryRun) {
     Write-Output "Windows dry-run package verified: $ZipPath (sha256: $Hash)"

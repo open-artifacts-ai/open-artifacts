@@ -6,13 +6,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, WindowHandle};
 
 use crate::auth::{
     AuthError, AuthHandoff, ConsumedStateRegistry, DEFAULT_AUTH_TTL_MS, DesktopHandoffLink,
-    LoopbackCancelHandle, PendingAuthSession, TokenExchangeResult, VerifiedAuthCode,
-    complete_auth_callback, create_auth_handoff, parse_desktop_handoff_link,
+    HandoffConfirmDialog, LoopbackCancelHandle, NativeHandoffConfirmDialog, PendingAuthSession,
+    TokenExchangeResult, VerifiedAuthCode, complete_auth_callback, create_auth_handoff,
+    parse_desktop_handoff_link,
 };
 use crate::bus_bridge::{
     BusDaemonStatus, BusRuntimeState, BusSupervisorMachine, LiveAgentInfo, default_bus_home,
@@ -77,7 +79,7 @@ pub enum SettingsSection {
     Instances,
     AiApps,
     SyncedFolders,
-    General,
+    StartupAndTray,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +153,8 @@ pub struct AppState {
     pub theme_override: Option<bool>,
     pub appearance: ColorScheme,
     pub theme_sync: ThemeSyncController,
+    pub start_at_login: bool,
+    pub keep_running_in_tray: bool,
 
     /// Multi-instance registry (`instances.json` v2 parity with `#4283` / `#5855`).
     pub registry: InstanceRegistryState,
@@ -212,6 +216,7 @@ pub struct AppState {
     pub onboarding_starter_copied: bool,
     pub pending_handoff: Option<PendingHandoffConfirmation>,
     pub consumed_handoff_codes: ConsumedStateRegistry,
+    pub handoff_confirm_dialog: Arc<dyn HandoffConfirmDialog>,
 
     /// Last deep link / diagnostic notice shown only in debug scene / logs.
     pub last_deep_link: Option<String>,
@@ -437,6 +442,8 @@ impl AppState {
             theme_override: None,
             appearance: ColorScheme::System,
             theme_sync: ThemeSyncController::default(),
+            start_at_login: true,
+            keep_running_in_tray: true,
             registry,
             registry_store: None,
             tab_managers,
@@ -482,6 +489,7 @@ impl AppState {
             onboarding_starter_copied: false,
             pending_handoff: None,
             consumed_handoff_codes: ConsumedStateRegistry::new(),
+            handoff_confirm_dialog: Arc::new(NativeHandoffConfirmDialog),
             last_deep_link: None,
             status_line: "Ready".into(),
             show_diagnostics: false,
@@ -534,7 +542,9 @@ impl AppState {
         match request {
             WorkspaceBridgeRequest::Theme { preference } => {
                 let next: ThemePreference = preference.into();
-                self.theme_sync.apply_from_workspace_bridge(next);
+                // Strict write-first parity with `set_theme_preference_from_ui`: if persistence
+                // fails, keep the previous preference active and roll back cleanly.
+                self.theme_sync.apply_from_workspace_bridge(next)?;
                 self.appearance = next.to_color_scheme();
                 self.theme_override = match next {
                     ThemePreference::System => None,
@@ -1181,13 +1191,29 @@ impl AppState {
         }
     }
 
+    /// Dispatches the first valid `open-artifacts://` deep link found in process launch `args`
+    /// (covering cold-start OS protocol activation on Linux, macOS, and Windows).
+    pub fn dispatch_launch_deep_link<I, S>(&mut self, args: I) -> bool
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let Some(url) =
+            crate::single_instance::extract_deep_link_from_args(args, self.allow_dev_http)
+        else {
+            return false;
+        };
+        self.handle_deep_link(&url)
+    }
+
     pub fn handle_deep_link(&mut self, raw_url: &str) -> bool {
         let Some(parsed) =
             parse_open_artifacts_deep_link_with_options(raw_url, self.allow_dev_http)
         else {
             return false;
         };
-        self.last_deep_link = Some(raw_url.to_owned());
+        // Never retain raw single-use `code=` / `token=` / `state=` secrets in diagnostics.
+        self.last_deep_link = Some(redact_deep_link_for_diagnostics(raw_url));
         match parsed {
             DeepLinkTarget::Artifact { id } => {
                 if let Some(inst) = self.active_instance().cloned() {
@@ -1205,8 +1231,22 @@ impl AppState {
                 self.complete_auth_deep_link(&raw_url, now_millis()).is_ok()
             }
             DeepLinkTarget::Handoff(link) => match self.handle_onboarding_handoff(link) {
-                HandoffOutcome::OpenedExistingWorkspace
-                | HandoffOutcome::AwaitingOriginConfirmation { .. } => true,
+                HandoffOutcome::OpenedExistingWorkspace => true,
+                HandoffOutcome::AwaitingOriginConfirmation { origin } => {
+                    let dialog = Arc::clone(&self.handoff_confirm_dialog);
+                    if dialog.confirm_handoff_origin(&origin) {
+                        match self.confirm_pending_handoff() {
+                            Ok(verified_link) => {
+                                crate::desktop::spawn_handoff_redemption(self, verified_link);
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    } else {
+                        self.reject_pending_handoff();
+                        false
+                    }
+                }
                 HandoffOutcome::ReadyToRedeem(verified_link) => {
                     crate::desktop::spawn_handoff_redemption(self, verified_link);
                     true
@@ -1716,28 +1756,32 @@ impl AppState {
                 self.onboarding_origin = Some("https://hq.open-artifacts.app".into());
                 self.onboarding_step = OnboardingStep::ConnectAiApps;
                 self.onboarding_starter_copied = false;
+                // Fresh Desktop first-run state (#5851): detected AI apps start in "Found" state.
+                self.registry.connector_grants.clear();
                 self.screen = DesktopScreen::Onboarding;
             }
-            "handoff-confirm" => {
+            "onboarding-step-2" => {
                 self.theme_override = Some(false);
                 self.dismiss_all_overlays();
-                self.screen = DesktopScreen::SignIn;
-                self.signin_input
-                    .replace_text("acme-team.open-artifacts.app");
-                self.pending_handoff = Some(PendingHandoffConfirmation {
-                    link: DesktopHandoffLink {
-                        origin: "https://acme-team.open-artifacts.app".into(),
-                        code: "a".repeat(43),
-                    },
-                    trusted: false,
-                });
+                self.onboarding_origin = Some("https://hq.open-artifacts.app".into());
+                self.onboarding_step = OnboardingStep::ImportMemories;
+                self.onboarding_starter_copied = false;
+                self.screen = DesktopScreen::Onboarding;
+            }
+            "onboarding-step-3" => {
+                self.theme_override = Some(false);
+                self.dismiss_all_overlays();
+                self.onboarding_origin = Some("https://hq.open-artifacts.app".into());
+                self.onboarding_step = OnboardingStep::FirstPage;
+                self.onboarding_starter_copied = false;
+                self.screen = DesktopScreen::Onboarding;
             }
             "settings-appearance" => {
                 self.theme_override = Some(false);
                 self.theme_sync = ThemeSyncController::in_memory(ThemePreference::System);
                 self.appearance = ColorScheme::System;
                 self.screen = DesktopScreen::Settings;
-                self.settings_section = SettingsSection::General;
+                self.settings_section = SettingsSection::StartupAndTray;
                 self.dismiss_all_overlays();
             }
             "settings-appearance-dark" => {
@@ -1745,7 +1789,17 @@ impl AppState {
                 self.theme_sync = ThemeSyncController::in_memory(ThemePreference::Dark);
                 self.appearance = ColorScheme::Dark;
                 self.screen = DesktopScreen::Settings;
-                self.settings_section = SettingsSection::General;
+                self.settings_section = SettingsSection::StartupAndTray;
+                self.dismiss_all_overlays();
+            }
+            "settings-appearance-error" => {
+                self.theme_override = Some(false);
+                let mut sync = ThemeSyncController::in_memory(ThemePreference::System);
+                sync.set_save_error_for_scene(ThemePreference::Dark);
+                self.theme_sync = sync;
+                self.appearance = ColorScheme::System;
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::StartupAndTray;
                 self.dismiss_all_overlays();
             }
             "tray" => {
@@ -1789,6 +1843,26 @@ pub enum DeepLinkTarget {
     AuthCallback { raw_url: String, state: String },
     Handoff(DesktopHandoffLink),
     Settings,
+}
+
+/// Redacts all query parameter values (and strips fragments) from an `open-artifacts://` deep
+/// link before storing it in diagnostic state, ensuring single-use handoff codes, OAuth codes,
+/// state tokens, and secrets are never retained in `AppState::last_deep_link`.
+pub fn redact_deep_link_for_diagnostics(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Ok(mut parsed) = url::Url::parse(trimmed) else {
+        return format!("{DEEP_LINK_SCHEME}://<invalid>");
+    };
+    parsed.set_fragment(None);
+    let keys: Vec<String> = parsed.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    if !keys.is_empty() {
+        let mut qp = parsed.query_pairs_mut();
+        qp.clear();
+        for key in keys {
+            qp.append_pair(&key, "<redacted>");
+        }
+    }
+    parsed.to_string()
 }
 
 pub fn parse_open_artifacts_deep_link(raw: &str) -> Option<DeepLinkTarget> {

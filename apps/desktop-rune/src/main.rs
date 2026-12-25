@@ -47,12 +47,16 @@ const SCENES: &[SceneEntry] = &[
     ("onboarding-handoff", |s| {
         s.apply_scene("onboarding-handoff")
     }),
-    ("handoff-confirm", |s| s.apply_scene("handoff-confirm")),
+    ("onboarding-step-2", |s| s.apply_scene("onboarding-step-2")),
+    ("onboarding-step-3", |s| s.apply_scene("onboarding-step-3")),
     ("settings-appearance", |s| {
         s.apply_scene("settings-appearance")
     }),
     ("settings-appearance-dark", |s| {
         s.apply_scene("settings-appearance-dark")
+    }),
+    ("settings-appearance-error", |s| {
+        s.apply_scene("settings-appearance-error")
     }),
     ("tray", |s| s.apply_scene("tray")),
     ("tab-failed", |s| s.apply_scene("tab-failed")),
@@ -66,12 +70,13 @@ fn main() {
     let headless = rune::is_headless();
     rune::set_app_id(APP_ID);
     rune::url_schemes([DEEP_LINK_SCHEME]);
+    let launch_deep_link = extract_deep_link_from_args(std::env::args(), false);
 
     if !headless {
         rune::prewarm_gpu();
         if !rune::single_instance(APP_ID) {
             if let Some(ipc_dir) = default_single_instance_dir() {
-                let message = match extract_deep_link_from_args(std::env::args(), false) {
+                let message = match launch_deep_link {
                     Some(url) => SingleInstanceMessage::OpenDeepLink(url),
                     None => SingleInstanceMessage::Activate,
                 };
@@ -131,6 +136,7 @@ fn main() {
     let ready_handle = app_handle.clone();
     let ready_tray = Arc::clone(&tray_slot);
     let ready_ipc = Arc::clone(&ipc_slot);
+    let ready_launch_url = Arc::new(Mutex::new(launch_deep_link));
 
     app.init(move || {
         let mut s = AppState::default_demo();
@@ -150,8 +156,15 @@ fn main() {
             );
             *ready_ipc.lock().unwrap_or_else(|e| e.into_inner()) =
                 desktop::start_single_instance_ipc(ready_handle.clone(), false);
-            ready_handle.update(|s: &mut AppState, _| {
+            let cold_launch_url = ready_launch_url
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            ready_handle.update(move |s: &mut AppState, _| {
                 desktop::spawn_bus_probe(s);
+                if let Some(url) = cold_launch_url {
+                    let _ = s.handle_deep_link(&url);
+                }
             });
         }
     })

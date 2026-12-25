@@ -1,12 +1,15 @@
-//! Multi-instance UI surfaces ported from DoR `rJwehZ6LbdAZFoKF` (#4283 / #5855):
+//! Multi-instance UI surfaces ported from DoR `rJwehZ6LbdAZFoKF` (#4283 / #5855) and
+//! Appearance (`Startup & tray`) DoR `ptkRGfquFipTixGP` (#4657 / #5888):
 //! - `InstanceSwitcherPopover`: anchored dropdown with full hostnames, current check,
 //!   open-in-new-window trigger, `Add instance`, and `Manage instances`.
 //! - `SettingsView`: `Instances`, `AI apps` (per-instance access grants), `Synced folders`
-//!   (`<host> / <displayName>`), and `General` (appearance theme toggle + native notifications).
+//!   (`<host> / <displayName>`), and `Startup & tray` (Appearance picker, login & tray toggles).
 //! - `InstanceDialog`: `Add instance`, `Manage`, `Sign out`, `Remove` (pending-changes guard!),
 //!   and `AI app instance access` checkboxes.
 
-use rune::{Align, Color, El, ScrollSpec, Side, Tx, col, el, row, spacer, text, text_input};
+use rune::{
+    Align, Color, El, Icon, ScrollSpec, Side, Tx, col, el, icon, row, spacer, text, text_input,
+};
 
 use crate::instances::{InstanceConnectionStatus, InstanceRecord};
 use crate::state::{AppState, DesktopScreen, InstanceDialogMode, SettingsSection};
@@ -224,7 +227,11 @@ pub fn settings_view(s: &AppState, t: &StudioTheme) -> El {
             "Synced folders",
             "nav-settings-folders",
         ),
-        (SettingsSection::General, "General", "nav-settings-general"),
+        (
+            SettingsSection::StartupAndTray,
+            "Startup & tray",
+            "nav-settings-startup",
+        ),
     ];
 
     let mut nav = col()
@@ -287,7 +294,7 @@ pub fn settings_view(s: &AppState, t: &StudioTheme) -> El {
         SettingsSection::Instances => settings_instances_section(s, t),
         SettingsSection::AiApps => settings_ai_apps_section(s, t),
         SettingsSection::SyncedFolders => settings_folders_section(s, t),
-        SettingsSection::General => settings_general_section(s, t),
+        SettingsSection::StartupAndTray => settings_startup_section(s, t),
     };
 
     row()
@@ -588,155 +595,266 @@ fn settings_folders_section(s: &AppState, t: &StudioTheme) -> El {
     section.child(card)
 }
 
-fn settings_general_section(s: &AppState, t: &StudioTheme) -> El {
+static ICON_APPEARANCE_SYSTEM: Icon = Icon {
+    name: "oa-appearance-system",
+    view: 24.0,
+    body: r#"<rect x="3" y="4" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 17v4M8 21h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+static ICON_APPEARANCE_LIGHT: Icon = Icon {
+    name: "oa-appearance-light",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41m12.73-12.73-1.41 1.41" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+static ICON_APPEARANCE_DARK: Icon = Icon {
+    name: "oa-appearance-dark",
+    view: 24.0,
+    body: r#"<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn appearance_icon(choice: ThemePreference, color: Color) -> El {
+    let glyph = match choice {
+        ThemePreference::System => &ICON_APPEARANCE_SYSTEM,
+        ThemePreference::Light => &ICON_APPEARANCE_LIGHT,
+        ThemePreference::Dark => &ICON_APPEARANCE_DARK,
+    };
+    icon(glyph, 14.0).color(color).a11y_hidden()
+}
+
+/// 28x16 pill switch ported from `.dsetup .switch` (`connector-setup.css:126-156`).
+fn studio_switch(
+    key: &'static str,
+    label: &'static str,
+    checked: bool,
+    t: &StudioTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let mut track = row()
+        .key(key)
+        .role("switch")
+        .label(label)
+        .checked(checked)
+        .focusable(true)
+        .size(28.0, 16.0)
+        .px(2.0)
+        .items_center()
+        .radius(999.0)
+        .fill(if checked { t.text } else { t.surface })
+        .border(1.0, if checked { t.text } else { t.border_strong })
+        .on_press(on_press);
+    if checked {
+        track = track.child(spacer());
+    }
+    track.child(
+        el().size(10.0, 10.0)
+            .radius(5.0)
+            .fill(if checked { t.surface } else { t.text_muted })
+            .a11y_hidden(),
+    )
+}
+
+/// `Startup & tray` section ported 1:1 from shipped Electron `SettingsView.tsx:631-725`
+/// and `settings.css:267-324` (`#4657` / `#5888`, DoR `ptkRGfquFipTixGP`).
+fn settings_startup_section(s: &AppState, t: &StudioTheme) -> El {
     let active_pref = s.theme_preference();
+    let appearance_sub = if active_pref == ThemePreference::System {
+        "Follows your system. Only on this computer."
+    } else {
+        "Overrides your system. Only on this computer."
+    };
+
     let mut appearance_picker = row()
         .key("appearance-segmented-picker")
         .role("radiogroup")
         .label("Appearance")
         .padding(3.0)
-        .gap(3.0)
-        .radius(RADIUS_MD)
+        .gap(2.0)
+        .radius(9.0)
         .fill(t.sunken)
         .border(1.0, t.divider);
 
     for choice in ThemePreference::ALL {
         let selected = active_pref == choice;
         let btn_key = format!("theme-{}", choice.as_str());
-        appearance_picker = appearance_picker.child(
-            row()
-                .key(btn_key)
-                .role("radio")
-                .label(choice.label())
-                .checked(selected)
-                .focusable(true)
-                .h(26.0)
-                .px(11.0)
-                .center()
-                .radius(RADIUS_MD)
-                .fill(if selected {
-                    t.surface
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if selected {
-                        t.border
+        let fg = if selected { t.text } else { t.text_2 };
+        let mut option = row()
+            .key(btn_key)
+            .role("radio")
+            .label(choice.label())
+            .checked(selected)
+            .focusable(true)
+            .h(30.0)
+            .px(10.0)
+            .gap(5.0)
+            .center()
+            .radius(RADIUS_MD)
+            .fill(if selected {
+                t.surface
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(if selected { t.surface } else { t.surface_2 })
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                let _ = s.set_theme_preference_from_ui(choice, Some(tx));
+            })
+            .child(appearance_icon(choice, fg))
+            .child(
+                text(choice.label())
+                    .font(if selected {
+                        fonts::SM_SEMI
                     } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .hover(if selected { t.surface } else { t.surface_2 })
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    let _ = s.set_theme_preference_from_ui(choice, Some(tx));
-                })
-                .child(
-                    text(choice.label())
-                        .font(if selected {
-                            fonts::XS_SEMI
-                        } else {
-                            fonts::XS_MEDIUM
-                        })
-                        .color(if selected { t.text } else { t.text_2 }),
-                ),
-        );
+                        fonts::SM_MEDIUM
+                    })
+                    .color(fg)
+                    .a11y_hidden(),
+            );
+        if selected {
+            option = option.shadow(1.0, 3.0, Color::BLACK.alpha(0.14));
+        }
+        appearance_picker = appearance_picker.child(option);
     }
 
-    let mut card = col()
-        .w_full()
-        .radius(9.0)
-        .fill(t.surface)
-        .border(1.0, t.divider)
-        .padding(16.0)
-        .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(text("Appearance").font(fonts::SM_SEMI).color(t.text))
-                        .child(
-                            text("Only on this computer. Syncs with embedded workspace settings.")
-                                .font(fonts::XS)
-                                .color(t.text_muted),
-                        ),
-                )
-                .child(appearance_picker),
-        );
+    let mut appearance_chunk = col().w_full().px(15.0).py(13.0).gap(10.0).child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(12.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("Appearance").font(fonts::SM_SEMI).color(t.text))
+                    .child(text(appearance_sub).font(fonts::XS).color(t.text_2).wrap()),
+            )
+            .child(appearance_picker),
+    );
 
     if let Some(err) = s.theme_sync.save_error() {
         let retry_pref = s
             .theme_sync
             .failed_preference()
             .unwrap_or(ThemePreference::System);
-        card = card.child(
+        appearance_chunk = appearance_chunk.child(
             row()
                 .key("appearance-save-error")
                 .role("alert")
                 .w_full()
-                .px(10.0)
-                .py(8.0)
-                .gap(8.0)
+                .gap(10.0)
                 .items_center()
-                .radius(RADIUS_MD)
-                .fill(t.danger_soft)
+                .child(text(err).font(fonts::SM).color(t.danger).grow(1.0).wrap())
                 .child(
-                    text(err)
-                        .font(fonts::XS_MEDIUM)
-                        .color(t.danger)
-                        .grow(1.0)
-                        .wrap(),
-                )
-                .child(studio_button(
-                    "appearance-retry",
-                    "Retry",
-                    ButtonVariant::Default,
-                    false,
-                    t,
-                    move |s, tx| {
-                        let _ = s.set_theme_preference_from_ui(retry_pref, Some(tx));
-                    },
-                )),
+                    row()
+                        .key("appearance-retry")
+                        .role("button")
+                        .label("Retry")
+                        .focusable(true)
+                        .px(5.0)
+                        .py(4.0)
+                        .radius(RADIUS_MD)
+                        .hover(t.surface_2)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            let _ = s.set_theme_preference_from_ui(retry_pref, Some(tx));
+                        })
+                        .child(
+                            text("Retry")
+                                .font(fonts::SM_SEMI)
+                                .color(t.accent_fg)
+                                .a11y_hidden(),
+                        ),
+                ),
         );
     }
 
-    card = card
+    let tray_row_title = if cfg!(target_os = "macos") {
+        "Keep running in the menu bar"
+    } else {
+        "Keep running in the system tray"
+    };
+
+    let card = col()
+        .w_full()
+        .radius(RADIUS_LG)
+        .fill(t.surface)
+        .border(1.0, t.divider)
+        .child(appearance_chunk)
         .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
         .child(
             row()
                 .w_full()
+                .px(15.0)
+                .py(13.0)
+                .gap(12.0)
                 .items_center()
                 .child(
                     col()
                         .grow(1.0)
+                        .min_w(0.0)
                         .gap(2.0)
-                        .child(text("Desktop alerts").font(fonts::SM_SEMI).color(t.text))
                         .child(
-                            text("Show system notifications for pending asks and sync updates.")
+                            text("Start Open Artifacts at login")
+                                .font(fonts::SM_SEMI)
+                                .color(t.text),
+                        )
+                        .child(
+                            text("Keep local folder sync and AI connections ready.")
                                 .font(fonts::XS)
-                                .color(t.text_muted),
+                                .color(t.text_2),
                         ),
                 )
-                .child(studio_button(
-                    "btn-test-notification",
-                    "Send test",
-                    ButtonVariant::Default,
-                    false,
+                .child(studio_switch(
+                    "switch-start-at-login",
+                    "Start at login",
+                    s.start_at_login,
                     t,
-                    |s, _| crate::desktop::post_test_notification(s),
+                    |s, _| {
+                        s.start_at_login = !s.start_at_login;
+                    },
+                )),
+        )
+        .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
+        .child(
+            row()
+                .w_full()
+                .px(15.0)
+                .py(13.0)
+                .gap(12.0)
+                .items_center()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text(tray_row_title).font(fonts::SM_SEMI).color(t.text))
+                        .child(
+                            text("Keep syncing when you close the window.")
+                                .font(fonts::XS)
+                                .color(t.text_2),
+                        ),
+                )
+                .child(studio_switch(
+                    "switch-keep-running-tray",
+                    "Keep running",
+                    s.keep_running_in_tray,
+                    t,
+                    |s, _| {
+                        s.keep_running_in_tray = !s.keep_running_in_tray;
+                    },
                 )),
         );
 
     col()
-        .key("settings-general-section")
+        .key("settings-startup-section")
         .w_full()
-        .gap(12.0)
-        .child(text("General").font(fonts::XL_SEMI).color(t.text))
+        .gap(6.0)
+        .child(text("Startup & tray").font(fonts::LG_SEMI).color(t.text))
+        .child(
+            text("These settings apply to this computer.")
+                .font(fonts::XS)
+                .color(t.text_2)
+                .mb(6.0),
+        )
         .child(card)
 }
 

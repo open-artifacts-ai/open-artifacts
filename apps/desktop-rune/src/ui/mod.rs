@@ -18,13 +18,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     if !is_secondary {
         match s.screen {
-            DesktopScreen::SignIn => {
-                let mut base = overlays::signin_screen(s, &t);
-                if let Some(pending) = &s.pending_handoff {
-                    base = base.child(overlays::handoff_confirm_modal(pending, &t));
-                }
-                return base;
-            }
+            DesktopScreen::SignIn => return overlays::signin_screen(s, &t),
             DesktopScreen::Onboarding => return overlays::onboarding_screen(s, &t),
             DesktopScreen::TrayPreview => return overlays::tray_popover_screen(s, &t),
             DesktopScreen::Workspace | DesktopScreen::Settings => {}
