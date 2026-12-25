@@ -195,7 +195,7 @@ export function mountTokens(app: AppType): void {
       c.env.DB.prepare(
         `insert into tokens (id, user_id, label, token_hash, created_at, scope, scopes, bus_recipient, expires_at)
        select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-       where (select count(*) from tokens where user_id = ?2 and revoked_at is null)
+       where (select count(*) from tokens where user_id = ?2 and revoked_at is null and (expires_at is null or expires_at > ?5))
          + ${LIVE_STREAM_KEYS_SQL} < ?10
          and exists (select 1 from users where id = ?2 and status = 'active')`,
       ).bind(

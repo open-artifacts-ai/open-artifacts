@@ -251,7 +251,7 @@ export async function stillReadable(
     const [fresh, tok] = await Promise.all([
       getUser(env, was.user.id),
       env.DB.prepare(
-        "select 1 as ok from tokens where id = ?1 and user_id = ?2 and revoked_at is null and scope <> 'stream'",
+        "select 1 as ok from tokens where id = ?1 and user_id = ?2 and revoked_at is null and scope <> 'stream' and (expires_at is null or expires_at > cast(unixepoch('subsec') * 1000 as integer))",
       )
         .bind(credential.tokenId, was.user.id)
         .first<{ ok: number }>(),
@@ -259,7 +259,7 @@ export async function stillReadable(
     if (!fresh || !tok || capOfCaller(callerOf(fresh)) === "restricted")
       throw unauthorized();
     who = callerFromFresh(was, fresh);
-    guard = sql`exists (select 1 from tokens tok where tok.id = ${credential.tokenId} and tok.user_id = ${was.user.id} and tok.revoked_at is null and tok.scope <> 'stream')
+    guard = sql`exists (select 1 from tokens tok where tok.id = ${credential.tokenId} and tok.user_id = ${was.user.id} and tok.revoked_at is null and tok.scope <> 'stream' and (tok.expires_at is null or tok.expires_at > cast(unixepoch('subsec') * 1000 as integer)))
       and exists (select 1 from users ur where ur.id = ${was.user.id} and ur.status = 'active' and not (ur.restricted_manual <> 0 or ur.restricted_sync <> 0))`;
   } else if (credential?.kind === "rest_session") {
     const [row, revoked] = await Promise.all([

@@ -181,7 +181,22 @@ async function mcpWithPatUnguarded(
     kind: "pat" as const,
     tokenId: pat.tokenId,
     scope: pat.scope,
+    scopes: pat.scopes,
   };
+  // #5782: refuse /memory/mcp outright for scoped PATs that grant neither
+  // memory:read nor memory:write (blocks initialize/server/discover leaks).
+  if (
+    endpoint === MEMORY_MCP_PATH &&
+    pat.scopes !== null &&
+    !pat.scopes.includes("memory:read") &&
+    !pat.scopes.includes("memory:write")
+  ) {
+    return errorJson(
+      403,
+      "insufficient_scope",
+      "This token does not have permission for shared memory",
+    );
+  }
   // #5782: refuse any non-allowlisted tools/call on a fine-grained scoped PAT
   // with HTTP 403 insufficient_scope (enforced unconditionally).
   // #3997: refuse any non-allowlisted tools/call on a read-only PAT with HTTP
@@ -238,7 +253,10 @@ async function mcpWithPatUnguarded(
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
   let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
-  if (endpoint === MEMORY_MCP_PATH) {
+  if (
+    endpoint === MEMORY_MCP_PATH &&
+    (pat.scopes === null || pat.scopes.includes("memory:read"))
+  ) {
     try {
       alwaysOn = await loadPerUserAlwaysOn(
         env,

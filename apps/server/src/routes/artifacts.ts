@@ -47,6 +47,7 @@ import {
   interactiveSession,
   requireUser,
 } from "../auth/authz.js";
+import { scopedPatArtifactWriteError } from "../auth/pat-scopes.js";
 import { isGuestRole, isPubliclyServable } from "../auth/policy.js";
 import { mw } from "../auth/route-policy.js";
 import { readSession, sessionCookieName } from "../auth/session.js";
@@ -465,6 +466,12 @@ export function mountArtifacts(app: AppType): void {
     const p = ArtifactPatchSchema.safeParse(raw);
     if (!p.success)
       throw new ApiError("bad_request", "Invalid request body", p.error.issues);
+    const scopeErr = scopedPatArtifactWriteError(
+      c.var.tokenScopes,
+      p.data,
+      "update",
+    );
+    if (scopeErr) throw new ApiError("insufficient_scope", scopeErr);
     // #4363: `attachmentOnly: false` promotes an attachment into the Library.
     const { attachmentOnly, ...rest } = p.data;
     if (attachmentOnly !== undefined) await promote(c.env, callerOf(user), id);
@@ -1091,6 +1098,12 @@ export function mountArtifacts(app: AppType): void {
   app.post(R.artifacts, async (c) => {
     const user = requireUser(c);
     const input = await publishInput(c);
+    const scopeErr = scopedPatArtifactWriteError(
+      c.var.tokenScopes,
+      input,
+      "create",
+    );
+    if (scopeErr) throw new ApiError("insufficient_scope", scopeErr);
     return c.json(
       await publish(c.env, user, input, agentOf(c), execCtx(c), "create", {
         viewerAgent: await restViewerAgent(c),
@@ -1104,6 +1117,12 @@ export function mountArtifacts(app: AppType): void {
     const id = c.req.param("id");
     if (!isId(id)) throw new ApiError("not_found", "Not found");
     const input = await publishInput(c, id);
+    const scopeErr = scopedPatArtifactWriteError(
+      c.var.tokenScopes,
+      input,
+      "update",
+    );
+    if (scopeErr) throw new ApiError("insufficient_scope", scopeErr);
     return c.json(
       await publish(c.env, user, input, agentOf(c), execCtx(c), "version", {
         viewerAgent: await restViewerAgent(c),

@@ -26,7 +26,6 @@ const ARTIFACTS_WRITE_ROUTES: ReadonlySet<string> = new Set([
   `PATCH ${ARTS}`,
   `DELETE ${ARTS}`,
   `POST ${ARTS}/undelete`,
-  `POST ${ARTS}/move`,
   `POST ${ARTS}/folder`,
   `POST ${ARTS}/versions`,
   `POST ${ARTS}/versions/:v/restore`,
@@ -233,4 +232,37 @@ export function canPatSendTo(
   if (!pat.scopes?.includes("bus:send")) return false;
   if (!pat.busRecipient) return true;
   return pat.busRecipient.toLowerCase() === recipient.trim().toLowerCase();
+}
+
+/**
+ * #5782: refuses visibility, capability, and sharing-adjacent mutations on
+ * scoped PATs (which only hold narrow write scopes, never share/visibility).
+ * Returns an error message when disallowed, else null.
+ */
+export function scopedPatArtifactWriteError(
+  tokenScopes: readonly PatScope[] | null | undefined,
+  input: {
+    visibility?: string;
+    capabilities?: unknown;
+    dataWriters?: unknown;
+    allowAnonymousWrites?: unknown;
+  },
+  mode: "create" | "update",
+): string | null {
+  if (tokenScopes == null) return null;
+  if (
+    input.capabilities !== undefined ||
+    input.dataWriters !== undefined ||
+    input.allowAnonymousWrites !== undefined
+  ) {
+    return "This token does not have permission to change artifact capabilities or data writers";
+  }
+  if (mode === "create") {
+    if (input.visibility !== undefined && input.visibility !== "private") {
+      return "This token can only create private pages";
+    }
+  } else if (input.visibility !== undefined) {
+    return "This token does not have permission to change artifact visibility";
+  }
+  return null;
 }

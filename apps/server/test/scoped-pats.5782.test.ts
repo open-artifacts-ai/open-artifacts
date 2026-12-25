@@ -560,4 +560,364 @@ describe("scoped PAT runtime enforcement (#5782)", () => {
       ).status,
     ).toBe(201);
   });
+
+  it("R2 #1: blocks /memory/mcp initialize for PATs without memory scopes and hides L0 instructions for memory:write-only", async () => {
+    const busPat = await mintScoped("Bus no memory", ["bus:send"]);
+    const artPat = await mintScoped("Art no memory", ["artifacts:read"]);
+    const writeOnlyMem = await mintScoped("Only mem write", ["memory:write"]);
+    const readMem = await mintScoped("Mem read", ["memory:read"]);
+
+    // Seed an L0 always-on memory note via a legacy full PAT on /memory/mcp.
+    const fullRes = await api(
+      app,
+      R.tokens,
+      owner.cookie,
+      { method: "POST", body: { label: "Legacy mem seed" } },
+      ENV_ON,
+    );
+    const full = TokenCreatedSchema.parse(await fullRes.json());
+    const seedRes = await mcpPost(
+      full.token,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "save_memory",
+          arguments: {
+            title: "R2 Secret Rule",
+            summary: "ULTRA_SECRET_L0_MARKER_5782",
+            body: "ULTRA_SECRET_L0_MARKER_5782",
+          },
+        },
+      },
+      "/memory/mcp",
+    );
+    expect(seedRes.status).toBe(200);
+    const seedJson = await readMcpJson(seedRes);
+    expect((seedJson.result as { isError?: boolean }).isError).toBeFalsy();
+    const seededId =
+      (seedJson.result as { structuredContent?: { id?: string } })
+        .structuredContent?.id ?? "";
+    expect(seededId).toBeTruthy();
+    // Promote the seeded note to confirmed always-on L0 in memory_meta.
+    // (POST /memory-always-on opens an Ask confirmation card rather than flipping directly.)
+    await env.DB.prepare(
+      "update memory_meta set always_on = 1, always_on_version = (select current_version from artifacts where id = ?1), always_on_title = (select title from artifacts where id = ?1), always_on_chars = 45 where artifact_id = ?1",
+    )
+      .bind(seededId)
+      .run();
+
+    // Non-memory scoped PATs get 403 insufficient_scope on initialize.
+    for (const tok of [busPat.token, artPat.token]) {
+      const initRes = await mcpPost(
+        tok,
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "test", version: "1.0" },
+          },
+        },
+        "/memory/mcp",
+      );
+      expect(initRes.status).toBe(403);
+      expect(
+        ((await initRes.json()) as { error: { code: string } }).error.code,
+      ).toBe("insufficient_scope");
+    }
+
+    // memory:write-only PAT can initialize, but receives NO L0 always-on rules.
+    const writeInit = await mcpPost(
+      writeOnlyMem.token,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "test", version: "1.0" },
+        },
+      },
+      "/memory/mcp",
+    );
+    expect(writeInit.status).toBe(200);
+    const writeInitJson = await readMcpJson(writeInit);
+    expect(
+      (writeInitJson.result as { instructions?: string }).instructions ?? "",
+    ).not.toContain("ULTRA_SECRET_L0_MARKER_5782");
+
+    // memory:read PAT DOES receive the L0 always-on rule.
+    const readInit = await mcpPost(
+      readMem.token,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "test", version: "1.0" },
+        },
+      },
+      "/memory/mcp",
+    );
+    expect(readInit.status).toBe(200);
+    const readInitJson = await readMcpJson(readInit);
+    expect(
+      (readInitJson.result as { instructions?: string }).instructions ?? "",
+    ).toContain("R2 Secret Rule");
+  });
+
+  it("R2 #2: prevents memory:read-only PAT on main /mcp from reading private workspace artifacts", async () => {
+    const memOnly = await mintScoped("Mem read only", ["memory:read"]);
+    const memAndArt = await mintScoped("Mem and art read", [
+      "memory:read",
+      "artifacts:read",
+    ]);
+
+    const readDenied = await mcpPost(memOnly.token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "memory_read",
+        arguments: { kind: "artifact", id: artifactId },
+      },
+    });
+    const readDeniedJson = await readMcpJson(readDenied);
+    const deniedResult = readDeniedJson.result as { isError?: boolean };
+    expect(deniedResult.isError).toBe(true);
+
+    const searchRes = await mcpPost(memOnly.token, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "memory_search",
+        arguments: { query: "hello scoped world" },
+      },
+    });
+    const searchJson = await readMcpJson(searchRes);
+    const searchText = JSON.stringify(searchJson);
+    expect(searchText).not.toContain(artifactId);
+
+    const allowedRead = await mcpPost(memAndArt.token, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "memory_read",
+        arguments: { kind: "artifact", id: artifactId },
+      },
+    });
+    const allowedJson = await readMcpJson(allowedRead);
+    expect((allowedJson.result as { isError?: boolean }).isError).toBeFalsy();
+    expect(JSON.stringify(allowedJson)).toContain("hello scoped world");
+  });
+
+  it("R2 #3: allows memory:write scoped PAT to save/forget memory and enforces mid-flight expires_at", async () => {
+    const memWrite = await mintScoped("Mem writer", ["memory:write"], {
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const memRead = await mintScoped("Mem reader", ["memory:read"]);
+
+    // memory:read cannot save_memory (403 insufficient_scope).
+    const readSave = await mcpPost(
+      memRead.token,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "save_memory",
+          arguments: {
+            key: "r2-blocked-key",
+            title: "Blocked",
+            content: "nope",
+          },
+        },
+      },
+      "/memory/mcp",
+    );
+    expect(readSave.status).toBe(403);
+
+    // memory:write CAN save_memory and forget_memory end-to-end!
+    const saveRes = await mcpPost(
+      memWrite.token,
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "save_memory",
+          arguments: {
+            title: "Deployment cadence",
+            summary: "saved via scoped memory:write",
+            body: "saved via scoped memory:write",
+            confirmNew: true,
+          },
+        },
+      },
+      "/memory/mcp",
+    );
+    expect(saveRes.status).toBe(200);
+    const saveJson = await readMcpJson(saveRes);
+    expect(
+      (saveJson.result as { isError?: boolean }).isError,
+      JSON.stringify(saveJson),
+    ).toBeFalsy();
+    const savedId =
+      (saveJson.result as { structuredContent?: { id?: string } })
+        .structuredContent?.id ?? "";
+    expect(savedId).toBeTruthy();
+
+    const forgetRes = await mcpPost(
+      memWrite.token,
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "forget_memory",
+          arguments: { id: savedId, expectedVersion: 1 },
+        },
+      },
+      "/memory/mcp",
+    );
+    expect(forgetRes.status).toBe(200);
+    const forgetJson = await readMcpJson(forgetRes);
+    expect((forgetJson.result as { isError?: boolean }).isError).toBeFalsy();
+
+    // Mid-flight expiry check in memory-auth.ts SQL guard & verifyMemoryCredential.
+    const { memoryReadCredentialGuardSql, verifyMemoryWriteCredential } =
+      await import("../src/mcp/memory-auth.js");
+    const patCred = {
+      kind: "pat" as const,
+      tokenId: memWrite.id,
+      scope: "read" as const,
+      scopes: ["memory:write"] as const,
+    };
+    const guard = memoryReadCredentialGuardSql(ENV_ON, owner.userId, patCred);
+    expect(guard.sql).toContain("expires_at");
+    await env.DB.prepare("update tokens set expires_at = ? where id = ?")
+      .bind(Date.now() - 1000, memWrite.id)
+      .run();
+    await expect(
+      verifyMemoryWriteCredential(ENV_ON, owner.userId, patCred),
+    ).rejects.toThrow(/revoked or expired/i);
+  });
+
+  it("R2 #4: blocks artifacts:write from changing visibility, capabilities, dataWriters, or moving spaces", async () => {
+    const writePat = await mintScoped("Narrow write", ["artifacts:write"]);
+
+    // Non-private visibility on create refused with 403 insufficient_scope.
+    const pubCreate = await api(
+      app,
+      R.artifacts,
+      writePat.token,
+      {
+        method: "POST",
+        body: {
+          title: "No public",
+          format: "markdown",
+          content: "x",
+          visibility: "public",
+        },
+      },
+      ENV_ON,
+    );
+    expect(pubCreate.status).toBe(403);
+    expect((await errOf(pubCreate)).code).toBe("insufficient_scope");
+
+    // Visibility, capabilities, dataWriters, allowAnonymousWrites on PATCH refused.
+    for (const body of [
+      { visibility: "public" },
+      { capabilities: { db: true } },
+      { dataWriters: "editors" },
+      { allowAnonymousWrites: true },
+    ]) {
+      const r = await api(
+        app,
+        R.artifact(artifactId),
+        writePat.token,
+        { method: "PATCH", body },
+        ENV_ON,
+      );
+      expect(r.status).toBe(403);
+      expect((await errOf(r)).code).toBe("insufficient_scope");
+    }
+
+    // POST /versions with visibility refused.
+    const verRes = await api(
+      app,
+      `${R.artifact(artifactId)}/versions`,
+      writePat.token,
+      {
+        method: "POST",
+        body: { format: "markdown", content: "v2", visibility: "public" },
+      },
+      ENV_ON,
+    );
+    expect(verRes.status).toBe(403);
+    expect((await errOf(verRes)).code).toBe("insufficient_scope");
+
+    // POST /move removed from ARTIFACTS_WRITE_ROUTES (403 insufficient_scope).
+    const moveRes = await api(
+      app,
+      `${R.artifact(artifactId)}/move`,
+      writePat.token,
+      { method: "POST", body: { spaceId: "some-space" } },
+      ENV_ON,
+    );
+    expect(moveRes.status).toBe(403);
+    expect((await errOf(moveRes)).code).toBe("insufficient_scope");
+
+    // MCP publish_artifact settings-only visibility escalation refused.
+    const mcpPub = await mcpPost(writePat.token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "publish_artifact",
+        arguments: { id: artifactId, visibility: "public" },
+      },
+    });
+    const mcpPubJson = await readMcpJson(mcpPub);
+    expect((mcpPubJson.result as { isError?: boolean }).isError).toBe(true);
+    expect(JSON.stringify(mcpPubJson)).toContain("insufficient_scope");
+  });
+
+  it("R2 #6: excludes expired tokens from the MAX_ACTIVE = 50 cap", async () => {
+    const capOwner = await mk("cap-owner", "owner");
+    const pastMs = Date.now() - 60_000;
+    const stmts = Array.from({ length: 50 }, (_, i) =>
+      env.DB.prepare(
+        "insert into tokens (id, user_id, label, token_hash, created_at, scope, expires_at) values (?1, ?2, ?3, ?4, ?5, 'read', ?6)",
+      ).bind(
+        newId(),
+        capOwner.userId,
+        `Expired ${i}`,
+        `hash-exp-${tag}-${i}`,
+        pastMs - 10_000,
+        pastMs,
+      ),
+    );
+    await env.DB.batch(stmts);
+    const created = await api(
+      app,
+      R.tokens,
+      capOwner.cookie,
+      {
+        method: "POST",
+        body: { label: "Fresh after expired", scopes: ["artifacts:read"] },
+      },
+      ENV_ON,
+    );
+    expect(created.status).toBe(201);
+  });
 });
