@@ -71,7 +71,7 @@ export function ViewerFace({
   size = 28,
 }: {
   viewer: PresenceEntry;
-  size?: 28 | 48;
+  size?: 24 | 28 | 48;
 }) {
   if (viewer.kind === "agent")
     return (

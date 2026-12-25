@@ -1160,7 +1160,7 @@ export function TopNavV2({
         {publisher && (
           <button
             type="button"
-            className="size-[22px] shrink-0 rounded-md"
+            className="size-6 shrink-0 rounded-md"
             style={{
               background: "#9f2950",
               color: "#fff",
