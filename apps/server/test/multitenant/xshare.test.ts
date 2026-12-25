@@ -217,7 +217,9 @@ it("shares between two hosted workspaces, confirms a home move and revokes live 
 
   const last = await ticket();
   expect((await a.api(R.share(id, b.email), "DELETE")).status).toBe(204);
-  expect(await items()).toMatchObject([{ state: "revoked", title: "" }]);
+  expect(await items()).toMatchObject([
+    { state: "revoked", title: "Project <img src=x>" },
+  ]);
   expect((await open()).status).toBe(404);
   expect((await frame(last)).status).toBe(404);
 });

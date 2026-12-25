@@ -323,23 +323,85 @@ describe("#1500 hosted tenant", () => {
     expect(requests).toEqual(["accept", "accept"]);
   });
   it("keeps a revoked grant terminal and honors hide and block across repeated deliveries", async () => {
-    const { note, deliver, items, api, requests } = await fixture();
+    const { e, note, deliver, items, api, requests } = await fixture();
     await deliver(note, false);
     const [first] = await items();
     expect(first?.sender).toBeNull();
     await deliver({ ...note, event: "revoke", role: null, title: "", rev: 2 });
     await deliver({ ...note, rev: 3 });
     expect(await items()).toMatchObject([
-      { id: first?.id, state: "revoked", title: "", sender: null },
+      { id: first?.id, state: "revoked", title: note.title, sender: null },
     ]);
     expect((await api(`inbox/${first?.id}/hide`, "POST")).status).toBe(204);
     expect(await items()).toEqual([]);
+    expect(
+      await e.DB.prepare("select state,title from xshare_in where id=?")
+        .bind(first?.id)
+        .first<{ state: string; title: string }>(),
+    ).toEqual({ state: "hidden", title: "" });
     await deliver({ ...note, grant: newId() });
     const [next] = await items();
     expect((await api(`inbox/${next?.id}/block`, "POST")).status).toBe(204);
     await deliver({ ...note, grant: newId() });
     expect(await items()).toEqual([]);
     expect(requests).toEqual([]);
+  });
+  it("preserves stored title on revoke for accepted shares while keeping hidden rows blank", async () => {
+    const { e, note, deliver, items, api } = await fixture();
+    const acceptedNote = { ...note, title: "Q4 Architecture Review" };
+    await deliver(acceptedNote);
+    const [accepted] = await items();
+    expect(accepted?.title).toBe("Q4 Architecture Review");
+    expect((await api(`inbox/${accepted?.id}/accept`, "POST")).status).toBe(
+      204,
+    );
+    await deliver({
+      ...acceptedNote,
+      event: "revoke",
+      role: null,
+      title: "",
+      rev: 2,
+    });
+    expect(await items()).toMatchObject([
+      {
+        id: accepted?.id,
+        state: "revoked",
+        title: "Q4 Architecture Review",
+        sender: acceptedNote.sender,
+      },
+    ]);
+    // A hidden row stays hidden with an empty title when a revoke arrives later.
+    const hiddenGrant = { ...note, grant: newId(), title: "Hidden Doc" };
+    await deliver(hiddenGrant);
+    const hiddenRow = (await items()).find((r) => r.title === "Hidden Doc");
+    expect((await api(`inbox/${hiddenRow?.id}/hide`, "POST")).status).toBe(204);
+    await deliver({
+      ...hiddenGrant,
+      event: "revoke",
+      role: null,
+      title: "",
+      rev: 2,
+    });
+    expect(
+      await e.DB.prepare("select state,title from xshare_in where id=?")
+        .bind(hiddenRow?.id)
+        .first<{ state: string; title: string }>(),
+    ).toEqual({ state: "hidden", title: "" });
+    // A revoke tombstone arriving first is stored hidden and blank.
+    const tombstoneGrant = newId();
+    await deliver({
+      ...note,
+      grant: tombstoneGrant,
+      event: "revoke",
+      role: null,
+      title: "",
+      rev: 1,
+    });
+    expect(
+      await e.DB.prepare("select state,title from xshare_in where grant_id=?")
+        .bind(tombstoneGrant)
+        .first<{ state: string; title: string }>(),
+    ).toEqual({ state: "hidden", title: "" });
   });
 });
 
