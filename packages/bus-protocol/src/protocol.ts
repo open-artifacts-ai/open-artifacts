@@ -473,6 +473,26 @@ const CodexCallVerdict = z.strictObject({
   reason: CodexLinkReasonSchema,
 });
 
+/**
+ * #3661 (`BUS_CAPS.nativeCheck`): the hub holds an away row for this native
+ * session on this machine and asks whether it is still live. Answered by
+ * `native_checked` with `re` set to this frame's id.
+ */
+const NativeCheck = z.strictObject({
+  ...base,
+  type: z.literal("native_check"),
+  kind: AgentKindSchema,
+  native_ref: AgentRefSchema,
+});
+
+/** The daemon's answer: `ok` only for a live record of that kind and ref. */
+const NativeChecked = z.strictObject({
+  ...base,
+  type: z.literal("native_checked"),
+  re: FrameIdSchema,
+  ok: z.boolean(),
+});
+
 /** The daemon's answer: `ok` only when the call is attested. */
 const CodexCallChecked = z.strictObject({
   ...base,
@@ -940,6 +960,7 @@ export const CLIENT_FRAMES = [
   "guest_down",
   "codex_call_checked",
   "local_stdio_response",
+  "native_checked",
 ] as const;
 export const SERVER_FRAMES = [
   "hello_ok",
@@ -966,6 +987,7 @@ export const SERVER_FRAMES = [
   "codex_call_check",
   "codex_call_verdict",
   "local_stdio_request",
+  "native_check",
 ] as const;
 
 export const ClientFrameSchema = z.discriminatedUnion("type", [
@@ -992,6 +1014,7 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
   GuestDown,
   CodexCallChecked,
   LocalStdioResponse,
+  NativeChecked,
 ]);
 export const ServerFrameSchema = z.discriminatedUnion("type", [
   HelloOk,
@@ -1018,6 +1041,7 @@ export const ServerFrameSchema = z.discriminatedUnion("type", [
   CodexCallCheck,
   CodexCallVerdict,
   LocalStdioRequest,
+  NativeCheck,
 ]);
 export const FrameSchema = z.discriminatedUnion("type", [
   Hello,
@@ -1067,6 +1091,8 @@ export const FrameSchema = z.discriminatedUnion("type", [
   CodexCallCheck,
   CodexCallVerdict,
   LocalStdioRequest,
+  NativeChecked,
+  NativeCheck,
 ]);
 
 export type ClientFrame = z.infer<typeof ClientFrameSchema>;
