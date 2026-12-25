@@ -686,6 +686,7 @@ describe("sign-in domains", () => {
 
 describe("Assistant turns", () => {
   type Step = {
+    tools: { function: { name: string } }[];
     model?: string;
     messages: { role: string; content?: string | null }[];
   };
@@ -754,6 +755,40 @@ describe("Assistant turns", () => {
       requestId: `req_${newId()}`,
     },
   });
+
+  it.each([true, false])(
+    "describes the actual configuration tool route with discovery=%s",
+    async (discovery) => {
+      const { user } = await person("member");
+      const { system, steps } = await turn(user, [], {
+        flags: `${FLAGS},ai.tool_search=${discovery}`,
+      });
+      const names = steps[0].tools.map((t) => t.function.name);
+      const config = [
+        "inspect_instance_config",
+        "manage_connectors",
+        "propose_instance_change",
+      ];
+      if (discovery) {
+        expect(names).toEqual(
+          expect.arrayContaining(["search_tools", "call_tool"]),
+        );
+        for (const name of config) expect(names).not.toContain(name);
+        expect(system).toContain(
+          'find configuration tools with search_tools (source "oa")',
+        );
+        expect(system).toContain("They are not attached directly");
+      } else {
+        expect(names).toEqual(expect.arrayContaining(config));
+        expect(names).not.toContain("search_tools");
+        expect(system).toContain("use the attached configuration tools");
+        expect(system).not.toContain("search_tools");
+      }
+      expect(system).toContain(
+        "confirmation_required means nothing changed yet",
+      );
+    },
+  );
 
   it("uses the member's saved model and instructions, only with the flag on", async () => {
     const { user } = await person("member");

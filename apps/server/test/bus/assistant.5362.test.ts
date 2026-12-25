@@ -197,7 +197,7 @@ it("reads only the pinned member's address and scoped roster through the shared 
   });
   const input = model.mock.calls[0][1];
   expect(input.messages[0].content).toContain(
-    "Distinguish attached tools from tools discovered through search_tools",
+    "Only the tool definitions on this turn are attached directly",
   );
   const definitions = input.tools.map(
     (tool: { function: { name: string; description: string } }) =>
