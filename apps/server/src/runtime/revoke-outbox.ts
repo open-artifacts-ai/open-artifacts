@@ -14,6 +14,11 @@ import {
   revokeUserLiveResult,
   type TargetResult,
 } from "./revoke.js";
+import {
+  DRAIN_RETRY_MS,
+  PENDING_MAX_AGE_MS,
+  REVOKE_DRAINER,
+} from "./revoke-outbox-constants.js";
 
 // #1499, "Revocation" of the share-row contract. A write that shrinks access
 // inserts who and what to close into `revoke_outbox` in its own batch, before
@@ -28,15 +33,8 @@ import {
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 
-/** The drainer DO's name: a UserPresence instance that is no user's (ids are base58). */
-export const REVOKE_DRAINER = "~revoke";
-/** The retry target: the next alarm after a write or a run that left entries. */
-export const DRAIN_RETRY_MS = 30_000;
-/**
- * A pending marker older than this is cleared after one last drain: the
- * socket lifetime, so every socket opened before the write has ended.
- */
-export const PENDING_MAX_AGE_MS = 10 * 60_000;
+export { DRAIN_RETRY_MS, PENDING_MAX_AGE_MS, REVOKE_DRAINER };
+
 /** An entry older than this after the daily drain means a broken drainer. */
 export const STALE_AFTER_MS = 10 * 60_000;
 /**

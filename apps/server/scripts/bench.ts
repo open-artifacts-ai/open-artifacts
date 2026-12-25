@@ -22,8 +22,9 @@ import { createPat } from "../src/auth/pat.js";
 import { getDb } from "../src/db/client.js";
 import { users } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
-import worker, { ArtifactRuntime } from "../src/index.js";
+import worker from "../src/index.js";
 import { createServer } from "../src/mcp/server.js";
+import { ArtifactRuntime } from "../src/runtime/do.js";
 import {
   CLOCK,
   cpuMicros,

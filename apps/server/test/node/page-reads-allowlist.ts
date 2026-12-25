@@ -115,7 +115,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "builds getDb() over outsideSchema (omitting PAGE_LINKED); reads no page table",
     statements: {
       '<imports> [89ad3d62ec18] import * as schema from "./schema.js";': 1,
-      "<top> [4d19e2b772ee] drizzle({} as D1Database, { schema: outsideSchema }) ...": 3,
       "getDb [14b5a7999e9e] dbs.set(env.DB, db);": 2,
       "getDb [5237647f76c1] let db = dbs.get(env.DB);": 1,
       'getDb [523a4a195bce] export function getDb(env: Pick<Env, "DB">): Db { let...': 1,

@@ -9,11 +9,24 @@ const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
  */
 export default defineConfig({
   resolve: {
-    alias: {
-      "cloudflare:workers": here("./scripts/bench-stubs/cloudflare-workers.ts"),
-      "cloudflare:email": here("./scripts/bench-stubs/cloudflare-email.ts"),
-      "@oa/shared": here("../../packages/shared/src/index.ts"),
-    },
+    alias: [
+      {
+        find: "cloudflare:workers",
+        replacement: here("./scripts/bench-stubs/cloudflare-workers.ts"),
+      },
+      {
+        find: "cloudflare:email",
+        replacement: here("./scripts/bench-stubs/cloudflare-email.ts"),
+      },
+      {
+        find: /^@oa\/shared\/(.+)$/,
+        replacement: here("../../packages/shared/src/$1.ts"),
+      },
+      {
+        find: /^@oa\/shared$/,
+        replacement: here("../../packages/shared/src/index.ts"),
+      },
+    ],
   },
   test: {
     include: ["test/cpu-budget/**/*.bench.ts"],

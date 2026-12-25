@@ -8,9 +8,6 @@ import { desktopFeedOf } from "../services/desktop-feed.js";
 import { sha256Hex } from "../util/crypto.js";
 import type { AppType } from "./index.js";
 
-// Module-scope warm-up so Zod compiles the parser ahead of the first request.
-DesktopFeedQuerySchema.safeParse({});
-
 export function mountDesktopFeed(app: AppType): void {
   app.post(R.desktopConnections, async (c) => {
     const user = requireUser(c);

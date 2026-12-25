@@ -25,13 +25,6 @@ import { systemInboxAccess } from "../services/system-asks.js";
 import { addContinuationDetails } from "./inbox-continuations.js";
 import type { AppType } from "./index.js";
 
-// Module-scope warm-up so Zod compiles parsers ahead of first request.
-InboxSearchQuerySchema.safeParse({});
-InboxFacetsQuerySchema.safeParse({ kind: "page" });
-InboxSavedFilterCreateBodySchema.safeParse({});
-InboxSavedFilterPatchBodySchema.safeParse({});
-InboxBulkBodySchema.safeParse({});
-
 export function mountInboxSearch(app: AppType): void {
   // #4145 Slice 1: ACL-scoped GitHub-style inbox search.
   app.get(R.inboxSearch, async (c) => {

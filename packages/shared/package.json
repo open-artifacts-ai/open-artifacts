@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "engines": {
     "node": ">=22"
   },
@@ -44,6 +45,16 @@
       "types": "./dist/secrets.d.ts",
       "import": "./dist/secrets.js",
       "default": "./dist/secrets.js"
+    },
+    "./limits": {
+      "types": "./dist/limits.d.ts",
+      "import": "./dist/limits.js",
+      "default": "./dist/limits.js"
+    },
+    "./stream-constants": {
+      "types": "./dist/stream-constants.d.ts",
+      "import": "./dist/stream-constants.js",
+      "default": "./dist/stream-constants.js"
     }
   },
   "files": [
