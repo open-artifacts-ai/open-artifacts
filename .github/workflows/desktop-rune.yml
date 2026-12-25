@@ -69,7 +69,7 @@ jobs:
   rust-macos:
     name: Desktop Rune check & test (macOS)
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -103,10 +103,30 @@ jobs:
       - name: Dry-run macOS .app bundle packager
         run: bash apps/desktop-rune/scripts/package-mac.sh --dry-run
 
+      - name: Build unsigned macOS dogfood app and DMG
+        run: |
+          bash apps/desktop-rune/scripts/package-mac.sh --out-dir "$PWD/dist/desktop-rune"
+          cd dist/desktop-rune
+          arch="$(uname -m)"
+          zip_name="Open-Artifacts-mac-${arch}.app.zip"
+          ditto -c -k --keepParent "Open Artifacts.app" "${zip_name}"
+          shasum -a 256 "${zip_name}" > "${zip_name}.sha256"
+
+      - name: Upload unsigned macOS dogfood build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-rune-macos-unsigned
+          path: |
+            dist/desktop-rune/*.dmg
+            dist/desktop-rune/*.app.zip
+            dist/desktop-rune/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   rust-windows:
     name: Desktop Rune check & test (Windows)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -142,3 +162,17 @@ jobs:
       - name: Dry-run Windows portable ZIP packager
         shell: pwsh
         run: ./apps/desktop-rune/scripts/package-win.ps1 -DryRun
+
+      - name: Build unsigned Windows dogfood ZIP
+        shell: pwsh
+        run: ./apps/desktop-rune/scripts/package-win.ps1 -OutDir "$PWD/dist/desktop-rune"
+
+      - name: Upload unsigned Windows dogfood build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-rune-windows-unsigned
+          path: |
+            dist/desktop-rune/*.zip
+            dist/desktop-rune/*.sha256
+          if-no-files-found: error
+          retention-days: 14

@@ -1429,9 +1429,15 @@ impl HandoffConfirmDialog for FixedHandoffConfirmDialog {
     }
 }
 
+/// HTTP client that speaks `https://` against the system trust store. `rune-http` never
+/// follows redirects.
+pub fn tls_http_client(config: ClientConfig) -> Client {
+    Client::with_config(config).with_tls(std::sync::Arc::new(crate::tls::SystemTrustTls))
+}
+
 /// Builds a loopback/dev HTTP client with bounded headers and zero automatic redirects.
 pub fn loopback_http_client() -> Client {
-    Client::with_config(
+    tls_http_client(
         ClientConfig::new()
             .connect_timeout(Some(Duration::from_secs(5)))
             .header_timeout(Some(Duration::from_secs(10)))
