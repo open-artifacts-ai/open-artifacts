@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.660.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.659.0...v0.660.0) (2026-12-25)
+
+
+### Features
+
+* **desktop-rune:** Phase 2 auth/keychain, bus sidecar, platform webview adapters, updater & Rust CI ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5905](https://github.com/open-artifacts-ai/open-artifacts/issues/5905)) ([4c1a497](https://github.com/open-artifacts-ai/open-artifacts/commit/4c1a497c5192353e5749271f88ccb3064f954b6c))
+* **videos:** film the launch cut and five tutorials with a new camera ([#5901](https://github.com/open-artifacts-ai/open-artifacts/issues/5901)) ([35f00f3](https://github.com/open-artifacts-ai/open-artifacts/commit/35f00f391ad6de7300e4d615a58d6678cee34f9e))
+
+
+### Bug Fixes
+
+* **mcp:** describe valid settings operations and proposal targets ([#5906](https://github.com/open-artifacts-ai/open-artifacts/issues/5906)) ([80ad1c6](https://github.com/open-artifacts-ai/open-artifacts/commit/80ad1c60fbde0533e75c75c67cdb197ce8b7c995))
+
+## [0.659.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.658.0...v0.659.0) (2026-12-25)
+
+
+### Features
+
+* **connectors:** local stdio MCP Desktop helper relay behind ai.local_stdio_connectors ([#5900](https://github.com/open-artifacts-ai/open-artifacts/issues/5900)) ([bca18a7](https://github.com/open-artifacts-ai/open-artifacts/commit/bca18a7bc8bdf1c4d02ae46f9ec7679559904d2c))
+
 ## [0.658.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.657.0...v0.658.0) (2026-12-25)
 
 

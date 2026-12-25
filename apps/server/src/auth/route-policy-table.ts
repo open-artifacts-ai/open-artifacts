@@ -20,6 +20,7 @@ import {
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   MOBILE_APNS_PUSH_FLAG,
+  ONBOARDING_DESKTOP_FIRST_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
   RELINK_AGENT_FLAG,
@@ -270,6 +271,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/desktop/feed": {
     user: "the caller",
     runtimeFlag: DESKTOP_APP_FLAG,
+  },
+  // #5851: short-lived single-use handoff code for Open in Desktop (members, uncapped, browser session only).
+  "POST /api/v1/desktop/handoff": {
+    org: "onboarding.own",
+    runtimeFlag: [DESKTOP_APP_FLAG, ONBOARDING_DESKTOP_FIRST_FLAG],
   },
   "POST /api/v1/me/inbox/read": { user: "the caller" },
   "POST /api/v1/me/inbox/read-all": { user: "the caller" },
@@ -1387,6 +1393,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "DELETE /api/v1/integrations/github/app",
   "GET /api/v1/me/teammates",
   "POST /api/v1/me/onboarding/listens-asked",
+  "POST /api/v1/desktop/handoff",
   `POST ${ARTS}/memory-always-on`,
   `POST ${ARTS}/pin`,
   `DELETE ${ARTS}/pin`,

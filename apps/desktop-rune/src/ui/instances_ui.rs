@@ -1000,14 +1000,6 @@ fn render_manage_dialog(
                     .font(fonts::XS)
                     .color(t.text_muted),
                 ),
-        )
-        .child(
-            text(format!(
-                "Storage partition: {}",
-                target.partition(s.allow_dev_http)
-            ))
-            .font(fonts::MONO_XS)
-            .color(t.text_muted),
         );
 
     let mut actions = row().gap(8.0).child(studio_button(

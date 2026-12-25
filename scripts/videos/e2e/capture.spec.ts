@@ -4,62 +4,60 @@ import {
   createToken,
   startServer,
 } from "../../../apps/dashboard/e2e/real/fixtures.ts";
-import { mcpWithToken } from "../../../apps/dashboard/e2e/real/mcp-client.ts";
+import { filmIds } from "../storyboards.ts";
 import { camera } from "./camera.ts";
-import { checklist } from "./checklist.ts";
+import { comments } from "./comments.ts";
 import { formats } from "./formats.ts";
+import { launch, setupFilm } from "./launch.ts";
 import { memory } from "./memory.ts";
 import { sharing } from "./sharing.ts";
 import { connectedAgent, setup } from "./workspace.ts";
 
-for (const hosted of [false, true]) {
-  test.describe(hosted ? "hosted" : "local bus", () => {
-    let stop: () => Promise<void>;
-    test.beforeAll(async () => {
-      process.env.OA_E2E_HOSTED = hosted ? "1" : "0";
-      process.env.OA_E2E_SKIP_BUILD = "1";
-      stop = await startServer();
-    });
-    test.afterAll(async () => {
-      await stop?.();
-    });
-    test.afterEach(async () => {
-      await spendDeviceCodes();
-    });
-    const titles = hosted
-      ? (["formats", "sharing"] as const)
-      : (["launch", "setup", "comments", "memory"] as const);
-    for (const id of titles) {
-      test(id, async ({ browser, page, colorScheme }) => {
-        const { take, finish } = camera(
-          id,
-          colorScheme === "dark" ? "dark" : "light",
-        );
-        await setup(page, id);
-        const token = await createToken(page, "Planner");
-        const live = hosted
-          ? undefined
-          : await connectedAgent(page, token, "Planner", "Laptop");
-        const agent = live?.agent ?? (await mcpWithToken(token, "Planner"));
+// Each film gets its own disposable hosted workspace with the bus, so nobody
+// from another film is in it. OA_VIDEO_STORE reuses a server that is already
+// running, for quick retakes.
+let stop: (() => Promise<void>) | undefined;
+test.beforeEach(async () => {
+  if (process.env.OA_VIDEO_STORE) {
+    process.env.OA_E2E_LOCAL_STORE_DIR = process.env.OA_VIDEO_STORE;
+    return;
+  }
+  process.env.OA_E2E_SKIP_BUILD = "1";
+  stop = await startServer();
+});
+test.afterEach(async () => {
+  await spendDeviceCodes();
+  await stop?.();
+  stop = undefined;
+});
+
+for (const id of filmIds) {
+  test(id, async ({ browser, page, colorScheme }) => {
+    const theme = colorScheme === "dark" ? "dark" : "light";
+    const film = camera(id, theme);
+    await setup(page, id);
+    const token = await createToken(page, "Planner");
+    const live = await connectedAgent(page, token, "Planner", "Laptop");
+    const { agent, delivered } = live;
+    const scene = { film, page, agent };
+    try {
+      if (id === "launch")
+        await launch(scene, await live.openMemory(), delivered);
+      else if (id === "setup") await setupFilm(scene, delivered);
+      else if (id === "comments") await comments(scene, delivered);
+      else if (id === "memory") await memory(scene, live.openMemory);
+      else if (id === "sharing") await sharing(scene);
+      else {
+        const editor = await browser.newPage({ serviceWorkers: "block" });
         try {
-          const scene = { take, page, agent };
-          if (id === "sharing") await sharing(scene);
-          else if (id === "formats") {
-            const editor = await browser.newPage({ serviceWorkers: "block" });
-            try {
-              await formats(scene, editor);
-            } finally {
-              await editor.close();
-            }
-          } else if (!live) throw new Error(`${id} requires a connected agent`);
-          else if (id === "memory") await memory(scene, live.openMemory);
-          else await checklist(scene, id, live.delivered);
+          await formats(scene, editor);
         } finally {
-          if (live) await live.close();
-          else await agent.close();
+          await editor.close();
         }
-        finish();
-      });
+      }
+    } finally {
+      await live.close();
     }
+    film.finish();
   });
 }

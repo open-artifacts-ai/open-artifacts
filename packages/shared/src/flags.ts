@@ -68,6 +68,11 @@ import { z } from "zod";
  * the bootstrap steps in the served skill. Off, the
  * `/api/v1/memory/proposals` routes 404, the staging tool is not offered and
  * the skill is unchanged (fail closed).
+ * `onboarding.desktop_first`: Desktop-first onboarding across Landing, post-signup
+ * GetStarted/MemberGetStarted hero + collapsible browser fallback, quiet returning
+ * web user nudge, Web -> Desktop single-use handoff (`POST /api/v1/desktop/handoff`),
+ * and 3-step Desktop first-run flow (#5851). Off, every surface renders unchanged
+ * and `/api/v1/desktop/handoff` 404s (fail closed).
  *
  * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
  * on the content host, chunked MCP upload, and the import skill v2 runtime
@@ -146,6 +151,9 @@ export const DOCS_IMAGES_FLAG = "docs.images" as const;
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 /** Runtime flag key for Day-One Context Bootstrap (#5643). */
 export const CONTEXT_BOOTSTRAP_FLAG = "onboarding.context_bootstrap" as const;
+/** Runtime flag key for Desktop-first onboarding across Landing, GetStarted, and Desktop first-run (#5851). */
+export const ONBOARDING_DESKTOP_FIRST_FLAG =
+  "onboarding.desktop_first" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for APNs push to the member's iPhones (#4453). */
@@ -269,6 +277,7 @@ export const RUNTIME_FLAGS = [
   AI_BYOK_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
+  ONBOARDING_DESKTOP_FIRST_FLAG,
   SEMANTIC_LIBRARY_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_URL_FLAG,
@@ -348,6 +357,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_BYOK_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
+  [ONBOARDING_DESKTOP_FIRST_FLAG]: false,
   [SEMANTIC_LIBRARY_FLAG]: false,
   [CAPTURE_EMAIL_FLAG]: false,
   [CAPTURE_URL_FLAG]: false,
@@ -415,6 +425,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_BYOK_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
+  [ONBOARDING_DESKTOP_FIRST_FLAG]: z.boolean().default(false),
   [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
   [CAPTURE_EMAIL_FLAG]: z.boolean().default(false),
   [CAPTURE_URL_FLAG]: z.boolean().default(false),
@@ -575,6 +586,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_BYOK_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
+  [ONBOARDING_DESKTOP_FIRST_FLAG]: { tier: "internal" },
   [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
   [CAPTURE_EMAIL_FLAG]: { tier: "internal" },
   [CAPTURE_URL_FLAG]: { tier: "internal" },

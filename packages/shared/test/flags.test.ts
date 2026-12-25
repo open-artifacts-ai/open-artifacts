@@ -70,6 +70,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.byok",
       "mcp.instance_config",
       "onboarding.context_bootstrap",
+      "onboarding.desktop_first",
       "search.semantic_library",
       "capture.email",
       "capture.url",

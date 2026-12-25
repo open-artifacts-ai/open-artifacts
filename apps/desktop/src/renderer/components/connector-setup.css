@@ -878,3 +878,103 @@
     animation: none;
   }
 }
+
+/* #5851: 3-step Desktop first-run flow (DoR ZH37HuGwvm3RiH9o) */
+.oa-df-card {
+  width: 100%;
+  padding: 20px 22px;
+  font: 13px / 1.45 var(--oa-font-sans);
+  color: var(--oa-text);
+  box-sizing: border-box;
+}
+.oa-df-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.oa-df-step {
+  font-size: 12px;
+  color: var(--oa-text-2);
+  font-weight: 400;
+}
+.oa-df-step.is-active {
+  color: var(--oa-text);
+  font-weight: 600;
+}
+.oa-df-h {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.oa-df-sub {
+  margin: 0 0 12px;
+  color: var(--oa-text-2);
+}
+.oa-df-list {
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+}
+.oa-df-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 14px;
+  border-top: 1px solid var(--oa-divider);
+}
+.oa-df-row:first-child {
+  border-top: 0;
+}
+.oa-df-row-copy {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-df-row-copy b {
+  font-weight: 600;
+}
+.oa-df-row-sub {
+  color: var(--oa-text-2);
+  font-size: 12px;
+}
+.oa-df-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+}
+.oa-df-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: transparent;
+  color: var(--oa-text);
+  font: 500 13px var(--oa-font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.oa-df-btn:hover:enabled {
+  background: var(--oa-surface-2);
+}
+.oa-df-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+.oa-df-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.oa-df-btn.is-primary {
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  border-color: var(--oa-accent);
+}
+.oa-df-btn.is-primary:hover:enabled {
+  background: var(--oa-accent-fg);
+  border-color: var(--oa-accent-fg);
+}

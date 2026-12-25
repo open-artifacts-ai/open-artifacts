@@ -2,13 +2,19 @@
 //! - Canonical origin policy, CSP parser, partition hashes, and navigation guards (`origins`)
 //! - Multi-instance registry compatible with Electron `instances.json` v2 (`instances`)
 //! - Strictly isolated per-instance tab manager & Quit Guard (`tabs`)
+//! - Per-instance OS keychain storage via `rune::credentials` (`credentials`)
+//! - System-browser S256 PKCE handoff, loopback HTTP callback server, and deep-link binding (`auth`)
 //! - Native OS WebView slot (`El::native_view`) & workspace bridge allowlist (`webview`)
-//! - Contained `oa-bus` runtime spawner, backoff supervisor, and Unix socket probe (`bus_bridge`)
+//! - Platform native WebView adapter architecture (`webview_platform`: Headless, macOS, Windows, Linux)
+//! - Contained `oa-bus` & local-sync sidecar supervisor + Unix/Windows IPC probe (`bus_bridge`)
+//! - `rune-update` (`ElectronYamlFeed`) verified auto-updater controller (`updater`)
 //! - Native Studio chrome, multi-instance UI, overlays, and desktop hooks (`theme`, `state`, `desktop`, `ui`)
 
 #![forbid(unsafe_code)]
 
+pub mod auth;
 pub mod bus_bridge;
+pub mod credentials;
 pub mod desktop;
 pub mod instances;
 pub mod origins;
@@ -16,7 +22,9 @@ pub mod state;
 pub mod tabs;
 pub mod theme;
 pub mod ui;
+pub mod updater;
 pub mod webview;
+pub mod webview_platform;
 
 #[cfg(test)]
 mod tests;

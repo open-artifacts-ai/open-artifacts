@@ -92,7 +92,7 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
             )
             .child(
                 text(format!(
-                    "Live pages for {host_name} render inside this native view once platform webviews connect in Phase 2."
+                    "Open Artifacts pages for {host_name} render inside this native view."
                 ))
                 .font(fonts::SM)
                 .color(t.text_muted)

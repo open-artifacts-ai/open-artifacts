@@ -98,6 +98,7 @@ export interface DesktopShellProps {
   mcpUrl?: string;
   selectedFolderPath?: string | null;
   localSyncEnabled?: boolean;
+  desktopFirstOnboarding?: boolean;
   contextBootstrapEnabled?: boolean;
   memoryDistillEnabled?: boolean;
   workspaceHosted?: boolean;
@@ -217,6 +218,7 @@ export function DesktopShell({
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
   localSyncEnabled = false,
+  desktopFirstOnboarding = false,
   contextBootstrapEnabled = false,
   memoryDistillEnabled = false,
   workspaceHosted = false,
@@ -541,6 +543,7 @@ export function DesktopShell({
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
+          desktopFirst={desktopFirstOnboarding}
           contextBootstrapEnabled={contextBootstrapEnabled}
           onImportMemories={onOpenMemoryBootstrap}
           guided={guided}

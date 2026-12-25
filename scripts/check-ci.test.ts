@@ -2604,6 +2604,10 @@ describe("release cadence", () => {
         "apps/dashboard/e2e/real/fixtures/slides-demo/**",
         ".github/workflows/desktop-real.yml",
       ],
+      "desktop-rune.yml": [
+        "apps/desktop-rune/**",
+        ".github/workflows/desktop-rune.yml",
+      ],
       "ios.yml": ["apps/ios/**", ".github/workflows/ios.yml"],
       "landing-preview.yml": ["apps/landing/**"],
       "landing-preview-close.yml": ["apps/landing/**"],

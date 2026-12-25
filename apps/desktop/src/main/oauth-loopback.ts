@@ -342,7 +342,7 @@ function getSetCookieHeaders(headers: Headers): string[] {
  * any `Domain` attribute (host-only enforcement), expired cookies, or wrong
  * cookie names for the target origin.
  */
-function parseDesktopWebSessionCookie(
+export function parseDesktopWebSessionCookie(
   headers: Headers,
   instanceOrigin: string,
   allowDevHttp: boolean,

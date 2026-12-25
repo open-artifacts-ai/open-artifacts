@@ -58,9 +58,17 @@ async function offerDownload() {
   const closerBrowser =
     document.querySelector<HTMLAnchorElement>("#get [data-signup]");
 
+  const desktopFirst = document.body.dataset.desktopFirst === "1";
+  const isWindows = platform === "win-x64";
+  const isPreview = platform
+    ? preview.includes(platform)
+    : preview.some((id) => id === "mac-arm64" || id === "mac-x64");
+
   const label = !platform
-    ? "Download Desktop"
-    : platform === "win-x64"
+    ? desktopFirst && isMac(navigator)
+      ? "Download for Mac"
+      : "Download Desktop"
+    : isWindows
       ? "Download for Windows"
       : "Download for Mac";
   for (const link of links) {
@@ -83,9 +91,23 @@ async function offerDownload() {
     link.parentElement?.prepend(link);
     link.hidden = false;
   }
-  demo?.classList.replace("btn-white", "btn-glass");
-  if (browser) browser.hidden = true;
   closerBrowser?.classList.replace("btn-white", "btn-glass");
+  if (desktopFirst) {
+    if (demo) demo.hidden = true;
+    if (browser) {
+      browser.hidden = false;
+      browser.textContent = "Get started in browser";
+    }
+    const plat = document.querySelector<HTMLElement>(".hero .plat");
+    if (plat && isPreview) {
+      plat.textContent = isWindows
+        ? "Unsigned preview. Windows will ask you to confirm before it opens."
+        : "Unsigned preview. Your Mac will ask you to confirm before it opens.";
+    }
+  } else {
+    demo?.classList.replace("btn-white", "btn-glass");
+    if (browser) browser.hidden = true;
+  }
 }
 
 void offerDownload();
