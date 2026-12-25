@@ -394,4 +394,62 @@ describe("local stdio MCP connector BusHub relay (#5309)", () => {
       output: { rows: [1, 2, 3] },
     });
   });
+
+  it("enforces strict cross-user isolation so user B cannot list or call user A's local connectors (#5309 R2)", async () => {
+    const userA = await member();
+    const userB = await member();
+    const env = onEnv();
+
+    const capA = await connectCapableDaemon(userA.userId, "AliceLaptop");
+    expect((capA.ok as { caps?: string[] }).caps).toContain(
+      BUS_CAPS.localStdioMcp,
+    );
+
+    // User B lists local connectors -> sees 0 machines and 0 connectors (never touches user A's BusHub).
+    const listB = await req(env, "GET", R.aiLocalStdioConnectors, {
+      cookie: userB.cookie,
+    });
+    expect(listB.status).toBe(200);
+    expect(await listB.json()).toEqual({ connectors: [], machinesOnline: 0 });
+
+    // User B tries to inspect tools or call a tool on user A's machineId -> 404 not_found.
+    const toolsB = await req(
+      env,
+      "GET",
+      `${R.aiLocalStdioConnectorTools("c_alice")}?machineId=${encodeURIComponent(capA.mach.id)}`,
+      { cookie: userB.cookie },
+    );
+    expect(toolsB.status).toBe(404);
+
+    const callB = await req(
+      env,
+      "POST",
+      R.aiLocalStdioConnectorCall("c_alice"),
+      {
+        cookie: userB.cookie,
+        body: { machineId: capA.mach.id, tool: "read_rows", args: {} },
+      },
+    );
+    expect(callB.status).toBe(404);
+  });
+
+  it("enforces per-member sliding-window rate limit with HTTP 429 rate_limited (#5309 R2)", async () => {
+    const m = await member();
+    const env = onEnv();
+
+    // No daemon online -> fast 200 responses that still count toward the 60/min sliding window.
+    for (let i = 0; i < 60; i++) {
+      const r = await req(env, "GET", R.aiLocalStdioConnectors, {
+        cookie: m.cookie,
+      });
+      expect(r.status).toBe(200);
+    }
+    const limited = await req(env, "GET", R.aiLocalStdioConnectors, {
+      cookie: m.cookie,
+    });
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toMatchObject({
+      error: { code: "rate_limited" },
+    });
+  });
 });

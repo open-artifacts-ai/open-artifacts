@@ -579,6 +579,9 @@ const guestGated = (ws: WebSocket): boolean => {
 /** #3108: Codex call checks one hub starts per window, the most links one code-mode item gets, how long a miss is remembered, and the bound on each in-memory map. */
 const CODEX_CHECKS_PER_WINDOW = 120;
 const CODEX_CHECK_WINDOW_MS = 60_000;
+/** #5309: per-member sliding-window cap for local stdio MCP relay RPCs. */
+const LOCAL_STDIO_PER_WINDOW = 60;
+const LOCAL_STDIO_WINDOW_MS = 60_000;
 const CODEX_ITEM_LINKS = 50;
 const CODEX_MISS_MS = 5_000;
 const CODEX_MAP_MAX = 2048;
@@ -7043,6 +7046,22 @@ export class BusHub extends DurableObject<Env> {
       resolve: (frame: LocalStdioResponseFrame | null) => void;
     }
   >();
+  /** #5309: per-member sliding-window timestamps for local stdio relay RPCs. */
+  #localStdioStarts: number[] = [];
+
+  #admitLocalStdioRate(): boolean {
+    const now = this.#now();
+    const cutoff = now - LOCAL_STDIO_WINDOW_MS;
+    while (
+      this.#localStdioStarts.length > 0 &&
+      (this.#localStdioStarts[0] ?? 0) <= cutoff
+    ) {
+      this.#localStdioStarts.shift();
+    }
+    if (this.#localStdioStarts.length >= LOCAL_STDIO_PER_WINDOW) return false;
+    this.#localStdioStarts.push(now);
+    return true;
+  }
   #versions = new PendingVersionLinks<WebSocket>(
     async (ticket, target, identity) => {
       const owner = this.#userId();
@@ -7378,7 +7397,11 @@ export class BusHub extends DurableObject<Env> {
         machineLabel: string;
       }
     >;
+    rateLimited?: boolean;
   }> {
+    if (!this.#admitLocalStdioRate()) {
+      return { machinesOnline: 0, connectors: [], rateLimited: true };
+    }
     const boundedMs = Math.min(
       Math.max(Math.trunc(timeoutMs), LOCAL_STDIO_LIMITS.minTimeoutMs),
       LOCAL_STDIO_LIMITS.maxTimeoutMs,
@@ -7392,15 +7415,21 @@ export class BusHub extends DurableObject<Env> {
     if (sockets.length === 0) {
       return { machinesOnline: 0, connectors: [] };
     }
+    let anyBusy = false;
     const perMachine = await Promise.all(
       sockets.map(async (ws) => {
         const att = attachmentOf(ws);
         if (!att?.machineId) return [];
-        const reply = await this.#sendLocalStdioFrame(
+        const sent = await this.#sendLocalStdioFrame(
           ws,
           { op: "list_connectors", timeout_ms: boundedMs },
           boundedMs,
         );
+        if (sent.status === "busy") {
+          anyBusy = true;
+          return [];
+        }
+        const reply = sent.status === "ok" ? sent.frame : null;
         if (!reply?.ok || !reply.connectors) return [];
         const machineLabel = this.#machineLabel(att.machineId);
         return reply.connectors.map((c) => ({
@@ -7413,6 +7442,7 @@ export class BusHub extends DurableObject<Env> {
     return {
       machinesOnline: sockets.length,
       connectors: perMachine.flat(),
+      ...(anyBusy ? { rateLimited: true } : {}),
     };
   }
 
@@ -7436,6 +7466,13 @@ export class BusHub extends DurableObject<Env> {
     errorCode?: LocalStdioErrorCode;
     error?: string;
   }> {
+    if (!this.#admitLocalStdioRate()) {
+      return {
+        ok: false,
+        errorCode: "busy",
+        error: "Too many local stdio connector requests. Try again shortly.",
+      };
+    }
     const boundedMs = Math.min(
       Math.max(
         Math.trunc(req.timeoutMs ?? LOCAL_STDIO_LIMITS.defaultTimeoutMs),
@@ -7488,7 +7525,7 @@ export class BusHub extends DurableObject<Env> {
       };
     }
 
-    const reply = await this.#sendLocalStdioFrame(
+    const sent = await this.#sendLocalStdioFrame(
       target,
       {
         op: req.op,
@@ -7502,7 +7539,16 @@ export class BusHub extends DurableObject<Env> {
       boundedMs,
     );
     const machineLabel = this.#machineLabel(att.machineId);
-    if (!reply) {
+    if (sent.status === "busy") {
+      return {
+        ok: false,
+        machineId: att.machineId,
+        machineLabel,
+        errorCode: "busy",
+        error: "Too many concurrent local stdio connector requests.",
+      };
+    }
+    if (sent.status !== "ok") {
       return {
         ok: false,
         machineId: att.machineId,
@@ -7511,6 +7557,7 @@ export class BusHub extends DurableObject<Env> {
         error: "Timed out waiting for local stdio helper response.",
       };
     }
+    const reply = sent.frame;
     return {
       ok: reply.ok,
       machineId: att.machineId,
@@ -7536,8 +7583,12 @@ export class BusHub extends DurableObject<Env> {
       timeout_ms?: number;
     },
     timeoutMs: number,
-  ): Promise<LocalStdioResponseFrame | null> {
-    if (this.#localStdioPending.size >= 128) return null;
+  ): Promise<
+    | { status: "ok"; frame: LocalStdioResponseFrame }
+    | { status: "busy" }
+    | { status: "timeout" }
+  > {
+    if (this.#localStdioPending.size >= 128) return { status: "busy" };
     const id = frameId();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -7556,9 +7607,10 @@ export class BusHub extends DurableObject<Env> {
         } as ServerFrame)
       ) {
         this.#localStdioPending.delete(id);
-        return null;
+        return { status: "timeout" };
       }
-      return await wait;
+      const frame = await wait;
+      return frame ? { status: "ok", frame } : { status: "timeout" };
     } finally {
       clearTimeout(timer);
       this.#localStdioPending.delete(id);

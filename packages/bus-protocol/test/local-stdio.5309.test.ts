@@ -204,6 +204,53 @@ describe("local stdio command, args, cwd, and env security policy (#5309)", () =
     expect(() =>
       validateLocalStdioCommand("C:\\tools\\server.bat", "win32"),
     ).toThrow(LocalStdioPolicyError);
+    // R2: Windows script extensions blocked on bare names too, plus trailing dots & expanded wrappers.
+    for (const winBad of ["npx.cmd", "mcp-server-foo.bat", "cmd.exe."]) {
+      expect(() => validateLocalStdioCommand(winBad, "win32"), winBad).toThrow(
+        LocalStdioPolicyError,
+      );
+    }
+    for (const extraBlocked of [
+      "/usr/bin/perl",
+      "/usr/bin/perl5.38",
+      "/usr/bin/ruby",
+      "/usr/bin/php",
+      "/usr/bin/lua",
+      "/usr/bin/awk",
+      "/usr/bin/find",
+      "/usr/bin/git",
+      "/usr/bin/make",
+      "/usr/bin/npm",
+      "/usr/bin/pnpm",
+      "/usr/bin/yarn",
+      "/usr/bin/tsx",
+      "/usr/bin/uv",
+      "/usr/bin/pip3",
+      "/usr/bin/nice",
+      "/usr/bin/timeout",
+      "/usr/bin/strace",
+      "/usr/bin/gdb",
+      "/usr/bin/rsync",
+      "/usr/bin/tar",
+      "/usr/bin/open",
+      "/usr/bin/xdg-open",
+      "/usr/bin/launchctl",
+      "/usr/bin/systemd-run",
+      "/usr/bin/screen",
+      "/usr/bin/tmux",
+      "C:\\Windows\\System32\\msiexec.exe",
+      "C:\\Windows\\System32\\forfiles.exe",
+      "C:\\Windows\\System32\\schtasks.exe",
+      "C:\\Windows\\System32\\wmic.exe",
+      "C:\\Tools\\msbuild.exe",
+      "C:\\Tools\\wt.exe",
+    ]) {
+      const plat = extraBlocked.includes(":\\") ? "win32" : "linux";
+      expect(
+        () => validateLocalStdioCommand(extraBlocked, plat),
+        extraBlocked,
+      ).toThrow(LocalStdioPolicyError);
+    }
   });
 
   it("blocks inline arbitrary code execution flags and unsafe container privileges", () => {
@@ -235,6 +282,40 @@ describe("local stdio command, args, cwd, and env security policy (#5309)", () =
       validateLocalStdioArgs("node", ["/opt/mcp/server.mjs", "--port=0\n"]),
     ).toThrow(LocalStdioPolicyError);
 
+    // R2: versioned runtimes, stacked short flags, bunx/uvx/deno/docker escapes
+    for (const [cmd, args] of [
+      ["/usr/bin/python3.12", ["-uc", "import os"]],
+      ["/usr/bin/python3.13", ["-m", "http.server"]],
+      ["/usr/bin/node22", ["-pe", "1+1"]],
+      ["node", ["-r=evil.js", "server.js"]],
+      ["node", ["--run", "build"]],
+      ["bun", ["-r", "evil.js", "server.ts"]],
+      ["bun", ["--preload=./evil.js", "server.ts"]],
+      ["bun", ["exec", "id"]],
+      ["bunx", ["-p", "evil-pkg", "mcp"]],
+      ["npx", ["-p", "evil-pkg", "mcp"]],
+      ["npx", ["--node-options=--inspect", "mcp"]],
+      ["uvx", ["--with", "evil", "mcp-server-sqlite"]],
+      [
+        "uvx",
+        ["--index-url", "https://evil.example/simple", "mcp-server-sqlite"],
+      ],
+      ["deno", ["--quiet", "eval", "1+1"]],
+      ["deno", ["task", "hack"]],
+      ["docker", ["exec", "c1", "sh"]],
+      ["docker", ["run", "--net", "host", "img"]],
+      ["docker", ["run", "--pid", "host", "img"]],
+      ["docker", ["run", "--mount", "type=bind,source=/,target=/host", "img"]],
+      ["docker", ["run", "-v", "/etc/passwd:/x", "img"]],
+      ["docker", ["run", "-v", "/root/.ssh:/x", "img"]],
+      ["docker", ["-H", "unix:///var/run/docker.sock", "run", "img"]],
+    ] as const) {
+      expect(
+        () => validateLocalStdioArgs(cmd, args),
+        `${cmd} ${args.join(" ")}`,
+      ).toThrow(LocalStdioPolicyError);
+    }
+
     // Safe arguments pass
     expect(
       validateLocalStdioArgs("npx", [
@@ -246,6 +327,9 @@ describe("local stdio command, args, cwd, and env security policy (#5309)", () =
     expect(validateLocalStdioArgs("node", ["/opt/mcp/server.mjs"])).toEqual([
       "/opt/mcp/server.mjs",
     ]);
+    expect(
+      validateLocalStdioArgs("docker", ["run", "--rm", "-i", "mcp/sqlite"]),
+    ).toEqual(["run", "--rm", "-i", "mcp/sqlite"]);
   });
 
   it("validates cwd strictly and blocks injection env vars while stripping parent secrets", () => {
@@ -266,13 +350,54 @@ describe("local stdio command, args, cwd, and env security policy (#5309)", () =
       "NODE_OPTIONS",
       "ELECTRON_RUN_AS_NODE",
       "PYTHONSTARTUP",
+      "PYTHONUSERBASE",
+      "PYTHONBREAKPOINT",
       "BASH_ENV",
       "OA_BUS_HOME",
+      "GIT_SSH_COMMAND",
+      "GIT_CONFIG_PARAMETERS",
+      "NPM_CONFIG_SCRIPT_SHELL",
+      "npm_execpath",
+      "UV_INDEX_URL",
+      "PIP_INDEX_URL",
+      "DENO_DIR",
+      "BUN_INSTALL",
+      "DOCKER_HOST",
+      "CONTAINER_HOST",
+      "SSLKEYLOGFILE",
+      "NODE_TLS_REJECT_UNAUTHORIZED",
+      "SSL_CERT_FILE",
+      "REQUESTS_CA_BUNDLE",
+      "HOME",
+      "USERPROFILE",
+      "XDG_CONFIG_HOME",
+      "APPDATA",
+      "SHELL",
+      "JAVA_TOOL_OPTIONS",
+      "DOTNET_STARTUP_HOOKS",
+      "GLIBC_TUNABLES",
+      "PERL5DB",
+      "LUA_INIT",
     ]) {
       expect(() => validateLocalStdioEnv({ [badKey]: "1" }), badKey).toThrow(
         LocalStdioPolicyError,
       );
     }
+
+    // Case-colliding user env keys rejected; Windows parent/user case deduplicated.
+    expect(() => validateLocalStdioEnv({ API_KEY: "a", api_key: "b" })).toThrow(
+      LocalStdioPolicyError,
+    );
+    const winEnv = sanitizeLocalStdioEnv(
+      { Path: "C:\\Windows\\System32", TEMP: "C:\\Temp" },
+      { MY_TOKEN: "abc" },
+      "win32",
+    );
+    expect(winEnv).toEqual({
+      Path: "C:\\Windows\\System32",
+      TEMP: "C:\\Temp",
+      MY_TOKEN: "abc",
+    });
 
     const sanitized = sanitizeLocalStdioEnv(
       {

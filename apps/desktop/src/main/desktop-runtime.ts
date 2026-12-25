@@ -2890,7 +2890,9 @@ export function createDesktopRuntime(
         signedIn = false;
         const busStop = opts.busSupervisor?.stop(true);
         const origin = currentInstanceOrigin;
-        void opts.localStdioRelay?.shutdownInstance(origin).catch(() => {});
+        const stdioStop = opts.localStdioRelay
+          ?.shutdownInstance(origin)
+          .catch(() => {});
         const revoke = storedSession(origin).then((saved) =>
           revokeSaved(origin, saved),
         );
@@ -2927,7 +2929,9 @@ export function createDesktopRuntime(
         await (clearingCurrent
           ? cleanup
           : writeCookies(() => opts.onClearSessionCookies?.(origin)));
-        await Promise.all([busStop, revoke]);
+        await (stdioStop
+          ? Promise.all([busStop, revoke, stdioStop])
+          : Promise.all([busStop, revoke]));
         notifyStateChanged();
       },
     },

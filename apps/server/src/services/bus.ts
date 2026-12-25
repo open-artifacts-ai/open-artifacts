@@ -203,6 +203,7 @@ export type BusHubRpc = {
         machineLabel: string;
       }
     >;
+    rateLimited?: boolean;
   }>;
   /** #5309: dispatches a local stdio list_tools or call_tool request to one authenticated machine. */
   localStdioRequest(req: {

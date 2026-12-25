@@ -290,7 +290,59 @@ export const BLOCKED_LOCAL_STDIO_EXECUTABLES: ReadonlySet<string> = new Set([
   "pythonw",
   "eval",
   "exec",
+  // Additional interpreters, package managers, and command-execution wrappers (#5309 R2).
+  "perl",
+  "ruby",
+  "php",
+  "lua",
+  "awk",
+  "gawk",
+  "mawk",
+  "nawk",
+  "tclsh",
+  "find",
+  "git",
+  "make",
+  "npm",
+  "pnpm",
+  "yarn",
+  "tsx",
+  "ts-node",
+  "uv",
+  "pip",
+  "pip3",
+  "pipx",
+  "nice",
+  "timeout",
+  "stdbuf",
+  "chroot",
+  "unshare",
+  "nsenter",
+  "strace",
+  "gdb",
+  "lldb",
+  "rsync",
+  "tar",
+  "launchctl",
+  "systemd-run",
+  "open",
+  "xdg-open",
+  "screen",
+  "tmux",
+  "msiexec",
+  "forfiles",
+  "schtasks",
+  "wmic",
+  "msbuild",
+  "conhost",
+  "wt",
 ]);
+
+const VERSIONED_BLOCKED_INTERPRETER_RE =
+  /^(?:perl|ruby|php|lua|pip|pythonw|tclsh)\d*(?:\.\d+)*$/;
+
+const WINDOWS_SCRIPT_EXT_RE =
+  /\.(?:cmd|bat|ps1|vbs|js|jse|wsf|com|msi|msc|hta)\.*$/i;
 
 /**
  * Bare executable names permitted without an absolute path. Everything else
@@ -359,17 +411,32 @@ const BLOCKED_CONNECTOR_ENV_EXACT = new Set([
   "path",
   "pathext",
   "comspec",
+  "shell",
+  "home",
+  "userprofile",
+  "xdg_config_home",
+  "appdata",
+  "localappdata",
   "node_options",
   "node_debug",
   "node_extra_ca_certs",
   "node_path",
+  "node_tls_reject_unauthorized",
+  "npm_execpath",
   "pythonstartup",
   "pythonpath",
   "pythonhome",
+  "pythonuserbase",
+  "pythoninspect",
+  "pythonbreakpoint",
+  "pythonexecutable",
   "rubyopt",
   "rubylib",
   "perl5opt",
   "perl5lib",
+  "perl5db",
+  "perl5shell",
+  "lua_init",
   "bash_env",
   "env",
   "cdpath",
@@ -387,6 +454,19 @@ const BLOCKED_CONNECTOR_ENV_EXACT = new Set([
   "hostaliases",
   "localdomain",
   "res_options",
+  "glibc_tunables",
+  "sslkeylogfile",
+  "ssl_cert_file",
+  "ssl_cert_dir",
+  "requests_ca_bundle",
+  "curl_ca_bundle",
+  "ssh_askpass",
+  "sudo_askpass",
+  "java_tool_options",
+  "_java_options",
+  "jdk_java_options",
+  "dotnet_startup_hooks",
+  "container_host",
 ]);
 
 const BLOCKED_CONNECTOR_ENV_PREFIXES = [
@@ -396,12 +476,58 @@ const BLOCKED_CONNECTOR_ENV_PREFIXES = [
   "oa_bus_",
   "oa_desktop_",
   "bash_func_",
+  "git_",
+  "npm_config_",
+  "uv_",
+  "pip_",
+  "python",
+  "deno_",
+  "bun_",
+  "docker_",
+  "lua_init",
 ] as const;
 
 export function normalizeExecutableBaseName(command: string): string {
   const parts = command.split(/[/\\]/);
-  const last = (parts[parts.length - 1] ?? "").trim().toLowerCase();
-  return last.replace(/\.(?:exe|cmd|bat|com|msi|ps1|sh)$/i, "");
+  let last = (parts[parts.length - 1] ?? "").trim().toLowerCase();
+  // Strip trailing dots/spaces (e.g. "cmd.exe.") before stripping extensions.
+  last = last.replace(/[.\s]+$/g, "");
+  last = last.replace(
+    /\.(?:exe|cmd|bat|com|msi|ps1|sh|vbs|js|jse|wsf|msc|hta)$/i,
+    "",
+  );
+  return last.replace(/[.\s]+$/g, "");
+}
+
+export function isBlockedLocalStdioExecutable(baseName: string): boolean {
+  return (
+    BLOCKED_LOCAL_STDIO_EXECUTABLES.has(baseName) ||
+    VERSIONED_BLOCKED_INTERPRETER_RE.test(baseName)
+  );
+}
+
+type RuntimeFamily =
+  | "node"
+  | "python"
+  | "deno"
+  | "bun"
+  | "bunx"
+  | "npx"
+  | "uvx"
+  | "container"
+  | "other";
+
+export function canonicalRuntimeFamily(baseName: string): RuntimeFamily {
+  const b = baseName.toLowerCase();
+  if (/^node(?:-?v?\d+(?:\.\d+)*)?$/.test(b)) return "node";
+  if (/^python(?:\d+(?:\.\d+)*)?$/.test(b)) return "python";
+  if (/^deno(?:-?\d+(?:\.\d+)*)?$/.test(b)) return "deno";
+  if (/^bun(?:-?\d+(?:\.\d+)*)?$/.test(b)) return "bun";
+  if (/^bunx(?:-?\d+(?:\.\d+)*)?$/.test(b)) return "bunx";
+  if (/^npx(?:-?\d+(?:\.\d+)*)?$/.test(b)) return "npx";
+  if (/^uvx(?:-?\d+(?:\.\d+)*)?$/.test(b)) return "uvx";
+  if (b === "docker" || b === "podman") return "container";
+  return "other";
 }
 
 function isAbsoluteForPlatform(
@@ -458,6 +584,21 @@ export function validateLocalStdioCommand(
     );
   }
 
+  // Reject trailing dots on executable paths (Windows alias evasion like "cmd.exe.").
+  if (/\.$/.test(command)) {
+    throw new LocalStdioPolicyError(
+      "invalid_command",
+      "Command must not end with a trailing dot",
+    );
+  }
+  // Reject Windows shell/script extensions on BOTH bare and absolute commands.
+  if (platform === "win32" && WINDOWS_SCRIPT_EXT_RE.test(command)) {
+    throw new LocalStdioPolicyError(
+      "invalid_command",
+      "Shell/script file extensions are not allowed on Windows",
+    );
+  }
+
   const isAbs = isAbsoluteForPlatform(command, platform);
   const hasSeparator = command.includes("/") || command.includes("\\");
   if (hasSeparator && !isAbs) {
@@ -474,7 +615,7 @@ export function validateLocalStdioCommand(
       "Command has no executable name",
     );
   }
-  if (BLOCKED_LOCAL_STDIO_EXECUTABLES.has(baseName)) {
+  if (isBlockedLocalStdioExecutable(baseName)) {
     throw new LocalStdioPolicyError(
       "invalid_command",
       `Executable "${baseName}" is blocked for local stdio MCP connectors`,
@@ -486,15 +627,6 @@ export function validateLocalStdioCommand(
       throw new LocalStdioPolicyError(
         "invalid_command",
         "Absolute command path contains forbidden metacharacters",
-      );
-    }
-    if (
-      platform === "win32" &&
-      /\.(?:cmd|bat|ps1|vbs|js|jse|wsf)$/i.test(command)
-    ) {
-      throw new LocalStdioPolicyError(
-        "invalid_command",
-        "Shell/script file extensions are not allowed on Windows",
       );
     }
     return { command, baseName, isAbsolute: true };
@@ -563,33 +695,86 @@ export function validateLocalStdioArgs(
     out.push(arg);
   }
 
+  const hasShortFlagChar = (arg: string, chars: string): boolean => {
+    if (!/^-[A-Za-z]+(?:=.*)?$/.test(arg)) return false;
+    const eq = arg.indexOf("=");
+    const letters = eq === -1 ? arg.slice(1) : arg.slice(1, eq);
+    for (const ch of chars) {
+      if (letters.includes(ch)) return true;
+    }
+    return false;
+  };
+
+  const matchesLongFlag = (arg: string, names: readonly string[]): boolean => {
+    const lower = arg.toLowerCase();
+    for (const name of names) {
+      if (lower === name || lower.startsWith(`${name}=`)) return true;
+    }
+    return false;
+  };
+
+  const isForbiddenBindSource = (rawHost: string): boolean => {
+    const trimmed = rawHost.trim().replaceAll("\\", "/");
+    if (!trimmed) return true;
+    if (hasPathTraversal(trimmed)) return true;
+    if (/^[A-Za-z]:\/?$/.test(trimmed)) return true;
+    const norm = trimmed.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+    const lower = norm.toLowerCase();
+    const blockedPrefixes = [
+      "/",
+      "/etc",
+      "/private/etc",
+      "/root",
+      "/home",
+      "/users",
+      "/var/run",
+      "/private/var/run",
+      "/run",
+      "/proc",
+      "/sys",
+      "/dev",
+      "/boot",
+      "/sbin",
+      "/usr",
+      "/bin",
+      "/lib",
+      "/lib64",
+      "/system",
+      "/library",
+    ];
+    for (const prefix of blockedPrefixes) {
+      if (prefix === "/") {
+        if (lower === "/") return true;
+      } else if (lower === prefix || lower.startsWith(`${prefix}/`)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // Runtime-specific inline code execution & privilege-escalation guardrails.
-  if (baseName === "node") {
+  const family = canonicalRuntimeFamily(baseName);
+  if (family === "node") {
     for (const arg of out) {
-      const lower = arg.toLowerCase();
       if (
-        lower === "-" ||
-        lower === "-e" ||
-        lower === "-p" ||
-        lower === "-r" ||
-        lower === "--eval" ||
-        lower.startsWith("--eval=") ||
-        lower === "--print" ||
-        lower.startsWith("--print=") ||
-        lower === "--require" ||
-        lower.startsWith("--require=") ||
-        lower === "--import" ||
-        lower.startsWith("--import=") ||
-        lower === "--loader" ||
-        lower.startsWith("--loader=") ||
-        lower === "--experimental-loader" ||
-        lower.startsWith("--experimental-loader=") ||
-        lower === "--inspect" ||
-        lower.startsWith("--inspect=") ||
-        lower === "--inspect-brk" ||
-        lower.startsWith("--inspect-brk=") ||
-        lower === "--env-file" ||
-        lower.startsWith("--env-file=")
+        arg === "-" ||
+        hasShortFlagChar(arg, "epr") ||
+        matchesLongFlag(arg, [
+          "--eval",
+          "--print",
+          "--require",
+          "--import",
+          "--loader",
+          "--experimental-loader",
+          "--inspect",
+          "--inspect-brk",
+          "--inspect-wait",
+          "--inspect-port",
+          "--env-file",
+          "--env-file-if-exists",
+          "--run",
+          "--test",
+        ])
       ) {
         throw new LocalStdioPolicyError(
           "invalid_args",
@@ -597,49 +782,102 @@ export function validateLocalStdioArgs(
         );
       }
     }
-  } else if (baseName === "python" || baseName === "python3") {
+  } else if (family === "python") {
     for (const arg of out) {
-      if (arg === "-" || arg === "-c" || arg.startsWith("-c") || arg === "-i") {
+      if (
+        arg === "-" ||
+        hasShortFlagChar(arg, "cim") ||
+        matchesLongFlag(arg, ["--command"])
+      ) {
         throw new LocalStdioPolicyError(
           "invalid_args",
           `Flag "${arg}" is forbidden for python local stdio connectors`,
         );
       }
     }
-  } else if (baseName === "deno") {
-    const sub = out[0]?.toLowerCase();
-    if (sub === "eval" || sub === "repl" || sub === "install") {
-      throw new LocalStdioPolicyError(
-        "invalid_args",
-        `Subcommand "${sub}" is forbidden for deno local stdio connectors`,
-      );
-    }
-  } else if (baseName === "bun") {
+  } else if (family === "deno") {
+    const blockedSubs = new Set([
+      "eval",
+      "repl",
+      "install",
+      "task",
+      "test",
+      "compile",
+      "jupyter",
+      "x",
+    ]);
+    let seenSub = false;
     for (const arg of out) {
-      const lower = arg.toLowerCase();
+      if (arg === "--") break;
       if (
-        lower === "-e" ||
-        lower === "-p" ||
-        lower === "--eval" ||
-        lower.startsWith("--eval=") ||
-        lower === "--print" ||
-        lower.startsWith("--print=")
+        matchesLongFlag(arg, [
+          "--eval",
+          "--inspect",
+          "--inspect-brk",
+          "--inspect-wait",
+          "--env-file",
+        ])
+      ) {
+        throw new LocalStdioPolicyError(
+          "invalid_args",
+          `Flag "${arg}" is forbidden for deno local stdio connectors`,
+        );
+      }
+      if (!seenSub && !arg.startsWith("-")) {
+        seenSub = true;
+        if (blockedSubs.has(arg.toLowerCase())) {
+          throw new LocalStdioPolicyError(
+            "invalid_args",
+            `Subcommand "${arg}" is forbidden for deno local stdio connectors`,
+          );
+        }
+      }
+    }
+  } else if (family === "bun") {
+    const blockedSubs = new Set(["eval", "exec", "repl", "x"]);
+    let seenSub = false;
+    for (const arg of out) {
+      if (arg === "--") break;
+      if (
+        arg === "-" ||
+        hasShortFlagChar(arg, "epr") ||
+        matchesLongFlag(arg, [
+          "--eval",
+          "--print",
+          "--preload",
+          "--inspect",
+          "--inspect-brk",
+          "--inspect-wait",
+          "--env-file",
+        ])
       ) {
         throw new LocalStdioPolicyError(
           "invalid_args",
           `Flag "${arg}" is forbidden for bun local stdio connectors`,
         );
       }
+      if (!seenSub && !arg.startsWith("-")) {
+        seenSub = true;
+        if (blockedSubs.has(arg.toLowerCase())) {
+          throw new LocalStdioPolicyError(
+            "invalid_args",
+            `Subcommand "${arg}" is forbidden for bun local stdio connectors`,
+          );
+        }
+      }
     }
-  } else if (baseName === "npx" || baseName === "uvx") {
+  } else if (family === "npx" || family === "bunx") {
     for (const arg of out) {
-      const lower = arg.toLowerCase();
       if (
-        lower === "-c" ||
-        lower === "--call" ||
-        lower.startsWith("--call=") ||
-        lower === "--shell" ||
-        lower.startsWith("--shell=")
+        hasShortFlagChar(arg, "cp") ||
+        matchesLongFlag(arg, [
+          "--call",
+          "--shell",
+          "--package",
+          "--node-options",
+          "--userconfig",
+          "--registry",
+        ])
       ) {
         throw new LocalStdioPolicyError(
           "invalid_args",
@@ -647,29 +885,85 @@ export function validateLocalStdioArgs(
         );
       }
     }
-  } else if (baseName === "docker" || baseName === "podman") {
+  } else if (family === "uvx") {
+    for (const arg of out) {
+      if (
+        hasShortFlagChar(arg, "c") ||
+        matchesLongFlag(arg, [
+          "--call",
+          "--shell",
+          "--with",
+          "--with-editable",
+          "--with-requirements",
+          "--from",
+          "--index-url",
+          "--extra-index-url",
+          "--default-index",
+          "--index",
+          "--python",
+          "--config-file",
+        ])
+      ) {
+        throw new LocalStdioPolicyError(
+          "invalid_args",
+          `Flag "${arg}" is forbidden for uvx local stdio connectors`,
+        );
+      }
+    }
+  } else if (family === "container") {
+    let subcommand: string | undefined;
     for (let i = 0; i < out.length; i++) {
       const arg = out[i] ?? "";
       const lower = arg.toLowerCase();
       if (
-        lower === "--privileged" ||
-        lower.startsWith("--privileged=") ||
-        lower === "--pid=host" ||
-        lower === "--net=host" ||
-        lower === "--network=host" ||
-        lower === "--ipc=host" ||
-        lower === "--userns=host" ||
-        lower === "--cap-add" ||
-        lower.startsWith("--cap-add=") ||
-        lower === "--device" ||
-        lower.startsWith("--device=") ||
-        lower === "--security-opt" ||
-        lower.startsWith("--security-opt=")
+        lower === "-h" ||
+        lower.startsWith("-h=") ||
+        matchesLongFlag(arg, [
+          "--host",
+          "--context",
+          "--config",
+          "--privileged",
+          "--cap-add",
+          "--device",
+          "--security-opt",
+          "--volumes-from",
+          "--mount",
+        ])
       ) {
         throw new LocalStdioPolicyError(
           "invalid_args",
           `Flag "${arg}" is forbidden for ${baseName} local stdio connectors`,
         );
+      }
+      if (!subcommand && !arg.startsWith("-")) {
+        subcommand = lower;
+        if (subcommand !== "run") {
+          throw new LocalStdioPolicyError(
+            "invalid_args",
+            `Only "${baseName} run" is permitted for container local stdio connectors`,
+          );
+        }
+      }
+      if (
+        matchesLongFlag(arg, [
+          "--net",
+          "--network",
+          "--pid",
+          "--ipc",
+          "--userns",
+          "--uts",
+          "--cgroupns",
+        ])
+      ) {
+        const eq = lower.indexOf("=");
+        const val =
+          eq === -1 ? (out[i + 1] ?? "").toLowerCase() : lower.slice(eq + 1);
+        if (val === "host" || val.startsWith("container:")) {
+          throw new LocalStdioPolicyError(
+            "invalid_args",
+            `Host/shared namespace "${arg} ${eq === -1 ? val : ""}" is forbidden for ${baseName} local stdio connectors`.trim(),
+          );
+        }
       }
       if (
         lower === "-v" ||
@@ -682,19 +976,20 @@ export function validateLocalStdioArgs(
           : lower.startsWith("--volume=")
             ? arg.slice(9)
             : (out[i + 1] ?? "");
-        const hostSide = spec.split(":")[0]?.trim();
-        if (
-          hostSide === "/" ||
-          hostSide === "/etc" ||
-          hostSide === "/var/run/docker.sock" ||
-          hostSide === "//var/run/docker.sock"
-        ) {
+        const hostSide = spec.split(":")[0] ?? "";
+        if (isForbiddenBindSource(hostSide)) {
           throw new LocalStdioPolicyError(
             "invalid_args",
             `Volume mount "${spec}" is forbidden for ${baseName} local stdio connectors`,
           );
         }
       }
+    }
+    if (subcommand !== "run") {
+      throw new LocalStdioPolicyError(
+        "invalid_args",
+        `Container local stdio connectors must invoke "${baseName} run"`,
+      );
     }
   }
 
@@ -765,6 +1060,7 @@ export function validateLocalStdioEnv(
     );
   }
   const out: Record<string, string> = {};
+  const seenLower = new Set<string>();
   for (const [key, value] of entries) {
     if (!SAFE_ENV_KEY_RE.test(key) || isBlockedLocalStdioEnvKey(key)) {
       throw new LocalStdioPolicyError(
@@ -772,6 +1068,14 @@ export function validateLocalStdioEnv(
         `Environment variable "${key}" is not allowed for local stdio connectors`,
       );
     }
+    const lower = key.toLowerCase();
+    if (seenLower.has(lower)) {
+      throw new LocalStdioPolicyError(
+        "invalid_env",
+        `Duplicate case-colliding environment variable "${key}"`,
+      );
+    }
+    seenLower.add(lower);
     if (
       typeof value !== "string" ||
       value.length > LOCAL_STDIO_LIMITS.maxEnvValueChars ||
@@ -801,6 +1105,7 @@ export function sanitizeLocalStdioEnv(
   const out: Record<string, string> = {};
 
   if (platform === "win32") {
+    const winIndex = new Map<string, string>();
     for (const [key, val] of Object.entries(parentEnv)) {
       if (
         typeof val === "string" &&
@@ -808,23 +1113,35 @@ export function sanitizeLocalStdioEnv(
         !CONTROL_CHAR_RE.test(val) &&
         PARENT_WIN32_ALLOWED_LOWER.has(key.toLowerCase())
       ) {
+        const lower = key.toLowerCase();
+        const prev = winIndex.get(lower);
+        if (prev && prev !== key) delete out[prev];
+        winIndex.set(lower, key);
         out[key] = val;
       }
     }
-  } else {
-    const allowedKeys: readonly string[] = [
-      ...PARENT_COMMON_ENV_KEYS,
-      ...PARENT_POSIX_ENV_KEYS,
-    ];
-    for (const key of allowedKeys) {
-      const val = parentEnv[key];
-      if (
-        typeof val === "string" &&
-        val.length > 0 &&
-        !CONTROL_CHAR_RE.test(val)
-      ) {
-        out[key] = val;
-      }
+    for (const [key, val] of Object.entries(validatedUserEnv)) {
+      const lower = key.toLowerCase();
+      const prev = winIndex.get(lower);
+      if (prev && prev !== key) delete out[prev];
+      winIndex.set(lower, key);
+      out[key] = val;
+    }
+    return out;
+  }
+
+  const allowedKeys: readonly string[] = [
+    ...PARENT_COMMON_ENV_KEYS,
+    ...PARENT_POSIX_ENV_KEYS,
+  ];
+  for (const key of allowedKeys) {
+    const val = parentEnv[key];
+    if (
+      typeof val === "string" &&
+      val.length > 0 &&
+      !CONTROL_CHAR_RE.test(val)
+    ) {
+      out[key] = val;
     }
   }
 

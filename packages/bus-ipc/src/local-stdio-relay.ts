@@ -19,14 +19,15 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as pathResolve } from "node:path";
 import {
-  BLOCKED_LOCAL_STDIO_EXECUTABLES,
   canonicalWorkspaceOrigin,
   classifyMcpToolAccess,
+  isBlockedLocalStdioExecutable,
   LOCAL_STDIO_LIMITS,
   LOCAL_STDIO_REGISTRY_FILENAME,
   type LocalStdioAdvertisedConnector,
+  LocalStdioConnectorIdSchema,
   type LocalStdioConnectorRecord,
   type LocalStdioErrorCode,
   LocalStdioPolicyError,
@@ -171,6 +172,23 @@ export class LocalStdioConnectorStore {
           "Refusing to read unsafe local stdio connector registry",
         );
       }
+      if (this.#platform !== "win32") {
+        if (
+          typeof process.getuid === "function" &&
+          fdStat.uid !== process.getuid()
+        ) {
+          throw new LocalStdioPolicyError(
+            "invalid_config",
+            "Refusing to read local stdio registry owned by another user",
+          );
+        }
+        if ((fdStat.mode & 0o077) !== 0) {
+          throw new LocalStdioPolicyError(
+            "invalid_config",
+            "Refusing to read group- or world-accessible local stdio registry",
+          );
+        }
+      }
       const raw = readFileSync(fd, "utf8");
       if (!raw.trim()) return { version: 1, connectors: [] };
       const parsedJson: unknown = JSON.parse(raw);
@@ -300,6 +318,15 @@ export class LocalStdioConnectorStore {
         "Connector name must be 1..80 characters on a single line",
       );
     }
+    if (
+      input.id !== undefined &&
+      !LocalStdioConnectorIdSchema.safeParse(input.id).success
+    ) {
+      throw new LocalStdioPolicyError(
+        "invalid_config",
+        "Connector id must match /^[A-Za-z0-9_-]{1,64}$/",
+      );
+    }
     const slug = (input.slug?.trim() || slugifyName(name)).toLowerCase();
     if (!LocalStdioSlugSchema.safeParse(slug).success) {
       throw new LocalStdioPolicyError(
@@ -425,58 +452,145 @@ export class LocalStdioConnectorStore {
 }
 
 /**
- * Verifies an absolute executable path and optional cwd on disk before spawn,
- * preventing symlink escapes to blocked shell interpreters or unsafe directories.
+ * Resolves a bare executable name against the sanitized `PATH` (without invoking
+ * any shell), returning the first existing file candidate.
+ */
+function resolveBareOnPath(
+  command: string,
+  env: Record<string, string>,
+  platform: NodeJS.Platform,
+): string | null {
+  const pathKey =
+    platform === "win32"
+      ? Object.keys(env).find((k) => k.toLowerCase() === "path")
+      : "PATH";
+  const pathValue = pathKey ? env[pathKey] : undefined;
+  if (!pathValue) return null;
+
+  const sep = platform === "win32" ? ";" : ":";
+  const dirs = pathValue.split(sep).filter((d) => d.length > 0);
+  const candidates =
+    platform === "win32" && !command.toLowerCase().endsWith(".exe")
+      ? [command, `${command}.exe`]
+      : [command];
+
+  for (const dir of dirs) {
+    for (const name of candidates) {
+      const full = join(dir, name);
+      const st = lstatOrNull(full);
+      if (st && (st.isFile() || st.isSymbolicLink())) {
+        return full;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves and verifies the executable path (both absolute AND bare PATH-resolved)
+ * and optional cwd on disk before spawn:
+ * - Resolves symlinks via `realpathSync.native`, verifies regular file, and
+ *   re-runs `validateLocalStdioCommand` + `validateLocalStdioArgs` against the
+ *   RESOLVED realpath basename (blocking symlink-to-shell and symlink-to-runtime
+ *   flag bypasses).
+ * - Verifies `realpath(cwd) === resolvedCwd` (blocking ancestor symlinks).
+ * - Returns the verified `realExec` path so `spawn` executes it directly.
  */
 export function verifyLocalStdioPathsOnDisk(
   command: string,
   isAbsolute: boolean,
   cwd: string | undefined,
   realpathFn: (p: string) => string = realpathSync.native,
-): void {
-  if (isAbsolute) {
-    let realExec: string;
-    try {
-      realExec = realpathFn(command);
-    } catch {
-      throw new LocalStdioRelayError(
-        "spawn_failed",
-        "Configured executable does not exist",
-      );
-    }
-    const realBase = normalizeExecutableBaseName(realExec);
-    if (BLOCKED_LOCAL_STDIO_EXECUTABLES.has(realBase)) {
-      throw new LocalStdioRelayError(
-        "invalid_command",
-        "Configured executable resolves to a blocked shell or system wrapper",
-      );
-    }
-    let st: ReturnType<typeof lstatSync>;
-    try {
-      st = lstatSync(realExec);
-    } catch {
-      throw new LocalStdioRelayError(
-        "spawn_failed",
-        "Configured executable could not be inspected",
-      );
-    }
-    if (!st.isFile()) {
-      throw new LocalStdioRelayError(
-        "invalid_command",
-        "Configured executable must be a regular file",
-      );
-    }
+  opts: {
+    readonly args?: readonly string[];
+    readonly env?: Record<string, string>;
+    readonly platform?: NodeJS.Platform;
+  } = {},
+): { execPath: string; cwd?: string } {
+  const platform = opts.platform ?? process.platform;
+  const candidate = isAbsolute
+    ? command
+    : resolveBareOnPath(command, opts.env ?? {}, platform);
+  if (!candidate) {
+    throw new LocalStdioRelayError(
+      "spawn_failed",
+      "Configured executable was not found on PATH",
+    );
   }
 
+  let realExec: string;
+  try {
+    realExec = realpathFn(candidate);
+  } catch {
+    throw new LocalStdioRelayError(
+      "spawn_failed",
+      "Configured executable does not exist",
+    );
+  }
+  const realBase = normalizeExecutableBaseName(realExec);
+  if (isBlockedLocalStdioExecutable(realBase)) {
+    throw new LocalStdioRelayError(
+      "invalid_command",
+      "Configured executable resolves to a blocked shell or system wrapper",
+    );
+  }
+  try {
+    validateLocalStdioCommand(realExec, platform);
+    if (opts.args) validateLocalStdioArgs(realExec, opts.args, platform);
+  } catch (err) {
+    throw new LocalStdioRelayError(
+      "invalid_command",
+      sanitizePublicError(
+        err,
+        "Resolved executable failed local stdio command policy",
+      ),
+    );
+  }
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(realExec);
+  } catch {
+    throw new LocalStdioRelayError(
+      "spawn_failed",
+      "Configured executable could not be inspected",
+    );
+  }
+  if (!st.isFile()) {
+    throw new LocalStdioRelayError(
+      "invalid_command",
+      "Configured executable must be a regular file",
+    );
+  }
+
+  let verifiedCwd: string | undefined;
   if (cwd !== undefined) {
-    const cwdStat = lstatOrNull(cwd);
+    const resolvedCwd = pathResolve(cwd);
+    const cwdStat = lstatOrNull(resolvedCwd);
     if (!cwdStat || cwdStat.isSymbolicLink() || !cwdStat.isDirectory()) {
       throw new LocalStdioRelayError(
         "invalid_command",
         "Configured working directory must be an existing non-symlink directory",
       );
     }
+    let realCwd: string;
+    try {
+      realCwd = realpathFn(resolvedCwd);
+    } catch {
+      throw new LocalStdioRelayError(
+        "invalid_command",
+        "Configured working directory could not be resolved",
+      );
+    }
+    if (realCwd !== resolvedCwd) {
+      throw new LocalStdioRelayError(
+        "invalid_command",
+        "Configured working directory must not traverse symlinks",
+      );
+    }
+    verifiedCwd = realCwd;
   }
+
+  return { execPath: realExec, ...(verifiedCwd ? { cwd: verifiedCwd } : {}) };
 }
 
 /**
@@ -504,7 +618,8 @@ export class JsonRpcLineFramer {
           this.reset();
           return { lines, overflow: true };
         }
-        this.#chunks.push(tail);
+        // Copy tail so we do not retain a full underlying stdout Buffer slab.
+        this.#chunks.push(Buffer.from(tail));
         this.#bufferedBytes += tail.length;
         break;
       }
@@ -581,6 +696,7 @@ export class LocalStdioMcpProcess {
   readonly #pending = new Map<number, PendingRpc>();
   readonly #maxStderrBytes: number;
   readonly #killGraceMs: number;
+  readonly #detachedGroup: boolean;
   readonly #setTimeout: typeof setTimeout;
   readonly #clearTimeout: typeof clearTimeout;
   readonly #onExit?: () => void;
@@ -610,8 +726,18 @@ export class LocalStdioMcpProcess {
       record.env,
       platform,
     );
+    let execCommand = command;
+    let execCwd = cwd;
     if (opts.verifyPathsOnDisk !== false) {
-      verifyLocalStdioPathsOnDisk(command, isAbsolute, cwd, opts.realpath);
+      const verified = verifyLocalStdioPathsOnDisk(
+        command,
+        isAbsolute,
+        cwd,
+        opts.realpath,
+        { args, env, platform },
+      );
+      execCommand = verified.execPath;
+      execCwd = verified.cwd;
     }
 
     this.#framer = new JsonRpcLineFramer(
@@ -621,16 +747,18 @@ export class LocalStdioMcpProcess {
       opts.maxStderrBytes ?? LOCAL_STDIO_LIMITS.maxStderrBytes;
     this.#killGraceMs =
       opts.killGraceMs ?? LOCAL_STDIO_LIMITS.defaultKillGraceMs;
+    this.#detachedGroup = platform !== "win32" && !opts.spawn;
     this.#setTimeout = opts.setTimeoutFn ?? setTimeout;
     this.#clearTimeout = opts.clearTimeoutFn ?? clearTimeout;
     this.#onExit = opts.onExit;
 
     const spawnImpl = opts.spawn ?? nodeSpawn;
     try {
-      this.#child = spawnImpl(command, args, {
-        cwd,
+      this.#child = spawnImpl(execCommand, args, {
+        cwd: execCwd,
         env,
         shell: false,
+        detached: this.#detachedGroup,
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -966,6 +1094,22 @@ export class LocalStdioMcpProcess {
     return resultJson;
   }
 
+  #signalChild(signal: NodeJS.Signals): void {
+    if (
+      this.#detachedGroup &&
+      typeof this.#child.pid === "number" &&
+      this.#child.pid > 0
+    ) {
+      try {
+        process.kill(-this.#child.pid, signal);
+        return;
+      } catch {
+        // Fall through to direct child kill if group is already gone.
+      }
+    }
+    this.#child.kill(signal);
+  }
+
   async close(): Promise<void> {
     if (this.#closingPromise) return this.#closingPromise;
     this.#closed = true;
@@ -987,7 +1131,7 @@ export class LocalStdioMcpProcess {
       const killTimer = this.#setTimeout(() => {
         if (!this.#exited) {
           try {
-            this.#child.kill("SIGKILL");
+            this.#signalChild("SIGKILL");
           } catch {
             // Process may already have exited.
           }
@@ -1009,7 +1153,7 @@ export class LocalStdioMcpProcess {
         // Ignore broken stdin on shutdown.
       }
       try {
-        this.#child.kill("SIGTERM");
+        this.#signalChild("SIGTERM");
       } catch {
         finish();
       }
@@ -1056,6 +1200,15 @@ function configFingerprint(record: LocalStdioConnectorRecord): string {
  * config-change invalidation, concurrency caps with idle LRU eviction, idle TTL
  * auto-teardown, and clean shutdown on workspace removal or app exit.
  */
+type StartingEntry = {
+  readonly key: string;
+  readonly origin: string;
+  readonly connectorId: string;
+  readonly promise: Promise<SupervisedEntry>;
+  proc?: LocalStdioMcpProcess;
+  cancelled: boolean;
+};
+
 export class LocalStdioRelaySupervisor {
   readonly store: LocalStdioConnectorStore;
   readonly #opts: LocalStdioRelaySupervisorOptions;
@@ -1065,7 +1218,7 @@ export class LocalStdioRelaySupervisor {
   readonly #setTimeout: typeof setTimeout;
   readonly #clearTimeout: typeof clearTimeout;
   readonly #entries = new Map<string, SupervisedEntry>();
-  readonly #starting = new Map<string, Promise<SupervisedEntry>>();
+  readonly #starting = new Map<string, StartingEntry>();
 
   constructor(
     store: LocalStdioConnectorStore,
@@ -1121,21 +1274,23 @@ export class LocalStdioRelaySupervisor {
   }
 
   async #evictIfNeeded(): Promise<void> {
-    if (this.#entries.size < this.#maxProcs) return;
-    let oldest: SupervisedEntry | undefined;
-    for (const entry of this.#entries.values()) {
-      if (entry.proc.inFlightCount > 0) continue;
-      if (!oldest || entry.lastUsedAt < oldest.lastUsedAt) oldest = entry;
+    // Count both live entries and in-flight startups (#starting already includes the caller).
+    while (this.#entries.size + this.#starting.size > this.#maxProcs) {
+      let oldest: SupervisedEntry | undefined;
+      for (const entry of this.#entries.values()) {
+        if (entry.proc.inFlightCount > 0) continue;
+        if (!oldest || entry.lastUsedAt < oldest.lastUsedAt) oldest = entry;
+      }
+      if (!oldest) {
+        throw new LocalStdioRelayError(
+          "busy",
+          "Maximum concurrent local stdio MCP servers reached",
+        );
+      }
+      if (oldest.idleTimer !== undefined) this.#clearTimeout(oldest.idleTimer);
+      this.#entries.delete(oldest.key);
+      await oldest.proc.close();
     }
-    if (!oldest) {
-      throw new LocalStdioRelayError(
-        "busy",
-        "Maximum concurrent local stdio MCP servers reached",
-      );
-    }
-    if (oldest.idleTimer !== undefined) this.#clearTimeout(oldest.idleTimer);
-    this.#entries.delete(oldest.key);
-    await oldest.proc.close();
   }
 
   async #acquire(
@@ -1159,47 +1314,91 @@ export class LocalStdioRelaySupervisor {
     }
 
     const inflight = this.#starting.get(key);
-    if (inflight) return inflight;
+    if (inflight && !inflight.cancelled) return inflight.promise;
 
-    const startPromise = (async (): Promise<SupervisedEntry> => {
-      await this.#evictIfNeeded();
-      const proc = new LocalStdioMcpProcess(record, {
-        ...this.#opts,
-        onExit: () => {
-          const cur = this.#entries.get(key);
-          if (cur && cur.proc === proc) {
-            if (cur.idleTimer !== undefined) this.#clearTimeout(cur.idleTimer);
-            this.#entries.delete(key);
-          }
-        },
-      });
-      try {
-        await proc.ensureInitialized(
-          timeoutMs,
-          this.#opts.clientName,
-          this.#opts.clientVersion,
-        );
-      } catch (err) {
-        await proc.close();
-        throw err;
-      }
-      const entry: SupervisedEntry = {
-        key,
-        origin,
-        connectorId: record.id,
-        fingerprint: fp,
-        proc,
-        lastUsedAt: this.#now(),
-      };
-      this.#entries.set(key, entry);
-      this.#touchIdle(entry);
-      return entry;
-    })().finally(() => {
-      this.#starting.delete(key);
+    // Synchronously reserve a startup slot before any await so concurrent
+    // acquisitions cannot bypass maxConcurrentProcesses or race with shutdown.
+    let resolveStart!: (entry: SupervisedEntry) => void;
+    let rejectStart!: (err: unknown) => void;
+    const promise = new Promise<SupervisedEntry>((resolve, reject) => {
+      resolveStart = resolve;
+      rejectStart = reject;
     });
+    const state: StartingEntry = {
+      key,
+      origin,
+      connectorId: record.id,
+      promise,
+      cancelled: false,
+    };
+    this.#starting.set(key, state);
 
-    this.#starting.set(key, startPromise);
-    return startPromise;
+    void (async () => {
+      try {
+        await this.#evictIfNeeded();
+        if (state.cancelled) {
+          throw new LocalStdioRelayError(
+            "protocol_error",
+            "Local stdio MCP server was shut down",
+          );
+        }
+        const proc = new LocalStdioMcpProcess(record, {
+          ...this.#opts,
+          onExit: () => {
+            const cur = this.#entries.get(key);
+            if (cur && cur.proc === proc) {
+              if (cur.idleTimer !== undefined)
+                this.#clearTimeout(cur.idleTimer);
+              this.#entries.delete(key);
+            }
+          },
+        });
+        state.proc = proc;
+        if (state.cancelled) {
+          await proc.close();
+          throw new LocalStdioRelayError(
+            "protocol_error",
+            "Local stdio MCP server was shut down",
+          );
+        }
+        try {
+          await proc.ensureInitialized(
+            timeoutMs,
+            this.#opts.clientName,
+            this.#opts.clientVersion,
+          );
+        } catch (err) {
+          await proc.close();
+          throw err;
+        }
+        if (state.cancelled) {
+          await proc.close();
+          throw new LocalStdioRelayError(
+            "protocol_error",
+            "Local stdio MCP server was shut down",
+          );
+        }
+        const entry: SupervisedEntry = {
+          key,
+          origin,
+          connectorId: record.id,
+          fingerprint: fp,
+          proc,
+          lastUsedAt: this.#now(),
+        };
+        this.#entries.set(key, entry);
+        this.#touchIdle(entry);
+        resolveStart(entry);
+      } catch (err) {
+        rejectStart(err);
+      } finally {
+        if (this.#starting.get(key) === state) {
+          this.#starting.delete(key);
+        }
+      }
+    })();
+
+    return promise;
   }
 
   /**
@@ -1345,9 +1544,10 @@ export class LocalStdioRelaySupervisor {
         args = parsed as Record<string, unknown>;
       }
 
-      // Defense-in-depth on the local machine: refuse write tools locally when
-      // the user configured `read_only`, regardless of what the server asked!
-      if (record.writePolicy === "read_only") {
+      // Defense-in-depth on the local machine: refuse write tools locally whenever
+      // writePolicy is not explicitly "allow_writes" (blocking both "read_only" and
+      // "ask_to_write" since Slice 1 carries no cryptographic Ask-card approval proof).
+      if (record.writePolicy !== "allow_writes") {
         const tools = await entry.proc.listTools(timeoutMs);
         const match = tools.find((t) => t.name === req.tool);
         if (!match) {
@@ -1361,7 +1561,10 @@ export class LocalStdioRelaySupervisor {
           return {
             ok: false,
             error_code: "forbidden",
-            error: "Writes are disabled for this local stdio connector",
+            error:
+              record.writePolicy === "read_only"
+                ? "Writes are disabled for this local stdio connector"
+                : "Write tools on ask_to_write local stdio connectors require explicit approval",
           };
         }
       }
@@ -1403,6 +1606,12 @@ export class LocalStdioRelaySupervisor {
       return;
     }
     const key = this.#key(origin, connectorId);
+    const pending = this.#starting.get(key);
+    if (pending) {
+      pending.cancelled = true;
+      this.#starting.delete(key);
+      await pending.proc?.close();
+    }
     const entry = this.#entries.get(key);
     if (!entry) return;
     if (entry.idleTimer !== undefined) this.#clearTimeout(entry.idleTimer);
@@ -1417,26 +1626,42 @@ export class LocalStdioRelaySupervisor {
     } catch {
       return;
     }
+    const matchingStarting = [...this.#starting.values()].filter(
+      (s) => s.origin === origin,
+    );
+    for (const s of matchingStarting) {
+      s.cancelled = true;
+      this.#starting.delete(s.key);
+    }
     const matching = [...this.#entries.values()].filter(
       (e) => e.origin === origin,
     );
-    await Promise.all(
-      matching.map(async (entry) => {
+    await Promise.all([
+      ...matchingStarting.map(async (s) => {
+        await s.proc?.close();
+      }),
+      ...matching.map(async (entry) => {
         if (entry.idleTimer !== undefined) this.#clearTimeout(entry.idleTimer);
         this.#entries.delete(entry.key);
         await entry.proc.close();
       }),
-    );
+    ]);
   }
 
   async shutdownAll(): Promise<void> {
+    const allStarting = [...this.#starting.values()];
+    this.#starting.clear();
+    for (const s of allStarting) s.cancelled = true;
     const all = [...this.#entries.values()];
     this.#entries.clear();
-    await Promise.all(
-      all.map(async (entry) => {
+    await Promise.all([
+      ...allStarting.map(async (s) => {
+        await s.proc?.close();
+      }),
+      ...all.map(async (entry) => {
         if (entry.idleTimer !== undefined) this.#clearTimeout(entry.idleTimer);
         await entry.proc.close();
       }),
-    );
+    ]);
   }
 }

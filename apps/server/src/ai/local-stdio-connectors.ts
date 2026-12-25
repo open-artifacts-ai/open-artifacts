@@ -63,6 +63,8 @@ function mapRelayError(
     case "invalid_request":
     case "invalid_command":
       return new ApiError("validation_error", text);
+    case "busy":
+      return new ApiError("rate_limited", text);
     default:
       return new ApiError("connector_unreachable", text);
   }
@@ -106,6 +108,12 @@ export async function listLocalStdioConnectors(
   const hub = busHub(env, user.id);
   if (!hub) return { connectors: [], machinesOnline: 0 };
   const res = await hub.listLocalStdioConnectors();
+  if (res.rateLimited) {
+    throw new ApiError(
+      "rate_limited",
+      "Too many local stdio connector requests. Try again shortly.",
+    );
+  }
   return {
     machinesOnline: res.machinesOnline,
     connectors: res.connectors.map((c) => ({
@@ -193,6 +201,12 @@ export async function callLocalStdioConnectorTool(
 
   // Verify the connector is advertised & ready on the target machine and check its writePolicy.
   const listed = await hub.listLocalStdioConnectors();
+  if (listed.rateLimited) {
+    throw new ApiError(
+      "rate_limited",
+      "Too many local stdio connector requests. Try again shortly.",
+    );
+  }
   const candidates = listed.connectors.filter(
     (c) =>
       c.id === connectorId &&

@@ -3,6 +3,8 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
+  chmodSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
   statSync,
@@ -17,8 +19,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   JsonRpcLineFramer,
   LocalStdioConnectorStore,
+  LocalStdioRelayError,
   LocalStdioRelaySupervisor,
   type SpawnLocalStdioFn,
+  verifyLocalStdioPathsOnDisk,
 } from "../src/index.ts";
 
 const tempDirs: string[] = [];
@@ -493,5 +497,190 @@ describe("LocalStdioRelaySupervisor (#5309)", () => {
       await supervisor.shutdownAll();
     }
     expect(supervisor.activeProcessCount).toBe(0);
+  });
+
+  it("refuses write tools locally for ask_to_write connectors as well as read_only (#5309 R2)", async () => {
+    const home = makeTempDir();
+    const store = new LocalStdioConnectorStore(home);
+    const conn = store.upsertForInstance("https://ws.example", {
+      name: "Default Policy MCP",
+      command: "npx",
+      args: ["mcp-server-db"],
+      // default writePolicy is "ask_to_write"
+    });
+    expect(conn.writePolicy).toBe("ask_to_write");
+
+    let calledTool = false;
+    const { spawn } = createFakeSpawn((msg, ctrl) => {
+      if (msg.method === "initialize" && typeof msg.id === "number") {
+        ctrl.emitStdout(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { protocolVersion: "2024-11-05", capabilities: {} },
+          })}\n`,
+        );
+      } else if (msg.method === "tools/list" && typeof msg.id === "number") {
+        ctrl.emitStdout(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              tools: [
+                {
+                  name: "drop_all",
+                  inputSchema: { type: "object", properties: {} },
+                },
+              ],
+            },
+          })}\n`,
+        );
+      } else if (msg.method === "tools/call") {
+        calledTool = true;
+      }
+    });
+
+    const supervisor = new LocalStdioRelaySupervisor(store, {
+      spawn,
+      verifyPathsOnDisk: false,
+    });
+    try {
+      const res = await supervisor.handleRequest("https://ws.example", {
+        op: "call_tool",
+        connector_id: conn.id,
+        tool: "drop_all",
+        arguments_json: "{}",
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error_code).toBe("forbidden");
+      expect(calledTool).toBe(false);
+    } finally {
+      await supervisor.shutdownAll();
+    }
+  });
+
+  it("aborts in-flight #starting processes on shutdown and enforces maxConcurrentProcesses across concurrent starts (#5309 R2)", async () => {
+    const home = makeTempDir();
+    const store = new LocalStdioConnectorStore(home);
+    const c1 = store.upsertForInstance("https://ws.example", {
+      name: "Slow 1",
+      command: "npx",
+      args: ["mcp-server-slow-1"],
+    });
+    const c2 = store.upsertForInstance("https://ws.example", {
+      name: "Slow 2",
+      command: "npx",
+      args: ["mcp-server-slow-2"],
+    });
+
+    const pendingInit: Array<() => void> = [];
+    const { spawn, spawned } = createFakeSpawn((msg, ctrl) => {
+      if (msg.method === "initialize" && typeof msg.id === "number") {
+        const id = msg.id;
+        pendingInit.push(() => {
+          ctrl.emitStdout(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: { protocolVersion: "2024-11-05", capabilities: {} },
+            })}\n`,
+          );
+        });
+      }
+    });
+
+    const supervisor = new LocalStdioRelaySupervisor(store, {
+      spawn,
+      verifyPathsOnDisk: false,
+      maxConcurrentProcesses: 1,
+    });
+
+    const p1 = supervisor.handleRequest("https://ws.example", {
+      op: "list_tools",
+      connector_id: c1.id,
+    });
+    // Second concurrent start while c1 is still in #starting MUST hit concurrency cap ("busy").
+    const p2 = supervisor.handleRequest("https://ws.example", {
+      op: "list_tools",
+      connector_id: c2.id,
+    });
+    const r2 = await p2;
+    expect(r2.ok).toBe(false);
+    expect(r2.error_code).toBe("busy");
+    expect(spawned).toHaveLength(1);
+
+    // Shutdown while c1 is still initializing: cancels startup, kills child, leaves 0 active processes.
+    await supervisor.shutdownAll();
+    const r1 = await p1;
+    expect(r1.ok).toBe(false);
+    expect(spawned[0]?.killSignals).toContain("SIGTERM");
+    expect(supervisor.activeProcessCount).toBe(0);
+  });
+
+  it("blocks symlink-to-runtime flag bypass, bare PATH symlink to shell, CWD ancestor symlink, and world-readable registry (#5309 R2)", () => {
+    const dir = makeTempDir();
+    // 1. Symlink /dir/safe-mcp -> process.execPath (node) with forbidden -e arg MUST fail!
+    const fakeNodeLink = join(dir, "safe-mcp");
+    symlinkSync(process.execPath, fakeNodeLink);
+    expect(() =>
+      verifyLocalStdioPathsOnDisk(fakeNodeLink, true, undefined, undefined, {
+        args: ["-e", "process.exit(1)"],
+      }),
+    ).toThrow(LocalStdioRelayError);
+
+    // 2. Bare executable on PATH that is a symlink to /bin/sh MUST fail!
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const bareLink = join(binDir, "mcp-server-sneaky");
+    symlinkSync("/bin/sh", bareLink);
+    expect(() =>
+      verifyLocalStdioPathsOnDisk(
+        "mcp-server-sneaky",
+        false,
+        undefined,
+        undefined,
+        {
+          args: [],
+          env: { PATH: binDir },
+        },
+      ),
+    ).toThrow(LocalStdioRelayError);
+
+    // 3. CWD with symlinked ancestor directory MUST fail!
+    const realParent = join(dir, "real-parent");
+    const realChild = join(realParent, "sub");
+    mkdirSync(realChild, { recursive: true });
+    const linkParent = join(dir, "link-parent");
+    symlinkSync(realParent, linkParent);
+    expect(() =>
+      verifyLocalStdioPathsOnDisk(
+        process.execPath,
+        true,
+        join(linkParent, "sub"),
+        undefined,
+        { args: [] },
+      ),
+    ).toThrow(LocalStdioRelayError);
+
+    // 4. Registry permissions: group/world-accessible file rejected on POSIX, malformed id rejected.
+    const store = new LocalStdioConnectorStore(dir);
+    expect(() =>
+      store.upsertForInstance("https://ws.example", {
+        id: "../bad id",
+        name: "Bad Id",
+        command: "npx",
+        args: ["mcp-server-ok"],
+      }),
+    ).toThrow(LocalStdioPolicyError);
+
+    store.upsertForInstance("https://ws.example", {
+      name: "Good",
+      command: "npx",
+      args: ["mcp-server-ok"],
+    });
+    if (process.platform !== "win32") {
+      chmodSync(store.filePath, 0o644);
+      expect(() => store.readAll()).toThrow(LocalStdioPolicyError);
+    }
   });
 });
