@@ -42,6 +42,8 @@ const KEY_OWNERS = {
   "oa:oauth-refresh": "session",
   "oa:viewer-presence": "session",
   "oa:mcp-session": "session",
+  // open-artifacts-cloud#1132: short-lived read-only support impersonation session cookie (strictly isolated from oa:session).
+  "oa:support-impersonation": "session",
   // From CONTENT_SIGNING_KEY instead (contentKey below), so a content token
   // and an upload signature can never verify as each other.
   "oa:content-url": "content",

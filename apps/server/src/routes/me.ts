@@ -144,9 +144,12 @@ async function toMe(
   if (isGuestRole(user.role)) me.instanceOwner = await instanceOwnerName(c.env);
   const who0 = caller(c);
   const cap = capOfCaller(who0);
+  const imp = c.var.impersonation;
   // Parity 2: one-time notices of guest shares, Access-only installs only.
-  const notices = await meNotices(c.env, user, cap, kv);
-  if (notices) me.notices = notices;
+  if (!imp) {
+    const notices = await meNotices(c.env, user, cap, kv);
+    if (notices) me.notices = notices;
+  }
   // #2512: a badge failure leaves it out of /me without failing the request.
   const memoryOpts = {
     excludeMemory: !interactiveSession(c),
@@ -171,7 +174,7 @@ async function toMe(
   me.instance.features = instanceFeatures(c.env);
   // P3 T13: only while a directory mode is on; health for owners and admins.
   const mode = directoryMode(c.env);
-  if (mode !== "off") {
+  if (mode !== "off" && !imp) {
     const admin = !isReadOnlyToken && orgCan(user, "members.manage", { cap });
     // Owners and admins also learn whether a binding exists (#2149, the same
     // D1 statement as health) and what the thaw puts back or put back (#2150,
@@ -199,9 +202,17 @@ async function toMe(
   }
   me.auth = {
     method: c.var.authMethod ?? "access",
-    readOnly: cap !== null || isReadOnlyToken,
+    readOnly: cap !== null || isReadOnlyToken || imp !== null,
     cap,
     expiresAt: exp === null ? null : new Date(exp).toISOString(),
+    ...(imp
+      ? {
+          impersonatedBy: {
+            operator: imp.operator,
+            expiresAt: new Date(imp.expiresAt).toISOString(),
+          },
+        }
+      : {}),
   };
   // Hosted M1 item 2: the caller's spaces, only with the spaces feature.
   if (spacesOn(c.env)) {
@@ -211,7 +222,7 @@ async function toMe(
   // Self-serve billing (hosted only): the plan as this request's user load
   // read it. Billing details for the uncapped owner and admins, who also
   // refresh the tier on demand (at most once a minute, after the response).
-  if (plan) {
+  if (plan && !imp) {
     const details = !isReadOnlyToken && orgCan(user, "billing.manage", { cap });
     me.instance.billing = {
       tier: plan.tier,
@@ -306,17 +317,19 @@ async function toMe(
         : plan.tier
       : provisioned;
   // Owners also see why configured sign-in is off (AuthConfig.problems).
-  me.instance.signIn = await instanceSignIn(
-    c.env,
-    !isReadOnlyToken && orgCan(user, "signin.problems", { cap }),
-  );
+  if (!imp) {
+    me.instance.signIn = await instanceSignIn(
+      c.env,
+      !isReadOnlyToken && orgCan(user, "signin.problems", { cap }),
+    );
+  }
   // #1291: the dashboard's bus tab follows the server's rule, never its own.
   // The request's member (it carries the cap), never PATCH's response-only
   // copy, which has none and would throw.
   const who = c.var.user;
-  me.canConnect = who ? canConnect(who) : false;
+  me.canConnect = !imp && who ? canConnect(who) : false;
   // #1293: the dashboard's bus pages show only while the bus answers.
-  me.busOn = busOn(c.env);
+  me.busOn = !imp && busOn(c.env);
   // Keep removed GA flags pinned true on the /me wire payload for older clients.
   me.flags = { ...(me.flags ?? flags), ...LEGACY_GA_WIRE_FLAGS } as Me["flags"];
   return me;

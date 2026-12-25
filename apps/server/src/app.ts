@@ -39,6 +39,7 @@ import {
   serveSkillPart,
 } from "./mcp/skill.js";
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
+import { mountAdminObservability } from "./routes/admin-observability.js";
 import {
   AASA_PATH,
   serveAssociation,
@@ -287,6 +288,10 @@ export function createApp(
   // POST /__oa/oauth-store/copy (#1008): before any session read; 404
   // unless OAUTH_COPY_KEY is set (mcp/oauth-copy.ts decides).
   mountOAuthCopy(app);
+  // /__oa/admin/* (open-artifacts-cloud#1132): internal platform observability
+  // & support-access redeem; before any session read; 404 unless HOSTED=1 and
+  // platform observability auth succeeds.
+  mountAdminObservability(app);
   app.get(SKILL_PATH, serveSkill);
   app.get(SKILL_PART_PATH, serveSkillPart);
   app.get(UPGRADE_PATH, serveUpgrade);

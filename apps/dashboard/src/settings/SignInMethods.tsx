@@ -46,7 +46,8 @@ function methodDetail(method: SignInMethod, email: string): string {
  */
 export function SignInMethodsCard({ me }: { me: Me }) {
   const isGuest = me.user.role === "guest";
-  const query = useSignInMethods(!isGuest);
+  const isImpersonated = Boolean(me.auth?.impersonatedBy);
+  const query = useSignInMethods(!isGuest && !isImpersonated);
   const remove = useRemoveSignInMethod();
   const once = useSingleFlight();
   const qc = useQueryClient();
@@ -59,7 +60,7 @@ export function SignInMethodsCard({ me }: { me: Me }) {
     url: string | null;
   } | null>(null);
 
-  if (isGuest) return null;
+  if (isGuest || isImpersonated) return null;
 
   const methods = query.data?.methods ?? [];
 

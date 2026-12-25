@@ -63,6 +63,7 @@ export * from "./slides.js";
 export * from "./slug.js";
 export * from "./sniff.js";
 export * from "./streams.js";
+export * from "./support-access.js";
 export * from "./text-anchor.js";
 export * from "./tunables.js";
 export * from "./url-capture.js";

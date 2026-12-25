@@ -39,6 +39,12 @@ import {
   sessionCookieName,
   sessionGenerationValid,
 } from "../auth/session.js";
+import {
+  clearSupportSessionCookie,
+  type ImpersonationContext,
+  supportSessionCookieName,
+  verifySupportImpersonationToken,
+} from "../auth/support-impersonation.js";
 import { planError } from "../billing/plan.js";
 import { BANNER_AFTER_MS } from "../directory/health.js";
 import { type Cap, refundAll, sendEmail, takeAll } from "../email/send.js";
@@ -50,6 +56,10 @@ import type { SearchCredential } from "../page-reads/index.js";
 import { audit, userActor } from "../services/audit.js";
 import { directoryTenantAllowsSession } from "../services/directory.js";
 import { getSettings } from "../services/members.js";
+import {
+  isSupportAccessEnabled,
+  verifyLiveImpersonationGrant,
+} from "../services/support-access.js";
 import {
   getMismatchOwner,
   getUserWithEpoch,
@@ -105,6 +115,10 @@ export type AppVariables = {
   sessionEpoch: number | null;
   /** Cookie session ID (SessionPayload.sid) for mid-flight revocation rechecks (#5705); null otherwise. */
   sessionSid?: string | null;
+  /** Active read-only support impersonation session (open-artifacts-cloud#1132); null otherwise. */
+  impersonation: ImpersonationContext | null;
+  /** True when a stale/ended support impersonation cookie should be cleared on the response. */
+  clearSupportCookie?: boolean;
   /**
    * When this request's authorization began (ms): stamped by the policy gate
    * before the session read, so a revocation written after any access read
@@ -150,6 +164,7 @@ export const NO_REFERRER: ReadonlySet<string> = new Set([
   AUTH.callbackGithub,
   AUTH.callbackApple,
   AUTH.reviewerLogin,
+  AUTH.supportAccessRedeem,
   "/auth/desktop/authorize", // #4270: carries code_challenge, state, redirect_uri
   // The silent sign-in ticket (#2026) can ride this URL: never a Referer.
   AUTH.loginGoogle,
@@ -412,6 +427,10 @@ export function restSearchCredential(
 export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   await resolveSession(c);
   await next();
+  if (c.var.clearSupportCookie) {
+    c.header("set-cookie", clearSupportSessionCookie(c.env), { append: true });
+    c.header("cache-control", "private, no-store");
+  }
   const renewal = c.var.renewal;
   if (
     renewal &&
@@ -463,6 +482,8 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   c.set("sessionHd", null);
   c.set("sessionEpoch", null);
   c.set("sessionSid", null);
+  c.set("impersonation", null);
+  c.set("clearSupportCookie", false);
   c.set("breakGlass", false);
   // Embed mode: anonymous regardless of cookie or Bearer (a downgrade only).
   if (isEmbedRequest(c.req.raw)) return;
@@ -506,6 +527,57 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     }
   } else {
     const now = Date.now();
+    const supportRaw =
+      c.env.HOSTED === "1"
+        ? getCookie(c, supportSessionCookieName(c.env))
+        : undefined;
+    if (supportRaw !== undefined) {
+      const impToken = await verifySupportImpersonationToken(
+        c.env,
+        supportRaw,
+        now,
+      );
+      const impRow = impToken
+        ? await getUserWithEpoch(c.env, impToken.uid, { cookie: true })
+        : null;
+      const impEnabled =
+        impToken && impRow
+          ? await isSupportAccessEnabled(c.env, impRow.user, execCtx(c))
+          : false;
+      const liveGrant =
+        impToken && impRow && impEnabled && impToken.e === impRow.sessionEpoch
+          ? await verifyLiveImpersonationGrant(
+              c.env,
+              impToken.sid,
+              impToken.gid,
+              impToken.uid,
+              now,
+            )
+          : null;
+      if (impToken && impRow && liveGrant) {
+        const expiresAt = Math.min(
+          impToken.exp,
+          liveGrant.impersonationExpiresAt,
+        );
+        setUser(c, impRow.user);
+        c.set("authMethod", "support_impersonation");
+        c.set("impersonation", {
+          grantId: liveGrant.grantId,
+          sid: impToken.sid,
+          userId: impRow.user.id,
+          operator: liveGrant.operatorId,
+          expiresAt,
+        });
+        setCred({ kind: "system", id: liveGrant.grantId });
+        c.set("sessionExp", expiresAt);
+        c.set("sessionIat", impToken.iat);
+        c.set("sessionEpoch", impRow.sessionEpoch);
+        c.set("sessionSid", impToken.sid);
+      } else {
+        c.set("clearSupportCookie", true);
+      }
+      return;
+    }
     const s = await readSignedSession(
       c.env,
       getCookie(c, sessionCookieName(c.env)),
@@ -908,7 +980,9 @@ export const csrf = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   const m = c.req.method;
   if (m !== "GET" && m !== "HEAD") {
     const bearer = BEARER.test(c.req.header("authorization") ?? "");
-    const cookie = getCookie(c, sessionCookieName(c.env)) !== undefined;
+    const cookie =
+      getCookie(c, sessionCookieName(c.env)) !== undefined ||
+      getCookie(c, supportSessionCookieName(c.env)) !== undefined;
     if (!bearer && cookie && c.req.header(CSRF_HEADER) !== "1")
       return toErrorResponse(
         new ApiError("csrf", `Missing ${CSRF_HEADER}: 1 header`),

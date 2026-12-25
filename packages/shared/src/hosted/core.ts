@@ -267,6 +267,7 @@ export const AuthMethodSchema = z.enum([
   "dev",
   "test",
   "reviewer",
+  "support_impersonation",
 ]);
 export type AuthMethod = z.infer<typeof AuthMethodSchema>;
 
@@ -278,6 +279,13 @@ export const MeAuthSchema = z.object({
   cap: CapReasonSchema.nullable(),
   /** Session expiry (ISO); null for PATs and OAuth bearers. */
   expiresAt: z.string().nullable(),
+  /** Present only during an active read-only support impersonation session (open-artifacts-cloud#1132). */
+  impersonatedBy: z
+    .object({
+      operator: z.string(),
+      expiresAt: z.string(),
+    })
+    .optional(),
 });
 export type MeAuth = z.infer<typeof MeAuthSchema>;
 

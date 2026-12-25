@@ -331,7 +331,8 @@
     "0137_knowledge_graph.sql": "additive-reviewed",
     "0138_drop_bus_send_keys.sql": "non-additive",
     "0139_scoped_pats.sql": "additive-reviewed",
-    "0140_drop_artifacts_chat_columns.sql": "non-additive"
+    "0140_drop_artifacts_chat_columns.sql": "non-additive",
+    "0141_support_access.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -344,6 +345,15 @@
     "routes.api_404_json"
   ],
   "rateLimits": {
+    "adminTelemetry": {
+      "binding": "RL_ANON",
+      "prefix": "admin-telemetry:",
+      "routes": [
+        "GET /__oa/admin/telemetry",
+        "POST /__oa/admin/support-access/redeem"
+      ],
+      "scope": "install-ip"
+    },
     "anonId": {
       "binding": "RL_ANON",
       "prefix": "anonid:ip:",
@@ -666,6 +676,14 @@
       "scope": "ip",
       "when": "anonymous"
     },
+    "supportRedeem": {
+      "binding": "RL_ANON",
+      "prefix": "support-redeem:",
+      "routes": [
+        "GET /auth/support-access/redeem"
+      ],
+      "scope": "install-ip"
+    },
     "testHook": {
       "binding": "RL_HOOKS",
       "fallback": "RL_ANON",
@@ -885,6 +903,13 @@
       "auth": "user",
       "interactive": true
     },
+    "DELETE /api/v1/me/support-access": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "admin.support_access"
+      ]
+    },
     "DELETE /api/v1/members/:id": {
       "action": "members.manage",
       "auth": "org"
@@ -951,6 +976,9 @@
       "auth": "oauth-provider"
     },
     "GET /:atHandle{@[^/]+}/:slug": {
+      "auth": "public"
+    },
+    "GET /__oa/admin/telemetry": {
       "auth": "public"
     },
     "GET /a/:id": {
@@ -1486,6 +1514,13 @@
     "GET /api/v1/me/sign-in-methods": {
       "auth": "user"
     },
+    "GET /api/v1/me/support-access": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "admin.support_access"
+      ]
+    },
     "GET /api/v1/me/system-asks/:id": {
       "action": "mcp.connect",
       "auth": "org",
@@ -1677,6 +1712,12 @@
     "GET /auth/reviewer": {
       "auth": "public"
     },
+    "GET /auth/support-access/redeem": {
+      "auth": "public",
+      "runtimeFlags": [
+        "admin.support_access"
+      ]
+    },
     "GET /auth/unsubscribe/comments": {
       "auth": "public"
     },
@@ -1855,6 +1896,9 @@
     },
     "PATCH /api/v1/tokens/:id": {
       "auth": "user"
+    },
+    "POST /__oa/admin/support-access/redeem": {
+      "auth": "public"
     },
     "POST /__oa/oauth-store/copy": {
       "auth": "public"
@@ -2449,6 +2493,13 @@
       "auth": "user",
       "interactive": true
     },
+    "POST /api/v1/me/support-access": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "admin.support_access"
+      ]
+    },
     "POST /api/v1/me/system-asks/:id/answer": {
       "action": "mcp.connect",
       "auth": "org",
@@ -2576,6 +2627,12 @@
       "action": "space.adminSelfAdd",
       "auth": "org",
       "team": true
+    },
+    "POST /api/v1/support-access/exit": {
+      "auth": "user",
+      "runtimeFlags": [
+        "admin.support_access"
+      ]
     },
     "POST /api/v1/tokens": {
       "action": "tokens.create",
@@ -2896,6 +2953,10 @@
     }
   },
   "runtimeFlags": {
+    "admin.support_access": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "agents.consolidated_view": {
       "defaultEnabled": false,
       "tier": "internal"

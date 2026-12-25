@@ -218,6 +218,8 @@ export const COMMENTS_FREEHAND_DRAWINGS_FLAG =
   "comments.freehand_drawings" as const;
 /** Runtime flag key for interactive owner/editor human REST ask creation (#2666). */
 export const HUMAN_ASK_CREATE_FLAG = "asks.human_create" as const;
+/** Runtime flag key for hosted customer-consented support access and read-only impersonation (open-artifacts-cloud#1132). */
+export const ADMIN_SUPPORT_ACCESS_FLAG = "admin.support_access" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -279,6 +281,7 @@ export const RUNTIME_FLAGS = [
   CAPTURE_MEETINGS_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
   HUMAN_ASK_CREATE_FLAG,
+  ADMIN_SUPPORT_ACCESS_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -359,6 +362,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [CAPTURE_MEETINGS_FLAG]: false,
   [KNOWLEDGE_GRAPH_FLAG]: false,
   [HUMAN_ASK_CREATE_FLAG]: false,
+  [ADMIN_SUPPORT_ACCESS_FLAG]: false,
 };
 
 /**
@@ -427,6 +431,7 @@ export const RuntimeFlagsSchema = z.object({
   [CAPTURE_MEETINGS_FLAG]: z.boolean().default(false),
   [KNOWLEDGE_GRAPH_FLAG]: z.boolean().default(false),
   [HUMAN_ASK_CREATE_FLAG]: z.boolean().default(false),
+  [ADMIN_SUPPORT_ACCESS_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -594,6 +599,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [CAPTURE_MEETINGS_FLAG]: { tier: "internal" },
   [KNOWLEDGE_GRAPH_FLAG]: { tier: "internal" },
   [HUMAN_ASK_CREATE_FLAG]: { tier: "internal" },
+  [ADMIN_SUPPORT_ACCESS_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

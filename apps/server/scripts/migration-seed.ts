@@ -135,6 +135,7 @@ export const SHAPE = {
   signature_parties: 2_000,
   signature_events: 5_000,
   signing_public_keys: 5,
+  support_access_grants: 20, // cloud #1132: customer-consented support access grants
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -2454,6 +2455,32 @@ export const RULES: Record<string, Rule> = {
         idempotency_key: `seed:led:${i}`,
         metadata_json: "{}",
         created_at: t,
+      };
+    },
+  },
+  support_access_grants: {
+    rows: (c) => Math.min(c.users.length, c.count("support_access_grants")),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      const t = c.time();
+      return {
+        id: c.id("sag"),
+        user_id: u.id,
+        status: i % 3 === 0 ? "ended" : i % 3 === 1 ? "revoked" : "active",
+        created_at: t,
+        expires_at: t + 24 * 60 * 60 * 1000,
+        revoked_at: i % 3 === 1 ? t + 60_000 : null,
+        redeemed_at: i % 3 === 0 ? t + 120_000 : null,
+        impersonation_sid: i % 3 === 0 ? `sid_seed_${i}` : null,
+        impersonation_expires_at:
+          i % 3 === 0 ? t + 120_000 + 15 * 60_000 : null,
+        impersonation_ended_at: i % 3 === 0 ? t + 120_000 + 10 * 60_000 : null,
+        handoff_jti_hash: null,
+        handoff_expires_at: null,
+        handoff_consumed_at: null,
+        operator_id: i % 3 === 0 ? "op@example.com" : null,
+        reason: i % 3 === 0 ? "Support check" : null,
       };
     },
   },

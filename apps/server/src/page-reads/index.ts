@@ -69,6 +69,10 @@ export {
 } from "./authz-sql.js";
 export { artifactByImportKey, importKeysOf } from "./import-keys.js";
 export {
+  type TelemetryPageMetrics,
+  readTelemetryPageMetrics,
+} from "./telemetry.js";
+export {
   type ChunkStored,
   type ChunkUpload,
   chunkParts,

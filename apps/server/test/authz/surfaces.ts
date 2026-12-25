@@ -4242,6 +4242,19 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
+  // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access.
+  "POST /api/v1/me/support-access": {
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/me/support-access": {
+    real: {
+      req: () => ({ path: "" }),
+      allow: ok(200),
+    },
+  },
 };
 
 /** A short random tag (space names). */
@@ -4770,6 +4783,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/bus/reach", org("mcp.connect"), [200]],
   ["PUT /api/v1/bus/reach", org("mcp.connect")],
   ["DELETE /api/v1/bus/reach/:id", org("mcp.connect")],
+  // open-artifacts-cloud#1132: hosted-only, flag-gated customer support access
+  // (interactive cookie session only; support-access-telemetry.1132.test.ts).
+  ["GET /api/v1/me/support-access", U, [200], undefined, HOSTED_ONLY],
+  ["POST /api/v1/me/support-access", U, [], undefined, HOSTED_ONLY],
+  ["DELETE /api/v1/me/support-access", U, [], undefined, HOSTED_ONLY],
 ];
 
 /** Every instance route (an org or user policy) not reached through an artifact. */
@@ -4847,6 +4865,13 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /.well-known/oa-signing.json",
   "ALL /__test/*",
   "POST /__oa/oauth-store/copy",
+  // open-artifacts-cloud#1132: internal platform observability, support-access
+  // redeem handoff, and support-access exit (hosted-only, flag-gated; covered
+  // by support-access-telemetry.1132.test.ts).
+  "GET /__oa/admin/telemetry",
+  "POST /__oa/admin/support-access/redeem",
+  "GET /auth/support-access/redeem",
+  "POST /api/v1/support-access/exit",
   "PUT /api/v1/uploads/:uploadId",
   "GET /api/v1/artifacts/:id/pdf/download",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",

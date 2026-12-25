@@ -1,0 +1,17 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (support-access-telemetry.1132.test.ts, migration-0141.test.ts, authz.surface-matrix.test.ts) and dashboard tests (support-access.1132.test.tsx) cover flag-off fail-closed 404, self-hosted 404, internal telemetry privacy and auth, 24h grant creation/revoke, single-use handoff, read-only impersonation hard blocks, audit rows, and hosted vs self-hosted UI.",
+  "changes": [
+    "add migrations 0141_support_access.sql",
+    "add rateLimits adminTelemetry",
+    "add rateLimits supportRedeem",
+    "add routes DELETE /api/v1/me/support-access",
+    "add routes GET /__oa/admin/telemetry",
+    "add routes GET /api/v1/me/support-access",
+    "add routes GET /auth/support-access/redeem",
+    "add routes POST /__oa/admin/support-access/redeem",
+    "add routes POST /api/v1/me/support-access",
+    "add routes POST /api/v1/support-access/exit",
+    "add runtimeFlags admin.support_access"
+  ]
+}

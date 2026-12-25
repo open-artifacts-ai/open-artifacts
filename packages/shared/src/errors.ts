@@ -14,6 +14,7 @@ export const ERROR_CODES = [
   "storage_unavailable",
   "capability_denied",
   "data_editors_only",
+  "read_only_impersonation",
   "internal",
   // Hosted M1 (packages/shared/HOSTED_CONTRACT.md).
   "space_forbidden",
@@ -180,6 +181,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   capability_denied: 403,
   /** A data write by a caller below editor on an artifact whose dataWriters is "editors" (#681). */
   data_editors_only: 403,
+  /** A mutation or sensitive route blocked during read-only support impersonation (open-artifacts-cloud#1132). */
+  read_only_impersonation: 403,
   internal: 500,
   /** #3593: a write by a session that linked before but sent no valid proof this time; nothing was written, retry. */
   not_linked: 503,

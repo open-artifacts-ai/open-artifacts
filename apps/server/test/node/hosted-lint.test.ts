@@ -126,6 +126,18 @@ const READS: Record<string, string> = {
     "reports (#5246): selects Hosted vs Self-hosted display label when resolving @Assistant mentions",
   "page-reads/page-publisher.ts: hostedAiPageAgent":
     "reports (#5424): selects Hosted vs Self-hosted display label when resolving @Assistant as linked or default page agent",
+  "auth/route-policy.ts: (anonymous)":
+    "fail closed (cloud #1132): support impersonation cookie resolution on public routes runs only on hosted installs",
+  "http/middleware.ts: resolveSession":
+    "fail closed (cloud #1132): dedicated read-only support impersonation cookie is honored only on hosted installs",
+  "routes/admin-observability.ts: authorizeInternalAdmin":
+    "fail closed (cloud #1132): internal platform observability and support-access redeem routes 404 on self-hosted installs",
+  "routes/support-access.ts: (anonymous)":
+    "fail closed (cloud #1132): customer support-access grant and impersonation exit routes 404 on self-hosted installs",
+  "services/admin-telemetry.ts: collectAdminTelemetry":
+    "reports and fails closed (cloud #1132): reports hosted mode/tier and only lists support-access grant metadata on hosted installs",
+  "services/support-access.ts: isSupportAccessEnabled":
+    "fail closed (cloud #1132): support-access grants and impersonation are disabled (404) on self-hosted installs",
 };
 
 function files(dir: string): string[] {

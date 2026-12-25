@@ -155,6 +155,12 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   // Bring your own model key (#5711)
   "ai.byok.save": "security",
   "ai.byok.remove": "security",
+
+  // Support access and read-only impersonation (open-artifacts-cloud#1132)
+  "support_access.grant": "security",
+  "support_access.revoke": "security",
+  "support_access.impersonate_start": "security",
+  "support_access.impersonate_end": "security",
 };
 
 /** Every AuditAction belonging to `category` (for server SQL IN clauses). */
@@ -1006,6 +1012,21 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     return `Changed the ${provider} model key settings`;
   },
   "ai.byok.remove": (e) => `Removed the ${byokProviderLabel(e)} model key`,
+  "support_access.grant": () => "Allowed one-time read-only support access",
+  "support_access.revoke": () => "Revoked support access",
+  "support_access.impersonate_start": (e) => {
+    const who = targetPerson(e);
+    const reason = safeDisplayText(str(e.detail?.supportReason));
+    return reason
+      ? `Support started read-only viewing as ${who} (${reason})`
+      : `Support started read-only viewing as ${who}`;
+  },
+  "support_access.impersonate_end": (e) => {
+    const who = targetPerson(e);
+    const endedBy = str(e.detail?.endedBy);
+    if (endedBy === "user") return `Ended read-only support viewing for ${who}`;
+    return `Support ended read-only viewing as ${who}`;
+  },
 };
 
 /** One plain sentence for an audit event, identical on screen and in CSV. */

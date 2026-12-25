@@ -1,4 +1,5 @@
 import {
+  ADMIN_SUPPORT_ACCESS_FLAG,
   AGENT_ACTIONS_FLAG,
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
@@ -204,6 +205,37 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // (mcp/oauth-copy.ts decides; its bearer key is the gate).
   "POST /__oa/oauth-store/copy": {
     public: "OAuth store copy; 404 unless OAUTH_COPY_KEY is set",
+  },
+  // open-artifacts-cloud#1132: internal platform observability & support-access redeem
+  // (routes/admin-observability.ts enforces HOSTED=1 + ctx.props.ADMIN_OBSERVABILITY or ADMIN_TELEMETRY_KEY).
+  "GET /__oa/admin/telemetry": {
+    public:
+      "internal metadata-only telemetry snapshot; 404 unless HOSTED=1 and platform observability auth",
+  },
+  "POST /__oa/admin/support-access/redeem": {
+    public:
+      "internal support access grant redeem; 404 unless HOSTED=1, platform observability auth and admin.support_access",
+  },
+  "GET /auth/support-access/redeem": {
+    public:
+      "single-use support access handoff; 404 unless HOSTED=1 and admin.support_access",
+    runtimeFlag: ADMIN_SUPPORT_ACCESS_FLAG,
+  },
+  "GET /api/v1/me/support-access": {
+    user: "the caller's own support access grant; hosted interactive browser session only",
+    runtimeFlag: ADMIN_SUPPORT_ACCESS_FLAG,
+  },
+  "POST /api/v1/me/support-access": {
+    user: "create one-time 24h support access grant; hosted interactive browser session only",
+    runtimeFlag: ADMIN_SUPPORT_ACCESS_FLAG,
+  },
+  "DELETE /api/v1/me/support-access": {
+    user: "revoke unused grant or end live support viewing; hosted interactive browser session only",
+    runtimeFlag: ADMIN_SUPPORT_ACCESS_FLAG,
+  },
+  "POST /api/v1/support-access/exit": {
+    user: "end active read-only support impersonation session",
+    runtimeFlag: ADMIN_SUPPORT_ACCESS_FLAG,
   },
   "GET /api/v1/me/handle": { user: "the caller" },
   "GET /api/v1/me": { user: "the caller" },
@@ -1352,6 +1384,9 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "POST /api/v1/capture/url/preview",
   "POST /api/v1/capture/meeting",
   "DELETE /api/v1/me/sign-in-methods/:provider",
+  "GET /api/v1/me/support-access",
+  "POST /api/v1/me/support-access",
+  "DELETE /api/v1/me/support-access",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",
   "GET /api/v1/xshare/network",

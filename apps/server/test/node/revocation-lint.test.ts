@@ -132,6 +132,9 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   // mutating share_rows, folders.parent_id/deleted_at, folder_paths or artifacts.folder_id.
   "page-reads/folder-merge.ts:mergeFolder": "outbox",
   "page-reads/folder-merge.ts:undoMergeFolder": "outbox",
+  // cloud #1132: ending live read-only support impersonation closes any live presence sockets.
+  "services/support-access.ts:revokeOrEndSupportAccess": "user",
+  "services/support-access.ts:endImpersonationSession": "user",
 };
 
 /**
@@ -258,6 +261,13 @@ const WIDENS: Readonly<Record<string, string>> = {
   // (trashFolder, mergeFolder) run its statements (LAPSE_CAPTURE first) inside withRevokeDrain.
   "page-reads/folders-lifecycle.ts:guestLapseStmts":
     "statement builder only; callers trashFolder and mergeFolder execute it inside withRevokeDrain",
+  // cloud #1132: metadata-only aggregate reads and unredeemed grant creation/start (never shrink user access).
+  "services/admin-telemetry.ts:collectAdminTelemetry":
+    "a read: metadata-only aggregate counts across users, tokens, and support_access_grants",
+  "services/support-access.ts:createSupportAccessGrant":
+    "writes only support_access_grants rows (replaces unredeemed grant); never shrinks user access",
+  "services/support-access.ts:redeemSupportAccessGrant":
+    "transitions an unredeemed support_access_grants row to live read-only impersonation; never shrinks user access",
   // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
   // its WHERE clause so restricted members don't crowd out eligible editors;
   // it writes nothing (getUsers/accessLevels still authorize every candidate).

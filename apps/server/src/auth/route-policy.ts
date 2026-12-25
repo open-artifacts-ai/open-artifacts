@@ -1,9 +1,11 @@
 import {
+  ADMIN_SUPPORT_ACCESS_FLAG,
   AGENT_ACTIONS_FLAG,
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
   AI_LOCAL_STDIO_CONNECTORS_FLAG,
   AnswerBodySchema,
+  AUTH,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_MEETINGS_FLAG,
   CAPTURE_URL_FLAG,
@@ -14,6 +16,7 @@ import {
   type RuntimeFlagKey,
 } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
+import { getCookie } from "hono/cookie";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
@@ -57,6 +60,10 @@ import {
   ROUTE_POLICY,
   TEAM_ROUTES,
 } from "./route-policy-table.js";
+import {
+  isImpersonationRouteBlocked,
+  supportSessionCookieName,
+} from "./support-impersonation.js";
 
 export {
   CONTENT_POLICY,
@@ -163,7 +170,8 @@ export async function enforce(
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_LOCAL_STDIO_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_BYOK_FLAG) &&
-        !reqFlags.includes(HOSTED_AI_FLAG),
+        !reqFlags.includes(HOSTED_AI_FLAG) &&
+        !reqFlags.includes(ADMIN_SUPPORT_ACCESS_FLAG),
       only: reqFlags,
     });
     for (const flagKey of reqFlags) {
@@ -309,10 +317,31 @@ export const enforcePolicy = (
     const p = table[route];
     if (!p) throw notFound();
     // Registered first, so it reads the session itself when a rule needs a
-    // caller (session() later is then a no-op).
-    if (!("public" in p || "signed" in p)) await resolveSession(c);
+    // caller (session() later is then a no-op). Also resolve when a hosted
+    // support impersonation cookie is presented on non-asset routes so public
+    // auth/OAuth/bus routes are hard-blocked centrally during impersonation.
+    const hasSupportCookie =
+      c.env.HOSTED === "1" &&
+      t.path !== "/*" &&
+      t.path !== "/healthz" &&
+      t.path !== "/robots.txt" &&
+      t.path !== AUTH.supportAccessRedeem &&
+      !t.path.startsWith("/__oa/") &&
+      getCookie(c, supportSessionCookieName(c.env)) !== undefined;
+    if (!("public" in p || "signed" in p) || hasSupportCookie) {
+      await resolveSession(c);
+    }
     const who: Caller =
       c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
+    // open-artifacts-cloud#1132: hard-block ALL mutations (except explicit exit/logout)
+    // and all sensitive auth/MFA/passkey/PAT/OAuth/billing/share/delete/export routes
+    // during read-only support impersonation, centrally before any handler runs.
+    if (c.var.impersonation && isImpersonationRouteBlocked(t.method, t.path)) {
+      throw new ApiError(
+        "read_only_impersonation",
+        "This action is not available while viewing in read-only support mode",
+      );
+    }
     // Fail closed with 404 when any required runtime flag is off before checking
     // auth (401) or read-only token scope (403), so disabled routes are never
     // exposed to signed-out or token callers (#4143, #4232).
@@ -329,7 +358,8 @@ export const enforcePolicy = (
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_LOCAL_STDIO_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_BYOK_FLAG) &&
-          !reqFlags.includes(HOSTED_AI_FLAG),
+          !reqFlags.includes(HOSTED_AI_FLAG) &&
+          !reqFlags.includes(ADMIN_SUPPORT_ACCESS_FLAG),
         only: reqFlags,
       });
       for (const flagKey of reqFlags) {
