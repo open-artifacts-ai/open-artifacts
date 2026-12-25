@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.648.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.647.0...v0.648.0) (2026-12-25)
+
+
+### Features
+
+* **capture:** [#5726](https://github.com/open-artifacts-ai/open-artifacts/issues/5726) Slice 2 browser extension popup and Desktop quick-capture UI ([#5812](https://github.com/open-artifacts-ai/open-artifacts/issues/5812)) ([aac6b48](https://github.com/open-artifacts-ai/open-artifacts/commit/aac6b480662907086a65ad4bb6e98ed89b97cce3))
+
 ## [0.647.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.4...v0.647.0) (2026-12-25)
 
 
