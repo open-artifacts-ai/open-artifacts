@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.654.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.1...v0.654.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **bus:** add Hermes proof durability, symlink/home lookup, and stabilize /mcp proof tests (Refs [#1856](https://github.com/open-artifacts-ai/open-artifacts/issues/1856)) ([#5881](https://github.com/open-artifacts-ai/open-artifacts/issues/5881)) ([90c9d62](https://github.com/open-artifacts-ai/open-artifacts/commit/90c9d62c85543133ded131656b219011fcc4da96))
+* **xshare:** preserve stored artifact title on share revoke ([#5880](https://github.com/open-artifacts-ai/open-artifacts/issues/5880)) ([1ce4c4f](https://github.com/open-artifacts-ai/open-artifacts/commit/1ce4c4f95fd8ab1492896a69769cdd8ff467e7e8))
+
 ## [0.654.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.0...v0.654.1) (2026-12-25)
 
 
