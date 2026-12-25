@@ -23,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import {
   type DrizzleIndex,
+  type File,
   literalText,
   sqlScanner,
 } from "./migration-composition.ts";
@@ -41,7 +42,7 @@ export const CODE = "apps/server/src";
 export const GUIDANCE =
   "Database migrations are additive. To remove or rename a column or table, first ship a release that no longer reads or writes it, then drop it in a later release.";
 
-export type File = { path: string; text: string };
+export type { File } from "./migration-composition.ts";
 export type Schema = Map<string, Set<string>>;
 export type Removal = { table: string; column?: string };
 export type Hit = { rev: string; path: string; line: number; why: string };
@@ -189,7 +190,11 @@ export function drizzleIndex(code: File[]): DrizzleIndex {
  * functions that return SQL (with their arguments bound). What is left is a
  * hole; a hole where a column or table name could go makes the query opaque.
  */
-export function scanAll(code: File[]): Scanned {
+export function scanAll(
+  code: File[],
+  libs: File[] = [],
+  modules?: string,
+): Scanned {
   const drizzle = drizzleIndex(code);
   const sfs = code.map(parse);
   // Fail closed: a file the parser cannot read could hide any query.
@@ -202,8 +207,8 @@ export function scanAll(code: File[]): Scanned {
         `${code[i]?.path} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")}), so its queries cannot be checked for removed columns. ${GUIDANCE}`,
       );
   });
-  const scanSql = sqlScanner(sfs, drizzle);
-  return code.map((f, file) => {
+  const scanSql = sqlScanner(sfs, drizzle, libs, modules);
+  const result = code.map((f, file) => {
     const sf = sfs[file] as ts.SourceFile;
     const line = (n: ts.Node) =>
       sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
@@ -237,14 +242,19 @@ export function scanAll(code: File[]): Scanned {
     };
     visit(sf);
     return { path: f.path, scan: out };
-  });
+  }) as Scanned;
+  result.fragments = scanSql.fragments();
+  return result;
 }
 
 /** One file on its own (tests). */
 export const scan = (file: File): Scan =>
   (scanAll([file])[0] as { scan: Scan }).scan;
 
-export type Scanned = { path: string; scan: Scan }[];
+export type Scanned = { path: string; scan: Scan }[] & {
+  /** The SQL words of every `{ sql, params }` made in the code. */
+  fragments?: { words: Set<string>; known: boolean };
+};
 
 /**
  * How SQLite itself sees a fully resolved statement: "clean" when it prepares
@@ -261,7 +271,24 @@ export type Schemas = {
   own: DatabaseSync;
   head: DatabaseSync;
   before?: Bindings;
+  /** What the code's own SQL text names, for a fragment made elsewhere. */
+  vocabulary?: Vocabulary;
 };
+/** A `{ sql, params }` fragment is SQL the code writes somewhere, so one that
+ * cannot be followed to its source can only say what some SQL text says. If
+ * a fragment's own text is not fully known, it could say anything. */
+export type Vocabulary = { names: Set<string>; known: boolean };
+export function vocabularyOf(code: Scanned): Vocabulary {
+  const names = new Set<string>(code.fragments?.words);
+  let known = code.fragments?.known ?? true;
+  for (const { scan } of code)
+    for (const q of scan.sql) {
+      for (const id of q.ids) names.add(id);
+      if (q.fragmentRoot && (q.opaque || q.opaqueTable || q.catalogTable))
+        known = false;
+    }
+  return { names, known };
+}
 
 /** Successful preparation on both schemas does not prove that the name
  * still binds to the same table. Ask SQLite what each candidate actually
@@ -343,8 +370,17 @@ const word = (text: string, name: string) =>
 
 /** On an incomplete statement keep the table-local, conservative rule.
  * Do not pool possible names from another statement, even in one exec. */
-function possibleReference(q: Query, r: Removal): string | undefined {
+function possibleReference(
+  q: Query,
+  r: Removal,
+  vocabulary?: Vocabulary,
+): string | undefined {
   const here = q.ids.has(r.table);
+  if (
+    q.fragment &&
+    (!vocabulary?.known || vocabulary.names.has(r.column ?? r.table))
+  )
+    return `SQL fragment made elsewhere that could name ${r.column ?? r.table}`;
   const parts = q.holes.join(", ");
   if (!r.column) {
     if (here) return "SQL";
@@ -379,7 +415,7 @@ function reference(
   cache: Map<string, Verdict>,
 ) {
   const v = verdictOf(q, db, cache);
-  if (v === "unknown") return possibleReference(q, r);
+  if (v === "unknown") return possibleReference(q, r, db.vocabulary);
   if (v !== "clean") {
     // SQLite rejected the old statement. Attribute the error to the named
     // removal, or fail closed if SQLite's message names none of them.
@@ -391,7 +427,7 @@ function reference(
   }
   if (!r.column || (!q.wildcard && !q.ids.has(r.column))) return;
   const reads = q.resolved && db.before?.get(q.resolved);
-  if (!reads) return possibleReference(q, r);
+  if (!reads) return possibleReference(q, r, db.vocabulary);
   if (!reads.some(([t, c]) => t === r.table && c === r.column)) return;
   if (q.wildcard) return "select * reads every column";
   return `names ${r.column}, which SQLite now binds elsewhere on HEAD's schema`;
@@ -440,6 +476,11 @@ export function check(input: {
   targetMigrations: File[];
   tagCode: File[];
   targetCode: File[];
+  /** Workspace package sources the code imports, read to resolve its SQL. */
+  tagLibs?: File[];
+  targetLibs?: File[];
+  /** Directory whose node_modules hold the packages' type declarations. */
+  modules?: string;
 }): string[] {
   const tagDb = migrated(input.tagMigrations);
   const headDb = migrated(input.targetMigrations);
@@ -447,9 +488,15 @@ export function check(input: {
     const gone = removals(schemaIn(tagDb), schemaIn(headDb));
     const errors: string[] = [];
     if (gone.length === 0) return errors;
-    const targetCode = scanAll(input.targetCode);
-    const tagCode = scanAll(input.tagCode);
+    const targetCode = scanAll(
+      input.targetCode,
+      input.targetLibs,
+      input.modules,
+    );
+    const tagCode = scanAll(input.tagCode, input.tagLibs, input.modules);
     const before = bindingsBeforeDrop(tagDb, [...tagCode, ...targetCode], gone);
+    const targetVocabulary = vocabularyOf(targetCode);
+    const tagVocabulary = vocabularyOf(tagCode);
     const targetCache = new Map<string, Verdict>();
     const tagCache = new Map<string, Verdict>();
     for (const r of gone) {
@@ -459,7 +506,7 @@ export function check(input: {
           input.target,
           targetCode,
           r,
-          { own: headDb, head: headDb, before },
+          { own: headDb, head: headDb, before, vocabulary: targetVocabulary },
           gone,
           targetCache,
         ),
@@ -467,7 +514,7 @@ export function check(input: {
           input.tag,
           tagCode,
           r,
-          { own: tagDb, head: headDb, before },
+          { own: tagDb, head: headDb, before, vocabulary: tagVocabulary },
           gone,
           tagCache,
         ),
@@ -545,6 +592,10 @@ export function filesAt(
 
 const isMigration = (p: string) => /\/\d{4}_[^/]*\.sql$/.test(p);
 const isCode = (p: string) => /\.tsx?$/.test(p) && !p.endsWith(".d.ts");
+const isLib = (p: string) =>
+  /^packages\/[^/]+\/src\/.+\.ts$/.test(p) &&
+  !p.endsWith(".d.ts") &&
+  !/\.(?:test|spec)\.ts$/.test(p);
 
 export function newestTag(root: string, target: string): string {
   const tags = gitIn(root)(["tag", "--merged", target, "--list", "v*"])
@@ -574,6 +625,9 @@ export function run(root: string, tagEnv?: string, target = "HEAD"): string[] {
     targetMigrations: filesAt(root, target, MIGRATIONS, isMigration),
     tagCode: filesAt(root, tag, CODE, isCode),
     targetCode: filesAt(root, target, CODE, isCode),
+    modules: root,
+    tagLibs: filesAt(root, tag, "packages", isLib),
+    targetLibs: filesAt(root, target, "packages", isLib),
   });
 }
 
