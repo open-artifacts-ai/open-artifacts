@@ -38,10 +38,30 @@ describe("codexThreadNames", () => {
     );
     const names = codexThreadNames(home);
     expect(names.get(THREAD)).toEqual({ name: "first", chosen: true });
-    expect(names.get(OTHER)).toEqual({ name: "other", chosen: false });
+    // #3652: a later entry is a person's /rename even when it repeats the words.
+    expect(names.get(OTHER)).toEqual({ name: "other", chosen: true });
     appendFileSync(indexOf(home), entry(THREAD, "First"));
     expect(codexThreadNames(home).get(THREAD)).toEqual({
       name: "First",
+      chosen: true,
+    });
+  });
+
+  it("a single entry is a harness title; a repeated entry is a chosen name (#3652)", () => {
+    const home = homeDir();
+    writeFileSync(
+      indexOf(home),
+      entry(THREAD, "OA Backend Codex") +
+        entry(OTHER, "Review and merge OA PRs") +
+        entry(THREAD, "OA Backend Codex"),
+    );
+    const names = codexThreadNames(home);
+    expect(names.get(THREAD)).toEqual({
+      name: "OA Backend Codex",
+      chosen: true,
+    });
+    expect(names.get(OTHER)).toEqual({
+      name: "Review and merge OA PRs",
       chosen: false,
     });
   });
@@ -234,6 +254,31 @@ describe("Codex thread names on the bus (#1748)", () => {
       name_chosen: true,
     });
     expect(h.of("rename")).toHaveLength(0);
+  });
+
+  it("registers a repeated title as chosen from the index alone (#3652)", async () => {
+    const home = homeDir();
+    writeFileSync(
+      indexOf(home),
+      entry(THREAD, "OA Backend Codex") +
+        entry(OTHER, "Fix billing tests") +
+        entry(THREAD, "OA Backend Codex"),
+    );
+    const h = await start(home);
+    await h.adapter(THREAD, hello);
+    expect(await h.next("agent_up")).toMatchObject({
+      agent_ref: THREAD,
+      proposed_name: "OA Backend Codex",
+      name_chosen: true,
+    });
+    // A thread that only ever got its automatic title stays unnamed.
+    await h.adapter(OTHER, hello);
+    const auto = await h.next("agent_up", 2);
+    expect(auto).toMatchObject({
+      agent_ref: OTHER,
+      proposed_name: "Fix billing tests",
+    });
+    expect(auto).not.toHaveProperty("name_chosen");
   });
 
   it("marks a case-only change observed across ticks and keeps it on reconnect", async () => {

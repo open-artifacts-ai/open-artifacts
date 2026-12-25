@@ -5604,7 +5604,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ? hello.name_chosen === true
                 : hello.kind === "t3code"
                   ? t3Title !== undefined && check.titleChosen === true
-                  : (hello.kind === "pi" || isSocketOpenCodeHello(hello)) &&
+                  : (hello.kind === "pi" ||
+                      hello.kind === "cyberstrike" ||
+                      isSocketOpenCodeHello(hello)) &&
                     (hello.name_chosen === true ||
                       (prev?.nameChosen === true &&
                         prev.proposedName === proposedName));
