@@ -733,6 +733,20 @@ it("keeps one picture on a described work option and rejects pictures on action 
     expect(AskInputSchema.safeParse({ ...ask, options }).success).toBe(false);
 });
 
+it.each(["other", "__own"])("the option id %s is reserved (#3588)", (id) => {
+  const bad = AskInputSchema.safeParse({
+    question: "Ship?",
+    to: [{ key: "me" }],
+    options: [
+      { id: "yes", label: "Yes" },
+      { id, label: "Mine" },
+    ],
+  });
+  expect(bad.error?.issues.map((i) => i.message)).toEqual([
+    `The option id "${id}" is reserved: every ask already offers "Something else"`,
+  ]);
+});
+
 describe("ask.decider reason (#3801)", () => {
   const base = {
     question: "Which?",

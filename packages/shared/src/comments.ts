@@ -115,6 +115,13 @@ export const ASK_OPTIONS_MIN = 2;
 export const ASK_OPTIONS_MAX = 6;
 /** #2895: the option id an agent may not use; "Something else" is the server's and the card's. */
 export const OWN_WORDS_OPTION_ID = "other";
+/** #3588: the id of the card's own "Something else" row; never sent to the server. */
+export const OWN_WORDS_CARD_OPTION_ID = "__own";
+/** #3588: option ids an ask may not be posted with. Stored asks still read. */
+export const RESERVED_ASK_OPTION_IDS: readonly string[] = [
+  OWN_WORDS_OPTION_ID,
+  OWN_WORDS_CARD_OPTION_ID,
+];
 /** #2895: an answer in the person's own words is 1 to 1,000 characters after trimming. */
 export const OWN_WORDS_MAX = 1000;
 export const ASK_TO_MAX = 10;
@@ -727,8 +734,15 @@ export const AskInputSchema = z
           message: "An ask with an action cannot carry option pictures",
         },
       )
-      .refine((o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID), {
-        message: `The option id "${OWN_WORDS_OPTION_ID}" is reserved: every ask already offers "Something else"`,
+      .superRefine((options, ctx) => {
+        const taken = options.find((o) =>
+          RESERVED_ASK_OPTION_IDS.includes(o.id),
+        );
+        if (taken)
+          ctx.addIssue({
+            code: "custom",
+            message: `The option id "${taken.id}" is reserved: every ask already offers "Something else"`,
+          });
       }),
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
