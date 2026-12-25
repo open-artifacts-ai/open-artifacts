@@ -4,57 +4,61 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Launch films · Open Artifacts</title>
 <style>
-  :root {color-scheme:light; --bg:#f8f7f2; --ink:#1b2823; --muted:#51625b; --line:#cbd6cc; --accent:#116143; --active:#e1efe4; --panel:#fffefa}
+  /* fonts */
+  :root {color-scheme:light; --bg:#f4f6f8; --ink:#15181c; --muted:#545c67; --line:#d5d9e0; --accent:#2350d0; --active:#e7edfc; --panel:#fff}
   @media (prefers-color-scheme:dark) {
-    :root {color-scheme:dark; --bg:#111b18; --ink:#edf5ee; --muted:#b3c5bb; --line:#384d44; --accent:#96e9bd; --active:#1d3c30; --panel:#15231e}
+    :root {color-scheme:dark; --bg:#0f1113; --ink:#e9ebee; --muted:#a4acb7; --line:#30353c; --accent:#8ba5ff; --active:#1f2a4a; --panel:#1c1f23}
   }
   * {box-sizing:border-box}
-  body {margin:auto; padding:24px clamp(16px,4vw,60px); max-width:1420px; background:var(--bg); color:var(--ink); font:16px/1.48 system-ui,sans-serif}
-  h1,h2 {font:normal clamp(30px,3.8vw,52px)/1.07 Georgia,serif; letter-spacing:-.03em; margin:4px 0 16px}
-  h2 {font-size:clamp(25px,2.7vw,38px)}
-  a,button,time,.label {color:var(--accent)}
-  .label {font-size:12px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; margin:0 0 8px}
-  header,.tools {display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:8px}
-  header p {margin:0 0 14px; max-width:40ch}
-  nav {display:flex; gap:6px; flex-wrap:wrap; border-block:1px solid var(--line); padding:12px 0; margin-bottom:28px}
-  label,nav,button,select,.tools span,.dest,footer,small,header p {font:500 14px/1.48 system-ui,sans-serif; color:var(--muted)}
-  button,select {cursor:pointer; color:var(--ink); border:1px solid var(--line); background:var(--panel); padding:8px 14px; border-radius:8px}
+  body {margin:auto; padding:28px clamp(16px,4vw,56px) 48px; max-width:1480px; background:var(--bg); color:var(--ink); font:16px/1.5 Geist,system-ui,sans-serif}
+  h1,h2 {font-weight:600; letter-spacing:-.04em; line-height:1.05; margin:0; text-wrap:balance}
+  h1 {font-size:clamp(34px,4.4vw,60px)}
+  h2 {font-size:clamp(24px,2.3vw,34px); margin:0 0 16px}
+  a,time {color:var(--accent)}
+  .label {font-size:14px; font-weight:500; color:var(--muted); margin:0 0 6px}
+  header,.tools {display:flex; align-items:end; flex-wrap:wrap; justify-content:space-between; gap:10px 32px}
+  .tools {align-items:center}
+  header p:last-child {margin:0; max-width:44ch; color:var(--muted)}
+  nav {display:grid; grid-template-columns:repeat(6,1fr); gap:10px; margin:28px 0 32px}
+  nav span {display:block; padding:9px 13px}
+  label,button,select,.tools span,.dest,footer,small {font:500 14px/1.5 Geist,system-ui,sans-serif; color:var(--muted)}
+  button,select {cursor:pointer; color:var(--ink); border:1px solid var(--line); background:var(--panel); padding:8px 14px; border-radius:10px}
+  nav button {padding:0; overflow:hidden; text-align:left; border-radius:14px}
+  nav img {display:block; width:100%; aspect-ratio:16/9; object-fit:cover; border-bottom:1px solid var(--line)}
   button:hover,li.current {background:var(--active)}
-  nav button[aria-pressed=true] {background:var(--ink); color:var(--bg); border-color:var(--ink)}
+  nav button[aria-pressed=true] {background:var(--accent); color:var(--bg); border-color:var(--accent)}
   :focus-visible {outline:3px solid var(--accent); outline-offset:3px}
   input {accent-color:var(--accent)}
-  section:not([hidden]) {display:grid; grid-template-columns: minmax(0,1.3fr) minmax(310px,1fr); align-items:start; gap:clamp(22px,4vw,64px)}
-  .preview {position:sticky; top:20px; background:var(--bg)}
-  video {display:block; background:var(--panel); width:100%; height:auto; aspect-ratio:16/9; border:1px solid var(--line); border-radius:10px; margin-bottom:12px}
-  .dest,time,li button {font:13px/1.5 ui-monospace,monospace}
+  section:not([hidden]) {display:grid; grid-template-columns:minmax(0,1.75fr) minmax(310px,1fr); align-items:start; gap:clamp(22px,3vw,48px)}
+  .preview {position:sticky; top:20px}
+  video {display:block; background:var(--panel); width:100%; height:auto; aspect-ratio:16/9; border:1px solid var(--line); border-radius:18px; margin-bottom:12px}
   .dest {overflow-wrap:anywhere}
-  ol {list-style:none; padding:0; margin:14px 0}
-  li {border-top:1px solid var(--line); padding:15px 6px; display:grid; grid-template-columns:56px 1fr; gap:12px}
-  li button,time {align-self:start; color:var(--accent); padding:4px; font-weight:600}
-  small {display:block; margin-top:5px; font-weight:400}
+  .script {background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:16px 18px 4px}
+  ol {list-style:none; padding:0; margin:12px 0 0}
+  li {border-top:1px solid var(--line); margin:0 -18px; padding:13px 18px; display:grid; grid-template-columns:62px 1fr; gap:10px}
+  li button,time {align-self:start; color:var(--accent); padding:2px 8px; font-variant-numeric:tabular-nums}
+  li button {background:none}
+  small {display:block; margin-top:3px; font-weight:400}
   .script:has(input:not(:checked)) small {display:none}
-  footer {border-top:1px solid var(--line); padding:18px 0; max-width:88ch}
-  @media (max-width:780px) {
+  footer {border-top:1px solid var(--line); margin-top:36px; padding:20px 0; max-width:92ch; font-weight:400}
+  footer strong {color:var(--ink)}
+  @media (max-width:860px) {
     section:not([hidden]) {display:block}
     .preview {position:static}
-    nav button {flex:1; padding-inline:8px; white-space:nowrap}
-    nav {margin-bottom:20px}
-    .script {margin-top:24px}
-    li {gap:8px; padding-inline:0}
+    nav {grid-template-columns:repeat(3,1fr); margin:20px 0}
+    .script {margin-top:22px}
   }
 </style>
-<header><div><p class="label">Open Artifacts / Review cuts</p><h1>Launch films</h1></div>
-  <p>Turn off shot directions to read the voiceover script. Each timed line doubles as an English caption.</p>
+<header><div><!-- parent --><h1>Launch films</h1></div>
+  <p>Six silent cuts, ready for a voice. Each timed line is both the narration and the English caption.</p>
 </header>
 <nav aria-label="Films"><!-- films --></nav>
 <main><!-- cuts --></main>
 <footer>
-  <strong>Recording notes</strong>
-  <p>These silent cuts leave room for Leo’s voiceover. Local workspaces use fictional names and scripted agents. Desktop runs its built renderer with a test connection. We cut over installation and sign-in. The cut shows the return to Desktop, without measuring setup time. Invitations stay unsent.</p>
-  <p>Leo chose “Scripted UI recordings hosted on Cloudflare Stream or R2” in the
-    <a href="https://hq.open-artifacts.app/a/Z1t8VM5EiCANcPQN?thread=QAr6BVtAhgam8wZR">launch plan</a>.
-    This is a private review of <a href="https://github.com/open-artifacts-ai/open-artifacts/issues/4943">#4943</a>.
-    Production hosting and <a href="https://github.com/open-artifacts-ai/open-artifacts/issues/4882">site players</a> remain separate.</p>
+  <strong>How these were made</strong>
+  <p>Every screen is the real product, running in a throwaway hosted workspace. People, the bakery and its agents are made up. Desktop is its built renderer with a test connection, and the browser sign-in is cut. Two addresses that only exist on a test machine are shown as a workspace’s own. Nothing was sent or shared.</p>
+  <p>The films show no setup time, because none has been measured. AI app names appear only where the product itself lists them. Desktop, Memory, Docs, Design and e-signing sit behind feature flags and need to be on for everyone before these films go live.</p>
+  <p>Built for <a href="https://github.com/open-artifacts-ai/open-artifacts/issues/4943">issue #4943</a>. Hosting and <a href="https://github.com/open-artifacts-ai/open-artifacts/issues/4882">site players</a> are separate work.</p>
 </footer>
 <script>
   const sections = document.querySelectorAll("section")
@@ -97,7 +101,7 @@
     for (const button of section.querySelectorAll("[data-seek]")) button.onclick = () => {
       video.currentTime = Number(button.dataset.seek)
       video.play()
-      if (matchMedia("(max-width:780px)").matches) video.scrollIntoView({block:"start"})
+      if (matchMedia("(max-width:860px)").matches) video.scrollIntoView({block:"start"})
     }
   }
 </script>

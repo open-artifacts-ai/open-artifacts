@@ -9,6 +9,7 @@ import {
 import {
   APP,
   CONTENT_HOST,
+  uniq,
   withLocalD1,
 } from "../../../apps/dashboard/e2e/real/fixtures.ts";
 import { findFrame } from "../../../apps/dashboard/e2e/real/frame-wait.ts";
@@ -17,20 +18,20 @@ import {
   mcpWithToken,
 } from "../../../apps/dashboard/e2e/real/mcp-client.ts";
 import type { FilmId } from "../storyboards.ts";
-import type { Take } from "./camera.ts";
+import type { Camera } from "./camera.ts";
 
-export type Scene = { page: Page; take: Take; agent: Agent };
-const users: Record<FilmId | "editor", string> = {
+export type Scene = { page: Page; film: Camera; agent: Agent };
+const people: Record<FilmId | "editor", string> = {
   launch: "Sam Rivera",
-  setup: "Avery Vale",
-  comments: "Robin Lane",
+  setup: "Sam Rivera",
+  comments: "Sam Rivera",
+  formats: "Sam Rivera",
+  memory: "Sam Rivera",
+  sharing: "Sam Rivera",
   editor: "Erin Stone",
-  formats: "Noah Green",
-  memory: "Harper Pine",
-  sharing: "Riley Hart",
 };
 
-export async function setup(page: Page, name: keyof typeof users) {
+export async function setup(page: Page, name: keyof typeof people) {
   const context = page.context();
   await context.route("**/*", (route) => {
     const { origin, pathname } = new URL(route.request().url());
@@ -57,17 +58,20 @@ export async function setup(page: Page, name: keyof typeof users) {
     (ws) => ws.close(),
   );
   await page.clock.install();
-  const auth = await page.request.get(
-    freshSignInUrl(`${name}@example.test`, "/"),
-    { maxRedirects: 0 },
-  );
+  // A reused server needs a new person for each take.
+  const extra = process.env.OA_VIDEO_STORE ? `-${uniq()}` : "";
+  const email = `${people[name].split(" ")[0].toLowerCase()}${extra}@example.test`;
+  const auth = await page.request.get(freshSignInUrl(email, "/"), {
+    maxRedirects: 0,
+  });
   expect(auth.status()).toBe(302);
   await expect(
     await page.request.patch(APP + R.me, {
       headers: { "X-OA-Request": "1" },
-      data: { displayName: users[name] },
+      data: { displayName: people[name] },
     }),
   ).toBeOK();
+  return email;
 }
 
 export async function call(
@@ -147,7 +151,7 @@ export async function connectedAgent(
       kind: "opencode",
       proposed_name: name,
       name_chosen: true,
-      namespace: "picnic",
+      namespace: "opening-day",
       global: false,
     });
     expect((await next("agent_ok")).bus_name).toBe(name);
@@ -157,6 +161,12 @@ export async function connectedAgent(
       hash: createHash("sha256").update(proof).digest("hex"),
     });
     await next("link_bound");
+    send("status", {
+      from_ref: "agent",
+      state: "working",
+      label:
+        name === "Planner" ? "Counting orders" : "Checking the flour order",
+    });
     const headers = { "X-OA-Agent-Proof-Token": proof };
     const agent = await mcpWithToken(token, name, undefined, headers);
     return {

@@ -1,17 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { type FilmId, filmIds, films } from "./storyboards.ts";
-import {
-  captions,
-  fps,
-  motion,
-  scale,
-  timecode,
-  timeline,
-  viewport,
-} from "./timeline.ts";
+import { captions, fps, output, timecode, timeline } from "./timeline.ts";
 
 const runtimes: Record<FilmId, number> = {
-  launch: 85,
+  launch: 89,
   setup: 60,
   comments: 60,
   formats: 60,
@@ -35,20 +27,12 @@ describe("launch films", () => {
     ]);
   });
 
-  it("samples half a second of smooth motion at 1080p60", () => {
-    expect([viewport.width * scale, viewport.height * scale, fps]).toEqual([
-      1920, 1080, 60,
-    ]);
-    expect(motion).toHaveLength(30);
-    let elapsed = 0;
-    for (const [i, { progress, ms }] of motion.entries()) {
-      elapsed += ms;
-      expect([16, 17]).toContain(ms);
-      expect(elapsed).toBe(Math.floor(((i + 1) * 1000) / fps));
-      expect(progress).toBeGreaterThan(motion[i - 1]?.progress ?? 0);
-    }
-    expect(elapsed).toBe(500);
-    expect(motion.at(-1)?.progress).toBe(1);
+  it("renders 1080p60", () => {
+    expect([output.width, output.height, fps]).toEqual([1920, 1080, 60]);
+  });
+
+  it("uses plain copy with no em dash", () => {
+    expect(JSON.stringify(films)).not.toMatch(/\u2014/);
   });
 
   it.each(filmIds)(
@@ -94,7 +78,7 @@ describe("launch films", () => {
         return (minutes * 60 + seconds) * 1000 + ms;
       };
       const cues = Array.from(
-        captions(films[id]).matchAll(/^(\S+) --> (\S+)(?: line:6%)?$/gm),
+        captions(films[id]).matchAll(/^(\S+) --> (\S+)$/gm),
         ([, start, end]) => ({
           start: milliseconds(start),
           end: milliseconds(end),
@@ -110,18 +94,22 @@ describe("launch films", () => {
     },
   );
 
-  it("keeps the caption above the mobile decision and Desktop controls", () => {
-    const track = captions(films.launch);
-    expect(track).toContain("00:00:10.000 --> 00:00:14.999 line:6%");
-    expect(track).toContain("00:01:15.000 --> 00:01:19.999 line:6%");
-  });
-
   it("crosses the minute and refuses an unreadable cue", () => {
     expect(timecode(59)).toBe("00:59");
     expect(timecode(60)).toBe("01:00");
     expect(timecode(85)).toBe("01:25");
     expect(() =>
-      captions({ ...films.setup, shots: [["bad", 5, "Hold", "x".repeat(43)]] }),
+      captions({
+        ...films.setup,
+        shots: [
+          {
+            key: "bad",
+            seconds: 5,
+            direction: "Hold",
+            voice: "x".repeat(43),
+          },
+        ],
+      }),
     ).toThrow(/two lines/);
   });
 });
