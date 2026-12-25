@@ -50,7 +50,6 @@ function mount(card: SystemAsk, who = "owner", off = "") {
       "ai.tool_search": true,
       "ai.guarded_authoring": true,
       "asks.system": true,
-      "memory.enabled": true,
       "ai.workspace_reads": true,
       "design.enabled": true,
       "artifacts.esigning": true,
@@ -84,7 +83,6 @@ it.each([
   "agents.hosted_ai",
   "ai.tool_search",
   "ai.guarded_authoring",
-  "memory.enabled",
   "asks.system",
   "other",
 ])("omits all private fields for %s", (off) => {
@@ -341,7 +339,7 @@ it("binds the private review to a single page and both versions", async () => {
   const submit = vi
     .spyOn(system, "submitSystemAskAnswer")
     .mockResolvedValue({ systemAsk: restored(card, 13), result: {} });
-  const view = mount(card, "owner", "memory.enabled");
+  const view = mount(card, "owner");
   expect(view.container.querySelector("script")).toBeNull();
   const text = view.container.textContent;
   for (const field of [

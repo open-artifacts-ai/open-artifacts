@@ -24,13 +24,12 @@ const connections = "/settings/connections";
 const suggestion = () =>
   screen.queryByRole("button", { name: "Dismiss Memory suggestion" });
 
-function serve({ enabled = true, bus = true, consolidated = false } = {}) {
+function serve({ bus = true, consolidated = false } = {}) {
   server.use(
     ...createHandlers({
       bus,
       seedFolders: true,
       flags: {
-        "memory.enabled": enabled,
         "agents.consolidated_view": consolidated,
       },
     }),
@@ -255,17 +254,14 @@ it.each(["/memory", connections, "/agents"])(
   },
 );
 
-it.each(["disabled", "desktop"])(
-  "does not request grants or suggest Memory in Agents when %s",
-  async (mode) => {
-    serve({ enabled: mode !== "disabled" });
-    if (mode === "desktop") vi.stubGlobal("oaDesktop", { isDesktop: true });
-    mount("/agents");
-    await screen.findByLabelText("Find an agent");
-    expect(suggestion()).toBeNull();
-    expect(lastClient.getQueryData(qk.oauthClients)).toBeUndefined();
-  },
-);
+it("does not request grants or suggest Memory in Agents in Desktop", async () => {
+  serve();
+  vi.stubGlobal("oaDesktop", { isDesktop: true });
+  mount("/agents");
+  await screen.findByLabelText("Find an agent");
+  expect(suggestion()).toBeNull();
+  expect(lastClient.getQueryData(qk.oauthClients)).toBeUndefined();
+});
 
 it("reverts to the Desktop starter when the bridge attaches after mount", async () => {
   serve();
@@ -292,7 +288,6 @@ it.each(["guest", "restricted", "missing endpoint"])(
           ...fixtures.me,
           flags: {
             ...fixtures.me.flags,
-            "memory.enabled": true,
           },
           ...(mode === "guest" && {
             user: { ...fixtures.me.user, role: "guest" },

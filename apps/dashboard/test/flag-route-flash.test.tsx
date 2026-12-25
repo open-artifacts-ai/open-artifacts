@@ -103,7 +103,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
   it("/memory fails closed to Page not found when a /me refetch returns 500", async () => {
     server.use(
       ...createHandlers({
-        flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": true },
+        flags: { ...DEFAULT_RUNTIME_FLAGS },
         seedFolders: true,
       }),
     );
@@ -120,7 +120,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
       http.get(`*${R.me}`, async () => {
         requestCount += 1;
         if (requestCount === 1) {
-          return HttpResponse.json(meWithFlags({ "memory.enabled": true }));
+          return HttpResponse.json(meWithFlags({}));
         }
         markRefetchStarted();
         await refetchGate;
@@ -156,9 +156,12 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     await screen.findByRole("heading", { level: 1, name: "Page not found" });
   });
 
-  it("/memory stays empty while loading and fails closed to Page not found when memory.enabled is false", async () => {
+  it("/memory stays empty while loading and fails closed to Page not found when /me returns 401", async () => {
     const me = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "memory.enabled": false })),
+      HttpResponse.json(
+        { error: { code: "unauthorized", message: "Sign in required" } },
+        { status: 401 },
+      ),
     );
     const gets = calls("GET");
     mount("/memory");

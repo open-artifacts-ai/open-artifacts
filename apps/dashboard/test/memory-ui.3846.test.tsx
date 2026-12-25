@@ -174,30 +174,8 @@ function setFlags(flags: Partial<typeof DEFAULT_RUNTIME_FLAGS>) {
 }
 
 describe("Shared Memory UI (#3846): Settings > Connections Main vs Memory badges", () => {
-  it("when memory.enabled=false, hides memory grants and renders zero Main/Memory badges or filter controls", async () => {
-    setFlags({ "memory.enabled": false });
-    server.use(
-      http.get("*/api/v1/oauth-clients", () =>
-        HttpResponse.json([MAIN_CLIENT, CODEX_MEMORY_CLIENT]),
-      ),
-    );
-    mount("/settings/connections");
-    await screen.findByRole("heading", { name: "Connected apps" });
-    await screen.findByText("Work MacBook");
-    // Memory grant must not render as a workspace connection with GitHub controls
-    expect(screen.queryByText("CI Workstation")).toBeNull();
-    expect(
-      screen.queryByRole("switch", {
-        name: /GitHub repo reads for CI Workstation/,
-      }),
-    ).toBeNull();
-    expect(document.querySelector("[data-connection-badge]")).toBeNull();
-    expect(document.querySelector("[data-conn-filter-group]")).toBeNull();
-    expect(document.querySelector("[data-memory-revoke-note]")).toBeNull();
-  });
-
-  it("when memory.enabled=true, renders Main and Memory badges, endpoint paths, filter controls, hides workspace-only controls on Memory rows, and shows inline revoke confirmation banner inside Connected apps", async () => {
-    setFlags({ "memory.enabled": true });
+  it("renders Main and Memory badges, endpoint paths, filter controls, hides workspace-only controls on Memory rows, and shows inline revoke confirmation banner inside Connected apps", async () => {
+    setFlags({});
     let revokedGrantId: string | null = null;
     server.use(
       http.get("*/api/v1/oauth-clients", () =>
@@ -389,7 +367,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
         configurable: true,
         value: { writeText },
       });
-      setFlags({ "memory.enabled": true });
+      setFlags({});
       server.use(
         http.get(`*${R.folders}`, () =>
           HttpResponse.json({ items: [makeSealedRoot()], nextCursor: null }),
@@ -441,115 +419,8 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     },
   );
 
-  it("when memory.enabled=false, FolderView hides a loaded/cached sealed memory folder behind Folder not found instead of rendering cached sealed contents", async () => {
-    setFlags({ "memory.enabled": false });
-    const root = makeSealedRoot({ memory: undefined });
-    server.use(
-      http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}`, () =>
-        HttpResponse.json(root),
-      ),
-      http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}/children`, () =>
-        HttpResponse.json({
-          folders: [],
-          items: [memoryPage],
-          nextCursor: null,
-        }),
-      ),
-    );
-    mount(`/f/${MEMORY_ROOT_ID}`);
-    await screen.findByText("Folder not found");
-    expect(
-      screen.queryByRole("heading", { level: 1, name: "Memory" }),
-    ).toBeNull();
-    expect(screen.queryByText(memoryPage.title)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Connect agent" })).toBeNull();
-    expect(document.querySelector("[data-folder-view]")).toBeNull();
-    expect(document.querySelector("[data-memory-folder]")).toBeNull();
-    expect(document.querySelector("[data-memory-always-on-meter]")).toBeNull();
-    expect(document.querySelector("[data-memory-share-btn]")).toBeNull();
-  });
-
-  it("when memory.enabled=false, filters cached sealed subfolders out of FolderView and FolderTree", async () => {
-    setFlags({ "memory.enabled": false });
-    const normalParentId = "FldNormPar000001";
-    const normalChildId = "FldNormChd000001";
-    const normalParent: FolderDetail = {
-      ...makeSealedRoot({ memory: undefined }),
-      id: normalParentId,
-      name: "Workspaces",
-      kind: "normal",
-      breadcrumb: [{ id: normalParentId, name: "Workspaces", parentId: null }],
-    };
-    const normalChild: FolderDetail = {
-      ...makeSealedProject({ memory: undefined }),
-      id: normalChildId,
-      parentId: normalParentId,
-      name: "Design Specs",
-      kind: "normal",
-      breadcrumb: [
-        { id: normalParentId, name: "Workspaces", parentId: null },
-        {
-          id: normalChildId,
-          name: "Design Specs",
-          parentId: normalParentId,
-        },
-      ],
-    };
-    const cachedSealedRoot = makeSealedRoot({ memory: undefined });
-    const cachedSealedChild = makeSealedProject({
-      parentId: normalParentId,
-      memory: undefined,
-    });
-
-    server.use(
-      http.get("*/api/v1/folders", () =>
-        HttpResponse.json({
-          items: [normalParent, cachedSealedRoot],
-          nextCursor: null,
-        }),
-      ),
-      http.get(`*/api/v1/folders/${normalParentId}`, () =>
-        HttpResponse.json(normalParent),
-      ),
-      http.get(`*/api/v1/folders/${normalParentId}/children`, () =>
-        HttpResponse.json({
-          folders: [normalChild, cachedSealedChild],
-          items: [],
-          nextCursor: null,
-        }),
-      ),
-    );
-
-    mount(`/f/${normalParentId}`);
-    await screen.findByRole("heading", { level: 1, name: "Workspaces" });
-    await screen.findByText("Design Specs");
-
-    // Expand normal parent in sidebar rail to check cached children in FolderTree too
-    const expandBtn = await screen.findByRole("button", {
-      name: "Expand Workspaces",
-    });
-    fireEvent.click(expandBtn);
-    await waitFor(() => {
-      expect(
-        document.querySelector(`[data-folder-rail-item="${normalChildId}"]`),
-      ).not.toBeNull();
-    });
-
-    // Neither top-level nor child sealed folders should render names or links in FolderView or FolderTree
-    expect(screen.queryByText("Memory")).toBeNull();
-    expect(screen.queryByText("open-artifacts")).toBeNull();
-    expect(
-      document.querySelector(`[data-folder-rail-item="${MEMORY_ROOT_ID}"]`),
-    ).toBeNull();
-    expect(
-      document.querySelector(`[data-folder-rail-item="${MEMORY_PROJ_ID}"]`),
-    ).toBeNull();
-    expect(document.querySelector(`a[href="/f/${MEMORY_ROOT_ID}"]`)).toBeNull();
-    expect(document.querySelector(`a[href="/f/${MEMORY_PROJ_ID}"]`)).toBeNull();
-  });
-
-  it("when memory.enabled=true, renders sealed Memory folder banner, 100,000-char always-on meter, Always-on blue badges + char counts, project subfolders, and no Share button", async () => {
-    setFlags({ "memory.enabled": true });
+  it("renders sealed Memory folder banner, 100,000-char always-on meter, Always-on blue badges + char counts, project subfolders, and no Share button", async () => {
+    setFlags({});
     const baseRoot = makeSealedRoot();
     const root = makeSealedRoot({
       memory: baseRoot.memory
@@ -660,7 +531,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("renders the project scope meter and scope-full cap warning", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const fullProject = makeSealedProject({
       memory: {
         scope: "project",
@@ -698,7 +569,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("limits the empty folder's setup instructions to users who can connect", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const emptyRoot = makeSealedRoot({
       memory: {
         scope: "global",
@@ -747,7 +618,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
   });
 
   it("sealed memory page Share panel renders locked notice with zero invite controls when memory.enabled=true", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const sealedArtifact: ArtifactSummary = {
       ...BASE_ARTIFACT,
       title: "Writing style: no em dashes, terse replies",
@@ -1066,7 +937,7 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
   });
 
   it("real AskBlock renderer mounts MemoryAlwaysOnAskCard for structured memory proposals and never mislabels unrelated asks", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     let answeredOptionId: string | null = null;
     const baseAuthor = {
       kind: "agent" as const,

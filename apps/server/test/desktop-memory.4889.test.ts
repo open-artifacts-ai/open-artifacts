@@ -29,10 +29,10 @@ import {
   tool,
 } from "./mcp-helpers.js";
 
-const flags = (memory: boolean, overrides = {}) =>
+const flags = (overrides = {}) =>
   E({
     ...overrides,
-    FLAG_OVERRIDES: `desktop.app=1,memory.enabled=${memory ? 1 : 0}`,
+    FLAG_OVERRIDES: "desktop.app=1",
   });
 const loopback = "http://127.0.0.1:5321/auth/callback";
 const tokenUrl = `${APP}/auth/desktop/token`;
@@ -44,7 +44,6 @@ async function signIn({
   client = "desktop",
   request = true,
   redeem = true,
-  enabled = [true, true, true],
   overrides = {},
 } = {}) {
   const email = `desk-${newId().toLowerCase()}@example.com`;
@@ -62,7 +61,7 @@ async function signIn({
   });
   const page = await callWorker(
     new Request(`${url}?${q}`, { headers: { cookie } }),
-    flags(!!enabled[0], overrides),
+    flags(overrides),
   );
   expect(page.status).toBe(200);
   const html = await page.text();
@@ -78,7 +77,7 @@ async function signIn({
         decision: "approve",
       }).toString(),
     }),
-    flags(!!enabled[1], overrides),
+    flags(overrides),
   );
   expect(approval.status).toBe(302);
   const callback = new URL(approval.headers.get("location") ?? "");
@@ -96,7 +95,7 @@ async function signIn({
         ...(redeem ? { memory: "1" } : {}),
       }).toString(),
     }),
-    flags(!!enabled[2], overrides),
+    flags(overrides),
   );
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toContain("no-store");
@@ -167,9 +166,6 @@ describe("Desktop Memory consent (#4889)", () => {
       { client: "ios", redirect: "open-artifacts://auth/callback" },
       false,
     ],
-    ["flag off when rendering", { enabled: [false, true, true] }, false],
-    ["flag off before approval", { enabled: [true, false, true] }, true],
-    ["flag off before redemption", { enabled: [true, true, false] }, true],
     ["legacy redemption", { redeem: false }, true],
   ])(
     "never widens an approval from the token request (%s)",
@@ -194,7 +190,7 @@ describe("Desktop Memory consent (#4889)", () => {
             .run();
         });
       }
-      const s = await signIn({ enabled: [true, true, true], overrides });
+      const s = await signIn({ overrides });
       expect(s.html).toContain(row);
       expect(s.html).not.toContain("Search and read your private Memory");
       expect(s.html).not.toContain("{{desktop_memory}}");
@@ -233,9 +229,6 @@ describe("Desktop Memory consent (#4889)", () => {
       userId: s.userId,
       profile: await sha256Hex(s.token_id),
     });
-    expect(
-      (await connections(s.session_token, flags(false))).memory,
-    ).toBeNull();
     if (!s.memory_oauth || !s.bus_machine)
       throw new Error("Missing grant or enrolled machine");
     expect(Object.keys(s.memory_oauth).sort()).toEqual(["client_id", "code"]);
@@ -328,14 +321,9 @@ async function probe(token: string, url: string, e: unknown) {
 describe.each([false, true])(
   "Desktop onboarding (#5090, hosted=%s)",
   (hosted) => {
-    it.each([
-      { memory: false, bus: false },
-      { memory: false, bus: true },
-      { memory: true, bus: false },
-      { memory: true, bus: true },
-    ])(
-      "waits for the first Artifacts client (Memory=$memory, bus=$bus)",
-      async ({ memory, bus }) => {
+    it.each([{ bus: false }, { bus: true }])(
+      "waits for the first Artifacts client (bus=$bus)",
+      async ({ bus }) => {
         const overrides = {
           ...(hosted && {
             HOSTED: "1",
@@ -345,9 +333,8 @@ describe.each([false, true])(
           FEATURES: bus ? "bus" : "",
           ...(!bus && { BUS_HUB: undefined }),
         };
-        const e = flags(memory, overrides);
+        const e = flags(overrides);
         const s = await signIn({
-          enabled: [memory, memory, memory],
           overrides,
         });
         const owner = await login(
@@ -385,7 +372,7 @@ describe.each([false, true])(
         await setup({ start });
         const url = `${MCP_URL}?oa_setup=${start.attempt}`;
         if (s.bus_machine) await probe(s.bus_machine.machine_token, url, e);
-        expect(!!s.memory_oauth).toBe(memory);
+        expect(!!s.memory_oauth).toBe(true);
         if (s.memory_oauth) {
           const exchange = await tokenRequest(
             {

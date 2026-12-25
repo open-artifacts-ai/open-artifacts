@@ -1779,7 +1779,7 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
     const ORIGIN = skillOrigin("app.localhost");
     const core = await skill();
     for (const p of SKILL_PARTS) {
-      expect(core, p).toContain(`${ORIGIN}/skill/${p}.md`);
+      expect(core, p).toContain(`/skill/${p}.md`);
       const r = await get(`${APP}/skill/${p}.md`);
       expect(r.status, p).toBe(200);
       expect(r.headers.get("content-type")).toBe(
@@ -2322,28 +2322,17 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        "memory.enabled=false",
+        "",
         {
           docs: false,
-          memory: false,
-        },
-      ],
-      [
-        "all-on-except-memory",
-        "1",
-        "docs.enabled,memory.enabled=false",
-        {
-          docs: true,
-          memory: false,
         },
       ],
       [
         "all-on",
         "1",
-        "docs.enabled,memory.enabled",
+        "docs.enabled",
         {
           docs: true,
-          memory: true,
         },
       ],
     ] as const;
@@ -2377,7 +2366,7 @@ describe("flag-aware format selection & collaboration habits", () => {
           expect(r.status, `${profile}:${label}:${h ?? "plain"}`).toBe(200);
           const md = await r.text();
           const size = utf8Bytes(md);
-          expect(md.includes("memory_search")).toBe(features.memory);
+          expect(md).toContain("memory_search");
           expect(size, `${profile}:${label}:${h ?? "plain"}`).toBeLessThan(
             MCP_DEFAULT_JSON_BUDGET_BYTES,
           );
@@ -2397,7 +2386,7 @@ describe("flag-aware format selection & collaboration habits", () => {
             `https://${maxHost}/skill.md`,
           ]) {
             const ins = INSTRUCTIONS(plan, url, undefined, spaces, features);
-            if (features.memory && url.includes(maxHost)) {
+            if (url.includes(maxHost)) {
               // Over the client cap the long URL gives way to the resource.
               expect(ins.includes(url) || ins.includes(SKILL_DOC_URI)).toBe(
                 true,

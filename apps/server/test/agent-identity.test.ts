@@ -226,6 +226,7 @@ describe("approval facts on the grant", () => {
       redirectKind: "computer",
       approvedFrom: { browser: "chrome", os: "macos" },
       versionsPublished: 0,
+      resource: "/mcp",
     });
   });
 
@@ -270,6 +271,7 @@ describe("approval facts on the grant", () => {
       grantId: card.grantId,
       clientName: "Old Agent",
       createdAt: card.createdAt,
+      resource: "/mcp",
     });
   });
 });

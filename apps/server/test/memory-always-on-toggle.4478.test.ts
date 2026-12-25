@@ -31,11 +31,6 @@ const ON = {
   ...(env as object),
   PLAN: "paid",
   FEATURES: "spaces",
-  FLAG_OVERRIDES: "memory.enabled=true,folders.enabled=true",
-} as unknown as Env;
-const OFF = {
-  ...(ON as object),
-  FLAG_OVERRIDES: "memory.enabled=false",
 } as unknown as Env;
 const AGENT = { name: "Scout", version: "1.0" } as never;
 const KEY = "github.com/acme/alpha";
@@ -231,14 +226,12 @@ describe("#4478 Always-on toggle", () => {
     }
   });
 
-  it("a non-owner is refused and nothing changes; so is a bearer-less call and a disabled memory", async () => {
-    const { user, cookie } = await person("n1");
+  it("a non-owner is refused and nothing changes; so is a bearer-less call", async () => {
+    const { user } = await person("n1");
     const { cookie: other } = await person("n2");
     const saved = await save(user, `own-${tag}`);
     const res = await toggle(other, saved.id, true);
     expect(res.status).toBe(404);
-    expect(await pendingCount(saved.id)).toBe(0);
-    expect((await toggle(cookie, saved.id, true, OFF)).status).toBe(404);
     expect(await pendingCount(saved.id)).toBe(0);
     const anon = await api(
       app,

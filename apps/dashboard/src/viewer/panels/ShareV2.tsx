@@ -560,9 +560,8 @@ export function ShareV2({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
-  const memoryEnabled = useFlag("memory.enabled");
   const slugEnabled = useFlag("artifacts.slug_urls");
-  const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const memoryLocked = Boolean(artifact.folderSealed);
   const shares = useShares(id, people && !memoryLocked);
   const inheritedShares = useArtifactInheritedShares(
     id,

@@ -8,7 +8,6 @@ process.env.OA_E2E_PORT ??= "8953";
 process.env.OA_E2E_HOSTED = "1";
 process.env.OA_E2E_FEATURES = "bus";
 process.env.OA_E2E_FLAG_OVERRIDES = [
-  "memory.enabled",
   "artifacts.esigning",
   "desktop.app",
   "onboarding.context_bootstrap",

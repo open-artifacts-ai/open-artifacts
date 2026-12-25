@@ -90,7 +90,6 @@ async function open() {
       seedFolders: true,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "memory.enabled": true,
       },
     }),
   );

@@ -41,11 +41,11 @@ describe("useFlag (#3947)", () => {
       ...fixtures.me,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
-        "memory.enabled": false,
+        "artifacts.streams": false,
         "design.enabled": true,
       },
     });
-    const { result } = renderHook(() => useFlag("memory.enabled"), {
+    const { result } = renderHook(() => useFlag("artifacts.streams"), {
       wrapper,
     });
     expect(result.current).toBe(false);
@@ -97,7 +97,7 @@ describe("useFlag (#3947)", () => {
           ),
         ),
       );
-      for (const key of ["design.enabled", "memory.enabled"] as const) {
+      for (const key of ["design.enabled", "artifacts.streams"] as const) {
         const { result } = renderHook(both(key), {
           wrapper: noRetryWrapper(),
         });
@@ -168,12 +168,12 @@ describe("useFlagState (#4189)", () => {
         await gate;
         return HttpResponse.json({
           ...fixtures.me,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": true },
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "artifacts.streams": true },
         });
       }),
     );
 
-    const { result } = renderHook(() => useFlagState("memory.enabled"), {
+    const { result } = renderHook(() => useFlagState("artifacts.streams"), {
       wrapper: noRetryWrapper(),
     });
     expect(result.current).toBeNull();
@@ -187,12 +187,12 @@ describe("useFlagState (#4189)", () => {
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
           ...fixtures.me,
-          flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": false },
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "artifacts.streams": false },
         }),
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("memory.enabled"), {
+    const { result } = renderHook(() => useFlagState("artifacts.streams"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -208,7 +208,7 @@ describe("useFlagState (#4189)", () => {
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("memory.enabled"), {
+    const { result } = renderHook(() => useFlagState("artifacts.streams"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -230,7 +230,7 @@ describe("useFlagState (#4189)", () => {
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("memory.enabled"), {
+    const { result } = renderHook(() => useFlagState("artifacts.streams"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -246,7 +246,7 @@ describe("useFlagState (#4189)", () => {
       ),
     );
 
-    const { result } = renderHook(() => useFlagState("memory.enabled"), {
+    const { result } = renderHook(() => useFlagState("artifacts.streams"), {
       wrapper: noRetryWrapper(),
     });
     await waitFor(() => expect(result.current).toBe(false));
@@ -254,7 +254,7 @@ describe("useFlagState (#4189)", () => {
 
   it("fails closed to false immediately in embed mode without fetching /me", () => {
     setEmbedForTests(true);
-    const { result } = renderHook(() => useFlagState("memory.enabled"), {
+    const { result } = renderHook(() => useFlagState("artifacts.streams"), {
       wrapper: noRetryWrapper(),
     });
     expect(result.current).toBe(false);
@@ -277,7 +277,7 @@ describe("useFlagState (#4189)", () => {
         if (attempt === 1) {
           return HttpResponse.json({
             ...fixtures.me,
-            flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": true },
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "artifacts.streams": true },
           });
         }
         if (attempt === 2) {
@@ -302,7 +302,7 @@ describe("useFlagState (#4189)", () => {
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
 
-    const { result } = renderHook(() => useFlagState("memory.enabled"), {
+    const { result } = renderHook(() => useFlagState("artifacts.streams"), {
       wrapper: customWrapper,
     });
     await waitFor(() => expect(result.current).toBe(true));

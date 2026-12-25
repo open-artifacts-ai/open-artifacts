@@ -76,7 +76,6 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.esigning": false,
       "inbox.slide_over_tray": false,
       "artifacts.viewer_presence": false,
-      "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
       "desktop.app": false,

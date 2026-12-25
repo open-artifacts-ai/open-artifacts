@@ -1128,11 +1128,11 @@ async function startMocks() {
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
     // &folders=1 (#1499): seed demo folders in mock mode (demo data stays opt-in).
     seedFolders: params.get("folders") === "1",
-    // &flags=memory.enabled=1 (#4336): Settings >
-    // Experimental's Always-on limit; &memlimit=10000 a stored override,
-    // &memusage=14200 the usage, &memceiling=150000 the install ceiling,
-    // &memfail=1 every limit save refused, &memhold=1 every save held.
-    // &ea=memory.enabled (#4308): the workspace's own Early Access opt-ins.
+    // #4336: Settings > Experimental's Always-on limit; &memlimit=10000 a
+    // stored override, &memusage=14200 the usage, &memceiling=150000 the
+    // install ceiling, &memfail=1 every limit save refused, &memhold=1 every
+    // save held.
+    // &ea=design.enabled (#4308): the workspace's own Early Access opt-ins.
     ...(params.has("ea") && {
       earlyAccess: { enabled: (params.get("ea") ?? "").split(",") as never },
     }),

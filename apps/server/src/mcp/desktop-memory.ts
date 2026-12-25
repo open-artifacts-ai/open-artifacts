@@ -1,22 +1,10 @@
-import { MEMORY_MCP_PATH, type Member } from "@oa/shared";
+import { MEMORY_MCP_PATH } from "@oa/shared";
 import type { Env } from "../env.js";
 import { redirectInfo } from "../services/agent-usage.js";
 import { audit, userActor } from "../services/audit.js";
-import { isMemoryEnabled, oauthApi } from "./oauth-api.js";
+import { oauthApi } from "./oauth-api.js";
 import { markClientGranted } from "./registrations.js";
 import { issuerOrigin, mcpResource } from "./server.js";
-
-// Both the OAuth server/metadata gate and the authenticated resource gate
-// must be open. Neither accepts stale flag snapshots.
-export async function desktopMemoryEnabled(
-  env: Env,
-  user: Member,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-) {
-  return (
-    (await isMemoryEnabled(env, ctx)) && (await isMemoryEnabled(env, ctx, user))
-  );
-}
 
 /**
  * Only after the single-use browser consent and Desktop PKCE exchange.
@@ -31,7 +19,7 @@ export async function desktopMemoryCode(
   codeChallenge: string,
   issuedAt: number,
 ) {
-  const oauth = oauthApi(env, true);
+  const oauth = oauthApi(env);
   const clientName = "Open Artifacts Desktop Memory";
   // The actual handoff is always this HTTPS (dev: loopback) response,
   // including when signup used a private scheme for the Desktop callback.

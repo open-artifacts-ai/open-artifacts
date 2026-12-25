@@ -7,7 +7,6 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import {
   MCP_PATH,
-  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   normalizeHost,
   type RatePrefix,
@@ -15,7 +14,6 @@ import {
 import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { installCache } from "../install-cache.js";
 import { logWarn } from "../log.js";
 import { hmacSign } from "../util/crypto.js";
@@ -52,48 +50,20 @@ export async function desktopGrantActive(
 
 type AuthServerOptions = OAuthAuthorizationServerOptions<Env>;
 
-const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
-
-/**
- * True when the Quonfig runtime flag `memory.enabled` is on (#1217, #3947).
- * Disallows stale snapshots so an expired cache entry fails closed if Quonfig
- * is unreachable rather than keeping the gated surface open indefinitely.
- */
-export async function isMemoryEnabled(
-  env: Env,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-  user: FlagUser = ANON_FLAG_USER,
-): Promise<boolean> {
-  return (
-    (
-      await runtimeFlags(env, user, ctx, {
-        allowStale: false,
-        only: [MEMORY_FLAG],
-      })
-    )[MEMORY_FLAG] === true
-  );
-}
-
 /**
  * The one authorization server for both MCP endpoints (#1217): each endpoint is
  * its own resource, so a token minted for one is refused at the other. A
  * request with no `resource` (and any grant or token record from before
- * resources) belongs to /mcp. When `memoryEnabled` is false (default in prod),
- * only `/mcp` is configured so OAuth rejects `/memory/mcp` cleanly.
+ * resources) belongs to /mcp.
  */
-export function authServerOptions(
-  env: Env,
-  memoryEnabled = false,
-): AuthServerOptions {
+export function authServerOptions(env: Env): AuthServerOptions {
   const main = mcpResource(env, MCP_PATH);
   return {
     issuer: issuerOrigin(env),
     authorizeEndpoint: OAUTH.authorize,
     tokenEndpoint: OAUTH.token,
     clientRegistrationEndpoint: OAUTH.register,
-    resources: memoryEnabled
-      ? [main, mcpResource(env, MEMORY_MCP_PATH)]
-      : [main],
+    resources: [main, mcpResource(env, MEMORY_MCP_PATH)],
     defaultResource: main,
     legacyGrantResource: main,
     // #3473 (P5): enable OAuth Client ID Metadata Documents (CIMD). Requires
@@ -156,18 +126,13 @@ const authServersFor = installCache(
   () => new Map<string, OAuthAuthorizationServer<Env>>(),
 );
 
-/** This install's authorization server, built once per isolate, (APP_HOST, ENVIRONMENT) and memory-flag state. */
-export function authServer(
-  env: Env,
-  memoryEnabled = false,
-): OAuthAuthorizationServer<Env> {
-  const key = `${env.APP_HOST}|${env.ENVIRONMENT}|${memoryEnabled ? "1" : "0"}`;
+/** This install's authorization server, built once per isolate and (APP_HOST, ENVIRONMENT). */
+export function authServer(env: Env): OAuthAuthorizationServer<Env> {
+  const key = `${env.APP_HOST}|${env.ENVIRONMENT}`;
   const authServers = authServersFor(env);
   let s = authServers.get(key);
   if (!s) {
-    s = new OAuthAuthorizationServer<Env>(
-      authServerOptions(env, memoryEnabled),
-    );
+    s = new OAuthAuthorizationServer<Env>(authServerOptions(env));
     authServers.set(key, s);
   }
   return s;
@@ -209,8 +174,8 @@ export function asIssuerRequest(req: Request, env: Env): Request {
  * fetch, on this install's store (oauthEnv). Calls on one helpers object
  * share the store's per-request cache.
  */
-export const oauthApi = (env: Env, memoryEnabled = false): OAuthHelpers =>
-  authServer(env, memoryEnabled).getOAuthApi(oauthEnv(env));
+export const oauthApi = (env: Env): OAuthHelpers =>
+  authServer(env).getOAuthApi(oauthEnv(env));
 
 /** Upper bound on grant pages walked per revocation (100 grants per page). */
 const MAX_GRANT_PAGES = 10;

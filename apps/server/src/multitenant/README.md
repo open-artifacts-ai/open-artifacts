@@ -13,7 +13,7 @@ Build with `pnpm --filter @oa/server gen` and use `src/multitenant/index.ts` as 
 
 ## Semantic recall
 
-Hosted installs require both `AI` and `RECALL_INDEX` and the internal Quonfig flag `memory.semantic_recall` (default `false`). Target the install by `install.host`. Cron, health and searches use the same anonymous flag context. While off, searches, embeddings and ordinary reconciliation make zero AI or Vectorize calls. The separate `memory.enabled` flag still controls access to the Memory tools.
+Hosted installs require both `AI` and `RECALL_INDEX` and the internal Quonfig flag `memory.semantic_recall` (default `false`). Target the install by `install.host`. Cron, health and searches use the same anonymous flag context. While off, searches, embeddings and ordinary reconciliation make zero AI or Vectorize calls.
 
 Each install has **512 embedding inputs per UTC day**. Set `RECALL_DAILY_LIMIT` in the install's trusted string variables to lower it. Zero disables semantic recall, larger integers clamp to 512 and malformed values fail closed. Empty or unset uses 512. The tenant's `counters` row `recall:embeddings` reserves each input before dispatch, including retries. A batch of 16 documents costs 16 inputs. A search across notes and decisions shares one query embedding. Each user gets up to 10 queries per UTC minute and 64 per UTC day across both MCP tools. Queries collectively leave a quarter of the daily budget for indexing, rounded down.
 

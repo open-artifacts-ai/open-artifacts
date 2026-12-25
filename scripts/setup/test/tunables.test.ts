@@ -1066,11 +1066,11 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
     for (const ok of [
       "design.enabled",
       "design.enabled=true",
-      "design.enabled=true,memory.enabled=false",
-      "design.enabled,memory.enabled",
-      "design.enabled=1,memory.enabled=0",
-      "design.enabled=on,memory.enabled=off",
-      "design.enabled=yes,memory.enabled=no",
+      "design.enabled=true,artifacts.streams=false",
+      "design.enabled,artifacts.streams",
+      "design.enabled=1,artifacts.streams=0",
+      "design.enabled=on,artifacts.streams=off",
+      "design.enabled=yes,artifacts.streams=no",
     ])
       expect(err("FLAG_OVERRIDES", ok), ok).toBeUndefined();
   });
@@ -1093,7 +1093,7 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
   it("resolveVars precedence: flag > state > live", () => {
     const r = resolveVars({
       flags: { FLAG_OVERRIDES: "design.enabled=true" },
-      state: { FLAG_OVERRIDES: "memory.enabled=true" },
+      state: { FLAG_OVERRIDES: "artifacts.streams=true" },
       live: { FLAG_OVERRIDES: "library.pins=true" },
     });
     expect(r.values.FLAG_OVERRIDES).toBe("design.enabled=true");
@@ -1102,10 +1102,10 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
   it("resolveVars: state wins when no flag", () => {
     const r = resolveVars({
       flags: {},
-      state: { FLAG_OVERRIDES: "memory.enabled=true" },
+      state: { FLAG_OVERRIDES: "artifacts.streams=true" },
       live: { FLAG_OVERRIDES: "library.pins=true" },
     });
-    expect(r.values.FLAG_OVERRIDES).toBe("memory.enabled=true");
+    expect(r.values.FLAG_OVERRIDES).toBe("artifacts.streams=true");
   });
 
   it("resolveVars: live value kept when no flag or state", () => {
@@ -1121,7 +1121,7 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
   it("resolveVars: empty flag clears live and state", () => {
     const r = resolveVars({
       flags: { FLAG_OVERRIDES: "" },
-      state: { FLAG_OVERRIDES: "memory.enabled" },
+      state: { FLAG_OVERRIDES: "artifacts.streams" },
       live: { FLAG_OVERRIDES: "design.enabled" },
     });
     expect(r.values.FLAG_OVERRIDES).toBe("");

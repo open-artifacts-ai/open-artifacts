@@ -541,26 +541,23 @@ const STREAM_SURFACES = new Set([
   "rest stream action",
   "mcp stream_health",
 ]);
-/** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
-const MEMORY_OFF = true;
-const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
 /**
- * With memory.enabled off these answer 404 to everyone: the Always-on toggle
- * (#4478) and memory proposals (#5643; memory-proposals.5643.test.ts proves
- * who may call them with memory on, hosted and self-hosted).
+ * With onboarding.context_bootstrap off these answer 404 to everyone
+ * (#5643; memory-proposals.5643.test.ts proves who may call them when on,
+ * hosted and self-hosted).
  */
-const MEMORY_OFF_ROUTES = new Set([
+const CONTEXT_BOOTSTRAP_OFF = true;
+const CONTEXT_BOOTSTRAP_OFF_ROUTES = new Set([
   "GET /api/v1/memory/proposals",
   "POST /api/v1/memory/proposals",
   "PATCH /api/v1/memory/proposals/:id",
   "POST /api/v1/memory/proposals/review",
   "POST /api/v1/memory/proposals/distill",
   "GET /api/v1/memory/proposals/distill/:receiptId",
-  "POST /api/v1/artifacts/:id/memory-always-on",
 ]);
-const MEMORY_ON = {
+const CONTEXT_BOOTSTRAP_ON = {
   ...E,
-  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},memory.enabled=true`,
+  FLAG_OVERRIDES: `${E.FLAG_OVERRIDES},onboarding.context_bootstrap=true,agents.hosted_ai=true`,
 };
 /**
  * With capture.email off these answer 404 to everyone (#5725;
@@ -614,8 +611,7 @@ const BUS_OFF_ROUTES = new Set([
 const notOffered = (s: Surface) =>
   (HOSTED_RUN && s.offeredTool?.startsWith("github_")) ||
   (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
-  (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
-  (MEMORY_OFF && MEMORY_SURFACES.has(s.name));
+  (STREAMS_OFF && STREAM_SURFACES.has(s.name));
 
 /**
  * One caller's row on one surface: every artifact, probed. A surface with a
@@ -821,7 +817,8 @@ const switchedOff = (route: string) => {
   if (HOSTED_RUN && route.endsWith(" /api/v1/ai/github-reads")) return true;
   if (!HAS_SHARING_GATE && route.includes(" /api/v1/xshare/")) return true;
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
-  if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
+  if (CONTEXT_BOOTSTRAP_OFF && CONTEXT_BOOTSTRAP_OFF_ROUTES.has(route))
+    return true;
   if (CAPTURE_EMAIL_OFF && CAPTURE_EMAIL_OFF_ROUTES.has(route)) return true;
   if (CAPTURE_URL_OFF && CAPTURE_URL_OFF_ROUTES.has(route)) return true;
   if (CAPTURE_MEETINGS_OFF && CAPTURE_MEETINGS_OFF_ROUTES.has(route))
@@ -1663,8 +1660,8 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
       body: "{}",
     });
     // Off, a policy-gated route answers 404 before it reads the header.
-    const r = MEMORY_OFF_ROUTES.has(route)
-      ? await fetchAndWait(worker as never, req, MEMORY_ON)
+    const r = CONTEXT_BOOTSTRAP_OFF_ROUTES.has(route)
+      ? await fetchAndWait(worker as never, req, CONTEXT_BOOTSTRAP_ON)
       : CAPTURE_EMAIL_OFF_ROUTES.has(route)
         ? await fetchAndWait(worker as never, req, CAPTURE_EMAIL_ON)
         : CAPTURE_URL_OFF_ROUTES.has(route)

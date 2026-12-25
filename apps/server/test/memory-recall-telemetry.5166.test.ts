@@ -13,7 +13,6 @@ import {
   ANALYTICS_MCP_TRACKING_FLAG,
   DEFAULT_RUNTIME_FLAGS,
   MCP_PATH,
-  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   type Member,
   type MemorySearchOutput,
@@ -75,7 +74,7 @@ const hostedEnv = (over: Partial<Env> = {}) =>
     FEATURES: "spaces",
     POSTHOG_KEY: "phc_test_5166",
     INSTALL_ID: "inst-recall-5166",
-    FLAG_OVERRIDES: `${MEMORY_FLAG}=1,${ANALYTICS_MCP_TRACKING_FLAG}=1,${SEMANTIC_RECALL_FLAG}=1`,
+    FLAG_OVERRIDES: `${ANALYTICS_MCP_TRACKING_FLAG}=1,${SEMANTIC_RECALL_FLAG}=1`,
     ...over,
   }) as Env;
 

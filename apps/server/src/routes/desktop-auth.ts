@@ -49,10 +49,7 @@ import {
   sessionUser,
 } from "../http/pages.js";
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
-import {
-  desktopMemoryCode,
-  desktopMemoryEnabled,
-} from "../mcp/desktop-memory.js";
+import { desktopMemoryCode } from "../mcp/desktop-memory.js";
 import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { noteMemberFirst } from "../services/analytics.js";
@@ -677,8 +674,7 @@ export function mountDesktopAuth(app: AppType): void {
     const memory =
       client === "desktop" &&
       (c.req.query("memory") === "1" ||
-        redirect.href === "open-artifacts://auth/callback") &&
-      (await desktopMemoryEnabled(c.env, user, execCtx(c)));
+        redirect.href === "open-artifacts://auth/callback");
 
     await c.env.DB.batch([
       c.env.DB.prepare(
@@ -827,8 +823,7 @@ export function mountDesktopAuth(app: AppType): void {
         const meta: DesktopSessionMeta = {
           p: browserSession.p,
           ...(pending.client === "desktop" &&
-          pending.session_meta === MEMORY_CONSENT &&
-          (await desktopMemoryEnabled(c.env, freshUser, execCtx(c)))
+          pending.session_meta === MEMORY_CONSENT
             ? { memoryConsentAt: now }
             : {}),
           ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
@@ -1081,8 +1076,7 @@ export function mountDesktopAuth(app: AppType): void {
       client === "desktop" &&
       webSessionSetCookie &&
       sessionMeta?.memoryConsentAt &&
-      params.get("memory") === "1" &&
-      (await desktopMemoryEnabled(c.env, user, execCtx(c)))
+      params.get("memory") === "1"
         ? await desktopMemoryCode(
             c.env,
             user.id,

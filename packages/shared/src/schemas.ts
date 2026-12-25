@@ -1091,7 +1091,7 @@ export const FolderDetailSchema = FolderSchema.extend({
   breadcrumb: z.array(FolderSummarySchema),
   /** Explicit action permissions computed from server authority rules. */
   can: FolderCanSchema.optional(),
-  /** #3846: present on sealed Memory folders when memory.enabled is on. */
+  /** #3846: present on sealed Memory folders. */
   memory: FolderMemoryMetaSchema.optional(),
 });
 export type FolderDetail = z.infer<typeof FolderDetailSchema>;
@@ -2065,7 +2065,7 @@ export const OAuthClientSchema = z.object({
   versionsPublished: z.number().int().nonnegative().optional(),
   /** Whether shared GitHub repo reads are enabled on this grant (#2619; default off). */
   githubReads: z.boolean().optional(),
-  /** #3846: MCP endpoint resource this grant is bound to ("/mcp" or "/memory/mcp"); present when memory.enabled is on. */
+  /** #3846: MCP endpoint resource this grant is bound to ("/mcp" or "/memory/mcp"). */
   resource: z.string().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
