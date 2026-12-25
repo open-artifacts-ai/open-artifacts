@@ -963,8 +963,8 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   userId: text("user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
-  // #3687: retired. Nothing reads or writes it; a later release drops it.
-  needsYouBrowser: integer("needs_you_browser").notNull().default(0),
+  // #3687: the retired needs_you_browser column is not declared here but stays
+  // in the table until a later release drops it.
   // #3024 step 3: what interrupts this account. "mentions" (asks and
   // @-mentions, the default), "everything" (adds replies in my threads and
   // shares) or "none". Nullable in the table; null reads as "mentions".

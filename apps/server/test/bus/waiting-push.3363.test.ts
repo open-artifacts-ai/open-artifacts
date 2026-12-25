@@ -448,8 +448,8 @@ describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
       .bind(newId(), userId, `https://push.example/qh-${ref}`, t0)
       .run();
     await E.DB.prepare(
-      `insert or replace into notification_prefs (user_id, needs_you_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
-       values (?1, 1, 1, '22:00', '08:00', 'UTC', 1, ?2)`,
+      `insert or replace into notification_prefs (user_id, interrupt, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
+       values (?1, 'mentions', 1, '22:00', '08:00', 'UTC', 1, ?2)`,
     )
       .bind(userId, t0)
       .run();
