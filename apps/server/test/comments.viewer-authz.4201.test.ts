@@ -1383,8 +1383,8 @@ describe("Security hardening regressions (#4201)", () => {
       )
       .run();
     await E.DB.prepare(
-      `insert or replace into notification_prefs (user_id, interrupt, needs_you_browser, browser_all_asks, updated_at)
-       values (?, 'everything', 1, 1, ?)`,
+      `insert or replace into notification_prefs (user_id, interrupt, browser_all_asks, updated_at)
+       values (?, 'everything', 1, ?)`,
     )
       .bind(user.userId, now)
       .run();

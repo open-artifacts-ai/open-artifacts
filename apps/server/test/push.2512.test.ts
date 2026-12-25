@@ -2077,41 +2077,21 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     expect(await pendingCount(u.userId)).toBe(0);
   });
 
-  it("a row written before the level existed keeps its own choice (#3024)", async () => {
+  it("never reads the old browser switch, at queue or at send (#3687)", async () => {
     const { E } = await world();
-    const off = await enroll(E);
-    const on = await enroll(E);
-    // What the old single switch wrote: a row with no interrupt column at all.
-    for (const [id, browser] of [
-      [off.u.userId, 0],
-      [on.u.userId, 1],
-    ] as const)
-      await E.DB.prepare(
-        `insert or replace into notification_prefs
-           (user_id, needs_you_browser, browser_all_asks, time_zone, lock_detail, updated_at)
-         values (?, ?, 1, 'UTC', 0, ?)`,
-      )
-        .bind(id, browser, T0)
-        .run();
-    const { sent } = fakePush();
-    await queuePush(E, [off.u.userId], item(`ask:${newId()}`), T0);
-    expect(await pendingCount(off.u.userId)).toBe(0);
-    await queuePush(E, [on.u.userId], item(`ask:${newId()}`), T0);
-    expect(await pendingCount(on.u.userId)).toBe(1);
-    await drainPush(E, T0);
-    expect(sentTo(sent, off.b)).toHaveLength(0);
-    expect(sentTo(sent, on.b)).toHaveLength(1);
-    // And at send time, a row queued before the switch went off is dropped.
-    await queuePush(E, [on.u.userId], item(`ask:${newId()}`), T0);
+    const { u, b } = await enroll(E);
+    // An unchanged save writes no row, so write the legacy one outright.
     await E.DB.prepare(
-      "update notification_prefs set interrupt = null, needs_you_browser = 0 where user_id = ?",
+      `insert or replace into notification_prefs (user_id, needs_you_browser, interrupt, updated_at)
+       values (?, 0, null, ?)`,
     )
-      .bind(on.u.userId)
+      .bind(u.userId, T0)
       .run();
-    // The bundle held it 10 minutes after the last send; the drop happens then.
-    await drainPush(E, T0 + BUNDLE_MS + 1);
-    expect(sentTo(sent, on.b)).toHaveLength(1);
-    expect(await pendingCount(on.u.userId)).toBe(0);
+    const { sent } = fakePush();
+    await queuePush(E, [u.userId], item(`ask:${newId()}`), T0);
+    expect(await pendingCount(u.userId)).toBe(1);
+    await drainPush(E, T0);
+    expect(sentTo(sent, b)).toHaveLength(1);
   });
 
   it("a pause holds a notification until it ends, and the Inbox still has it", async () => {

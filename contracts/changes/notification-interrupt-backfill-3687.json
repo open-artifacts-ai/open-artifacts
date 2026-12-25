@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "0144 fills notification_prefs.interrupt only where null, with the value every release since 0065 already reads for that row, so the previous release behaves the same. migration-0144.test.ts checks the backfill on node SQLite, dedicated D1 and the hosted WorkspaceDbDO, and that reads and saves work after the upgrade without needs_you_browser. The column stays.",
+  "changes": ["add migrations 0144_backfill_notification_interrupt.sql"]
+}

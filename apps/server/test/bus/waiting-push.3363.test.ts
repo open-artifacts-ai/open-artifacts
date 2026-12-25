@@ -232,8 +232,8 @@ describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
 
     // Turn Needs-you browser push OFF -> nothing queued.
     await E.DB.prepare(
-      `insert into notification_prefs (user_id, needs_you_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
-       values (?1, 0, 1, null, null, 'UTC', 0, ?2)`,
+      `insert into notification_prefs (user_id, interrupt, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
+       values (?1, 'none', 1, null, null, 'UTC', 0, ?2)`,
     )
       .bind(member.userId, now)
       .run();
@@ -262,7 +262,7 @@ describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
 
     // Turn Needs-you ON with quiet hours 22:00-08:00 UTC -> queued, held until 08:00 UTC.
     await E.DB.prepare(
-      `update notification_prefs set needs_you_browser = 1, quiet_start = '22:00', quiet_end = '08:00' where user_id = ?1`,
+      `update notification_prefs set interrupt = 'mentions', quiet_start = '22:00', quiet_end = '08:00' where user_id = ?1`,
     )
       .bind(member.userId)
       .run();
@@ -448,8 +448,8 @@ describe("#3363 Slice 2: 5-minute permission wait push notification", () => {
       .bind(newId(), userId, `https://push.example/qh-${ref}`, t0)
       .run();
     await E.DB.prepare(
-      `insert or replace into notification_prefs (user_id, needs_you_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
-       values (?1, 1, 1, '22:00', '08:00', 'UTC', 1, ?2)`,
+      `insert or replace into notification_prefs (user_id, interrupt, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
+       values (?1, 'mentions', 1, '22:00', '08:00', 'UTC', 1, ?2)`,
     )
       .bind(userId, t0)
       .run();
