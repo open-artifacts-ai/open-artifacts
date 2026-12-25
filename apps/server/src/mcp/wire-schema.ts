@@ -11,6 +11,8 @@ export function toWireSchema(schema: unknown): unknown {
   if (!schema || typeof schema !== "object" || Array.isArray(schema))
     return schema;
   const out: Node = {};
+  let mappedOneOf: unknown[] | undefined;
+  let mappedAnyOf: unknown[] | undefined;
   for (const [key, value] of Object.entries(schema as Node)) {
     switch (key) {
       case "properties":
@@ -26,13 +28,15 @@ export function toWireSchema(schema: unknown): unknown {
           ? value.map(toWireSchema)
           : toWireSchema(value);
         break;
-      case "anyOf":
       case "allOf":
       case "prefixItems":
         out[key] = (value as unknown[]).map(toWireSchema);
         break;
+      case "anyOf":
+        mappedAnyOf = (value as unknown[]).map(toWireSchema);
+        break;
       case "oneOf":
-        out.anyOf = (value as unknown[]).map(toWireSchema);
+        mappedOneOf = (value as unknown[]).map(toWireSchema);
         break;
       case "const":
         out.enum = [value];
@@ -45,6 +49,18 @@ export function toWireSchema(schema: unknown): unknown {
       default:
         out[key] = value;
     }
+  }
+  if (mappedAnyOf && mappedOneOf) {
+    const existingAllOf = Array.isArray(out.allOf) ? out.allOf : [];
+    out.allOf = [
+      ...existingAllOf,
+      { anyOf: mappedAnyOf },
+      { anyOf: mappedOneOf },
+    ];
+  } else if (mappedAnyOf) {
+    out.anyOf = mappedAnyOf;
+  } else if (mappedOneOf) {
+    out.anyOf = mappedOneOf;
   }
   const node = schema as Node;
   const step = out.type === "integer" ? 1 : 0;
