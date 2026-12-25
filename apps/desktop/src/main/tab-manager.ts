@@ -224,8 +224,14 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         out.push(normalized);
       }
     }
+    if (pinnedOrigin !== undefined) {
+      return seen.has(pinnedOrigin) ? [pinnedOrigin] : [];
+    }
     return out;
   };
+  const pinnedOrigin = opts.instanceOrigin
+    ? normalizeInstanceOrigin(opts.instanceOrigin, { allowDevHttp })
+    : undefined;
   // Validate initial origins eagerly at construction time.
   getNormalizedAllowed();
 
@@ -393,8 +399,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     if (!tab.view) {
       tab.view = opts.createView(
         webPreferencesForZone(tab.zone, {
-          instanceOrigin:
-            tab.zone === "server" ? opts.instanceOrigin : undefined,
+          instanceOrigin: tab.zone === "server" ? pinnedOrigin : undefined,
           allowDevHttp,
         }),
       );

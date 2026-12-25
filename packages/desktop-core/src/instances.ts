@@ -58,6 +58,59 @@ const OPAQUE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_LABEL_LEN = 64;
 const MAX_SAVED_TABS = 64;
 const CONNECTOR_ID_SET = new Set<string>(CONNECTOR_IDS);
+const NON_RESTORABLE_TAB_PATH_RE =
+  /^\/(?:auth(?:\/|$)|sign-in(?:\/|$)|login(?:\/|$)|logout(?:\/|$))/i;
+const SENSITIVE_QUERY_KEYS = new Set([
+  "token",
+  "access_token",
+  "session_token",
+  "code",
+  "code_verifier",
+  "state",
+  "session",
+]);
+
+function filterSavedTabsForOrigin(
+  savedTabs: InstanceTabState,
+  origin: string,
+  opts: NormalizeOriginOptions = {},
+): InstanceTabState {
+  const filteredUrls: string[] = [];
+  let nextActiveIndex = 0;
+  for (let i = 0; i < savedTabs.urls.length; i++) {
+    const rawUrl = savedTabs.urls[i];
+    if (!rawUrl) continue;
+    let parsed: URL;
+    try {
+      if (normalizeInstanceOrigin(rawUrl, opts) !== origin) continue;
+      parsed = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    if (NON_RESTORABLE_TAB_PATH_RE.test(parsed.pathname)) continue;
+    let hasSensitiveParam = false;
+    for (const key of parsed.searchParams.keys()) {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+        hasSensitiveParam = true;
+        break;
+      }
+    }
+    if (hasSensitiveParam) continue;
+    if (i === savedTabs.activeIndex) {
+      nextActiveIndex = filteredUrls.length;
+    }
+    filteredUrls.push(parsed.href);
+    if (filteredUrls.length >= MAX_SAVED_TABS) break;
+  }
+  const activeIndex =
+    filteredUrls.length === 0
+      ? 0
+      : Math.min(nextActiveIndex, filteredUrls.length - 1);
+  return Object.freeze({
+    urls: Object.freeze(filteredUrls),
+    activeIndex,
+  });
+}
 
 export class DuplicateInstanceOriginError extends Error {
   readonly code = "DUPLICATE_ORIGIN" as const;
@@ -249,21 +302,7 @@ export function validateInstanceRegistryState(
 
     let savedTabs: InstanceTabState | undefined;
     if (item.savedTabs) {
-      const filteredUrls = item.savedTabs.urls.filter((rawUrl) => {
-        try {
-          return normalizeInstanceOrigin(rawUrl, opts) === origin;
-        } catch {
-          return false;
-        }
-      });
-      const activeIndex =
-        filteredUrls.length === 0
-          ? 0
-          : Math.min(item.savedTabs.activeIndex, filteredUrls.length - 1);
-      savedTabs = Object.freeze({
-        urls: Object.freeze(filteredUrls),
-        activeIndex,
-      });
+      savedTabs = filterSavedTabsForOrigin(item.savedTabs, origin, opts);
     }
 
     instances.push(
@@ -423,23 +462,7 @@ export function updateInstanceSavedTabs(
   opts: NormalizeOriginOptions & { now?: number } = {},
 ): InstanceRegistryState {
   const target = requireInstance(state, instanceId);
-  const filteredUrls = savedTabs.urls
-    .filter((rawUrl) => {
-      try {
-        return normalizeInstanceOrigin(rawUrl, opts) === target.origin;
-      } catch {
-        return false;
-      }
-    })
-    .slice(0, MAX_SAVED_TABS);
-  const activeIndex =
-    filteredUrls.length === 0
-      ? 0
-      : Math.min(Math.max(0, savedTabs.activeIndex), filteredUrls.length - 1);
-  const cleanTabs: InstanceTabState = Object.freeze({
-    urls: Object.freeze(filteredUrls),
-    activeIndex,
-  });
+  const cleanTabs = filterSavedTabsForOrigin(savedTabs, target.origin, opts);
   const now = opts.now ?? Date.now();
   return Object.freeze({
     version: 2 as const,
@@ -520,6 +543,9 @@ export function setConnectorInstanceGrants(
   connectorId: ConnectorId,
   instanceIds: readonly string[],
 ): InstanceRegistryState {
+  if (!CONNECTOR_ID_SET.has(connectorId)) {
+    throw new Error(`Unknown connectorId: ${String(connectorId)}`);
+  }
   const validIds = new Set(state.instances.map((item) => item.instanceId));
   for (const id of instanceIds) {
     if (!validIds.has(id)) {

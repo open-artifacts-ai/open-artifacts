@@ -65,12 +65,21 @@ describe("multi-instance core isolation (#4283)", () => {
         "https://bad-.example.com",
         "https://-bad.example.com",
         "https://bad..example.com",
+        "https://0",
+        "https://2130706433",
+        "https://0x7f000001",
+        "https://0177.0.0.1",
         "javascript:alert(1)",
         "file:///etc/passwd",
         "https://hq.example.com\n",
       ]) {
         expect(() => validateCanonicalInstanceOrigin(bad)).toThrow();
       }
+      expect(() =>
+        validateCanonicalInstanceOrigin("http://2130706433:8787", {
+          allowDevHttp: true,
+        }),
+      ).toThrow();
     });
 
     it("permits loopback HTTP only when allowDevHttp is true", () => {
@@ -301,22 +310,29 @@ describe("multi-instance core isolation (#4283)", () => {
 
       const updated = updateInstanceSavedTabs(state, hq.instanceId, {
         urls: [
-          "https://hq.open-artifacts.app/a/doc1",
           "https://work.example.org/a/leaked",
+          "https://hq.open-artifacts.app/auth/login",
+          "https://hq.open-artifacts.app/a/doc1?token=secret",
+          "https://hq.open-artifacts.app/a/doc2",
           "https://hq.open-artifacts.app/inbox",
         ],
-        activeIndex: 2,
+        activeIndex: 4,
       });
       const saved = updated.instances.find(
         (i) => i.instanceId === hq.instanceId,
       )?.savedTabs;
       expect(saved).toEqual({
         urls: [
-          "https://hq.open-artifacts.app/a/doc1",
+          "https://hq.open-artifacts.app/a/doc2",
           "https://hq.open-artifacts.app/inbox",
         ],
         activeIndex: 1,
       });
+      expect(() =>
+        setConnectorInstanceGrants(updated, "not-a-connector" as "vscode", [
+          hq.instanceId,
+        ]),
+      ).toThrow();
 
       const reloaded = validateInstanceRegistryState(updated);
       expect(reloaded.instances).toHaveLength(2);
@@ -399,6 +415,20 @@ describe("multi-instance core isolation (#4283)", () => {
         validateIpcRequest(
           "instances:pick-and-add-folder",
           { instanceId: "inst_1", path: "/Users/leo/secret" },
+          { sender: VALID_SENDER },
+        ),
+      ).toThrow(IpcValidationError);
+      expect(() =>
+        validateIpcRequest(
+          "instances:set-connector-grants",
+          { connectorId: "chatgpt", instanceIds: ["inst_1"] },
+          { sender: VALID_SENDER },
+        ),
+      ).toThrow(IpcValidationError);
+      expect(() =>
+        validateIpcRequest(
+          "instances:set-connector-grants",
+          { connectorId: "gemini", instanceIds: ["inst_1"] },
           { sender: VALID_SENDER },
         ),
       ).toThrow(IpcValidationError);

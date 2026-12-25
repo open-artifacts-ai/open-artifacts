@@ -550,13 +550,6 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
             instanceId,
             picked.filePaths[0] as string,
           );
-          if (
-            result &&
-            typeof result === "object" &&
-            (result as Record<string, unknown>).ok === false
-          ) {
-            return { canceled: false, ...(result as Record<string, unknown>) };
-          }
           return { canceled: false, ...(result as Record<string, unknown>) };
         } catch (error) {
           return instanceErrorResult(error);

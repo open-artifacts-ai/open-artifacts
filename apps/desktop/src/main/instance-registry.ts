@@ -52,6 +52,8 @@ export interface InstanceRegistryStore {
   getState(): InstanceRegistryState;
   /** Backwards-compatible active instance origin getter matching `InstanceConfigStore`. */
   getInstanceOrigin(): string | null;
+  /** Returns `true` iff this store instance performed a one-time legacy single-to-multi migration. */
+  didMigrateLegacy?(): boolean;
 }
 
 export interface FileInstanceRegistryStoreOptions {
@@ -91,6 +93,7 @@ export function createFileInstanceRegistryStore(
   opts: FileInstanceRegistryStoreOptions,
 ): InstanceRegistryStore {
   let cached: InstanceRegistryState | null = null;
+  let migratedLegacy = false;
 
   const persist = (state: InstanceRegistryState): void => {
     writeAtomicJson(opts.registryPath, state);
@@ -135,6 +138,7 @@ export function createFileInstanceRegistryStore(
           { allowDevHttp: opts.allowDevHttp },
         );
         persist(migrated);
+        migratedLegacy = migrated.instances.length > 0;
         return migrated;
       } catch {
         // Corrupt legacy file migrates cleanly to empty state.
@@ -156,6 +160,9 @@ export function createFileInstanceRegistryStore(
       const state = cached ?? load();
       if (!state.activeInstanceId) return null;
       return getInstanceById(state, state.activeInstanceId)?.origin ?? null;
+    },
+    didMigrateLegacy() {
+      return migratedLegacy;
     },
   };
 }
@@ -261,10 +268,28 @@ export function createMultiInstanceCoordinator(
   const now = opts.now ?? Date.now;
   const liveTokenIds = new Map<string, string>();
   const pinnedWindowInstances = new Map<string, string>();
+  let migratedLegacyInstanceId: string | null = null;
+  let mutationQueue: Promise<void> = Promise.resolve();
+
+  // Serialize async registry/credential/sync mutations so concurrent calls can never
+  // overwrite each other with stale snapshots or resurrect removed instances.
+  const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = mutationQueue.then(fn, fn);
+    mutationQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
 
   // Backfill `instanceId` on migrated legacy folders whose origin matches an existing instance.
+  // Only migrate `legacyTokenKey` ONCE on the actual legacy single-to-multi migration,
+  // never on subsequent startups or onto paused/needs_signin instances, and always delete
+  // `legacyTokenKey` so it can never be replayed after sign-out or removal.
   const backfillMigratedBindings = (): void => {
     const state = opts.registryStore.getState();
+    const shouldMigrateLegacyToken =
+      opts.registryStore.didMigrateLegacy?.() === true;
     for (const instance of state.instances) {
       const legacyFolders = opts.syncStore.listFolders(instance.origin);
       for (const folder of legacyFolders) {
@@ -276,22 +301,53 @@ export function createMultiInstanceCoordinator(
           );
         }
       }
-      // Migrate legacy single-instance token entry if the per-instance entry is absent.
       if (
+        shouldMigrateLegacyToken &&
         state.instances.length === 1 &&
         state.activeInstanceId === instance.instanceId
       ) {
-        const scopedKey = originTokenKey(instance.instanceId);
-        if (!opts.tokenStore.get(scopedKey)) {
-          const legacyBlob = opts.tokenStore.get(legacyTokenKey);
-          if (legacyBlob) {
+        migratedLegacyInstanceId = instance.instanceId;
+        const legacyBlob = opts.tokenStore.get(legacyTokenKey);
+        if (legacyBlob && instance.status === "connected") {
+          const scopedKey = originTokenKey(instance.instanceId);
+          if (!opts.tokenStore.get(scopedKey)) {
             opts.tokenStore.set(scopedKey, legacyBlob);
           }
+        }
+        // Delete legacy token immediately so it can never resurrect onto a paused,
+        // removed, or newly added instance on restart.
+        if (legacyBlob) {
+          opts.tokenStore.delete(legacyTokenKey);
         }
       }
     }
   };
   backfillMigratedBindings();
+
+  const captureRemoteRevokeInfo = async (
+    target: InstanceRecord,
+  ): Promise<{ tokenId?: string; token?: string } | undefined> => {
+    const scopedKey = originTokenKey(target.instanceId);
+    const encrypted = opts.tokenStore.get(scopedKey);
+    if (!encrypted || !opts.safeStorage) return undefined;
+    try {
+      const raw = await opts.safeStorage.decryptString(encrypted);
+      const parsed = JSON.parse(raw) as {
+        origin?: string;
+        token?: string;
+        tokenId?: string;
+      };
+      if (parsed.origin === target.origin && parsed.token) {
+        return {
+          tokenId: parsed.tokenId ?? liveTokenIds.get(target.instanceId),
+          token: parsed.token,
+        };
+      }
+    } catch {
+      // Proceed with local credential removal even if keychain cannot decrypt.
+    }
+    return undefined;
+  };
 
   const getPendingChangesCount = (instance: InstanceRecord): number => {
     const syncPending = opts.syncStore.countPendingChanges(instance.origin);
@@ -451,71 +507,92 @@ export function createMultiInstanceCoordinator(
       tokenId?: string;
       webSessionCookie?: DesktopWebSessionCookie;
     }) {
-      const current = opts.registryStore.getState();
-      const target = requireInstance(current, input.instanceId);
-      let actualOrigin: string;
-      try {
-        actualOrigin = normalizeInstanceOrigin(input.callbackOrigin, {
-          allowDevHttp,
-        });
-      } catch {
-        throw new OAuthOriginMismatchError(target.origin, input.callbackOrigin);
-      }
-      try {
-        assertOAuthCallbackOriginMatch(target.origin, actualOrigin, {
-          allowDevHttp,
-        });
-      } catch {
-        throw new OAuthOriginMismatchError(target.origin, actualOrigin);
-      }
-      if (!input.sessionToken.trim()) {
-        throw new Error("Missing session token");
-      }
+      return serialize(async () => {
+        const current = opts.registryStore.getState();
+        const target = requireInstance(current, input.instanceId);
+        let actualOrigin: string;
+        try {
+          actualOrigin = normalizeInstanceOrigin(input.callbackOrigin, {
+            allowDevHttp,
+          });
+        } catch {
+          throw new OAuthOriginMismatchError(
+            target.origin,
+            input.callbackOrigin,
+          );
+        }
+        try {
+          assertOAuthCallbackOriginMatch(target.origin, actualOrigin, {
+            allowDevHttp,
+          });
+        } catch {
+          throw new OAuthOriginMismatchError(target.origin, actualOrigin);
+        }
+        if (!input.sessionToken.trim()) {
+          throw new Error("Missing session token");
+        }
 
-      const partition = partitionForInstanceOrigin(target.origin, {
-        allowDevHttp,
-      });
-      if (input.webSessionCookie) {
-        await opts.onInstallSessionCookie?.(
-          target.origin,
-          input.webSessionCookie,
-          partition,
-        );
-      }
-
-      const serialized = JSON.stringify({
-        origin: target.origin,
-        token: input.sessionToken,
-        ...(input.tokenId ? { tokenId: input.tokenId } : {}),
-      });
-      let encrypted: Buffer;
-      if (opts.safeStorage) {
+        // Fail closed: OS keychain encryption is mandatory — never write plaintext tokens.
+        if (!opts.safeStorage) {
+          throw new Error("OS keychain encryption is unavailable");
+        }
         const available = await opts.safeStorage.isEncryptionAvailable();
         if (!available) {
           throw new Error("OS keychain encryption is unavailable");
         }
-        encrypted = await opts.safeStorage.encryptString(serialized);
-      } else {
-        encrypted = Buffer.from(serialized, "utf8");
-      }
-      opts.tokenStore.set(originTokenKey(target.instanceId), encrypted);
-      if (input.tokenId) {
-        liveTokenIds.set(target.instanceId, input.tokenId);
-      }
 
-      const next = updateInstanceStatus(
-        opts.registryStore.getState(),
-        target.instanceId,
-        "connected",
-        now(),
-      );
-      const snapshot = saveAndEmit(next);
-      return {
-        ok: true as const,
-        instanceId: target.instanceId,
-        partition,
-        snapshot,
-      };
+        const serialized = JSON.stringify({
+          origin: target.origin,
+          token: input.sessionToken,
+          ...(input.tokenId ? { tokenId: input.tokenId } : {}),
+        });
+        const encrypted = await opts.safeStorage.encryptString(serialized);
+
+        const partition = partitionForInstanceOrigin(target.origin, {
+          allowDevHttp,
+        });
+        let installedCookie = false;
+        const scopedKey = originTokenKey(target.instanceId);
+        try {
+          if (input.webSessionCookie) {
+            await opts.onInstallSessionCookie?.(
+              target.origin,
+              input.webSessionCookie,
+              partition,
+            );
+            installedCookie = true;
+          }
+          const fresh = opts.registryStore.getState();
+          const next = updateInstanceStatus(
+            fresh,
+            target.instanceId,
+            "connected",
+            now(),
+          );
+          opts.tokenStore.set(scopedKey, encrypted);
+          if (input.tokenId) {
+            liveTokenIds.set(target.instanceId, input.tokenId);
+          }
+          const snapshot = saveAndEmit(next);
+          return {
+            ok: true as const,
+            instanceId: target.instanceId,
+            partition,
+            snapshot,
+          };
+        } catch (err) {
+          opts.tokenStore.delete(scopedKey);
+          liveTokenIds.delete(target.instanceId);
+          if (installedCookie) {
+            await Promise.resolve()
+              .then(() =>
+                opts.onClearSessionCookies?.(target.origin, partition),
+              )
+              .catch(() => {});
+          }
+          throw err;
+        }
+      });
     },
 
     /**
@@ -540,8 +617,9 @@ export function createMultiInstanceCoordinator(
         allowDevHttp,
       });
       const windowKey = `win_${randomUUID().slice(0, 8)}`;
-      pinnedWindowInstances.set(windowKey, target.instanceId);
       const result = await opts.onOpenInstanceWindow?.(target, partition);
+      // Register pinned window only after spawning succeeds so failed opens never leak entries.
+      pinnedWindowInstances.set(windowKey, target.instanceId);
       return {
         ok: true as const,
         windowKey,
@@ -550,6 +628,10 @@ export function createMultiInstanceCoordinator(
         partition,
         ...(result && typeof result === "object" ? result : {}),
       };
+    },
+
+    unregisterInstanceWindow(windowKey: string): boolean {
+      return pinnedWindowInstances.delete(windowKey);
     },
 
     getPinnedWindowInstance(windowKey: string): string | undefined {
@@ -572,72 +654,61 @@ export function createMultiInstanceCoordinator(
      * only that instance's local credentials.
      */
     async signOutInstance(instanceId: string) {
-      const state = opts.registryStore.getState();
-      const target = requireInstance(state, instanceId);
-      const pendingCount = getPendingChangesCount(target);
-      const next = signOutInstanceInRegistry(
-        state,
-        instanceId,
-        pendingCount,
-        now(),
-      );
+      return serialize(async () => {
+        const state = opts.registryStore.getState();
+        const target = requireInstance(state, instanceId);
+        const pendingCount = getPendingChangesCount(target);
+        const next = signOutInstanceInRegistry(
+          state,
+          instanceId,
+          pendingCount,
+          now(),
+        );
 
-      // Capture encrypted token for best-effort server revocation before deleting locally.
-      const scopedKey = originTokenKey(target.instanceId);
-      const encrypted = opts.tokenStore.get(scopedKey);
-      let revokeInfo: { tokenId?: string; token?: string } | undefined;
-      if (encrypted) {
-        try {
-          const raw = opts.safeStorage
-            ? await opts.safeStorage.decryptString(encrypted)
-            : encrypted.toString("utf8");
-          const parsed = JSON.parse(raw) as {
-            origin?: string;
-            token?: string;
-            tokenId?: string;
-          };
-          if (parsed.origin === target.origin && parsed.token) {
-            revokeInfo = {
-              tokenId: parsed.tokenId ?? liveTokenIds.get(target.instanceId),
-              token: parsed.token,
-            };
-          }
-        } catch {
-          // Proceed with local credential removal even if keychain cannot decrypt.
+        const scopedKey = originTokenKey(target.instanceId);
+        const revokeInfo = await captureRemoteRevokeInfo(target);
+
+        opts.tokenStore.delete(scopedKey);
+        if (migratedLegacyInstanceId === target.instanceId) {
+          opts.tokenStore.delete(legacyTokenKey);
+          migratedLegacyInstanceId = null;
         }
-      }
+        liveTokenIds.delete(target.instanceId);
 
-      opts.tokenStore.delete(scopedKey);
-      liveTokenIds.delete(target.instanceId);
+        // Pause ONLY this instance's folders. Never touch other instances.
+        for (const folder of opts.syncStore.listFolders(target.origin)) {
+          opts.syncStore.setFolderPaused(target.origin, folder.folderId, true);
+        }
+        opts.syncStore.setCacheSession(target.origin, null);
 
-      // Pause ONLY this instance's folders. Never touch other instances.
-      for (const folder of opts.syncStore.listFolders(target.origin)) {
-        opts.syncStore.setFolderPaused(target.origin, folder.folderId, true);
-      }
-      opts.syncStore.setCacheSession(target.origin, null);
+        // Persist paused state immediately so cleanup hook errors cannot leave
+        // a credential-deleted instance marked "connected".
+        const snapshot = saveAndEmit(next);
 
-      const partition = partitionForInstanceOrigin(target.origin, {
-        allowDevHttp,
-      });
-      await opts.onClearSessionCookies?.(target.origin, partition);
-
-      if (revokeInfo?.tokenId && revokeInfo.token) {
-        await opts
-          .onRevokeRemoteSession?.(
-            target.origin,
-            revokeInfo.tokenId,
-            revokeInfo.token,
-          )
+        const partition = partitionForInstanceOrigin(target.origin, {
+          allowDevHttp,
+        });
+        await Promise.resolve()
+          .then(() => opts.onClearSessionCookies?.(target.origin, partition))
           .catch(() => {});
-      }
 
-      const snapshot = saveAndEmit(next);
-      return {
-        ok: true as const,
-        instanceId: target.instanceId,
-        origin: target.origin,
-        snapshot,
-      };
+        if (revokeInfo?.tokenId && revokeInfo.token) {
+          await opts
+            .onRevokeRemoteSession?.(
+              target.origin,
+              revokeInfo.tokenId,
+              revokeInfo.token,
+            )
+            .catch(() => {});
+        }
+
+        return {
+          ok: true as const,
+          instanceId: target.instanceId,
+          origin: target.origin,
+          snapshot,
+        };
+      });
     },
 
     /**
@@ -647,38 +718,88 @@ export function createMultiInstanceCoordinator(
      * AI app connector grants. Returns `activeInstanceId: null` when none remain.
      */
     async removeInstance(instanceId: string) {
-      const state = opts.registryStore.getState();
-      const target = requireInstance(state, instanceId);
-      const pendingCount = getPendingChangesCount(target);
-      const next = removeInstanceFromRegistry(state, instanceId, pendingCount);
+      return serialize(async () => {
+        const state = opts.registryStore.getState();
+        const target = requireInstance(state, instanceId);
+        const pendingCount = getPendingChangesCount(target);
+        const next = removeInstanceFromRegistry(
+          state,
+          instanceId,
+          pendingCount,
+        );
 
-      opts.tokenStore.delete(originTokenKey(target.instanceId));
-      liveTokenIds.delete(target.instanceId);
-      opts.syncStore.setCacheSession(target.origin, null);
-      opts.syncStore.removeAllFoldersForInstance(target.origin);
-
-      const partition = partitionForInstanceOrigin(target.origin, {
-        allowDevHttp,
-      });
-      await opts.onClearSessionCookies?.(target.origin, partition);
-      await opts.onClearPartitionData?.(target.origin, partition);
-      await opts.onClearInstanceTabs?.(target.instanceId);
-
-      for (const [windowKey, pinnedId] of pinnedWindowInstances.entries()) {
-        if (pinnedId === target.instanceId) {
-          pinnedWindowInstances.delete(windowKey);
+        const affectedConnectors: ConnectorId[] = [];
+        for (const [cid, granted] of Object.entries(state.connectorGrants)) {
+          if (granted?.includes(target.instanceId)) {
+            affectedConnectors.push(cid as ConnectorId);
+          }
         }
-      }
 
-      const snapshot = saveAndEmit(next);
-      return {
-        ok: true as const,
-        removedInstanceId: target.instanceId,
-        removedOrigin: target.origin,
-        remainingCount: snapshot.instances.length,
-        requiresSignIn: snapshot.activeInstanceId === null,
-        snapshot,
-      };
+        const revokeInfo = await captureRemoteRevokeInfo(target);
+
+        opts.tokenStore.delete(originTokenKey(target.instanceId));
+        if (migratedLegacyInstanceId === target.instanceId) {
+          opts.tokenStore.delete(legacyTokenKey);
+          migratedLegacyInstanceId = null;
+        }
+        liveTokenIds.delete(target.instanceId);
+        opts.syncStore.setCacheSession(target.origin, null);
+        opts.syncStore.removeAllFoldersForInstance(target.origin);
+
+        for (const [windowKey, pinnedId] of pinnedWindowInstances.entries()) {
+          if (pinnedId === target.instanceId) {
+            pinnedWindowInstances.delete(windowKey);
+          }
+        }
+
+        // Persist removal immediately before best-effort external cleanup hooks.
+        const snapshot = saveAndEmit(next);
+
+        const partition = partitionForInstanceOrigin(target.origin, {
+          allowDevHttp,
+        });
+        await Promise.resolve()
+          .then(() => opts.onClearSessionCookies?.(target.origin, partition))
+          .catch(() => {});
+        await Promise.resolve()
+          .then(() => opts.onClearPartitionData?.(target.origin, partition))
+          .catch(() => {});
+        await Promise.resolve()
+          .then(() => opts.onClearInstanceTabs?.(target.instanceId))
+          .catch(() => {});
+
+        if (revokeInfo?.tokenId && revokeInfo.token) {
+          await opts
+            .onRevokeRemoteSession?.(
+              target.origin,
+              revokeInfo.tokenId,
+              revokeInfo.token,
+            )
+            .catch(() => {});
+        }
+
+        if (opts.onApplyConnectorGrants && affectedConnectors.length > 0) {
+          const latest = opts.registryStore.getState();
+          for (const cid of affectedConnectors) {
+            const remainingIds = getConnectorInstanceGrants(latest, cid);
+            const remainingInstances = remainingIds
+              .map((id) => getInstanceById(latest, id))
+              .filter((inst): inst is InstanceRecord => inst !== undefined);
+            await opts
+              .onApplyConnectorGrants(cid, remainingInstances)
+              .catch(() => {});
+          }
+        }
+
+        return {
+          ok: true as const,
+          removedInstanceId: target.instanceId,
+          removedOrigin: target.origin,
+          remainingCount: snapshot.instances.length,
+          requiresSignIn: snapshot.activeInstanceId === null,
+          snapshot,
+        };
+      });
     },
 
     getConnectorGrants(connectorId: ConnectorId): readonly string[] {
@@ -696,40 +817,53 @@ export function createMultiInstanceCoordinator(
       connectorId: ConnectorId,
       instanceIds: readonly string[],
     ) {
-      const current = opts.registryStore.getState();
-      const previousGrants = getConnectorInstanceGrants(current, connectorId);
-      const candidate = setConnectorInstanceGrants(
-        current,
-        connectorId,
-        instanceIds,
-      );
-      const targetIds = getConnectorInstanceGrants(candidate, connectorId);
-      const targetInstances = targetIds.map((id) =>
-        requireInstance(candidate, id),
-      );
-
-      if (opts.onApplyConnectorGrants) {
-        const applied = await opts.onApplyConnectorGrants(
+      return serialize(async () => {
+        const current = opts.registryStore.getState();
+        const previousGrants = getConnectorInstanceGrants(current, connectorId);
+        const candidate = setConnectorInstanceGrants(
+          current,
           connectorId,
-          targetInstances,
+          instanceIds,
         );
-        if (!applied.ok) {
-          return {
-            ok: false as const,
-            connectorId,
-            error: applied.error ?? "Failed to update AI app access",
-            grants: previousGrants,
-          };
-        }
-      }
+        const targetIds = getConnectorInstanceGrants(candidate, connectorId);
+        const targetInstances = targetIds.map((id) =>
+          requireInstance(candidate, id),
+        );
 
-      const snapshot = saveAndEmit(candidate);
-      return {
-        ok: true as const,
-        connectorId,
-        grants: targetIds,
-        snapshot,
-      };
+        if (opts.onApplyConnectorGrants) {
+          const applied = await opts.onApplyConnectorGrants(
+            connectorId,
+            targetInstances,
+          );
+          if (!applied.ok) {
+            return {
+              ok: false as const,
+              connectorId,
+              error: applied.error ?? "Failed to update AI app access",
+              grants: previousGrants,
+            };
+          }
+        }
+
+        // Re-read fresh state and re-validate instance IDs so removed instances are never resurrected.
+        const fresh = opts.registryStore.getState();
+        const freshValidIds = new Set(
+          fresh.instances.map((item) => item.instanceId),
+        );
+        const survivingIds = targetIds.filter((id) => freshValidIds.has(id));
+        const committed = setConnectorInstanceGrants(
+          fresh,
+          connectorId,
+          survivingIds,
+        );
+        const snapshot = saveAndEmit(committed);
+        return {
+          ok: true as const,
+          connectorId,
+          grants: survivingIds,
+          snapshot,
+        };
+      });
     },
 
     isAiAccessAllowed(connectorId: ConnectorId, instanceId: string): boolean {
@@ -782,44 +916,99 @@ export function createMultiInstanceCoordinator(
     },
 
     async removeFolderForInstance(instanceId: string, folderId: string) {
-      const target = requireInstance(opts.registryStore.getState(), instanceId);
-      await opts.onInstanceFolderAction?.("remove", target, folderId);
-      opts.syncStore.removeFolder(target.origin, folderId);
-      emitChange();
-      return { ok: true as const, instanceId, folderId };
+      return serialize(async () => {
+        const target = requireInstance(
+          opts.registryStore.getState(),
+          instanceId,
+        );
+        if (!opts.syncStore.getFolder(target.origin, folderId)) {
+          return {
+            ok: false as const,
+            code: "FOLDER_NOT_FOUND" as const,
+            error: `Folder ${folderId} is not bound to ${target.origin}.`,
+          };
+        }
+        await opts.onInstanceFolderAction?.("remove", target, folderId);
+        opts.syncStore.removeFolder(target.origin, folderId);
+        emitChange();
+        return { ok: true as const, instanceId, folderId };
+      });
     },
 
     async pauseFolderForInstance(instanceId: string, folderId: string) {
-      const target = requireInstance(opts.registryStore.getState(), instanceId);
-      opts.syncStore.setFolderPaused(target.origin, folderId, true);
-      await opts.onInstanceFolderAction?.("pause", target, folderId);
-      emitChange();
-      return { ok: true as const, instanceId, folderId, paused: true };
+      return serialize(async () => {
+        const target = requireInstance(
+          opts.registryStore.getState(),
+          instanceId,
+        );
+        if (!opts.syncStore.getFolder(target.origin, folderId)) {
+          return {
+            ok: false as const,
+            code: "FOLDER_NOT_FOUND" as const,
+            error: `Folder ${folderId} is not bound to ${target.origin}.`,
+          };
+        }
+        opts.syncStore.setFolderPaused(target.origin, folderId, true);
+        await opts.onInstanceFolderAction?.("pause", target, folderId);
+        emitChange();
+        return { ok: true as const, instanceId, folderId, paused: true };
+      });
     },
 
     async resumeFolderForInstance(instanceId: string, folderId: string) {
-      const target = requireInstance(opts.registryStore.getState(), instanceId);
-      opts.syncStore.setFolderPaused(target.origin, folderId, false);
-      await opts.onInstanceFolderAction?.("resume", target, folderId);
-      emitChange();
-      return { ok: true as const, instanceId, folderId, paused: false };
+      return serialize(async () => {
+        const target = requireInstance(
+          opts.registryStore.getState(),
+          instanceId,
+        );
+        if (!opts.syncStore.getFolder(target.origin, folderId)) {
+          return {
+            ok: false as const,
+            code: "FOLDER_NOT_FOUND" as const,
+            error: `Folder ${folderId} is not bound to ${target.origin}.`,
+          };
+        }
+        if (target.status !== "connected") {
+          return {
+            ok: false as const,
+            code: "INSTANCE_NOT_CONNECTED" as const,
+            error: `Sign in to ${target.origin} before resuming sync.`,
+          };
+        }
+        opts.syncStore.setFolderPaused(target.origin, folderId, false);
+        await opts.onInstanceFolderAction?.("resume", target, folderId);
+        emitChange();
+        return { ok: true as const, instanceId, folderId, paused: false };
+      });
     },
 
     async retryFolderForInstance(instanceId: string, folderId: string) {
-      const target = requireInstance(opts.registryStore.getState(), instanceId);
-      const result = await opts.onInstanceFolderAction?.(
-        "retry",
-        target,
-        folderId,
-      );
-      emitChange();
-      return {
-        ok: true as const,
-        instanceId,
-        folderId,
-        origin: target.origin,
-        ...(result && typeof result === "object" ? result : {}),
-      };
+      return serialize(async () => {
+        const target = requireInstance(
+          opts.registryStore.getState(),
+          instanceId,
+        );
+        if (!opts.syncStore.getFolder(target.origin, folderId)) {
+          return {
+            ok: false as const,
+            code: "FOLDER_NOT_FOUND" as const,
+            error: `Folder ${folderId} is not bound to ${target.origin}.`,
+          };
+        }
+        const result = await opts.onInstanceFolderAction?.(
+          "retry",
+          target,
+          folderId,
+        );
+        emitChange();
+        return {
+          ok: true as const,
+          instanceId,
+          folderId,
+          origin: target.origin,
+          ...(result && typeof result === "object" ? result : {}),
+        };
+      });
     },
 
     getPendingChangesCount(instanceId: string): number {

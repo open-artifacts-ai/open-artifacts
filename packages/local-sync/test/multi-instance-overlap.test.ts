@@ -31,10 +31,44 @@ afterEach(() => {
 describe("multi-instance local folder isolation (#4283)", () => {
   it("checks path overlaps with strict boundary safety", () => {
     expect(pathsOverlap("/tmp/a", "/tmp/a")).toBe(true);
+    expect(pathsOverlap("/tmp/a/", "/tmp/a")).toBe(true);
     expect(pathsOverlap("/tmp/a", "/tmp/a/child")).toBe(true);
     expect(pathsOverlap("/tmp/a/child", "/tmp/a")).toBe(true);
+    expect(pathsOverlap("c:\\", "c:\\")).toBe(true);
+    expect(pathsOverlap("c:\\", "c:\\users")).toBe(true);
     expect(pathsOverlap("/tmp/foo", "/tmp/foo2")).toBe(false);
     expect(pathsOverlap("/tmp/foo", "/tmp/bar")).toBe(false);
+  });
+
+  it("detects overlaps for non-existent paths under symlinked ancestors", () => {
+    const root = makeTempDir();
+    const realParent = join(root, "real-parent");
+    const linkParent = join(root, "link-parent");
+    mkdirSync(join(realParent, "existing"), { recursive: true });
+    symlinkSync(realParent, linkParent);
+
+    const store = openSyncStateStore(":memory:");
+    try {
+      store.addFolder({
+        folderId: "fld_real",
+        instanceId: "inst_a",
+        instanceOrigin: "https://hq.open-artifacts.app",
+        rootPath: join(realParent, "existing"),
+        displayName: "Existing",
+      });
+      // Non-existent nested path under symlinked ancestor must still collide.
+      expect(() =>
+        store.addFolder({
+          folderId: "fld_sym_child",
+          instanceId: "inst_b",
+          instanceOrigin: "https://personal.example.org",
+          rootPath: join(linkParent, "existing", "not-created-yet", "deep"),
+          displayName: "SymChild",
+        }),
+      ).toThrow(FolderPathOverlapError);
+    } finally {
+      store.close();
+    }
   });
 
   it("rejects duplicate, parent, child, and symlink overlaps across instances", () => {

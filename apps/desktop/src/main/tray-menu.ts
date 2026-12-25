@@ -132,10 +132,10 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
       enabled: true,
     },
     { id: "agents", type: "normal", label: "Agents", enabled: true },
-    { id: "sep-sync", type: "separator" },
   );
 
-  if (state.instances && state.instances.length > 0) {
+  const hasInstances = Boolean(state.instances && state.instances.length > 0);
+  if (hasInstances && state.instances) {
     items.push({ id: "sep-instances", type: "separator" });
     for (const inst of state.instances) {
       if (!SAFE_FOLDER_ID_RE.test(inst.instanceId)) {
@@ -163,6 +163,11 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
         enabled: true,
       });
     }
+    if (state.localSyncEnabled !== false && state.folders.length > 0) {
+      items.push({ id: "sep-sync", type: "separator" });
+    }
+  } else {
+    items.push({ id: "sep-sync", type: "separator" });
   }
 
   for (const folder of state.localSyncEnabled === false ? [] : state.folders) {

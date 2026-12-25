@@ -161,10 +161,27 @@ function hasValidDnsLabels(hostname: string): boolean {
   );
 }
 
+const IPV4_DOTTED_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function extractRawHost(candidate: string): string {
+  const afterScheme = candidate.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");
+  const authority = afterScheme.split(/[/?#]/, 1)[0] ?? "";
+  const withoutUserinfo = authority.includes("@")
+    ? (authority.split("@").at(-1) ?? "")
+    : authority;
+  if (withoutUserinfo.startsWith("[")) {
+    const closeIdx = withoutUserinfo.indexOf("]");
+    return closeIdx >= 0
+      ? withoutUserinfo.slice(0, closeIdx + 1)
+      : withoutUserinfo;
+  }
+  return (withoutUserinfo.split(":", 1)[0] ?? "").toLowerCase();
+}
+
 /**
  * Strict canonical origin validator for adding or registering Desktop instances (#4283).
  * Unlike `normalizeInstanceOrigin`, rejects non-root paths, query strings, fragments,
- * and bare single-label hostnames outside loopback dev mode.
+ * integer/octal/hex IPv4 aliases, and bare single-label hostnames outside loopback dev mode.
  */
 export function validateCanonicalInstanceOrigin(
   raw: string,
@@ -196,6 +213,10 @@ export function validateCanonicalInstanceOrigin(
   }
   if (!url.hostname || url.origin === "null") {
     throw new Error("Instance URL must include a valid hostname");
+  }
+  const rawHost = extractRawHost(candidate);
+  if (IPV4_DOTTED_RE.test(url.hostname) && rawHost !== url.hostname) {
+    throw new Error("Instance hostname must not use numeric IPv4 aliases");
   }
   const isLoopback = LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
   if (!isLoopback && !url.hostname.includes(".")) {

@@ -164,7 +164,7 @@ const InstanceFolderPayload = z
   .strict();
 const ConnectorGrantsSetPayload = z
   .object({
-    connectorId: z.enum(CONNECTOR_IDS),
+    connectorId: z.enum(CONNECTOR_IDS).exclude(["chatgpt", "gemini"]),
     instanceIds: z.array(z.string().regex(OPAQUE_ID_RE)).max(128),
   })
   .strict();

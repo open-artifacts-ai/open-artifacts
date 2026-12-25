@@ -10,9 +10,9 @@ import {
   realpathSync,
   type Stats,
 } from "node:fs";
-import { dirname, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { diskIdentity, isStrictlyInside, pathsOverlap } from "./path-utils.ts";
+import { diskIdentity, pathsOverlap } from "./path-utils.ts";
 import type { SyncFileKind } from "./safety.ts";
 import { mergeYjsUpdates } from "./yjs-doc-sync.ts";
 
@@ -240,20 +240,46 @@ function isCaseInsensitivePlatform(platform: NodeJS.Platform): boolean {
   return platform === "darwin" || platform === "win32";
 }
 
+function isWindowsDriveRoot(path: string): boolean {
+  return /^[A-Za-z]:[\\/]+$/i.test(path);
+}
+
+function resolveWithExistingAncestor(trimmed: string): string {
+  const absolute = resolve(trimmed);
+  const existing = lstatOrNull(absolute);
+  if (existing) {
+    return realpathSync.native(absolute);
+  }
+  const missingSegments: string[] = [];
+  let cursor = absolute;
+  for (;;) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      return absolute;
+    }
+    missingSegments.unshift(basename(cursor));
+    cursor = parent;
+    if (lstatOrNull(cursor)) {
+      const realAncestor = realpathSync.native(cursor);
+      return join(realAncestor, ...missingSegments);
+    }
+  }
+}
+
 function normalizeRootPath(
   rawPath: string,
   platform: NodeJS.Platform,
 ): { rootPath: string; rootPathKey: string } {
   const trimmed = rawPath.trim();
   if (!trimmed) throw new Error("rootPath must not be empty");
-  let canonical: string;
-  const existing = lstatOrNull(trimmed);
-  if (existing) {
-    canonical = realpathSync.native(trimmed);
-  } else {
-    canonical = resolve(trimmed);
-  }
-  while (canonical.length > 1 && canonical.endsWith(sep)) {
+  let canonical = resolveWithExistingAncestor(trimmed);
+  while (
+    canonical.length > 1 &&
+    !isWindowsDriveRoot(canonical) &&
+    (canonical.endsWith(sep) ||
+      canonical.endsWith("/") ||
+      canonical.endsWith("\\"))
+  ) {
     canonical = canonical.slice(0, -1);
   }
   const rootPathKey = isCaseInsensitivePlatform(platform)
@@ -982,12 +1008,7 @@ export function openSyncStateStore(
       for (const row of listAllFoldersStmt.all()) {
         if (row.folder_id === folderId) continue;
         const other = String(row.root_path_key);
-        if (
-          other === rootPathKey ||
-          isStrictlyInside(other, rootPathKey) ||
-          isStrictlyInside(rootPathKey, other)
-        )
-          return false;
+        if (pathsOverlap(other, rootPathKey)) return false;
       }
       db.prepare(
         "UPDATE synced_folders SET root_path=?,root_path_key=? WHERE instance_origin=? AND folder_id=?",
