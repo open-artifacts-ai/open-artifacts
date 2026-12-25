@@ -1,11 +1,86 @@
 import { REPO_URL } from "./meta.js";
 
-// The site is static. The release workflow promotes verified builds to this
-// channel (signed, or explicitly declared unsigned previews) before the site is
-// rebuilt. The repository's latest release is usually the server.
-const tag = "desktop-stable";
+// The site is static. The release workflow publishes each verified desktop
+// build under an immutable vX.Y.Z-desktop[.N] tag (with make_latest=false so
+// GitHub's /releases/latest stays on server releases).
+export const DESKTOP_RELEASE_TAG_RE =
+  /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-desktop(?:\.([1-9]\d*))?$/;
+export const DESKTOP_UPDATE_FEED_URL = "https://open-artifacts.com/desktop/";
+export const DESKTOP_UPDATE_MANIFESTS = {
+  mac: "latest-mac.yml",
+  win: "latest.yml",
+} as const;
+
 const releases = `${REPO_URL}/releases`;
-const api = `https://api.github.com/repos${new URL(REPO_URL).pathname}/releases/tags/${tag}`;
+const releasesApi = `https://api.github.com/repos${new URL(REPO_URL).pathname}/releases`;
+const RELEASES_PER_PAGE = 100;
+const MAX_RELEASE_PAGES = 10;
+const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+
+export function isDesktopReleaseTag(tag: unknown): tag is string {
+  return typeof tag === "string" && DESKTOP_RELEASE_TAG_RE.test(tag);
+}
+
+export function desktopTagVersion(tag: string): string | null {
+  const match = DESKTOP_RELEASE_TAG_RE.exec(tag);
+  return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
+}
+
+export function desktopTagAttempt(tag: string): number {
+  const match = DESKTOP_RELEASE_TAG_RE.exec(tag);
+  if (!match) return -1;
+  return match[4] ? Number(match[4]) : 0;
+}
+
+function compareSemverCore(a: string, b: string): number {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** Positive if `a` is newer than `b`, negative if older, 0 if equal. */
+export function compareDesktopTags(a: string, b: string): number {
+  const va = desktopTagVersion(a);
+  const vb = desktopTagVersion(b);
+  if (!va || !vb) return 0;
+  const semverDiff = compareSemverCore(va, vb);
+  if (semverDiff !== 0) return semverDiff;
+  return desktopTagAttempt(a) - desktopTagAttempt(b);
+}
+
+export function desktopAssetDownloadUrl(tag: string, filename: string): string {
+  if (!isDesktopReleaseTag(tag)) {
+    throw new Error(`Invalid desktop release tag: ${String(tag)}`);
+  }
+  return `${releases}/download/${tag}/${filename}`;
+}
+
+/**
+ * Picks the next immutable v*-desktop[.N] tag for a desktop version without
+ * ever reusing, updating, or deleting an existing tag.
+ */
+export function nextDesktopReleaseTag(
+  version: string,
+  existingTags: readonly string[],
+): string {
+  if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version)) {
+    throw new Error(`Invalid desktop version: ${version}`);
+  }
+  const base = `v${version}-desktop`;
+  let maxAttempt = -1;
+  for (const raw of existingTags) {
+    const tag = raw.trim().replace(/^refs\/tags\//, "");
+    if (!isDesktopReleaseTag(tag) || desktopTagVersion(tag) !== version)
+      continue;
+    const attempt = desktopTagAttempt(tag);
+    if (attempt > maxAttempt) maxAttempt = attempt;
+  }
+  return maxAttempt < 0 ? base : `${base}.${maxAttempt + 1}`;
+}
 
 export const installers = [
   {
@@ -52,7 +127,7 @@ const signingMarker = /<!--[ \t]*oa-desktop-signing:([^\n]*?)[ \t]*-->/g;
 
 /**
  * The machine-readable line the release workflow writes into the
- * desktop-stable release notes, for example
+ * immutable v*-desktop release notes, for example
  * `<!-- oa-desktop-signing: mac=signed win=unsigned -->`.
  */
 export function desktopSigningMarker(signing: Required<DesktopSigning>) {
@@ -82,56 +157,169 @@ export function parseDesktopSigning(body: unknown): DesktopSigning | null {
   return Object.keys(signing).length > 0 ? signing : null;
 }
 
-export function parseDesktopRelease(data: unknown) {
+export type DesktopUpdateManifestName =
+  (typeof DESKTOP_UPDATE_MANIFESTS)[InstallerOs];
+
+export type DesktopUpdateManifestAsset = {
+  name: DesktopUpdateManifestName;
+  url: string | null;
+  browserDownloadUrl: string;
+  size: number;
+  sha256: string;
+};
+
+export type DesktopReleaseInfo = {
+  version: string;
+  tag: string;
+  downloads: Map<InstallerId, { url: string; sha256: string }>;
+  signing: DesktopSigning;
+  notes: string;
+  publishedAt: string | null;
+  updateManifests: Partial<Record<InstallerOs, DesktopUpdateManifestAsset>>;
+  updateFiles: Record<string, { size: number; sha256: string }>;
+};
+
+const UPDATE_FILE_SUFFIXES = [
+  "mac-arm64.zip",
+  "mac-x64.zip",
+  "win-x64-setup.exe",
+] as const;
+
+const INSTALLER_NAME_RE =
+  /^Open-Artifacts-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(.+)$/;
+
+function isVerifiedAsset(
+  asset: Record<string, unknown>,
+  tag: string,
+): asset is Record<string, unknown> & {
+  name: string;
+  size: number;
+  digest: string;
+  browser_download_url: string;
+} {
+  return (
+    typeof asset.name === "string" &&
+    asset.state === "uploaded" &&
+    Number.isSafeInteger(asset.size) &&
+    (asset.size as number) > 0 &&
+    typeof asset.digest === "string" &&
+    SHA256_DIGEST_RE.test(asset.digest) &&
+    asset.browser_download_url === `${releases}/download/${tag}/${asset.name}`
+  );
+}
+
+export function parseDesktopRelease(data: unknown): DesktopReleaseInfo | null {
   if (
     !data ||
     typeof data !== "object" ||
-    !("tag_name" in data && data.tag_name === tag) ||
+    !("tag_name" in data && isDesktopReleaseTag(data.tag_name)) ||
     !("draft" in data && data.draft === false) ||
     !("prerelease" in data && data.prerelease === false) ||
     !("assets" in data && Array.isArray(data.assets))
   )
     return null;
 
+  const tag = data.tag_name;
+  const tagVersion = desktopTagVersion(tag);
+  if (!tagVersion) return null;
+
   const signing = parseDesktopSigning("body" in data ? data.body : undefined);
   if (!signing) return null;
 
+  const publishedAt =
+    "published_at" in data && typeof data.published_at === "string"
+      ? data.published_at
+      : null;
+
   // Match the verified mac packager filenames and the per-user NSIS installer.
-  // Ignore zip archives and checksums, reject ambiguous or pre-release
-  // installers, and keep partial-platform promotions (e.g. macOS-only).
+  // Ignore checksums, reject ambiguous or pre-release installers, keep
+  // partial-platform releases (e.g. macOS-only), and verify optional signed
+  // update manifests and update archive metadata.
   const downloads = new Map<InstallerId, { url: string; sha256: string }>();
+  const updateManifests: Partial<
+    Record<InstallerOs, DesktopUpdateManifestAsset>
+  > = {};
+  const updateFiles: Record<string, { size: number; sha256: string }> = {};
   let version: string | undefined;
+
   for (const asset of data.assets) {
-    if (typeof asset?.name !== "string") continue;
+    if (!asset || typeof asset !== "object" || typeof asset.name !== "string")
+      continue;
+    const rawAsset = asset as Record<string, unknown>;
+
+    const manifestEntry = (
+      Object.entries(DESKTOP_UPDATE_MANIFESTS) as [
+        InstallerOs,
+        DesktopUpdateManifestName,
+      ][]
+    ).find(([, name]) => name === asset.name);
+    if (manifestEntry) {
+      const [os, name] = manifestEntry;
+      if (os in updateManifests || !isVerifiedAsset(rawAsset, tag)) return null;
+      updateManifests[os] = {
+        name,
+        url:
+          typeof rawAsset.url === "string" &&
+          rawAsset.url.startsWith(`${releasesApi}/assets/`)
+            ? rawAsset.url
+            : null,
+        browserDownloadUrl: rawAsset.browser_download_url,
+        size: rawAsset.size,
+        sha256: rawAsset.digest.slice(7),
+      };
+      continue;
+    }
+
+    const updateMatch = INSTALLER_NAME_RE.exec(asset.name);
+    if (
+      updateMatch &&
+      UPDATE_FILE_SUFFIXES.includes(
+        updateMatch[2] as (typeof UPDATE_FILE_SUFFIXES)[number],
+      )
+    ) {
+      if (
+        updateMatch[1] !== tagVersion ||
+        asset.name in updateFiles ||
+        !isVerifiedAsset(rawAsset, tag)
+      )
+        return null;
+      updateFiles[asset.name] = {
+        size: rawAsset.size,
+        sha256: rawAsset.digest.slice(7),
+      };
+    }
+
     const target = installers.find(({ suffix }) =>
       asset.name.endsWith(`-${suffix}`),
     );
     if (!target) continue;
-    const match =
-      /^Open-Artifacts-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(.+)$/.exec(
-        asset.name,
-      );
+    const match = INSTALLER_NAME_RE.exec(asset.name);
     if (
       !match ||
       match[2] !== target.suffix ||
+      match[1] !== tagVersion ||
       downloads.has(target.id) ||
       (version && version !== match[1]) ||
-      asset.state !== "uploaded" ||
-      !Number.isSafeInteger(asset.size) ||
-      asset.size <= 0 ||
-      typeof asset.digest !== "string" ||
-      !/^sha256:[a-f0-9]{64}$/.test(asset.digest) ||
-      asset.browser_download_url !== `${releases}/download/${tag}/${asset.name}`
+      !isVerifiedAsset(rawAsset, tag)
     )
       return null;
     version = match[1];
     downloads.set(target.id, {
-      url: asset.browser_download_url,
-      sha256: asset.digest.slice(7),
+      url: rawAsset.browser_download_url,
+      sha256: rawAsset.digest.slice(7),
     });
   }
   return version && downloads.size > 0
-    ? { version, downloads, signing, notes: `${releases}/tag/${tag}` }
+    ? {
+        version,
+        tag,
+        downloads,
+        signing,
+        notes: `${releases}/tag/${tag}`,
+        publishedAt,
+        updateManifests,
+        updateFiles,
+      }
     : null;
 }
 
@@ -139,25 +327,65 @@ export type DesktopReleaseOptions = {
   token?: string;
 };
 
-export async function desktopRelease(
+function compareParsedReleases(
+  a: DesktopReleaseInfo,
+  b: DesktopReleaseInfo,
+): number {
+  const tagDiff = compareDesktopTags(b.tag, a.tag);
+  if (tagDiff !== 0) return tagDiff;
+  const timeA = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+  const timeB = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+  return (
+    (Number.isFinite(timeB) ? timeB : 0) - (Number.isFinite(timeA) ? timeA : 0)
+  );
+}
+
+export type DesktopReleaseResult =
+  | { ok: true; release: DesktopReleaseInfo | null }
+  | { ok: false };
+
+export async function desktopReleaseResult(
   request: typeof fetch = fetch,
   options?: DesktopReleaseOptions,
-) {
-  const token = options?.token?.trim() || undefined;
+): Promise<DesktopReleaseResult> {
+  let token = options?.token?.trim() || undefined;
   const init = (authToken?: string): RequestInit => ({
     redirect: "error",
     signal: AbortSignal.timeout(5000),
     ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
   });
   try {
-    let response = await request(api, init(token));
-    if (response.status === 401 && token) {
-      await response.body?.cancel();
-      response = await request(api, init());
+    for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
+      const url = `${releasesApi}?per_page=${RELEASES_PER_PAGE}&page=${page}`;
+      let response = await request(url, init(token));
+      if (response.status === 401 && token) {
+        await response.body?.cancel();
+        token = undefined;
+        response = await request(url, init());
+      }
+      if (!response.ok) return { ok: false };
+      const list: unknown = await response.json();
+      if (!Array.isArray(list)) return { ok: false };
+      const candidates = list
+        .map((item) => parseDesktopRelease(item))
+        .filter((item): item is DesktopReleaseInfo => item !== null);
+      if (candidates.length > 0) {
+        candidates.sort(compareParsedReleases);
+        return { ok: true, release: candidates[0] ?? null };
+      }
+      if (list.length < RELEASES_PER_PAGE) return { ok: true, release: null };
     }
-    if (response.ok) return parseDesktopRelease(await response.json());
+    return { ok: true, release: null };
   } catch {
     // An offline build must still produce a usable page without dead links.
+    return { ok: false };
   }
-  return null;
+}
+
+export async function desktopRelease(
+  request: typeof fetch = fetch,
+  options?: DesktopReleaseOptions,
+): Promise<DesktopReleaseInfo | null> {
+  const result = await desktopReleaseResult(request, options);
+  return result.ok ? result.release : null;
 }

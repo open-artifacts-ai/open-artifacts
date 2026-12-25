@@ -12,8 +12,8 @@ import {
 } from "../../../scripts/ops/check-landing-dist";
 import { serveDist } from "./serve";
 
-// Builds the site against deterministic desktop-stable releases (the fixture
-// answers the build's release lookup) and drives the real compiled page.
+// Builds the site against deterministic immutable v*-desktop releases (the
+// fixture answers the build's release lookup) and drives the real compiled page.
 const temp = mkdtempSync(resolve("node_modules/.landing-download-"));
 const preload = pathToFileURL(
   resolve(import.meta.dirname, "fixtures/desktop-release.mjs"),
@@ -123,7 +123,7 @@ const state = async (page: Page) => ({
   heading: await text(page, "#heading"),
 });
 const file = (suffix: string) =>
-  `${REPO_URL}/releases/download/desktop-stable/Open-Artifacts-1.2.3-${suffix}`;
+  `${REPO_URL}/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-${suffix}`;
 
 describe("unsigned preview", () => {
   it.each([
@@ -157,7 +157,7 @@ describe("unsigned preview", () => {
         /^SHA-256: [a-f0-9]{64}$/,
       );
       expect(await page.locator("#hash").getAttribute("href")).toBe(
-        `${REPO_URL}/releases/tag/desktop-stable`,
+        `${REPO_URL}/releases/tag/v1.2.3-desktop`,
       );
       expect(await page.locator("#status a").getAttribute("href")).toBe(
         "#info",
@@ -330,7 +330,7 @@ describe("signed builds need no landing change", () => {
     const view = await state(page);
     expect(view.status).toBe(status);
     expect(view.heading).toBe("System requirements");
-    expect(view.download).toContain("/releases/download/desktop-stable/");
+    expect(view.download).toContain("/releases/download/v1.2.3-desktop/");
     const body = await page.locator("body").innerText();
     expect(body).toContain("Ready to install");
     expect(body).not.toMatch(/Unsigned|First open/);

@@ -307,8 +307,8 @@ describe("v10 landing dist checks", () => {
     <a href="${url}">Open in your browser</a>
   </body></html>`;
   const downloadLive = `<html><head><meta charset="utf-8"></head><body>
-    <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg">Download .dmg (arm64)</a>
-    <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-x64.dmg">Download .dmg (x64)</a>
+    <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg">Download .dmg (arm64)</a>
+    <a class="dl-button" href="https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-x64.dmg">Download .dmg (x64)</a>
   </body></html>`;
   const downloadOffline = `<html><head><meta charset="utf-8"></head><body>
     <button type="button" class="dl-button" disabled>Not available yet</button>
@@ -333,8 +333,8 @@ describe("v10 landing dist checks", () => {
     expect(run(dir, ["--require-downloads"]).code).toBe(0);
     expect(signupUrlInDist(dir)).toBe(url);
     expect(downloadLinksInDist(dir)).toEqual([
-      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg",
-      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-x64.dmg",
+      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg",
+      "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-x64.dmg",
     ]);
 
     for (const bad of [

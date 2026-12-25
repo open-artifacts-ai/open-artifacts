@@ -1,4 +1,6 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "astro/config";
+import { emitDesktopUpdateFeeds } from "./src/lib/desktop-update-feed.mjs";
 
 export default defineConfig({
   site: "https://open-artifacts.com",
@@ -25,6 +27,9 @@ export default defineConfig({
               pattern: "/pricing",
               entrypoint: "./src/views/Pricing.astro",
             });
+        },
+        async "astro:build:done"({ dir }) {
+          await emitDesktopUpdateFeeds(fileURLToPath(dir));
         },
       },
     },

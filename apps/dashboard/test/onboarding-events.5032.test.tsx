@@ -157,15 +157,18 @@ describe("dashboard onboarding signals (#5032)", () => {
     lastClient.setQueryData(qk.me, hosted);
     const send = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
     vi.stubGlobal("fetch", send);
-    const base = `${REPO_URL}/releases/download/desktop-stable/Open-Artifacts-1.2.3-`;
+    const base = `${REPO_URL}/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-`;
+    const retryBase = `${REPO_URL}/releases/download/v1.2.3-desktop.1/Open-Artifacts-1.2.3-`;
     const targets = [
       "https://open-artifacts.com/download/",
       `${base}mac-arm64.dmg`,
       `${base}mac-x64.dmg`,
-      `${base}win-x64-setup.exe`,
+      `${retryBase}win-x64-setup.exe`,
       "https://private.example/download/",
       `${base}secret-path.dmg`,
       `${base}mac-x64.dmg?private=true`,
+      `${REPO_URL}/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.dmg`,
+      `${REPO_URL}/releases/download/v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.dmg`,
     ];
     function Links() {
       const click = useDesktopDownloadClick();

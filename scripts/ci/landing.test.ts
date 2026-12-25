@@ -82,6 +82,10 @@ describe("landing-preview-url.sh", () => {
 describe("landing asset handoff", () => {
   it.each([
     ["_astro/site.js", 0],
+    ["desktop/latest-mac.yml", 0],
+    ["desktop/latest.yml", 0],
+    ["evil.yml", 1],
+    ["desktop/evil.yml", 1],
     ["../escape.html", 1],
     ["/absolute.html", 1],
     ["wrangler.jsonc", 1],

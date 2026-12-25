@@ -1525,8 +1525,10 @@ describe("trusted policy and release sources", () => {
       "publish-release": publishRelease,
     } = wf("desktop-release.yml").jobs;
     expect(prepare.if).toBe("github.ref == 'refs/heads/main'");
-    for (const job of [prepare, signMac, signWinApp, signWin, publishRelease])
+    for (const job of [prepare, signMac, signWinApp, signWin])
       expect(job.environment).toBe("production");
+    expect(publishRelease.environment).toBe("release-app");
+    expect(publishRelease.if).toContain("github.ref == 'refs/heads/main'");
     const [checkout, source, signing] = prepare.steps;
     expect(checkout.with["fetch-depth"]).toBe(0);
     expect(source.run).toContain('[[ "$GITHUB_REF" == refs/heads/main ]]');

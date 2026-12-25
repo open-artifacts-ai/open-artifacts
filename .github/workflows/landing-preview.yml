@@ -32,6 +32,7 @@ jobs:
       - if: steps.gate.outputs.present == 'true'
         env:
           LANDING_V10: "true"
+          GITHUB_TOKEN: ${{ github.token }}
           HOSTED_SIGNUP_URL: https://signup.open-artifacts.app/
           SIGNED_WINDOWS_INSTALLER_SHA256: ${{ vars.SIGNED_WINDOWS_INSTALLER_SHA256 }}
         run: pnpm --filter @oa/landing build

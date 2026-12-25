@@ -6,15 +6,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
+  DESKTOP_RELEASE_TAG_RE,
   desktopSigningMarker,
+  desktopTagVersion,
   installers,
+  nextDesktopReleaseTag,
   parseDesktopRelease,
   parseDesktopSigning,
 } from "../../../packages/shared/dist/desktop-release.js";
 import { REPO_URL } from "../../../packages/shared/dist/meta.js";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
 
-const tag = "desktop-stable";
 const releaseDir = join(dirname(fileURLToPath(import.meta.url)), "../release");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -78,21 +80,19 @@ export function releaseNotes(sha, signing) {
   return `Desktop build from ${sha}.\n\n${line}\n\n${desktopSigningMarker(signing)}`;
 }
 
-export function verifyRelease(release, files, version, signing) {
+export function verifyRelease(release, files, version, signing, expectedTag) {
   const expected = new Map(files.map((file) => [file.name, file.digest]));
   const assets = release.assets.filter((asset) => expected.has(asset.name));
+  const parsed = parseDesktopRelease({ ...release, assets });
   if (
     assets.length !== files.length ||
     assets.some(
       (a) =>
         a.state !== "uploaded" || a.digest !== `sha256:${expected.get(a.name)}`,
     ) ||
-    parseDesktopRelease({ ...release, assets })?.version !== version ||
-    (signing &&
-      !isDeepStrictEqual(
-        parseDesktopRelease({ ...release, assets })?.signing,
-        signing,
-      ))
+    parsed?.version !== version ||
+    (expectedTag && parsed?.tag !== expectedTag) ||
+    (signing && !isDeepStrictEqual(parsed?.signing, signing))
   )
     throw new Error("Desktop release does not match the verified installers");
 }
@@ -162,118 +162,157 @@ function gh(...args) {
   return execFileSync("gh", args, { encoding: "utf8" });
 }
 
+export function resolveReleaseTag(version, run = gh) {
+  const out = run(
+    "api",
+    "--paginate",
+    `repos/{owner}/{repo}/git/matching-refs/tags/v${version}-desktop`,
+    "--jq",
+    ".[].ref",
+  );
+  const refs = out
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const tag = nextDesktopReleaseTag(version, refs);
+  if (!DESKTOP_RELEASE_TAG_RE.test(tag) || desktopTagVersion(tag) !== version)
+    throw new Error(`Resolved invalid desktop release tag: ${tag}`);
+  return tag;
+}
+
 export async function publishRelease(
   dir,
   version,
   sha,
   run = gh,
-  pause = (ms) => delay(ms),
+  _pause = (ms) => delay(ms),
   signing = { mac: "signed", win: "signed" },
 ) {
   const notes = releaseNotes(sha, signing);
   const files = await releaseFiles(dir, version, signing);
-  const api = "repos/{owner}/{repo}/releases/";
-  const idFor = (name) =>
-    JSON.parse(run("release", "view", name, "--json", "databaseId")).databaseId;
-  const notFound = (error) =>
-    /release not found/i.test(error.stderr?.toString() ?? error.message ?? "");
-  let previous;
-  try {
-    previous = idFor(tag);
-  } catch (error) {
-    if (!notFound(error)) throw error;
-  }
-  // Upload every asset off-channel. A failed upload leaves stable untouched.
-  const runId = process.env.GITHUB_RUN_ID ?? sha;
-  const attempt = process.env.GITHUB_RUN_ATTEMPT ?? 1;
-  const candidate = `desktop-candidate-${version}-${runId}-${attempt}`;
-  run(
-    "release",
-    "create",
-    candidate,
-    ...files.map((f) => f.path),
-    "--draft",
-    "--target",
-    sha,
-    "--title",
-    `Open Artifacts Desktop ${version}`,
-    "--notes",
-    notes,
-  );
-  // gh release create prints a URL, and draft tag lookup can lag uploads.
-  let id;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      id = idFor(candidate);
-      break;
-    } catch (error) {
-      if (attempt >= 4 || !notFound(error)) throw error;
-      await pause(250 * 2 ** attempt);
-    }
-  }
-  const draft = JSON.parse(run("api", api + id));
-  if (
-    !draft.draft ||
-    draft.tag_name !== candidate ||
-    draft.assets.length !== files.length ||
-    !isDeepStrictEqual(parseDesktopSigning(draft.body), signing) ||
-    files.some(
-      (file) =>
-        !draft.assets.some(
-          (asset) =>
-            asset.name === file.name &&
-            asset.state === "uploaded" &&
-            asset.digest === `sha256:${file.digest}`,
-        ),
-    )
-  )
-    throw new Error("Incomplete desktop draft");
-  // GitHub has no multi-asset swap. Move the old release aside as a
-  // recoverable draft, then expose the complete set in one publish request.
-  function edit(id, name, draft) {
+  const api = "repos/{owner}/{repo}/releases";
+
+  // Pick a fresh immutable vX.Y.Z-desktop[.N] tag. Existing v* tags are never
+  // updated, renamed, or deleted.
+  const releaseTag = resolveReleaseTag(version, run);
+
+  // Create the draft directly via REST so we capture the exact numeric draft ID
+  // (never resolving ambiguously by tag name across stranded drafts). No git
+  // tag ref exists while draft=true.
+  const created = JSON.parse(
     run(
       "api",
       "--method",
-      "PATCH",
-      api + id,
+      "POST",
+      api,
       "-f",
-      `tag_name=${name}`,
+      `tag_name=${releaseTag}`,
+      "-f",
+      `target_commitish=${sha}`,
+      "-f",
+      `name=Open Artifacts Desktop ${version}`,
+      "-f",
+      `body=${notes}`,
       "-F",
-      `draft=${draft}`,
-      ...(draft ? [] : ["-f", "make_latest=false"]),
-    );
+      "draft=true",
+      "-F",
+      "prerelease=false",
+      "-f",
+      "make_latest=false",
+    ),
+  );
+  const id = created?.id;
+  const uploadBase =
+    typeof created?.upload_url === "string"
+      ? created.upload_url.replace(/\{.*$/, "")
+      : "";
+  const uploadPattern = new RegExp(
+    `^https://uploads\\.github\\.com/repos/[^/]+/[^/]+/releases/${id}/assets$`,
+  );
+  if (
+    !Number.isSafeInteger(id) ||
+    id <= 0 ||
+    created.draft !== true ||
+    created.tag_name !== releaseTag ||
+    !uploadPattern.test(uploadBase)
+  ) {
+    throw new Error("Failed to create verified desktop draft release");
   }
-  if (previous) edit(previous, `desktop-previous-${previous}`, true);
+
   try {
-    edit(id, tag, false);
-    const live = JSON.parse(run("api", `${api}tags/${tag}`));
-    if (live.id !== id || parseDesktopRelease(live)?.version !== version)
-      throw new Error(
-        "Published desktop-stable release failed the download check",
+    for (const file of files) {
+      run(
+        "api",
+        "--method",
+        "POST",
+        `${uploadBase}?name=${encodeURIComponent(file.name)}`,
+        "-H",
+        "Content-Type: application/octet-stream",
+        "--input",
+        file.path,
       );
-    verifyRelease(live, files, version, signing);
+    }
+
+    const draft = JSON.parse(run("api", `${api}/${id}`));
+    if (
+      !draft.draft ||
+      draft.tag_name !== releaseTag ||
+      draft.target_commitish !== sha ||
+      draft.assets.length !== files.length ||
+      !isDeepStrictEqual(parseDesktopSigning(draft.body), signing) ||
+      files.some(
+        (file) =>
+          !draft.assets.some(
+            (asset) =>
+              asset.name === file.name &&
+              asset.state === "uploaded" &&
+              asset.digest === `sha256:${file.digest}`,
+          ),
+      )
+    ) {
+      throw new Error("Incomplete desktop draft");
+    }
   } catch (error) {
-    const failures = [error];
+    // Delete the unpublished draft so it cannot strand or collide with a retry.
+    // Deleting a draft never touches any git tag ref.
     try {
-      edit(id, candidate, true);
-    } catch (retractionError) {
-      failures.push(retractionError);
-    }
-    if (previous) {
-      try {
-        edit(previous, tag, false);
-      } catch (restoreError) {
-        failures.push(restoreError);
-      }
-    }
-    if (failures.length > 1)
+      run("api", "--method", "DELETE", `${api}/${id}`);
+    } catch (cleanupError) {
       throw new AggregateError(
-        failures,
-        "Desktop promotion failed and rollback was incomplete",
+        [error, cleanupError],
+        "Desktop draft failed and cleanup was incomplete",
         { cause: error },
       );
+    }
     throw error;
   }
+
+  // Publish the verified draft in one request, creating the immutable v* tag
+  // at `sha` while keeping make_latest=false so server releases remain latest.
+  run(
+    "api",
+    "--method",
+    "PATCH",
+    `${api}/${id}`,
+    "-F",
+    "draft=false",
+    "-F",
+    "prerelease=false",
+    "-f",
+    "make_latest=false",
+  );
+  const live = JSON.parse(run("api", `${api}/tags/${releaseTag}`));
+  if (
+    live.id !== id ||
+    live.draft !== false ||
+    live.prerelease !== false ||
+    live.tag_name !== releaseTag
+  )
+    throw new Error(
+      `Published ${releaseTag} release failed the download check`,
+    );
+  verifyRelease(live, files, version, signing, releaseTag);
+  return releaseTag;
 }
 
 if (

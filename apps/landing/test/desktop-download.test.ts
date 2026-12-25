@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { REPO_URL } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktopPlatform } from "../src/lib/desktop-platform";
@@ -5,6 +6,7 @@ import {
   desktopRelease,
   parseDesktopRelease,
 } from "../src/lib/desktop-release";
+import { buildDesktopUpdateFeeds } from "../src/lib/desktop-update-feed.mjs";
 import {
   downloadLinks,
   landingDesktopRelease,
@@ -14,14 +16,15 @@ import {
 } from "../src/lib/landing";
 
 const releases = `${REPO_URL}/releases`;
-const asset = (suffix: string, version = "1.2.3") => {
+const DEFAULT_TAG = "v1.2.3-desktop";
+const asset = (suffix: string, version = "1.2.3", tag = DEFAULT_TAG) => {
   const name = `Open-Artifacts-${version}-${suffix}`;
   return {
     name,
     state: "uploaded",
     size: 12345,
     digest: `sha256:${"f".repeat(64)}`,
-    browser_download_url: `${releases}/download/desktop-stable/${name}`,
+    browser_download_url: `${releases}/download/${tag}/${name}`,
   };
 };
 const arm = asset("mac-arm64.dmg");
@@ -30,34 +33,45 @@ const windows = asset("win-x64-setup.exe");
 const release = {
   draft: false,
   prerelease: false,
-  tag_name: "desktop-stable",
+  tag_name: DEFAULT_TAG,
+  published_at: "2026-12-25T00:00:00Z",
   assets: [arm, intel, windows],
 };
 
-describe("Desktop stable channel", () => {
-  it("uses the dedicated release, packager names and GitHub asset digests", async () => {
+describe("Desktop immutable v*-desktop channel", () => {
+  it("uses the newest immutable release, packager names and GitHub asset digests", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(
-      Response.json({
-        ...release,
-        assets: [
-          windows,
-          asset("win-x64.zip"),
-          intel,
-          arm,
-          asset("mac-arm64.dmg.sha256"),
-        ],
-      }),
+      Response.json([
+        {
+          draft: false,
+          prerelease: false,
+          tag_name: "v0.648.0",
+          published_at: "2026-12-25T01:00:00Z",
+          assets: [],
+        },
+        {
+          ...release,
+          assets: [
+            windows,
+            asset("win-x64.zip"),
+            intel,
+            arm,
+            asset("mac-arm64.dmg.sha256"),
+          ],
+        },
+      ]),
     );
     const result = await desktopRelease(request);
     expect(request).toHaveBeenCalledWith(
-      "https://api.github.com/repos/open-artifacts-ai/open-artifacts/releases/tags/desktop-stable",
+      "https://api.github.com/repos/open-artifacts-ai/open-artifacts/releases?per_page=100&page=1",
       expect.objectContaining({
         redirect: "error",
         signal: expect.any(AbortSignal),
       }),
     );
     expect(result?.version).toBe("1.2.3");
-    expect(result?.notes).toBe(`${releases}/tag/desktop-stable`);
+    expect(result?.tag).toBe(DEFAULT_TAG);
+    expect(result?.notes).toBe(`${releases}/tag/${DEFAULT_TAG}`);
     for (const [id, file] of [
       ["mac-arm64", arm],
       ["mac-x64", intel],
@@ -72,6 +86,7 @@ describe("Desktop stable channel", () => {
   it.each([
     { draft: true },
     { prerelease: true },
+    { tag_name: "desktop-stable" },
     { tag_name: "desktop-canary" },
     { tag_name: "v1.2.3" },
     { assets: null },
@@ -105,7 +120,7 @@ describe("Desktop stable channel", () => {
     { browser_download_url: arm.browser_download_url },
     {
       browser_download_url: windows.browser_download_url.replace(
-        "desktop-stable",
+        DEFAULT_TAG,
         "desktop-canary",
       ),
     },
@@ -356,7 +371,7 @@ describe("Landing build-time release memoization and token", () => {
     process.env.GITHUB_TOKEN = "ghs_landing_build";
     const request = vi
       .fn<typeof fetch>()
-      .mockImplementation(async () => Response.json(release));
+      .mockImplementation(async () => Response.json([release]));
 
     const [a, b, c] = await Promise.all([
       landingRelease(request),
@@ -385,11 +400,11 @@ describe("Landing build-time release memoization and token", () => {
     });
   });
 
-  it("evicts null results so transient failures can retry", async () => {
+  it("caches clean empty 200 responses while evicting transient failures so retries work", async () => {
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("transient 503", { status: 503 }))
-      .mockResolvedValueOnce(Response.json(release));
+      .mockResolvedValueOnce(Response.json([release]));
 
     expect(await landingRelease(request)).toBeNull();
     const recovered = await landingRelease(request);
@@ -399,5 +414,242 @@ describe("Landing build-time release memoization and token", () => {
     // Subsequent call after recovery stays memoized.
     expect((await landingRelease(request))?.version).toBe("1.2.3");
     expect(request).toHaveBeenCalledTimes(2);
+
+    // Clean 200 with no v*-desktop release stays cached across pages.
+    resetLandingReleaseCache();
+    const emptyReq = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => Response.json([]));
+    expect(await landingRelease(emptyReq)).toBeNull();
+    expect(await landingRelease(emptyReq)).toBeNull();
+    expect(emptyReq).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Static desktop auto-updater feed generation", () => {
+  const sha512 = Buffer.alloc(64, 7).toString("base64");
+  const makeManifest = (name: string, size = 12345) =>
+    JSON.stringify({
+      version: "1.2.3",
+      files: [{ url: name, size, sha512 }],
+      path: name,
+      sha512,
+    });
+  const manifestAsset = (name: string, body: string) => ({
+    name,
+    url: `https://api.github.com/repos/open-artifacts-ai/open-artifacts/releases/assets/1`,
+    state: "uploaded",
+    size: Buffer.byteLength(body),
+    digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
+    browser_download_url: `${releases}/download/${DEFAULT_TAG}/${name}`,
+  });
+
+  it("rewrites verified signed manifests to immutable GitHub download URLs", async () => {
+    const macBody = makeManifest("Open-Artifacts-1.2.3-mac-arm64.zip");
+    const winBody = makeManifest("Open-Artifacts-1.2.3-win-x64-setup.exe");
+    const parsed = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=signed"),
+      assets: [
+        arm,
+        intel,
+        windows,
+        asset("mac-arm64.zip"),
+        asset("mac-x64.zip"),
+        manifestAsset("latest-mac.yml", macBody),
+        manifestAsset("latest.yml", winBody),
+      ],
+    });
+    const request = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith("/latest-mac.yml")) return new Response(macBody);
+      if (String(url).endsWith("/latest.yml")) return new Response(winBody);
+      return new Response("not found", { status: 404 });
+    });
+
+    const feeds = await buildDesktopUpdateFeeds(parsed, {
+      request,
+      signedWindowsSha256: windows.digest.slice(7),
+    });
+    expect(Object.keys(feeds).sort()).toEqual(["latest-mac.yml", "latest.yml"]);
+    const macOut = JSON.parse(feeds["latest-mac.yml"] ?? "");
+    expect(macOut.path).toBe(
+      `${releases}/download/${DEFAULT_TAG}/Open-Artifacts-1.2.3-mac-arm64.zip`,
+    );
+    expect(macOut.files[0].url).toBe(macOut.path);
+    const winOut = JSON.parse(feeds["latest.yml"] ?? "");
+    expect(winOut.path).toBe(
+      `${releases}/download/${DEFAULT_TAG}/Open-Artifacts-1.2.3-win-x64-setup.exe`,
+    );
+  });
+
+  it("omits unsigned platforms, unpinned Windows builds, and tampered manifests", async () => {
+    const macBody = makeManifest("Open-Artifacts-1.2.3-mac-arm64.zip");
+    const winBody = makeManifest("Open-Artifacts-1.2.3-win-x64-setup.exe");
+    const unsigned = parseDesktopRelease({
+      ...release,
+      body: marker("mac=unsigned win=unsigned"),
+      assets: [
+        arm,
+        intel,
+        windows,
+        manifestAsset("latest-mac.yml", macBody),
+        manifestAsset("latest.yml", winBody),
+      ],
+    });
+    const request = vi.fn<typeof fetch>();
+    expect(
+      await buildDesktopUpdateFeeds(unsigned, {
+        request,
+        signedWindowsSha256: windows.digest.slice(7),
+      }),
+    ).toEqual({});
+    expect(request).not.toHaveBeenCalled();
+
+    const signed = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=signed"),
+      assets: [
+        arm,
+        intel,
+        windows,
+        asset("mac-arm64.zip"),
+        manifestAsset("latest-mac.yml", macBody),
+        manifestAsset("latest.yml", winBody),
+      ],
+    });
+    const tampered = vi.fn<typeof fetch>(async () => new Response("tampered"));
+    expect(
+      await buildDesktopUpdateFeeds(signed, {
+        request: tampered,
+        signedWindowsSha256: windows.digest.slice(7),
+      }),
+    ).toEqual({});
+
+    const validMacOnly = vi.fn<typeof fetch>(async (url) =>
+      String(url).endsWith("/latest-mac.yml")
+        ? new Response(macBody)
+        : new Response(winBody),
+    );
+    expect(
+      Object.keys(
+        await buildDesktopUpdateFeeds(signed, {
+          request: validMacOnly,
+          signedWindowsSha256: "0".repeat(64),
+        }),
+      ),
+    ).toEqual(["latest-mac.yml"]);
+  });
+
+  it("fails closed on omitted/legacy signing, duplicate file entries, and oversized streams", async () => {
+    const macBody = makeManifest("Open-Artifacts-1.2.3-mac-arm64.zip");
+    const winBody = makeManifest("Open-Artifacts-1.2.3-win-x64-setup.exe");
+    const baseAssets = [
+      arm,
+      intel,
+      windows,
+      asset("mac-arm64.zip"),
+      asset("mac-x64.zip"),
+      manifestAsset("latest-mac.yml", macBody),
+      manifestAsset("latest.yml", winBody),
+    ];
+    const serveBoth = vi.fn<typeof fetch>(async (url) =>
+      String(url).endsWith("/latest-mac.yml")
+        ? new Response(macBody)
+        : new Response(winBody),
+    );
+
+    // Legacy release with no signing marker omits both manifests.
+    const legacy = parseDesktopRelease({ ...release, assets: baseAssets });
+    expect(
+      await buildDesktopUpdateFeeds(legacy, {
+        request: serveBoth,
+        signedWindowsSha256: windows.digest.slice(7),
+      }),
+    ).toEqual({});
+
+    // Partial marker: only mac=signed -> emits only latest-mac.yml.
+    const partialMac = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed"),
+      assets: baseAssets,
+    });
+    expect(
+      Object.keys(
+        await buildDesktopUpdateFeeds(partialMac, {
+          request: serveBoth,
+          signedWindowsSha256: windows.digest.slice(7),
+        }),
+      ),
+    ).toEqual(["latest-mac.yml"]);
+
+    // Partial marker: only win=signed -> emits only latest.yml.
+    const partialWin = parseDesktopRelease({
+      ...release,
+      body: marker("win=signed"),
+      assets: baseAssets,
+    });
+    expect(
+      Object.keys(
+        await buildDesktopUpdateFeeds(partialWin, {
+          request: serveBoth,
+          signedWindowsSha256: windows.digest.slice(7),
+        }),
+      ),
+    ).toEqual(["latest.yml"]);
+
+    // Duplicate entry.url in files is rejected.
+    const dupBody = JSON.stringify({
+      version: "1.2.3",
+      files: [
+        { url: "Open-Artifacts-1.2.3-mac-arm64.zip", size: 12345, sha512 },
+        { url: "Open-Artifacts-1.2.3-mac-arm64.zip", size: 12345, sha512 },
+      ],
+      path: "Open-Artifacts-1.2.3-mac-arm64.zip",
+      sha512,
+    });
+    const withDup = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=unsigned"),
+      assets: [
+        arm,
+        intel,
+        windows,
+        asset("mac-arm64.zip"),
+        manifestAsset("latest-mac.yml", dupBody),
+      ],
+    });
+    expect(
+      await buildDesktopUpdateFeeds(withDup, {
+        request: async () => new Response(dupBody),
+      }),
+    ).toEqual({});
+
+    // Stream exceeding 64 KiB is cancelled and rejected without buffering.
+    const signed = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=unsigned"),
+      assets: [
+        arm,
+        intel,
+        windows,
+        asset("mac-arm64.zip"),
+        manifestAsset("latest-mac.yml", macBody),
+      ],
+    });
+    let cancelled = false;
+    const hugeStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(70 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    expect(
+      await buildDesktopUpdateFeeds(signed, {
+        request: async () => new Response(hugeStream),
+      }),
+    ).toEqual({});
+    expect(cancelled).toBe(true);
   });
 });

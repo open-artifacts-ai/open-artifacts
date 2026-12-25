@@ -7,7 +7,7 @@ export function writeUpdateConfig(resources, publisherName) {
     join(resources, "app-update.yml"),
     JSON.stringify({
       provider: "generic",
-      url: "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/",
+      url: "https://open-artifacts.com/desktop/",
       updaterCacheDirName: "open-artifacts-desktop-updater",
       publisherName,
     }),
