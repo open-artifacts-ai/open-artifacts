@@ -1102,12 +1102,47 @@ jobs:
           set -euo pipefail
           pnpm --filter @oa/chrome-extension build
           pnpm --filter @oa/chrome-extension zip
-          zip="packages/chrome-extension/dist/open-artifacts-chrome-extension.zip"
-          [ -f "$zip" ]
-          unzip -tqq "$zip"
-          for expected in manifest.json background.js capture-content.js popup.html popup.js options.html options.js icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png; do
-            unzip -Z1 "$zip" | grep -Fxq "$expected" || { echo "::error::missing $expected in $zip"; exit 1; }
-          done
+          node -e '
+            const fs = require("node:fs");
+            const zlib = require("node:zlib");
+            const zipPath = "packages/chrome-extension/dist/open-artifacts-chrome-extension.zip";
+            const buf = fs.readFileSync(zipPath);
+            let eocd = -1;
+            for (let i = buf.length - 22; i >= 0; i--) {
+              if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+            }
+            if (eocd < 0) throw new Error("Missing ZIP EOCD signature");
+            const total = buf.readUInt16LE(eocd + 10);
+            let pos = buf.readUInt32LE(eocd + 16);
+            const entries = new Map();
+            for (let i = 0; i < total; i++) {
+              if (buf.readUInt32LE(pos) !== 0x02014b50) throw new Error("Invalid central directory header");
+              const crc = buf.readUInt32LE(pos + 16);
+              const comp = buf.readUInt32LE(pos + 20);
+              const uncomp = buf.readUInt32LE(pos + 24);
+              const nameLen = buf.readUInt16LE(pos + 28);
+              const extraLen = buf.readUInt16LE(pos + 30);
+              const commentLen = buf.readUInt16LE(pos + 32);
+              const localOff = buf.readUInt32LE(pos + 42);
+              const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+              if (buf.readUInt32LE(localOff) !== 0x04034b50) throw new Error(`Invalid local header for ${name}`);
+              const dataStart = localOff + 30 + buf.readUInt16LE(localOff + 26) + buf.readUInt16LE(localOff + 28);
+              const data = zlib.inflateRawSync(buf.subarray(dataStart, dataStart + comp));
+              if (data.length !== uncomp) throw new Error(`Size mismatch for ${name}`);
+              if (zlib.crc32(data) !== crc) throw new Error(`CRC32 mismatch for ${name}`);
+              entries.set(name, data.length);
+              pos += 46 + nameLen + extraLen + commentLen;
+            }
+            const required = [
+              "manifest.json", "background.js", "capture-content.js",
+              "popup.html", "popup.js", "options.html", "options.js",
+              "icons/icon-16.png", "icons/icon-32.png", "icons/icon-48.png", "icons/icon-128.png",
+            ];
+            for (const f of required) {
+              if (!(entries.get(f) > 0)) throw new Error(`Missing or empty ${f} in ${zipPath}`);
+            }
+            console.log(`Verified ${entries.size} entries in ${zipPath}`);
+          '
       - name: Real Chromium MV3 E2E tests
         if: ${{ steps.changed.outputs.run == 'true' }}
         run: pnpm --filter @oa/chrome-extension test:browser
