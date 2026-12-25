@@ -504,11 +504,13 @@ describe("PostHog MCP schema end-to-end on /mcp and /memory/mcp (#4278)", () => 
     const u = await login(`mcp4278-off-${tag}@x.com`);
     const pat = (await createPat(env, u.userId, "pat-off")).token;
     const e = hostedEnv({ FLAG_OVERRIDES: `${MEMORY_FLAG}=1` });
-    await env.DB.prepare(
-      "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",
-    )
-      .bind(`analytics:first:agent_connected:${u.userId}`, String(Date.now()))
-      .run();
+    for (const step of ["agent_connected", "memory_connected"]) {
+      await env.DB.prepare(
+        "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",
+      )
+        .bind(`analytics:first:${step}:${u.userId}`, String(Date.now()))
+        .run();
+    }
     for (const url of [MCP_URL, MEMORY_URL]) {
       expect(
         (await callMcpRpc(rpcReq(url, pat, initialize("claude-code")), e))
