@@ -482,7 +482,7 @@
     padding: 12px 14px;
   }
   .oa-pats-dialog-foot {
-    min-height: 54px;
+    padding-block: 13px;
   }
   .oa-pats-field .oa-pats-input,
   .oa-pats-dialog-body .oa-pats-select,
@@ -490,7 +490,7 @@
     font-size: 16px;
   }
   .oa-pats-check {
-    min-height: 44px;
+    padding-block: 12px;
   }
   .oa-pats-dialog-body .oa-pats-select {
     margin-block: 5px;
