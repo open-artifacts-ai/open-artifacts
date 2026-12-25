@@ -1,5 +1,4 @@
 import {
-  ANALYTICS_ONBOARDING_FLAG,
   DASHBOARD_AUTO_RELOAD_FLAG,
   GRANDFATHERED_PRICING_FLAG,
   InboxLaterBodySchema,
@@ -57,7 +56,6 @@ import {
 } from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import { markArtifactInboxUpdatesRead } from "../page-reads/index.js";
-import { analyticsOn } from "../services/analytics.js";
 import { busHub, busOn } from "../services/bus.js";
 import { listMyDecisions } from "../services/decisions.js";
 import { docsState } from "../services/docs-available.js";
@@ -165,10 +163,6 @@ async function toMe(
   const exp = c.var.sessionExp;
   const isReadOnlyToken =
     c.var.tokenScope === "read" || c.var.tokenScopes !== null;
-  // Neither client should send telemetry to an unconfigured workspace or
-  // from a session that can't post to the onboarding endpoint.
-  if (!analyticsOn(c.env) || isGuestRole(user.role) || cap || isReadOnlyToken)
-    me.flags = { ...flags, [ANALYTICS_ONBOARDING_FLAG]: false };
   // Hosted billing: the plan as this request's user load read it (null off
   // hosted billing).
   const plan = planOfMember(user);

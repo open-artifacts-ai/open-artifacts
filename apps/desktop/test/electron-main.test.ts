@@ -962,13 +962,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
-  it.each([
-    { hosted: true, enabled: true },
-    { hosted: false, enabled: true },
-    { hosted: true, enabled: false },
-  ])(
-    "reports one-click setup only to the enabled signed-in workspace ($hosted, $enabled)",
-    async ({ hosted, enabled }) => {
+  it.each([{ hosted: true }, { hosted: false }])(
+    "reports one-click setup only to a hosted signed-in workspace ($hosted)",
+    async ({ hosted }) => {
       const mock = makeMockElectron();
       const origin = "https://team.example";
       const platform = process.platform === "win32" ? "win32" : "darwin";
@@ -991,7 +987,6 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
             return Response.json({
               instance: { hosted },
               flags: {
-                "analytics.onboarding": enabled,
                 "desktop.local_sync": false,
               },
             });
@@ -1037,7 +1032,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           /sensitive path|team\.example|test_code/,
         );
         expect(gates).toHaveLength(1);
-        if (!enabled || !hosted) {
+        if (!hosted) {
           expect(sent).toHaveLength(0);
           return;
         }

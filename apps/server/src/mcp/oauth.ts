@@ -367,7 +367,6 @@ async function apiFetch(
       );
       if (res.ok && req.method === "POST")
         noteMcpConnection(env, user.id, endpoint, oauthCred, ctx, {
-          flags,
           clientInfoName: client?.name,
           linkKind: link.linkKind,
           agent,

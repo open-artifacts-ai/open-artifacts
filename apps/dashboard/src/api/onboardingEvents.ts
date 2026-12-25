@@ -1,5 +1,4 @@
 import {
-  ANALYTICS_ONBOARDING_FLAG,
   desktopTagVersion,
   installers,
   isDesktopReleaseTag,
@@ -11,7 +10,7 @@ import {
   type SetupStep,
 } from "@oa/shared";
 import { type MouseEvent, useEffect, useRef } from "react";
-import { useFlag, useMePassiveQuery } from "./useFlag";
+import { useMePassiveQuery } from "./useFlag";
 
 type WithoutSurface<T> = T extends { surface: string }
   ? Omit<T, "surface">
@@ -43,12 +42,10 @@ function report(interaction: Interaction) {
   }
 }
 
-/** Only observe the cached /me. The server masks this flag without a sink. */
+/** Only observe the cached /me. */
 export function useOnboardingEvents(stage?: OnboardingStep) {
-  const flag = useFlag(ANALYTICS_ONBOARDING_FLAG);
   const { data: me, isError } = useMePassiveQuery();
   const track =
-    flag &&
     !isError &&
     me?.instance.hosted === true &&
     me.user.role !== "guest" &&

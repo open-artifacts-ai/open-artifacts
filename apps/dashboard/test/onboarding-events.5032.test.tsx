@@ -1,10 +1,4 @@
-import {
-  ANALYTICS_ONBOARDING_FLAG,
-  type Me,
-  OnboardingEventSchema,
-  R,
-  REPO_URL,
-} from "@oa/shared";
+import { type Me, OnboardingEventSchema, R, REPO_URL } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -41,7 +35,6 @@ const hosted: Me = {
   instance: { ...fixtures.me.instance, hosted: true },
   flags: {
     ...fixtures.me.flags,
-    [ANALYTICS_ONBOARDING_FLAG]: true,
     "onboarding.inspiration_v1": true,
     "memory.enabled": true,
   },
@@ -91,10 +84,6 @@ describe("dashboard onboarding signals (#5032)", () => {
     for (const me of [
       undefined,
       { ...hosted, instance: { ...hosted.instance, hosted: false } },
-      {
-        ...hosted,
-        flags: { ...hosted.flags, [ANALYTICS_ONBOARDING_FLAG]: false },
-      },
       { ...hosted, user: { ...hosted.user, role: "guest" } },
       { ...hosted, auth: { readOnly: true } },
     ]) {

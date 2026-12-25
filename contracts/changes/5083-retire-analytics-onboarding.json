@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "analytics.onboarding has been globally ON in Quonfig production since 2026-12-18T10:31:53Z (7-day soak cleared 2026-12-25T10:31:53Z); retiring keeps 100% of hosted onboarding analytics behavior intact and preserves /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Covered by shared, server (flags, early-access, analytics.onboarding.5032, json-shapes.snapshot, page-reads-module-lint), dashboard (onboarding-events.5032), and desktop (electron-main) tests.",
+  "changes": ["remove runtimeFlags analytics.onboarding"]
+}

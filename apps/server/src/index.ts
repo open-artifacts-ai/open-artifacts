@@ -332,7 +332,6 @@ async function mcpWithPatUnguarded(
   );
   if (res.ok && req.method === "POST")
     noteMcpConnection(env, user.id, endpoint, patCred, ctx, {
-      flags,
       clientInfoName: server?.server.getClientVersion()?.name,
       linkKind: link.linkKind,
       agent,

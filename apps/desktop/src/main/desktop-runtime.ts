@@ -33,12 +33,7 @@ import {
   type SyncStateStore,
   scanSyncedFolder,
 } from "@oa/local-sync";
-import {
-  ANALYTICS_ONBOARDING_FLAG,
-  type OnboardingEvent,
-  OnboardingEventSchema,
-  R,
-} from "@oa/shared";
+import { type OnboardingEvent, OnboardingEventSchema, R } from "@oa/shared";
 import {
   EMPTY_LIVE_AGENTS,
   type LiveAgentsSnapshot,
@@ -396,9 +391,7 @@ async function fetchDesktopFlags(
     };
     return {
       sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
-      onboarding:
-        body?.instance?.hosted === true &&
-        body?.flags?.[ANALYTICS_ONBOARDING_FLAG] === true,
+      onboarding: body?.instance?.hosted === true,
     };
   } catch {
     return { sync: "unknown" };

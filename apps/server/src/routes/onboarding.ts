@@ -15,11 +15,7 @@ import { orgCan } from "../auth/policy.js";
 import { cappedJson, jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
-import {
-  analyticsOn,
-  onboardingAnalyticsOn,
-  trackOnboardingEvent,
-} from "../services/analytics.js";
+import { analyticsOn, trackOnboardingEvent } from "../services/analytics.js";
 import {
   ensureWelcome,
   getOnboarding,
@@ -48,12 +44,10 @@ const excludeMemory = (c: Context<AppEnv>) =>
 export function mountOnboarding(app: AppType): void {
   app.post(R.onboardingEvents, async (c) => {
     const user = member(c);
-    // Authenticate even on a disabled install. Don't read bodies, evaluate
-    // flags, spend the rate limit or schedule work when there is no sink.
+    // Authenticate even on a disabled install. Don't read bodies, spend the
+    // rate limit or schedule work when there is no sink.
     if (!analyticsOn(c.env)) return c.body(null, 204);
     const ctx = execCtx(c);
-    if (!(await onboardingAnalyticsOn(c.env, user, ctx)))
-      throw new ApiError("not_found", "Not found");
     // Separate from OAuth and sign-in budgets. Drop rather than forward
     // unmetered telemetry when the limiter isn't available.
     const limit = c.env.RL_ANON;
