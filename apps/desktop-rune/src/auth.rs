@@ -533,6 +533,26 @@ pub fn complete_auth_callback(
     })
 }
 
+/// Thread-safe handle that cancels a live [`LoopbackOAuthServer`] immediately without sleeping.
+#[derive(Clone, Debug)]
+pub struct LoopbackCancelHandle {
+    local_addr: SocketAddr,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl LoopbackCancelHandle {
+    pub fn cancel(&self) {
+        if !self.cancelled.swap(true, Ordering::AcqRel) {
+            // Wake blocking `accept()` immediately with a loopback connect.
+            let _ = TcpStream::connect_timeout(&self.local_addr, Duration::from_millis(200));
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
 /// Ephemeral `127.0.0.1:0` loopback HTTP callback server for desktop browser sign-in.
 ///
 /// Uses blocking `TcpListener::accept` + one-shot self-connect wake-up on `cancel()` so shutdown
@@ -616,6 +636,15 @@ impl LoopbackOAuthServer {
 
     pub fn state(&self) -> &str {
         &self.handoff.state
+    }
+
+    /// Returns a cloneable cancellation handle that wakes and stops this loopback server
+    /// immediately from the UI thread (e.g. when the user clicks Cancel or starts a new sign-in).
+    pub fn cancel_handle(&self) -> LoopbackCancelHandle {
+        LoopbackCancelHandle {
+            local_addr: self.local_addr,
+            cancelled: Arc::clone(&self.cancelled),
+        }
     }
 
     /// Waits for a single verified callback (or error) up to `timeout`, then tears down the socket.
@@ -710,21 +739,25 @@ fn read_http_request_target(
         return Err(("400 Bad Request", "Bad Request"));
     }
     // Drain request headers cleanly up to CRLFCRLF so browsers never see RST on response.
+    // Strictly cap each read via `.take(MAX_HEADER_LINE_BYTES + 1)` so an unbounded line
+    // without `\n` cannot trigger unbounded heap allocation.
     let mut header_count = 0usize;
-    let mut line = String::new();
+    let mut line_bytes = Vec::new();
     loop {
-        line.clear();
+        line_bytes.clear();
         if header_count >= MAX_HEADER_LINES {
             return Err(("431 Request Header Fields Too Large", "Headers Too Large"));
         }
-        match reader.read_line(&mut line) {
+        let read_res = std::io::Read::take(&mut reader, (MAX_HEADER_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line_bytes);
+        match read_res {
             Ok(0) => break,
             Ok(n) if n > MAX_HEADER_LINE_BYTES => {
                 return Err(("431 Request Header Fields Too Large", "Header Too Large"));
             }
             Ok(_) => {
                 header_count += 1;
-                if line == "\r\n" || line == "\n" {
+                if line_bytes == b"\r\n" || line_bytes == b"\n" {
                     break;
                 }
             }
@@ -845,10 +878,12 @@ fn loopback_accept_loop(
             )
         };
 
-        // Forged state or mismatched origin MUST NOT tear down the live loopback listener.
+        // Forged, malformed, or mismatched-origin requests MUST NOT tear down the live loopback listener.
         if matches!(
             outcome,
-            Err(AuthError::StateMismatch | AuthError::OriginMismatch { .. })
+            Err(AuthError::InvalidCallback
+                | AuthError::StateMismatch
+                | AuthError::OriginMismatch { .. })
         ) {
             send_http_response(
                 &mut stream,
@@ -938,7 +973,9 @@ pub fn parse_desktop_web_session_cookie(
     for raw in set_cookie_headers {
         let mut parts = raw.split(';').map(str::trim);
         let first = parts.next().unwrap_or("");
-        let (name, value) = first.split_once('=')?;
+        let Some((name, value)) = first.split_once('=') else {
+            continue;
+        };
         let name = name.trim();
         let value = value.trim();
         if name != expected_name

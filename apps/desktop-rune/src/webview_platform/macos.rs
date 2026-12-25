@@ -11,6 +11,8 @@
 //! - Live Objective-C attachment hooks behind `feature = "live-webview-macos"` keep this core
 //!   crate 100% `#![forbid(unsafe_code)]`.
 
+use std::collections::BTreeMap;
+
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::NativeView;
 
@@ -39,17 +41,17 @@ pub struct MacosWkWebViewConfigPlan {
 }
 
 impl MacosWkWebViewConfigPlan {
-    pub fn from_attach_config(config: &WebViewAttachConfig) -> Self {
-        Self {
+    pub fn from_attach_config(config: &WebViewAttachConfig) -> Result<Self, WebViewPlatformError> {
+        Ok(Self {
             data_store_uuid: config.storage.storage_uuid,
             data_store_uuid_string: config.storage.uuid_hyphenated(),
             partition_id: config.storage.partition_id.clone(),
             script_message_handler: BRIDGE_CHANNEL_NAME.to_owned(),
             inject_for_main_frame_only: true,
-            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME),
+            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?,
             allow_popups: false,
             java_script_can_open_windows_automatically: false,
-        }
+        })
     }
 }
 
@@ -60,7 +62,8 @@ pub struct MacosWkWebViewAdapter {
     attached_view_id: Option<u64>,
     live_surface_bound: bool,
     visible: bool,
-    staged_cookies: Vec<DesktopWebSessionCookie>,
+    staged_cookies_by_partition: BTreeMap<String, Vec<DesktopWebSessionCookie>>,
+    cleared_partitions: Vec<String>,
     find_state: FindInPageResult,
 }
 
@@ -74,7 +77,16 @@ impl MacosWkWebViewAdapter {
     }
 
     pub fn staged_cookies(&self) -> &[DesktopWebSessionCookie] {
-        &self.staged_cookies
+        let Some(partition) = self.plan.as_ref().map(|p| p.partition_id.as_str()) else {
+            return &[];
+        };
+        self.staged_cookies_by_partition
+            .get(partition)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn cleared_partitions(&self) -> &[String] {
+        &self.cleared_partitions
     }
 
     /// Validates that `slot` carries a live macOS AppKit `NSView` handle when running windowed.
@@ -113,7 +125,7 @@ impl MacosWkWebViewAdapter {
             &config.initial_url,
             config.allow_dev_http,
         )?;
-        let plan = MacosWkWebViewConfigPlan::from_attach_config(config);
+        let plan = MacosWkWebViewConfigPlan::from_attach_config(config)?;
         self.policy = Some(policy);
         self.plan = Some(plan.clone());
         Ok(plan)
@@ -160,6 +172,8 @@ impl NativeWebViewBackend for MacosWkWebViewAdapter {
     fn detach(&mut self, _slot: &NativeView) {
         self.attached_view_id = None;
         self.live_surface_bound = false;
+        self.policy = None;
+        self.plan = None;
         self.visible = false;
     }
 
@@ -242,15 +256,43 @@ impl NativeWebViewBackend for MacosWkWebViewAdapter {
         let Some(policy) = self.policy.as_ref() else {
             return Err(WebViewPlatformError::NotAttached);
         };
+        let Some(partition_id) = self.plan.as_ref().map(|p| p.partition_id.clone()) else {
+            return Err(WebViewPlatformError::NotAttached);
+        };
         policy.validate_session_cookie(cookie)?;
-        self.staged_cookies.retain(|c| c.name != cookie.name);
-        self.staged_cookies.push(cookie.clone());
+        let jar = self
+            .staged_cookies_by_partition
+            .entry(partition_id)
+            .or_default();
+        jar.retain(|c| c.name != cookie.name);
+        jar.push(cookie.clone());
         Ok(())
     }
 
     fn clear_partition_data(&mut self) -> Result<(), WebViewPlatformError> {
-        self.staged_cookies.clear();
+        if let Some(partition_id) = self.plan.as_ref().map(|p| p.partition_id.clone()) {
+            return self.clear_partition_for_origin(&partition_id);
+        }
         Ok(())
+    }
+
+    fn clear_partition_for_origin(
+        &mut self,
+        partition_id: &str,
+    ) -> Result<(), WebViewPlatformError> {
+        self.staged_cookies_by_partition.remove(partition_id);
+        self.cleared_partitions.push(partition_id.to_owned());
+        Ok(())
+    }
+
+    fn active_partition(&self) -> Option<&str> {
+        self.plan.as_ref().map(|p| p.partition_id.as_str())
+    }
+
+    fn session_cookies(&self, partition_id: &str) -> &[DesktopWebSessionCookie] {
+        self.staged_cookies_by_partition
+            .get(partition_id)
+            .map_or(&[], Vec::as_slice)
     }
 
     fn find_in_page(&mut self, query: &str, _forward: bool) -> FindInPageResult {

@@ -11,7 +11,7 @@ use rune::{
 };
 use rune_notify::{Identity, Notification};
 
-use crate::bus_bridge::{default_daemon_socket_path, probe_local_bus_daemon};
+use crate::bus_bridge::probe_bus_home;
 use crate::state::{APP_ID, AppState, DesktopScreen, QuitPromptKind, SettingsSection};
 
 fn with_shortcut(item: MenuItem<AppState>, accel: &str) -> MenuItem<AppState> {
@@ -191,7 +191,8 @@ pub fn post_test_notification(s: &mut AppState) {
     });
 }
 
-/// Spawns an off-UI-thread probe against the local `oa-bus` daemon socket.
+/// Spawns an off-UI-thread probe against the local `oa-bus` daemon (Unix socket or
+/// HMAC-authenticated Windows named pipe loaded from `bus_home/pipe-secret`).
 pub fn spawn_bus_probe(s: &mut AppState) {
     let Some(handle) = s.app_handle.clone() else {
         return;
@@ -199,9 +200,8 @@ pub fn spawn_bus_probe(s: &mut AppState) {
     let Some(bus_home) = s.bus_home.clone() else {
         return;
     };
-    let socket = default_daemon_socket_path(&bus_home);
     let _ = rune::task::spawn("oa-bus-probe", move || {
-        let status = probe_local_bus_daemon(&socket, Duration::from_millis(1200));
+        let status = probe_bus_home(&bus_home, Duration::from_millis(1200));
         handle.update(move |s: &mut AppState, _| {
             s.apply_bus_probe(status);
         });
@@ -248,9 +248,15 @@ pub fn start_loopback_browser_signin(s: &mut AppState, tx: &mut Tx) -> bool {
         }
     };
 
+    if let Some(prev_cancel) = s.pending_auth_cancel.take() {
+        prev_cancel.cancel();
+    }
+
     let authorize_url = server.authorize_url().to_owned();
+    let cancel_handle = server.cancel_handle();
     s.signin_error = None;
     s.signin_waiting_origin = Some(origin.clone());
+    s.pending_auth_cancel = Some(cancel_handle);
     s.pending_auth = Some(crate::auth::PendingAuthSession {
         handoff: server.handoff.clone(),
         target_instance_id: s
@@ -271,28 +277,8 @@ pub fn start_loopback_browser_signin(s: &mut AppState, tx: &mut Tx) -> bool {
     let _ = rune::task::spawn("oa-oauth-loopback-wait", move || {
         let outcome =
             server.wait_for_callback(Duration::from_millis(crate::auth::DEFAULT_AUTH_TTL_MS));
-        handle.update(move |state: &mut AppState, _| match outcome {
-            Ok(verified) => {
-                state.consumed_auth_states.mark_consumed(&handoff_state);
-                state.pending_auth = None;
-                state.signin_waiting_origin = None;
-                state.signin_error = None;
-                state.last_verified_auth = Some(verified.clone());
-                state.status_line =
-                    format!("Verified browser sign-in for {}", verified.instance_origin);
-            }
-            Err(err) => {
-                if !matches!(
-                    err,
-                    crate::auth::AuthError::StateMismatch
-                        | crate::auth::AuthError::OriginMismatch { .. }
-                ) {
-                    state.consumed_auth_states.mark_consumed(&handoff_state);
-                }
-                state.pending_auth = None;
-                state.signin_waiting_origin = None;
-                state.signin_error = Some(err.user_message().into());
-            }
+        handle.update(move |state: &mut AppState, _| {
+            state.apply_loopback_auth_outcome(&handoff_state, outcome);
         });
     });
     true

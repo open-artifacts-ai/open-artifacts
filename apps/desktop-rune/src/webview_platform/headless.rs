@@ -3,6 +3,8 @@
 //! Runs with zero OS display server on Linux CI while enforcing the exact same
 //! [`WebViewPolicyEngine`] security boundaries as macOS, Windows, and Linux native adapters.
 
+use std::collections::BTreeMap;
+
 use rune::NativeView;
 
 use crate::auth::DesktopWebSessionCookie;
@@ -26,7 +28,7 @@ pub struct HeadlessWebViewBackend {
     bridge_bootstrap_script: Option<String>,
     navigation_log: Vec<String>,
     bridge_requests: Vec<WorkspaceBridgeRequest>,
-    cookies: Vec<DesktopWebSessionCookie>,
+    cookies_by_partition: BTreeMap<String, Vec<DesktopWebSessionCookie>>,
     cleared_partitions: Vec<String>,
     mock_document_text: String,
     find_state: FindInPageResult,
@@ -64,7 +66,12 @@ impl HeadlessWebViewBackend {
     }
 
     pub fn cookies(&self) -> &[DesktopWebSessionCookie] {
-        &self.cookies
+        let Some(partition) = self.storage.as_ref().map(|s| s.partition_id.as_str()) else {
+            return &[];
+        };
+        self.cookies_by_partition
+            .get(partition)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn cleared_partitions(&self) -> &[String] {
@@ -101,12 +108,13 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
             &config.initial_url,
             config.allow_dev_http,
         )?;
+        let bootstrap = workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?;
         let view_id = slot.id().get();
         self.attached_view_id = Some(view_id);
         self.storage = Some(config.storage.clone());
         self.policy = Some(policy);
         self.visible = true;
-        self.bridge_bootstrap_script = Some(workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME));
+        self.bridge_bootstrap_script = Some(bootstrap);
         self.navigation_log.push(config.initial_url.clone());
 
         Ok(WebViewAttachment {
@@ -121,6 +129,8 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
 
     fn detach(&mut self, _slot: &NativeView) {
         self.attached_view_id = None;
+        self.storage = None;
+        self.policy = None;
         self.visible = false;
     }
 
@@ -209,18 +219,40 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
         let Some(policy) = self.policy.as_ref() else {
             return Err(WebViewPlatformError::NotAttached);
         };
+        let Some(partition_id) = self.storage.as_ref().map(|s| s.partition_id.clone()) else {
+            return Err(WebViewPlatformError::NotAttached);
+        };
         policy.validate_session_cookie(cookie)?;
-        self.cookies.retain(|c| c.name != cookie.name);
-        self.cookies.push(cookie.clone());
+        let jar = self.cookies_by_partition.entry(partition_id).or_default();
+        jar.retain(|c| c.name != cookie.name);
+        jar.push(cookie.clone());
         Ok(())
     }
 
     fn clear_partition_data(&mut self) -> Result<(), WebViewPlatformError> {
-        self.cookies.clear();
-        if let Some(storage) = &self.storage {
-            self.cleared_partitions.push(storage.partition_id.clone());
+        if let Some(partition_id) = self.storage.as_ref().map(|s| s.partition_id.clone()) {
+            return self.clear_partition_for_origin(&partition_id);
         }
         Ok(())
+    }
+
+    fn clear_partition_for_origin(
+        &mut self,
+        partition_id: &str,
+    ) -> Result<(), WebViewPlatformError> {
+        self.cookies_by_partition.remove(partition_id);
+        self.cleared_partitions.push(partition_id.to_owned());
+        Ok(())
+    }
+
+    fn active_partition(&self) -> Option<&str> {
+        self.storage.as_ref().map(|s| s.partition_id.as_str())
+    }
+
+    fn session_cookies(&self, partition_id: &str) -> &[DesktopWebSessionCookie] {
+        self.cookies_by_partition
+            .get(partition_id)
+            .map_or(&[], Vec::as_slice)
     }
 
     fn find_in_page(&mut self, query: &str, forward: bool) -> FindInPageResult {

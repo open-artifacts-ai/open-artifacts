@@ -8,6 +8,7 @@
 //! - Routes `NavigationStarting`, `FrameNavigationStarting`, `NewWindowRequested`,
 //!   `PermissionRequested`, and top-frame-only `WebMessageReceived` through [`WebViewPolicyEngine`].
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -83,7 +84,8 @@ pub struct WindowsWebView2Adapter {
     rebind_count: usize,
     live_surface_bound: bool,
     visible: bool,
-    staged_cookies: Vec<DesktopWebSessionCookie>,
+    staged_cookies_by_partition: BTreeMap<String, Vec<DesktopWebSessionCookie>>,
+    cleared_partitions: Vec<String>,
     find_state: FindInPageResult,
 }
 
@@ -105,7 +107,16 @@ impl WindowsWebView2Adapter {
     }
 
     pub fn staged_cookies(&self) -> &[DesktopWebSessionCookie] {
-        &self.staged_cookies
+        let Some(partition) = self.plan.as_ref().map(|p| p.partition_id.as_str()) else {
+            return &[];
+        };
+        self.staged_cookies_by_partition
+            .get(partition)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn cleared_partitions(&self) -> &[String] {
+        &self.cleared_partitions
     }
 
     /// Validates that `slot` provides either a ready DirectComposition under-visual or Win32 `HWND`.
@@ -161,7 +172,7 @@ impl WindowsWebView2Adapter {
             partition_id: config.storage.partition_id.clone(),
             host_mode,
             dcomp_generation: binding.generation,
-            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME),
+            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?,
             default_deny_permissions: true,
             web_message_main_frame_only: true,
             status_bar_enabled: false,
@@ -234,6 +245,8 @@ impl NativeWebViewBackend for WindowsWebView2Adapter {
     fn detach(&mut self, _slot: &NativeView) {
         self.attached_view_id = None;
         self.live_surface_bound = false;
+        self.policy = None;
+        self.plan = None;
         self.visible = false;
     }
 
@@ -316,15 +329,43 @@ impl NativeWebViewBackend for WindowsWebView2Adapter {
         let Some(policy) = self.policy.as_ref() else {
             return Err(WebViewPlatformError::NotAttached);
         };
+        let Some(partition_id) = self.plan.as_ref().map(|p| p.partition_id.clone()) else {
+            return Err(WebViewPlatformError::NotAttached);
+        };
         policy.validate_session_cookie(cookie)?;
-        self.staged_cookies.retain(|c| c.name != cookie.name);
-        self.staged_cookies.push(cookie.clone());
+        let jar = self
+            .staged_cookies_by_partition
+            .entry(partition_id)
+            .or_default();
+        jar.retain(|c| c.name != cookie.name);
+        jar.push(cookie.clone());
         Ok(())
     }
 
     fn clear_partition_data(&mut self) -> Result<(), WebViewPlatformError> {
-        self.staged_cookies.clear();
+        if let Some(partition_id) = self.plan.as_ref().map(|p| p.partition_id.clone()) {
+            return self.clear_partition_for_origin(&partition_id);
+        }
         Ok(())
+    }
+
+    fn clear_partition_for_origin(
+        &mut self,
+        partition_id: &str,
+    ) -> Result<(), WebViewPlatformError> {
+        self.staged_cookies_by_partition.remove(partition_id);
+        self.cleared_partitions.push(partition_id.to_owned());
+        Ok(())
+    }
+
+    fn active_partition(&self) -> Option<&str> {
+        self.plan.as_ref().map(|p| p.partition_id.as_str())
+    }
+
+    fn session_cookies(&self, partition_id: &str) -> &[DesktopWebSessionCookie] {
+        self.staged_cookies_by_partition
+            .get(partition_id)
+            .map_or(&[], Vec::as_slice)
     }
 
     fn find_in_page(&mut self, query: &str, _forward: bool) -> FindInPageResult {

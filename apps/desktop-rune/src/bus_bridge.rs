@@ -26,6 +26,7 @@ pub const DEFAULT_STOP_KILL_TIMEOUT_MS: u64 = 5_000;
 /// Maximum allowed byte length of a single JSON-line frame from the local `oa-bus` daemon.
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const PIPE_SECRET_FILE: &str = "pipe-secret";
+const MAX_PIPE_SECRET_FILE_BYTES: u64 = 256;
 const STATUS_PROOF_DOMAIN: &str = "oa-bus-status:";
 const MAX_STDERR_LINE_BYTES: usize = 4096;
 const MAX_STDERR_TAIL_LINES: usize = 32;
@@ -692,6 +693,21 @@ impl Drop for LiveSidecarSupervisor {
     }
 }
 
+fn drain_until_newline<R: BufRead>(reader: &mut R) -> std::io::Result<()> {
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = buf.len();
+        reader.consume(len);
+    }
+}
+
 fn spawn_stderr_collector(
     stderr: std::process::ChildStderr,
     kind: SidecarKind,
@@ -702,13 +718,21 @@ fn spawn_stderr_collector(
         .name(format!("oa-sidecar-{}-stderr", kind.label()))
         .spawn(move || {
             let mut reader = BufReader::new(stderr);
-            let mut buf = String::new();
+            let mut raw_line = Vec::new();
             loop {
-                buf.clear();
-                match reader.read_line(&mut buf) {
+                raw_line.clear();
+                let read_res = (&mut reader)
+                    .take((MAX_STDERR_LINE_BYTES + 1) as u64)
+                    .read_until(b'\n', &mut raw_line);
+                match read_res {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let clean = sanitize_stderr_line(&buf);
+                    Ok(n) => {
+                        let oversized = n > MAX_STDERR_LINE_BYTES && !raw_line.ends_with(b"\n");
+                        if oversized && drain_until_newline(&mut reader).is_err() {
+                            break;
+                        }
+                        let text = String::from_utf8_lossy(&raw_line);
+                        let clean = sanitize_stderr_line(&text);
                         if clean.is_empty() {
                             continue;
                         }
@@ -1034,9 +1058,59 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Reads `<bus_home>/pipe-secret` without following symlinks (`packages/bus-ipc/src/pipe-secret.ts`).
+fn canonical_home_path(path: &Path) -> PathBuf {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    loop {
+        if cur.as_os_str().is_empty() {
+            return path.to_path_buf();
+        }
+        if let Ok(resolved) = std::fs::canonicalize(cur) {
+            let mut out = resolved;
+            for seg in rest.into_iter().rev() {
+                out.push(seg);
+            }
+            return out;
+        }
+        let Some(parent) = cur.parent() else {
+            return path.to_path_buf();
+        };
+        if parent == cur {
+            return path.to_path_buf();
+        }
+        if let Some(name) = cur.file_name() {
+            rest.push(name.to_os_string());
+        }
+        cur = parent;
+    }
+}
+
+fn normalize_windows_home(bus_home: &str) -> String {
+    let canonical = canonical_home_path(Path::new(bus_home));
+    let raw = canonical.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+        local.to_owned()
+    } else {
+        raw.into_owned()
+    };
+    stripped
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Returns `true` if `path` addresses a Windows named-pipe endpoint (`\\.\pipe\*`).
+pub fn is_windows_named_pipe_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.len() >= 9 && s[..9].eq_ignore_ascii_case(r"\\.\pipe\")
+}
+
+/// Reads `<bus_home>/pipe-secret` without following symlinks (`packages/bus-ipc/src/pipe-secret.ts`),
+/// bounding the read strictly to `MAX_PIPE_SECRET_FILE_BYTES`.
 pub fn read_pipe_secret(bus_home: &Path) -> Result<Option<String>, String> {
-    let file = bus_home.join(PIPE_SECRET_FILE);
+    let file = canonical_home_path(bus_home).join(PIPE_SECRET_FILE);
     let meta = match std::fs::symlink_metadata(&file) {
         Ok(m) => m,
         Err(err)
@@ -1052,8 +1126,22 @@ pub fn read_pipe_secret(bus_home: &Path) -> Result<Option<String>, String> {
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err("pipe-secret is not a regular file".into());
     }
-    let text =
-        std::fs::read_to_string(&file).map_err(|e| format!("Failed to read pipe-secret: {e}"))?;
+    if meta.len() > MAX_PIPE_SECRET_FILE_BYTES {
+        return Err("pipe-secret exceeds maximum allowed size".into());
+    }
+    let handle =
+        std::fs::File::open(&file).map_err(|e| format!("Failed to open pipe-secret: {e}"))?;
+    let mut bytes = Vec::new();
+    handle
+        .take(MAX_PIPE_SECRET_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read pipe-secret: {e}"))?;
+    if (bytes.len() as u64) > MAX_PIPE_SECRET_FILE_BYTES {
+        return Err("pipe-secret exceeds maximum allowed size".into());
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(None);
+    };
     let trimmed = text.trim();
     if trimmed.len() == 64 && is_lower_hex(trimmed) {
         Ok(Some(trimmed.to_owned()))
@@ -1064,10 +1152,7 @@ pub fn read_pipe_secret(bus_home: &Path) -> Result<Option<String>, String> {
 
 /// Derives the Windows named-pipe path `\\.\pipe\oa-bus-<24hex>` matching `packages/bus-ipc/src/pipe-secret.ts`.
 pub fn windows_daemon_pipe_path(bus_home: &str, pipe_secret: &str) -> String {
-    let normalized = bus_home
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase();
+    let normalized = normalize_windows_home(bus_home);
     let mut hasher = Sha256::new();
     hasher.update(pipe_secret.as_bytes());
     hasher.update([0u8]);
@@ -1138,6 +1223,19 @@ pub fn exchange_bus_status_over_stream<S: Read + Write>(
         socket_path: endpoint_path.to_path_buf(),
         ..BusDaemonStatus::default()
     };
+
+    // Fail closed: Windows named pipes MUST authenticate with per-user `pipe-secret` + fresh nonce.
+    if is_windows_named_pipe_path(endpoint_path)
+        && (expected_pipe_secret.is_none() || nonce.is_none())
+    {
+        result.error =
+            Some("Windows named-pipe status probe requires pipe-secret and nonce".into());
+        return result;
+    }
+    if expected_pipe_secret.is_some() != nonce.is_some() {
+        result.error = Some("Named-pipe status probe requires both pipe-secret and nonce".into());
+        return result;
+    }
 
     let req = match nonce {
         Some(n) => format!(
@@ -1212,40 +1310,62 @@ pub fn probe_local_bus_daemon(socket_path: &Path, timeout: Duration) -> BusDaemo
 }
 
 #[cfg(windows)]
-pub fn probe_local_bus_daemon(endpoint_path: &Path, _timeout: Duration) -> BusDaemonStatus {
+pub fn probe_local_bus_daemon(endpoint_path: &Path, timeout: Duration) -> BusDaemonStatus {
+    probe_local_bus_daemon_with_secret(endpoint_path, None, timeout)
+}
+
+/// Probes a live Windows `oa-bus` named pipe with an explicit `pipe_secret`, or resolves
+/// `pipe-secret` from a `bus_home` directory. Always fails closed if a `\\.\pipe\*` path is
+/// supplied without a valid 64-hex `pipe_secret`.
+#[cfg(windows)]
+pub fn probe_local_bus_daemon_with_secret(
+    endpoint_path: &Path,
+    explicit_pipe_secret: Option<&str>,
+    _timeout: Duration,
+) -> BusDaemonStatus {
     let mut result = BusDaemonStatus {
         socket_path: endpoint_path.to_path_buf(),
         ..BusDaemonStatus::default()
     };
-    let endpoint_str = endpoint_path.to_string_lossy();
-    let (pipe_path, pipe_secret) = if endpoint_str.starts_with(r"\\.\pipe\") {
-        (endpoint_path.to_path_buf(), None)
+    let (pipe_path, pipe_secret) = if is_windows_named_pipe_path(endpoint_path) {
+        let Some(secret) = explicit_pipe_secret.filter(|s| s.len() == 64 && is_lower_hex(s)) else {
+            result.error =
+                Some("Windows named-pipe probe requires valid pipe-secret from bus_home".into());
+            return result;
+        };
+        (endpoint_path.to_path_buf(), secret.to_owned())
     } else {
-        match read_pipe_secret(endpoint_path) {
-            Ok(Some(secret)) => (
-                PathBuf::from(windows_daemon_pipe_path(&endpoint_str, &secret)),
-                Some(secret),
-            ),
-            Ok(None) => {
-                result.error = Some("Windows oa-bus pipe-secret unavailable".into());
+        let secret = match explicit_pipe_secret {
+            Some(s) if s.len() == 64 && is_lower_hex(s) => s.to_owned(),
+            Some(_) => {
+                result.error = Some("Invalid Windows oa-bus pipe-secret".into());
                 return result;
             }
-            Err(err) => {
-                result.error = Some(err);
-                return result;
-            }
-        }
+            None => match read_pipe_secret(endpoint_path) {
+                Ok(Some(secret)) => secret,
+                Ok(None) => {
+                    result.error = Some("Windows oa-bus pipe-secret unavailable".into());
+                    return result;
+                }
+                Err(err) => {
+                    result.error = Some(err);
+                    return result;
+                }
+            },
+        };
+        let derived = PathBuf::from(windows_daemon_pipe_path(
+            &endpoint_path.to_string_lossy(),
+            &secret,
+        ));
+        (derived, secret)
     };
 
-    let nonce = pipe_secret.as_ref().and_then(|_| {
-        let mut raw = [0u8; 16];
-        rune_rand::fill_os_random(&mut raw).ok()?;
-        Some(encode_hex_lower(&raw))
-    });
-    if pipe_secret.is_some() && nonce.is_none() {
+    let mut raw = [0u8; 16];
+    if rune_rand::fill_os_random(&mut raw).is_err() {
         result.error = Some("Could not generate challenge nonce".into());
         return result;
     }
+    let nonce = encode_hex_lower(&raw);
 
     let mut pipe = match std::fs::OpenOptions::new()
         .read(true)
@@ -1259,12 +1379,26 @@ pub fn probe_local_bus_daemon(endpoint_path: &Path, _timeout: Duration) -> BusDa
         }
     };
 
-    exchange_bus_status_over_stream(
-        &mut pipe,
-        &pipe_path,
-        nonce.as_deref(),
-        pipe_secret.as_deref(),
-    )
+    exchange_bus_status_over_stream(&mut pipe, &pipe_path, Some(&nonce), Some(&pipe_secret))
+}
+
+/// Probes the local `oa-bus` daemon for `bus_home` (Unix domain socket on Unix; authenticated
+/// named pipe with `pipe-secret` HMAC proof on Windows).
+pub fn probe_bus_home(bus_home: &Path, timeout: Duration) -> BusDaemonStatus {
+    #[cfg(windows)]
+    {
+        probe_local_bus_daemon_with_secret(bus_home, None, timeout)
+    }
+    #[cfg(unix)]
+    {
+        let socket = default_daemon_socket_path(bus_home);
+        probe_local_bus_daemon(&socket, timeout)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let socket = default_daemon_socket_path(bus_home);
+        probe_local_bus_daemon(&socket, timeout)
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1313,11 +1447,23 @@ pub fn parse_bus_status_reply_verified(
         result.error = Some(format!("Unexpected frame type: {}", parsed.frame_type));
         return result;
     }
-    if let (Some(secret), Some(challenge)) = (expected_pipe_secret, nonce)
-        && !verify_pipe_status_proof(secret, challenge, parsed.proof.as_deref())
-    {
-        result.error = Some("Invalid daemon pipe status proof".into());
-        return result;
+    let require_proof = is_windows_named_pipe_path(socket_path)
+        || expected_pipe_secret.is_some()
+        || nonce.is_some();
+    if require_proof {
+        match (expected_pipe_secret, nonce) {
+            (Some(secret), Some(challenge)) => {
+                if !verify_pipe_status_proof(secret, challenge, parsed.proof.as_deref()) {
+                    result.error = Some("Invalid daemon pipe status proof".into());
+                    return result;
+                }
+            }
+            _ => {
+                result.error =
+                    Some("Missing pipe-secret or nonce for named-pipe status proof".into());
+                return result;
+            }
+        }
     }
 
     let mut live_agents = Vec::new();

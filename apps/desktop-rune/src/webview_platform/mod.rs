@@ -49,14 +49,16 @@ pub enum WebViewPlatformError {
     NotAttached,
     NavigationBlocked(String),
     CookieRejected(String),
+    InvalidBridgeChannel(String),
 }
 
 impl fmt::Display for WebViewPlatformError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidOrigin(m) | Self::NavigationBlocked(m) | Self::CookieRejected(m) => {
-                f.write_str(m)
-            }
+            Self::InvalidOrigin(m)
+            | Self::NavigationBlocked(m)
+            | Self::CookieRejected(m)
+            | Self::InvalidBridgeChannel(m) => f.write_str(m),
             Self::CrossOriginInitialUrl { expected, actual } => {
                 write!(
                     f,
@@ -157,10 +159,25 @@ pub struct WebViewPolicySnapshot {
     pub last_policy_event: String,
 }
 
+/// Validates that a native script-message bridge channel name is non-empty ASCII `[A-Za-z0-9_]+`.
+pub fn is_valid_bridge_channel_name(channel_name: &str) -> bool {
+    !channel_name.is_empty()
+        && channel_name.len() <= 64
+        && channel_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Generates the strict top-frame-only JavaScript bridge shim injected at document start.
-/// Refuses to expose `window.__oaDesktopBridge` inside `*.open-artifacts.page` subframes.
-pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> String {
-    format!(
+/// Refuses to expose `window.__oaDesktopBridge` inside `*.open-artifacts.page` subframes
+/// and validates `channel_name` strictly against `[A-Za-z0-9_]+`.
+pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> Result<String, WebViewPlatformError> {
+    if !is_valid_bridge_channel_name(channel_name) {
+        return Err(WebViewPlatformError::InvalidBridgeChannel(
+            "Bridge channel name must match [A-Za-z0-9_]+".into(),
+        ));
+    }
+    Ok(format!(
         "(function(){{\
          if(window!==window.top)return;\
          if(Object.prototype.hasOwnProperty.call(window,'__oaDesktopBridge'))return;\
@@ -177,7 +194,7 @@ pub fn workspace_bridge_bootstrap_js(channel_name: &str) -> String {
            writable:false,configurable:false,enumerable:false\
          }});\
          }})();"
-    )
+    ))
 }
 
 /// Shared fail-closed security policy controller composed into EVERY platform WebView adapter.
@@ -452,6 +469,16 @@ pub trait NativeWebViewBackend {
         cookie: &DesktopWebSessionCookie,
     ) -> Result<(), WebViewPlatformError>;
     fn clear_partition_data(&mut self) -> Result<(), WebViewPlatformError>;
+    /// Purges cookies & storage strictly for `partition_id` without disturbing any other
+    /// active instance's webview partition.
+    fn clear_partition_for_origin(
+        &mut self,
+        partition_id: &str,
+    ) -> Result<(), WebViewPlatformError>;
+    /// Returns the currently attached storage partition identifier, if any.
+    fn active_partition(&self) -> Option<&str>;
+    /// Returns session cookies currently stored for `partition_id` (used for partition isolation verification).
+    fn session_cookies(&self, partition_id: &str) -> &[DesktopWebSessionCookie];
     fn find_in_page(&mut self, query: &str, forward: bool) -> FindInPageResult;
     fn clear_find(&mut self);
     fn policy_snapshot(&self) -> Option<WebViewPolicySnapshot>;

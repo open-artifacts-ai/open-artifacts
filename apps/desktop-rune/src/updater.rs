@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::io::Read;
+use std::sync::Arc;
 
 use rune_update::feed::{CheckCtx, ElectronYamlFeed, Feed, FeedOutcome, ManifestCache};
 use rune_update::machine::{self, Event as MachineEvent, State as MachineState, Target, View};
@@ -23,6 +24,9 @@ use crate::state::UpdateBannerState;
 pub const DESKTOP_UPDATE_FEED_URL: &str = "https://open-artifacts.com/desktop";
 pub const DESKTOP_RELEASES_DOWNLOAD_PREFIX: &str =
     "https://github.com/open-artifacts-ai/open-artifacts/releases/download/";
+/// Hard ceiling on staged desktop update payloads (512 MiB) to prevent memory exhaustion
+/// from tampered manifests or unbounded HTTP streams.
+pub const MAX_UPDATE_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 const ALLOWED_ASSET_SUFFIXES: &[&str] = &[
     "mac-arm64.zip",
@@ -42,7 +46,8 @@ pub struct StagedUpdate {
     pub byte_len: u64,
     pub sha256_hex: String,
     pub feed_checksum: String,
-    pub bytes: Vec<u8>,
+    /// Reference-counted verified payload buffer so returning & storing avoids duplicating bytes.
+    pub bytes: Arc<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +64,7 @@ pub enum UpdaterError {
     InvalidFeedUrl(String),
     InvalidVersion(String),
     DisallowedAssetUrl(String),
+    PayloadTooLarge { size: u64, max: u64 },
     Sha256Mismatch { expected: String, actual: String },
     Verification(String),
     Transport(String),
@@ -72,6 +78,7 @@ impl UpdaterError {
             Self::InvalidFeedUrl(_)
             | Self::InvalidVersion(_)
             | Self::DisallowedAssetUrl(_)
+            | Self::PayloadTooLarge { .. }
             | Self::Sha256Mismatch { .. }
             | Self::Verification(_) => "An update could not be verified and was skipped.",
             Self::Transport(_) => "Could not check for updates right now. Try again later.",
@@ -89,6 +96,12 @@ impl fmt::Display for UpdaterError {
             | Self::Verification(m)
             | Self::Transport(m)
             | Self::InvalidState(m) => f.write_str(m),
+            Self::PayloadTooLarge { size, max } => {
+                write!(
+                    f,
+                    "Update payload size ({size} bytes) exceeds maximum allowed ({max} bytes)"
+                )
+            }
             Self::Sha256Mismatch { expected, actual } => {
                 write!(
                     f,
@@ -203,17 +216,52 @@ pub fn verify_payload_sha256(bytes: &[u8], expected: &str) -> Result<String, Upd
     Ok(actual_hex)
 }
 
-/// Streams a payload through `rune-update`'s [`copy_verified`] reader, checking exact byte count
-/// and the manifest's cryptographic checksum (SHA-256 or SHA-512) before returning the bytes.
+/// Streams a payload through `rune-update`'s [`copy_verified`] reader, enforcing
+/// [`MAX_UPDATE_PAYLOAD_BYTES`], exact byte count, and cryptographic checksum before returning.
 pub fn read_verified_payload<R: Read>(
     reader: R,
     expected_size: u64,
     checksum: Checksum,
     on_progress: impl FnMut(u64, u64),
 ) -> Result<Vec<u8>, UpdaterError> {
+    read_verified_payload_with_limit(
+        reader,
+        expected_size,
+        MAX_UPDATE_PAYLOAD_BYTES,
+        checksum,
+        on_progress,
+    )
+}
+
+/// Same as [`read_verified_payload`] with an explicit byte cap (also used by unit tests).
+pub fn read_verified_payload_with_limit<R: Read>(
+    reader: R,
+    expected_size: u64,
+    max_bytes: u64,
+    checksum: Checksum,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<Vec<u8>, UpdaterError> {
+    if expected_size == 0 {
+        return Err(UpdaterError::Verification(
+            "Update payload size must be non-zero".into(),
+        ));
+    }
+    if expected_size > max_bytes {
+        return Err(UpdaterError::PayloadTooLarge {
+            size: expected_size,
+            max: max_bytes,
+        });
+    }
     let mut buf = Vec::new();
-    copy_verified(reader, &mut buf, expected_size, checksum, on_progress)
+    let bounded = reader.take(max_bytes.saturating_add(1));
+    copy_verified(bounded, &mut buf, expected_size, checksum, on_progress)
         .map_err(map_update_err)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(UpdaterError::PayloadTooLarge {
+            size: buf.len() as u64,
+            max: max_bytes,
+        });
+    }
     Ok(buf)
 }
 
@@ -249,6 +297,7 @@ pub struct DesktopUpdateController {
     machine_state: MachineState,
     next_waiter: u64,
     allow_loopback_http: bool,
+    max_payload_bytes: u64,
     staged: Option<StagedUpdate>,
     last_percent: u8,
 }
@@ -277,9 +326,15 @@ impl DesktopUpdateController {
             machine_state: state,
             next_waiter: 1,
             allow_loopback_http,
+            max_payload_bytes: MAX_UPDATE_PAYLOAD_BYTES,
             staged: None,
             last_percent: 0,
         }
+    }
+
+    pub fn with_max_payload_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_payload_bytes = max_bytes;
+        self
     }
 
     pub fn production(current_version: impl Into<String>) -> Self {
@@ -396,6 +451,19 @@ impl DesktopUpdateController {
             self.fail_check(attempt, err.user_message());
             return Err(err);
         }
+        if payload.size == 0 {
+            let err = UpdaterError::Verification("Update payload size must be non-zero".into());
+            self.fail_check(attempt, err.user_message());
+            return Err(err);
+        }
+        if payload.size > self.max_payload_bytes {
+            let err = UpdaterError::PayloadTooLarge {
+                size: payload.size,
+                max: self.max_payload_bytes,
+            };
+            self.fail_check(attempt, err.user_message());
+            return Err(err);
+        }
 
         // Transition machine: Checking -> Downloading(version).
         self.last_percent = 0;
@@ -424,18 +492,23 @@ impl DesktopUpdateController {
         };
 
         let mut last_pct = 0u8;
-        let verified_bytes =
-            match read_verified_payload(resp.body, payload.size, payload.checksum, |read, total| {
+        let verified_bytes = match read_verified_payload_with_limit(
+            resp.body,
+            payload.size,
+            self.max_payload_bytes,
+            payload.checksum,
+            |read, total| {
                 if let Some(pct) = read.saturating_mul(100).checked_div(total) {
                     last_pct = pct.min(100) as u8;
                 }
-            }) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    self.fail_stage(stage_attempt, err.user_message());
-                    return Err(err);
-                }
-            };
+            },
+        ) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.fail_stage(stage_attempt, err.user_message());
+                return Err(err);
+            }
+        };
         self.last_percent = last_pct.max(100);
 
         let computed_sha256 = if let Some(pinned_sha256) = expected_sha256 {
@@ -456,7 +529,7 @@ impl DesktopUpdateController {
             byte_len: verified_bytes.len() as u64,
             sha256_hex: computed_sha256,
             feed_checksum: payload.checksum.to_tagged_string(),
-            bytes: verified_bytes,
+            bytes: Arc::new(verified_bytes),
         };
         self.staged = Some(staged.clone());
 

@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, WindowHandle};
 
 use crate::auth::{
-    AuthError, AuthHandoff, ConsumedStateRegistry, DEFAULT_AUTH_TTL_MS, PendingAuthSession,
-    TokenExchangeResult, VerifiedAuthCode, complete_auth_callback, create_auth_handoff,
+    AuthError, AuthHandoff, ConsumedStateRegistry, DEFAULT_AUTH_TTL_MS, LoopbackCancelHandle,
+    PendingAuthSession, TokenExchangeResult, VerifiedAuthCode, complete_auth_callback,
+    create_auth_handoff,
 };
 use crate::bus_bridge::{
     BusDaemonStatus, BusRuntimeState, BusSupervisorMachine, LiveAgentInfo, default_bus_home,
@@ -27,8 +28,10 @@ use crate::origins::{
     validate_canonical_instance_origin,
 };
 use crate::tabs::{DesktopTab, InstanceTabManager, QuitGuardDecision};
-use crate::webview::EmbeddedWebViewSlot;
-use crate::webview_platform::{WebViewHostCoordinator, create_default_backend};
+use crate::webview::{EmbeddedWebViewSlot, PartitionStorageSpec};
+use crate::webview_platform::{
+    WebViewAttachConfig, WebViewHostCoordinator, create_default_backend,
+};
 
 pub const APP_ID: &str = "app.open-artifacts.desktop";
 pub const SECONDARY_WINDOW_KEY: &str = "secondary-instance";
@@ -172,6 +175,7 @@ pub struct AppState {
     pub signin_waiting_origin: Option<String>,
     pub signin_error: Option<String>,
     pub pending_auth: Option<PendingAuthSession>,
+    pub pending_auth_cancel: Option<LoopbackCancelHandle>,
     pub consumed_auth_states: ConsumedStateRegistry,
     pub last_verified_auth: Option<VerifiedAuthCode>,
 
@@ -435,6 +439,7 @@ impl AppState {
             signin_waiting_origin: None,
             signin_error: None,
             pending_auth: None,
+            pending_auth_cancel: None,
             consumed_auth_states: ConsumedStateRegistry::new(),
             last_verified_auth: None,
             last_deep_link: None,
@@ -593,6 +598,15 @@ impl AppState {
         );
     }
 
+    fn webview_storage_root(&self) -> PathBuf {
+        if let Some(store) = &self.registry_store
+            && let Some(parent) = store.registry_path.parent()
+        {
+            return parent.join("webview-partitions");
+        }
+        std::env::temp_dir().join("open-artifacts-webview-partitions")
+    }
+
     pub fn sync_active_webview(&mut self, window_key: Option<&str>) {
         let Some(inst) = self.window_instance(window_key).cloned() else {
             return;
@@ -602,12 +616,40 @@ impl AppState {
             .get(&inst.instance_id)
             .map(|tm| tm.active_tab().url.clone())
             .unwrap_or_else(|| format!("{}/", inst.origin));
-        if Self::is_secondary_window(window_key) {
-            self.secondary_webview
-                .bind_tab(&inst.origin, &active_url, self.allow_dev_http);
+        let storage_root = self.webview_storage_root();
+        let allow_dev_http = self.allow_dev_http;
+        let attach_cfg =
+            PartitionStorageSpec::for_instance(&storage_root, &inst.origin, allow_dev_http)
+                .ok()
+                .and_then(|storage| {
+                    WebViewAttachConfig::validated(storage, &active_url, allow_dev_http).ok()
+                });
+
+        let (slot, host) = if Self::is_secondary_window(window_key) {
+            (
+                &mut self.secondary_webview,
+                &mut self.secondary_webview_host,
+            )
         } else {
-            self.webview
-                .bind_tab(&inst.origin, &active_url, self.allow_dev_http);
+            (&mut self.webview, &mut self.webview_host)
+        };
+
+        slot.bind_tab(&inst.origin, &active_url, allow_dev_http);
+
+        if let Some(cfg) = attach_cfg {
+            let current_origin = host
+                .backend()
+                .policy_snapshot()
+                .map(|snap| snap.instance_origin);
+            if current_origin.as_deref() != Some(inst.origin.as_str()) {
+                // Re-attach to the target instance's isolated partition; if live OS attachment
+                // is unavailable yet, detach any stale-origin backend so cookies never cross.
+                if host.attach(slot, &cfg).is_err() {
+                    host.detach(slot);
+                }
+            } else if host.is_attached() {
+                let _ = host.backend_mut().navigate(&active_url);
+            }
         }
     }
 
@@ -662,12 +704,26 @@ impl AppState {
 
     pub fn confirm_sign_out_instance(&mut self, instance_id: &str) -> bool {
         let pending = self.pending_changes_for_instance(instance_id);
+        let target_partition = self
+            .registry
+            .get_by_id(instance_id)
+            .map(|inst| inst.partition(self.allow_dev_http));
         match self
             .registry
             .sign_out_instance(instance_id, pending, now_millis())
         {
             Ok(()) => {
                 let _ = self.credentials.delete_session_token(instance_id);
+                if let Some(partition) = target_partition {
+                    let _ = self
+                        .webview_host
+                        .backend_mut()
+                        .clear_partition_for_origin(&partition);
+                    let _ = self
+                        .secondary_webview_host
+                        .backend_mut()
+                        .clear_partition_for_origin(&partition);
+                }
                 for folder in &mut self.folders {
                     if folder.instance_id == instance_id {
                         folder.paused = true;
@@ -689,21 +745,41 @@ impl AppState {
 
     pub fn confirm_remove_instance(&mut self, instance_id: &str) -> bool {
         let pending = self.pending_changes_for_instance(instance_id);
+        let was_primary_active = self.registry.active_instance_id.as_deref() == Some(instance_id);
+        let was_secondary_active = self.secondary_instance_id.as_deref() == Some(instance_id);
         match self.registry.remove_instance(instance_id, pending) {
             Ok(removed) => {
+                let removed_partition = removed.partition(self.allow_dev_http);
                 let _ = self.credentials.delete_session_token(instance_id);
-                let _ = self.webview_host.backend_mut().clear_partition_data();
+                // Purge strictly the removed instance's isolated partition so removing an
+                // inactive instance never wipes the active workspace's session cookies.
+                let _ = self
+                    .webview_host
+                    .backend_mut()
+                    .clear_partition_for_origin(&removed_partition);
+                let _ = self
+                    .secondary_webview_host
+                    .backend_mut()
+                    .clear_partition_for_origin(&removed_partition);
                 self.tab_managers.remove(instance_id);
                 self.folders.retain(|f| f.instance_id != instance_id);
-                if self.secondary_instance_id.as_deref() == Some(instance_id) {
+                if was_secondary_active {
                     self.secondary_instance_id = self.registry.active_instance_id.clone();
                 }
                 self.instance_dialog = None;
                 self.dialog_error = None;
                 if self.registry.instances.is_empty() {
+                    self.webview_host.detach(&mut self.webview);
+                    self.secondary_webview_host
+                        .detach(&mut self.secondary_webview);
                     self.screen = DesktopScreen::SignIn;
                 } else {
-                    self.sync_active_webview(None);
+                    if was_primary_active {
+                        self.sync_active_webview(None);
+                    }
+                    if was_secondary_active {
+                        self.sync_active_webview(Some(SECONDARY_WINDOW_KEY));
+                    }
                 }
                 self.settings_notice = Some(format!(
                     "Removed {} ({}). Local files and remote content stay intact.",
@@ -999,6 +1075,9 @@ impl AppState {
             now_ms,
             DEFAULT_AUTH_TTL_MS,
         )?;
+        if let Some(prev_cancel) = self.pending_auth_cancel.take() {
+            prev_cancel.cancel();
+        }
         self.signin_error = None;
         self.signin_waiting_origin = Some(handoff.instance_origin.clone());
         self.pending_auth = Some(PendingAuthSession {
@@ -1010,12 +1089,62 @@ impl AppState {
         Ok(handoff)
     }
 
-    /// Cancels an active pending sign-in handoff cleanly.
+    /// Cancels an active pending sign-in handoff cleanly, tearing down any live loopback listener.
     pub fn cancel_pending_signin(&mut self) {
+        if let Some(cancel) = self.pending_auth_cancel.take() {
+            cancel.cancel();
+        }
         self.pending_auth = None;
         self.signin_waiting_origin = None;
         self.signin_error = None;
         self.status_line = "Sign-in cancelled".into();
+    }
+
+    /// Applies an asynchronous `LoopbackOAuthServer` outcome on the UI thread ONLY if the
+    /// completed `handoff_state` still matches the currently active `pending_auth` session.
+    /// Prevents cancelled or superseded loopback servers from clobbering newer sign-in state.
+    pub fn apply_loopback_auth_outcome(
+        &mut self,
+        handoff_state: &str,
+        outcome: Result<VerifiedAuthCode, AuthError>,
+    ) -> bool {
+        let is_current = self
+            .pending_auth
+            .as_ref()
+            .is_some_and(|pending| pending.handoff.state == handoff_state);
+        if !is_current {
+            self.consumed_auth_states.mark_consumed(handoff_state);
+            return false;
+        }
+        self.pending_auth_cancel = None;
+        match outcome {
+            Ok(verified) => {
+                self.consumed_auth_states.mark_consumed(handoff_state);
+                self.pending_auth = None;
+                self.signin_waiting_origin = None;
+                self.signin_error = None;
+                self.last_verified_auth = Some(verified.clone());
+                self.status_line =
+                    format!("Verified browser sign-in for {}", verified.instance_origin);
+                true
+            }
+            Err(err) => {
+                if !matches!(
+                    err,
+                    AuthError::InvalidCallback
+                        | AuthError::StateMismatch
+                        | AuthError::OriginMismatch { .. }
+                ) {
+                    self.consumed_auth_states.mark_consumed(handoff_state);
+                }
+                self.pending_auth = None;
+                self.signin_waiting_origin = None;
+                if !matches!(err, AuthError::Cancelled) {
+                    self.signin_error = Some(err.user_message().into());
+                }
+                false
+            }
+        }
     }
 
     /// Validates an inbound `open-artifacts://auth/callback?...` deep link strictly against
@@ -1040,6 +1169,9 @@ impl AppState {
         );
         match res {
             Ok(verified) => {
+                if let Some(cancel) = self.pending_auth_cancel.take() {
+                    cancel.cancel();
+                }
                 self.pending_auth = None;
                 self.signin_waiting_origin = None;
                 self.signin_error = None;
@@ -1048,13 +1180,21 @@ impl AppState {
                     format!("Verified browser sign-in for {}", verified.instance_origin);
                 Ok(verified)
             }
-            Err(err @ (AuthError::StateMismatch | AuthError::OriginMismatch { .. })) => {
-                // Keep the pending session intact so a forged/cross-origin link cannot DoS
-                // or hijack an active sign-in.
+            Err(
+                err @ (AuthError::InvalidCallback
+                | AuthError::StateMismatch
+                | AuthError::OriginMismatch { .. }),
+            ) => {
+                // Keep the pending session intact: `InvalidCallback`, `StateMismatch`, and
+                // `OriginMismatch` all fire before state is verified/consumed, so forged or
+                // mismatched deep links MUST NOT DoS or hijack an active sign-in.
                 self.signin_error = Some(err.user_message().into());
                 Err(err)
             }
             Err(err) => {
+                if let Some(cancel) = self.pending_auth_cancel.take() {
+                    cancel.cancel();
+                }
                 self.pending_auth = None;
                 self.signin_waiting_origin = None;
                 self.signin_error = Some(err.user_message().into());
@@ -1112,14 +1252,26 @@ impl AppState {
             added.instance_id
         };
 
-        if let Some(cookie) = &exchange.web_session_cookie {
-            let _ = self.webview_host.backend_mut().set_session_cookie(cookie);
+        if let Some(cancel) = self.pending_auth_cancel.take() {
+            cancel.cancel();
         }
         self.pending_auth = None;
         self.signin_waiting_origin = None;
         self.signin_error = None;
         self.screen = DesktopScreen::Workspace;
+        // Switch and bind the active webview to the signed-in instance's isolated partition
+        // BEFORE setting any session cookie, and verify the attached origin matches strictly.
         self.sync_active_webview(None);
+        if let Some(cookie) = &exchange.web_session_cookie {
+            let attached_origin = self
+                .webview_host
+                .backend()
+                .policy_snapshot()
+                .map(|snap| snap.instance_origin);
+            if attached_origin.as_deref() == Some(exchange.instance_origin.as_str()) {
+                let _ = self.webview_host.backend_mut().set_session_cookie(cookie);
+            }
+        }
         self.persist_registry();
         self.status_line = format!("Signed in to {}", exchange.instance_origin);
         Ok(instance_id)

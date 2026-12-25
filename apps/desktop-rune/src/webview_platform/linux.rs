@@ -10,6 +10,7 @@
 //!   (`WebKitNetworkSession` / `WebKitWebsiteDataManager`) and enforces top-frame-only script
 //!   message injection (`WEBKIT_USER_CONTENT_INJECT_TOP_FRAME`).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
@@ -62,7 +63,8 @@ pub struct LinuxWebKitAdapter {
     attached_view_id: Option<u64>,
     live_surface_bound: bool,
     visible: bool,
-    staged_cookies: Vec<DesktopWebSessionCookie>,
+    staged_cookies_by_partition: BTreeMap<String, Vec<DesktopWebSessionCookie>>,
+    cleared_partitions: Vec<String>,
     find_state: FindInPageResult,
 }
 
@@ -81,7 +83,8 @@ impl LinuxWebKitAdapter {
             attached_view_id: None,
             live_surface_bound: false,
             visible: false,
-            staged_cookies: Vec::new(),
+            staged_cookies_by_partition: BTreeMap::new(),
+            cleared_partitions: Vec::new(),
             find_state: FindInPageResult::default(),
         }
     }
@@ -91,7 +94,16 @@ impl LinuxWebKitAdapter {
     }
 
     pub fn staged_cookies(&self) -> &[DesktopWebSessionCookie] {
-        &self.staged_cookies
+        let Some(partition) = self.plan.as_ref().map(|p| p.partition_id.as_str()) else {
+            return &[];
+        };
+        self.staged_cookies_by_partition
+            .get(partition)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn cleared_partitions(&self) -> &[String] {
+        &self.cleared_partitions
     }
 
     /// Inspects Rune's `NativeView` window + display handle to determine X11 vs Wayland hosting.
@@ -139,7 +151,7 @@ impl LinuxWebKitAdapter {
             partition_id: config.storage.partition_id.clone(),
             inject_top_frame_only: true,
             script_message_channel: BRIDGE_CHANNEL_NAME.to_owned(),
-            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME),
+            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME)?,
             deny_permissions_by_default: true,
         };
         self.active_driver = driver;
@@ -189,6 +201,8 @@ impl NativeWebViewBackend for LinuxWebKitAdapter {
     fn detach(&mut self, _slot: &NativeView) {
         self.attached_view_id = None;
         self.live_surface_bound = false;
+        self.policy = None;
+        self.plan = None;
         self.visible = false;
     }
 
@@ -271,15 +285,43 @@ impl NativeWebViewBackend for LinuxWebKitAdapter {
         let Some(policy) = self.policy.as_ref() else {
             return Err(WebViewPlatformError::NotAttached);
         };
+        let Some(partition_id) = self.plan.as_ref().map(|p| p.partition_id.clone()) else {
+            return Err(WebViewPlatformError::NotAttached);
+        };
         policy.validate_session_cookie(cookie)?;
-        self.staged_cookies.retain(|c| c.name != cookie.name);
-        self.staged_cookies.push(cookie.clone());
+        let jar = self
+            .staged_cookies_by_partition
+            .entry(partition_id)
+            .or_default();
+        jar.retain(|c| c.name != cookie.name);
+        jar.push(cookie.clone());
         Ok(())
     }
 
     fn clear_partition_data(&mut self) -> Result<(), WebViewPlatformError> {
-        self.staged_cookies.clear();
+        if let Some(partition_id) = self.plan.as_ref().map(|p| p.partition_id.clone()) {
+            return self.clear_partition_for_origin(&partition_id);
+        }
         Ok(())
+    }
+
+    fn clear_partition_for_origin(
+        &mut self,
+        partition_id: &str,
+    ) -> Result<(), WebViewPlatformError> {
+        self.staged_cookies_by_partition.remove(partition_id);
+        self.cleared_partitions.push(partition_id.to_owned());
+        Ok(())
+    }
+
+    fn active_partition(&self) -> Option<&str> {
+        self.plan.as_ref().map(|p| p.partition_id.as_str())
+    }
+
+    fn session_cookies(&self, partition_id: &str) -> &[DesktopWebSessionCookie] {
+        self.staged_cookies_by_partition
+            .get(partition_id)
+            .map_or(&[], Vec::as_slice)
     }
 
     fn find_in_page(&mut self, query: &str, _forward: bool) -> FindInPageResult {

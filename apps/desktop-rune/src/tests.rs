@@ -1867,10 +1867,23 @@ fn platform_webview_adapters_enforce_policy_handles_and_coordinator() {
         Err(WebViewPlatformError::CrossOriginInitialUrl { .. })
     ));
 
-    // Bootstrap JS strictly checks `window!==window.top` so subframes never see the bridge.
-    let js = workspace_bridge_bootstrap_js("oaDesktopBridge");
+    // Bootstrap JS strictly checks `window!==window.top` so subframes never see the bridge,
+    // and validates `channel_name` strictly to `[A-Za-z0-9_]+`.
+    let js = workspace_bridge_bootstrap_js("oaDesktopBridge").unwrap();
     assert!(js.contains("window!==window.top"));
     assert!(js.contains("__oaDesktopBridge"));
+    assert!(matches!(
+        workspace_bridge_bootstrap_js(""),
+        Err(WebViewPlatformError::InvalidBridgeChannel(_))
+    ));
+    assert!(matches!(
+        workspace_bridge_bootstrap_js("oa'];alert(1);//"),
+        Err(WebViewPlatformError::InvalidBridgeChannel(_))
+    ));
+    assert!(matches!(
+        workspace_bridge_bootstrap_js("oa-dash"),
+        Err(WebViewPlatformError::InvalidBridgeChannel(_))
+    ));
 
     // Headless backend + WebViewHostCoordinator full lifecycle.
     let mut slot = EmbeddedWebViewSlot::new("https://hq.open-artifacts.app", false);
@@ -2200,7 +2213,11 @@ fn updater_electron_yaml_feed_mock_server_verifies_sha256_and_transitions_state(
     };
     assert_eq!(staged.version, "0.660.0");
     assert_eq!(staged.sha256_hex, payload_sha256);
-    assert_eq!(staged.bytes, payload_bytes);
+    assert_eq!(staged.bytes.as_slice(), payload_bytes.as_slice());
+    assert!(
+        std::sync::Arc::ptr_eq(&staged.bytes, &ctrl.staged_update().unwrap().bytes),
+        "staged update payload should share Arc buffer without duplicating Vec<u8>"
+    );
     assert_eq!(
         ctrl.banner_state(),
         UpdateBannerState::Ready {
@@ -2273,4 +2290,492 @@ fn manage_dialog_hides_storage_partition_and_signin_has_no_jargon() {
     assert!(!signin_tree.contains("PKCE"));
     assert!(!signin_tree.contains("S256"));
     assert!(!signin_tree.contains('—'));
+}
+
+// ---------------------------------------------------------------------------
+// 12. Phase 2 R2 Security Review Regression Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn security_r2_windows_pipe_fails_closed_without_secret_and_bounds_pipe_secret_read() {
+    use std::io::Cursor;
+
+    use crate::bus_bridge::{
+        exchange_bus_status_over_stream, is_windows_named_pipe_path, parse_bus_status_reply,
+        parse_bus_status_reply_verified, read_pipe_secret, windows_daemon_pipe_path,
+    };
+
+    let pipe = Path::new(r"\\.\pipe\oa-bus-0123456789abcdef01234567");
+    assert!(is_windows_named_pipe_path(pipe));
+
+    struct CountingDuplex {
+        writes: usize,
+        reply: Cursor<Vec<u8>>,
+    }
+    impl std::io::Read for CountingDuplex {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reply.read(buf)
+        }
+    }
+    impl std::io::Write for CountingDuplex {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.writes += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Passing `pipe_secret = None` for `\\.\pipe\*` MUST fail closed before touching the stream.
+    let valid_status =
+        "{\"v\":1,\"id\":\"status\",\"type\":\"status\",\"pid\":9,\"hub\":\"connected\"}\n";
+    let mut duplex = CountingDuplex {
+        writes: 0,
+        reply: Cursor::new(valid_status.as_bytes().to_vec()),
+    };
+    let res = exchange_bus_status_over_stream(&mut duplex, pipe, None, None);
+    assert!(!res.reachable);
+    assert_eq!(duplex.writes, 0, "must fail closed before writing to pipe");
+    assert!(res.error.as_deref().unwrap().contains("pipe-secret"));
+
+    // Parsing a status reply for `\\.\pipe\*` without secret/nonce MUST also fail closed.
+    let parsed_no_secret = parse_bus_status_reply(valid_status, pipe);
+    assert!(!parsed_no_secret.reachable);
+    let parsed_missing_nonce = parse_bus_status_reply_verified(
+        valid_status,
+        pipe,
+        None,
+        Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+    );
+    assert!(!parsed_missing_nonce.reachable);
+
+    // Bounded pipe-secret read rejects oversized files & symlinks, and canonicalizes home dir.
+    let dir = std::env::temp_dir().join(format!("oa-rune-pipe-r2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let real_home = dir.join("real-home");
+    std::fs::create_dir_all(&real_home).unwrap();
+
+    // Oversized file (> 256 bytes) is rejected cleanly.
+    std::fs::write(real_home.join("pipe-secret"), "a".repeat(1024)).unwrap();
+    assert!(read_pipe_secret(&real_home).is_err());
+
+    let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    std::fs::write(real_home.join("pipe-secret"), format!("{secret}\n")).unwrap();
+    assert_eq!(
+        read_pipe_secret(&real_home).unwrap().as_deref(),
+        Some(secret)
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let linked_home = dir.join("linked-home");
+        symlink(&real_home, &linked_home).unwrap();
+        assert_eq!(
+            windows_daemon_pipe_path(&linked_home.to_string_lossy(), secret),
+            windows_daemon_pipe_path(&real_home.to_string_lossy(), secret),
+            "canonicalHome normalization must resolve symlinked bus_home identically"
+        );
+
+        let symlink_secret_home = dir.join("sym-secret-home");
+        std::fs::create_dir_all(&symlink_secret_home).unwrap();
+        symlink(
+            real_home.join("pipe-secret"),
+            symlink_secret_home.join("pipe-secret"),
+        )
+        .unwrap();
+        assert!(read_pipe_secret(&symlink_secret_home).is_err());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn security_r2_forged_deep_link_preserves_pending_auth_and_cancel_stops_loopback() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use crate::auth::{
+        AuthError, ConsumedStateRegistry, LoopbackOAuthServer, PendingAuthSession,
+        parse_desktop_web_session_cookie,
+    };
+
+    // Start a real loopback sign-in server and bind it into AppState.
+    let consumed = Arc::new(Mutex::new(ConsumedStateRegistry::new()));
+    let server =
+        LoopbackOAuthServer::start("https://hq.open-artifacts.app", false, 300_000, consumed)
+            .unwrap();
+    let addr = server.local_addr();
+    let first_state = server.state().to_owned();
+
+    let mut app = AppState::default_demo();
+    app.pending_auth_cancel = Some(server.cancel_handle());
+    app.signin_waiting_origin = Some("https://hq.open-artifacts.app".into());
+    app.pending_auth = Some(PendingAuthSession {
+        handoff: server.handoff.clone(),
+        target_instance_id: None,
+        allow_dev_http: false,
+    });
+
+    // 1. Forged deep link arriving while loopback sign-in is pending triggers InvalidCallback
+    //    before state verification and MUST leave `pending_auth` and `signin_waiting_origin` intact!
+    let forged = "open-artifacts://auth/callback?code=evil_999&state=forged_state";
+    let err = app
+        .complete_auth_deep_link(forged, server.handoff.expires_at - 1)
+        .unwrap_err();
+    assert_eq!(err, AuthError::InvalidCallback);
+    assert!(
+        app.pending_auth.is_some(),
+        "forged deep link must NOT clear pending_auth"
+    );
+    assert_eq!(
+        app.signin_waiting_origin.as_deref(),
+        Some("https://hq.open-artifacts.app")
+    );
+    assert!(app.pending_auth_cancel.is_some());
+
+    // 2. Oversized header line (> 8 KiB) sent to loopback server returns 431 cleanly
+    //    without OOM and leaves the listener alive!
+    {
+        let mut conn = TcpStream::connect(addr).unwrap();
+        let huge_header = format!(
+            "GET /auth/callback?code=c&state=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Huge: {}\r\n\r\n",
+            "A".repeat(12_000)
+        );
+        let _ = conn.write_all(huge_header.as_bytes());
+        let mut resp = String::new();
+        let _ = conn.read_to_string(&mut resp);
+        assert!(
+            resp.starts_with("HTTP/1.1 431"),
+            "expected 431, got: {resp}"
+        );
+    }
+
+    // 3. `cancel_pending_signin()` wakes and stops the live loopback server immediately (0 sleeps).
+    let wait_thread = std::thread::spawn(move || server.wait_for_callback(Duration::from_secs(10)));
+    app.cancel_pending_signin();
+    assert!(app.pending_auth.is_none());
+    let wait_res = wait_thread.join().unwrap();
+    assert_eq!(wait_res, Err(AuthError::Cancelled));
+
+    // 4. Starting a second sign-in attempt: stale outcome from `first_state` MUST NOT clobber it!
+    let second = app
+        .start_signin_handoff(
+            "https://artifacts.leourbina.com",
+            "open-artifacts://auth/callback",
+            None,
+            1_000,
+        )
+        .unwrap();
+    assert!(!app.apply_loopback_auth_outcome(&first_state, Err(AuthError::Timeout)));
+    assert_eq!(
+        app.pending_auth.as_ref().map(|p| p.handoff.state.as_str()),
+        Some(second.state.as_str()),
+        "stale loopback completion must not clobber active pending_auth"
+    );
+    assert_eq!(
+        app.signin_waiting_origin.as_deref(),
+        Some("https://artifacts.leourbina.com")
+    );
+    assert!(app.signin_error.is_none());
+
+    // 5. Malformed prior `Set-Cookie` header without `=` must NOT abort parsing `__Host-oa_session`.
+    let parsed = parse_desktop_web_session_cookie(
+        &[
+            "malformed-cookie-no-equals".into(),
+            "unrelated=abc; Path=/".into(),
+            "__Host-oa_session=tok_valid_77; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600"
+                .into(),
+        ],
+        "https://hq.open-artifacts.app",
+        false,
+    )
+    .expect("valid __Host-oa_session after malformed header must still parse");
+    assert_eq!(parsed.name, "__Host-oa_session");
+    assert_eq!(parsed.value, "tok_valid_77");
+}
+
+#[test]
+fn security_r2_updater_enforces_payload_size_limit_before_download() {
+    use std::io::{Cursor, Read, Write};
+    use std::net::TcpListener;
+
+    use rune_base64::STANDARD;
+    use rune_update::model::{
+        Checksum, InstallKind, LinuxPkgKind, TargetArch, TargetOs, TargetPlatform,
+    };
+    use sha2::{Digest, Sha512};
+
+    use crate::state::UpdateBannerState;
+    use crate::updater::{DesktopUpdateController, UpdaterError, read_verified_payload_with_limit};
+
+    // Direct helper rejects expected_size > max_bytes without touching the stream.
+    let data = vec![0x42u8; 64];
+    let cs = Checksum::from_hex_sha256(&crate::updater::sha256_hex(&data)).unwrap();
+    let direct_err =
+        read_verified_payload_with_limit(Cursor::new(data.clone()), 64, 32, cs, |_, _| {})
+            .unwrap_err();
+    assert!(matches!(
+        direct_err,
+        UpdaterError::PayloadTooLarge { size: 64, max: 32 }
+    ));
+
+    // Controller rejects oversized manifest payload BEFORE requesting the asset URL.
+    let sha512_b64 = STANDARD.encode(Sha512::digest(&data));
+    let manifest_yaml = [
+        "version: 0.661.0".to_owned(),
+        "files:".to_owned(),
+        "  - url: Open-Artifacts-0.661.0-linux-x86_64.AppImage".to_owned(),
+        format!("    sha512: {sha512_b64}"),
+        "    size: 64".to_owned(),
+        "releaseDate: '2026-12-25T12:00:00.000Z'".to_owned(),
+        String::new(),
+    ]
+    .join("\n");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_yaml = manifest_yaml.clone();
+    let server_thread = std::thread::spawn(move || {
+        // Expect ONLY the manifest request; asset download must NEVER be requested.
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let n = conn.read(&mut buf).unwrap_or(0);
+        let req = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            req.starts_with("GET /latest-linux.yml "),
+            "unexpected: {req}"
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/yaml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{server_yaml}",
+            server_yaml.len()
+        );
+        let _ = conn.write_all(resp.as_bytes());
+    });
+
+    let linux_x64 = TargetPlatform {
+        os: TargetOs::Linux,
+        arch: TargetArch::X86_64,
+        install: InstallKind::Linux(LinuxPkgKind::AppImage),
+    };
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+    let mut ctrl = DesktopUpdateController::new("0.655.0", &base_url, linux_x64, true)
+        .with_max_payload_bytes(32);
+    let err = ctrl.check_and_stage_default(None).unwrap_err();
+    assert!(matches!(
+        err,
+        UpdaterError::PayloadTooLarge { size: 64, max: 32 }
+    ));
+    assert!(matches!(
+        ctrl.banner_state(),
+        UpdateBannerState::Error { .. }
+    ));
+    assert!(ctrl.staged_update().is_none());
+
+    server_thread.join().unwrap();
+}
+
+#[test]
+fn security_r2_cross_instance_webview_partition_and_cookie_isolation() {
+    use crate::auth::{CookieSameSite, DesktopWebSessionCookie, TokenExchangeResult};
+    use crate::credentials::SessionSecret;
+    use crate::webview_platform::WebViewHostCoordinator;
+    use crate::webview_platform::headless::HeadlessWebViewBackend;
+
+    let mut state = AppState::default_demo();
+    state.webview_host = WebViewHostCoordinator::new(Box::new(HeadlessWebViewBackend::new()));
+    state.secondary_webview_host =
+        WebViewHostCoordinator::new(Box::new(HeadlessWebViewBackend::new()));
+    // Clear demo folder pending changes so both instances can be signed out / removed in test.
+    for folder in &mut state.folders {
+        folder.pending_changes = 0;
+    }
+    for tm in state.tab_managers.values_mut() {
+        let dirty_ids: Vec<String> = tm.snapshot().dirty_tab_ids;
+        for id in dirty_ids {
+            tm.mark_tab_dirty(&id, false);
+        }
+    }
+
+    let hq_id = state.registry.instances[0].instance_id.clone();
+    let hq_partition = state.registry.instances[0].partition(false);
+    let personal_id = state.registry.instances[1].instance_id.clone();
+    let personal_partition = state.registry.instances[1].partition(false);
+    assert_ne!(hq_partition, personal_partition);
+
+    // Sign in to HQ -> sets cookie strictly in HQ's partition.
+    let hq_cookie = DesktopWebSessionCookie {
+        name: "__Host-oa_session".into(),
+        value: "hq_cookie_secret".into(),
+        path: "/".into(),
+        http_only: true,
+        secure: true,
+        same_site: CookieSameSite::Lax,
+        max_age_seconds: Some(3600),
+    };
+    state
+        .finish_signin_exchange(TokenExchangeResult {
+            instance_origin: "https://hq.open-artifacts.app".into(),
+            session_token: SessionSecret::new("tok_hq").unwrap(),
+            token_id: None,
+            web_session_cookie: Some(hq_cookie),
+        })
+        .unwrap();
+    assert_eq!(
+        state.webview_host.backend().active_partition(),
+        Some(hq_partition.as_str())
+    );
+    assert_eq!(
+        state
+            .webview_host
+            .backend()
+            .session_cookies(&hq_partition)
+            .len(),
+        1
+    );
+
+    // Sign in to Personal -> `sync_active_webview(None)` switches partition BEFORE setting cookie!
+    let personal_cookie = DesktopWebSessionCookie {
+        name: "__Host-oa_session".into(),
+        value: "personal_cookie_secret".into(),
+        path: "/".into(),
+        http_only: true,
+        secure: true,
+        same_site: CookieSameSite::Lax,
+        max_age_seconds: Some(3600),
+    };
+    state
+        .finish_signin_exchange(TokenExchangeResult {
+            instance_origin: "https://artifacts.leourbina.com".into(),
+            session_token: SessionSecret::new("tok_personal").unwrap(),
+            token_id: None,
+            web_session_cookie: Some(personal_cookie),
+        })
+        .unwrap();
+    assert_eq!(
+        state.webview_host.backend().active_partition(),
+        Some(personal_partition.as_str())
+    );
+    assert_eq!(
+        state.webview_host.backend().session_cookies(&hq_partition)[0].value,
+        "hq_cookie_secret",
+        "signing into Personal must NEVER overwrite HQ's partition cookie"
+    );
+    assert_eq!(
+        state
+            .webview_host
+            .backend()
+            .session_cookies(&personal_partition)[0]
+            .value,
+        "personal_cookie_secret"
+    );
+
+    // Switch back to HQ, then remove INACTIVE Personal instance: HQ's partition MUST stay intact!
+    state.switch_instance(&hq_id);
+    assert_eq!(
+        state.webview_host.backend().active_partition(),
+        Some(hq_partition.as_str())
+    );
+    assert!(state.confirm_remove_instance(&personal_id));
+    assert_eq!(
+        state.webview_host.backend().active_partition(),
+        Some(hq_partition.as_str())
+    );
+    assert!(
+        state
+            .webview_host
+            .backend()
+            .session_cookies(&personal_partition)
+            .is_empty(),
+        "removed instance partition cookies must be purged"
+    );
+    assert_eq!(
+        state
+            .webview_host
+            .backend()
+            .session_cookies(&hq_partition)
+            .len(),
+        1,
+        "removing inactive instance must NOT wipe active workspace partition cookies"
+    );
+
+    // Signing out HQ MUST clear HQ's webview cookies AND delete its keychain token.
+    assert!(state.confirm_sign_out_instance(&hq_id));
+    assert!(
+        state
+            .webview_host
+            .backend()
+            .session_cookies(&hq_partition)
+            .is_empty(),
+        "sign-out must purge webview cookies for signed-out instance"
+    );
+    assert!(
+        state
+            .credentials
+            .read_session_token(&hq_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn security_r2_sidecar_stderr_bounds_oversized_line_without_oom() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use crate::bus_bridge::{
+        LiveSidecarSupervisor, SidecarKind, SidecarLaunchConfig, SupervisorEvent,
+    };
+
+    let dir = std::env::temp_dir().join(format!("oa-rune-stderr-r2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bus_home = dir.join("bus-home");
+    let resources_dir = dir.join("resources");
+    std::fs::create_dir_all(&bus_home).unwrap();
+    std::fs::create_dir_all(resources_dir.join("runtime")).unwrap();
+
+    // Emit a >24 KiB line without newlines followed by a normal marker line.
+    let script = resources_dir.join("runtime").join("huge-stderr.sh");
+    std::fs::write(
+        &script,
+        "head -c 24576 /dev/zero | tr '\\0' 'X' >&2\nprintf '\\nafter-huge\\n' >&2\nread _eof || true\n",
+    )
+    .unwrap();
+
+    let mut cfg = SidecarLaunchConfig::new(
+        SidecarKind::OaBus,
+        PathBuf::from("/bin/sh"),
+        resources_dir.clone(),
+        "runtime/huge-stderr.sh",
+        bus_home.clone(),
+    );
+    cfg.parent_env.insert("PATH".into(), "/usr/bin:/bin".into());
+
+    let (tx, rx) = mpsc::channel();
+    let sup = LiveSidecarSupervisor::start(cfg, move |ev| {
+        let _ = tx.send(ev);
+    })
+    .unwrap();
+
+    let mut saw_oversized_marker = false;
+    let mut saw_after = false;
+    while !(saw_oversized_marker && saw_after) {
+        match rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+            SupervisorEvent::StderrLine { line, .. }
+                if line == "[oversized diagnostic omitted]" =>
+            {
+                saw_oversized_marker = true;
+            }
+            SupervisorEvent::StderrLine { line, .. } if line == "after-huge" => {
+                saw_after = true;
+            }
+            _ => {}
+        }
+    }
+    sup.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }
