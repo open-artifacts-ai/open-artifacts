@@ -148,6 +148,13 @@ async function measureHeaderFaces(
       const owner = extents(ownerEl);
       const btn = extents(btnEl);
       const face = extents(faceEl);
+      const plusBtnEl = document.querySelector(".vp-group > button.vp-plus");
+      const plusFaceEl = plusBtnEl?.querySelector(":scope > .vp-plus-face");
+      if (!plusBtnEl || !plusFaceEl) {
+        throw new Error("Missing expected +N overflow pill elements");
+      }
+      const plusBtn = extents(plusBtnEl);
+      const plusFace = extents(plusFaceEl);
       const allFaces = Array.from(
         document.querySelectorAll<HTMLElement>(
           ".vp-group > button > :is(.vp-face, [data-avatar='agent'])",
@@ -163,6 +170,8 @@ async function measureHeaderFaces(
         owner,
         btn,
         face,
+        plusBtn,
+        plusFace,
         allFaces,
         ringTopClearance: outerTop - barRect.top,
         ringBottomClearance: innerBottom - outerBottom,
@@ -218,6 +227,15 @@ for (const mode of ["self-hosted", "hosted"] as const) {
           // Existing 28px presence button hit area is preserved.
           expect(m.btn.w).toBe(28);
           expect(m.btn.h).toBe(28);
+
+          // +N overflow pill matches the 24px face height and centerline
+          // while preserving its 28px hit area.
+          expect(m.plusBtn.h).toBe(28);
+          expect(m.plusBtn.w).toBeGreaterThanOrEqual(28);
+          expect(m.plusFace.h).toBe(24);
+          expect(
+            Math.abs(m.plusFace.centerY - m.owner.centerY),
+          ).toBeLessThanOrEqual(0.5);
 
           // Editing ring sits on the face (2px max spread -> 28px outer),
           // not on the button, clearing the 36px row divider by 3.5px.

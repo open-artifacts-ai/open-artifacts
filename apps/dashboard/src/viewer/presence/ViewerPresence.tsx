@@ -135,7 +135,9 @@ function FaceGroup({ viewers, total, ...scope }: ViewerRoster & Scope) {
           aria-expanded={expanded("more")}
           {...popup.trigger(roster)}
         >
-          +{extra}
+          <span className="vp-plus-face" aria-hidden="true">
+            +{extra}
+          </span>
         </button>
       )}
       {popup.render(
