@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.650.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.0...v0.650.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** drop unused bus_send_keys table ([#5795](https://github.com/open-artifacts-ai/open-artifacts/issues/5795)) ([#5843](https://github.com/open-artifacts-ai/open-artifacts/issues/5843)) ([7f8cfcc](https://github.com/open-artifacts-ai/open-artifacts/commit/7f8cfccbdba2034cfd36a03455b04be3137f5b7e))
+
 ## [0.650.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.649.0...v0.650.0) (2026-12-25)
 
 
