@@ -1,7 +1,17 @@
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChromeDesktopApi } from "../../src/preload/chrome-bridge.ts";
-import { useSettingsPortal } from "../../src/renderer/components/SettingsView.tsx";
+import {
+  SettingsView,
+  useSettingsPortal,
+} from "../../src/renderer/components/SettingsView.tsx";
 import { DesktopApp } from "../../src/renderer/DesktopApp.tsx";
 
 // Every OS x Appearance pair. Main resolves "system" against the OS and pushes
@@ -170,5 +180,143 @@ describe("native Settings panel document (#5703)", () => {
       ".dev{color:red}",
       "app://desktop/assets/b.css",
     ]);
+  });
+});
+
+describe("Desktop Settings Appearance picker (#4657)", () => {
+  function settingsBridge(
+    settingsImpl: NonNullable<ChromeDesktopApi["app"]["settings"]>,
+  ) {
+    return {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn: vi.fn(),
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({ signedIn: true }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+        settings: settingsImpl,
+      },
+    } as unknown as ChromeDesktopApi;
+  }
+
+  function renderStartup(
+    settingsImpl: NonNullable<ChromeDesktopApi["app"]["settings"]>,
+    themePreference?: "system" | "light" | "dark",
+  ) {
+    return render(
+      <SettingsView
+        os="mac"
+        theme="light"
+        themePreference={themePreference}
+        origin="https://acme.open-artifacts.app"
+        offline={false}
+        section="startup"
+        select={vi.fn()}
+        apps={null}
+        onHelper={vi.fn()}
+        localSync={true}
+        folders={[]}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onPickFolder={vi.fn()}
+        bridge={settingsBridge(settingsImpl)}
+        switching={false}
+        waiting={false}
+        onSwitch={vi.fn()}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onExit={vi.fn()}
+        onSignOut={vi.fn()}
+      />,
+    );
+  }
+
+  it("renders System / Light / Dark radio group, saves choices, and supports arrow keys", async () => {
+    let saved: "system" | "light" | "dark" = "system";
+    const settings = vi.fn(async (action: string) => {
+      if (action === "theme-dark") saved = "dark";
+      if (action === "theme-light") saved = "light";
+      if (action === "theme-system") saved = "system";
+      return {
+        version: "1.0.0",
+        system: "macOS arm64",
+        tray: true,
+        login: true,
+        themePreference: saved,
+        bin: "/usr/local/bin",
+        packaged: true,
+      };
+    });
+
+    renderStartup(settings as NonNullable<ChromeDesktopApi["app"]["settings"]>);
+
+    const group = await screen.findByRole("radiogroup", { name: "Appearance" });
+    const systemBtn = screen.getByRole("radio", { name: "System" });
+    const lightBtn = screen.getByRole("radio", { name: "Light" });
+    const darkBtn = screen.getByRole("radio", { name: "Dark" });
+
+    expect(systemBtn).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText("Follows your system. Only on this computer."),
+    ).toBeTruthy();
+
+    fireEvent.click(darkBtn);
+    await waitFor(() => expect(settings).toHaveBeenCalledWith("theme-dark"));
+    expect(darkBtn).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText("Overrides your system. Only on this computer."),
+    ).toBeTruthy();
+
+    // Keyboard navigation: Home returns to System, ArrowRight moves to Light.
+    fireEvent.keyDown(group, { key: "Home" });
+    await waitFor(() => expect(settings).toHaveBeenCalledWith("theme-system"));
+    expect(systemBtn).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    await waitFor(() => expect(settings).toHaveBeenCalledWith("theme-light"));
+    expect(lightBtn).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("rolls back on save failure and retries cleanly (#4657)", async () => {
+    let failOnce = true;
+    const settings = vi.fn(async (action: string) => {
+      if (action === "theme-dark" && failOnce) {
+        failOnce = false;
+        throw new Error("Unable to complete desktop settings action");
+      }
+      return {
+        version: "1.0.0",
+        system: "macOS arm64",
+        tray: true,
+        login: true,
+        themePreference: action === "theme-dark" ? "dark" : "system",
+        bin: "/usr/local/bin",
+        packaged: true,
+      };
+    });
+
+    renderStartup(settings as NonNullable<ChromeDesktopApi["app"]["settings"]>);
+    await waitFor(() => expect(settings).toHaveBeenCalledWith("read"));
+
+    const systemBtn = screen.getByRole("radio", { name: "System" });
+    const darkBtn = screen.getByRole("radio", { name: "Dark" });
+
+    fireEvent.click(darkBtn);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "Couldn’t save appearance. Your last choice is still active.",
+    );
+    expect(systemBtn).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(darkBtn).toHaveAttribute("aria-checked", "true"),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

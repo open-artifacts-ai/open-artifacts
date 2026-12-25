@@ -263,3 +263,69 @@ body.settings-slot .dsetup .sections button {
   border-color: var(--oa-border-strong);
   background: var(--oa-surface-2);
 }
+
+/* #4657 Desktop P43 Appearance picker (DoR ptkRGfquFipTixGP). */
+.dsetup .nativePick {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  background: var(--oa-sunken);
+  border: 1px solid var(--oa-divider);
+  border-radius: 9px;
+  flex: none;
+}
+.dsetup .nativePick button {
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  font: 500 13px / 1 var(--oa-font-sans);
+  min-height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--oa-text-2);
+  white-space: nowrap;
+}
+.dsetup .nativePick button[aria-checked="true"] {
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  font-weight: 600;
+}
+.dsetup .nativePick button:hover:not(:disabled):not([aria-checked="true"]) {
+  color: var(--oa-text);
+}
+.dsetup .nativePick svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.dsetup .warnA {
+  color: var(--oa-danger);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  width: 100%;
+  flex: none;
+}
+.dsetup .warnA button {
+  border: 0;
+  background: transparent;
+  color: var(--oa-accent-fg);
+  font: 600 13px / 1 var(--oa-font-sans);
+  padding: 5px;
+}
+@media (max-width: 640px) {
+  .dsetup .nativePick {
+    width: 100%;
+  }
+  .dsetup .nativePick button {
+    padding: 0 4px;
+    min-height: 36px;
+  }
+}

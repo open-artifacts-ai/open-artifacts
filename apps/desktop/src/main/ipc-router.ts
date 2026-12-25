@@ -68,7 +68,10 @@ export type SettingsAction =
   | "members"
   | "desktop"
   | "dismiss"
-  | "return";
+  | "return"
+  | "theme-system"
+  | "theme-light"
+  | "theme-dark";
 export interface DesktopIpcHandlers {
   readonly tabs: {
     list(): unknown;

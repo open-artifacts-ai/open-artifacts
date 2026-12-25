@@ -409,6 +409,9 @@ function schemaForChannel(
           "desktop",
           "dismiss",
           "return",
+          "theme-system",
+          "theme-light",
+          "theme-dark",
         ]),
       });
     case "folders:thumbnail":

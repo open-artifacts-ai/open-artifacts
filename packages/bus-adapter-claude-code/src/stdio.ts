@@ -13,11 +13,14 @@ import {
   CLIENT_VERSION,
   connectDaemon,
   type DaemonClient,
+  DaemonSilentError,
   deliveredText,
+  HelloRefused,
   habitsOff,
   stripTerminalControls,
 } from "@oa/bus-ipc";
 import { procStartOf } from "@oa/bus-ipc/process-start";
+import { daemonFailure } from "./connect.ts";
 import { kimiPickupPath, type MailBatch, servePickup } from "./kimi-code.ts";
 import { busHome } from "./session.ts";
 import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
@@ -142,6 +145,19 @@ export class MailTransport extends StdioServerTransport {
   }
 }
 
+export function formatStdioToolError(error: unknown, home = busHome()): string {
+  if (
+    error instanceof HelloRefused ||
+    error instanceof DaemonSilentError ||
+    ["ENOENT", "ECONNREFUSED", "ETIMEDOUT"].includes(
+      String((error as NodeJS.ErrnoException | undefined)?.code ?? ""),
+    )
+  ) {
+    return daemonFailure(error, home);
+  }
+  return `oa-bus: ${error instanceof Error ? error.message : String(error)}. Run ${BUS_CMD} doctor.`;
+}
+
 /**
  * One identity per MCP process. In particular Kimi Work can pool the process
  * across chats in a project and supplies no per-chat id on tools/call. Never
@@ -257,7 +273,7 @@ export async function start(
         content: [
           {
             type: "text",
-            text: `oa-bus: ${error instanceof Error ? error.message : String(error)}. Run ${BUS_CMD} doctor.`,
+            text: formatStdioToolError(error, home),
           },
         ],
       };

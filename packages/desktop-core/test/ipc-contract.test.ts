@@ -383,5 +383,26 @@ describe("desktop IPC contract", () => {
         { sender: VALID_SENDER },
       ),
     ).toThrow(IpcValidationError);
+
+    for (const action of [
+      "theme-system",
+      "theme-light",
+      "theme-dark",
+    ] as const) {
+      expect(
+        validateIpcRequest(
+          "app:settings",
+          { action },
+          { sender: VALID_SENDER },
+        ),
+      ).toEqual({ action });
+    }
+    expect(() =>
+      validateIpcRequest(
+        "app:settings",
+        { action: "theme-auto" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
   });
 });

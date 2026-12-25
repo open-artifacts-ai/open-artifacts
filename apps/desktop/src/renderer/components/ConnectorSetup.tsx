@@ -399,7 +399,7 @@ function ConnectorRow({
             {item.restartFailed
               ? item.note
               : canAutoRestart
-                ? `${name} is open — reopen it once so its new tools appear.`
+                ? `${name} is open. Reopen it once so its new tools appear.`
                 : `Quit and reopen ${name} so its new tools appear.`}
           </span>
           {canAutoRestart ? (
@@ -516,7 +516,7 @@ function TryItNow({
       <div className="oa-try-line">
         <span role="status">
           {proof?.delivered
-            ? `Verified — your comment reached ${name}.`
+            ? `Verified: your comment reached ${name}.`
             : proof?.artifactId
               ? `Published from ${name}. Leave a comment on the page and ask that agent to read it.`
               : proof

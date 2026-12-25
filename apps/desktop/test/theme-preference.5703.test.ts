@@ -140,6 +140,38 @@ describe("Desktop theme preference (#5703)", () => {
       theme: "dark",
     });
   });
+
+  it("setStrict throws on write failure and keeps the previous choice active (#4657)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "oa-theme-dir-"));
+    dirs.push(dir);
+    const native = nativeTheme(false);
+    const onChange = vi.fn();
+    // Passing a directory path forces writeFileSync to fail with EISDIR.
+    const controller = createThemeController({
+      nativeTheme: native,
+      file: dir,
+      onChange,
+    });
+    expect(() => controller.setStrict("dark")).toThrow();
+    expect(controller.preference()).toBe("system");
+    expect(native.themeSource).toBe("system");
+    expect(onChange).not.toHaveBeenCalled();
+
+    const goodFile = file();
+    const okController = createThemeController({
+      nativeTheme: native,
+      file: goodFile,
+      onChange,
+    });
+    okController.setStrict("dark");
+    expect(okController.preference()).toBe("dark");
+    expect(native.themeSource).toBe("dark");
+    expect(readFileSync(goodFile, "utf8")).toBe("dark");
+    expect(onChange).toHaveBeenLastCalledWith({
+      preference: "dark",
+      theme: "dark",
+    });
+  });
 });
 
 describe("workspace theme IPC (#5703)", () => {
