@@ -109,6 +109,7 @@ export const AdminTelemetryErrorByCodeSchema = z.object({
   code: z.string(),
   count24h: z.number().int().min(0),
   count7d: z.number().int().min(0),
+  lastSeenAt: z.string(),
 });
 export type AdminTelemetryErrorByCode = z.infer<
   typeof AdminTelemetryErrorByCodeSchema

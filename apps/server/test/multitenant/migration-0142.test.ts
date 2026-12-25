@@ -60,18 +60,25 @@ it.each([false, true])(
     await upgrade();
 
     const upsert =
-      "INSERT INTO api_error_counts (bucket_hour, error_code, count) VALUES (?1, ?2, 1) ON CONFLICT(bucket_hour, error_code) DO UPDATE SET count = count + 1";
-    await db.prepare(upsert).bind(490000, "validation_error").run();
-    await db.prepare(upsert).bind(490000, "validation_error").run();
+      "INSERT INTO api_error_counts (bucket_hour, error_code, count, last_seen_at) VALUES (?1, ?2, 1, ?3) ON CONFLICT(bucket_hour, error_code) DO UPDATE SET count = count + 1, last_seen_at = max(api_error_counts.last_seen_at, excluded.last_seen_at)";
+    await db
+      .prepare(upsert)
+      .bind(490000, "validation_error", 1_764_000_100_000)
+      .run();
+    await db
+      .prepare(upsert)
+      .bind(490000, "validation_error", 1_764_000_250_000)
+      .run();
     const row = await db
       .prepare(
-        "select bucket_hour, error_code, count from api_error_counts where bucket_hour = 490000 and error_code = 'validation_error'",
+        "select bucket_hour, error_code, count, last_seen_at from api_error_counts where bucket_hour = 490000 and error_code = 'validation_error'",
       )
       .first();
     expect(row).toEqual({
       bucket_hour: 490000,
       error_code: "validation_error",
       count: 2,
+      last_seen_at: 1_764_000_250_000,
     });
   },
 );

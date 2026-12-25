@@ -869,13 +869,17 @@ describe("open-artifacts-cloud#1132 Slice 2 full telemetry fields", () => {
     const now = Date.now();
     const currentHour = Math.floor(now / 3_600_000);
 
-    // Unknown/unlisted error strings cannot cause cardinality explosion.
+    // Unknown/unlisted error strings cannot cause cardinality explosion, and
+    // unhandled 5xx share the allowlisted "internal" bucket with explicit ApiError("internal").
     expect(
       telemetryErrorCodeOf(
         new ApiError("attacker_injected_code_999" as ErrorCode, "nope"),
       ),
-    ).toBe("internal_error");
-    expect(telemetryErrorCodeOf(new Error("boom"))).toBe("internal_error");
+    ).toBe("internal");
+    expect(telemetryErrorCodeOf(new Error("boom"))).toBe("internal");
+    expect(telemetryErrorCodeOf(new ApiError("internal", "explicit"))).toBe(
+      "internal",
+    );
     expect(telemetryErrorCodeOf(new ApiError("validation_error", "bad"))).toBe(
       "validation_error",
     );
@@ -899,22 +903,37 @@ describe("open-artifacts-cloud#1132 Slice 2 full telemetry fields", () => {
     });
     expect(badRedeem.status).toBe(400);
 
-    // Record another validation_error now, an unlisted attacker string (must clamp to internal_error),
-    // a 3-day-old rate_limited bucket (in 7d, outside 24h), and a 15-day-old bucket (pruned by sweep).
+    // Record another validation_error now, an unlisted attacker string (must clamp to internal),
+    // an explicit ApiError("internal") sharing the same bucket, a 3-day-old rate_limited bucket
+    // (in 7d, outside 24h), and a 15-day-old bucket (pruned by sweep).
+    const validationSeenAt = now + 5_000;
+    const internalSeenAt = now + 7_000;
+    const rateLimitedSeenAt = (currentHour - 72) * 3_600_000 + 123_000;
+    const oldNotFoundSeenAt = (currentHour - 360) * 3_600_000;
     await recordApiErrorCount(
       h as never,
       new ApiError("validation_error", "second"),
-      now,
+      validationSeenAt,
     );
     await recordApiErrorCount(
       h as never,
       new ApiError("bogus_unlisted_card_attack" as ErrorCode, "attack"),
-      now,
+      now + 1_000,
+    );
+    await recordApiErrorCount(
+      h as never,
+      new ApiError("internal", "explicit 500"),
+      internalSeenAt,
     );
     await env.DB.prepare(
-      "INSERT INTO api_error_counts (bucket_hour, error_code, count) VALUES (?1, 'rate_limited', 5), (?2, 'not_found', 99)",
+      "INSERT INTO api_error_counts (bucket_hour, error_code, count, last_seen_at) VALUES (?1, 'rate_limited', 5, ?2), (?3, 'not_found', 99, ?4)",
     )
-      .bind(currentHour - 72, currentHour - 360)
+      .bind(
+        currentHour - 72,
+        rateLimitedSeenAt,
+        currentHour - 360,
+        oldNotFoundSeenAt,
+      )
       .run();
 
     const snapRes = await req(ADMIN_TELEMETRY_PATH, h, {
@@ -923,14 +942,32 @@ describe("open-artifacts-cloud#1132 Slice 2 full telemetry fields", () => {
     expect(snapRes.status).toBe(200);
     const snap = AdminTelemetrySnapshotSchema.parse(await snapRes.json());
 
-    // 7d includes rate_limited (5), validation_error (2), internal_error (1); excludes 15d not_found (99).
-    expect(snap.errors.total7d).toBe(8);
-    expect(snap.errors.total24h).toBe(3);
+    // 7d includes rate_limited (5), internal (2), validation_error (2); excludes 15d not_found (99).
+    expect(snap.errors.total7d).toBe(9);
+    expect(snap.errors.total24h).toBe(4);
     expect(snap.errors.byCode).toEqual([
-      { code: "rate_limited", count24h: 0, count7d: 5 },
-      { code: "validation_error", count24h: 2, count7d: 2 },
-      { code: "internal_error", count24h: 1, count7d: 1 },
+      {
+        code: "rate_limited",
+        count24h: 0,
+        count7d: 5,
+        lastSeenAt: new Date(rateLimitedSeenAt).toISOString(),
+      },
+      {
+        code: "internal",
+        count24h: 2,
+        count7d: 2,
+        lastSeenAt: new Date(internalSeenAt).toISOString(),
+      },
+      {
+        code: "validation_error",
+        count24h: 2,
+        count7d: 2,
+        lastSeenAt: new Date(validationSeenAt).toISOString(),
+      },
     ]);
+    for (const entry of snap.errors.byCode) {
+      expect(Number.isNaN(Date.parse(entry.lastSeenAt))).toBe(false);
+    }
     expect(
       snap.errors.byCode.some((r) => r.code.includes("bogus_unlisted")),
     ).toBe(false);
@@ -1110,7 +1147,14 @@ describe("open-artifacts-cloud#1132 Slice 2 full telemetry fields", () => {
     expect(maskEmailForTelemetry("Maria@Acme.COM")).toBe("m***@acme.com");
     expect(maskEmailForTelemetry("a@acme.com")).toBe("***@acme.com");
     expect(maskEmailForTelemetry("ab@acme.com")).toBe("a***@acme.com");
+    expect(maskEmailForTelemetry("🦊@acme.com")).toBe("***@acme.com");
+    expect(maskEmailForTelemetry("🦊fox@acme.com")).toBe("🦊***@acme.com");
     expect(maskEmailForTelemetry("invalid")).toBe("***");
+    const maskedAstralDomain = maskEmailForTelemetry(
+      `user@${"🦊".repeat(80)}.com`,
+    );
+    expect(maskedAstralDomain.length).toBeLessThanOrEqual(120);
+    expect(maskedAstralDomain).toBe(`u***@${"🦊".repeat(57)}`);
     expect(
       maskEmailForTelemetry(`longuser@${"x".repeat(200)}.com`).length,
     ).toBeLessThanOrEqual(120);

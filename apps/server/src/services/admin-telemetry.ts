@@ -55,18 +55,19 @@ function emptyDays30(): number[] {
 
 /**
  * Maps a thrown error to a strictly cardinality-bounded telemetry error code:
- * either an allowlisted `ERROR_CODES` member or `"internal_error"`.
+ * an allowlisted `ERROR_CODES` member (with unhandled 5xx normalized to
+ * `"internal"` to match `toErrorResponse`).
  */
 export function telemetryErrorCodeOf(e: unknown): string {
   if (e instanceof ApiError) {
-    return ALLOWED_ERROR_CODES.has(e.code) ? e.code : "internal_error";
+    return ALLOWED_ERROR_CODES.has(e.code) ? e.code : "internal";
   }
   if (isD1QuotaError(e)) return "quota_exceeded";
   if (e instanceof HTTPException) {
-    return CODE_FOR_HTTP_STATUS[e.status] ?? "internal_error";
+    return CODE_FOR_HTTP_STATUS[e.status] ?? "internal";
   }
   if (isStorageFailure(e)) return "storage_unavailable";
-  return "internal_error";
+  return "internal";
 }
 
 /**
@@ -85,11 +86,13 @@ export async function recordApiErrorCount(
   const bucketHour = Math.floor(now / HOUR_MS);
   await stmt(
     env.DB,
-    `INSERT INTO api_error_counts (bucket_hour, error_code, count)
-     VALUES (?1, ?2, 1)
-     ON CONFLICT(bucket_hour, error_code) DO UPDATE SET count = count + 1`,
+    `INSERT INTO api_error_counts (bucket_hour, error_code, count, last_seen_at)
+     VALUES (?1, ?2, 1, ?3)
+     ON CONFLICT(bucket_hour, error_code) DO UPDATE SET
+       count = count + 1,
+       last_seen_at = max(api_error_counts.last_seen_at, excluded.last_seen_at)`,
   )
-    .bind(bucketHour, code)
+    .bind(bucketHour, code, now)
     .run();
 }
 
@@ -138,12 +141,16 @@ export function maskEmailForTelemetry(email: string): string {
   const trimmed = email.trim().toLowerCase();
   const at = trimmed.lastIndexOf("@");
   if (at <= 0 || at >= trimmed.length - 1) return "***";
-  const local = trimmed.slice(0, at);
-  const domain = trimmed.slice(at + 1);
-  if (!domain) return "***";
-  const prefix = local.length <= 1 ? "***@" : `${local[0]}***@`;
-  const maxDomain = Math.max(0, MASKED_EMAIL_MAX - prefix.length);
-  return `${prefix}${domain.slice(0, maxDomain)}`;
+  const localChars = Array.from(trimmed.slice(0, at));
+  const domainChars = Array.from(trimmed.slice(at + 1));
+  if (domainChars.length === 0) return "***";
+  const prefix = localChars.length <= 1 ? "***@" : `${localChars[0]}***@`;
+  let out = prefix;
+  for (const ch of domainChars) {
+    if (out.length + ch.length > MASKED_EMAIL_MAX) break;
+    out += ch;
+  }
+  return out;
 }
 
 /**
@@ -296,7 +303,8 @@ export async function collectAdminTelemetry(
       `select
          error_code as code,
          sum(case when bucket_hour >= ?1 then count else 0 end) as count24h,
-         sum(count) as count7d
+         sum(count) as count7d,
+         max(last_seen_at) as lastSeenAt
        from api_error_counts
        where bucket_hour >= ?2
        group by error_code
@@ -304,7 +312,12 @@ export async function collectAdminTelemetry(
        order by count7d desc, count24h desc, error_code asc`,
     )
       .bind(since24hHour, since7dHour)
-      .all<{ code: string; count24h: number; count7d: number }>()
+      .all<{
+        code: string;
+        count24h: number;
+        count7d: number;
+        lastSeenAt: number;
+      }>()
       .catch(() => null),
     stmt(env.DB, "pragma page_count")
       .first<{ page_count: number }>()
@@ -428,6 +441,11 @@ export async function collectAdminTelemetry(
     code: r.code,
     count24h: Math.max(0, Number(r.count24h ?? 0)),
     count7d: Math.max(0, Number(r.count7d ?? 0)),
+    lastSeenAt: new Date(
+      typeof r.lastSeenAt === "number" && Number.isFinite(r.lastSeenAt)
+        ? r.lastSeenAt
+        : now,
+    ).toISOString(),
   }));
   const errorsTotal24h = errorEntries.reduce((s, r) => s + r.count24h, 0);
   const errorsTotal7d = errorEntries.reduce((s, r) => s + r.count7d, 0);

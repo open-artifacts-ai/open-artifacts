@@ -3100,6 +3100,7 @@ export const apiErrorCounts = sqliteTable(
     bucketHour: integer("bucket_hour").notNull(),
     errorCode: text("error_code").notNull(),
     count: integer("count").notNull().default(0),
+    lastSeenAt: integer("last_seen_at").notNull(),
   },
   (t) => [
     primaryKey({ columns: [t.bucketHour, t.errorCode] }),

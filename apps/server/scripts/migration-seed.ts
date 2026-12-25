@@ -2493,13 +2493,15 @@ export const RULES: Record<string, Rule> = {
         "unauthorized",
         "not_found",
         "rate_limited",
-        "internal_error",
+        "internal",
       ] as const;
       const baseHour = Math.floor((START + SPAN) / 3_600_000) - 336;
+      const bucketHour = baseHour + Math.floor(i / codes.length);
       return {
-        bucket_hour: baseHour + Math.floor(i / codes.length),
-        error_code: codes[i % codes.length] ?? "internal_error",
+        bucket_hour: bucketHour,
+        error_code: codes[i % codes.length] ?? "internal",
         count: 1 + c.int(25),
+        last_seen_at: bucketHour * 3_600_000 + c.int(3_600_000),
       };
     },
   },

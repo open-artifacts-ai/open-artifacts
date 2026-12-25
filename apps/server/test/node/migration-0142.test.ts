@@ -45,30 +45,47 @@ it.each([false, true])(
       expect(rest()).toEqual(before);
       expect(rows(`select * from ${TABLE}`)).toEqual([]);
 
-      // Upsert increments count per (bucket_hour, error_code).
+      // Upsert increments count per (bucket_hour, error_code) and keeps max(last_seen_at).
       const upsert = db.prepare(
-        `INSERT INTO ${TABLE} (bucket_hour, error_code, count) VALUES (?, ?, 1)
-         ON CONFLICT(bucket_hour, error_code) DO UPDATE SET count = count + 1`,
+        `INSERT INTO ${TABLE} (bucket_hour, error_code, count, last_seen_at) VALUES (?, ?, 1, ?)
+         ON CONFLICT(bucket_hour, error_code) DO UPDATE SET
+           count = count + 1,
+           last_seen_at = max(${TABLE}.last_seen_at, excluded.last_seen_at)`,
       );
-      upsert.run(490000, "not_found");
-      upsert.run(490000, "not_found");
-      upsert.run(490000, "bad_request");
-      upsert.run(490001, "not_found");
+      upsert.run(490000, "not_found", 1_764_000_100_000);
+      upsert.run(490000, "not_found", 1_764_000_050_000);
+      upsert.run(490000, "bad_request", 1_764_000_200_000);
+      upsert.run(490001, "not_found", 1_764_003_700_000);
       expect(
         rows(
-          `select bucket_hour, error_code, count from ${TABLE} order by bucket_hour, error_code`,
+          `select bucket_hour, error_code, count, last_seen_at from ${TABLE} order by bucket_hour, error_code`,
         ),
       ).toEqual([
-        { bucket_hour: 490000, error_code: "bad_request", count: 1 },
-        { bucket_hour: 490000, error_code: "not_found", count: 2 },
-        { bucket_hour: 490001, error_code: "not_found", count: 1 },
+        {
+          bucket_hour: 490000,
+          error_code: "bad_request",
+          count: 1,
+          last_seen_at: 1_764_000_200_000,
+        },
+        {
+          bucket_hour: 490000,
+          error_code: "not_found",
+          count: 2,
+          last_seen_at: 1_764_000_100_000,
+        },
+        {
+          bucket_hour: 490001,
+          error_code: "not_found",
+          count: 1,
+          last_seen_at: 1_764_003_700_000,
+        },
       ]);
 
       // CHECK constraint rejects negative count.
       expect(() =>
         db
           .prepare(
-            `insert into ${TABLE}(bucket_hour, error_code, count) values (490002, 'internal_error', -1)`,
+            `insert into ${TABLE}(bucket_hour, error_code, count, last_seen_at) values (490002, 'internal', -1, 1764007200000)`,
           )
           .run(),
       ).toThrow(/CHECK/);
