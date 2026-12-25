@@ -191,6 +191,11 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect(
       audience.locator("iframe.oa-vframe[data-painted]").first(),
     ).toBeVisible();
+    await audience.waitForFunction(
+      () =>
+        (window as unknown as { oaDesktop?: { isDesktop?: boolean } }).oaDesktop
+          ?.isDesktop === true,
+    );
     await menu("presenter");
     await expect.poll(() => !!findPage("/presenter")).toBe(true);
     const presenter = findPage("/presenter");

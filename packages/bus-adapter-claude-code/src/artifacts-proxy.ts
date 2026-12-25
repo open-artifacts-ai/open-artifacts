@@ -29,11 +29,14 @@ import {
   winBasename,
   winProcessInfoAsync,
 } from "@oa/bus-ipc";
+import { AGY_READ_TOOLS } from "./agy-read-tools.ts";
 import {
   AGY_META_CONVERSATION,
   AGY_META_ROOT_CONVERSATION,
   type AgyConversation,
   agyHello,
+  agySplitBrain,
+  agySplitBrainText,
   currentAgyConversations,
   isAgy,
   isAgyConversationId,
@@ -72,6 +75,7 @@ import {
   notASession,
   PS_TIMEOUT_MS,
   peerTokenFor,
+  procStartOf,
   readSessionFile,
   sessionHello,
   statStartTicks,
@@ -936,7 +940,47 @@ export async function resolveArtifactsLinkSession(
   return undefined;
 }
 
+/** #3520: how the proxy finds the agy above it, and the daemon's record. */
+export type AgyGuardDeps = Pick<
+  ResolveSessionDeps,
+  "home" | "ppid" | "proc" | "procStart"
+>;
+
+/** The refusal for a write from a split-brain agy copy, else undefined. */
+async function agySplitBrainRefusal(
+  params: Record<string, unknown> & { _meta?: unknown },
+  deps: AgyGuardDeps,
+): Promise<string | undefined> {
+  const tool = params.name;
+  if (typeof tool === "string" && AGY_READ_TOOLS.has(tool)) return undefined;
+  const meta = params._meta as Record<string, unknown> | undefined;
+  const ids = [
+    meta?.[AGY_META_CONVERSATION],
+    meta?.[AGY_META_ROOT_CONVERSATION],
+  ];
+  // Only agy sends these: other harnesses never pay the process walk.
+  if (ids.every((id) => id === undefined)) return undefined;
+  const chain = await walkAncestorsAsync(
+    deps.ppid ?? process.ppid,
+    deps.proc ?? readProcAsync,
+  );
+  const agy = chain.find((n) => isAgy(n.name));
+  if (!agy) return undefined;
+  const split = await agySplitBrain(
+    deps.home ?? busHome(),
+    agy.pid,
+    ids,
+    deps.procStart ?? procStartOf,
+  );
+  return (
+    split &&
+    agySplitBrainText(split, typeof tool === "string" ? tool : "This call")
+  );
+}
+
 export type ArtifactsProxyDeps = {
+  /** #3520: set on the stdio proxies; refuses writes from a split-brain agy. */
+  agyGuard?: AgyGuardDeps;
   /** The Open Artifacts instance origin (https, or http on loopback). */
   instance: string;
   /** Target MCP endpoint path (default: `/mcp`; `/memory/mcp` for shared memory #1218). */
@@ -1095,6 +1139,11 @@ export class ArtifactsMcpProxy {
     params: { _meta?: unknown } & Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    const refusal =
+      this.deps.agyGuard &&
+      (await agySplitBrainRefusal(params, this.deps.agyGuard));
+    if (refusal)
+      return { content: [{ type: "text", text: refusal }], isError: true };
     const firstToken = this.deps.tokens.get();
     // Never dial the daemon or bind/send a proof when no valid machine token is available.
     const link = firstToken ? await this.link(params?._meta) : undefined;

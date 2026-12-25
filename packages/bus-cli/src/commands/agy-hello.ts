@@ -4,6 +4,8 @@ import {
   type AgyConversation,
   agyAppDataDir,
   agyHello as agyHelloFrame,
+  agySplitBrain,
+  agySplitBrainText,
   agyTitle,
   agyWatchLive,
   daemonSocketPath,
@@ -239,12 +241,16 @@ const fits = (r: unknown): r is string =>
  * one system message agy keeps in the conversation (unless opted out); plus
  * the watcher-start step when no watcher runs yet for this agy process.
  * Otherwise `{}`. Nothing from a sender or a peer ever goes here.
+ * #3520: a split-brain copy gets the warning at every run it is refused.
  */
 export function agyHookOutput(
   rules: string | null | undefined,
   watchLine?: string,
+  warning?: string,
 ): string {
   const steps: { systemMessage: { systemMessage: string } }[] = [];
+  if (warning !== undefined)
+    steps.push({ systemMessage: { systemMessage: warning } });
   if (fits(rules)) steps.push({ systemMessage: { systemMessage: rules } });
   if (watchLine !== undefined)
     steps.push({ systemMessage: { systemMessage: agyWatchStep(watchLine) } });
@@ -279,6 +285,7 @@ export async function agyHello(
   let rules: string | null | undefined;
   let watchLine: string | undefined;
   let watchCode: string | undefined;
+  let warning: string | undefined;
   try {
     const text = await deps.stdin();
     atStart = eventOf(text) === "SessionStart";
@@ -339,6 +346,17 @@ export async function agyHello(
               fields.reason = "refused";
               // #5235: never inject local bus/memory rules into a refused session.
               atStart = false;
+              // #3520: say so when it is another live agy that holds it.
+              const split = await agySplitBrain(
+                ctx.home,
+                agy,
+                [start.conversationId],
+                deps.procStart,
+              );
+              if (split) {
+                warning = agySplitBrainText(split);
+                watchCode = "split_brain";
+              }
             } else {
               fields.reason =
                 (e as { code?: unknown })?.code === "ENOENT" ||
@@ -378,7 +396,7 @@ export async function agyHello(
   } else if (watchCode) {
     fields.code = watchCode;
   }
-  say(ctx, agyHookOutput(atStart ? rules : undefined, watchLine));
+  say(ctx, agyHookOutput(atStart ? rules : undefined, watchLine, warning));
   try {
     const events = createEventLog(join(ctx.home, "logs", "events.log"));
     events(AGY_HELLO_EVENT, fields);

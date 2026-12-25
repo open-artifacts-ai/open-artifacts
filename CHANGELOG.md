@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.665.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.665.0...v0.665.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **asks:** reserve "__own" option id alongside "other" ([#3588](https://github.com/open-artifacts-ai/open-artifacts/issues/3588)) ([#5936](https://github.com/open-artifacts-ai/open-artifacts/issues/5936)) ([a9eb5bb](https://github.com/open-artifacts-ai/open-artifacts/commit/a9eb5bbf850d58b6a0b796343b8c4f5644eb930a))
+* **bus:** resolve git worktrees to mapped repo instance and prevent silent unmapped self ([#3239](https://github.com/open-artifacts-ai/open-artifacts/issues/3239)) ([#5938](https://github.com/open-artifacts-ai/open-artifacts/issues/5938)) ([ca9b506](https://github.com/open-artifacts-ai/open-artifacts/commit/ca9b5068412a5ee5d614d248a818f617d26448ff))
+* **bus:** surface agy_hello split-brain refusal and block duplicate-PID writes ([#3520](https://github.com/open-artifacts-ai/open-artifacts/issues/3520)) ([#5940](https://github.com/open-artifacts-ai/open-artifacts/issues/5940)) ([704f01b](https://github.com/open-artifacts-ai/open-artifacts/commit/704f01bb8d961a0649bd4086c63acdd12bee8bb4))
+* **desktop:** harden multi-instance routing, tabs & removal + E2E suite ([#4283](https://github.com/open-artifacts-ai/open-artifacts/issues/4283)) ([#5928](https://github.com/open-artifacts-ai/open-artifacts/issues/5928)) ([eaae29a](https://github.com/open-artifacts-ai/open-artifacts/commit/eaae29ac022cdc0185cb2098d0f06862977a38d7))
+
 ## [0.665.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.664.1...v0.665.0) (2026-12-25)
 
 

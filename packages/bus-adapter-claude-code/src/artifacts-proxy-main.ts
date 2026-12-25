@@ -114,6 +114,7 @@ export async function startArtifactsProxy(
     endpoint: "/mcp",
     instanceName: target.name,
     tokens,
+    agyGuard: { home },
     connect: (hello) => {
       // A short socket folder another user could reach is never dialed.
       const problem = socketDirProblem(home);
@@ -280,6 +281,7 @@ function memoryProxy(
     instanceName,
     tokens,
     fetch: opts.fetch,
+    agyGuard: { home },
     connect: (hello) => {
       const problem = socketDirProblem(home);
       return problem

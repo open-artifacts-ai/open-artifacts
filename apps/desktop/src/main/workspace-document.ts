@@ -20,10 +20,18 @@ export function workspaceDocument(
   let current: string | undefined;
   let lastHistory: SwipeHistoryState | undefined;
   let lastTheme: ThemePreference | undefined;
+  let readyPromise: Promise<void> | undefined;
+  let resolveReady: (() => void) | undefined;
+  function settleReady() {
+    resolveReady?.();
+    resolveReady = undefined;
+    readyPromise = undefined;
+  }
   function reset() {
     current = undefined;
     lastHistory = undefined;
     lastTheme = undefined;
+    settleReady();
   }
   function setTheme(preference: ThemePreference) {
     if (!current || !authorized()) return;
@@ -88,6 +96,13 @@ export function workspaceDocument(
     }
     const key = randomUUID();
     current = key;
+    settleReady();
+    readyPromise = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+    const finishReady = () => {
+      if (current === key) settleReady();
+    };
     lastHistory = {
       canGoBack: initialHistory.canGoBack === true,
       canGoForward: initialHistory.canGoForward === true,
@@ -103,6 +118,7 @@ export function workspaceDocument(
         ${source}
         Workspace.install(${JSON.stringify(key)},${mac},${JSON.stringify(lastHistory)},${JSON.stringify(initialTheme)});
       })()`);
+      finishReady();
       while (active()) {
         const payload = await frame.executeJavaScript(`${api}.next()`);
         if (!active()) return;
@@ -119,10 +135,25 @@ export function workspaceDocument(
     } catch {
       // A replacement document destroys pending script evaluations.
       if (current === key) reset();
+    } finally {
+      finishReady();
+    }
+  }
+  async function ensureReady(
+    dispatch: (payload: unknown, frame: Frame) => Promise<unknown>,
+  ) {
+    const frame: Frame = contents.mainFrame;
+    if (!source || !frame.executeJavaScript || !authorized()) return;
+    if (!current) {
+      void notify(dispatch);
+    }
+    if (readyPromise) {
+      await readyPromise;
     }
   }
   return {
     notify,
+    ensureReady,
     reset,
     setHistory,
     setTheme,

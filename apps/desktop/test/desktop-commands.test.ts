@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applicationMenu } from "../src/main/app-menu.ts";
 import { presenterUrl } from "../src/main/page-commands.ts";
 import { restorable, tabSession } from "../src/main/tab-session.ts";
+import { workspaceDocument } from "../src/main/workspace-document.ts";
 
 const origin = "https://workspace.example";
 const deck = `${origin}/a/page`;
@@ -143,5 +144,68 @@ describe("privileged desktop commands", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("ensureReady waits for Workspace.install without blocking on the dispatch loop or double-installing", async () => {
+    let resolveInstall!: () => void;
+    let installCalls = 0;
+    let nextCalls = 0;
+    const executeJavaScript = vi.fn((code: string) => {
+      if (code.includes("Workspace.install(")) {
+        installCalls += 1;
+        return new Promise<void>((resolve) => {
+          resolveInstall = resolve;
+        });
+      }
+      if (code.includes(".next()")) {
+        nextCalls += 1;
+        return new Promise<never>(() => {});
+      }
+      return Promise.resolve();
+    });
+    const frame = {
+      url: `${origin}/a/deck`,
+      origin,
+      send: vi.fn(),
+      executeJavaScript,
+    };
+    const doc = workspaceDocument(
+      { mainFrame: frame, isDestroyed: () => false },
+      "const Workspace = { install() {} };",
+      true,
+      () => true,
+    );
+    const dispatch = vi.fn(async () => ({}));
+
+    let readySettled = false;
+    const firstReady = doc.ensureReady(dispatch).then(() => {
+      readySettled = true;
+    });
+    const secondReady = doc.ensureReady(dispatch);
+    await Promise.resolve();
+    expect(installCalls).toBe(1);
+    expect(readySettled).toBe(false);
+
+    resolveInstall();
+    await Promise.all([firstReady, secondReady]);
+    expect(readySettled).toBe(true);
+    expect(nextCalls).toBe(1);
+
+    // Subsequent ensureReady after install completes returns immediately without re-installing.
+    await doc.ensureReady(dispatch);
+    expect(installCalls).toBe(1);
+
+    // Resetting mid-install settles ensureReady cleanly instead of hanging.
+    doc.reset();
+    let abortedReadySettled = false;
+    const abortedReady = doc.ensureReady(dispatch).then(() => {
+      abortedReadySettled = true;
+    });
+    await Promise.resolve();
+    expect(installCalls).toBe(2);
+    expect(abortedReadySettled).toBe(false);
+    doc.reset();
+    await abortedReady;
+    expect(abortedReadySettled).toBe(true);
   });
 });

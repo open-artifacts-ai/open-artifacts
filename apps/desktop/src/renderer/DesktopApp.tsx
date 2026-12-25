@@ -682,6 +682,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   >(undefined);
   const [requestedSection, setRequestedSection] = useState<Section>();
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
+  const screenRef = useRef<DesktopChromeScreen>(screen);
+  screenRef.current = screen;
   const exitSettings = useCallback(() => setScreen("workspace"), []);
   const [importState, setImportState] = useState<ImportState | null>(null);
   const [command, setCommand] = useState("");
@@ -782,6 +784,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [selectedFolderId, setSelectedFolderId] = useState<string>();
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
   const folderRefresh = useRef(0);
+  const tabPushSeq = useRef(0);
   const [multiInstances, setMultiInstances] = useState<InstanceUiSummary[]>([]);
   const [activeInstanceId, setActiveInstanceId] = useState<string | null>(null);
   const [connectorGrants, setConnectorGrants] = useState<
@@ -792,9 +795,15 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const instanceTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [instanceDialogMode, setInstanceDialogMode] =
     useState<InstanceDialogMode | null>(null);
+  const instanceDialogModeRef = useRef<InstanceDialogMode | null>(
+    instanceDialogMode,
+  );
+  instanceDialogModeRef.current = instanceDialogMode;
+  const instanceSwitchSeqRef = useRef(0);
   const [instanceDialogTargetId, setInstanceDialogTargetId] = useState<
     string | null
   >(null);
+  const lastInstanceDialogTargetRef = useRef<InstanceUiSummary | null>(null);
   const [instanceDialogConnector, setInstanceDialogConnector] =
     useState<ConnectorGrantOption | null>(null);
   const [instanceBusy, setInstanceBusy] = useState(false);
@@ -837,7 +846,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const refreshState = useCallback(
     async (targetAfterSignIn: DesktopChromeScreen = "workspace") => {
       if (!bridge) return;
-      const request = ++folderRefresh.current;
       try {
         const auth = parseAuthStatus(await bridge.auth.status());
 
@@ -859,6 +867,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         // An unreachable workspace keeps its session: stay in the shell,
         // where the Home tab shows Launch Offline, and off Sign In.
         if (!auth.signedIn && auth.issue !== "unreachable") {
+          folderRefresh.current += 1;
           setQuitGuardDirtyTabs([]);
           setImportState(null);
           modal.current.importing = false;
@@ -907,6 +916,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (signInAttemptRef.current && targetAfterSignIn === "workspace")
           return;
 
+        const request = ++folderRefresh.current;
+        const tabSeqAtStart = tabPushSeq.current;
         const [tabsRaw, connectorsRaw, foldersRaw, appStatus, instancesRaw] =
           await Promise.all([
             bridge.tabs.list().catch(() => null),
@@ -942,7 +953,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
 
         const parsedTabs = parseTabBarSnapshot(tabsRaw);
-        if (parsedTabs) {
+        if (
+          parsedTabs &&
+          request === folderRefresh.current &&
+          tabSeqAtStart === tabPushSeq.current
+        ) {
           setTabSnapshot(parsedTabs);
           const failedIds = new Set(
             [...parsedTabs.visibleTabs, ...parsedTabs.overflowTabs]
@@ -1112,7 +1127,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
         if ("tabs" in payload) {
           const tabs = parseTabBarSnapshot(payload.tabs);
-          if (tabs) setTabSnapshot(tabs);
+          if (tabs) {
+            tabPushSeq.current += 1;
+            setTabSnapshot(tabs);
+          }
           return;
         }
         if (
@@ -1406,6 +1424,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   }, [workspaceOrigin, tabSnapshot, handleActivateTab, bridge, refreshState]);
 
   const closeInstanceDialog = useCallback(() => {
+    lastInstanceDialogTargetRef.current = null;
     setInstanceDialogMode(null);
     setInstanceDialogTargetId(null);
     setInstanceDialogConnector(null);
@@ -1433,6 +1452,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       const prevActiveId = activeInstanceId;
       const prevOrigin = workspaceOrigin;
+      const switchSeq = ++instanceSwitchSeqRef.current;
+      const screenAtStart = screenRef.current;
       // Optimistic switch with clean rollback on IPC refusal or error.
       setActiveInstanceId(instanceId);
       setWorkspaceOrigin(target.origin);
@@ -1441,6 +1462,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       if (!bridge?.instances) return;
       try {
         const res = await bridge.instances.switch(instanceId);
+        if (switchSeq !== instanceSwitchSeqRef.current) return;
         if (
           res &&
           typeof res === "object" &&
@@ -1455,9 +1477,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           return;
         }
         applyInstanceSnapshot(res);
-        setScreen("workspace");
+        // Never yank the user out of Settings or a modal if they navigated
+        // away while the background instance switch IPC was still in flight.
+        if (
+          screenRef.current === screenAtStart &&
+          instanceDialogModeRef.current === null
+        ) {
+          setScreen("workspace");
+        }
         await refreshState("workspace");
       } catch {
+        if (switchSeq !== instanceSwitchSeqRef.current) return;
         setActiveInstanceId(prevActiveId);
         setWorkspaceOrigin(prevOrigin);
         setInstanceError("Could not switch instance. Try again.");
@@ -1574,6 +1604,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           multiInstances.find((i) => i.instanceId === instanceId)?.host ??
           "instance";
         closeInstanceDialog();
+        setInstanceBusy(false);
         if (res?.requiresSignIn) {
           setScreen("signin");
           return;
@@ -1622,6 +1653,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           applyInstanceSnapshot(res.snapshot);
         }
         closeInstanceDialog();
+        setInstanceBusy(false);
         if (res?.requiresSignIn) {
           setScreen("signin");
           return;
@@ -1696,6 +1728,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           return;
         }
         closeInstanceDialog();
+        setInstanceBusy(false);
         await refreshState();
       } catch {
         setInstanceError("Could not sync this folder. Try again.");
@@ -2119,8 +2152,19 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     instanceDialogMode === null &&
     screen !== "settings" &&
     screen !== "signin";
-  const instanceDialogTarget =
+  const liveInstanceDialogTarget =
     multiInstances.find((i) => i.instanceId === instanceDialogTargetId) ?? null;
+  if (liveInstanceDialogTarget) {
+    lastInstanceDialogTargetRef.current = liveInstanceDialogTarget;
+  } else if (instanceDialogMode === null) {
+    lastInstanceDialogTargetRef.current = null;
+  }
+  const instanceDialogTarget =
+    liveInstanceDialogTarget ??
+    (instanceBusy &&
+    lastInstanceDialogTargetRef.current?.instanceId === instanceDialogTargetId
+      ? lastInstanceDialogTargetRef.current
+      : null);
   const connectorAccessRows =
     multiInstances.length > 0 && bridge?.instances
       ? shownConnectors.filter((c) => c.detected && c.id !== "gemini")

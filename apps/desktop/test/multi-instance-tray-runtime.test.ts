@@ -258,6 +258,7 @@ function createMultiRuntimeHarness(
     legacyConfigPath: join(dir, "instance-origin.json"),
   });
 
+  const linkNotices: string[] = [];
   const runtime = createDesktopRuntime({
     homeUrl: "https://hq.open-artifacts.app/",
     allowedInstanceOrigins: ["https://hq.open-artifacts.app"],
@@ -273,6 +274,9 @@ function createMultiRuntimeHarness(
       maximize: vi.fn(),
       close: vi.fn(),
       focus: vi.fn(),
+      showLinkNotice: (reason) => {
+        linkNotices.push(reason);
+      },
       getContentBounds: () => ({ width: 1200, height: 800 }),
       sendToChrome: vi.fn(),
     },
@@ -445,6 +449,7 @@ function createMultiRuntimeHarness(
     closedWindowInstances,
     appliedGrants,
     remoteSyncCalls,
+    linkNotices,
     setGrantApplyFailure: (msg: string | null) => {
       grantApplyFailure = msg;
     },
@@ -1031,6 +1036,74 @@ describe("Multi-instance desktop runtime R2 wiring (#4283)", () => {
       expect(savedRegistry.instances).toEqual([]);
     } finally {
       booted?.runtime.stop();
+    }
+  });
+
+  it("routes open-artifacts:// deep links to matching configured connected instances and rejects unknown or paused origins", async () => {
+    const h = createMultiRuntimeHarness();
+    try {
+      h.runtime.start();
+      await h.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      await h.invoke("instances:add", {
+        origin: "https://personal.example.org",
+        label: "Personal",
+        setActive: false,
+      });
+      await h.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://personal.example.org",
+      });
+      const list = (await h.invoke("instances:list")) as {
+        instances: Array<{ instanceId: string; origin: string }>;
+      };
+      const hqId = list.instances.find(
+        (i) => i.origin === "https://hq.open-artifacts.app",
+      )?.instanceId;
+      const personalId = list.instances.find(
+        (i) => i.origin === "https://personal.example.org",
+      )?.instanceId;
+      if (!hqId || !personalId) throw new Error("Expected both instances");
+
+      // Personal is active; deep-link to HQ switches to HQ and opens the target tab.
+      h.runtime.handleWorkspaceLink(
+        `open-artifacts://open?url=${encodeURIComponent("https://hq.open-artifacts.app/a/memo-42")}`,
+      );
+      await vi.waitFor(async () => {
+        expect(await h.invoke("auth:status")).toEqual({
+          signedIn: true,
+          instanceOrigin: "https://hq.open-artifacts.app",
+        });
+        expect(
+          h.runtime.tabManager
+            .listTabs()
+            .some((t) => t.url === "https://hq.open-artifacts.app/a/memo-42"),
+        ).toBe(true);
+      });
+      expect(h.linkNotices).toEqual([]);
+
+      // Unknown origin is rejected safely with mismatch notice without switching or opening a tab.
+      h.runtime.handleWorkspaceLink(
+        `open-artifacts://open?url=${encodeURIComponent("https://untrusted.example.net/a/evil")}`,
+      );
+      expect(h.linkNotices).toEqual(["mismatch"]);
+      expect(await h.invoke("auth:status")).toEqual({
+        signedIn: true,
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+
+      // Sign out Personal (paused) -> deep-link to Personal is rejected with mismatch notice.
+      await h.invoke("instances:sign-out", { instanceId: personalId });
+      h.runtime.handleWorkspaceLink(
+        `open-artifacts://open?url=${encodeURIComponent("https://personal.example.org/a/paused-doc")}`,
+      );
+      expect(h.linkNotices).toEqual(["mismatch", "mismatch"]);
+      expect(await h.invoke("auth:status")).toEqual({
+        signedIn: true,
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+    } finally {
+      h.runtime.stop();
     }
   });
 });

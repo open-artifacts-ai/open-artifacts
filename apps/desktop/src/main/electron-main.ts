@@ -2135,6 +2135,7 @@ export async function bootElectronDesktop(
         setHistoryState,
         cancelSwipe,
         notifyWorkspace: document.notify,
+        ensureWorkspaceReady: document.ensureReady,
         command: async (action, query) => {
           if (action === "find") return find.open(wc);
           await pageCommand(wc, dialog, valid, action, query);

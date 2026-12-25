@@ -1,3 +1,5 @@
+import { OWN_WORDS_CARD_OPTION_ID } from "@oa/shared";
+
 // "Something else": a typed answer on every ask (#2895). The shapes are in
 // @oa/shared: a pick body `{ ownWords: { text } }` (no optionId), and
 // `answer.ownWords` / `picks[].ownWords` with no optionId. The card always adds
@@ -10,7 +12,7 @@ export const OWN_LABEL = "Something else";
 export const OWN_PLACEHOLDER = "Say what you'd like instead";
 
 /** The card's own option: never an id the agent could post, never sent to the server. */
-export const OWN_ID = "__own";
+export const OWN_ID = OWN_WORDS_CARD_OPTION_ID;
 
 type Opt = Pick<
   import("@oa/shared").AskOption,
