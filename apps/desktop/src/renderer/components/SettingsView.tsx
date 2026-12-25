@@ -166,6 +166,8 @@ export interface SettingsProps
   onPickMultiFolder?: () => void;
   onRetryMultiFolder?: (instanceId: string, folderId: string) => void;
   connectorAccessSection?: React.ReactNode;
+  contextBootstrapEnabled?: boolean;
+  onImportMemories?: () => void;
 }
 export function SettingsView({
   updateDetail,
@@ -195,6 +197,8 @@ export function SettingsView({
   onPickMultiFolder,
   onRetryMultiFolder,
   connectorAccessSection,
+  contextBootstrapEnabled = false,
+  onImportMemories,
   ...shell
 }: SettingsProps) {
   const current = section ?? lastSection();
@@ -361,6 +365,16 @@ export function SettingsView({
           <>
             {connectorAccessSection}
             {apps}
+            {contextBootstrapEnabled && onImportMemories && (
+              <div className="box" data-memory-bootstrap-settings-entry="">
+                <Row
+                  title="Import memories from conversations"
+                  description="Scan local AI sessions on this computer and review excerpts before sending."
+                >
+                  {action("Import memories", onImportMemories)}
+                </Row>
+              </div>
+            )}
           </>
         ) : active === "folders" ? (
           <>

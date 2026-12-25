@@ -10,6 +10,8 @@ import {
   DuplicateInstanceOriginError,
   InstanceNotFoundError,
   IpcValidationError,
+  type MemoryScanDays,
+  type MemoryScanHarnessId,
   OAuthOriginMismatchError,
   PendingChangesError,
   type QuickCapturePayload,
@@ -181,6 +183,23 @@ export interface DesktopIpcHandlers {
       instanceId: string,
       folderId: string,
     ): Promise<unknown> | unknown;
+  };
+  readonly memoryScan?: {
+    detect(sinceDays?: MemoryScanDays): Promise<unknown> | unknown;
+    run(input: {
+      harnesses: readonly MemoryScanHarnessId[];
+      sinceDays: MemoryScanDays;
+      transcriptsOnly: boolean;
+    }): Promise<unknown> | unknown;
+    cancel(): Promise<unknown> | unknown;
+    submit(input: {
+      scanId: string;
+      keptSignalIndices: readonly number[];
+      receiptId?: string;
+    }): Promise<unknown> | unknown;
+    checkReceipt(receiptId: string): Promise<unknown> | unknown;
+    getPendingReceipt(): Promise<unknown> | unknown;
+    clearPendingReceipt(): Promise<unknown> | unknown;
   };
 }
 
@@ -607,6 +626,67 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
           return instanceErrorResult(error);
         }
       }
+      case "memory-scan:detect":
+        if (!opts.memoryScan) {
+          return {
+            ok: false,
+            code: "disabled",
+            error: "Memory import is disabled for this workspace.",
+          };
+        }
+        return opts.memoryScan.detect(
+          (validated as { sinceDays?: MemoryScanDays }).sinceDays,
+        );
+      case "memory-scan:run":
+        if (!opts.memoryScan) {
+          return {
+            ok: false,
+            code: "disabled",
+            error: "Memory import is disabled for this workspace.",
+          };
+        }
+        return opts.memoryScan.run(
+          validated as {
+            harnesses: MemoryScanHarnessId[];
+            sinceDays: MemoryScanDays;
+            transcriptsOnly: boolean;
+          },
+        );
+      case "memory-scan:cancel":
+        if (!opts.memoryScan) return { ok: true };
+        return opts.memoryScan.cancel();
+      case "memory-scan:submit":
+        if (!opts.memoryScan) {
+          return {
+            ok: false,
+            code: "disabled",
+            error: "Memory import is disabled for this workspace.",
+          };
+        }
+        return opts.memoryScan.submit(
+          validated as {
+            scanId: string;
+            keptSignalIndices: number[];
+            receiptId?: string;
+          },
+        );
+      case "memory-scan:check-receipt":
+        if (!opts.memoryScan) {
+          return {
+            ok: false,
+            code: "disabled",
+            error: "Memory import is disabled for this workspace.",
+          };
+        }
+        return opts.memoryScan.checkReceipt(
+          (validated as { receiptId: string }).receiptId,
+        );
+      case "memory-scan:get-receipt":
+        if (!opts.memoryScan) return null;
+        return opts.memoryScan.getPendingReceipt();
+      case "memory-scan:clear-receipt":
+        if (!opts.memoryScan) return { ok: true };
+        return opts.memoryScan.clearPendingReceipt();
       case "window:minimize":
         return opts.window.minimize();
       case "window:maximize":
