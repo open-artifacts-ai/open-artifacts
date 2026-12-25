@@ -496,6 +496,232 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     );
   });
 
+  it("strips stale holder metadata on Free/replace, keeps Filter hint accurate, cleans up canonicalized optimistic rows, and scopes rollback to roles", async () => {
+    withBus(true);
+    const liveAgents = A.filter(
+      (a) => a.state === "live" && a.namespace === OA,
+    ) as BusAgent[];
+    const [first, second] = liveAgents as [BusAgent, BusAgent];
+    const oldHolder: BusAgent = {
+      ...first,
+      name: "old-session",
+      sessionName: "Old Session",
+      kind: "codex",
+      product: "Codex",
+      machineLabel: "Studio",
+      linked: true,
+    };
+    const bareTarget: BusAgent = {
+      ...second,
+      id: "BaBareTarget0001",
+      name: "bare-session",
+      sessionName: undefined,
+      kind: "custom",
+      product: undefined,
+      machineLabel: "Workstation",
+      linked: false,
+    };
+    const role: BusRole = {
+      id: "BrStrip000000001",
+      namespace: OA,
+      name: "Design",
+      agentId: oldHolder.id,
+      holderName: oldHolder.name,
+      sessionName: oldHolder.sessionName,
+      machineLabel: "Studio",
+      kind: "codex",
+      product: "Codex",
+      holderLinked: true,
+      privateSessionName: true,
+      vacant: false,
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-10T07:00:00.000Z",
+    };
+    const proposal: BusRoleProposal = {
+      id: "BpKeepGone000001",
+      action: "repoint",
+      namespace: OA,
+      name: "Design",
+      roleId: role.id,
+      agentId: bareTarget.id,
+      agentName: bareTarget.name,
+      priorAgentId: oldHolder.id,
+      priorHolderName: oldHolder.name,
+      freedRole: null,
+      status: "pending",
+      reason: null,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      decidedAt: null,
+    };
+
+    let releaseFree!: (res: Response) => void;
+    const freeGate = new Promise<Response>((r) => {
+      releaseFree = r;
+    });
+    let currentRoles: BusRole[] = [role];
+    let currentProposals: BusRoleProposal[] = [proposal];
+
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [oldHolder, bareTarget] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          live: true,
+          roles: currentRoles,
+          proposals: currentProposals,
+        }),
+      ),
+      http.post(`*${R.busRoleProposal(proposal.id)}`, () => {
+        currentProposals = [];
+        return HttpResponse.json({
+          proposal: { ...proposal, status: "refused", reason: "rejected" },
+          role: null,
+        });
+      }),
+      http.put(`*${R.busRoles}`, async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        if (body.agentId === null) return freeGate;
+        // Canonicalized name returned by server when adding a new role
+        const created: BusRole = {
+          id: "BrCanon000000001",
+          namespace: OA,
+          name: "ops-lead",
+          agentId: String(body.agentId),
+          holderName: bareTarget.name,
+          machineLabel: bareTarget.machineLabel,
+          kind: bareTarget.kind,
+          vacant: false,
+          lastHolderName: null,
+          freedAt: null,
+          setAt: "2026-12-12T07:00:00.000Z",
+        };
+        currentRoles = [role, created];
+        return HttpResponse.json({ role: created });
+      }),
+    );
+
+    mount("/agents/roles");
+    await waitFor(() => expect(roleItems()).toHaveLength(1));
+
+    // MINOR #4: Filter popover hint uses status:vacant on Roles tab
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    expect(screen.getByText("status:vacant")).toBeTruthy();
+    expect(screen.queryByText("status:queued")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close filters" }));
+
+    // Trigger Free (stays pending until releaseFree)
+    const menu = await openRoleMenu(roleItems()[0] as HTMLElement, "Design");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Free" }));
+    const freeDialog = await screen.findByRole("alertdialog", {
+      name: "Free Design?",
+    });
+    fireEvent.click(within(freeDialog).getByRole("button", { name: "Free" }));
+
+    // While Free is in flight, row is optimistically vacant and carries no stale app/machine text
+    await waitFor(() => {
+      const item = roleItems()[0] as HTMLElement;
+      expect(item.querySelector('[data-role-status="vacant"]')).not.toBeNull();
+      expect(item.textContent).not.toContain("Studio");
+      expect(item.textContent).not.toContain("Codex");
+    });
+
+    // Concurrently reject the pending Request card so proposals becomes empty
+    const reqs = await screen.findByRole("region", {
+      name: "Requests",
+      hidden: true,
+    });
+    fireEvent.click(
+      within(reqs).getByRole("button", { name: "No", hidden: true }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Requests", hidden: true }),
+      ).toBeNull();
+    });
+
+    // Now refuse the Free PUT: roles rolls back to Design Live, but answered Request stays gone
+    releaseFree(
+      HttpResponse.json(
+        {
+          error: {
+            code: "conflict",
+            message: "No bus",
+            details: { reason: "no_bus" },
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        roleItems()[0]?.querySelector('[data-role-status="live"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      screen.queryByRole("region", { name: "Requests", hidden: true }),
+    ).toBeNull();
+    fireEvent.click(within(freeDialog).getByRole("button", { name: "Cancel" }));
+
+    // Adding a role whose name the server canonicalizes cleans up the optimistic row (no phantom duplicate)
+    fireEvent.click(screen.getByRole("button", { name: "Add role" }));
+    const addDialog = await screen.findByRole("dialog", { name: "Add a role" });
+    fireEvent.change(within(addDialog).getByLabelText("Name"), {
+      target: { value: "Ops Lead" },
+    });
+    fireEvent.click(
+      within(addDialog).getByRole("combobox", { name: "Namespace" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: "open-artifacts" }),
+    );
+    fireEvent.click(
+      within(addDialog).getByRole("combobox", { name: "Held by" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: /bare-session/ }),
+    );
+    fireEvent.click(
+      within(addDialog).getByRole("button", { name: "Add role" }),
+    );
+    await waitFor(() => {
+      const names = roleItems().map(
+        (el) => el.querySelector(".name")?.textContent,
+      );
+      expect(names).toEqual(["Design", "ops-lead"]);
+    });
+  });
+
+  it("ignores stale app: and machine: filters on vacant roles with leftover metadata", async () => {
+    withBus(true);
+    const staleVacant: BusRole = {
+      id: "BrStaleVac000001",
+      namespace: OA,
+      name: "Ghost",
+      agentId: null,
+      holderName: null,
+      machineLabel: "OldHost",
+      kind: "codex",
+      product: "Codex",
+      vacant: true,
+      lastHolderName: null,
+      freedAt: "2026-12-01T00:00:00.000Z",
+      setAt: "2026-12-01T00:00:00.000Z",
+    };
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [staleVacant], proposals: [] }),
+      ),
+    );
+    mount("/agents/roles?q=app:Codex");
+    expect(await screen.findByText("No matches")).toBeTruthy();
+  });
+
   it("renders the Cleared roles banner and wires Restore and Dismiss to /api/v1/bus/roles/cleared*", async () => {
     withBus(true);
     const restored: string[] = [];

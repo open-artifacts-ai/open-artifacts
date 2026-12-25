@@ -166,7 +166,7 @@ export function HolderDialog({
       )
     : undefined;
   const save = async () => {
-    if (!ok) return;
+    if (!ok || put.isPending) return;
     setError(null);
     try {
       await put.mutateAsync({

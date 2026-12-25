@@ -668,17 +668,45 @@ export const useAcknowledgeClearedRoles = () =>
     () => [qk.busRolesCleared],
     "Couldn't update the cleared roles.",
   );
+/** Strip holder and away metadata when vacating a role so cached state matches server roleDto. */
+function vacateBusRole(r: BusRole, freedAt: string, setAt?: string): BusRole {
+  const {
+    awayHolder: _ah,
+    awaySince: _as,
+    awayKind: _ak,
+    awayMachine: _am,
+    machineLabel: _ml,
+    product: _p,
+    kind: _k,
+    holderLinked: _hl,
+    privateSessionName: _ps,
+    sessionName: _sn,
+    ...rest
+  } = r;
+  return {
+    ...rest,
+    agentId: null,
+    holderName: null,
+    vacant: true,
+    lastHolderName: r.holderName ?? r.lastHolderName,
+    freedAt,
+    ...(setAt ? { setAt } : {}),
+  };
+}
+
 /** Set, re-point or vacate a role (PUT R.busRoles). Optimistic with rollback; refusals (409) are the dialog's to show. */
 export const usePutBusRole = () => {
   const qc = useQueryClient();
   const sameRole = (r: BusRole, ns: string, name: string) =>
     r.namespace === ns && r.name.toLowerCase() === name.trim().toLowerCase();
   return useMutation({
+    scope: { id: "bus-roles" },
     mutationFn: (v: BusRolePut) =>
       api.send("PUT", R.busRoles, v, z.object({ role: BusRoleSchema })),
     onMutate: async (v: BusRolePut) => {
       await qc.cancelQueries({ queryKey: qk.busRoles });
       const prev = qc.getQueryData<BusRoles>(qk.busRoles);
+      let optimisticId: string | undefined;
       if (prev) {
         const agentsData =
           qc.getQueryData<BusAgents>([...qk.busAgents, "consolidated"]) ??
@@ -692,22 +720,41 @@ export const usePutBusRole = () => {
         const nextRoles = prev.roles.map((r) => {
           if (sameRole(r, v.namespace, v.name)) {
             matched = true;
-            if (v.agentId === null) {
+            if (v.agentId === null) return vacateBusRole(r, now, now);
+            if (target !== undefined) {
               const {
                 awayHolder: _ah,
                 awaySince: _as,
                 awayKind: _ak,
                 awayMachine: _am,
+                machineLabel: _ml,
+                product: _p,
+                kind: _k,
+                holderLinked: _hl,
+                privateSessionName: _ps,
+                sessionName: _sn,
                 ...rest
               } = r;
               return {
                 ...rest,
-                agentId: null,
-                holderName: null,
-                sessionName: undefined,
-                vacant: true,
-                lastHolderName: r.holderName ?? r.lastHolderName,
-                freedAt: now,
+                agentId: v.agentId,
+                holderName: target.name,
+                ...(target.sessionName
+                  ? { sessionName: target.sessionName }
+                  : {}),
+                ...(target.machineLabel
+                  ? { machineLabel: target.machineLabel }
+                  : {}),
+                ...(target.product ? { product: target.product } : {}),
+                ...(target.kind ? { kind: target.kind } : {}),
+                ...(target.linked !== undefined
+                  ? { holderLinked: target.linked }
+                  : {}),
+                ...(target.privateSessionName
+                  ? { privateSessionName: true as const }
+                  : {}),
+                vacant: false,
+                freedAt: null,
                 setAt: now,
               };
             }
@@ -721,12 +768,6 @@ export const usePutBusRole = () => {
             return {
               ...rest,
               agentId: v.agentId,
-              holderName: target?.name ?? r.holderName,
-              sessionName: target?.sessionName,
-              machineLabel: target?.machineLabel ?? r.machineLabel,
-              product: target?.product ?? r.product,
-              kind: target?.kind ?? r.kind,
-              holderLinked: target?.linked ?? r.holderLinked,
               vacant: false,
               freedAt: null,
               setAt: now,
@@ -738,28 +779,14 @@ export const usePutBusRole = () => {
             r.agentId === v.agentId &&
             !r.autoName
           ) {
-            const {
-              awayHolder: _ah,
-              awaySince: _as,
-              awayKind: _ak,
-              awayMachine: _am,
-              ...rest
-            } = r;
-            return {
-              ...rest,
-              agentId: null,
-              holderName: null,
-              sessionName: undefined,
-              vacant: true,
-              lastHolderName: r.holderName ?? r.lastHolderName,
-              freedAt: now,
-            };
+            return vacateBusRole(r, now);
           }
           return r;
         });
         if (!matched) {
+          optimisticId = `optimistic:${v.namespace}:${v.name.trim().toLowerCase()}`;
           nextRoles.push({
-            id: `optimistic:${v.namespace}:${v.name.trim().toLowerCase()}`,
+            id: optimisticId,
             namespace: v.namespace,
             name: v.name.trim(),
             agentId: v.agentId,
@@ -773,6 +800,9 @@ export const usePutBusRole = () => {
             ...(target?.linked !== undefined
               ? { holderLinked: target.linked }
               : {}),
+            ...(target?.privateSessionName
+              ? { privateSessionName: true as const }
+              : {}),
             vacant: v.agentId === null,
             lastHolderName: null,
             freedAt: null,
@@ -781,9 +811,9 @@ export const usePutBusRole = () => {
         }
         qc.setQueryData<BusRoles>(qk.busRoles, { ...prev, roles: nextRoles });
       }
-      return { prev };
+      return { prev, optimisticId };
     },
-    onSuccess: (res, v) => {
+    onSuccess: (res, v, ctx) => {
       const updated = res.role;
       qc.setQueryData<BusRoles>(qk.busRoles, (cur) => {
         if (!cur) return cur;
@@ -791,8 +821,11 @@ export const usePutBusRole = () => {
         const nextRoles = cur.roles
           .filter(
             (r) =>
-              !r.id.startsWith("optimistic:") ||
-              !sameRole(r, updated.namespace, updated.name),
+              !(ctx?.optimisticId && r.id === ctx.optimisticId) &&
+              !(
+                r.id.startsWith("optimistic:") &&
+                sameRole(r, updated.namespace, updated.name)
+              ),
           )
           .map((r) => {
             if (
@@ -808,22 +841,7 @@ export const usePutBusRole = () => {
               r.agentId === v.agentId &&
               !r.autoName
             ) {
-              const {
-                awayHolder: _ah,
-                awaySince: _as,
-                awayKind: _ak,
-                awayMachine: _am,
-                ...rest
-              } = r;
-              return {
-                ...rest,
-                agentId: null,
-                holderName: null,
-                sessionName: undefined,
-                vacant: true,
-                lastHolderName: r.holderName ?? r.lastHolderName,
-                freedAt: new Date().toISOString(),
-              };
+              return vacateBusRole(r, new Date().toISOString());
             }
             return r;
           });
@@ -832,7 +850,12 @@ export const usePutBusRole = () => {
       });
     },
     onError: (_e, _v, ctx) => {
-      if (ctx?.prev) qc.setQueryData(qk.busRoles, ctx.prev);
+      if (!ctx?.prev) return;
+      const prevRoles = ctx.prev.roles;
+      const prev = ctx.prev;
+      qc.setQueryData<BusRoles>(qk.busRoles, (cur) =>
+        cur ? { ...cur, roles: prevRoles } : prev,
+      );
     },
     onSettled: () =>
       Promise.all([

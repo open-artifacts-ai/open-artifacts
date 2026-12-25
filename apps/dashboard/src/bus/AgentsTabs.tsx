@@ -384,7 +384,8 @@ function Toolbar({
           })}
           <small>
             For status, type <code>status:live</code> or{" "}
-            <code>status:queued</code> in search.
+            <code>{tab === "roles" ? "status:vacant" : "status:queued"}</code>{" "}
+            in search.
           </small>
           <footer className="flex spread">
             <button type="button" className="link" onClick={() => apply()}>
@@ -522,11 +523,17 @@ export function AgentsTabs({
     const holderRow = role.agentId ? holders.get(role.agentId) : undefined;
     const holder = holderRow?.agent;
     const status = roleStatus(role, holder, agentsKnown);
-    const kind = holder?.kind ?? role.kind ?? role.awayKind;
-    const product = holder?.product ?? role.product;
+    const kind =
+      status === "vacant"
+        ? undefined
+        : (holder?.kind ?? role.kind ?? role.awayKind);
+    const product =
+      status === "vacant" ? undefined : (holder?.product ?? role.product);
     const app = kind || product ? appName({ kind: kind ?? "", product }) : "";
     const machine =
-      holder?.machineLabel ?? role.machineLabel ?? role.awayMachine ?? "";
+      status === "vacant"
+        ? ""
+        : (holder?.machineLabel ?? role.machineLabel ?? role.awayMachine ?? "");
     const machineShort = machine ? shortMachine(machine) : "";
     const holderLabel =
       status === "vacant" ? "" : roleHolderLabel(role, holder);
@@ -667,7 +674,7 @@ export function AgentsTabs({
             <span className="cell">
               <b className="name">{role.name}</b>
               <small title={holderTitle}>
-                {kind && (
+                {(kind || product) && (
                   <AppMark
                     kind={kind}
                     product={product}
@@ -712,14 +719,14 @@ export function AgentsTabs({
             className="min-w-[175px] rounded-[9px] border-[var(--oa-divider)] bg-[var(--oa-surface)] p-[5px] shadow-[var(--oa-shadow-2)]"
           >
             <DropdownMenuItem
-              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550]"
+              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] max-sm:min-h-[44px]"
               onSelect={() => edit(role)}
             >
               Move
             </DropdownMenuItem>
             <DropdownMenuItem
               variant="destructive"
-              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] text-[var(--oa-danger)] focus:text-[var(--oa-danger)]"
+              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] text-[var(--oa-danger)] focus:text-[var(--oa-danger)] max-sm:min-h-[44px]"
               onSelect={() => {
                 setFreeError(null);
                 setFreeing(role);
@@ -1072,6 +1079,7 @@ export function AgentsTabs({
           busy={put.isPending}
           danger
           onConfirm={() => {
+            if (put.isPending) return;
             void (async () => {
               setFreeError(null);
               try {
