@@ -50,6 +50,15 @@ function pluralSession(n: number): string {
   return n === 1 ? "session" : "sessions";
 }
 
+function createClientReceiptId(): string {
+  const rand = crypto.randomUUID().replaceAll("-", "");
+  return `rec_${rand.slice(0, 24)}`;
+}
+
+function displayReceiptId(receiptId: string): string {
+  return receiptId.length > 16 ? receiptId.slice(0, 12) : receiptId;
+}
+
 function SparklesIcon() {
   return (
     <svg
@@ -266,6 +275,7 @@ export function MemoryBootstrapView({
 
   const detectReqRef = useRef(0);
   const scanReqRef = useRef(0);
+  const submitReqRef = useRef(0);
 
   const loadSources = useCallback(
     async (sinceDays: MemoryScanDays) => {
@@ -455,9 +465,10 @@ export function MemoryBootstrapView({
       return;
     }
     if (!scanId || keptSignalIndices.length === 0 || submitting) return;
+    const reqId = ++submitReqRef.current;
     setSubmitting(true);
     setNotice(null);
-    const localReceipt = `rec_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+    const localReceipt = createClientReceiptId();
     setActiveReceiptId(localReceipt);
     setStep("distill");
     try {
@@ -466,6 +477,7 @@ export function MemoryBootstrapView({
         keptSignalIndices,
         receiptId: localReceipt,
       })) as MemoryScanSubmitResponse | null;
+      if (reqId !== submitReqRef.current) return;
       if (!raw?.ok) {
         if (raw?.code === "processing_unavailable") {
           setStep("limited");
@@ -510,16 +522,17 @@ export function MemoryBootstrapView({
       setReadyCount(raw.pending);
       if (raw.pending > 0) {
         setNotice({
-          text: `Receipt ${raw.receiptId} · Confirmed by ${workspaceHost}`,
+          text: `Receipt ${displayReceiptId(raw.receiptId)} · Confirmed by ${workspaceHost}`,
         });
         setStep("ready");
       } else {
         setNotice({
-          text: `Receipt ${raw.receiptId} · Confirmed by ${workspaceHost}`,
+          text: `Receipt ${displayReceiptId(raw.receiptId)} · Confirmed by ${workspaceHost}`,
         });
         setStep("none");
       }
     } catch {
+      if (reqId !== submitReqRef.current) return;
       setPendingReceipt({
         receiptId: localReceipt,
         origin: workspaceHost,
@@ -531,7 +544,7 @@ export function MemoryBootstrapView({
       });
       setStep("start");
     } finally {
-      setSubmitting(false);
+      if (reqId === submitReqRef.current) setSubmitting(false);
     }
   }, [
     distillEnabled,
@@ -543,6 +556,8 @@ export function MemoryBootstrapView({
   ]);
 
   const handleStopWaiting = useCallback(() => {
+    submitReqRef.current += 1;
+    setSubmitting(false);
     void memoryScan.cancel().catch(() => undefined);
     if (activeReceiptId) {
       setPendingReceipt({
@@ -586,7 +601,7 @@ export function MemoryBootstrapView({
         const count = res.pending ?? 0;
         setReadyCount(count);
         setNotice({
-          text: `Receipt ${res.receiptId} · Confirmed by ${workspaceHost}`,
+          text: `Receipt ${displayReceiptId(res.receiptId)} · Confirmed by ${workspaceHost}`,
         });
         setStep(count > 0 ? "ready" : "none");
       } else if (res.status === "failed") {
@@ -601,7 +616,7 @@ export function MemoryBootstrapView({
       } else if (res.status === "pending") {
         setReceiptUnknown(false);
         setNotice({
-          text: `Receipt ${res.receiptId} is still processing. Check again shortly.`,
+          text: `Receipt ${displayReceiptId(res.receiptId)} is still processing. Check again shortly.`,
         });
       } else if (res.status === "unknown") {
         setReceiptUnknown(true);
@@ -702,8 +717,9 @@ export function MemoryBootstrapView({
             {pendingReceipt && (
               <div className="oa-mb-box" data-memory-receipt-card="">
                 <b>Check your import</b>
-                <p>
-                  Receipt {pendingReceipt.receiptId} · {workspaceHost}
+                <p title={pendingReceipt.receiptId}>
+                  Receipt {displayReceiptId(pendingReceipt.receiptId)} ·{" "}
+                  {workspaceHost}
                 </p>
                 <p>
                   We haven’t confirmed the result. Checking won’t send the
@@ -754,27 +770,29 @@ export function MemoryBootstrapView({
               </select>
             </div>
 
-            <div className="oa-mb-sources">
-              {sources.map((source) => {
-                const disabled = source.sessions === 0;
-                const checked =
-                  !disabled && selectedHarnesses.has(source.harness);
-                return (
-                  <label className="oa-mb-source" key={source.harness}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={disabled}
-                      onChange={(e) =>
-                        toggleHarness(source.harness, e.target.checked)
-                      }
-                    />
-                    <span>{source.displayName}</span>
-                    <small>{sourceStatusLabel(source)}</small>
-                  </label>
-                );
-              })}
-            </div>
+            {sources.length > 0 && (
+              <div className="oa-mb-sources">
+                {sources.map((source) => {
+                  const disabled = source.sessions === 0;
+                  const checked =
+                    !disabled && selectedHarnesses.has(source.harness);
+                  return (
+                    <label className="oa-mb-source" key={source.harness}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={(e) =>
+                          toggleHarness(source.harness, e.target.checked)
+                        }
+                      />
+                      <span>{source.displayName}</span>
+                      <small>{sourceStatusLabel(source)}</small>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
 
             <label className="oa-mb-source is-filter">
               <input
@@ -956,6 +974,13 @@ export function MemoryBootstrapView({
               </button>
             )}
 
+            {overBudget && (
+              <p className="oa-mb-cap" role="alert">
+                Remove some excerpts to stay within {maxKiB} KiB and{" "}
+                {MEMORY_PROPOSAL_LIMITS.packetSignals} signals.
+              </p>
+            )}
+
             <p className="oa-mb-cap">
               {previewItems.length > 0
                 ? "Check for sensitive details before sending. You’ll review each suggestion before saving it."
@@ -992,10 +1017,11 @@ export function MemoryBootstrapView({
               <span>Memory · 2 of 3</span>
             </div>
             <h1>Creating suggestions</h1>
-            <p className="oa-mb-lead">
+            <p className="oa-mb-lead" title={activeReceiptId ?? undefined}>
               Waiting for suggestions from {workspaceHost}. You can close the
-              app after upload. Check receipt {activeReceiptId} in Memory or
-              Inbox. You won’t be charged twice.
+              app after upload. Check receipt{" "}
+              {activeReceiptId ? displayReceiptId(activeReceiptId) : ""} in
+              Memory or Inbox. You won’t be charged twice.
             </p>
 
             <div className="oa-mb-sources">
@@ -1069,7 +1095,7 @@ export function MemoryBootstrapView({
         )}
 
         {step === "blocked" && (
-          <div className="oa-mb-box is-alert">
+          <div className="oa-mb-box">
             <b>Couldn’t verify redaction</b>
             <p>Nothing was sent. Try again when the issue is resolved.</p>
             <footer className="oa-mb-footer">
@@ -1085,7 +1111,7 @@ export function MemoryBootstrapView({
         )}
 
         {step === "limited" && (
-          <div className="oa-mb-box is-alert">
+          <div className="oa-mb-box">
             <b>Processing unavailable</b>
             <p>Nothing was sent. Try again when the issue is resolved.</p>
             <footer className="oa-mb-footer">

@@ -500,6 +500,7 @@ export function DesktopShell({
       <main className="oa-solo-main" data-os={os} data-theme={theme}>
         {helper}
         <MemoryBootstrapView
+          key={workspaceOrigin || workspaceHost}
           os={os}
           theme={theme}
           workspaceHost={workspaceHost}

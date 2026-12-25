@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { type Dirent, lstatSync, readdirSync } from "node:fs";
+import {
+  type Dirent,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { MemoryScanDays, MemoryScanHarnessId } from "@oa/desktop-core";
@@ -178,6 +187,86 @@ export interface PendingDistillReceipt {
   readonly receiptId: string;
   readonly origin: string;
   readonly createdAt: string;
+}
+
+export interface PendingReceiptStore {
+  read(): PendingDistillReceipt | null;
+  write(receipt: PendingDistillReceipt): void;
+  clear(): void;
+}
+
+function parsePendingDistillReceipt(
+  raw: unknown,
+): PendingDistillReceipt | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.receiptId !== "string" ||
+    !DistillReceiptIdSchema.safeParse(obj.receiptId).success
+  ) {
+    return null;
+  }
+  if (typeof obj.origin !== "string" || !obj.origin.trim()) return null;
+  let normalizedOrigin: string;
+  try {
+    const parsed = new URL(obj.origin);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    normalizedOrigin = parsed.origin;
+  } catch {
+    return null;
+  }
+  if (
+    typeof obj.createdAt !== "string" ||
+    !Number.isFinite(Date.parse(obj.createdAt))
+  ) {
+    return null;
+  }
+  return {
+    receiptId: obj.receiptId,
+    origin: normalizedOrigin,
+    createdAt: obj.createdAt,
+  };
+}
+
+/**
+ * Durable disk store holding ONLY `{ receiptId, origin, createdAt }` (never
+ * excerpts, transcripts, or auth tokens) so closing/reopening Desktop recovers
+ * in-flight receipt status without double-charging.
+ */
+export function createFilePendingReceiptStore(
+  filePath: string,
+): PendingReceiptStore {
+  return {
+    read() {
+      try {
+        const text = readFileSync(filePath, "utf8");
+        return parsePendingDistillReceipt(JSON.parse(text));
+      } catch {
+        return null;
+      }
+    },
+    write(receipt) {
+      const safe = parsePendingDistillReceipt(receipt);
+      if (!safe) return;
+      try {
+        mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+        const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+        writeFileSync(tmp, `${JSON.stringify(safe)}\n`, { mode: 0o600 });
+        renameSync(tmp, filePath);
+      } catch {
+        // Best-effort persistence: never crash main process on disk refusal.
+      }
+    },
+    clear() {
+      try {
+        rmSync(filePath, { force: true });
+      } catch {
+        // Ignore missing/unremovable file on cleanup.
+      }
+    },
+  };
 }
 
 const encoder = new TextEncoder();
@@ -578,6 +667,7 @@ export interface MemoryBootstrapControllerOptions {
   readonly home?: string;
   readonly env?: Record<string, string | undefined>;
   readonly now?: () => Date;
+  readonly receiptStore?: PendingReceiptStore;
   readonly scanMemoriesFn?: (
     options: MemoryScanOptions,
   ) => Promise<MemoryScanReport>;
@@ -624,7 +714,17 @@ export function createMemoryBootstrapController(
     packet: MemoryPacket;
   } | null = null;
   let activeSubmitAbort: AbortController | null = null;
-  let pendingReceipt: PendingDistillReceipt | null = null;
+  let pendingReceipt: PendingDistillReceipt | null =
+    opts.receiptStore?.read() ?? null;
+
+  const setPendingReceipt = (next: PendingDistillReceipt | null): void => {
+    pendingReceipt = next;
+    if (next) {
+      opts.receiptStore?.write(next);
+    } else {
+      opts.receiptStore?.clear();
+    }
+  };
 
   const failDisabled = () => ({
     ok: false as const,
@@ -648,7 +748,13 @@ export function createMemoryBootstrapController(
 
   const resetForSessionChange = (): void => {
     cancel();
-    pendingReceipt = null;
+    setPendingReceipt(null);
+  };
+
+  // App shutdown/restart: stop in-flight local scans and network waits,
+  // preserving any persisted pending receipt on disk for recovery on reopen.
+  const dispose = (): void => {
+    cancel();
   };
 
   const detect = async (
@@ -870,11 +976,11 @@ export function createMemoryBootstrapController(
         ? input.receiptId
         : createDistillReceiptId();
 
-    pendingReceipt = {
+    setPendingReceipt({
       receiptId,
       origin,
       createdAt: (opts.now?.() ?? new Date()).toISOString(),
-    };
+    });
 
     activeSubmitAbort?.abort();
     const controller = new AbortController();
@@ -931,6 +1037,15 @@ export function createMemoryBootstrapController(
         const reason =
           typeof details?.reason === "string" ? details.reason : undefined;
 
+        if (response.status === 503 && code === "ai_unavailable") {
+          setPendingReceipt(null);
+          return {
+            ok: false,
+            code: "processing_unavailable",
+            error: "Processing unavailable. Nothing was sent.",
+          };
+        }
+
         if (isUnknownNetworkStatus(response.status, code)) {
           return {
             ok: false,
@@ -952,7 +1067,7 @@ export function createMemoryBootstrapController(
                 "This import is already being processed. Check its status.",
             };
           }
-          pendingReceipt = null;
+          setPendingReceipt(null);
           if (reason === "batch_full") {
             return {
               ok: false,
@@ -970,7 +1085,20 @@ export function createMemoryBootstrapController(
           };
         }
 
-        pendingReceipt = null;
+        // Preserve pendingReceipt on HTTP 5xx unless the server explicitly
+        // confirmed receipt failure before/after claim (`reason === "receipt_failed"`).
+        if (response.status >= 500 && reason !== "receipt_failed") {
+          return {
+            ok: false,
+            code: "receipt_pending",
+            receiptId,
+            error:
+              message ??
+              "Could not confirm the import result. Check the receipt status before sending again.",
+          };
+        }
+
+        setPendingReceipt(null);
         if (response.status === 404 || code === "not_found") {
           return {
             ok: false,
@@ -993,7 +1121,7 @@ export function createMemoryBootstrapController(
       const skippedCount = Array.isArray(out?.skipped) ? out.skipped.length : 0;
       const replayed = out?.replayed === true;
 
-      pendingReceipt = null;
+      setPendingReceipt(null);
       activeScan = null;
 
       if (pending > 0) {
@@ -1079,7 +1207,7 @@ export function createMemoryBootstrapController(
       }
 
       if (response.status === 404) {
-        if (pendingReceipt?.receiptId === receiptId) pendingReceipt = null;
+        if (pendingReceipt?.receiptId === receiptId) setPendingReceipt(null);
         return {
           ok: false,
           code: "not_found",
@@ -1098,7 +1226,7 @@ export function createMemoryBootstrapController(
 
       const receipt = (await response.json()) as MemoryDistillReceipt;
       if (receipt.status === "completed") {
-        if (pendingReceipt?.receiptId === receiptId) pendingReceipt = null;
+        if (pendingReceipt?.receiptId === receiptId) setPendingReceipt(null);
         const pending = receipt.result?.pending ?? 0;
         if (pending > 0) {
           opts.onSuggestionsReady?.({
@@ -1115,7 +1243,7 @@ export function createMemoryBootstrapController(
         };
       }
       if (receipt.status === "failed") {
-        if (pendingReceipt?.receiptId === receiptId) pendingReceipt = null;
+        if (pendingReceipt?.receiptId === receiptId) setPendingReceipt(null);
         return {
           ok: true,
           receiptId: receipt.receiptId,
@@ -1152,7 +1280,7 @@ export function createMemoryBootstrapController(
   };
 
   const clearPendingReceipt = (): { ok: true } => {
-    pendingReceipt = null;
+    setPendingReceipt(null);
     return { ok: true };
   };
 
@@ -1165,6 +1293,6 @@ export function createMemoryBootstrapController(
     getPendingReceipt,
     clearPendingReceipt,
     resetForSessionChange,
-    dispose: resetForSessionChange,
+    dispose,
   };
 }

@@ -455,7 +455,7 @@ describe("#5643 Desktop MemoryBootstrap UI (DoR v16 parity)", () => {
         error: "Could not verify on-device redaction. Nothing was sent.",
       })),
     });
-    const { unmount } = render(
+    const { container, unmount } = render(
       <MemoryBootstrapView
         os="mac"
         theme="light"
@@ -477,6 +477,8 @@ describe("#5643 Desktop MemoryBootstrap UI (DoR v16 parity)", () => {
         "Nothing was sent. Try again when the issue is resolved.",
       ),
     ).toBeVisible();
+    // DoR v16 parity: no alert/red-edge class on inner message boxes.
+    expect(container.querySelector(".oa-mb-box.is-alert")).toBeNull();
     unmount();
 
     const limitedScan = makeMockMemoryScan();
@@ -502,5 +504,152 @@ describe("#5643 Desktop MemoryBootstrap UI (DoR v16 parity)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Suggest memories" }));
     await screen.findByText("Processing unavailable");
     expect(limitedScan.submit).not.toHaveBeenCalled();
+  });
+
+  it("guards Stop waiting against late submit resolution, omits empty sources box while detecting, and shows over-budget hint", async () => {
+    let resolveDetect!: (v: unknown) => void;
+    let resolveSubmit!: (v: unknown) => void;
+    const raceScan = makeMockMemoryScan({
+      detect: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveDetect = resolve;
+          }),
+      ),
+      submit: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveSubmit = resolve;
+          }),
+      ),
+    });
+
+    const { container, unmount } = render(
+      <MemoryBootstrapView
+        os="mac"
+        theme="light"
+        workspaceHost="atlas.open-artifacts.app"
+        hosted={true}
+        distillEnabled={true}
+        memoryScan={raceScan}
+        onSkip={vi.fn()}
+        onOpenWebImport={vi.fn()}
+        onOpenMemoryReview={vi.fn()}
+        onOpenMemory={vi.fn()}
+      />,
+    );
+
+    // While detecting with zero sources, do NOT render an empty bordered .oa-mb-sources box.
+    expect(container.querySelector(".oa-mb-sources")).toBeNull();
+
+    resolveDetect({
+      ok: true,
+      sinceDays: 90,
+      matchedApps: 1,
+      totalSessions: 4,
+      sources: [
+        {
+          harness: "claude-code",
+          displayName: "Claude Code",
+          sessions: 4,
+          status: "read",
+          core: true,
+        },
+      ],
+    });
+    await screen.findByText("1 app matched");
+    expect(container.querySelector(".oa-mb-sources")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan" }));
+    await screen.findByRole("heading", {
+      name: "Review what leaves this device",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Suggest memories" }));
+    await screen.findByRole("heading", { name: "Creating suggestions" });
+
+    // Click "Stop waiting" before submit settles.
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    const statusStrip = await screen.findByRole("status");
+    expect(statusStrip).toHaveTextContent(
+      "Stopped waiting. Already-sent excerpts cannot be recalled.",
+    );
+
+    // Late rejection/receipt_pending from the cancelled submit must NOT overwrite the neutral strip with role="alert".
+    resolveSubmit({
+      ok: false,
+      code: "receipt_pending",
+      receiptId: "rec_late_001",
+      error: "Late network failure",
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Stopped waiting. Already-sent excerpts cannot be recalled.",
+      );
+    });
+    unmount();
+
+    // Over-budget preview disables "Suggest memories" and shows an inline budget hint.
+    const overBudgetScan = makeMockMemoryScan({
+      run: vi.fn(async () => ({
+        ok: true,
+        scanId: "scan_over",
+        sinceDays: 90,
+        transcriptsOnly: true,
+        baseEnvelopeBytes: 60_000,
+        totalSignals: 1,
+        serializedBytes: 70_000,
+        maxBytes: 65_536,
+        maxSignals: 200,
+        redactionCount: 0,
+        scannedSessions: 5,
+        truncatedCount: 0,
+        harnesses: [
+          {
+            harness: "claude-code",
+            displayName: "Claude Code",
+            sessions: 5,
+            files: 5,
+          },
+        ],
+        items: [
+          {
+            id: "sig-0",
+            title: "Oversized excerpt",
+            sourceLabel: "Claude Code · 1 session",
+            quote: "Oversized body",
+            masked: false,
+            signalIndices: [0],
+            excerptCount: 1,
+            serializedBytes: 10_000,
+          },
+        ],
+      })),
+    });
+    render(
+      <MemoryBootstrapView
+        os="mac"
+        theme="light"
+        workspaceHost="atlas.open-artifacts.app"
+        hosted={true}
+        distillEnabled={true}
+        memoryScan={overBudgetScan}
+        onSkip={vi.fn()}
+        onOpenWebImport={vi.fn()}
+        onOpenMemoryReview={vi.fn()}
+        onOpenMemory={vi.fn()}
+      />,
+    );
+    await screen.findByText("4 apps matched");
+    fireEvent.click(screen.getByRole("button", { name: "Scan" }));
+    await screen.findByRole("heading", {
+      name: "Review what leaves this device",
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Remove some excerpts to stay within 64 KiB and 200 signals.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Suggest memories" }),
+    ).toBeDisabled();
   });
 });

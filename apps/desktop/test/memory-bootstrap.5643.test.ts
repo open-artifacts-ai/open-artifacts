@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IpcValidationError, validateIpcRequest } from "@oa/desktop-core";
@@ -8,12 +15,14 @@ import { createDesktopRuntime } from "../src/main/desktop-runtime.ts";
 import type { IpcInvokeEvent } from "../src/main/ipc-router.ts";
 import {
   buildPreviewItemsFromPacket,
+  createFilePendingReceiptStore,
   createMemoryBootstrapController,
   detectLocalMemorySources,
   type MemoryScanDetectResponse,
   type MemoryScanReceiptResponse,
   type MemoryScanRunResponse,
   type MemoryScanSubmitResponse,
+  type PendingDistillReceipt,
 } from "../src/main/memory-bootstrap.ts";
 
 const VALID_SENDER = {
@@ -26,7 +35,7 @@ const VALID_EVENT: IpcInvokeEvent = {
 };
 
 function createFakeRuntimeHarness(opts: {
-  meResponse: () => Response;
+  meResponse: (url: string) => Response;
   distillHandler?: (req: {
     url: string;
     method: string;
@@ -34,6 +43,9 @@ function createFakeRuntimeHarness(opts: {
     body: string | null;
   }) => Promise<Response> | Response;
   home?: string;
+  syncDbDir?: string;
+  allowedInstanceOrigins?: string[];
+  flagPollIntervalMs?: number;
   notify?: (alert: FeedAlert) => (() => void) | undefined;
 }) {
   const handlers = new Map<
@@ -68,7 +80,7 @@ function createFakeRuntimeHarness(opts: {
     const body = typeof init?.body === "string" ? init.body : null;
     fetchCalls.push({ url, method, headers, body });
     if (url.endsWith("/api/v1/me")) {
-      return opts.meResponse();
+      return opts.meResponse(url);
     }
     if (opts.distillHandler) {
       return opts.distillHandler({ url, method, headers, body });
@@ -79,10 +91,12 @@ function createFakeRuntimeHarness(opts: {
     });
   };
 
-  const tempDbDir = mkdtempSync(join(tmpdir(), "oa-desktop-5643-db-"));
+  const ownsTempDir = !opts.syncDbDir;
+  const tempDbDir =
+    opts.syncDbDir ?? mkdtempSync(join(tmpdir(), "oa-desktop-5643-db-"));
   const runtime = createDesktopRuntime({
     homeUrl: `${origin}/`,
-    allowedInstanceOrigins: [origin],
+    allowedInstanceOrigins: opts.allowedInstanceOrigins ?? [origin],
     syncDbPath: join(tempDbDir, "sync.db"),
     ipcMain: {
       handle(channel, listener) {
@@ -143,7 +157,7 @@ function createFakeRuntimeHarness(opts: {
       changed: false,
     }),
     fetchFn,
-    flagPollIntervalMs: 0,
+    flagPollIntervalMs: opts.flagPollIntervalMs ?? 0,
     memoryBootstrapHome: opts.home,
     memoryBootstrapEnv: {},
     notify: opts.notify,
@@ -151,10 +165,18 @@ function createFakeRuntimeHarness(opts: {
 
   const cleanup = () => {
     runtime.stop();
-    rmSync(tempDbDir, { recursive: true, force: true });
+    if (ownsTempDir) rmSync(tempDbDir, { recursive: true, force: true });
   };
 
-  return { handlers, fetchCalls, openedUrls, runtime, cleanup };
+  return {
+    handlers,
+    fetchCalls,
+    openedUrls,
+    runtime,
+    encrypted,
+    tempDbDir,
+    cleanup,
+  };
 }
 
 function seedLocalHarnessFixture(): string {
@@ -717,5 +739,384 @@ describe("#5643 Desktop local-scan IPC contract & main-process flow", () => {
     expect(preview.items[0]?.signalIndices).toEqual([0, 1]);
     expect(preview.items[1]?.excerptCount).toBe(1);
     expect(preview.items[1]?.signalIndices).toEqual([2]);
+  });
+
+  it("persists pendingReceipt across Desktop restart (without excerpts/tokens) and clears it on sign-out and workspace switch", async () => {
+    const home = seedLocalHarnessFixture();
+    const sharedDbDir = mkdtempSync(join(tmpdir(), "oa-desktop-5643-restart-"));
+    tempDirs.push(home, sharedDbDir);
+
+    const enabledMe = () =>
+      new Response(
+        JSON.stringify({
+          flags: {
+            "desktop.local_sync": false,
+            "memory.enabled": true,
+            "onboarding.context_bootstrap": true,
+            "agents.hosted_ai": true,
+          },
+          instance: { hosted: true },
+          user: { role: "member" },
+          auth: { readOnly: false },
+          canConnect: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    // 1. First runtime session: upload drops with 504 -> receipt persisted on disk.
+    const h1 = createFakeRuntimeHarness({
+      home,
+      syncDbDir: sharedDbDir,
+      meResponse: enabledMe,
+      distillHandler: () => new Response("gateway timeout", { status: 504 }),
+    });
+    h1.runtime.start();
+    await h1.handlers.get("auth:status")?.(VALID_EVENT, {});
+    await vi.waitFor(async () => {
+      const st = (await h1.handlers.get("app:status")?.(
+        VALID_EVENT,
+        {},
+      )) as Record<string, unknown>;
+      expect(st.contextBootstrapEnabled).toBe(true);
+    });
+
+    const scan1 = (await h1.handlers.get("memory-scan:run")?.(VALID_EVENT, {
+      harnesses: ["claude-code"],
+      sinceDays: 90,
+      transcriptsOnly: true,
+    })) as MemoryScanRunResponse;
+    expect(scan1.ok).toBe(true);
+    if (!scan1.ok) throw new Error("scan1 failed");
+
+    const sub1 = (await h1.handlers.get("memory-scan:submit")?.(VALID_EVENT, {
+      scanId: scan1.scanId,
+      keptSignalIndices: scan1.items.flatMap((i) => i.signalIndices),
+      receiptId: "rec_restart_persist_001",
+    })) as MemoryScanSubmitResponse;
+    expect(sub1.ok).toBe(false);
+    if (!sub1.ok) expect(sub1.code).toBe("receipt_pending");
+
+    // Simulate app quit (stop() must preserve durable receipt file on disk).
+    h1.runtime.stop();
+
+    const receiptFile = join(sharedDbDir, "memory-distill-receipt.json");
+    expect(existsSync(receiptFile)).toBe(true);
+    const rawDisk = readFileSync(receiptFile, "utf8");
+    expect(rawDisk).toContain("rec_restart_persist_001");
+    expect(rawDisk).not.toContain("oa_pat_");
+    expect(rawDisk).not.toContain("release note");
+    expect(Object.keys(JSON.parse(rawDisk) as object).sort()).toEqual([
+      "createdAt",
+      "origin",
+      "receiptId",
+    ]);
+
+    // 2. Second runtime session on same userData dir recovers pendingReceipt!
+    const h2 = createFakeRuntimeHarness({
+      home,
+      syncDbDir: sharedDbDir,
+      meResponse: enabledMe,
+    });
+    try {
+      h2.runtime.start();
+      await h2.handlers.get("auth:status")?.(VALID_EVENT, {});
+      await vi.waitFor(async () => {
+        const st = (await h2.handlers.get("app:status")?.(
+          VALID_EVENT,
+          {},
+        )) as Record<string, unknown>;
+        expect(st.contextBootstrapEnabled).toBe(true);
+      });
+
+      const recovered = (await h2.handlers.get("memory-scan:get-receipt")?.(
+        VALID_EVENT,
+        {},
+      )) as PendingDistillReceipt | null;
+      expect(recovered?.receiptId).toBe("rec_restart_persist_001");
+      expect(recovered?.origin).toBe("https://atlas.open-artifacts.app");
+
+      // Sign-out clears both in-memory flags and durable receipt on disk.
+      await h2.handlers.get("auth:sign-out")?.(VALID_EVENT, {});
+      expect(existsSync(receiptFile)).toBe(false);
+      const afterSignOut = (await h2.handlers.get("memory-scan:get-receipt")?.(
+        VALID_EVENT,
+        {},
+      )) as PendingDistillReceipt | null;
+      expect(afterSignOut).toBeNull();
+    } finally {
+      h2.cleanup();
+    }
+  });
+
+  it("resets bootstrap flags and pendingReceipt immediately on workspace switch (auth:start-sign-in) and token loss", async () => {
+    vi.useFakeTimers();
+    const home = seedLocalHarnessFixture();
+    const sharedDbDir = mkdtempSync(join(tmpdir(), "oa-desktop-5643-switch-"));
+    tempDirs.push(home, sharedDbDir);
+
+    const originA = "https://atlas.open-artifacts.app";
+    const originB = "https://beta.example.org";
+    const h = createFakeRuntimeHarness({
+      home,
+      syncDbDir: sharedDbDir,
+      allowedInstanceOrigins: [originA, originB],
+      flagPollIntervalMs: 5_000,
+      meResponse: (url) => {
+        if (url.startsWith(originB)) {
+          return new Response(
+            JSON.stringify({
+              flags: {
+                "desktop.local_sync": false,
+                "memory.enabled": false,
+                "onboarding.context_bootstrap": false,
+                "agents.hosted_ai": false,
+              },
+              instance: { hosted: false },
+              user: { role: "member" },
+              auth: { readOnly: false },
+              canConnect: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            flags: {
+              "desktop.local_sync": false,
+              "memory.enabled": true,
+              "onboarding.context_bootstrap": true,
+              "agents.hosted_ai": true,
+            },
+            instance: { hosted: true },
+            user: { role: "member" },
+            auth: { readOnly: false },
+            canConnect: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      distillHandler: () => new Response("gateway timeout", { status: 504 }),
+    });
+
+    try {
+      h.runtime.start();
+      await h.handlers.get("auth:status")?.(VALID_EVENT, {});
+      await vi.waitFor(async () => {
+        const st = (await h.handlers.get("app:status")?.(
+          VALID_EVENT,
+          {},
+        )) as Record<string, unknown>;
+        expect(st.contextBootstrapEnabled).toBe(true);
+        expect(st.memoryDistillEnabled).toBe(true);
+        expect(st.workspaceHosted).toBe(true);
+      });
+
+      // Seed a pending receipt on Workspace A.
+      const scan = (await h.handlers.get("memory-scan:run")?.(VALID_EVENT, {
+        harnesses: ["claude-code"],
+        sinceDays: 90,
+        transcriptsOnly: true,
+      })) as MemoryScanRunResponse;
+      expect(scan.ok).toBe(true);
+      if (!scan.ok) throw new Error("scan failed");
+      await h.handlers.get("memory-scan:submit")?.(VALID_EVENT, {
+        scanId: scan.scanId,
+        keptSignalIndices: scan.items.flatMap((i) => i.signalIndices),
+        receiptId: "rec_workspace_a_001",
+      });
+      expect(
+        (await h.handlers.get("memory-scan:get-receipt")?.(
+          VALID_EVENT,
+          {},
+        )) as PendingDistillReceipt | null,
+      ).not.toBeNull();
+
+      // Switch to Workspace B via auth:start-sign-in: flags & receipt must reset immediately.
+      const signInRes = (await h.handlers.get("auth:start-sign-in")?.(
+        VALID_EVENT,
+        { instanceOrigin: originB },
+      )) as { ok?: boolean };
+      expect(signInRes.ok).toBe(true);
+
+      const stAfterSwitch = (await h.handlers.get("app:status")?.(
+        VALID_EVENT,
+        {},
+      )) as Record<string, unknown>;
+      expect(stAfterSwitch.contextBootstrapEnabled).toBe(false);
+      expect(stAfterSwitch.memoryDistillEnabled).toBe(false);
+      expect(stAfterSwitch.workspaceHosted).toBe(false);
+      expect(
+        await h.handlers.get("memory-scan:get-receipt")?.(VALID_EVENT, {}),
+      ).toBeNull();
+      expect(existsSync(join(sharedDbDir, "memory-distill-receipt.json"))).toBe(
+        false,
+      );
+
+      // Token loss path: switch back to Workspace A, seed a receipt, delete token,
+      // and advance the flag-poll timer so startOrRefreshLiveSync sees !token.
+      await h.handlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: originA,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const stBackOnA = (await h.handlers.get("app:status")?.(
+        VALID_EVENT,
+        {},
+      )) as Record<string, unknown>;
+      expect(stBackOnA.contextBootstrapEnabled).toBe(true);
+
+      const scanA2 = (await h.handlers.get("memory-scan:run")?.(VALID_EVENT, {
+        harnesses: ["claude-code"],
+        sinceDays: 90,
+        transcriptsOnly: true,
+      })) as MemoryScanRunResponse;
+      if (!scanA2.ok) throw new Error("scanA2 failed");
+      await h.handlers.get("memory-scan:submit")?.(VALID_EVENT, {
+        scanId: scanA2.scanId,
+        keptSignalIndices: scanA2.items.flatMap((i) => i.signalIndices),
+        receiptId: "rec_token_loss_001",
+      });
+      expect(
+        await h.handlers.get("memory-scan:get-receipt")?.(VALID_EVENT, {}),
+      ).not.toBeNull();
+
+      h.encrypted.clear();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const stAfterTokenLoss = (await h.handlers.get("app:status")?.(
+        VALID_EVENT,
+        {},
+      )) as Record<string, unknown>;
+      expect(stAfterTokenLoss.contextBootstrapEnabled).toBe(false);
+      expect(stAfterTokenLoss.memoryDistillEnabled).toBe(false);
+      expect(stAfterTokenLoss.workspaceHosted).toBe(false);
+      expect(
+        await h.handlers.get("memory-scan:get-receipt")?.(VALID_EVENT, {}),
+      ).toBeNull();
+      expect(existsSync(join(sharedDbDir, "memory-distill-receipt.json"))).toBe(
+        false,
+      );
+    } finally {
+      h.cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves pendingReceipt on HTTP 500 unless reason=receipt_failed and maps 503 ai_unavailable to processing_unavailable", async () => {
+    const storeDir = mkdtempSync(join(tmpdir(), "oa-receipt-500-"));
+    tempDirs.push(storeDir);
+    const receiptStore = createFilePendingReceiptStore(
+      join(storeDir, "receipt.json"),
+    );
+
+    const makePacketReport = () => ({
+      packet: {
+        version: 1 as const,
+        generatedAt: new Date().toISOString(),
+        since: new Date().toISOString(),
+        until: new Date().toISOString(),
+        redaction: { applied: true as const, count: 0 },
+        provenance: {
+          sessions: 1,
+          files: 1,
+          harnesses: [{ harness: "claude-code", sessions: 1, files: 1 }],
+        },
+        signals: [
+          {
+            kind: "preference" as const,
+            text: "Keep release notes short.",
+            harnesses: ["claude-code"],
+            occurrences: 1,
+          },
+        ],
+      },
+      sources: [],
+      stats: {
+        signalsFound: 1,
+        signalsClustered: 1,
+        signalsSelected: 1,
+        signalsExcluded: 0,
+        rulesSelected: 0,
+        ruleFilesRead: 0,
+        transcriptsOnly: true,
+      },
+    });
+
+    let nextResponse: () => Response = () =>
+      new Response(
+        JSON.stringify({
+          error: { code: "internal", message: "Unexpected worker crash" },
+        }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+
+    const ctrl = createMemoryBootstrapController({
+      isEnabled: () => true,
+      isDistillEnabled: () => true,
+      getOrigin: () => "https://atlas.open-artifacts.app",
+      getToken: async () => "oa_pat_test",
+      getGeneration: () => 1,
+      receiptStore,
+      scanMemoriesFn: async () => makePacketReport(),
+      fetchFn: async () => nextResponse(),
+    });
+
+    // 1. Generic HTTP 500 keeps pendingReceipt intact and returns receipt_pending.
+    const scan1 = await ctrl.run({
+      harnesses: ["claude-code"],
+      sinceDays: 90,
+      transcriptsOnly: true,
+    });
+    if (!scan1.ok) throw new Error("scan1 failed");
+    const res500 = await ctrl.submit({
+      scanId: scan1.scanId,
+      keptSignalIndices: [0],
+      receiptId: "rec_http500_keep",
+    });
+    expect(res500.ok).toBe(false);
+    if (!res500.ok) expect(res500.code).toBe("receipt_pending");
+    expect(ctrl.getPendingReceipt()?.receiptId).toBe("rec_http500_keep");
+    expect(receiptStore.read()?.receiptId).toBe("rec_http500_keep");
+
+    // 2. HTTP 500 with details.reason === "receipt_failed" clears pendingReceipt cleanly.
+    nextResponse = () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "internal",
+            message: "Distillation failed before saving.",
+            details: { reason: "receipt_failed" },
+          },
+        }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+    const res500Failed = await ctrl.submit({
+      scanId: scan1.scanId,
+      keptSignalIndices: [0],
+      receiptId: "rec_http500_failed",
+    });
+    expect(res500Failed.ok).toBe(false);
+    if (!res500Failed.ok) expect(res500Failed.code).toBe("server_error");
+    expect(ctrl.getPendingReceipt()).toBeNull();
+    expect(receiptStore.read()).toBeNull();
+
+    // 3. HTTP 503 with code === "ai_unavailable" clears pendingReceipt and returns processing_unavailable.
+    nextResponse = () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "ai_unavailable",
+            message: "AI model not configured",
+          },
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } },
+      );
+    const res503 = await ctrl.submit({
+      scanId: scan1.scanId,
+      keptSignalIndices: [0],
+      receiptId: "rec_http503_ai",
+    });
+    expect(res503.ok).toBe(false);
+    if (!res503.ok) expect(res503.code).toBe("processing_unavailable");
+    expect(ctrl.getPendingReceipt()).toBeNull();
   });
 });

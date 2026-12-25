@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { ConnectorAction } from "@oa/desktop-core";
 import {
   CONNECTOR_DOCS_URLS,
@@ -75,8 +75,10 @@ import {
   type SafeStorageAdapter,
 } from "./ipc-router.ts";
 import {
+  createFilePendingReceiptStore,
   createMemoryBootstrapController,
   type MemoryBootstrapControllerOptions,
+  type PendingReceiptStore,
 } from "./memory-bootstrap.ts";
 import type { DesktopWebSessionCookie } from "./oauth-loopback.ts";
 import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
@@ -291,6 +293,7 @@ export interface DesktopRuntimeOptions {
   /** Optional overrides for local-scan filesystem root/env/functions (used in tests). */
   memoryBootstrapHome?: string;
   memoryBootstrapEnv?: Record<string, string | undefined>;
+  memoryReceiptStore?: PendingReceiptStore;
   scanMemoriesFn?: MemoryBootstrapControllerOptions["scanMemoriesFn"];
   detectSourcesFn?: MemoryBootstrapControllerOptions["detectSourcesFn"];
   /** Optional injected RemoteSyncClient (defaults to `createHttpRemoteSyncClient`). */
@@ -1237,6 +1240,11 @@ export function createDesktopRuntime(
     fetchFn: opts.fetchFn ?? fetch,
     home: opts.memoryBootstrapHome,
     env: opts.memoryBootstrapEnv,
+    receiptStore:
+      opts.memoryReceiptStore ??
+      createFilePendingReceiptStore(
+        join(dirname(opts.syncDbPath), "memory-distill-receipt.json"),
+      ),
     scanMemoriesFn: opts.scanMemoriesFn,
     detectSourcesFn: opts.detectSourcesFn,
     onSuggestionsReady: ({ origin, pending }) => {
@@ -1256,6 +1264,13 @@ export function createDesktopRuntime(
     memoryDistillFlag = false;
     workspaceHostedFlag = false;
     memoryBootstrap.resetForSessionChange();
+  };
+
+  const stopBootstrapRuntime = (): void => {
+    contextBootstrapFlag = false;
+    memoryDistillFlag = false;
+    workspaceHostedFlag = false;
+    memoryBootstrap.dispose();
   };
 
   const stopLiveSync = (): void => {
@@ -1334,6 +1349,8 @@ export function createDesktopRuntime(
     if (!token) {
       clearFlagPollTimer();
       stopLiveSync();
+      resetBootstrapState();
+      notifyStateChanged();
       return;
     }
 
@@ -1513,7 +1530,7 @@ export function createDesktopRuntime(
       void discardPendingHome();
       clearFlagPollTimer();
       stopLiveSync();
-      resetBootstrapState();
+      stopBootstrapRuntime();
       busStopped = opts.busSupervisor?.stop();
     } finally {
       stopped = true;
@@ -2730,6 +2747,7 @@ export function createDesktopRuntime(
                 opts.tabSession?.clear();
                 opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
                 stopLiveSync();
+                resetBootstrapState();
                 stopRoster();
                 if (candidate && nextView) {
                   void opts.busSupervisor?.stop(false);
@@ -2764,6 +2782,7 @@ export function createDesktopRuntime(
                 opts.tabSession?.clear();
                 opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
                 stopLiveSync();
+                resetBootstrapState();
                 stopRoster();
                 if (candidate && nextView) {
                   void opts.busSupervisor?.stop(true);

@@ -107,16 +107,12 @@
 }
 
 .oa-mb-box {
-  border: 1px solid var(--oa-divider);
-  background: var(--oa-surface);
-  border-radius: 8px;
-  padding: 16px 18px;
-  margin: 12px 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  margin: 16px 0 0;
   overflow-wrap: anywhere;
-}
-
-.oa-mb-box.is-alert {
-  border-left: 3px solid var(--oa-danger);
 }
 
 .oa-mb-box b {
