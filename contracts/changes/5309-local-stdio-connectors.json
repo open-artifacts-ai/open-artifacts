@@ -1,0 +1,10 @@
+{
+  "compatibility": "additive",
+  "tests": "shared/server flags & snapshot tests, authz.surface-matrix.test.ts, bus-protocol/local-stdio.5309.test.ts, desktop-core/local-stdio-mcp.test.ts, bus-ipc/local-stdio-relay.5309.test.ts, bus-daemon/local-stdio-relay.5309.test.ts, desktop/local-stdio-relay.5309.test.ts, and server/bus/local-stdio-connectors.5309.test.ts cover default-off 404 fail-closed gating, interactive authz, BusHub cap negotiation, allowlisted shell-free stdio MCP relay, bounded framing, workspace isolation, and teardown.",
+  "changes": [
+    "add routes GET /api/v1/ai/connectors/local",
+    "add routes GET /api/v1/ai/connectors/local/:id/tools",
+    "add routes POST /api/v1/ai/connectors/local/:id/call",
+    "add runtimeFlags ai.local_stdio_connectors"
+  ]
+}

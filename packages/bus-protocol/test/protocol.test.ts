@@ -177,6 +177,7 @@ describe("frames", () => {
       "guest_up",
       "guest_down",
       "codex_call_checked",
+      "local_stdio_response",
     ]);
     expect(SERVER_FRAMES).toEqual([
       "hello_ok",
@@ -202,6 +203,7 @@ describe("frames", () => {
       "proof_seen",
       "codex_call_check",
       "codex_call_verdict",
+      "local_stdio_request",
     ]);
   });
   it("formats a rejection with the frame id when there is one", () => {

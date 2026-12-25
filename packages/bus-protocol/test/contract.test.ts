@@ -60,6 +60,7 @@ describe("contract is pinned", () => {
       "guest_up",
       "guest_down",
       "codex_call_checked",
+      "local_stdio_response",
     ]);
     expect(SERVER_FRAMES).toEqual([
       "hello_ok",
@@ -85,6 +86,7 @@ describe("contract is pinned", () => {
       "proof_seen",
       "codex_call_check",
       "codex_call_verdict",
+      "local_stdio_request",
     ]);
   });
 

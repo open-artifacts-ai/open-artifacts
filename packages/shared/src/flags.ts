@@ -107,6 +107,9 @@ import { z } from "zod";
  * deterministic entity tagging, and permission-filtered entity timelines (#5718).
  * Off, all graph routes 404, graph MCP tools are omitted and fail closed, and
  * zero graph DB queries run.
+ * `ai.local_stdio_connectors`: Local stdio MCP connectors relayed through the
+ * authenticated Desktop / oa-bus helper (#5309). Off, all local stdio relay
+ * routes 404 and no relay RPCs are dispatched (fail closed).
  * `asks.human_create`: Interactive owner/editor humans posting structured asks
  * via REST (`POST /api/v1/artifacts/:id/comments` and `/replies`, #2666).
  * Off, requests carrying `ask` fail closed with 404 and zero DB writes.
@@ -186,6 +189,9 @@ export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 /** Runtime flag key for Hosted Built-in Agents via Workers AI and credit metering (#5211, #5212). */
 export const HOSTED_AI_FLAG = "agents.hosted_ai" as const;
 export const AI_CONNECTORS_FLAG = "ai.connectors" as const;
+/** Runtime flag key for local stdio MCP connectors via Desktop helper relay (#5309). */
+export const AI_LOCAL_STDIO_CONNECTORS_FLAG =
+  "ai.local_stdio_connectors" as const;
 export const AI_ASK_RESUME_FLAG = "ai.ask_resume" as const;
 export const AI_WORKSPACE_READS_FLAG = "ai.workspace_reads" as const;
 export const AI_GUARDED_AUTHORING_FLAG = "ai.guarded_authoring" as const;
@@ -258,6 +264,7 @@ export const RUNTIME_FLAGS = [
   SETTINGS_DIRECTORY_FLAG,
   HOSTED_AI_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_LOCAL_STDIO_CONNECTORS_FLAG,
   AI_ASK_RESUME_FLAG,
   AI_WORKSPACE_READS_FLAG,
   AI_GUARDED_AUTHORING_FLAG,
@@ -337,6 +344,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SETTINGS_DIRECTORY_FLAG]: false,
   [HOSTED_AI_FLAG]: false,
   [AI_CONNECTORS_FLAG]: false,
+  [AI_LOCAL_STDIO_CONNECTORS_FLAG]: false,
   [AI_ASK_RESUME_FLAG]: false,
   [AI_WORKSPACE_READS_FLAG]: false,
   [AI_GUARDED_AUTHORING_FLAG]: false,
@@ -404,6 +412,7 @@ export const RuntimeFlagsSchema = z.object({
   [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
   [HOSTED_AI_FLAG]: z.boolean().default(false),
   [AI_CONNECTORS_FLAG]: z.boolean().default(false),
+  [AI_LOCAL_STDIO_CONNECTORS_FLAG]: z.boolean().default(false),
   [AI_ASK_RESUME_FLAG]: z.boolean().default(false),
   [AI_WORKSPACE_READS_FLAG]: z.boolean().default(false),
   [AI_GUARDED_AUTHORING_FLAG]: z.boolean().default(false),
@@ -570,6 +579,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
   [HOSTED_AI_FLAG]: { tier: "internal" },
   [AI_CONNECTORS_FLAG]: { tier: "internal" },
+  [AI_LOCAL_STDIO_CONNECTORS_FLAG]: { tier: "internal" },
   [AI_ASK_RESUME_FLAG]: { tier: "internal" },
   [AI_WORKSPACE_READS_FLAG]: { tier: "internal" },
   [AI_GUARDED_AUTHORING_FLAG]: { tier: "internal" },

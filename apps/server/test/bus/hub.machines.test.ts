@@ -118,9 +118,12 @@ const RPC_ALLOWLIST = [
   "linkVerdict",
   "listClearedRoles",
   "listLinks",
+  // #5309: local stdio MCP connector discovery & relay over authenticated member sockets.
+  "listLocalStdioConnectors",
   "listReach",
   "listRoleProposals",
   "listRoles",
+  "localStdioRequest",
   "nameReservations",
   "namesOf",
   "observeRelease",
