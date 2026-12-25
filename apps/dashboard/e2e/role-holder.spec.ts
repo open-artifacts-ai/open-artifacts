@@ -33,7 +33,7 @@ async function mockRoles(
 
 for (const width of [980, 390]) {
   for (const theme of ["light", "dark"] as const) {
-    test(`Roles groups sessions by project and identifies the role a move vacates at ${width}px in ${theme} mode`, async ({
+    test(`Roles renders one consolidated table with holder session, app mark, Move/Free menu, and replacement warning at ${width}px in ${theme} mode`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: 900 });
@@ -67,34 +67,30 @@ for (const width of [980, 390]) {
       });
       await mockRoles(page, agents, roles, true);
       await page.goto("/agents/roles?mock=off");
-      await page.getByText("Manage roles and requests").click();
+      const table = page.locator(".agents-table .table.roles");
       await expect(
-        page
-          .getByRole("list", { name: "Roles in other-project" })
-          .getByRole("listitem"),
-      ).toHaveCount(1);
-      const project = page.getByRole("list", {
-        name: "Roles in open-artifacts",
-      });
-      await expect(project.getByRole("listitem")).toHaveCount(2);
-      await expect(project).not.toContainText("open-artifacts");
+        page.getByText("Manage roles and requests", { exact: true }),
+      ).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Add role" })).toHaveCount(
+        1,
+      );
+      await expect(table.locator(".item")).toHaveCount(3);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= window.innerWidth,
         ),
       ).toBe(true);
-      const row = project
-        .getByRole("listitem")
+      const row = table
+        .locator(".item")
         .filter({ has: page.getByText("Product", { exact: true }) });
       await expect(row.getByText("Product", { exact: true })).toHaveCount(1);
-      await expect(row.getByText("OA Product", { exact: true })).toBeVisible();
+      await expect(
+        row.getByText("Held by OA Product", { exact: true }),
+      ).toBeVisible();
       await expect(row.getByRole("img", { name: "Antigravity" })).toBeVisible();
       await expect(row).toContainText("leonardos-macbook-pro");
-      const move = row.getByRole("button", { name: "Move" });
-      expect((await move.boundingBox())?.y).toBe(
-        (await row.getByRole("button", { name: "Free" }).boundingBox())?.y,
-      );
-      await move.click();
+      await row.getByRole("button", { name: "Manage Product" }).click();
+      await page.getByRole("menuitem", { name: "Move" }).click();
       const dialog = page.getByRole("dialog", { name: "Move Product" });
       await dialog.getByRole("combobox", { name: "Held by" }).click();
       const manager = page.getByRole("option", {
