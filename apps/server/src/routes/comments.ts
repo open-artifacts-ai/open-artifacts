@@ -7,6 +7,7 @@ import {
   type AskSlot,
   COMMENT_KEY_RE,
   COMMENT_STATUS_CHANGED_HEADER,
+  COMMENTS_FREEHAND_DRAWINGS_FLAG,
   type CommentThread,
   HOSTED_AI_AGENT_KEY,
   HUMAN_ASK_CREATE_FLAG,
@@ -634,6 +635,8 @@ export function mountComments(app: AppType): void {
         const flags = await runtimeFlags(c.env, flagUserOf(cw), execCtx(c));
         if (flags["comments.permalinks"]) list.permalinks = true;
         if (flags["comments.reaction_cards"]) list.reactionCards = true;
+        if (flags[COMMENTS_FREEHAND_DRAWINGS_FLAG])
+          list.freehandDrawings = true;
       }
       return c.json(list);
     }

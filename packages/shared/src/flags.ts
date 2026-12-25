@@ -22,6 +22,7 @@ import { z } from "zod";
  * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
+ * `comments.freehand_drawings`: freehand drawing comment anchors on images and PDFs (#1468). Off, drawing anchors fail closed (400 invalid_anchor) with zero DB or R2 reads.
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `auth.scoped_pats`: fine-grained scoped personal access tokens (#5782). Off, creating tokens with scopes, busRecipient, or expiresAt 404s and Settings > Connections > Tokens renders the existing UI (fail closed).
@@ -206,6 +207,9 @@ export const SCOPED_PATS_FLAG = "auth.scoped_pats" as const;
 export const CAPTURE_MEETINGS_FLAG = "capture.meetings" as const;
 /** Runtime flag key for Knowledge Graph: backlinks, decision lineage, entities & timelines (#5718). */
 export const KNOWLEDGE_GRAPH_FLAG = "knowledge.graph" as const;
+/** Runtime flag key for freehand drawing comment anchors on images and PDFs (#1468). */
+export const COMMENTS_FREEHAND_DRAWINGS_FLAG =
+  "comments.freehand_drawings" as const;
 /** Runtime flag key for interactive owner/editor human REST ask creation (#2666). */
 export const HUMAN_ASK_CREATE_FLAG = "asks.human_create" as const;
 
@@ -217,6 +221,7 @@ export const RUNTIME_FLAGS = [
   SLIDES_LIVE_PRESENT_FLAG,
   "comments.permalinks",
   "comments.reaction_cards",
+  COMMENTS_FREEHAND_DRAWINGS_FLAG,
   "agents.consolidated_view",
   "auth.readonly_tokens",
   SCOPED_PATS_FLAG,
@@ -295,6 +300,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SLIDES_LIVE_PRESENT_FLAG]: false,
   "comments.permalinks": false,
   "comments.reaction_cards": false,
+  [COMMENTS_FREEHAND_DRAWINGS_FLAG]: false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   [SCOPED_PATS_FLAG]: false,
@@ -361,6 +367,7 @@ export const RuntimeFlagsSchema = z.object({
   [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
   "comments.permalinks": z.boolean().default(false),
   "comments.reaction_cards": z.boolean().default(false),
+  [COMMENTS_FREEHAND_DRAWINGS_FLAG]: z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   [SCOPED_PATS_FLAG]: z.boolean().default(false),
@@ -503,6 +510,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [SLIDES_LIVE_PRESENT_FLAG]: { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
   "comments.reaction_cards": { tier: "internal" },
+  [COMMENTS_FREEHAND_DRAWINGS_FLAG]: { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
   [SCOPED_PATS_FLAG]: { tier: "internal" },

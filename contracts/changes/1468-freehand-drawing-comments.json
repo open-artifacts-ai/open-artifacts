@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Freehand drawing comment anchor tests (#1468 Slice 1) cover comments.freehand_drawings off (fail-closed 400 invalid_anchor with zero DB/R2 reads and unchanged note/text/pin behavior), flag-on image and PDF drawing anchor creation and storage, PDF required page and image rejected page rules, coordinate/stroke/point/payload-byte/enum caps, version drift detection (contentHash and dimensions), MCP add_comment/list_comments integration, and owner/editor/viewer/guest/stranger/embed authz.",
+  "changes": ["add runtimeFlags comments.freehand_drawings"]
+}

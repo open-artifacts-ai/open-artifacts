@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Bus, directTargets, type ProofTarget } from "./bus.ts";
 import { realConnect } from "./link.ts";
@@ -14,7 +14,7 @@ export function managedTargets(
   servers: Record<string, unknown>,
 ): Map<string, ProofTarget> {
   const targets = new Map<string, ProofTarget>();
-  const home = process.env.OA_BUS_HOME || join(homedir(), ".oa-bus");
+  const home = resolve(process.env.OA_BUS_HOME || join(homedir(), ".oa-bus"));
   try {
     const rows = JSON.parse(
       readFileSync(join(home, "openclaw-machine-proxy.json"), "utf8"),

@@ -273,8 +273,29 @@ it("rejects malformed frame URLs and treats a live 404 as revoked", async () => 
   await screen.findByText("Couldn’t open this page");
   await click("Retry");
   await screen.findByText("alice@example.org removed your access");
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    `You no longer have permission to open ${row.title} on alice.example.org.`,
+  );
   expect(document.querySelector("iframe")).toBeNull();
   await click("Hide from Shared with me");
+  await screen.findByText("Nothing shared with you yet");
+});
+it("renders the preserved title for a revoked share in the inbox list", async () => {
+  const revokedRow: Incoming = {
+    ...accepted,
+    title: "Q4 Architecture Review",
+    state: "revoked",
+  };
+  server.use(
+    http.get(path, () => list(revokedRow)),
+    http.post(`${target}/hide`, ok),
+  );
+  mount("/shared?view=list");
+  expect(await screen.findByText("Q4 Architecture Review")).toBeVisible();
+  expect(
+    screen.getByText("alice@example.org removed your access"),
+  ).toBeVisible();
+  await click("Hide");
   await screen.findByText("Nothing shared with you yet");
 });
 it("does not offer consent when the sender is unavailable", async () => {

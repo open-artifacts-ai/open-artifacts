@@ -539,17 +539,24 @@ export function listThreads(
       const c = counts.get(r.thread_id);
       if (c) c.bytes += r.b;
     }
+  const anchorEncoder = new TextEncoder();
   const kept: ThreadRow[] = [];
   let total = 0;
   let bytes = 0;
   for (const t of cand) {
     const c = counts.get(t.id) ?? { n: 0, bytes: 0 };
-    if (total + c.n > COMMENTS_MAX_TOTAL || bytes + c.bytes > maxBytes) {
+    // #1468: drawing anchors carry stroke payloads (up to 16 KiB each), so count
+    // their bytes toward the list budget without changing note/text/pin totals.
+    const anchorBytes = t.anchor.includes('"kind":"drawing"')
+      ? anchorEncoder.encode(t.anchor).byteLength
+      : 0;
+    const threadBytes = c.bytes + anchorBytes;
+    if (total + c.n > COMMENTS_MAX_TOTAL || bytes + threadBytes > maxBytes) {
       truncated = true;
       break;
     }
     total += c.n;
-    bytes += c.bytes;
+    bytes += threadBytes;
     kept.push(t);
   }
   const byThread = new Map<string, StoredComment[]>();
