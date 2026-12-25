@@ -1,5 +1,4 @@
 import {
-  type AnchorInput,
   type AssistantCreditDenial,
   COMMENT_BODY_MAX,
   COMMENT_DELETED_BODY,
@@ -104,7 +103,6 @@ async function threadContext(args: {
   artifactId: string;
   threadId: string;
   commentId?: string;
-  anchor?: AnchorInput;
   model?: string;
   prompt: string;
   onOwnTrigger?: (id: string) => void;
@@ -167,12 +165,19 @@ async function threadContext(args: {
     body: c.body.slice(0, 1200),
     truncated: c.body.length > 1200,
   }));
-  const anchor = args.anchor ?? thread.anchor;
+  // Replies cannot replace the anchor validated and stamped at thread creation.
+  const { anchor } = thread;
+  // Page text in an anchor is a read, even when the member owns the page.
+  // Slide and suggestion IDs can also come from page content.
+  const metadataOnly =
+    (anchor.kind === "note" && Object.keys(anchor).length === 1) ||
+    anchor.kind === "pin" ||
+    (anchor.kind === "drawing" && anchor.quote === undefined);
   const lines = [
     "Your final text posts once in this thread. Use add_comment only for an Ask, an authorized mention or a separate requested thread. Use list_comments with this thread ID if more context is needed.",
     "Invoking user: " +
       wrapUntrustedContent("user_name", user.name || user.handle || "Member"),
-    "Selection or pin: " +
+    "Thread anchor: " +
       wrapUntrustedContent("thread_anchor", JSON.stringify(anchor)),
     ...(recent.length
       ? [
@@ -186,7 +191,7 @@ async function threadContext(args: {
     // Only the user's own typed words, on a page only they could have titled,
     // are theirs.
     untrusted:
-      ("exact" in anchor && !!anchor.exact) ||
+      !metadataOnly ||
       recent.some((c) => !(c.me && c.typed)) ||
       !(await titleIsOwn(env, user, proof.artifact.id)),
   };
@@ -285,7 +290,6 @@ export async function runHostedAiAsk(args: {
     artifactId: artifact.id,
     threadId,
     commentId,
-    anchor: input.anchor,
     model: input.model,
     prompt: input.prompt,
   });
