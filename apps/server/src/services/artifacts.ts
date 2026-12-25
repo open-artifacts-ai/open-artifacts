@@ -3,6 +3,7 @@ import {
   accessBatch,
   allocateVersion,
   artifactColumns,
+  distinctGranteeCountSql,
   listSortSpec,
   listWhereConditions,
   type PinnedScope,
@@ -62,11 +63,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import type { FolderAccess } from "../auth/folders.js";
-import {
-  commenterPathSql,
-  distinctGranteeCountSql,
-  mergedShareRoleSql,
-} from "../auth/grants.js";
+import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import {
   can,
   canConfigureStreams,

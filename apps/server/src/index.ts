@@ -1,5 +1,6 @@
 import { withReadBudget, withRetries } from "./db/retry.js";
 import type { Env } from "./env.js";
+import { createLazyModuleLoader } from "./lazy-do.js";
 import { installDelivery } from "./services/bus-delivery.js";
 
 export { AssistantAgent } from "./ai/assistant-agent-do.js";
@@ -12,13 +13,18 @@ export { ArtifactRuntime } from "./runtime/do-proxy.js";
 export { UserPresence } from "./runtime/presence.js";
 export { StreamHub } from "./streams/hub.js";
 
+const loadBusService = createLazyModuleLoader(
+  () => import("./services/bus.js"),
+);
+const loadServe = createLazyModuleLoader(() => import("./serve.js"));
+
 // #1317: server notices go to the member's BusHub (a member without a bus drops them).
 // Defers importing services/bus.ts until a notice is actually delivered so Worker
 // startup stays well below Cloudflare's CPU limit (#5899).
 installDelivery({
   async deliver(env, userId, notice, scope) {
-    const { hubNoticeDelivery } = await import("./services/bus.js");
-    return hubNoticeDelivery.deliver(env, userId, notice, scope);
+    const { hubNoticeDelivery } = await loadBusService();
+    return await hubNoticeDelivery.deliver(env, userId, notice, scope);
   },
 });
 
@@ -60,10 +66,6 @@ export function isSiteHost(env: Env, hostname: string): boolean {
   return siteHosts(env).includes(host);
 }
 
-// Resolved plain module cache (never caches a Promise; safe under
-// handle_cross_request_promise_resolution and no-promise-cache-lint).
-let serveMod: typeof import("./serve.js") | undefined;
-
 // Every entry point reads D1 and KV through withRetries (db/retry.ts): one
 // wrapper per env, never per request, with one waiting budget per
 // invocation (withReadBudget).
@@ -74,22 +76,22 @@ export default {
       const { handleDoMigration } = await import(
         "./multitenant/do-snapshot.js"
       );
-      return handleDoMigration(req, env);
+      return await handleDoMigration(req, env);
     }
-    if (!serveMod) serveMod = await import("./serve.js");
-    return serveMod.handleFetch(req, env, ctx);
+    const { handleFetch } = await loadServe();
+    return await handleFetch(req, env, ctx);
   },
   // #2650: Cloudflare Email Service events (bounces, complaints), when the
   // platform bound this Worker as the queue's consumer; otherwise ignored.
   async queue(batch, env) {
     const { emailEventsConsumer } = await import("./services/email-events.js");
     const e = withRetries(env);
-    return withReadBudget(() => emailEventsConsumer(batch, e));
+    return await withReadBudget(() => emailEventsConsumer(batch, e));
   },
   async scheduled(event, env, ctx) {
     const { scheduled } = await import("./cron.js");
     const e = withRetries(env);
-    return withReadBudget(() => scheduled(event, e, ctx));
+    return await withReadBudget(() => scheduled(event, e, ctx));
   },
   // #5725: Email-to-Artifact inbound capture (gated behind capture.email).
   async email(message, env, ctx) {
@@ -99,7 +101,7 @@ export default {
         import("./services/email-capture.js"),
       ]);
     const e = withRetries(env);
-    return withReadBudget(() =>
+    return await withReadBudget(() =>
       withPlanScope(e, () =>
         handleInboundCaptureEmail(message, e, ctx).then(() => {}),
       ),

@@ -3,6 +3,7 @@ import type { Env } from "../env.js";
 import {
   type AssertExactMethods,
   createLazyDoProxy,
+  createLazyModuleLoader,
   defineLazyMethods,
   type PublicMethodNames,
 } from "../lazy-do.js";
@@ -10,6 +11,7 @@ import type { BusHub as RealBusHub } from "./hub.js";
 
 const GET_IMPL = Symbol("getBusHubImpl");
 const IMPL = Symbol("busHubImpl");
+const loadBusHub = createLazyModuleLoader(() => import("./hub.js"));
 // Keep in sync with PING/PONG in @oa/bus-protocol (packages/bus-protocol/src/protocol.ts).
 const PING = "ping";
 const PONG = "pong";
@@ -122,7 +124,7 @@ export class BusHub extends DurableObject<Env> {
 
   async [GET_IMPL](): Promise<RealBusHub> {
     if (!this[IMPL]) {
-      const { BusHub: Real, initBusHub } = await import("./hub.js");
+      const { BusHub: Real, initBusHub } = await loadBusHub();
       if (!this[IMPL]) {
         const impl = new Real(this.ctx, this.env, { deferInit: true });
         await initBusHub(impl);

@@ -3,6 +3,7 @@ import type { Env } from "../env.js";
 import {
   type AssertExactMethods,
   createLazyDoProxy,
+  createLazyModuleLoader,
   defineLazyMethods,
   type PublicMethodNames,
 } from "../lazy-do.js";
@@ -10,6 +11,7 @@ import type { DocRoom as RealDocRoom } from "./room.js";
 
 const GET_IMPL = Symbol("getDocRoomImpl");
 const IMPL = Symbol("docRoomImpl");
+const loadDocRoom = createLazyModuleLoader(() => import("./room.js"));
 
 const METHODS = [
   "exportMigrationSnapshot",
@@ -62,7 +64,7 @@ export class DocRoom extends DurableObject<Env> {
 
   async [GET_IMPL](): Promise<RealDocRoom> {
     if (!this[IMPL]) {
-      const { DocRoom: Real } = await import("./room.js");
+      const { DocRoom: Real } = await loadDocRoom();
       this[IMPL] ??= new Real(this.ctx, this.env);
     }
     return this[IMPL];

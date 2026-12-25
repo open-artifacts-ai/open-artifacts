@@ -21,6 +21,7 @@ import { cachedRuntimeFlags, runtimeFlags } from "./flags/index.js";
 import { ApiError, errorJson } from "./http/errors.js";
 import { appHostOpts, withSecurityHeaders } from "./http/middleware.js";
 import { isSiteHost } from "./index.js";
+import { createLazyModuleLoader } from "./lazy-do.js";
 import {
   type McpTrackingState,
   noteMcpConnection,
@@ -54,6 +55,11 @@ import { PREVIOUS_RELEASE, VERSION } from "./version.gen.js";
 
 // URL.hostname keeps the brackets for IPv6: "[::1]", never "::1".
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const loadContentApp = createLazyModuleLoader(() => import("./content/app.js"));
+const loadSiteApp = createLazyModuleLoader(() => import("./site/app.js"));
+const loadXshareReceiver = createLazyModuleLoader(
+  () => import("./services/xshare-receiver.js"),
+);
 
 /**
  * True for a host this Worker must not answer. It answers APP_HOST and
@@ -458,22 +464,22 @@ async function serve(
   // URL.hostname only: port stripped; X-Forwarded-Host is ignored.
   const url = new URL(req.url);
   if (normHost(url.hostname) === normHost(env.CONTENT_HOST ?? "")) {
-    const { contentApp } = await import("./content/app.js");
-    return contentApp.fetch(req, env, ctx);
+    const { contentApp } = await loadContentApp();
+    return await contentApp.fetch(req, env, ctx);
   }
   // #3313: an allowed custom-domain site host is served by siteApp, before the
   // foreign-host 404 (the 404 stays the answer for every other hostname).
   if (isSiteHost(env, url.hostname)) {
-    const { siteApp } = await import("./site/app.js");
-    return siteApp.fetch(req, env, ctx);
+    const { siteApp } = await loadSiteApp();
+    return await siteApp.fetch(req, env, ctx);
   }
   // Another install's hostname (WfP wildcard) or a stray alias: 404 before
   // auth, OAuth, the route policy or D1. Plain body, no other headers.
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
   if (url.pathname.startsWith("/xshare/")) {
-    const { receiveSharing } = await import("./services/xshare-receiver.js");
-    return receiveSharing(req, env, ctx);
+    const { receiveSharing } = await loadXshareReceiver();
+    return await receiveSharing(req, env, ctx);
   }
   observeRunningRelease(env, ctx);
   // #1217, #3947: /memory/mcp is gated behind Quonfig memory.enabled (default

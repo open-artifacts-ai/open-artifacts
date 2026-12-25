@@ -3,6 +3,8 @@ import type { Agent } from "agents";
 import type { Env } from "../env.js";
 import {
   type AssertExactMethods,
+  createLazyDoProxy,
+  createLazyModuleLoader,
   defineLazyMethods,
   type PublicMethodNames,
 } from "../lazy-do.js";
@@ -10,6 +12,9 @@ import type { AssistantAgent as RealAssistantAgent } from "./assistant-agent.js"
 
 const GET_IMPL = Symbol("getAssistantAgentImpl");
 const IMPL = Symbol("assistantAgentImpl");
+const loadAssistantAgent = createLazyModuleLoader(
+  () => import("./assistant-agent.js"),
+);
 
 const METHODS = [
   "step",
@@ -51,9 +56,15 @@ void _checkMethods;
 export class AssistantAgent extends DurableObject<Env> {
   [IMPL]: RealAssistantAgent | undefined;
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // biome-ignore lint/correctness/noConstructorReturn: lazy DO proxy forwards instance property and test-hook access to the loaded implementation
+    return createLazyDoProxy(this, (self) => self[IMPL]);
+  }
+
   async [GET_IMPL](): Promise<RealAssistantAgent> {
     if (!this[IMPL]) {
-      const { AssistantAgent: Real } = await import("./assistant-agent.js");
+      const { AssistantAgent: Real } = await loadAssistantAgent();
       this[IMPL] ??= new Real(this.ctx, this.env);
     }
     return this[IMPL];

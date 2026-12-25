@@ -3,6 +3,7 @@ import type { Env } from "../env.js";
 import {
   type AssertExactMethods,
   createLazyDoProxy,
+  createLazyModuleLoader,
   defineLazyMethods,
   type PublicMethodNames,
 } from "../lazy-do.js";
@@ -10,6 +11,7 @@ import type { ArtifactRuntime as RealArtifactRuntime } from "./do.js";
 
 const GET_IMPL = Symbol("getArtifactRuntimeImpl");
 const IMPL = Symbol("artifactRuntimeImpl");
+const loadArtifactRuntime = createLazyModuleLoader(() => import("./do.js"));
 
 const METHODS = [
   "exportMigrationSnapshot",
@@ -149,7 +151,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   async [GET_IMPL](): Promise<RealArtifactRuntime> {
     if (!this[IMPL]) {
-      const { ArtifactRuntime: Real } = await import("./do.js");
+      const { ArtifactRuntime: Real } = await loadArtifactRuntime();
       this[IMPL] ??= new Real(this.ctx, this.env);
     }
     return this[IMPL];

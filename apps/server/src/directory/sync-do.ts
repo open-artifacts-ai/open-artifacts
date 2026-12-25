@@ -3,6 +3,7 @@ import type { DirectoryMode, SyncStatus } from "@oa/shared";
 import { withoutCred } from "../auth/cred.js";
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
+import { createLazyModuleLoader } from "../lazy-do.js";
 import type { AuditActor } from "../services/audit.js";
 import * as otpWaitImpl from "../test-hooks/otp-wait.js";
 import type {
@@ -32,6 +33,8 @@ const otpWait =
   __OA_TEST_HOOKS_ALLOWED__ === true &&
   otpWaitImpl;
 
+const loadSyncEngine = createLazyModuleLoader(() => import("./sync.js"));
+
 export class DirectorySync extends DurableObject<Env> {
   private engine: SyncEngine | undefined;
   private box: TokenBox = { tok: null, fault: null };
@@ -46,7 +49,7 @@ export class DirectorySync extends DurableObject<Env> {
 
   private async getEngine(): Promise<SyncEngine> {
     if (!this.engine) {
-      const { SyncEngine: Engine } = await import("./sync.js");
+      const { SyncEngine: Engine } = await loadSyncEngine();
       this.engine ??= new Engine(
         this.env,
         this.ctx.storage,

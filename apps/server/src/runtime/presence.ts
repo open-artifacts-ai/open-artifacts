@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { LIMITS } from "@oa/shared/limits";
 import { STREAM_NAME_RE } from "@oa/shared/stream-constants";
 import { type Env, objectName } from "../env.js";
+import { createLazyModuleLoader } from "../lazy-do.js";
 import { logError } from "../log.js";
 import type { BusCloseKind } from "../services/bus.js";
 import {
@@ -9,6 +10,13 @@ import {
   PENDING_MAX_AGE_MS,
   REVOKE_DRAINER,
 } from "./revoke-outbox-constants.js";
+
+const loadBusService = createLazyModuleLoader(
+  () => import("../services/bus.js"),
+);
+const loadRevokeOutbox = createLazyModuleLoader(
+  () => import("./revoke-outbox.js"),
+);
 
 /** A socket lives at most this long (the ArtifactRuntime TTL, 4408 after it). */
 const SOCKET_TTL_MS = LIMITS.signedUrlTtlSec * 1000;
@@ -185,7 +193,7 @@ export class UserPresence extends DurableObject<Env> {
       const hub = bus.get(bus.idFromName(artifactId)) as unknown as {
         closeAll(reason: string, kind: BusCloseKind): Promise<number>;
       };
-      return import("../services/bus.js").then(({ busCloseKind }) =>
+      return loadBusService().then(({ busCloseKind }) =>
         hub.closeAll(reason, busCloseKind(reason)),
       );
     }
@@ -240,8 +248,8 @@ export class UserPresence extends DurableObject<Env> {
     env,
     now,
   ) => {
-    const { drainRevokeOutbox } = await import("./revoke-outbox.js");
-    return drainRevokeOutbox(env, now);
+    const { drainRevokeOutbox } = await loadRevokeOutbox();
+    return await drainRevokeOutbox(env, now);
   };
 
   /** Sets the alarm to `due` unless an earlier one is already set. */
@@ -434,8 +442,8 @@ export class UserPresence extends DurableObject<Env> {
   /** Closes the member's bus sockets (services/bus.ts); overridable in tests. */
   busCloser: (env: Env, userId: string, reason: string) => Promise<number> =
     async (env, userId, reason) => {
-      const { closeUserBus } = await import("../services/bus.js");
-      return closeUserBus(env, userId, reason);
+      const { closeUserBus } = await loadBusService();
+      return await closeUserBus(env, userId, reason);
     };
 
   /**

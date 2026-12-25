@@ -5,6 +5,7 @@ import {
   WORKSPACE_NAME_KEY,
 } from "../env.js";
 import app, * as single from "../index.js";
+import { createLazyModuleLoader } from "../lazy-do.js";
 import { REVOKE_DRAINER } from "../runtime/revoke-outbox-constants.js";
 import type { DoSnapshotPayload } from "./do-snapshot.js";
 import type { SharedEnv, TenantConfig } from "./env.js";
@@ -13,11 +14,17 @@ import { validInstall } from "./namespace.js";
 export { WorkspaceDbDO } from "./database.js";
 export type { DoSnapshotPayload };
 
+const loadTenantEnv = createLazyModuleLoader(() => import("./env.js"));
+const loadPageReads = createLazyModuleLoader(
+  () => import("../page-reads/index.js"),
+);
+const loadDoSnapshot = createLazyModuleLoader(() => import("./do-snapshot.js"));
+
 export async function purgeTenantRecall(
   ...args: Parameters<typeof import("../page-reads/index.js").purgeTenantRecall>
 ) {
-  const { purgeTenantRecall: fn } = await import("../page-reads/index.js");
-  return fn(...args);
+  const { purgeTenantRecall: fn } = await loadPageReads();
+  return await fn(...args);
 }
 
 export async function reconcileTenantRecall(
@@ -25,15 +32,15 @@ export async function reconcileTenantRecall(
     typeof import("../page-reads/index.js").reconcileTenantRecall
   >
 ) {
-  const { reconcileTenantRecall: fn } = await import("../page-reads/index.js");
-  return fn(...args);
+  const { reconcileTenantRecall: fn } = await loadPageReads();
+  return await fn(...args);
 }
 
 export async function handleDoMigration(
   ...args: Parameters<typeof import("./do-snapshot.js").handleDoMigration>
 ) {
-  const { handleDoMigration: fn } = await import("./do-snapshot.js");
-  return fn(...args);
+  const { handleDoMigration: fn } = await loadDoSnapshot();
+  return await fn(...args);
 }
 
 // Older provisioners omit serving. Reject malformed values on both paths.
@@ -50,7 +57,7 @@ export default {
       const config = (ctx.props as { TENANT?: TenantConfig })?.TENANT;
       if (!config || !isServing(config))
         return new Response("Not found", { status: 404 });
-      const { withTenantEnv } = await import("./env.js");
+      const { withTenantEnv } = await loadTenantEnv();
       env = withTenantEnv(base, config);
     } catch {
       return new Response("Not found", { status: 404 });
@@ -109,7 +116,7 @@ function tenantEnv(
     }
     const config = await response.json<TenantConfig>();
     if (config.installId !== installId) throw new Error("Workspace mismatch");
-    const { withTenantEnv } = await import("./env.js");
+    const { withTenantEnv } = await loadTenantEnv();
     const next = withTenantEnv(base, config);
     // Keep references held by engines and retry wrappers live, including
     // when an optional variable disappears. Legacy responses have no version.

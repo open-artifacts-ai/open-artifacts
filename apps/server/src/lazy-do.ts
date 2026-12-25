@@ -4,6 +4,52 @@
  */
 export const PEEK_LAZY_IMPL = Symbol("peekLazyImpl");
 
+const LAZY_LOAD_POLL_MS = 5;
+const LAZY_LOAD_MAX_WAITS = 3000;
+
+function yieldOwnIoContext(): Promise<void> {
+  const sched = (
+    globalThis as { scheduler?: { wait?: (ms: number) => Promise<void> } }
+  ).scheduler;
+  if (typeof sched?.wait === "function") return sched.wait(LAZY_LOAD_POLL_MS);
+  return new Promise<void>((resolve) => setTimeout(resolve, LAZY_LOAD_POLL_MS));
+}
+
+/**
+ * Loads a lazy module once per isolate without sharing an in-flight dynamic
+ * `import()` Promise across Durable Object or request I/O contexts.
+ *
+ * In workerd (including `@cloudflare/vitest-plugin`'s module runner), a dynamic
+ * `import()` started inside one DO's I/O context cannot be awaited concurrently
+ * by another DO (`Cannot perform I/O on behalf of a different Durable Object`).
+ * Serializing the one-time load with a plain boolean and per-context
+ * `scheduler.wait` keeps every caller inside its own I/O context and caches
+ * only the resolved module object (never a Promise).
+ */
+export function createLazyModuleLoader<M>(
+  load: () => Promise<M>,
+): () => Promise<M> {
+  let cached: M | undefined;
+  let loading = false;
+  return async () => {
+    if (cached) return cached;
+    let waits = 0;
+    while (loading && waits < LAZY_LOAD_MAX_WAITS) {
+      waits++;
+      await yieldOwnIoContext();
+      if (cached) return cached;
+    }
+    loading = true;
+    try {
+      const mod = await load();
+      cached = mod;
+      return mod;
+    } finally {
+      loading = false;
+    }
+  };
+}
+
 /**
  * Helper for lightweight Durable Object entrypoint shells that dynamically
  * import their real implementation on first invocation.
@@ -43,11 +89,24 @@ export function defineLazyMethods<T extends object>(
   }
 }
 
+function findImplDescriptor(
+  impl: object,
+  prop: string | symbol,
+): PropertyDescriptor | undefined {
+  let cur: object | null = impl;
+  while (cur && cur !== Object.prototype) {
+    const desc = Reflect.getOwnPropertyDescriptor(cur, prop);
+    if (desc) return desc;
+    cur = Object.getPrototypeOf(cur);
+  }
+  return undefined;
+}
+
 /**
  * Wraps a lazy Durable Object shell instance in a Proxy so any property or
  * test-hook access (e.g. `runInDurableObject` inspecting `r.now`, `r.sql`,
- * `r.docLoads`, `r.indexer`) transparently forwards to the loaded real instance
- * once `blockConcurrencyWhile` has initialized it.
+ * `r.docLoads`, `r.indexer`, `r.env`, or spying on internal methods)
+ * transparently forwards to the loaded real instance.
  */
 export function createLazyDoProxy<T extends object, S extends object>(
   target: S,
@@ -60,8 +119,11 @@ export function createLazyDoProxy<T extends object, S extends object>(
         const v = Reflect.get(t, prop, t);
         return typeof v === "function" ? v.bind(t) : v;
       }
-      if (prop === "ctx" || prop === "env") return Reflect.get(t, prop, t);
+      if (prop === "ctx") return Reflect.get(t, prop, t);
       const impl = getSyncImpl(t);
+      if (prop === "env") {
+        return impl ? Reflect.get(impl, prop, impl) : Reflect.get(t, prop, t);
+      }
       if (impl && prop in impl) {
         // Keep shell prototype overrides (e.g. multitenant subclass `alarm()`)
         // when the property exists directly on the shell chain and is a method
@@ -76,11 +138,71 @@ export function createLazyDoProxy<T extends object, S extends object>(
       const v = Reflect.get(t, prop, receiver);
       return typeof v === "function" ? v.bind(receiver) : v;
     },
+    has(t, prop) {
+      if (typeof prop === "symbol") return prop in t;
+      const impl = getSyncImpl(t);
+      return (impl !== undefined && prop in impl) || prop in t;
+    },
     set(t, prop, value) {
       if (typeof prop === "symbol") return Reflect.set(t, prop, value, t);
       const impl = getSyncImpl(t);
+      if (prop === "env") {
+        const okT = Reflect.set(t, prop, value, t);
+        return impl ? Reflect.set(impl, prop, value, impl) && okT : okT;
+      }
       if (impl) return Reflect.set(impl, prop, value, impl);
       return Reflect.set(t, prop, value, t);
+    },
+    deleteProperty(t, prop) {
+      if (typeof prop === "symbol") return Reflect.deleteProperty(t, prop);
+      const impl = getSyncImpl(t);
+      if (prop === "env") {
+        const okT = Reflect.deleteProperty(t, prop);
+        return impl ? Reflect.deleteProperty(impl, prop) && okT : okT;
+      }
+      if (impl) return Reflect.deleteProperty(impl, prop);
+      return Reflect.deleteProperty(t, prop);
+    },
+    defineProperty(t, prop, descriptor) {
+      if (typeof prop === "symbol") {
+        return Reflect.defineProperty(t, prop, descriptor);
+      }
+      const impl = getSyncImpl(t);
+      if (prop === "env") {
+        const okT = Reflect.defineProperty(t, prop, descriptor);
+        return impl
+          ? Reflect.defineProperty(impl, prop, descriptor) && okT
+          : okT;
+      }
+      if (impl) {
+        const okI = Reflect.defineProperty(impl, prop, descriptor);
+        if (!descriptor.configurable) {
+          Reflect.defineProperty(t, prop, descriptor);
+        }
+        return okI;
+      }
+      return Reflect.defineProperty(t, prop, descriptor);
+    },
+    getOwnPropertyDescriptor(t, prop) {
+      if (typeof prop === "symbol" || prop === "ctx") {
+        return Reflect.getOwnPropertyDescriptor(t, prop);
+      }
+      const impl = getSyncImpl(t);
+      if (impl) {
+        const tDesc = Reflect.getOwnPropertyDescriptor(t, prop);
+        if (tDesc && !tDesc.configurable) return tDesc;
+        // Workerd RPC rejects methods that appear as own properties on the DO
+        // instance (`Object.hasOwn(instance, key)`), so never synthesize an own
+        // descriptor for methods already exposed on the shell prototype.
+        const proto = Object.getPrototypeOf(t);
+        if (proto && prop in proto) {
+          return tDesc;
+        }
+        const iDesc = findImplDescriptor(impl, prop);
+        if (iDesc?.configurable) return iDesc;
+        return tDesc;
+      }
+      return Reflect.getOwnPropertyDescriptor(t, prop);
     },
   });
 }
