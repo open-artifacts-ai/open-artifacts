@@ -2,6 +2,7 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   CONTEXT_BOOTSTRAP_FLAG,
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
+  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   type Member,
   QUOTA_MESSAGE,
@@ -594,6 +595,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   // #5643: an agent stages candidates here; only the owner's browser decides.
   // Never offered to @Assistant's single-note credentials.
   if (
+    resolvedFlags[MEMORY_FLAG] === true &&
     resolvedFlags[CONTEXT_BOOTSTRAP_FLAG] === true &&
     ctx.credential.kind !== "assistant_save" &&
     ctx.credential.kind !== "assistant_forget" &&
@@ -653,7 +655,14 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     }
   }
 
-  exportToolList(server);
+  // #5661: defensive tools/list omission for direct createMemoryServer callers
+  // when memory.enabled is off; runTool still fails closed on tools/call.
+  exportToolList(
+    server,
+    resolvedFlags[MEMORY_FLAG] === true
+      ? undefined
+      : new Set([...MEMORY_TOOL_NAMES, STAGE_MEMORY_PROPOSALS_TOOL]),
+  );
 
   instrumentMcpServer(server, {
     env: ctx.env,
