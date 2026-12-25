@@ -10,7 +10,7 @@ const POPUP_HTML = readFileSync(
 ).replace(/<link[^>]*>/gi, "");
 
 async function flushUi(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     await Promise.resolve();
   }
 }
@@ -18,10 +18,20 @@ async function flushUi(): Promise<void> {
 function setupChromeMock(opts: {
   instances?: unknown[];
   activeInstanceId?: string;
+  urlArtifacts?: Record<string, unknown>;
+  lastFolderByInstance?: Record<string, string>;
   tab?: { id: number; windowId: number; url: string; title: string };
   selectionText?: string;
+  selectionPromise?: () => Promise<Array<{ result: string }>>;
   screenshotDataUrl?: string | Error;
-  folders?: Array<{ id: string; name: string; parentId: string | null }>;
+  folders?: Array<{
+    id: string;
+    name: string;
+    parentId: string | null;
+    depth?: number;
+  }>;
+  foldersStatus?: number;
+  permissionPromise?: () => Promise<boolean>;
   sendMessageImpl?: (msg: unknown) => Promise<unknown>;
 }) {
   const store: Record<string, unknown> = {
@@ -34,6 +44,12 @@ function setupChromeMock(opts: {
       },
     ],
     [STORAGE_KEYS.activeInstanceId]: opts.activeInstanceId ?? "inst_1",
+    ...(opts.urlArtifacts
+      ? { [STORAGE_KEYS.urlArtifacts]: opts.urlArtifacts }
+      : {}),
+    ...(opts.lastFolderByInstance
+      ? { [STORAGE_KEYS.lastFolderByInstance]: opts.lastFolderByInstance }
+      : {}),
   };
 
   const tab = opts.tab ?? {
@@ -58,12 +74,15 @@ function setupChromeMock(opts: {
   const openOptionsPage = vi.fn(async () => {});
   const tabsCreate = vi.fn(async () => ({}));
   const windowClose = vi.fn();
+  const storageSet = vi.fn(async (items: Record<string, unknown>) => {
+    Object.assign(store, items);
+  });
 
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/api/v1/folders")) {
       return new Response(JSON.stringify({ items: opts.folders ?? [] }), {
-        status: 200,
+        status: opts.foldersStatus ?? 200,
       });
     }
     return new Response("Not Found", { status: 404 });
@@ -73,6 +92,7 @@ function setupChromeMock(opts: {
     runtime: {
       sendMessage,
       openOptionsPage,
+      getURL: (p: string) => `chrome-extension://ext_test/${p}`,
     },
     storage: {
       local: {
@@ -82,9 +102,7 @@ function setupChromeMock(opts: {
           for (const k of list) if (k in store) out[k] = store[k];
           return out;
         },
-        async set(items: Record<string, unknown>) {
-          Object.assign(store, items);
-        },
+        set: storageSet,
         async remove(keys: string | string[]) {
           const list = Array.isArray(keys) ? keys : [keys];
           for (const k of list) delete store[k];
@@ -92,8 +110,8 @@ function setupChromeMock(opts: {
       },
     },
     permissions: {
-      contains: vi.fn(async () => true),
-      request: vi.fn(async () => true),
+      contains: vi.fn(async () => !opts.permissionPromise),
+      request: vi.fn(opts.permissionPromise ?? (async () => true)),
     },
     tabs: {
       query: vi.fn(async () => [tab]),
@@ -109,13 +127,16 @@ function setupChromeMock(opts: {
       }),
     },
     scripting: {
-      executeScript: vi.fn(async () => [{ result: opts.selectionText ?? "" }]),
+      executeScript: vi.fn(
+        opts.selectionPromise ??
+          (async () => [{ result: opts.selectionText ?? "" }]),
+      ),
     },
   });
 
   vi.spyOn(window, "close").mockImplementation(windowClose);
 
-  return { sendMessage, openOptionsPage, tabsCreate, windowClose };
+  return { sendMessage, openOptionsPage, tabsCreate, windowClose, storageSet };
 }
 
 beforeEach(() => {
@@ -150,8 +171,6 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     expect(document.getElementById("minihelp-text")?.textContent).toBe(
       "Page text and images · example.org",
     );
-
-    // Zero em dashes in visible popup copy.
     expect(document.body.textContent).not.toContain("—");
 
     document.getElementById("capture-btn")?.click();
@@ -175,12 +194,95 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     });
   });
 
-  it("blocks Save when Selection mode has no selected text and never falls back to full page", async () => {
-    const mocks = setupChromeMock({ selectionText: "" });
+  it("shows Update existing page with inherited access and hides folder picker until Publish as new is checked", async () => {
+    const mocks = setupChromeMock({
+      urlArtifacts: {
+        "https://oa.example.com::https://example.org/field-notes": {
+          artifactId: "art_existing",
+          lastVersion: 1,
+          title: "A quieter way to launch",
+          url: "https://oa.example.com/a/art_existing",
+          updatedAt: "2026-12-24T00:00:00.000Z",
+        },
+      },
+      sendMessageImpl: async () => ({
+        ok: true,
+        data: {
+          id: "art_existing",
+          version: 2,
+          url: "https://oa.example.com/a/art_existing",
+          title: "A quieter way to launch",
+        },
+      }),
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    expect(document.getElementById("version-banner")?.hidden).toBe(false);
+    expect(document.getElementById("version-heading")?.textContent).toBe(
+      "Update existing page",
+    );
+    expect(document.getElementById("destination-box")?.hidden).toBe(true);
+    expect(document.getElementById("capture-btn-label")?.textContent).toBe(
+      "Save v2",
+    );
+
+    // Toggling Publish as new reveals destination controls
+    const checkbox = document.getElementById(
+      "publish-as-new",
+    ) as HTMLInputElement;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event("change"));
+    expect(document.getElementById("destination-box")?.hidden).toBe(false);
+    expect(document.getElementById("capture-btn-label")?.textContent).toBe(
+      "Save new",
+    );
+
+    // Toggle back to update in place
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event("change"));
+    expect(document.getElementById("destination-box")?.hidden).toBe(true);
+
+    document.getElementById("capture-btn")?.click();
+    await flushUi();
+
+    expect(mocks.sendMessage).toHaveBeenCalledWith({
+      type: "CLIP_MARKDOWN",
+      folderId: undefined,
+      selectionOnly: false,
+      publishAsNew: false,
+    });
+    expect(document.getElementById("saved-title")?.textContent).toBe(
+      "Updated to v2",
+    );
+    expect(document.getElementById("saved-private")?.hidden).toBe(true);
+    expect(document.getElementById("saved-meta")?.textContent).toBe(
+      "Studio · Access unchanged",
+    );
+  });
+
+  it("blocks Save while Selection preview is loading and when no text is selected", async () => {
+    let resolveSel!: (v: Array<{ result: string }>) => void;
+    const mocks = setupChromeMock({
+      selectionPromise: () =>
+        new Promise((r) => {
+          resolveSel = r;
+        }),
+    });
     await import("../src/popup.ts");
     await flushUi();
 
     document.getElementById("tab-selection")?.click();
+    await flushUi();
+
+    expect(
+      (document.getElementById("capture-btn") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(document.getElementById("preview-subtitle")?.textContent).toBe(
+      "Reading selected text...",
+    );
+
+    resolveSel([{ result: "" }]);
     await flushUi();
 
     expect(document.getElementById("mode-issue")?.hidden).toBe(false);
@@ -213,7 +315,6 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
       type: "CLIP_MARKDOWN",
       folderId: undefined,
       selectionOnly: true,
-      publishAsNew: undefined,
     });
   });
 
@@ -240,7 +341,7 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     });
   });
 
-  it("shows signed-out view when active instance has no token", async () => {
+  it("shows signed-out view when active instance has no token and transitions to Sign in again on 401", async () => {
     const mocks = setupChromeMock({
       instances: [
         { id: "inst_1", label: "Studio", url: "https://oa.example.com" },
@@ -255,6 +356,85 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     );
     document.getElementById("signin-btn")?.click();
     expect(mocks.openOptionsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("transitions to Sign in again on 401 during save", async () => {
+    setupChromeMock({
+      sendMessageImpl: async () => ({
+        ok: false,
+        error: "HTTP 401 authentication required",
+      }),
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    document.getElementById("capture-btn")?.click();
+    await flushUi();
+
+    expect(document.getElementById("view-signed-out")?.hidden).toBe(false);
+    expect(document.getElementById("signed-out-title")?.textContent).toBe(
+      "Sign in again",
+    );
+  });
+
+  it("cancels save cleanly if user cancels while permission prompt is pending", async () => {
+    let resolvePerm!: (v: boolean) => void;
+    const mocks = setupChromeMock({
+      permissionPromise: () =>
+        new Promise((r) => {
+          resolvePerm = r;
+        }),
+    });
+    await import("../src/popup.ts");
+    await flushUi();
+
+    document.getElementById("capture-btn")?.click();
+    await flushUi();
+    expect(document.getElementById("view-busy")?.hidden).toBe(false);
+
+    document.getElementById("cancel-busy-btn")?.click();
+    expect(document.getElementById("view-form")?.hidden).toBe(false);
+
+    resolvePerm(true);
+    await flushUi();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps per-capture folder override local without persisting it as default, and uses Library copy for root", async () => {
+    const mocks = setupChromeMock({});
+    await import("../src/popup.ts");
+    await flushUi();
+
+    document.getElementById("folder-btn")?.click();
+    const list = document.getElementById("folder-list") as HTMLDivElement;
+    expect(list.hidden).toBe(false);
+
+    const rootOption = list.querySelector<HTMLElement>(
+      '[data-value="__root__"]',
+    );
+    rootOption?.click();
+    await flushUi();
+
+    expect(document.getElementById("folder-hint")?.textContent).toBe(
+      "This capture only",
+    );
+    expect(mocks.storageSet).not.toHaveBeenCalled();
+
+    document.getElementById("capture-btn")?.click();
+    await flushUi();
+
+    expect(mocks.sendMessage).toHaveBeenCalledWith({
+      type: "CLIP_MARKDOWN",
+      folderId: null,
+      selectionOnly: false,
+      publishAsNew: false,
+    });
+    expect(document.getElementById("saved-title")?.textContent).toBe(
+      "Saved to Library",
+    );
+    expect(document.getElementById("saved-meta")?.textContent).toBe(
+      "Studio · Library",
+    );
   });
 
   it("keeps form and shows error alert when save fails", async () => {
@@ -275,32 +455,5 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     expect(document.getElementById("error-banner")?.textContent).toBe(
       "Could not save. Try again.",
     );
-  });
-
-  it("allows selecting Library root from folder listbox and passes folderId=null", async () => {
-    const mocks = setupChromeMock({});
-    await import("../src/popup.ts");
-    await flushUi();
-
-    document.getElementById("folder-btn")?.click();
-    const list = document.getElementById("folder-list") as HTMLDivElement;
-    expect(list.hidden).toBe(false);
-
-    const rootOption = list.querySelector<HTMLElement>('[data-value=""]');
-    rootOption?.click();
-    await flushUi();
-
-    expect(document.getElementById("folder-btn-label")?.textContent).toBe(
-      "None (Library root)",
-    );
-    document.getElementById("capture-btn")?.click();
-    await flushUi();
-
-    expect(mocks.sendMessage).toHaveBeenCalledWith({
-      type: "CLIP_MARKDOWN",
-      folderId: null,
-      selectionOnly: false,
-      publishAsNew: false,
-    });
   });
 });

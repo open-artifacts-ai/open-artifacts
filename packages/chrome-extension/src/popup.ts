@@ -10,22 +10,26 @@ import {
   type InstanceConfig,
   listInstances,
   setActiveInstanceId,
-  setLastFolderId,
 } from "./lib/storage.ts";
 import { assertInstanceTargetUrl } from "./lib/url.ts";
 
 export type CaptureMode = "full" | "selection" | "screenshot";
 type ViewState = "form" | "signed-out" | "busy" | "saved";
+type PreviewStatus = "idle" | "loading" | "ready";
 
 interface FolderChoice {
-  /** Empty string = Library root (explicit `null`), `"__captures__"` = default Captures folder (`undefined`). */
+  /** `"__root__"` = Library root (explicit `null`), `"__captures__"` = default Captures folder (`undefined`). */
   value: string;
   label: string;
+  depth: number;
   isRoot?: boolean;
   isDefaultCaptures?: boolean;
 }
 
 const DEFAULT_CAPTURES_VALUE = "__captures__";
+const ROOT_VALUE = "__root__";
+const AUTH_ERROR_RE =
+  /\b401\b|unauthorized|authentication required|token expired|sign in again/i;
 
 function el<T extends Element>(id: string): T {
   const node = document.getElementById(id);
@@ -45,13 +49,14 @@ const tabScreenshot = el<HTMLButtonElement>("tab-screenshot");
 const modeIssue = el<HTMLDivElement>("mode-issue");
 const previewCard = el<HTMLDivElement>("preview-card");
 const previewThumb = el<HTMLDivElement>("preview-thumb");
-const previewThumbIcon = el<SVGElement>("preview-thumb-icon");
+const previewThumbIcon = el<Element>("preview-thumb-icon");
 const previewThumbImg = el<HTMLImageElement>("preview-thumb-img");
 const previewTitle = el<HTMLElement>("preview-title");
 const previewSubtitle = el<HTMLParagraphElement>("preview-subtitle");
 const minihelp = el<HTMLDivElement>("minihelp");
 const minihelpText = el<HTMLSpanElement>("minihelp-text");
 
+const destinationBox = el<HTMLDivElement>("destination-box");
 const instanceSelect = el<HTMLSelectElement>("instance-select");
 const folderBtn = el<HTMLButtonElement>("folder-btn");
 const folderBtnLabel = el<HTMLSpanElement>("folder-btn-label");
@@ -76,28 +81,42 @@ const busyMeta = el<HTMLParagraphElement>("busy-meta");
 const cancelBusyBtn = el<HTMLButtonElement>("cancel-busy-btn");
 
 const savedTitle = el<HTMLSpanElement>("saved-title");
+const savedPrivate = el<HTMLSpanElement>("saved-private");
 const savedMeta = el<HTMLParagraphElement>("saved-meta");
 const openSavedBtn = el<HTMLButtonElement>("open-saved-btn");
 
 let currentMode: CaptureMode = "full";
 let currentInstance: InstanceConfig | null = null;
 let activeTab: chrome.tabs.Tab | null = null;
+let existingMappingVersion: number | null = null;
+let defaultFolderValue = DEFAULT_CAPTURES_VALUE;
 let folderChoices: FolderChoice[] = [
-  { value: "", label: "None (Library root)", isRoot: true },
+  { value: ROOT_VALUE, label: "None (Library root)", depth: 0, isRoot: true },
   {
     value: DEFAULT_CAPTURES_VALUE,
     label: DEFAULT_CAPTURES_FOLDER_NAME,
+    depth: 0,
     isDefaultCaptures: true,
   },
 ];
 let selectedFolderValue = DEFAULT_CAPTURES_VALUE;
 let selectionPreviewText: string | null = null;
-let selectionChecked = false;
+let selectionStatus: PreviewStatus = "idle";
+let selectionPreviewGen = 0;
 let screenshotPreviewUrl: string | null = null;
-let screenshotChecked = false;
+let screenshotStatus: PreviewStatus = "idle";
 let screenshotError = "";
+let screenshotPreviewGen = 0;
 let savedArtifactUrl: string | null = null;
 let captureAttemptId = 0;
+let refreshGen = 0;
+
+function isUnauthorizedError(err: unknown): boolean {
+  const status = (err as { status?: unknown })?.status;
+  if (status === 401) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return AUTH_ERROR_RE.test(msg);
+}
 
 function isHttpTab(tab: chrome.tabs.Tab | null): boolean {
   const url = tab?.url ?? "";
@@ -118,6 +137,18 @@ function workspaceName(inst: InstanceConfig | null): string {
   return inst.label?.trim() || hostOf(inst.url) || "your workspace";
 }
 
+function destinationLabel(choice: FolderChoice): string {
+  return choice.isRoot ? "Library" : choice.label;
+}
+
+function isUpdatingExistingClip(): boolean {
+  return (
+    currentMode === "full" &&
+    existingMappingVersion !== null &&
+    !publishAsNewCheckbox.checked
+  );
+}
+
 function selectedFolderChoice(): FolderChoice {
   return (
     folderChoices.find((c) => c.value === selectedFolderValue) ??
@@ -125,6 +156,7 @@ function selectedFolderChoice(): FolderChoice {
     folderChoices[0] ?? {
       value: DEFAULT_CAPTURES_VALUE,
       label: DEFAULT_CAPTURES_FOLDER_NAME,
+      depth: 0,
       isDefaultCaptures: true,
     }
   );
@@ -132,7 +164,9 @@ function selectedFolderChoice(): FolderChoice {
 
 function selectedFolderPayloadId(): string | null | undefined {
   if (selectedFolderValue === DEFAULT_CAPTURES_VALUE) return undefined;
-  if (selectedFolderValue === "") return null;
+  if (selectedFolderValue === ROOT_VALUE || selectedFolderValue === "") {
+    return null;
+  }
   return selectedFolderValue;
 }
 
@@ -144,6 +178,12 @@ function setView(next: ViewState): void {
   if (next !== "form") {
     closeFolderMenu(false);
   }
+}
+
+function showReauthView(inst: InstanceConfig | null, expired: boolean): void {
+  signedOutTitle.textContent = expired ? "Sign in again" : "Sign in to save";
+  signedOutCopy.textContent = `Sign in to ${workspaceName(inst)} to continue. Review the destination before saving.`;
+  setView("signed-out");
 }
 
 function setError(message: string): void {
@@ -159,6 +199,7 @@ function setModeIssue(message: string): void {
 function closeFolderMenu(restoreFocus = false): void {
   if (folderList.hidden) return;
   folderList.hidden = true;
+  folderList.classList.remove("open-up");
   folderBtn.setAttribute("aria-expanded", "false");
   if (restoreFocus) {
     folderBtn.focus();
@@ -167,7 +208,7 @@ function closeFolderMenu(restoreFocus = false): void {
 
 function buildFolderChoices(folders: FolderItem[]): FolderChoice[] {
   const choices: FolderChoice[] = [
-    { value: "", label: "None (Library root)", isRoot: true },
+    { value: ROOT_VALUE, label: "None (Library root)", depth: 0, isRoot: true },
   ];
   const existingCaptures = folders.find(
     (f) =>
@@ -179,6 +220,7 @@ function buildFolderChoices(folders: FolderItem[]): FolderChoice[] {
     choices.push({
       value: DEFAULT_CAPTURES_VALUE,
       label: DEFAULT_CAPTURES_FOLDER_NAME,
+      depth: 0,
       isDefaultCaptures: true,
     });
   }
@@ -187,6 +229,7 @@ function buildFolderChoices(folders: FolderItem[]): FolderChoice[] {
     choices.push({
       value: folder.id,
       label: folder.name,
+      depth: Math.max(0, Math.min(folder.depth ?? 0, 6)),
       isDefaultCaptures: existingCaptures?.id === folder.id,
     });
   }
@@ -197,9 +240,28 @@ function renderFolderButton(): void {
   const chosen = selectedFolderChoice();
   folderBtnLabel.textContent = chosen.label;
   folderBtn.title = chosen.label;
-  folderHint.textContent = chosen.isDefaultCaptures
-    ? "Default folder"
-    : "This capture only";
+  const isDefault = chosen.value === defaultFolderValue;
+  folderHint.textContent = isDefault ? "Default folder" : "This capture only";
+}
+
+function renderVersionAndDestination(): void {
+  const updating = isUpdatingExistingClip();
+  const hasExisting = currentMode === "full" && existingMappingVersion !== null;
+  versionBanner.hidden = !hasExisting;
+  destinationBox.hidden = updating;
+
+  if (hasExisting && existingMappingVersion !== null) {
+    const nextVersion = existingMappingVersion + 1;
+    if (updating) {
+      versionText.textContent = `Previously captured. Saving updates v${nextVersion} in place.`;
+      captureBtnLabel.textContent = `Save v${nextVersion}`;
+    } else {
+      versionText.textContent = "Saving a separate private copy.";
+      captureBtnLabel.textContent = "Save new";
+    }
+  } else {
+    captureBtnLabel.textContent = "Save";
+  }
 }
 
 function createCheckSvg(): SVGSVGElement {
@@ -259,14 +321,14 @@ function createFolderIconSvg(isRoot: boolean): SVGSVGElement {
   return svg;
 }
 
+/**
+ * Per-capture override only. Changing the persistent default folder happens
+ * explicitly in Options > Capture defaults (DoR v6).
+ */
 function chooseFolder(value: string): void {
   selectedFolderValue = value;
   renderFolderButton();
   closeFolderMenu(true);
-  if (currentInstance) {
-    const toStore = value === DEFAULT_CAPTURES_VALUE ? null : value;
-    void setLastFolderId(currentInstance.url, toStore);
-  }
 }
 
 function openFolderMenu(): void {
@@ -281,6 +343,9 @@ function openFolderMenu(): void {
     option.className = choice.isRoot
       ? "folder-option root-opt"
       : "folder-option";
+    if (choice.depth > 0) {
+      option.style.paddingLeft = `${10 + choice.depth * 14}px`;
+    }
     option.dataset.value = choice.value;
     option.dataset.index = String(idx);
     option.title = choice.label;
@@ -297,6 +362,10 @@ function openFolderMenu(): void {
     });
     folderList.appendChild(option);
   });
+
+  const rect = folderBtn.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - rect.bottom - 12;
+  folderList.classList.toggle("open-up", spaceBelow < 200);
   folderList.hidden = false;
   folderBtn.setAttribute("aria-expanded", "true");
   const selectedEl = folderList.querySelector<HTMLElement>(
@@ -306,10 +375,23 @@ function openFolderMenu(): void {
 }
 
 async function readSelectionPreview(): Promise<void> {
-  selectionChecked = true;
+  const gen = ++selectionPreviewGen;
+  selectionStatus = "loading";
   selectionPreviewText = null;
-  if (!isHttpTab(activeTab) || typeof activeTab?.id !== "number") return;
+  if (currentMode === "selection") renderMode();
+
+  if (!isHttpTab(activeTab) || typeof activeTab?.id !== "number") {
+    if (gen === selectionPreviewGen) {
+      selectionStatus = "ready";
+      if (currentMode === "selection") renderMode();
+    }
+    return;
+  }
   if (typeof chrome === "undefined" || !chrome.scripting?.executeScript) {
+    if (gen === selectionPreviewGen) {
+      selectionStatus = "ready";
+      if (currentMode === "selection") renderMode();
+    }
     return;
   }
   try {
@@ -321,31 +403,50 @@ async function readSelectionPreview(): Promise<void> {
         return sel.toString().trim().slice(0, 400);
       },
     });
+    if (gen !== selectionPreviewGen) return;
     const text = results[0]?.result;
     selectionPreviewText =
       typeof text === "string" && text.trim() ? text.trim() : null;
   } catch {
+    if (gen !== selectionPreviewGen) return;
     selectionPreviewText = null;
+  } finally {
+    if (gen === selectionPreviewGen) {
+      selectionStatus = "ready";
+      if (currentMode === "selection") renderMode();
+    }
   }
 }
 
 async function readScreenshotPreview(): Promise<void> {
-  screenshotChecked = true;
+  const gen = ++screenshotPreviewGen;
+  screenshotStatus = "loading";
   screenshotPreviewUrl = null;
   screenshotError = "";
+  if (currentMode === "screenshot") renderMode();
+
   if (!isHttpTab(activeTab) || typeof activeTab?.windowId !== "number") {
-    screenshotError =
-      "Open an http:// or https:// tab to capture a screenshot.";
+    if (gen === screenshotPreviewGen) {
+      screenshotError =
+        "Open an http:// or https:// tab to capture a screenshot.";
+      screenshotStatus = "ready";
+      if (currentMode === "screenshot") renderMode();
+    }
     return;
   }
   if (typeof chrome === "undefined" || !chrome.tabs?.captureVisibleTab) {
-    screenshotError = "Allow screen capture to preview this image.";
+    if (gen === screenshotPreviewGen) {
+      screenshotError = "Allow screen capture to preview this image.";
+      screenshotStatus = "ready";
+      if (currentMode === "screenshot") renderMode();
+    }
     return;
   }
   try {
     const dataUrl = await chrome.tabs.captureVisibleTab(activeTab.windowId, {
       format: "png",
     });
+    if (gen !== screenshotPreviewGen) return;
     if (
       typeof dataUrl === "string" &&
       dataUrl.startsWith("data:image/png;base64,")
@@ -355,7 +456,13 @@ async function readScreenshotPreview(): Promise<void> {
       screenshotError = "Could not capture the visible tab preview.";
     }
   } catch {
+    if (gen !== screenshotPreviewGen) return;
     screenshotError = "Allow screen capture to preview this image.";
+  } finally {
+    if (gen === screenshotPreviewGen) {
+      screenshotStatus = "ready";
+      if (currentMode === "screenshot") renderMode();
+    }
   }
 }
 
@@ -387,6 +494,7 @@ function renderMode(): void {
     minihelp.hidden = true;
     setModeIssue("Only http:// and https:// pages can be clipped.");
     captureBtn.disabled = true;
+    renderVersionAndDestination();
     return;
   }
 
@@ -396,73 +504,75 @@ function renderMode(): void {
     previewSubtitle.textContent = host;
     minihelpText.textContent = `Page text and images · ${host}`;
   } else if (currentMode === "selection") {
-    if (selectionChecked && !selectionPreviewText) {
+    if (selectionStatus !== "ready") {
+      previewTitle.textContent = title;
+      previewSubtitle.textContent = "Reading selected text...";
+      minihelpText.textContent = `Selection only · ${host}`;
+      canSave = false;
+    } else if (!selectionPreviewText) {
       previewCard.hidden = true;
       minihelp.hidden = true;
       setModeIssue("Select text on the page first, or choose Full page.");
       canSave = false;
     } else {
       previewTitle.textContent = title;
-      previewSubtitle.textContent = selectionPreviewText
-        ? `\u201C${selectionPreviewText}\u201D`
-        : "Reading selected text...";
+      previewSubtitle.textContent = `\u201C${selectionPreviewText}\u201D`;
       minihelpText.textContent = `Selection only · ${host}`;
     }
   } else {
-    if (screenshotChecked && screenshotError) {
+    previewThumb.className = "thumb screen";
+    previewTitle.textContent = "Visible screenshot";
+    previewSubtitle.textContent =
+      screenshotStatus !== "ready"
+        ? "Preparing preview..."
+        : "Visible area · 1 image";
+    minihelpText.textContent = `Visible tab only · ${host}`;
+    if (screenshotStatus !== "ready") {
+      canSave = false;
+    } else if (screenshotError) {
       previewCard.hidden = true;
       minihelp.hidden = true;
       setModeIssue(screenshotError);
       canSave = false;
-    } else {
-      previewThumb.className = "thumb screen";
-      previewTitle.textContent = "Visible screenshot";
-      previewSubtitle.textContent = "Visible area · 1 image";
-      minihelpText.textContent = `Visible tab only · ${host}`;
-      if (screenshotPreviewUrl) {
-        previewThumbIcon.setAttribute("hidden", "");
-        previewThumbImg.src = screenshotPreviewUrl;
-        previewThumbImg.hidden = false;
-      }
+    } else if (screenshotPreviewUrl) {
+      previewThumbIcon.setAttribute("hidden", "");
+      previewThumbImg.src = screenshotPreviewUrl;
+      previewThumbImg.hidden = false;
     }
   }
 
+  renderVersionAndDestination();
   captureBtn.disabled = !canSave || !currentInstance?.auth?.accessToken;
 }
 
-async function refreshVersionState(): Promise<void> {
-  if (currentMode !== "full" || !currentInstance || !isHttpTab(activeTab)) {
-    versionBanner.hidden = true;
-    captureBtnLabel.textContent = "Save";
-    return;
-  }
-  const tabUrl = activeTab?.url;
-  if (!tabUrl) {
-    versionBanner.hidden = true;
-    captureBtnLabel.textContent = "Save";
+async function refreshVersionState(
+  instance: InstanceConfig | null,
+  gen: number,
+): Promise<void> {
+  if (!instance || !isHttpTab(activeTab) || !activeTab?.url) {
+    if (gen === refreshGen) {
+      existingMappingVersion = null;
+      renderVersionAndDestination();
+    }
     return;
   }
   try {
-    const mapping = await getUrlArtifactMapping(currentInstance.url, tabUrl);
-    if (mapping) {
-      versionBanner.hidden = false;
-      const nextVersion = mapping.lastVersion + 1;
-      versionText.textContent = `Previously captured. Will save as v${nextVersion}.`;
-      captureBtnLabel.textContent = publishAsNewCheckbox.checked
-        ? "Save new"
-        : `Save v${nextVersion}`;
-    } else {
-      versionBanner.hidden = true;
-      captureBtnLabel.textContent = "Save";
-    }
+    const mapping = await getUrlArtifactMapping(instance.url, activeTab.url);
+    if (gen !== refreshGen) return;
+    existingMappingVersion = mapping ? mapping.lastVersion : null;
   } catch {
-    versionBanner.hidden = true;
-    captureBtnLabel.textContent = "Save";
+    if (gen !== refreshGen) return;
+    existingMappingVersion = null;
   }
+  renderVersionAndDestination();
 }
 
-async function loadFoldersForInstance(instance: InstanceConfig): Promise<void> {
+async function loadFoldersForInstance(
+  instance: InstanceConfig,
+  gen: number,
+): Promise<void> {
   folderChoices = buildFolderChoices([]);
+  defaultFolderValue = DEFAULT_CAPTURES_VALUE;
   selectedFolderValue = DEFAULT_CAPTURES_VALUE;
   renderFolderButton();
   folderBtn.disabled = true;
@@ -471,33 +581,57 @@ async function loadFoldersForInstance(instance: InstanceConfig): Promise<void> {
 
   try {
     const client = await getValidAuthClient(instance);
-    const [folders, lastFolderId] = await Promise.all([
+    const [folders, savedDefaultId] = await Promise.all([
       client.listFolders(),
       getLastFolderId(instance.url),
     ]);
+    if (gen !== refreshGen) return;
+
     folderChoices = buildFolderChoices(folders);
     const capturesChoice = folderChoices.find((c) => c.isDefaultCaptures);
-    if (lastFolderId && folderChoices.some((c) => c.value === lastFolderId)) {
-      selectedFolderValue = lastFolderId;
+    if (
+      savedDefaultId === ROOT_VALUE ||
+      (savedDefaultId && folderChoices.some((c) => c.value === savedDefaultId))
+    ) {
+      defaultFolderValue = savedDefaultId;
     } else if (capturesChoice) {
-      selectedFolderValue = capturesChoice.value;
+      defaultFolderValue = capturesChoice.value;
     } else {
-      selectedFolderValue = DEFAULT_CAPTURES_VALUE;
+      defaultFolderValue = DEFAULT_CAPTURES_VALUE;
     }
+    selectedFolderValue = defaultFolderValue;
     renderFolderButton();
     folderBtn.disabled = false;
-  } catch {
+  } catch (err) {
+    if (gen !== refreshGen) return;
+    if (isUnauthorizedError(err)) {
+      showReauthView(instance, true);
+      return;
+    }
     folderBtn.disabled = false;
   }
 }
 
 async function refreshUI(): Promise<void> {
+  const gen = ++refreshGen;
+  selectionPreviewGen += 1;
+  screenshotPreviewGen += 1;
+  selectionStatus = "idle";
+  selectionPreviewText = null;
+  screenshotStatus = "idle";
+  screenshotPreviewUrl = null;
+  screenshotError = "";
+  existingMappingVersion = null;
+  publishAsNewCheckbox.checked = false;
   setError("");
+
   const [instances, active, tabs] = await Promise.all([
     listInstances(),
     getActiveInstance(),
     chrome.tabs.query({ active: true, currentWindow: true }),
   ]);
+  if (gen !== refreshGen) return;
+
   activeTab = tabs[0] ?? null;
   currentInstance = active;
 
@@ -522,86 +656,100 @@ async function refreshUI(): Promise<void> {
   instanceSelect.disabled = instances.length <= 1;
 
   if (!active?.auth?.accessToken) {
-    signedOutTitle.textContent = "Sign in to save";
-    signedOutCopy.textContent = `Sign in to ${workspaceName(active)} to continue. Review the destination before saving.`;
-    setView("signed-out");
+    showReauthView(active, false);
     return;
   }
 
   setView("form");
   renderMode();
-  await Promise.all([loadFoldersForInstance(active), refreshVersionState()]);
-  renderMode();
+  await Promise.all([
+    loadFoldersForInstance(active, gen),
+    refreshVersionState(active, gen),
+  ]);
+  if (gen !== refreshGen) return;
+  if (!viewForm.hidden) {
+    renderMode();
+  }
 }
 
 async function selectMode(mode: CaptureMode): Promise<void> {
   currentMode = mode;
   setError("");
   renderMode();
-  if (mode === "selection" && !selectionChecked) {
+  if (mode === "selection" && selectionStatus === "idle") {
     await readSelectionPreview();
-    if (currentMode === "selection") renderMode();
-  } else if (mode === "screenshot" && !screenshotChecked) {
+  } else if (mode === "screenshot" && screenshotStatus === "idle") {
     await readScreenshotPreview();
-    if (currentMode === "screenshot") renderMode();
   }
-  await refreshVersionState();
 }
 
 function handleSave(): void {
-  if (!currentInstance?.auth?.accessToken) {
-    setView("signed-out");
+  const instance = currentInstance;
+  if (!instance?.auth?.accessToken) {
+    showReauthView(instance, false);
     return;
   }
   if (
     currentMode === "selection" &&
-    selectionChecked &&
-    !selectionPreviewText
+    (selectionStatus !== "ready" || !selectionPreviewText)
   ) {
-    setModeIssue("Select text on the page first, or choose Full page.");
+    if (selectionStatus === "ready") {
+      setModeIssue("Select text on the page first, or choose Full page.");
+    }
     return;
   }
-  if (currentMode === "screenshot" && screenshotChecked && screenshotError) {
-    setModeIssue(screenshotError);
+  if (
+    currentMode === "screenshot" &&
+    (screenshotStatus !== "ready" || screenshotError)
+  ) {
+    if (screenshotError) setModeIssue(screenshotError);
     return;
   }
 
   const attemptId = ++captureAttemptId;
+  const updating = isUpdatingExistingClip();
   const folderChoice = selectedFolderChoice();
-  const folderId = selectedFolderPayloadId();
-  const wsName = workspaceName(currentInstance);
+  const folderId = updating ? undefined : selectedFolderPayloadId();
+  const destName = destinationLabel(folderChoice);
+  const wsName = workspaceName(instance);
+  const mode = currentMode;
+  const publishAsNew = publishAsNewCheckbox.checked;
 
   setError("");
-  busyTitle.textContent = "Saving privately...";
-  busyMeta.textContent = `${folderChoice.label} · Only me`;
+  busyTitle.textContent = updating
+    ? "Updating existing page..."
+    : "Saving privately...";
+  busyMeta.textContent = updating
+    ? `${wsName} · Inherited access`
+    : `${destName} · Only me`;
   setView("busy");
 
   void (async () => {
     try {
-      const granted = await requestInstanceOriginPermission(
-        currentInstance.url,
-      );
+      const granted = await requestInstanceOriginPermission(instance.url);
+      if (attemptId !== captureAttemptId) return;
       if (!granted) {
-        throw new Error(
-          `Permission to connect to ${currentInstance.url} was denied.`,
-        );
+        throw new Error(`Permission to connect to ${instance.url} was denied.`);
       }
 
       const payload =
-        currentMode === "screenshot"
+        mode === "screenshot"
           ? {
               type: "CAPTURE_SCREENSHOT" as const,
               folderId,
             }
-          : {
-              type: "CLIP_MARKDOWN" as const,
-              folderId,
-              selectionOnly: currentMode === "selection",
-              publishAsNew:
-                currentMode === "full"
-                  ? publishAsNewCheckbox.checked
-                  : undefined,
-            };
+          : mode === "selection"
+            ? {
+                type: "CLIP_MARKDOWN" as const,
+                folderId,
+                selectionOnly: true,
+              }
+            : {
+                type: "CLIP_MARKDOWN" as const,
+                folderId,
+                selectionOnly: false,
+                publishAsNew,
+              };
 
       const res =
         await chrome.runtime.sendMessage<BackgroundResponse<PublishResult>>(
@@ -613,15 +761,26 @@ function handleSave(): void {
       }
 
       savedArtifactUrl = assertInstanceTargetUrl(
-        currentInstance.url,
+        instance.url,
         res.data.url,
         "artifact URL",
       );
-      savedTitle.textContent = `Saved to ${folderChoice.label}`;
-      savedMeta.textContent = `${wsName} · ${folderChoice.label}`;
+      if (updating) {
+        savedTitle.textContent = `Updated to v${res.data.version}`;
+        savedPrivate.hidden = true;
+        savedMeta.textContent = `${wsName} · Access unchanged`;
+      } else {
+        savedTitle.textContent = `Saved to ${destName}`;
+        savedPrivate.hidden = false;
+        savedMeta.textContent = `${wsName} · ${destName}`;
+      }
       setView("saved");
     } catch (err) {
       if (attemptId !== captureAttemptId) return;
+      if (isUnauthorizedError(err)) {
+        showReauthView(instance, true);
+        return;
+      }
       setView("form");
       setError(err instanceof Error ? err.message : String(err));
       renderMode();
@@ -722,7 +881,7 @@ document.addEventListener("keydown", (ev) => {
 });
 
 publishAsNewCheckbox.addEventListener("change", () => {
-  void refreshVersionState();
+  renderVersionAndDestination();
 });
 
 captureBtn.addEventListener("click", handleSave);
@@ -740,7 +899,13 @@ openSavedBtn.addEventListener("click", () => {
 });
 
 optionsBtn.addEventListener("click", () => {
-  void chrome.runtime.openOptionsPage();
+  const url = chrome.runtime.getURL?.("options.html#capture-defaults");
+  if (url && chrome.tabs?.create) {
+    void chrome.tabs.create({ url, active: true });
+    window.close();
+  } else {
+    void chrome.runtime.openOptionsPage();
+  }
 });
 
 signinBtn.addEventListener("click", () => {

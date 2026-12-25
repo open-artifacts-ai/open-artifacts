@@ -109,6 +109,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.window.maximize();
     await bridge.window.close();
     await bridge.capture.openQuickCapture();
+    await bridge.capture.listFolders();
     await bridge.capture.quickSave({ kind: "text", content: "snippet" });
 
     const invokedChannels = new Set(calls.map((c) => c.channel));

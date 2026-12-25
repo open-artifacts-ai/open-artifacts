@@ -25,10 +25,144 @@ export interface SaveQuickCaptureResult {
   readonly visibility: "private";
 }
 
+export interface QuickCaptureFolder {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly depth: number;
+  readonly path: string;
+}
+
 interface FolderRecord {
   id?: unknown;
   name?: unknown;
+  parentId?: unknown;
   kind?: unknown;
+}
+
+function buildFolderHierarchy(
+  records: readonly FolderRecord[],
+): QuickCaptureFolder[] {
+  const nodes: Array<{ id: string; name: string; parentId: string | null }> =
+    [];
+  const byId = new Map<
+    string,
+    { id: string; name: string; parentId: string | null }
+  >();
+  for (const r of records) {
+    if (r.kind === "sealed") continue;
+    if (typeof r.id !== "string" || typeof r.name !== "string") continue;
+    const name = r.name.trim();
+    if (!name) continue;
+    const parentId =
+      typeof r.parentId === "string" && r.parentId ? r.parentId : null;
+    const node = { id: r.id, name, parentId };
+    nodes.push(node);
+    byId.set(node.id, node);
+  }
+  const depthAndPath = (node: {
+    id: string;
+    name: string;
+    parentId: string | null;
+  }) => {
+    const names = [node.name];
+    const seen = new Set<string>([node.id]);
+    let cur = node.parentId;
+    while (cur && !seen.has(cur) && names.length < 10) {
+      seen.add(cur);
+      const parent = byId.get(cur);
+      if (!parent) break;
+      names.unshift(parent.name);
+      cur = parent.parentId;
+    }
+    return { depth: names.length - 1, path: names.join(" / ") };
+  };
+  const childrenByParent = new Map<string | null, typeof nodes>();
+  for (const node of nodes) {
+    const key = node.parentId && byId.has(node.parentId) ? node.parentId : null;
+    const list = childrenByParent.get(key) ?? [];
+    list.push(node);
+    childrenByParent.set(key, list);
+  }
+  const ordered: QuickCaptureFolder[] = [];
+  const visited = new Set<string>();
+  const visit = (parentKey: string | null) => {
+    for (const child of childrenByParent.get(parentKey) ?? []) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      const { depth, path } = depthAndPath(child);
+      ordered.push({
+        id: child.id,
+        name: child.name,
+        parentId: child.parentId,
+        depth,
+        path,
+      });
+      visit(child.id);
+    }
+  };
+  visit(null);
+  return ordered;
+}
+
+/**
+ * Lists writable (non-sealed) folders in the active signed-in workspace with
+ * computed nesting depth and full slash-separated path. Returns `[]` on 404
+ * when folders are disabled. Fails closed when signed out.
+ */
+export async function listQuickCaptureFolders(input: {
+  readonly origin: string | null;
+  readonly token: string | null;
+  readonly fetchFn?: typeof fetch;
+}): Promise<QuickCaptureFolder[]> {
+  const origin = input.origin?.replace(/\/$/, "");
+  const token = input.token?.trim();
+  if (!origin || !token) {
+    throw new Error("Sign in to load folders.");
+  }
+  const fetchFn = input.fetchFn ?? fetch;
+  const collected: FolderRecord[] = [];
+  let cursor: string | null = null;
+  const MAX_PAGES = 20;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const url = new URL(R.folders, origin);
+    url.searchParams.set("limit", "100");
+    if (cursor) url.searchParams.set("cursor", cursor);
+    const listRes = await fetchFn(url.href, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "error",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (listRes.status === 404) {
+      return [];
+    }
+    if (!listRes.ok) {
+      throw classifyCaptureHttpError(listRes.status, "Could not list folders");
+    }
+    const body = (await listRes.json()) as {
+      items?: FolderRecord[];
+      folders?: FolderRecord[];
+      nextCursor?: string | null;
+    };
+    const pageItems = Array.isArray(body.items)
+      ? body.items
+      : Array.isArray(body.folders)
+        ? body.folders
+        : [];
+    collected.push(...pageItems);
+    const next =
+      typeof body.nextCursor === "string" && body.nextCursor.trim()
+        ? body.nextCursor.trim()
+        : null;
+    if (!next || next === cursor) break;
+    cursor = next;
+  }
+  return buildFolderHierarchy(collected);
 }
 
 function classifyCaptureHttpError(status: number, context: string): Error {

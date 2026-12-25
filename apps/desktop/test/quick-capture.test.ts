@@ -1,6 +1,9 @@
 import { IpcValidationError, validateIpcRequest } from "@oa/desktop-core";
 import { describe, expect, it } from "vitest";
-import { saveQuickCapture } from "../src/main/quick-capture.ts";
+import {
+  listQuickCaptureFolders,
+  saveQuickCapture,
+} from "../src/main/quick-capture.ts";
 
 const VALID_SENDER = {
   url: "app://desktop/index.html",
@@ -357,5 +360,60 @@ describe("Desktop Quick Capture IPC & save path", () => {
         },
       }),
     ).rejects.toThrow(/Invalid upload reservation/i);
+  });
+
+  it("lists writable workspace folders in nested hierarchy order and filters sealed folders", async () => {
+    const folders = await listQuickCaptureFolders({
+      origin: "https://oa.example.com",
+      token: "oa_pat_desktop",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            items: [
+              { id: "f_cap", name: "Captures", parentId: null },
+              { id: "f_notes", name: "Research notes", parentId: "f_cap" },
+              {
+                id: "f_sealed",
+                name: "Sealed",
+                parentId: null,
+                kind: "sealed",
+              },
+              { id: "f_deep", name: "Interviews", parentId: "f_notes" },
+            ],
+            nextCursor: null,
+          }),
+          { status: 200 },
+        ),
+    });
+    expect(folders).toEqual([
+      {
+        id: "f_cap",
+        name: "Captures",
+        parentId: null,
+        depth: 0,
+        path: "Captures",
+      },
+      {
+        id: "f_notes",
+        name: "Research notes",
+        parentId: "f_cap",
+        depth: 1,
+        path: "Captures / Research notes",
+      },
+      {
+        id: "f_deep",
+        name: "Interviews",
+        parentId: "f_notes",
+        depth: 2,
+        path: "Captures / Research notes / Interviews",
+      },
+    ]);
+
+    const disabled = await listQuickCaptureFolders({
+      origin: "https://oa.example.com",
+      token: "oa_pat_desktop",
+      fetchFn: async () => new Response("Not Found", { status: 404 }),
+    });
+    expect(disabled).toEqual([]);
   });
 });

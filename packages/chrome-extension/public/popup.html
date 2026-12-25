@@ -12,7 +12,7 @@
       <div class="line header-row">
         <h2 id="popup-title">
           <i class="seal" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10"/>
               <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
               <path d="M2 12h20"/>
@@ -28,17 +28,17 @@
         </button>
       </div>
 
-      <div class="seg" role="group" aria-label="Capture mode">
+      <fieldset class="seg" aria-label="Capture mode">
         <button id="tab-full" type="button" data-mode="full" aria-pressed="true">Full page</button>
         <button id="tab-selection" type="button" data-mode="selection" aria-pressed="false">Selection</button>
         <button id="tab-screenshot" type="button" data-mode="screenshot" aria-pressed="false">Screenshot</button>
-      </div>
+      </fieldset>
 
       <div id="mode-issue" class="failure" role="alert" hidden></div>
 
       <div id="preview-card" class="sample">
-        <div id="preview-thumb" class="thumb" aria-hidden="true">
-          <svg id="preview-thumb-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <div id="preview-thumb" class="thumb">
+          <svg id="preview-thumb-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/>
             <path d="M14 2v5a1 1 0 0 0 1 1h5"/>
             <path d="M10 9H8"/>
@@ -61,7 +61,19 @@
         <span id="minihelp-text">Page text and images</span>
       </div>
 
-      <div class="block hint destination-box">
+      <div id="version-banner" class="version-row" hidden>
+        <div class="line">
+          <b id="version-heading">Update existing page</b>
+          <span class="inherited-badge">Inherited access</span>
+        </div>
+        <span id="version-text" class="hint-text">Previously captured. Saving updates the next version in place.</span>
+        <label class="checkbox">
+          <input id="publish-as-new" type="checkbox">
+          <span>Publish as new</span>
+        </label>
+      </div>
+
+      <div id="destination-box" class="block hint destination-box">
         <div class="line ws-row">
           <label for="instance-select" class="plain-label">Workspace</label>
           <select id="instance-select" aria-label="Workspace"></select>
@@ -103,14 +115,6 @@
         </section>
       </div>
 
-      <div id="version-banner" class="version-row" hidden>
-        <span id="version-text" class="hint-text">Previously captured. Saving updates the next version.</span>
-        <label class="checkbox">
-          <input id="publish-as-new" type="checkbox">
-          <span>Publish as new</span>
-        </label>
-      </div>
-
       <div id="error-banner" class="failure" role="alert" hidden></div>
 
       <div class="line rule footer-row">
@@ -128,7 +132,7 @@
       <div class="line header-row">
         <h2>
           <i class="seal" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10"/>
               <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
               <path d="M2 12h20"/>
@@ -153,7 +157,7 @@
       <div class="line header-row">
         <h2>
           <i class="seal" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10"/>
               <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
               <path d="M2 12h20"/>
@@ -181,7 +185,7 @@
       <div class="line header-row">
         <h2>
           <i class="seal" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10"/>
               <path d="m16 9-5.5 5.5L8 12"/>
             </svg>
@@ -196,7 +200,7 @@
         </button>
       </div>
       <div class="block saved-body">
-        <span class="private">
+        <span id="saved-private" class="private">
           <svg width="13" height="13" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true">
             <rect x="3" y="7" width="10" height="7" rx="2"/>
             <path d="M5 7V5a3 3 0 016 0v2"/>

@@ -142,9 +142,15 @@
   filter: brightness(0.96);
 }
 
-.oa-qc-btn:disabled,
-.oa-qc-select:disabled {
+.oa-qc-btn:disabled {
   opacity: 0.55;
+  cursor: default;
+}
+
+.oa-qc-select:disabled {
+  color: var(--oa-text);
+  opacity: 0.85;
+  background: var(--oa-surface-2);
   cursor: default;
 }
 
@@ -460,6 +466,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.oa-qc-folder-list.open-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.oa-qc-folder-meta {
+  font-size: 11px;
+  color: var(--oa-text-muted);
+  margin-top: 6px;
 }
 
 .oa-qc-footroute {

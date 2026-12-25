@@ -115,6 +115,7 @@ export interface ChromeDesktopApi {
   };
   readonly capture?: {
     readonly openQuickCapture: () => Promise<unknown>;
+    readonly listFolders?: () => Promise<unknown>;
     readonly quickSave: (payload: QuickCapturePayload) => Promise<unknown>;
   };
   readonly events?: {
@@ -284,6 +285,7 @@ export function createChromeBridge(
     }),
     capture: Object.freeze({
       openQuickCapture: () => invoke("capture:open-quick-capture", {}),
+      listFolders: () => invoke("capture:list-folders", {}),
       quickSave: (payload: QuickCapturePayload) =>
         invoke("capture:quick-save", payload as Record<string, unknown>),
     }),

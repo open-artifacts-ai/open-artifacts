@@ -21,6 +21,7 @@ import { signInFailure, signInFailureOrigin } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
+  type QuickCaptureFolderOption,
   QuickCaptureModal,
   type QuickCaptureSaveResult,
 } from "./components/QuickCaptureModal.tsx";
@@ -540,6 +541,21 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickCapturePreview, setQuickCapturePreview] =
     useState<QuickCapturePayload | null>(null);
+  const [quickCaptureFolders, setQuickCaptureFolders] = useState<
+    readonly QuickCaptureFolderOption[]
+  >([]);
+  const [quickCaptureFoldersLoading, setQuickCaptureFoldersLoading] =
+    useState(false);
+  const [quickCaptureFoldersError, setQuickCaptureFoldersError] = useState("");
+  const [quickCaptureDefaultFolder, setQuickCaptureDefaultFolder] = useState<
+    string | null | undefined
+  >(undefined);
+  const qcFolderReqRef = useRef(0);
+  const handleCloseQuickCapture = useCallback(() => {
+    qcFolderReqRef.current += 1;
+    setQuickCaptureOpen(false);
+    setQuickCapturePreview(null);
+  }, []);
   const [signInMode, setSignInMode] = useState<SignInMode>("input");
   const [workspaceOrigin, setWorkspaceOrigin] = useState("");
   const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
@@ -896,7 +912,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           requestQuickOpen((n) => n + 1);
         }
         if ("screen" in payload && payload.screen === "quick-capture") {
-          if (modal.current.importing || modal.current.guarding) return;
+          if (
+            !bridge?.capture ||
+            modal.current.importing ||
+            modal.current.guarding
+          ) {
+            return;
+          }
           const rawPreview =
             "clipboardPreview" in payload
               ? payload.clipboardPreview
@@ -1365,10 +1387,82 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     screen === "settings" || screen === "connectors",
     theme,
   );
+  const showQuickCapture =
+    quickCaptureOpen && Boolean(bridge?.capture) && !quitGuardDirtyTabs.length;
+  useEffect(() => {
+    if (!showQuickCapture || !workspaceOrigin) return;
+    try {
+      const raw = window.localStorage.getItem(
+        `oa.quickCaptureDefaultFolder:${workspaceOrigin}`,
+      );
+      setQuickCaptureDefaultFolder(
+        raw === null ? undefined : raw === "__root__" ? null : raw,
+      );
+    } catch {
+      setQuickCaptureDefaultFolder(undefined);
+    }
+    const listFolders = bridge?.capture?.listFolders;
+    if (!listFolders) return;
+    const reqId = ++qcFolderReqRef.current;
+    setQuickCaptureFoldersLoading(true);
+    setQuickCaptureFoldersError("");
+    void listFolders()
+      .then((rows) => {
+        if (qcFolderReqRef.current !== reqId) return;
+        const parsed = Array.isArray(rows)
+          ? rows
+              .filter(
+                (r): r is QuickCaptureFolderOption =>
+                  Boolean(r) &&
+                  typeof r === "object" &&
+                  typeof (r as { id?: unknown }).id === "string" &&
+                  typeof (r as { name?: unknown }).name === "string",
+              )
+              .map((r) => ({
+                id: r.id,
+                name: r.name,
+                depth: typeof r.depth === "number" ? r.depth : 0,
+                path: typeof r.path === "string" ? r.path : r.name,
+              }))
+          : [];
+        setQuickCaptureFolders(parsed);
+        setQuickCaptureFoldersLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (qcFolderReqRef.current !== reqId) return;
+        setQuickCaptureFolders([]);
+        setQuickCaptureFoldersError(
+          err instanceof Error
+            ? err.message
+            : "Could not load workspace folders.",
+        );
+        setQuickCaptureFoldersLoading(false);
+      });
+  }, [showQuickCapture, workspaceOrigin, bridge?.capture]);
+  const handleSaveQuickCaptureDefault = useCallback(
+    (folderId: string | null | undefined) => {
+      setQuickCaptureDefaultFolder(folderId);
+      if (!workspaceOrigin) return;
+      try {
+        const key = `oa.quickCaptureDefaultFolder:${workspaceOrigin}`;
+        if (folderId === undefined) {
+          window.localStorage.removeItem(key);
+        } else {
+          window.localStorage.setItem(
+            key,
+            folderId === null ? "__root__" : folderId,
+          );
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
+    },
+    [workspaceOrigin],
+  );
   const shell = (
     <DesktopShell
       dockedSettings={portal !== null}
-      overlayOpen={!!importState || dialogOpen || quickCaptureOpen}
+      overlayOpen={!!importState || dialogOpen || showQuickCapture}
       search={search}
       closingTab={closingTab}
       os={os}
@@ -1762,10 +1856,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             }}
           />
         )}
-        {quickCaptureOpen && bridge?.capture && !quitGuardDirtyTabs.length && (
+        {showQuickCapture && (
           <QuickCaptureModal
             os={os}
-            open={quickCaptureOpen}
+            open={showQuickCapture}
             signedIn={
               Boolean(workspaceOrigin) &&
               authIssue !== "expired" &&
@@ -1773,15 +1867,20 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             }
             workspaceName={workspaceHost || "Workspace"}
             clipboardPreview={quickCapturePreview}
+            folders={quickCaptureFolders}
+            foldersLoading={quickCaptureFoldersLoading}
+            foldersError={quickCaptureFoldersError}
+            defaultFolderId={quickCaptureDefaultFolder}
+            onSaveDefaultFolder={handleSaveQuickCaptureDefault}
             onSave={async (payload) => {
-              if (!bridge.capture) {
+              if (!bridge?.capture) {
                 throw new Error("Quick capture is unavailable.");
               }
               const saved = await bridge.capture.quickSave(payload);
               return saved as QuickCaptureSaveResult;
             }}
             onOpenArtifact={(url) => {
-              void bridge.tabs
+              void bridge?.tabs
                 .open(url)
                 .then(() => {
                   setScreen("workspace");
@@ -1789,16 +1888,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                 })
                 .catch(() => undefined);
             }}
-            onEditDefaults={() => {
-              setScreen("settings");
-            }}
             onSignIn={() => {
               setScreen("signin");
             }}
-            onClose={() => {
-              setQuickCaptureOpen(false);
-              setQuickCapturePreview(null);
-            }}
+            onClose={handleCloseQuickCapture}
           />
         )}
         {dialogOpen && (

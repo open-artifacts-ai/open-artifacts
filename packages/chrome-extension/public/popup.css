@@ -187,9 +187,15 @@ button:hover:not(:disabled) {
   filter: brightness(0.96);
 }
 
-button:disabled,
-select:disabled {
+button:disabled {
   opacity: 0.55;
+  cursor: default;
+}
+
+select:disabled {
+  color: var(--ink);
+  opacity: 0.85;
+  background: var(--wash);
   cursor: default;
 }
 
@@ -240,6 +246,8 @@ button.link-action:hover:not(:disabled) {
 
 .seg {
   background: var(--wash);
+  border: 0;
+  min-width: 0;
   display: flex;
   border-radius: 8px;
   padding: 3px;
@@ -483,15 +491,32 @@ button.link-action:hover:not(:disabled) {
   margin-top: 8px;
 }
 
+.folderList.open-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 .version-row {
   margin-top: 12px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
   background: var(--wash);
   border: 1px solid var(--rule);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+}
+
+.version-row b {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inherited-badge {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--soft);
+  white-space: nowrap;
 }
 
 .hint-text {

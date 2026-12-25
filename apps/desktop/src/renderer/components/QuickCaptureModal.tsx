@@ -1,4 +1,5 @@
 import {
+  MAX_QUICK_CAPTURE_IMAGE_BYTES,
   QUICK_CAPTURE_FOLDER_NAME,
   type QuickCapturePayload,
 } from "@oa/desktop-core";
@@ -16,11 +17,13 @@ import type { DesktopOs } from "../types.ts";
 import "./quick-capture.css";
 
 export type QuickCaptureTab = "url" | "clipboard" | "note" | "screen";
-type ViewState = "form" | "busy" | "saved" | "signed-out";
+type ViewState = "form" | "defaults" | "busy" | "saved" | "signed-out";
 
 export interface QuickCaptureFolderOption {
   readonly id: string;
   readonly name: string;
+  readonly depth?: number;
+  readonly path?: string;
 }
 
 export interface QuickCaptureSaveResult {
@@ -35,8 +38,13 @@ export interface QuickCaptureModalProps {
   open: boolean;
   signedIn?: boolean;
   workspaceName?: string;
+  shortcutLabel?: string;
   clipboardPreview?: QuickCapturePayload | null;
   folders?: readonly QuickCaptureFolderOption[];
+  foldersLoading?: boolean;
+  foldersError?: string;
+  defaultFolderId?: string | null;
+  onSaveDefaultFolder?: (folderId: string | null | undefined) => void;
   onSave: (payload: QuickCapturePayload) => Promise<QuickCaptureSaveResult>;
   onOpenArtifact?: (url: string) => void;
   onEditDefaults?: () => void;
@@ -45,7 +53,25 @@ export interface QuickCaptureModalProps {
 }
 
 const DEFAULT_CAPTURES_VALUE = "__captures__";
+const ROOT_VALUE = "__root__";
 const EMPTY_FOLDERS: readonly QuickCaptureFolderOption[] = [];
+const AUTH_ERROR_RE =
+  /\b401\b|unauthorized|authentication required|token expired|sign in again/i;
+
+function isUnauthorizedError(err: unknown): boolean {
+  const status = (err as { status?: unknown })?.status;
+  if (status === 401) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return AUTH_ERROR_RE.test(msg);
+}
+
+function defaultShortcutText(os: DesktopOs): string {
+  if (os === "win") return "Ctrl+Shift+O";
+  if (typeof navigator !== "undefined" && /Linux/i.test(navigator.platform)) {
+    return "Ctrl+Shift+O";
+  }
+  return "⌘ ⇧ O";
+}
 
 function initialTabFromPreview(
   preview: QuickCapturePayload | null | undefined,
@@ -70,6 +96,14 @@ function isSafeHttpUrl(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+function folderOptionValueFromDefault(
+  defaultFolderId: string | null | undefined,
+): string {
+  if (defaultFolderId === null) return ROOT_VALUE;
+  if (defaultFolderId === undefined) return DEFAULT_CAPTURES_VALUE;
+  return defaultFolderId;
 }
 
 function LockBadge() {
@@ -190,15 +224,20 @@ function FolderIcon({ isRoot }: { isRoot?: boolean }) {
 
 /**
  * Desktop Quick Capture popover modal (`Cmd+Shift+O` / `Ctrl+Shift+O`)
- * matching approved DoR v6 (`#desktop`).
+ * matching approved DoR v6 (`#desktop` & Capture destinations).
  */
 export function QuickCaptureModal({
   os,
   open,
   signedIn = true,
   workspaceName = "Workspace",
+  shortcutLabel,
   clipboardPreview,
   folders = EMPTY_FOLDERS,
+  foldersLoading = false,
+  foldersError = "",
+  defaultFolderId,
+  onSaveDefaultFolder,
   onSave,
   onOpenArtifact,
   onEditDefaults,
@@ -211,9 +250,11 @@ export function QuickCaptureModal({
   const folderBtnRef = useRef<HTMLButtonElement | null>(null);
   const folderMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sessionRef = useRef(0);
   const attemptRef = useRef(0);
 
   const [view, setView] = useState<ViewState>(signedIn ? "form" : "signed-out");
+  const [authExpired, setAuthExpired] = useState(false);
   const [tab, setTab] = useState<QuickCaptureTab>(() =>
     initialTabFromPreview(clipboardPreview),
   );
@@ -226,17 +267,34 @@ export function QuickCaptureModal({
     null,
   );
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
-  const [selectedFolderValue, setSelectedFolderValue] = useState(
-    DEFAULT_CAPTURES_VALUE,
+  const [folderMenuUp, setFolderMenuUp] = useState(false);
+  const [savedDefaultValue, setSavedDefaultValue] = useState(() =>
+    folderOptionValueFromDefault(defaultFolderId),
+  );
+  const [draftDefaultValue, setDraftDefaultValue] = useState(() =>
+    folderOptionValueFromDefault(defaultFolderId),
+  );
+  const [selectedFolderValue, setSelectedFolderValue] = useState(() =>
+    folderOptionValueFromDefault(defaultFolderId),
   );
 
   const folderOptions = useMemo(() => {
     const base: Array<{
       value: string;
       label: string;
+      depth: number;
+      path: string;
       isRoot?: boolean;
       isDefaultCaptures?: boolean;
-    }> = [{ value: "", label: "None (Library root)", isRoot: true }];
+    }> = [
+      {
+        value: ROOT_VALUE,
+        label: "None (Library root)",
+        depth: 0,
+        path: "Library",
+        isRoot: true,
+      },
+    ];
     const existingCaptures = folders.find(
       (f) =>
         f.name.trim().toLowerCase() === QUICK_CAPTURE_FOLDER_NAME.toLowerCase(),
@@ -245,6 +303,8 @@ export function QuickCaptureModal({
       base.push({
         value: DEFAULT_CAPTURES_VALUE,
         label: QUICK_CAPTURE_FOLDER_NAME,
+        depth: 0,
+        path: QUICK_CAPTURE_FOLDER_NAME,
         isDefaultCaptures: true,
       });
     }
@@ -252,30 +312,57 @@ export function QuickCaptureModal({
       base.push({
         value: f.id,
         label: f.name,
+        depth: Math.max(0, Math.min(f.depth ?? 0, 6)),
+        path: f.path || f.name,
         isDefaultCaptures: existingCaptures?.id === f.id,
       });
     }
     return base;
   }, [folders]);
 
+  const effectiveDefaultValue = useMemo(() => {
+    if (
+      savedDefaultValue === ROOT_VALUE ||
+      savedDefaultValue === DEFAULT_CAPTURES_VALUE ||
+      folderOptions.some((f) => f.value === savedDefaultValue)
+    ) {
+      return savedDefaultValue;
+    }
+    return (
+      folderOptions.find((f) => f.isDefaultCaptures)?.value ??
+      DEFAULT_CAPTURES_VALUE
+    );
+  }, [savedDefaultValue, folderOptions]);
+
   const selectedFolder = folderOptions.find(
     (f) => f.value === selectedFolderValue,
   ) ??
+    folderOptions.find((f) => f.value === effectiveDefaultValue) ??
     folderOptions.find((f) => f.isDefaultCaptures) ??
     folderOptions[0] ?? {
       value: DEFAULT_CAPTURES_VALUE,
       label: QUICK_CAPTURE_FOLDER_NAME,
+      depth: 0,
+      path: QUICK_CAPTURE_FOLDER_NAME,
       isDefaultCaptures: true,
     };
 
+  const destinationName = selectedFolder.isRoot
+    ? "Library"
+    : selectedFolder.label;
+
+  const defaultFolderIdRef = useRef(defaultFolderId);
+  defaultFolderIdRef.current = defaultFolderId;
   const folderOptionsRef = useRef(folderOptions);
   folderOptionsRef.current = folderOptions;
 
   useEffect(() => {
     if (!open) return;
+    sessionRef.current += 1;
     attemptRef.current += 1;
     setError("");
     setSavedResult(null);
+    setAuthExpired(false);
     setFolderMenuOpen(false);
     setView(signedIn ? "form" : "signed-out");
     setTab(initialTabFromPreview(clipboardPreview));
@@ -291,11 +378,26 @@ export function QuickCaptureModal({
     setScreenDataUrl(
       clipboardPreview?.kind === "image" ? clipboardPreview.imageDataUrl : null,
     );
-    const defaultOpt = folderOptionsRef.current.find(
-      (f) => f.isDefaultCaptures,
-    );
-    setSelectedFolderValue(defaultOpt?.value ?? DEFAULT_CAPTURES_VALUE);
+    const rawDef = defaultFolderIdRef.current;
+    const mapped =
+      rawDef === null
+        ? ROOT_VALUE
+        : rawDef !== undefined
+          ? rawDef
+          : (folderOptionsRef.current.find((f) => f.isDefaultCaptures)?.value ??
+            DEFAULT_CAPTURES_VALUE);
+    setSavedDefaultValue(mapped);
+    setDraftDefaultValue(mapped);
+    setSelectedFolderValue(mapped);
   }, [open, signedIn, clipboardPreview]);
+
+  useEffect(() => {
+    if (defaultFolderId !== undefined) {
+      const mapped = folderOptionValueFromDefault(defaultFolderId);
+      setSavedDefaultValue(mapped);
+      setDraftDefaultValue(mapped);
+    }
+  }, [defaultFolderId]);
 
   useEffect(() => {
     if (!open || view !== "form") return;
@@ -308,6 +410,17 @@ export function QuickCaptureModal({
 
   useEffect(() => {
     if (!folderMenuOpen) return;
+    const btnRect = folderBtnRef.current?.getBoundingClientRect();
+    if (btnRect) {
+      const spaceBelow = window.innerHeight - btnRect.bottom - 12;
+      setFolderMenuUp(spaceBelow < 200);
+    }
+    const selectedOpt =
+      folderMenuRef.current?.querySelector<HTMLElement>(
+        '[aria-selected="true"]',
+      ) ?? folderMenuRef.current?.querySelector<HTMLElement>('[role="option"]');
+    selectedOpt?.focus();
+
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as Node | null;
       if (
@@ -322,14 +435,25 @@ export function QuickCaptureModal({
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [folderMenuOpen]);
 
+  const folderMenuOpenRef = useRef(folderMenuOpen);
+  folderMenuOpenRef.current = folderMenuOpen;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   const handleEscape = useCallback(() => {
-    if (folderMenuOpen) {
+    if (folderMenuOpenRef.current) {
       setFolderMenuOpen(false);
       folderBtnRef.current?.focus();
       return;
     }
-    onClose();
-  }, [folderMenuOpen, onClose]);
+    if (viewRef.current === "defaults") {
+      setView("form");
+      return;
+    }
+    onCloseRef.current();
+  }, []);
 
   useDialogFocusTrap(dialogRef, open, handleEscape);
 
@@ -342,7 +466,7 @@ export function QuickCaptureModal({
     const folderId =
       selectedFolderValue === DEFAULT_CAPTURES_VALUE
         ? undefined
-        : selectedFolderValue === ""
+        : selectedFolderValue === ROOT_VALUE || selectedFolderValue === ""
           ? null
           : selectedFolderValue;
 
@@ -385,6 +509,11 @@ export function QuickCaptureModal({
       setView("saved");
     } catch (err) {
       if (attemptRef.current !== attempt) return;
+      if (isUnauthorizedError(err)) {
+        setAuthExpired(true);
+        setView("signed-out");
+        return;
+      }
       setView("form");
       setError(
         err instanceof Error
@@ -404,20 +533,24 @@ export function QuickCaptureModal({
   ]);
 
   const handlePasteText = useCallback(async () => {
+    const session = sessionRef.current;
     setError("");
     try {
       const text = await navigator.clipboard?.readText?.();
+      if (sessionRef.current !== session) return;
       if (text?.trim()) {
         setClipboardText(text);
       } else {
         setError("Clipboard text is empty.");
       }
     } catch {
+      if (sessionRef.current !== session) return;
       setError("Could not read clipboard. Paste text directly into the box.");
     }
   }, []);
 
   const handlePasteImage = useCallback(async () => {
+    const session = sessionRef.current;
     setError("");
     try {
       if (!navigator.clipboard?.read) {
@@ -425,15 +558,22 @@ export function QuickCaptureModal({
         return;
       }
       const items = await navigator.clipboard.read();
+      if (sessionRef.current !== session) return;
       for (const item of items) {
         if (item.types.includes("image/png")) {
           const blob = await item.getType("image/png");
+          if (sessionRef.current !== session) return;
+          if (blob.size > MAX_QUICK_CAPTURE_IMAGE_BYTES) {
+            setError("Screenshot exceeds the 10 MB limit.");
+            return;
+          }
           const dataUrl = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result ?? ""));
             reader.onerror = () => reject(new Error("Read failed"));
             reader.readAsDataURL(blob);
           });
+          if (sessionRef.current !== session) return;
           if (dataUrl.startsWith("data:image/png;base64,")) {
             setScreenDataUrl(dataUrl);
             return;
@@ -442,6 +582,7 @@ export function QuickCaptureModal({
       }
       setError("No PNG image found on clipboard.");
     } catch {
+      if (sessionRef.current !== session) return;
       setError("Could not read clipboard image. Choose a PNG file instead.");
     }
   }, []);
@@ -449,14 +590,21 @@ export function QuickCaptureModal({
   const handleChoosePngFile = useCallback(
     (ev: ChangeEvent<HTMLInputElement>) => {
       const file = ev.target.files?.[0];
+      ev.target.value = "";
       if (!file) return;
       if (file.type !== "image/png") {
         setError("Choose a PNG screenshot image.");
         return;
       }
+      if (file.size > MAX_QUICK_CAPTURE_IMAGE_BYTES) {
+        setError("Screenshot exceeds the 10 MB limit.");
+        return;
+      }
+      const session = sessionRef.current;
       setError("");
       const reader = new FileReader();
       reader.onload = () => {
+        if (sessionRef.current !== session) return;
         const result = String(reader.result ?? "");
         if (result.startsWith("data:image/png;base64,")) {
           setScreenDataUrl(result);
@@ -464,7 +612,10 @@ export function QuickCaptureModal({
           setError("Could not read that PNG file.");
         }
       };
-      reader.onerror = () => setError("Could not read that PNG file.");
+      reader.onerror = () => {
+        if (sessionRef.current !== session) return;
+        setError("Could not read that PNG file.");
+      };
       reader.readAsDataURL(file);
     },
     [],
@@ -472,12 +623,22 @@ export function QuickCaptureModal({
 
   const handleFieldKeyDown = useCallback(
     (ev: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      if (ev.key === "Enter" && !ev.shiftKey) {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing) {
         ev.preventDefault();
         void handleSave();
       }
     },
     [handleSave],
+  );
+
+  const handleFolderBtnKeyDown = useCallback(
+    (ev: KeyboardEvent<HTMLButtonElement>) => {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        if (!folderMenuOpenRef.current) setFolderMenuOpen(true);
+      }
+    },
+    [],
   );
 
   const handleFolderKeyDown = useCallback(
@@ -519,9 +680,22 @@ export function QuickCaptureModal({
     [],
   );
 
+  const handleSaveDefaults = useCallback(() => {
+    setSavedDefaultValue(draftDefaultValue);
+    setSelectedFolderValue(draftDefaultValue);
+    const toPersist =
+      draftDefaultValue === DEFAULT_CAPTURES_VALUE
+        ? undefined
+        : draftDefaultValue === ROOT_VALUE
+          ? null
+          : draftDefaultValue;
+    onSaveDefaultFolder?.(toPersist);
+    setView("form");
+  }, [draftDefaultValue, onSaveDefaultFolder]);
+
   if (!open) return null;
 
-  const shortcutText = os === "mac" ? "⌘ ⇧ O" : "Ctrl+Shift+O";
+  const shortcutText = shortcutLabel ?? defaultShortcutText(os);
 
   return (
     <div
@@ -544,7 +718,7 @@ export function QuickCaptureModal({
                 <i className="oa-qc-seal">
                   <MonitorIcon />
                 </i>
-                Sign in to save
+                {authExpired ? "Sign in again" : "Sign in to save"}
               </h2>
               <button
                 type="button"
@@ -574,6 +748,76 @@ export function QuickCaptureModal({
           </>
         )}
 
+        {view === "defaults" && (
+          <>
+            <div className="oa-qc-line">
+              <h2 id="oa-qc-title">
+                <i className="oa-qc-seal">
+                  <FolderIcon />
+                </i>
+                Capture destinations
+              </h2>
+              <button
+                type="button"
+                className="oa-qc-btn ghost close"
+                aria-label="Close"
+                onClick={() => setView("form")}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+            <p className="oa-qc-block">
+              Choose where new captures go in {workspaceName}. Existing items
+              stay where they are.
+            </p>
+            <div className="oa-qc-hint">
+              <div className="oa-qc-line oa-qc-pick-head">
+                <label htmlFor="oa-qc-default-folder">Default folder</label>
+                <LockBadge />
+              </div>
+              <select
+                id="oa-qc-default-folder"
+                className="oa-qc-select"
+                style={{ width: "100%", maxWidth: "100%" }}
+                value={draftDefaultValue}
+                onChange={(ev) => setDraftDefaultValue(ev.target.value)}
+                disabled={foldersLoading}
+              >
+                {folderOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.path}
+                  </option>
+                ))}
+              </select>
+              {foldersLoading && (
+                <p className="oa-qc-folder-meta">Loading folders...</p>
+              )}
+              {foldersError && (
+                <div className="oa-qc-failure" role="alert">
+                  {foldersError}
+                </div>
+              )}
+            </div>
+            <div className="oa-qc-line oa-qc-rule">
+              <button
+                type="button"
+                className="oa-qc-btn ghost"
+                onClick={() => setView("form")}
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                className="oa-qc-btn go"
+                onClick={handleSaveDefaults}
+                disabled={draftDefaultValue === savedDefaultValue}
+              >
+                Save changes
+              </button>
+            </div>
+          </>
+        )}
+
         {view === "busy" && (
           <>
             <div className="oa-qc-line">
@@ -594,7 +838,7 @@ export function QuickCaptureModal({
             </div>
             <div className="oa-qc-block" role="status">
               <progress className="oa-qc-progress" aria-label="Working" />
-              <p>{selectedFolder.label} · Only me</p>
+              <p>{destinationName} · Only me</p>
             </div>
             <div className="oa-qc-end">
               <button
@@ -618,7 +862,7 @@ export function QuickCaptureModal({
                 <i className="oa-qc-seal">
                   <CheckCircleIcon />
                 </i>
-                Saved to {selectedFolder.label}
+                Saved to {destinationName}
               </h2>
               <button
                 type="button"
@@ -632,7 +876,7 @@ export function QuickCaptureModal({
             <div className="oa-qc-block oa-qc-saved-body">
               <LockBadge />
               <p>
-                {workspaceName} · {selectedFolder.label}
+                {workspaceName} · {destinationName}
               </p>
               <p>No AI credits used.</p>
             </div>
@@ -890,9 +1134,16 @@ export function QuickCaptureModal({
                     onClick={() => {
                       setFolderMenuOpen((prev) => !prev);
                     }}
+                    onKeyDown={handleFolderBtnKeyDown}
+                    disabled={foldersLoading}
+                    title={selectedFolder.path}
                   >
                     <FolderIcon isRoot={selectedFolder.isRoot} />
-                    <span>{selectedFolder.label}</span>
+                    <span>
+                      {foldersLoading
+                        ? "Loading folders..."
+                        : selectedFolder.label}
+                    </span>
                     <svg
                       width="14"
                       height="14"
@@ -910,7 +1161,11 @@ export function QuickCaptureModal({
                   {folderMenuOpen && (
                     <div
                       ref={folderMenuRef}
-                      className="oa-qc-folder-list"
+                      className={
+                        folderMenuUp
+                          ? "oa-qc-folder-list open-up"
+                          : "oa-qc-folder-list"
+                      }
                       role="listbox"
                       aria-label="Folder"
                       onKeyDown={handleFolderKeyDown}
@@ -919,12 +1174,18 @@ export function QuickCaptureModal({
                         const selected = opt.value === selectedFolderValue;
                         return (
                           <button
-                            key={opt.value || "root"}
+                            key={opt.value}
                             type="button"
                             role="option"
                             tabIndex={-1}
                             aria-selected={selected}
                             data-value={opt.value}
+                            title={opt.path}
+                            style={
+                              opt.depth > 0
+                                ? { paddingLeft: 10 + opt.depth * 14 }
+                                : undefined
+                            }
                             className={
                               opt.isRoot
                                 ? "oa-qc-folder-opt root"
@@ -959,24 +1220,29 @@ export function QuickCaptureModal({
                     </div>
                   )}
                 </div>
+                {foldersError && (
+                  <p className="oa-qc-folder-meta" role="alert">
+                    {foldersError}
+                  </p>
+                )}
                 <div className="oa-qc-footroute">
                   <small>
-                    {selectedFolder.isDefaultCaptures
+                    {selectedFolderValue === effectiveDefaultValue
                       ? "Default folder"
                       : "This capture only"}
                   </small>
-                  {onEditDefaults && (
-                    <button
-                      type="button"
-                      className="oa-qc-btn ghost link"
-                      onClick={() => {
-                        onClose();
-                        onEditDefaults();
-                      }}
-                    >
-                      Edit defaults
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="oa-qc-btn ghost link"
+                    onClick={() => {
+                      setDraftDefaultValue(effectiveDefaultValue);
+                      setFolderMenuOpen(false);
+                      onEditDefaults?.();
+                      setView("defaults");
+                    }}
+                  >
+                    Edit defaults
+                  </button>
                 </div>
               </section>
             </div>

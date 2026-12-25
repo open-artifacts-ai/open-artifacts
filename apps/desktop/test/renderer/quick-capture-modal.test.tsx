@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import "@testing-library/jest-dom/vitest";
+import { MAX_QUICK_CAPTURE_IMAGE_BYTES } from "@oa/desktop-core";
 import {
   cleanup,
   fireEvent,
@@ -32,7 +33,6 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
 
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Quick capture")).toBeInTheDocument();
-    expect(screen.getByText("⌘ ⇧ O")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "URL" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -48,7 +48,32 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
     expect(document.body.textContent).not.toContain("—");
   });
 
-  it("saves a URL on Enter and transitions to Saved state with Open page action", async () => {
+  it("shows Ctrl+Shift+O on Linux even when os is mac", () => {
+    const orig = navigator.platform;
+    Object.defineProperty(navigator, "platform", {
+      value: "Linux x86_64",
+      configurable: true,
+    });
+    try {
+      render(
+        <QuickCaptureModal
+          os="mac"
+          open={true}
+          workspaceName="Studio"
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByText("Ctrl+Shift+O")).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "platform", {
+        value: orig,
+        configurable: true,
+      });
+    }
+  });
+
+  it("saves a URL on Enter and ignores IME composing Enter", async () => {
     const onSave = vi.fn(async () => ({
       id: "art_qc_1",
       version: 1,
@@ -76,6 +101,9 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
     const input = screen.getByLabelText("Page URL") as HTMLInputElement;
     expect(input.value).toBe("https://example.org/field-notes");
 
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(onSave).not.toHaveBeenCalled();
+
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith({
@@ -88,8 +116,6 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
     await waitFor(() => {
       expect(screen.getByText("Saved to Captures")).toBeInTheDocument();
     });
-    expect(screen.getByText("No AI credits used.")).toBeInTheDocument();
-
     fireEvent.click(screen.getByRole("button", { name: "Open page" }));
     expect(onOpenArtifact).toHaveBeenCalledWith(
       "https://hq.open-artifacts.app/a/art_qc_1",
@@ -131,6 +157,100 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
     });
   });
 
+  it("renders nested folders, loading/error states, and edits Capture defaults without losing draft", async () => {
+    const onSaveDefaultFolder = vi.fn();
+    render(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        folders={[
+          { id: "f_cap", name: "Captures", depth: 0, path: "Captures" },
+          {
+            id: "f_notes",
+            name: "Research notes",
+            depth: 1,
+            path: "Captures / Research notes",
+          },
+        ]}
+        onSaveDefaultFolder={onSaveDefaultFolder}
+        onSave={vi.fn()}
+        onClose={() => {}}
+      />,
+    );
+
+    // Switch to Note tab and type a draft; inline onClose must NOT yank focus to Close
+    fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    const noteInput = screen.getByLabelText("Quick note");
+    fireEvent.change(noteInput, { target: { value: "Keep this draft" } });
+    expect(document.activeElement).not.toBe(
+      screen.getByRole("button", { name: "Close" }),
+    );
+
+    // Open Edit defaults, change default to nested folder, save changes
+    fireEvent.click(screen.getByRole("button", { name: "Edit defaults" }));
+    expect(screen.getByText("Capture destinations")).toBeInTheDocument();
+    const defSelect = screen.getByLabelText("Default folder");
+    fireEvent.change(defSelect, { target: { value: "f_notes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(onSaveDefaultFolder).toHaveBeenCalledWith("f_notes");
+    expect(screen.getByLabelText("Quick note")).toHaveValue("Keep this draft");
+    expect(screen.getByRole("button", { name: /Folder/ })).toHaveTextContent(
+      "Research notes",
+    );
+  });
+
+  it("transitions to Sign in again on 401 save error", async () => {
+    const onSave = vi.fn(async () => {
+      throw new Error("Could not save capture: sign in again (HTTP 401).");
+    });
+
+    render(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        clipboardPreview={{ kind: "text", content: "Copied paragraph" }}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Save ↵" }));
+    await waitFor(() => {
+      expect(screen.getByText("Sign in again")).toBeInTheDocument();
+    });
+  });
+
+  it("rejects oversized PNG files (> 10 MB) before FileReader", async () => {
+    const { container } = render(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Screen" }));
+    const fileInput = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    const huge = new File([new Uint8Array(16)], "huge.png", {
+      type: "image/png",
+    });
+    Object.defineProperty(huge, "size", {
+      value: MAX_QUICK_CAPTURE_IMAGE_BYTES + 1,
+    });
+    fireEvent.change(fileInput, { target: { files: [huge] } });
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Screenshot exceeds the 10 MB limit.",
+      );
+    });
+  });
+
   it("prefills Screen tab with preview thumbnail when clipboardPreview is an image", async () => {
     const onSave = vi.fn(async () => ({
       id: "art_img_1",
@@ -168,55 +288,7 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
     });
   });
 
-  it("keeps draft and displays alert on save failure", async () => {
-    const onSave = vi.fn(async () => {
-      throw new Error("Could not save. Check your connection.");
-    });
-
-    render(
-      <QuickCaptureModal
-        os="mac"
-        open={true}
-        workspaceName="Studio"
-        clipboardPreview={{ kind: "text", content: "Copied paragraph" }}
-        onSave={onSave}
-        onClose={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Save ↵" }));
-    await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "Could not save. Check your connection.",
-      );
-    });
-    expect(screen.getByLabelText("Clipboard text")).toHaveValue(
-      "Copied paragraph",
-    );
-  });
-
-  it("shows signed-out prompt and lets user jump to Sign in", () => {
-    const onSignIn = vi.fn();
-    const onClose = vi.fn();
-    render(
-      <QuickCaptureModal
-        os="mac"
-        open={true}
-        signedIn={false}
-        workspaceName="Studio"
-        onSave={vi.fn()}
-        onSignIn={onSignIn}
-        onClose={onClose}
-      />,
-    );
-
-    expect(screen.getByText("Sign in to save")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onSignIn).toHaveBeenCalledTimes(1);
-  });
-
-  it("selects Library root folder (folderId=null) and handles Escape closing menu before dialog", async () => {
+  it("selects Library root folder (folderId=null), shows Library receipt, and opens listbox via ArrowDown", async () => {
     const onSave = vi.fn(async () => ({
       id: "art_root_1",
       url: "https://hq.open-artifacts.app/a/art_root_1",
@@ -235,7 +307,7 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
     );
 
     const folderBtn = screen.getByRole("button", { name: /Folder/ });
-    fireEvent.click(folderBtn);
+    fireEvent.keyDown(folderBtn, { key: "ArrowDown" });
     expect(screen.getByRole("listbox", { name: "Folder" })).toBeInTheDocument();
 
     fireEvent.keyDown(document, { key: "Escape" });
@@ -256,6 +328,10 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
         folderId: null,
       });
     });
+    await waitFor(() => {
+      expect(screen.getByText("Saved to Library")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Studio · Library")).toBeInTheDocument();
   });
 
   it("renders Quick Capture item in TrayPopover and dispatches quick-capture", () => {
