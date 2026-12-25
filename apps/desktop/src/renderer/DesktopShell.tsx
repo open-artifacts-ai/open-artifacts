@@ -95,6 +95,8 @@ export interface DesktopShellProps {
   mcpUrl?: string;
   selectedFolderPath?: string | null;
   localSyncEnabled?: boolean;
+  desktopFirstOnboarding?: boolean;
+  onOpenMemoryImport?: () => void;
   offline?: boolean;
   busState?: BusState;
   onDisconnectConnector?: (id: ConnectorId) => void;
@@ -206,6 +208,8 @@ export function DesktopShell({
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
   localSyncEnabled = false,
+  desktopFirstOnboarding = false,
+  onOpenMemoryImport,
   offline = false,
   busState,
   onDisconnectConnector,
@@ -494,6 +498,8 @@ export function DesktopShell({
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
+          desktopFirst={desktopFirstOnboarding}
+          onOpenMemoryImport={onOpenMemoryImport}
           guided={guided}
           scanFailed={scanFailed}
           checkingApps={checkingApps}

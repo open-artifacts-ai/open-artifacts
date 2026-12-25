@@ -2646,6 +2646,23 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         return HttpResponse.json(onboarding);
       }),
     ),
+    http.post(
+      "*/api/v1/desktop/handoff",
+      authed(() => {
+        if (!me.flags["desktop.app"] || !me.flags["onboarding.desktop_first"])
+          return notFound();
+        if (me.user.role === "guest")
+          return HttpResponse.json({ error: "access_denied" }, { status: 403 });
+        return HttpResponse.json({
+          code: "handoff_mock_code_0123456789abcdefghijklmnopqrstuvwxyz",
+          origin:
+            typeof location !== "undefined"
+              ? location.origin
+              : "https://acme.open-artifacts.app",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }),
+    ),
     // -- settings (hosted adds spaceManagerMappings; settings.manage = org owner, admin)
     http.get(
       "*/api/v1/settings",

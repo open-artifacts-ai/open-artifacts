@@ -2877,6 +2877,20 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       Object.assign(onboarding, r.data);
       return HttpResponse.json(onboarding);
     }),
+    http.post("*/api/v1/desktop/handoff", () => {
+      if (!me.flags["desktop.app"] || !me.flags["onboarding.desktop_first"])
+        return notFound();
+      if (me.user.role === "guest")
+        return HttpResponse.json({ error: "access_denied" }, { status: 403 });
+      return HttpResponse.json({
+        code: "handoff_mock_code_0123456789abcdefghijklmnopqrstuvwxyz",
+        origin:
+          typeof location !== "undefined"
+            ? location.origin
+            : "https://artifacts.example.com",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }),
     http.get("*/api/v1/usage", () =>
       HttpResponse.json({
         available: true,

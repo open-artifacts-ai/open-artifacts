@@ -1,0 +1,9 @@
+{
+  "compatibility": "additive",
+  "tests": "Desktop-first onboarding (#5851) tests cover onboarding.desktop_first off (fail-closed 404 on POST /api/v1/desktop/handoff and desktopNudgeDismissed, unchanged GET /api/v1/onboarding, GetStarted, MemberGetStarted, Library, OnboardingConnectView, and Landing) and on (single-use 60s Web->Desktop handoff exchange, desktopConnected/desktopNudgeDismissed, OS-aware hero + collapsible fallback, returning-user nudge, 3-step Desktop first-run, and landing preview copy).",
+  "changes": [
+    "add rateLimits desktopHandoff",
+    "add routes POST /api/v1/desktop/handoff",
+    "add runtimeFlags onboarding.desktop_first"
+  ]
+}

@@ -133,4 +133,9 @@ export type {
   ThemePreference,
   WorkspaceBridge,
 } from "./workspace.ts";
-export { resolveWorkspaceLink, type WorkspaceLink } from "./workspace-link.ts";
+export {
+  type DesktopHandoffLink,
+  parseDesktopHandoffLink,
+  resolveWorkspaceLink,
+  type WorkspaceLink,
+} from "./workspace-link.ts";

@@ -513,6 +513,14 @@
       ],
       "scope": "user"
     },
+    "desktopHandoff": {
+      "binding": "RL_ANON",
+      "prefix": "desktop:handoff:u:",
+      "routes": [
+        "POST /api/v1/desktop/handoff"
+      ],
+      "scope": "user"
+    },
     "desktopToken": {
       "binding": "RL_ANON",
       "prefix": "desktop:token:ip:",
@@ -2296,6 +2304,15 @@
         "desktop.app"
       ]
     },
+    "POST /api/v1/desktop/handoff": {
+      "action": "onboarding.own",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "desktop.app",
+        "onboarding.desktop_first"
+      ]
+    },
     "POST /api/v1/directory/cancel": {
       "action": "directory.manage",
       "auth": "org"
@@ -3062,6 +3079,10 @@
       "tier": "internal"
     },
     "onboarding.context_bootstrap": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "onboarding.desktop_first": {
       "defaultEnabled": false,
       "tier": "internal"
     },

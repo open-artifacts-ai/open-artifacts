@@ -1,4 +1,5 @@
 import {
+  ONBOARDING_DESKTOP_FIRST_FLAG,
   OnboardingEventSchema,
   OnboardingPatchSchema,
   R,
@@ -12,6 +13,7 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
+import { runtimeFlags } from "../flags/index.js";
 import { cappedJson, jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -63,21 +65,36 @@ export function mountOnboarding(app: AppType): void {
 
   app.get(R.onboarding, async (c) => {
     const user = member(c);
+    const desktopFirst = (
+      await runtimeFlags(c.env, user, execCtx(c), {
+        only: [ONBOARDING_DESKTOP_FIRST_FLAG],
+      })
+    )[ONBOARDING_DESKTOP_FIRST_FLAG];
     // The Welcome is seeded after sign-in: a first read waits for it (#2632).
     await ensureWelcome(c.env, user, capOfCaller(caller(c)) !== null);
     return c.json(
       await getOnboarding(c.env, user, {
         excludeMemory: excludeMemory(c),
+        desktopFirst,
       }),
     );
   });
 
   app.put(R.onboarding, async (c) => {
     const user = member(c);
+    const desktopFirst = (
+      await runtimeFlags(c.env, user, execCtx(c), {
+        only: [ONBOARDING_DESKTOP_FIRST_FLAG],
+      })
+    )[ONBOARDING_DESKTOP_FIRST_FLAG];
     const patch = await jsonBody(c, OnboardingPatchSchema);
+    if (patch.desktopNudgeDismissed !== undefined && !desktopFirst) {
+      throw new ApiError("not_found", "Not found");
+    }
     return c.json(
       await setOnboarding(c.env, user, patch, {
         excludeMemory: excludeMemory(c),
+        desktopFirst,
       }),
     );
   });

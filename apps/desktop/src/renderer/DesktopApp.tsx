@@ -502,6 +502,7 @@ function readBusStatus(raw: unknown): BusState | undefined {
 
 function parseAppStatus(raw: unknown): {
   localSyncEnabled?: boolean;
+  desktopFirstOnboarding?: boolean;
   busState?: BusState;
   offline?: boolean;
   liveAgentCount?: number;
@@ -513,6 +514,7 @@ function parseAppStatus(raw: unknown): {
   const obj = raw as Record<string, unknown>;
   return {
     localSyncEnabled: obj.localSyncEnabled === true,
+    desktopFirstOnboarding: obj.desktopFirstOnboarding === true,
     busState: readBusStatus(obj.busStatus),
     offline: typeof obj.offline === "boolean" ? obj.offline : undefined,
     liveAgentCount:
@@ -721,6 +723,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const signInAttemptRef = useRef<symbol | null>(null);
   const signInWaitingAttemptRef = useRef<symbol | null>(null);
   const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
+  const [desktopFirstOnboarding, setDesktopFirstOnboarding] = useState(false);
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
@@ -852,6 +855,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setDuplicateId(undefined);
           setSelectedFolderId(undefined);
           setLocalSyncEnabled(false);
+          setDesktopFirstOnboarding(false);
           liveAgentCountRef.current = 0;
           setLiveAgentCount(0);
           setLiveAgents([]);
@@ -867,6 +871,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           .then((raw) => {
             const status = parseAppStatus(raw);
             setLocalSyncEnabled(status.localSyncEnabled === true);
+            setDesktopFirstOnboarding(status.desktopFirstOnboarding === true);
             return status;
           });
 
@@ -2330,6 +2335,20 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       selectedFolderPath={selectedFolder?.localPath ?? null}
       offline={offline}
       localSyncEnabled={localSyncEnabled}
+      desktopFirstOnboarding={desktopFirstOnboarding}
+      onOpenMemoryImport={
+        bridge && workspaceOrigin
+          ? () => {
+              void bridge.tabs
+                .open(`${workspaceOrigin.replace(/\/$/, "")}/memory/import`)
+                .then(() => {
+                  setScreen("workspace");
+                  return refreshState();
+                })
+                .catch(() => undefined);
+            }
+          : undefined
+      }
       busState={busState}
       liveAgentCount={liveAgentCount}
       liveAgents={liveAgents}

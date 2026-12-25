@@ -573,3 +573,117 @@ for (const { width, size } of [
     await page.close();
   });
 }
+
+async function mockDesktopFirst(
+  page: Page,
+  opts: { installers: Record<string, string>; preview: string[] },
+) {
+  await page.route(
+    (url) => url.pathname === "/",
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text())
+        .replace(
+          /data-installers="[^"]*"/,
+          `data-installers='${JSON.stringify(opts.installers)}'`,
+        )
+        .replace(
+          /data-preview-installers="[^"]*"/,
+          `data-preview-installers='${JSON.stringify(opts.preview)}'`,
+        )
+        .replace("<body ", '<body data-desktop-first="1" ');
+      await route.fulfill({ response, body });
+    },
+  );
+}
+
+it("shows Download for Mac/Windows + Get started in browser + unsigned preview copy when desktop-first is enabled (#5851)", async () => {
+  for (const { platform, architecture, ua, button, note, href } of [
+    {
+      platform: "macOS",
+      architecture: "arm",
+      ua: "Macintosh; Intel Mac OS X 10_15_7",
+      button: "Download for Mac",
+      note: "Unsigned preview. Your Mac will ask you to confirm before it opens.",
+      href: "/download/?installer=mac-arm64",
+    },
+    {
+      platform: "Windows",
+      architecture: "x86",
+      ua: "Windows NT 10.0; Win64; x64",
+      button: "Download for Windows",
+      note: "Unsigned preview. Windows will ask you to confirm before it opens.",
+      href: "/download/?installer=win-x64",
+    },
+  ]) {
+    const page = await browser.newPage({ userAgent: ua });
+    await page.addInitScript(
+      ({ platform, architecture }) => {
+        Object.defineProperty(navigator, "userAgentData", {
+          value: {
+            platform,
+            getHighEntropyValues: async () => ({ architecture, bitness: "64" }),
+          },
+        });
+      },
+      { platform, architecture },
+    );
+    await mockDesktopFirst(page, {
+      installers: {
+        "mac-arm64": "/download/?installer=mac-arm64",
+        "mac-x64": "/download/?installer=mac-x64",
+        "win-x64": "/download/?installer=win-x64",
+      },
+      preview: ["mac-arm64", "mac-x64", "win-x64"],
+    });
+    await page.goto(base.href);
+
+    const download = page.locator(".hero [data-download]");
+    expect(await download.isVisible()).toBe(true);
+    expect((await download.innerText()).trim()).toBe(button);
+    expect(await download.getAttribute("href")).toBe(href);
+
+    const browserCta = page.locator(".hero [data-browser]");
+    expect(await browserCta.isVisible()).toBe(true);
+    expect((await browserCta.innerText()).trim()).toBe(
+      "Get started in browser",
+    );
+    expect(await page.locator(".hero [data-demo]").isHidden()).toBe(true);
+    expect((await page.locator(".hero .plat").innerText()).trim()).toBe(note);
+    await page.close();
+  }
+});
+
+it("keeps Linux and iPhone browser-first even when desktop-first is enabled (#5851)", async () => {
+  for (const [platform, ua] of [
+    ["Linux", "Mozilla/5.0 (X11; Linux x86_64)"],
+    ["iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"],
+  ]) {
+    const page = await browser.newPage({ userAgent: ua });
+    await page.addInitScript((p) => {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: {
+          platform: p,
+          getHighEntropyValues: async () => ({
+            architecture: "x86",
+            bitness: "64",
+          }),
+        },
+      });
+    }, platform);
+    await mockDesktopFirst(page, {
+      installers: {
+        "mac-arm64": "/download/?installer=mac-arm64",
+        "win-x64": "/download/?installer=win-x64",
+      },
+      preview: ["mac-arm64", "win-x64"],
+    });
+    await page.goto(base.href);
+    expect(await page.locator(".hero [data-download]:visible").count()).toBe(0);
+    expect(await page.locator(".hero [data-browser]").isVisible()).toBe(true);
+    expect((await page.locator(".hero .plat").innerText()).trim()).toBe(
+      "Open source. Works with any agent.",
+    );
+    await page.close();
+  }
+});
