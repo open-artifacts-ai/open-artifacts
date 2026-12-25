@@ -1255,6 +1255,9 @@ export const PROOFS_PER_SESSION = 16;
  */
 export const PROOF_AWAY_GRACE_MS = 120_000;
 
+/** #3661: how one asked socket ended; `closed` is neither yes nor no. */
+type NativeAnswer = "yes" | "no" | "closed";
+
 /** #3661: what a daemon confirm of an away native session came to. */
 export type NativeConfirm =
   | { identity: AgentIdentity; why?: undefined }
@@ -5164,6 +5167,8 @@ export class BusHub extends DurableObject<Env> {
     this.#codexFlight.clear();
     this.#codexItems.clear();
     this.#codexMiss.clear();
+    this.#closeNativeSocket();
+    this.#nativeFlight.clear();
   }
 
   exportMigrationSnapshot() {
@@ -5182,6 +5187,7 @@ export class BusHub extends DurableObject<Env> {
       const result = importSnapshot(this.ctx.storage, "bus_hub", payload);
       for (const ws of this.ctx.getWebSockets()) {
         this.#closeCodexSocket(ws);
+        this.#closeNativeSocket(ws);
       }
       closeMigrationSockets(this.ctx);
       this.#resetHubState();
@@ -6833,7 +6839,7 @@ export class BusHub extends DurableObject<Env> {
   /** #3661: daemon confirms in flight, by frame id and (single-flight) by session. */
   #nativePending = new Map<
     string,
-    { ws: WebSocket; done: (ok: boolean) => void }
+    { ws: WebSocket; done: (outcome: NativeAnswer) => void }
   >();
   #nativeFlight = new Map<string, Promise<NativeConfirm>>();
 
@@ -6855,9 +6861,15 @@ export class BusHub extends DurableObject<Env> {
     if (!flight) {
       if (this.#nativeFlight.size >= NATIVE_CHECKS_MAX)
         return Promise.resolve({ identity: null, why: "timeout" });
-      flight = this.#askNative(kind, nativeRef).finally(() =>
-        this.#nativeFlight.delete(key),
-      );
+      const started: Promise<NativeConfirm> = this.#askNative(
+        kind,
+        nativeRef,
+      ).finally(() => {
+        // A reset may have put a newer flight under this key.
+        if (this.#nativeFlight.get(key) === started)
+          this.#nativeFlight.delete(key);
+      });
+      flight = started;
       this.#nativeFlight.set(key, flight);
     }
     return flight;
@@ -6893,6 +6905,10 @@ export class BusHub extends DurableObject<Env> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const answers: Promise<void>[] = [];
+      let drop: (() => void) | undefined;
+      const dropped = new Promise<"closed">((r) => {
+        drop = () => r("closed");
+      });
       const machines = new Set(
         this.#graceRows(kind, nativeRef).map((r) => r.machineId),
       );
@@ -6903,9 +6919,12 @@ export class BusHub extends DurableObject<Env> {
         const answered = new Promise<void>((resolve) => {
           this.#nativePending.set(id, {
             ws,
-            done: (ok) => {
-              if (ok) yes.push({ machineId, ws });
-              resolve();
+            done: (outcome) => {
+              if (outcome === "closed") drop?.();
+              else {
+                if (outcome === "yes") yes.push({ machineId, ws });
+                resolve();
+              }
             },
           });
         });
@@ -6925,13 +6944,20 @@ export class BusHub extends DurableObject<Env> {
         answers.push(answered);
       }
       if (asked.length === 0) return { identity: null, why: "unsupported" };
+      // A machine that holds the ref but cannot be asked could hide a second
+      // yes: fail closed.
+      if (asked.length < machines.size)
+        return { identity: null, why: "refused" };
       const late = new Promise<"timeout">((r) => {
         timer = setTimeout(() => r("timeout"), NATIVE_CONFIRM_MS);
       });
-      const end = await Promise.race([Promise.all(answers), late]);
+      const end = await Promise.race([Promise.all(answers), dropped, late]);
+      // A socket that dropped never said no.
+      if (end === "closed") return { identity: null, why: "refused" };
       // A session that came back while we asked is live: that row wins.
       const now = this.#lookupNativeRef(kind, nativeRef);
       if (now.identity) return { identity: now.identity };
+      if (now.why === "ambiguous") return { identity: null, why: "refused" };
       const [only, second] = yes;
       if (second) return { identity: null, why: "refused" };
       // With several machines to hear from, silence from one could hide a
@@ -9120,6 +9146,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeNativeSocket(ws);
       closeSocket(ws, LIMITS.revokeCloseCode, "erased");
     }
     await this.ctx.storage.deleteAlarm();
@@ -9173,6 +9200,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeNativeSocket(ws);
       closeSocket(ws, closeCode, "access changed");
       n++;
     }
@@ -9237,6 +9265,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeNativeSocket(ws);
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
     if (!this.#hasLiveDaemon()) this.#wakeAllNativeWaiters();
@@ -9361,6 +9390,7 @@ export class BusHub extends DurableObject<Env> {
         // Already closed.
       }
       this.#closeCodexSocket(old);
+      this.#closeNativeSocket(old);
       closeSocket(old, 1000, "replaced");
     }
     // #3514: park any notices sent to the previous (possibly half-open) socket
@@ -10113,7 +10143,7 @@ export class BusHub extends DurableObject<Env> {
         const w = this.#nativePending.get(f.re);
         if (w && w.ws === ws) {
           this.#nativePending.delete(f.re);
-          w.done(f.ok);
+          w.done(f.ok ? "yes" : "no");
         }
         return;
       }
@@ -11386,6 +11416,15 @@ export class BusHub extends DurableObject<Env> {
     }
   }
 
+  /** #3661: ends the confirms asked of `ws`, or of every socket. */
+  #closeNativeSocket(ws?: WebSocket): void {
+    for (const [id, entry] of this.#nativePending) {
+      if (ws && entry.ws !== ws) continue;
+      this.#nativePending.delete(id);
+      entry.done("closed");
+    }
+  }
+
   #closeLocalStdioSocket(ws: WebSocket): void {
     for (const [id, entry] of this.#localStdioPending) {
       if (entry.ws !== ws) continue;
@@ -11397,6 +11436,7 @@ export class BusHub extends DurableObject<Env> {
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
     this.#closeLocalStdioSocket(ws);
+    this.#closeNativeSocket(ws);
     if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();
     const machineId = machineOf(ws);

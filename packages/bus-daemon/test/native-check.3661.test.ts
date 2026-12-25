@@ -52,6 +52,7 @@ describe("native_check frame (#3661)", () => {
       seed({ ref: `ref-${kind}`, kind });
     seed({ ref: "ref-closed", kind: "codex", live: false });
     seed({ ref: "ref-starting", kind: "antigravity", starting: true });
+    seed({ ref: "ref-elsewhere", kind: "codex", instance: "other" });
     h.toDaemon(helloOk(CAPS));
     const cases: [string, string, string, boolean][] = [
       ["cs", "cyberstrike", "cs-1", true],
@@ -62,6 +63,7 @@ describe("native_check frame (#3661)", () => {
       ["closed", "codex", "ref-closed", false],
       ["starting", "antigravity", "ref-starting", false],
       ["mismatch", "opencode", "ref-codex", false],
+      ["other-instance", "codex", "ref-elsewhere", false],
     ];
     for (const [id, kind, ref] of cases) h.toDaemon(check(id, kind, ref));
     await h.next("native_checked", cases.length);

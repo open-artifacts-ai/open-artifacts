@@ -108,6 +108,17 @@ async function scene(kind: Kind, caps: string[] = CAPS) {
   return { userId: m.userId, ...first, ref, name, hub, kind };
 }
 
+type Scene = Awaited<ReturnType<typeof scene>>;
+
+/** The same ref away on two machines; the second daemon lists `caps`. */
+async function twoMachines(caps: string[]) {
+  const s = await scene("opencode");
+  const other = await connect(s.userId, "Desktop", caps);
+  const name = await up(other.d, "opencode", s.ref);
+  await down(s.userId, other.d, s.ref, name);
+  return { s, other };
+}
+
 const answer = (d: Daemon, re: string, ok: boolean) =>
   d.send({ v: 1, id: id("r"), type: "native_checked", re, ok } as never);
 const nextCheck = async (d: Daemon) =>
@@ -206,14 +217,73 @@ describe("confirmNativeRef (#3661)", () => {
   });
 
   it("fails closed when two machines both confirm the same ref", async () => {
-    const s = await scene("opencode");
-    const other = await connect(s.userId, "Desktop", CAPS);
-    const name = await up(other.d, "opencode", s.ref);
-    await down(s.userId, other.d, s.ref, name);
+    const { s, other } = await twoMachines(CAPS);
     const pending = s.hub.confirmNativeRef("opencode", s.ref);
     answer(s.d, (await nextCheck(s.d)).id, true);
     answer(other.d, (await nextCheck(other.d)).id, true);
     expect(await pending).toEqual({ identity: null, why: "refused" });
+  });
+
+  // Each of these would report "timeout" if the drop did not settle the check.
+  it.each([
+    ["closes", (s: Scene) => s.d.close()],
+    ["is replaced by a reconnect", (s: Scene) => daemon(s.mach.token)],
+    ["has its machine revoked", (s: Scene) => s.hub.revokeMachine(s.mach.id)],
+    ["loses access", (s: Scene) => s.hub.closeAll("access changed")],
+    ["is wiped", (s: Scene) => s.hub.wipe()],
+  ])("refuses when the asked socket %s mid-confirm", async (_, drop) => {
+    const s = await scene("opencode");
+    const pending = s.hub.confirmNativeRef("opencode", s.ref);
+    await nextCheck(s.d);
+    await drop(s);
+    expect(await pending).toEqual({ identity: null, why: "refused" });
+  });
+
+  it("settles on a socket error without the budget timer running (fake timers)", async () => {
+    const s = await scene("opencode");
+    await runInDurableObject(s.hub, async (inst: BusHub, state) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const pending = inst.confirmNativeRef("opencode", s.ref);
+      const [ws] = state.getWebSockets(s.mach.id);
+      await inst.webSocketError(ws as WebSocket);
+      expect(await pending).toEqual({ identity: null, why: "refused" });
+      vi.useRealTimers();
+    });
+  });
+
+  it("refuses when a peer drops mid-confirm, though the other says yes", async () => {
+    const { s, other } = await twoMachines(CAPS);
+    const pending = s.hub.confirmNativeRef("opencode", s.ref);
+    answer(s.d, (await nextCheck(s.d)).id, true);
+    await nextCheck(other.d);
+    other.d.close();
+    expect(await pending).toEqual({ identity: null, why: "refused" });
+  });
+
+  it("refuses when a holding machine's daemon is too old to ask", async () => {
+    const { s, other } = await twoMachines(OLD_CAPS);
+    expect(await s.hub.confirmNativeRef("opencode", s.ref)).toEqual({
+      identity: null,
+      why: "refused",
+    });
+    expect(checksOf(other.d)).toEqual([]);
+  });
+
+  it("refuses when a holding machine is offline", async () => {
+    const { s, other } = await twoMachines(CAPS);
+    other.d.close();
+    await eventually(async () => {
+      await runInDurableObject(s.hub, (_: BusHub, state) => {
+        const open = state
+          .getWebSockets(other.mach.id)
+          .filter((ws) => ws.readyState === WebSocket.OPEN);
+        expect(open).toEqual([]);
+      });
+    });
+    expect(await s.hub.confirmNativeRef("opencode", s.ref)).toEqual({
+      identity: null,
+      why: "refused",
+    });
   });
 
   it("rejects native_checked from a socket without the cap", async () => {
