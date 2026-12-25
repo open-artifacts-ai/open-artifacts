@@ -10,8 +10,10 @@ export const WINDOW_CHARS = 32 * 1024;
 /** Characters of matches in one find page, and in one page of stripped text. */
 export const FIND_PAGE_CHARS = 8_000;
 export const TEXT_FIND_PAGE_CHARS = 4 * 1024;
-/** Largest text file that is read inline, in windows or in full. */
+/** Largest text file that is read inline in full (without slice args) or diffed. */
 export const INLINE_TEXT_BYTES = 1024 * 1024;
+/** Largest text file that can be searched or read in windows/slices. */
+export const SLICE_TEXT_BYTES = 5 * 1024 * 1024;
 const CONTEXT_LINES = 3;
 /** Most context for a single match, so a minified line stays small. */
 const MATCH_CHARS = 1_500;
@@ -46,7 +48,9 @@ export const wantsSlice = (args: SliceArgs) =>
   args.find !== undefined;
 
 export const notSliceable = () =>
-  bad("Only a text file up to 1 MB can be searched or read in parts");
+  bad(
+    "Only a text file up to 5 MB can be searched or read in parts. Call get_artifact without find, startLine, maxLines, offset, or cursor to get a downloadUrl.",
+  );
 
 export function checkSliceArgs(args: SliceArgs, includeContent = true) {
   const { startLine, maxLines, offset, cursor, find } = args;
@@ -156,13 +160,8 @@ function findPage(
 ) {
   const hay = fold(text);
   const needle = fold(find);
-  const found: number[] = [];
-  for (
-    let at = hay.indexOf(needle);
-    at >= 0;
-    at = hay.indexOf(needle, at + needle.length)
-  )
-    found.push(at);
+  if (!needle)
+    return { hits: [] as TextSearch["hits"], matches: 0, next: from };
 
   /** A match with its context, on whole lines where they are short enough. */
   const around = (at: number) => {
@@ -182,34 +181,70 @@ function findPage(
   const hits: TextSearch["hits"] = [];
   let used = 0;
   let previous = 0;
+  let matches = 0;
   let next = from;
-  while (next < found.length) {
-    const index = next;
-    const at = found[index];
+  let full = false;
+  let current: {
+    matchIndex: number;
+    matches: number;
+    line: number;
+    start: number;
+    end: number;
+  } | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    used += current.end - current.start;
+    previous = current.end;
+    hits.push({
+      matchIndex: current.matchIndex,
+      matches: current.matches,
+      line: current.line,
+      startLine: lineAt(starts, current.start) + 1,
+      endLine: lineAt(starts, current.end - 1) + 1,
+      startOffset: current.start,
+      endOffset: current.end,
+      content: text.slice(current.start, current.end),
+    });
+    current = null;
+  };
+
+  for (
+    let at = hay.indexOf(needle);
+    at >= 0;
+    at = hay.indexOf(needle, at + needle.length)
+  ) {
+    const index = matches;
+    matches += 1;
+    if (full || index < from) continue;
     const block = around(at);
+    if (current) {
+      const end = Math.max(current.end, block.end);
+      if (block.start <= current.end && used + end - current.start <= budget) {
+        current.end = end;
+        current.matches += 1;
+        next = index + 1;
+        continue;
+      }
+      flush();
+    }
     // Never repeat context the page already shows.
     block.start = Math.max(block.start, Math.min(previous, at));
-    if (used + block.end - block.start > budget) break;
-    for (next += 1; next < found.length; next++) {
-      const near = around(found[next]);
-      const end = Math.max(block.end, near.end);
-      if (near.start > block.end || used + end - block.start > budget) break;
-      block.end = end;
+    if (used + block.end - block.start > budget) {
+      full = true;
+      continue;
     }
-    used += block.end - block.start;
-    previous = block.end;
-    hits.push({
+    current = {
       matchIndex: index,
-      matches: next - index,
+      matches: 1,
       line: lineAt(starts, at) + 1,
-      startLine: lineAt(starts, block.start) + 1,
-      endLine: lineAt(starts, block.end - 1) + 1,
-      startOffset: block.start,
-      endOffset: block.end,
-      content: text.slice(block.start, block.end),
-    });
+      start: block.start,
+      end: block.end,
+    };
+    next = index + 1;
   }
-  return { hits, matches: found.length, next };
+  flush();
+  return { hits, matches, next };
 }
 
 /**
@@ -225,11 +260,13 @@ export async function sliceText(
   checkSliceArgs(args);
   const { view = "raw", find } = args;
   const kind = find === undefined ? "w" : "f";
+  let cachedHash: Promise<string> | undefined;
+  const textHash = () => (cachedHash ??= short(text));
   const pin = async () => ({
     pins: await short(
       JSON.stringify([source.id, source.version, source.path, view, find]),
     ),
-    hash: await short(text),
+    hash: await textHash(),
   });
   const cursorAt = async (pos: number) => {
     const cursor: Cursor = { v: 1, k: kind, pos, ...(await pin()) };
