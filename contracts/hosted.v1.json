@@ -328,7 +328,8 @@
     "0134_library_search.sql": "additive-reviewed",
     "0135_capture_email.sql": "additive-reviewed",
     "0136_memory_distill_receipts.sql": "additive-reviewed",
-    "0137_knowledge_graph.sql": "additive-reviewed"
+    "0137_knowledge_graph.sql": "additive-reviewed",
+    "0139_scoped_pats.sql": "additive-reviewed"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -2912,6 +2913,10 @@
       "tier": "internal"
     },
     "auth.readonly_tokens": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "auth.scoped_pats": {
       "defaultEnabled": false,
       "tier": "internal"
     },

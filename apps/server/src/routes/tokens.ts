@@ -2,6 +2,7 @@ import {
   newId,
   newPat,
   R,
+  SCOPED_PATS_FLAG,
   type Token,
   type TokenCreated,
   TokenCreateInputSchema,
@@ -17,6 +18,7 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { tokenScopeOf } from "../auth/pat.js";
+import { normalizePatScopes, parsePatScopes } from "../auth/pat-scopes.js";
 import { orgCan } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
 import { streamKeys, tokens } from "../db/schema.js";
@@ -59,6 +61,9 @@ const toToken = (r: {
   versionsPublished: number;
   githubReads: number;
   scope: string;
+  scopes: string | null;
+  busRecipient: string | null;
+  expiresAt: number | null;
 }): Token => ({
   id: r.id,
   label: r.label,
@@ -67,6 +72,13 @@ const toToken = (r: {
   versionsPublished: r.versionsPublished,
   githubReads: r.githubReads === 1,
   scope: tokenScopeOf(r.scope),
+  ...(r.scopes !== null
+    ? {
+        scopes: parsePatScopes(r.scopes),
+        busRecipient: r.busRecipient ?? null,
+      }
+    : {}),
+  ...(r.expiresAt !== null ? { expiresAt: iso(r.expiresAt) } : {}),
 });
 
 export function mountTokens(app: AppType): void {
@@ -81,6 +93,9 @@ export function mountTokens(app: AppType): void {
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
         scope: tokens.scope,
+        scopes: tokens.scopes,
+        busRecipient: tokens.busRecipient,
+        expiresAt: tokens.expiresAt,
       })
       .from(tokens)
       .where(and(eq(tokens.userId, user.id), isNull(tokens.revokedAt)))
@@ -115,9 +130,40 @@ export function mountTokens(app: AppType): void {
       label,
       scope: requestedScope,
       streamName,
+      scopes: requestedScopes,
+      busRecipient: requestedRecipient,
+      expiresAt: requestedExpiresAt,
     } = await jsonBody(c, TokenCreateInputSchema);
-    const scope: TokenScope = requestedScope ?? "full";
-    if (scope === "read") {
+    const scopedRequested =
+      requestedScopes !== undefined ||
+      requestedRecipient !== undefined ||
+      requestedExpiresAt !== undefined;
+    if (scopedRequested) {
+      const flags = await runtimeFlags(c.env, user, execCtx(c));
+      if (!flags[SCOPED_PATS_FLAG])
+        throw new ApiError("not_found", "Not found");
+    }
+    const normalizedScopes =
+      requestedScopes !== undefined
+        ? normalizePatScopes(requestedScopes)
+        : null;
+    const busRecipient =
+      normalizedScopes?.includes("bus:send") && requestedRecipient != null
+        ? requestedRecipient
+        : null;
+    const now = Date.now();
+    let expiresAtMs: number | null = null;
+    if (requestedExpiresAt != null) {
+      const parsed = Date.parse(requestedExpiresAt);
+      if (!Number.isFinite(parsed) || parsed <= now) {
+        throw new ApiError("bad_request", "Choose a future expiration date.");
+      }
+      expiresAtMs = parsed;
+    }
+    // Fail closed on older builds: any scoped PAT stores `scope = 'read'`.
+    const scope: TokenScope =
+      normalizedScopes !== null ? "read" : (requestedScope ?? "full");
+    if (normalizedScopes === null && scope === "read") {
       const flags = await runtimeFlags(c.env, user, execCtx(c));
       if (!flags["auth.readonly_tokens"])
         throw new ApiError("not_found", "Not found");
@@ -137,7 +183,8 @@ export function mountTokens(app: AppType): void {
     // Session-only: a PAT cannot mint PATs.
     const id = newId();
     const token = newPat();
-    const now = Date.now();
+    const scopesJson =
+      normalizedScopes !== null ? JSON.stringify(normalizedScopes) : null;
     // Atomic cap: the count and the insert are one statement. Only while the
     // user is still active: a suspension that committed after this request's
     // user read already revoked their PATs, and this one must not outlive it
@@ -146,10 +193,10 @@ export function mountTokens(app: AppType): void {
     // lands only when the insert did.
     const [res] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `insert into tokens (id, user_id, label, token_hash, created_at, scope)
-       select ?1, ?2, ?3, ?4, ?5, ?6
+        `insert into tokens (id, user_id, label, token_hash, created_at, scope, scopes, bus_recipient, expires_at)
+       select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
        where (select count(*) from tokens where user_id = ?2 and revoked_at is null)
-         + ${LIVE_STREAM_KEYS_SQL} < ?7
+         + ${LIVE_STREAM_KEYS_SQL} < ?10
          and exists (select 1 from users where id = ?2 and status = 'active')`,
       ).bind(
         id,
@@ -158,10 +205,19 @@ export function mountTokens(app: AppType): void {
         await sha256Hex(token),
         now,
         scope,
+        scopesJson,
+        busRecipient,
+        expiresAtMs,
         MAX_ACTIVE,
       ),
       audit(c.env, "token.create", { type: "token", id }, userActor(user.id), {
-        detail: { label, scope },
+        detail: {
+          label,
+          scope,
+          ...(normalizedScopes !== null ? { scopes: normalizedScopes } : {}),
+          ...(busRecipient !== null ? { busRecipient } : {}),
+          ...(expiresAtMs !== null ? { expiresAt: iso(expiresAtMs) } : {}),
+        },
         when: { sql: "changes() > 0", args: [] },
       }),
     ]);
@@ -180,6 +236,10 @@ export function mountTokens(app: AppType): void {
       versionsPublished: 0,
       githubReads: false,
       scope,
+      ...(normalizedScopes !== null
+        ? { scopes: normalizedScopes, busRecipient }
+        : {}),
+      ...(expiresAtMs !== null ? { expiresAt: iso(expiresAtMs) } : {}),
       token,
     };
     return c.json(out, 201);
@@ -212,7 +272,7 @@ export function mountTokens(app: AppType): void {
     const id = c.req.param("id");
     if (patch.githubReads) {
       const existing = await getDb(c.env)
-        .select({ scope: tokens.scope })
+        .select({ scope: tokens.scope, scopes: tokens.scopes })
         .from(tokens)
         .where(
           and(
@@ -223,6 +283,12 @@ export function mountTokens(app: AppType): void {
         )
         .get();
       if (!existing) throw new ApiError("not_found", "Not found");
+      if (existing.scopes !== null) {
+        throw new ApiError(
+          "bad_request",
+          "Scoped tokens cannot be granted GitHub repo read access",
+        );
+      }
       if (tokenScopeOf(existing.scope) === "read") {
         throw new ApiError(
           "bad_request",
@@ -252,6 +318,9 @@ export function mountTokens(app: AppType): void {
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
         scope: tokens.scope,
+        scopes: tokens.scopes,
+        busRecipient: tokens.busRecipient,
+        expiresAt: tokens.expiresAt,
       });
     if (!row) throw new ApiError("not_found", "Not found");
     if (patch.githubReads !== undefined) {

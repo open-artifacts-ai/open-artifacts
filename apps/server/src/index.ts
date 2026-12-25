@@ -44,6 +44,7 @@ import {
   mcpUnauthorized,
   mintMcpCaller,
   refuseReadOnlyMcpCall,
+  refuseScopedMcpCall,
 } from "./mcp/server.js";
 import { mcpSession, sessionResponse } from "./mcp/session.js";
 import { handleDoMigration } from "./multitenant/do-snapshot.js";
@@ -181,10 +182,15 @@ async function mcpWithPatUnguarded(
     tokenId: pat.tokenId,
     scope: pat.scope,
   };
+  // #5782: refuse any non-allowlisted tools/call on a fine-grained scoped PAT
+  // with HTTP 403 insufficient_scope (enforced unconditionally).
   // #3997: refuse any non-allowlisted tools/call on a read-only PAT with HTTP
   // 403 insufficient_scope (enforced unconditionally, even when the flag is off).
-  if (pat.scope === "read") {
-    const refused = await refuseReadOnlyMcpCall(capped, endpoint);
+  if (pat.scopes !== null || pat.scope === "read") {
+    const refused =
+      pat.scopes !== null
+        ? await refuseScopedMcpCall(capped, endpoint, pat.scopes)
+        : await refuseReadOnlyMcpCall(capped, endpoint);
     if (refused) {
       // Never await flag fetches or analytics before returning 403, and never
       // hit Quonfig over HTTP on a cold cache when MCP tracking is disabled.
@@ -272,6 +278,7 @@ async function mcpWithPatUnguarded(
                 credential: patCred,
                 exec: ctx,
                 tokenScope: pat.scope,
+                tokenScopes: pat.scopes,
                 linkKind: link.linkKind,
                 flags,
                 alwaysOn,
@@ -286,6 +293,7 @@ async function mcpWithPatUnguarded(
                 credential: patCred,
                 exec: ctx,
                 tokenScope: pat.scope,
+                tokenScopes: pat.scopes,
                 linkKind: link.linkKind,
                 flags,
                 analyticsState,
@@ -300,7 +308,7 @@ async function mcpWithPatUnguarded(
       authInfo: {
         token: "",
         clientId: `pat:${pat.tokenId}`,
-        scopes: [pat.scope],
+        scopes: pat.scopes !== null ? [...pat.scopes] : [pat.scope],
       },
     }),
   );
