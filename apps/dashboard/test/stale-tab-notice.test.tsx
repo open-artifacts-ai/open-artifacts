@@ -1,4 +1,4 @@
-import { STALE_TAB_RELOAD_FLAG } from "@oa/shared";
+import { DASHBOARD_AUTO_RELOAD_FLAG } from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -8,7 +8,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dashboardBuild } from "../src/api/dashboardBuild";
+import {
+  AUTO_RELOAD_ATTEMPTED,
+  dashboardBuild,
+} from "../src/api/dashboardBuild";
 import { qk } from "../src/api/queries";
 import { reloadState } from "../src/layout/reloadSafety";
 import { StaleTabNotice } from "../src/layout/StaleTabNotice";
@@ -16,6 +19,7 @@ import { saveCommentDraft } from "../src/viewer/comments/draftStorage";
 import { dropLost, putLost } from "../src/viewer/comments/lostPosts";
 
 afterEach(() => {
+  sessionStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -37,7 +41,7 @@ describe("stale tab notice (#4951)", () => {
     const flags = (on: boolean) =>
       client.setQueryData(qk.me, {
         user: { id: "reader" },
-        flags: { [STALE_TAB_RELOAD_FLAG]: on },
+        flags: { [DASHBOARD_AUTO_RELOAD_FLAG]: on },
       });
     flags(false);
     const { container } = render(
@@ -50,6 +54,8 @@ describe("stale tab notice (#4951)", () => {
     input.value = "Selected text";
     input.focus();
     input.setSelectionRange(0, 8);
+    // Trigger the fallback notice (loop-guard hit for this build).
+    sessionStorage.setItem(AUTO_RELOAD_ATTEMPTED, "995.0.0");
     act(() => dashboardBuild.report("995.0.0"));
     expect(container.querySelector(".oa-reload-notice")).toBeNull();
     act(() => {

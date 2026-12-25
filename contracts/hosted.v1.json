@@ -2872,10 +2872,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "app.stale_tab_reload": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "artifacts.agent_actions": {
       "defaultEnabled": false,
       "tier": "internal"
