@@ -126,7 +126,10 @@ describe("connectorOAuthConfig", () => {
     expect(unconf.find((p) => p.presetId === "linear")?.available).toBe(true);
     expect(unconf.find((p) => p.presetId === "notion")?.available).toBe(true);
     expect(unconf.find((p) => p.presetId === "sentry")?.available).toBe(true);
-    expect(unconf.find((p) => p.presetId === "figma")?.available).toBe(true);
+    expect(unconf.find((p) => p.presetId === "figma")?.available).toBe(false);
+    expect(unconf.find((p) => p.presetId === "figma")?.unavailableReason).toBe(
+      "Figma doesn't allow Open Artifacts to connect yet.",
+    );
     expect(unconf.find((p) => p.presetId === "github")?.available).toBe(false);
     expect(
       unconf.find((p) => p.presetId === "github")?.unavailableReason,

@@ -109,7 +109,7 @@ const ctx = (id = "pi-sess-r") => ({
 });
 type C = ReturnType<typeof ctx>;
 
-async function pi(awaitStart = true) {
+async function pi(awaitStart = true, reason = "startup") {
   const handlers = new Map<string, ((e: unknown, c: C) => unknown)[]>();
   oa_bus({
     registerTool: () => {},
@@ -122,9 +122,7 @@ async function pi(awaitStart = true) {
   };
   shutdowns.push(() => emit("session_shutdown"));
   const started = Promise.all(
-    (handlers.get("session_start") ?? []).map((h) =>
-      h({ reason: "startup" }, ctx()),
-    ),
+    (handlers.get("session_start") ?? []).map((h) => h({ reason }, ctx())),
   );
   if (awaitStart) await started;
   return emit;
@@ -365,4 +363,33 @@ describe("pi rename (#1635)", () => {
     await d.settled(0);
     expect(d.renames(0)).toHaveLength(0);
   });
+});
+
+describe("pi marks a name a person gave a session as chosen (#3652)", () => {
+  // pi never titles a session itself, so a name already on the session when
+  // it starts (a continued, resumed or forked one) came from a person.
+  it.each(["startup", "resume", "fork"])(
+    "a %s of a session that already holds a name is chosen in hello",
+    async (reason) => {
+      name = "OA Docs Pi";
+      const d = await daemon(["rename"]);
+      await pi(true, reason);
+      await vi.waitFor(() => expect(d.frames[0]?.length).toBeGreaterThan(0));
+      expect(d.frames[0][0]).toMatchObject({
+        proposed_name: "OA Docs Pi",
+        name_chosen: true,
+      });
+    },
+  );
+
+  it.each([undefined, "", "pi", "pi-2"])(
+    "a session whose name is %j stays unnamed in hello",
+    async (held) => {
+      name = held;
+      const d = await daemon(["rename"]);
+      await pi(true, "resume");
+      await vi.waitFor(() => expect(d.frames[0]?.length).toBeGreaterThan(0));
+      expect(d.frames[0][0]).not.toHaveProperty("name_chosen");
+    },
+  );
 });

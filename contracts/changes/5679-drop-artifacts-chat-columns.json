@@ -1,5 +1,5 @@
 {
   "compatibility": "compatible",
-  "tests": "Runtime reads/writes to artifacts.chat, artifacts.chat_agent and artifacts.chat_agent_name were removed in #5341 (shipped in v0.552.2+). check-migrations-additive proves all three columns are unnamed in this and the previous release; migration-0139.test.ts (node and multitenant) verifies empty, fresh and populated upgrades dropping only those three columns while preserving artifact rows, rowids, indexes, FTS matches, foreign keys and database integrity.",
-  "changes": ["add migrations 0139_drop_artifacts_chat_columns.sql"]
+  "tests": "Runtime reads/writes to artifacts.chat, artifacts.chat_agent and artifacts.chat_agent_name were removed in #5341 (shipped in v0.552.2+). check-migrations-additive proves all three columns are unnamed in this and the previous release; migration-0140.test.ts (node and multitenant) verifies empty, fresh and populated upgrades dropping only those three columns while preserving artifact rows, rowids, indexes, FTS matches, foreign keys and database integrity.",
+  "changes": ["add migrations 0140_drop_artifacts_chat_columns.sql"]
 }

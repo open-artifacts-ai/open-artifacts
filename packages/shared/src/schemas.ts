@@ -1686,6 +1686,29 @@ export const AgentLabelSchema = agentLabel(60);
 export const TokenLabelSchema = agentLabel(80);
 
 /**
+ * Fine-grained Phase 1 PAT permission scopes (#5782), matching the approved
+ * product decision (`broad_user_scopes`) and design of record.
+ */
+export const PAT_SCOPES = [
+  "bus:send",
+  "artifacts:read",
+  "artifacts:write",
+  "comments:write",
+  "memory:read",
+  "memory:write",
+] as const;
+export const PatScopeSchema = z.enum(PAT_SCOPES);
+export type PatScope = z.infer<typeof PatScopeSchema>;
+
+/** Optional pinned recipient for `bus:send` scoped tokens (role or agent handle). */
+export const PatBusRecipientSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^@?[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/, "Choose a valid recipient");
+
+/**
  * Scope of a personal access token: "full" (default), "read" (#3997), or
  * "stream" (#3998): a write-only key that can only produce one named stream.
  */
@@ -1699,11 +1722,41 @@ export const TokenCreateInputSchema = z
     scope: TokenScopeSchema.optional(),
     /** #3998: the one stream a `scope: "stream"` key may produce (required for it, refused otherwise). */
     streamName: StreamNameSchema.optional(),
+    /** #5782: fine-grained permission scopes (requires `auth.scoped_pats`). */
+    scopes: z.array(PatScopeSchema).min(1).max(PAT_SCOPES.length).optional(),
+    /** #5782: optional pinned recipient for `bus:send` (null or omitted = any recipient). */
+    busRecipient: PatBusRecipientSchema.nullable().optional(),
+    /** #5782: optional ISO 8601 expiration timestamp (null or omitted = no expiration). */
+    expiresAt: z.string().datetime().nullable().optional(),
   })
   .refine((v) => (v.scope === "stream") === (v.streamName !== undefined), {
     message: 'A stream key needs scope "stream" and a streamName',
     path: ["streamName"],
-  });
+  })
+  .refine(
+    (v) =>
+      v.scope !== "stream" ||
+      (v.scopes === undefined &&
+        v.busRecipient === undefined &&
+        v.expiresAt === undefined),
+    {
+      message: "Stream keys cannot combine with scoped PAT options",
+      path: ["scopes"],
+    },
+  )
+  .refine((v) => v.scope !== "read" || v.scopes === undefined, {
+    message: 'Use either scope "read" or explicit scopes',
+    path: ["scopes"],
+  })
+  .refine(
+    (v) =>
+      v.busRecipient == null ||
+      (v.scopes !== undefined && v.scopes.includes("bus:send")),
+    {
+      message: "Pinning a message recipient requires the bus:send permission",
+      path: ["busRecipient"],
+    },
+  );
 export type TokenCreateInput = z.infer<typeof TokenCreateInputSchema>;
 
 export const StorageEntrySchema = z.object({
@@ -1922,6 +1975,12 @@ export const TokenSchema = z.object({
   scope: TokenScopeSchema.optional(),
   /** The one stream a `scope: "stream"` key may produce (#3998; absent otherwise). */
   streamName: z.string().nullable().optional(),
+  /** #5782: fine-grained permission scopes when scoped (null/absent = legacy full/read token). */
+  scopes: z.array(PatScopeSchema).nullable().optional(),
+  /** #5782: pinned recipient for `bus:send` tokens (null/absent = any recipient). */
+  busRecipient: z.string().nullable().optional(),
+  /** #5782: optional ISO 8601 expiration timestamp (null/absent = no expiration). */
+  expiresAt: z.string().nullable().optional(),
 });
 export type Token = z.infer<typeof TokenSchema>;
 

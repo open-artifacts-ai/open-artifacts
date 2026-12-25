@@ -240,7 +240,7 @@ for (const width of [1280, 390]) {
     await mockAgents(page, true, false, true);
     await page.goto("/agents/roles?mock=off");
     const list = page.locator(".agents-table");
-    const row = list.locator(".row");
+    const row = list.locator("a.row");
     await expect(row).toBeVisible();
     await expect(list.locator("h1")).toHaveCSS("font-size", "20px");
     await expect(list.locator("nav a[aria-current]")).toHaveCSS(
@@ -307,7 +307,12 @@ test.describe("Touch controls", () => {
     const report = await list.locator(".report").boundingBox();
     const manage = await list.locator(".more").boundingBox();
     if (!report || !manage) throw new Error("Missing role controls");
-    expect(report.x + report.width).toBeLessThanOrEqual(manage.x);
+    const overlaps =
+      report.x < manage.x + manage.width &&
+      report.x + report.width > manage.x &&
+      report.y < manage.y + manage.height &&
+      report.y + report.height > manage.y;
+    expect(overlaps).toBe(false);
     const bar = list.locator(".bar");
     const before = await bar.boundingBox();
     await list.locator("input").fill("No such agent");
@@ -317,7 +322,7 @@ test.describe("Touch controls", () => {
   });
 });
 
-test("Roles has one failure and retry even with management expanded", async ({
+test("Roles has one failure and retry and no duplicate management table", async ({
   page,
 }) => {
   await mockAgents(page, true);
@@ -326,18 +331,14 @@ test("Roles has one failure and retry even with management expanded", async ({
     route.fulfill({ status: 500, json: { error: "internal" } }),
   );
   await page.goto("/agents/roles?mock=off");
-  const summary = page.getByText("Manage roles and requests", { exact: true });
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect(
     page.getByRole("heading", { name: "Couldn’t load roles" }),
   ).toBeVisible();
-  await expect(summary).toBeVisible();
-  await expect(page.getByRole("alert")).toHaveCount(1);
-  await expect(retry).toHaveCount(1);
-  await summary.click();
   await expect(
-    page.locator("details[open]").filter({ has: summary }),
-  ).toBeVisible();
+    page.getByText("Manage roles and requests", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add role" })).toHaveCount(1);
   await expect(page.getByRole("alert")).toHaveCount(1);
   await expect(retry).toHaveCount(1);
   await page.unroute(url);
@@ -345,7 +346,7 @@ test("Roles has one failure and retry even with management expanded", async ({
   await expect(page.locator(".agents-table .row")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(
-    page.locator(".agents-column details [data-role-status]").first(),
+    page.locator(".agents-table .roles [data-role-status]").first(),
   ).toBeVisible();
 });
 

@@ -4,6 +4,7 @@ import {
   AI_CONNECTORS_FLAG,
   AnswerBodySchema,
   CAPTURE_EMAIL_FLAG,
+  CAPTURE_MEETINGS_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   HOSTED_AI_FLAG,
   isId,
@@ -45,6 +46,7 @@ import {
   suspendedMember,
   withAccessCache,
 } from "./authz.js";
+import { patRouteAllowed } from "./pat-scopes.js";
 import { isGuestRole, orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
@@ -153,6 +155,7 @@ export async function enforce(
       allowStale:
         !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
         !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
+        !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
         !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_BYOK_FLAG) &&
@@ -316,6 +319,7 @@ export const enforcePolicy = (
         allowStale:
           !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
           !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
+          !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
           !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_BYOK_FLAG) &&
@@ -357,6 +361,17 @@ export const enforcePolicy = (
     // existing read-only token never escalates to full access.
     if (
       !("public" in p || "signed" in p) &&
+      c.var.tokenScopes !== null &&
+      !patRouteAllowed(c.var.tokenScopes, route)
+    ) {
+      throw new ApiError(
+        "insufficient_scope",
+        "This token does not have permission for this operation",
+      );
+    }
+    if (
+      !("public" in p || "signed" in p) &&
+      c.var.tokenScopes === null &&
       c.var.tokenScope === "read" &&
       !READONLY_TOKEN_ROUTES.has(route)
     ) {

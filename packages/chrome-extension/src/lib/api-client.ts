@@ -331,7 +331,10 @@ export class OaApiClient {
     }
     this.accessToken = options.accessToken.trim();
     this.authMode = options.authMode ?? "pat";
-    this.fetchFn = options.fetchFn ?? fetch;
+    this.fetchFn =
+      options.fetchFn ??
+      ((input: RequestInfo | URL, init?: RequestInit) =>
+        globalThis.fetch(input, init));
   }
 
   /**
@@ -506,25 +509,50 @@ export class OaApiClient {
       }
     }
 
-    const res = await this.authedFetch("/api/v1/folders?limit=100", {
-      method: "GET",
-    });
-    if (res.status === 404) {
-      return [];
+    const collected: FolderItem[] = [];
+    const seenIds = new Set<string>();
+    let cursor: string | null = null;
+    const MAX_PAGES = 10;
+
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const path = cursor
+        ? `/api/v1/folders?limit=100&cursor=${encodeURIComponent(cursor)}`
+        : "/api/v1/folders?limit=100";
+      const res = await this.authedFetch(path, {
+        method: "GET",
+      });
+      if (res.status === 404) {
+        return collected;
+      }
+      if (!res.ok) {
+        throw await toApiError("Failed to load folders", res);
+      }
+      const data = (await res.json()) as {
+        items?: FolderItem[];
+        folders?: FolderItem[];
+        nextCursor?: string | null;
+      };
+      const list = Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.folders)
+          ? data.folders
+          : [];
+      for (const folder of list) {
+        if (folder.kind === "sealed" || seenIds.has(folder.id)) continue;
+        seenIds.add(folder.id);
+        collected.push(folder);
+      }
+      const next =
+        typeof data.nextCursor === "string" && data.nextCursor.trim()
+          ? data.nextCursor.trim()
+          : null;
+      if (!next || next === cursor) {
+        break;
+      }
+      cursor = next;
     }
-    if (!res.ok) {
-      throw await toApiError("Failed to load folders", res);
-    }
-    const data = (await res.json()) as {
-      items?: FolderItem[];
-      folders?: FolderItem[];
-    };
-    const list = Array.isArray(data.items)
-      ? data.items
-      : Array.isArray(data.folders)
-        ? data.folders
-        : [];
-    return list.filter((f) => f.kind !== "sealed");
+
+    return collected;
   }
 
   /**

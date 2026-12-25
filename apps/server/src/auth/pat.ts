@@ -1,4 +1,10 @@
-import { isPat, newId, newPat, type TokenScope } from "@oa/shared";
+import {
+  isPat,
+  newId,
+  newPat,
+  type PatScope,
+  type TokenScope,
+} from "@oa/shared";
 import { and, eq, isNull, lte, or } from "drizzle-orm";
 import { getDb } from "../db/client.js";
 import { tokens } from "../db/schema.js";
@@ -9,6 +15,7 @@ import { USE_WRITE_MS } from "../services/agent-usage.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import { noteReferralStep } from "../services/referral-qualify.js";
 import { sha256Hex } from "../util/crypto.js";
+import { parsePatScopes } from "./pat-scopes.js";
 
 /** last_used_at is written at most this often (USE_WRITE_MS). */
 const MINUTE = USE_WRITE_MS;
@@ -20,10 +27,13 @@ type TokenRow = {
   revokedAt: number | null;
   lastUsedAt: number | null;
   scope: string;
+  scopes: string | null;
+  busRecipient: string | null;
+  expiresAt: number | null;
   desktopClient: string | null;
 };
 const TOKEN_BY_HASH =
-  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt, scope, desktop_client as desktopClient from tokens where token_hash = ? limit 1";
+  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt, scope, scopes, bus_recipient as busRecipient, expires_at as expiresAt, desktop_client as desktopClient from tokens where token_hash = ? limit 1";
 
 const CREATE_PAT = `insert into tokens (id, user_id, label, token_hash, created_at, scope)
   select ?1, ?2, ?3, ?4, ?5, ?6
@@ -61,6 +71,12 @@ export async function verifyPat(
   tokenId: string;
   label: string;
   scope: TokenScope;
+  /** #5782: fine-grained scopes when set (null = legacy full/read token). */
+  scopes: PatScope[] | null;
+  /** #5782: optional pinned recipient for `bus:send`. */
+  busRecipient: string | null;
+  /** #5782: optional expiry timestamp (unix ms). */
+  expiresAt: number | null;
   /** The one stream a "stream" key may produce (#3998), else null. */
   streamName: string | null;
 } | null> {
@@ -73,6 +89,8 @@ export async function verifyPat(
   if (!row) return verifyStreamKey(env, token, ctx);
   if (row.revokedAt != null) return null;
   const now = Date.now();
+  // #5782: enforce expiration immediately (even when auth.scoped_pats is off).
+  if (row.expiresAt != null && row.expiresAt <= now) return null;
   if (
     usage !== "telemetry" &&
     (row.lastUsedAt == null || row.lastUsedAt <= now - MINUTE)
@@ -107,6 +125,9 @@ export async function verifyPat(
     tokenId: row.id,
     label: row.label,
     scope: tokenScopeOf(row.scope),
+    scopes: parsePatScopes(row.scopes),
+    busRecipient: row.busRecipient ?? null,
+    expiresAt: row.expiresAt ?? null,
     streamName: null,
   };
 }
@@ -126,6 +147,9 @@ async function verifyStreamKey(
   tokenId: string;
   label: string;
   scope: TokenScope;
+  scopes: PatScope[] | null;
+  busRecipient: string | null;
+  expiresAt: number | null;
   streamName: string | null;
 } | null> {
   const row = await stmt(env.DB, STREAM_KEY_BY_HASH)
@@ -155,6 +179,9 @@ async function verifyStreamKey(
     tokenId: row.id,
     label: row.label,
     scope: "stream",
+    scopes: null,
+    busRecipient: null,
+    expiresAt: null,
     streamName: row.streamName,
   };
 }

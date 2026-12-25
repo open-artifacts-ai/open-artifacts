@@ -181,8 +181,8 @@ test("calculator agent actions require trusted host Send and follow a real agent
     agent.working();
     // The presence change can race an in-flight 10s receipt refresh.
     await expect(pill).toContainText("Working", { timeout: 30_000 });
-    await pill.getByRole("button", { name: "Cancel" }).click();
-    await page.getByRole("button", { name: "Keep running" }).click();
+    await pill.getByRole("button", { name: "Stop waiting" }).click();
+    await page.getByRole("button", { name: "Keep waiting" }).click();
     const pub = await mcp.call("publish_artifact", {
       id,
       format: "html",
@@ -383,9 +383,9 @@ if (enabled) {
           window as unknown as { run: { cancel: () => Promise<unknown> } }
         ).run.cancel();
       });
-      const confirm = page.getByRole("button", {
-        name: "Request cancellation",
-      });
+      const confirm = page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Stop waiting" });
       await expect(confirm).toBeVisible();
       await confirm.evaluate((el) => (el as HTMLButtonElement).click());
       expect((await (await page.request.get(url)).json()).runs[0].state).toBe(
@@ -398,7 +398,7 @@ if (enabled) {
       );
       await confirm.click();
       expect((await cancelled).ok()).toBe(true);
-      await expect(pill).toContainText("Cancelled");
+      await expect(pill).toContainText("Stopped waiting");
       await expect(output).toHaveText(/cancelled/);
       const artifact = await (await page.request.get(R.artifact(id))).json();
       expect((artifact.linkedAgent ?? artifact.pageAgent).key).toBe(original);

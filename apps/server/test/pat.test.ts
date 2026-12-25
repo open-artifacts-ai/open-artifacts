@@ -21,6 +21,9 @@ describe("pat", () => {
       tokenId: id,
       label: "ci",
       scope: "full",
+      scopes: null,
+      busRecipient: null,
+      expiresAt: null,
       streamName: null,
     });
   });

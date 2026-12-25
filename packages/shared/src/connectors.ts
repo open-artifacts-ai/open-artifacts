@@ -6,7 +6,12 @@ export const ConnectorWritePolicySchema = z.enum([
   "allow_writes",
 ]);
 export type ConnectorWritePolicy = z.infer<typeof ConnectorWritePolicySchema>;
-export const ConnectorAuthTypeSchema = z.enum(["oauth", "bearer", "none"]);
+export const ConnectorAuthTypeSchema = z.enum([
+  "oauth",
+  "bearer",
+  "header",
+  "none",
+]);
 export type ConnectorAuthType = z.infer<typeof ConnectorAuthTypeSchema>;
 export const ConnectorStatusSchema = z.enum([
   "connected",
@@ -32,6 +37,7 @@ export const ConnectorSummarySchema = z.object({
   name: z.string(),
   scope: ConnectorScopeSchema,
   authType: ConnectorAuthTypeSchema,
+  headerName: z.string().nullable().optional(),
   serverUrl: z.string(),
   accountLabel: z.string().nullable(),
   status: ConnectorStatusSchema,
@@ -82,22 +88,33 @@ const bearerToken = z
   .regex(/^[!-~]+$/);
 export const ConnectorAssistantKeySchema = z.string().regex(/^[\w:.-]{1,128}$/);
 const assistants = z.array(ConnectorAssistantKeySchema).max(64);
+const customHeaders = z
+  .record(
+    z.string().regex(/^[a-zA-Z][\w-]{0,62}$/),
+    z
+      .string()
+      .max(4096)
+      .regex(/^[ -~]*$/),
+  )
+  .optional();
 const connection = {
   serverUrl,
   authType: ConnectorAuthTypeSchema,
   bearerToken: bearerToken.optional(),
-  customHeaders: z
-    .record(
-      z.string().regex(/^[a-zA-Z][\w-]{0,62}$/),
-      z
-        .string()
-        .max(4096)
-        .regex(/^[ -~]*$/),
-    )
-    .optional(),
+  customHeaders,
 };
-const validAuth = (x: { authType: ConnectorAuthType; bearerToken?: string }) =>
-  (x.authType === "bearer") === !!x.bearerToken;
+const hasHeaderValue = (headers?: Record<string, string>) =>
+  !!headers && Object.values(headers).some((v) => v.trim().length > 0);
+const validAuth = (x: {
+  authType: ConnectorAuthType;
+  bearerToken?: string;
+  customHeaders?: Record<string, string>;
+}) => {
+  if (x.authType === "bearer") return !!x.bearerToken;
+  if (x.bearerToken) return false;
+  if (x.authType === "header") return hasHeaderValue(x.customHeaders);
+  return true;
+};
 export const ConnectorTestInputSchema = z
   .strictObject(connection)
   .refine(validAuth);
@@ -131,8 +148,13 @@ export const ConnectorPatchSchema = z
     toolOverrides: z.record(z.string().min(1).max(128), z.boolean()).optional(),
     attachedAssistants: assistants.optional(),
     bearerToken: bearerToken.optional(),
+    customHeaders,
   })
-  .refine((x) => Object.keys(x).length > 0);
+  .refine(
+    (x) =>
+      Object.keys(x).length > 0 &&
+      (x.customHeaders === undefined || hasHeaderValue(x.customHeaders)),
+  );
 export type ConnectorPatch = z.infer<typeof ConnectorPatchSchema>;
 export const ConnectorAttachmentSchema = z.strictObject({
   enabled: z.boolean(),

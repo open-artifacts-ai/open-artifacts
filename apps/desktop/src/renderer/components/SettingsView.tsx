@@ -7,6 +7,7 @@ import {
   formatSavedWorkspaceInput,
   resolveWorkspaceAddress,
 } from "../workspace-address.ts";
+import type { InstanceUiFolder } from "./InstancesUi.tsx";
 import { SoloShell, type SoloShellProps } from "./SoloShell.tsx";
 import "./settings.css";
 
@@ -88,6 +89,7 @@ function revealSection(tab: HTMLButtonElement | null) {
 }
 
 const sections = {
+  instances: "Instances",
   apps: "AI apps",
   folders: "Synced folders",
   startup: "Startup & tray",
@@ -158,6 +160,12 @@ export interface SettingsProps
   onStart: (origin: string) => void;
   onExit: () => void;
   onSignOut: () => void;
+  instancesSection?: React.ReactNode;
+  multiFolders?: readonly InstanceUiFolder[];
+  folderError?: string;
+  onPickMultiFolder?: () => void;
+  onRetryMultiFolder?: (instanceId: string, folderId: string) => void;
+  connectorAccessSection?: React.ReactNode;
 }
 export function SettingsView({
   updateDetail,
@@ -181,10 +189,21 @@ export function SettingsView({
   onStart,
   onExit,
   onSignOut,
+  instancesSection,
+  multiFolders,
+  folderError,
+  onPickMultiFolder,
+  onRetryMultiFolder,
+  connectorAccessSection,
   ...shell
 }: SettingsProps) {
   const current = section ?? lastSection();
-  const active = current === "folders" && !localSync ? "apps" : current;
+  const active =
+    current === "folders" && !localSync
+      ? "apps"
+      : current === "instances" && !instancesSection
+        ? "apps"
+        : current;
   useEffect(() => {
     if (!switching)
       try {
@@ -307,7 +326,11 @@ export function SettingsView({
       setBusy(false);
     }
   }
-  const sync = action("Sync a folder", onPickFolder);
+  const useMultiFolders = Boolean(multiFolders);
+  const sync = action(
+    useMultiFolders ? "Choose folder" : "Sync a folder",
+    useMultiFolders && onPickMultiFolder ? onPickMultiFolder : onPickFolder,
+  );
   const title = "Open Artifacts · Switch Workspace";
   if (!switching) {
     const controls = (
@@ -315,7 +338,8 @@ export function SettingsView({
         <nav className="sections" aria-label="Desktop sections">
           {Object.entries(sections).map(
             ([id, label]) =>
-              (localSync || id !== "folders") && (
+              (localSync || id !== "folders") &&
+              (instancesSection || id !== "instances") && (
                 <button
                   type="button"
                   key={id}
@@ -331,21 +355,79 @@ export function SettingsView({
               ),
           )}
         </nav>
-        {active === "apps" ? (
-          apps
+        {active === "instances" && instancesSection ? (
+          instancesSection
+        ) : active === "apps" ? (
+          <>
+            {connectorAccessSection}
+            {apps}
+          </>
         ) : active === "folders" ? (
           <>
             <div className="s-head">
               <div className="grow">
                 <h3>Synced folders</h3>
                 <div className="sub">
-                  Files on this computer that you keep in {host}.
+                  {useMultiFolders
+                    ? "Each local folder syncs to one destination."
+                    : `Files on this computer that you keep in ${host}.`}
                 </div>
               </div>
-              {folders.length > 0 && sync}
+              {useMultiFolders
+                ? (multiFolders?.length ?? 0) > 0 && sync
+                : folders.length > 0 && sync}
             </div>
+            {folderError && (
+              <div role="alert" className="oa-inst-alert">
+                {folderError}
+              </div>
+            )}
             <div className="box">
-              {folders.length ? (
+              {useMultiFolders && multiFolders ? (
+                multiFolders.length ? (
+                  multiFolders.map((folder) => {
+                    const statusLabel = folder.paused
+                      ? "Paused"
+                      : folder.status === "error"
+                        ? "Error"
+                        : folder.status === "pending"
+                          ? "Pending"
+                          : "Synced";
+                    return (
+                      <Row
+                        key={`${folder.instanceOrigin}:${folder.folderId}`}
+                        title={displayConfigPath(folder.rootPath)}
+                        description={`${folder.instanceHost} / ${folder.displayName} · ${statusLabel}`}
+                      >
+                        {folder.status === "error" &&
+                          folder.instanceId &&
+                          onRetryMultiFolder && (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={busy}
+                              onClick={() =>
+                                onRetryMultiFolder(
+                                  folder.instanceId as string,
+                                  folder.folderId,
+                                )
+                              }
+                            >
+                              Retry
+                            </button>
+                          )}
+                      </Row>
+                    );
+                  })
+                ) : (
+                  <Row
+                    title="No synced folders"
+                    description="Choose a folder to keep its files up to date here."
+                  >
+                    {action("Choose folder", onPickMultiFolder ?? onPickFolder)}
+                  </Row>
+                )
+              ) : folders.length ? (
                 folders.map((folder) => {
                   const moved =
                     folder.errorMessage ===

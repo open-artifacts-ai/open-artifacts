@@ -118,7 +118,13 @@ export interface QuickOpenItem {
   readonly id: string;
   readonly title: string;
   readonly subtitle?: string;
-  readonly kind: "tab" | "folder" | "action" | "export" | "artifact";
+  readonly kind:
+    | "tab"
+    | "folder"
+    | "action"
+    | "export"
+    | "artifact"
+    | "instance";
   readonly badge?: string;
 }
 

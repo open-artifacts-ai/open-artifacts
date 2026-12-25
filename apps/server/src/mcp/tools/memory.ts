@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { MCP_PATH, MemorySearchScopeSchema } from "@oa/shared";
+import { MCP_PATH, MemorySearchScopeSchema, PAT_SCOPES } from "@oa/shared";
 import { offlineFlags } from "../../flags/index.js";
 import { ApiError } from "../../http/errors.js";
 import { memoryRead, memorySearch } from "../../services/memory.js";
@@ -10,6 +10,7 @@ import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
 
 const DEFAULT_WORKSPACE_SCOPES = MemorySearchScopeSchema.options;
+const [, READ_PAGES] = PAT_SCOPES;
 
 /**
  * #1218: Workspace L2 memory tools (`memory_search`, `memory_read`) on main `/mcp`.
@@ -22,6 +23,10 @@ const DEFAULT_WORKSPACE_SCOPES = MemorySearchScopeSchema.options;
 export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
   const sp = spacesOn(t.env);
   const resolvedFlags = t.flags ?? offlineFlags(t.env);
+  // #5782: a scoped PAT with only `memory:read` (no `artifacts:read`) can
+  // only search/read sealed memory notes, never workspace artifacts/threads.
+  const allowWorkspace =
+    t.tokenScopes == null || t.tokenScopes.includes(READ_PAGES);
   server.registerTool(
     "memory_search",
     toolConfig("memory_search", sp),
@@ -38,7 +43,7 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
         try {
           const res = await memorySearch(t.env, t.caller, input, {
             credential: t.credential,
-            allowWorkspace: true,
+            allowWorkspace,
           });
           emitMemoryRecallTelemetry(server, extra, {
             env: t.env,
@@ -93,7 +98,7 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
       const res = await memoryRead(t.env, t.caller, input, t.exec, {
         agent: t.agentNow(),
         credential: t.credential,
-        allowWorkspace: true,
+        allowWorkspace,
       });
       const summary =
         res.kind === "memory"

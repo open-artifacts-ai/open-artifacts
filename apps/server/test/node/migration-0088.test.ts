@@ -204,7 +204,7 @@ it.each(["fresh install", "upgrade from 0087"])(
                 ask_final,
                 held_owners,
                 done_at,
-                // #5679: 0139 drops the retired Page Chat columns from artifacts.
+                // #5679: 0140 drops the retired Page Chat columns from artifacts.
                 chat: _chat,
                 chat_agent: _chatAgent,
                 chat_agent_name: _chatAgentName,

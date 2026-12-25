@@ -27,6 +27,7 @@ describe("runtime flag registry (#3947)", () => {
       "comments.reaction_cards",
       "agents.consolidated_view",
       "auth.readonly_tokens",
+      "auth.scoped_pats",
       "artifacts.streams",
       "artifacts.slug_urls",
       "artifacts.esigning",
@@ -52,7 +53,6 @@ describe("runtime flag registry (#3947)", () => {
       "mobile.native_actions",
       "viewer.permission_requests",
       "app.command_palette",
-      "app.stale_tab_reload",
       "dashboard.auto_reload",
       "billing.referral_invites",
       "billing.grandfathered_pricing",
@@ -72,6 +72,7 @@ describe("runtime flag registry (#3947)", () => {
       "onboarding.context_bootstrap",
       "search.semantic_library",
       "capture.email",
+      "capture.meetings",
       "knowledge.graph",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
@@ -303,6 +304,7 @@ describe("Early Access catalog (#4308)", () => {
       "design.html_artboards",
       "agents.consolidated_view",
       "auth.readonly_tokens",
+      "auth.scoped_pats",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
     ] as const)

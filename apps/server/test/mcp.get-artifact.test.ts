@@ -261,7 +261,7 @@ describe("get_artifact view, find, and sinceVersion (#3165)", () => {
     expect(res.status).toBe(200);
     const skill = await res.text();
     expect(skill).toContain(
-      'To edit, `find: "<words>"`; to read, `view: "text"` or `sinceVersion: n`.',
+      'To edit or slice up to 5 MB, `find: "<words>"`, `startLine`, `offset`, or `cursor`; to read, `view: "text"` or `sinceVersion: n`.',
     );
   });
 });

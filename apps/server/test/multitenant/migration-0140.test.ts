@@ -8,7 +8,7 @@ import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
 import migrations from "../../src/multitenant/migrations.gen.json";
 import { tenant } from "./fixture.js";
 
-const target = "0139_drop_artifacts_chat_columns.sql";
+const target = "0140_drop_artifacts_chat_columns.sql";
 const DROPPED = ["chat", "chat_agent", "chat_agent_name"] as const;
 const bindings = env as unknown as SharedEnv & {
   DEDICATED: D1Database;

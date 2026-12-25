@@ -7,6 +7,7 @@ import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
 import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
 import { HelperPopover } from "./components/HelperPopover.tsx";
+import type { InstanceUiSummary } from "./components/InstancesUi.tsx";
 import { OnboardingConnectView } from "./components/OnboardingConnectView.tsx";
 import { QuickOpenModal } from "./components/QuickOpenModal.tsx";
 import { QuitGuardDialog } from "./components/QuitGuardDialog.tsx";
@@ -163,6 +164,12 @@ export interface DesktopShellProps {
     visible: boolean,
     tabBackdrop: boolean,
   ) => Promise<string | undefined>;
+  instances?: readonly InstanceUiSummary[];
+  activeInstanceId?: string | null;
+  instanceMenuOpen?: boolean;
+  instanceTriggerRef?: React.RefObject<HTMLButtonElement | null>;
+  onToggleInstanceMenu?: () => void;
+  instanceSwitcher?: React.ReactNode;
 }
 
 /**
@@ -262,6 +269,12 @@ export function DesktopShell({
   onWindowMaximize,
   onWindowClose,
   onViewVisibleChange,
+  instances,
+  activeInstanceId,
+  instanceMenuOpen = false,
+  instanceTriggerRef,
+  onToggleInstanceMenu,
+  instanceSwitcher,
 }: DesktopShellProps) {
   const [localSignInMode, setLocalSignInMode] =
     useState<SignInMode>(signInMode);
@@ -315,6 +328,7 @@ export function DesktopShell({
     (screen === "workspace" || !!dockedSettings) &&
     !helperOpen &&
     !quickOpen &&
+    !instanceMenuOpen &&
     !updatePopoverOpen &&
     !overflowOpen &&
     !showQuitGuard;
@@ -583,11 +597,17 @@ export function DesktopShell({
         onCloseTab={(tabId) => onCloseTab?.(tabId)}
         onToggleUpdatePopover={() => setUpdatePopoverOpen((prev) => !prev)}
         onOverflowOpenChange={setOverflowOpen}
+        instances={instances}
+        activeInstanceId={activeInstanceId}
+        instanceMenuOpen={instanceMenuOpen}
+        instanceTriggerRef={instanceTriggerRef}
+        onToggleInstanceMenu={onToggleInstanceMenu}
         onWindowMinimize={onWindowMinimize}
         onWindowMaximize={onWindowMaximize}
         onWindowClose={onWindowClose}
       />
 
+      {instanceSwitcher}
       {helper}
       {updatePopoverOpen && updateState.status !== "idle" && (
         <UpdatePopover

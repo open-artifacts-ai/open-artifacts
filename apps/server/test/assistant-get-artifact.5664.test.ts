@@ -16,9 +16,10 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { publish } from "../src/services/artifacts.js";
+import { SLICE_TEXT_BYTES } from "../src/services/text-window.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
-import { connect, tool } from "./mcp-helpers.js";
+import { APP, callWorker, connect, tool } from "./mcp-helpers.js";
 
 const rows = Array.from(
   { length: 560 },
@@ -159,6 +160,50 @@ describe.each([undefined, "1"])(
           expect(outcome.ok).toBe(false);
           expect(outcome.output.error).toBe(error);
           expect(String(outcome.output.message)).toMatch(/cursor|startLine/);
+        }
+      });
+
+      it("does not mention downloadUrl when slicing a file over 5 MB", async () => {
+        const clientEnv = { ...env, HOSTED, PLAN: "paid" };
+        const client = await connect(token, { env: clientEnv });
+        try {
+          const body = "x".repeat(SLICE_TEXT_BYTES + 1);
+          const up = (
+            await tool(client, "create_upload", {
+              path: "big.txt",
+              size: body.length,
+            })
+          ).structuredContent as {
+            uploadId: string;
+            artifactId: string;
+            url: string;
+          };
+          const put = await callWorker(
+            new Request(up.url.replace(/^https?:\/\/[^/]+/, APP), {
+              method: "PUT",
+              body,
+              headers: { "content-length": String(body.length) },
+            }),
+            clientEnv,
+          );
+          expect(put.status).toBe(204);
+          const pub = await tool(client, "publish_artifact", {
+            id: up.artifactId,
+            title: "Too big",
+            files: { "big.txt": { uploadId: up.uploadId } },
+          });
+          expect(pub.isError).toBeFalsy();
+          const { id } = pub.structuredContent as { id: string };
+          const outcome = await execute(context(owner), "get_artifact", {
+            id,
+            find: "x",
+          });
+          expect(outcome.ok).toBe(false);
+          expect(outcome.output.error).toBe("bad_request");
+          expect(String(outcome.output.message)).toContain("5 MB");
+          expect(String(outcome.output.message)).not.toContain("downloadUrl");
+        } finally {
+          await client.close();
         }
       });
 

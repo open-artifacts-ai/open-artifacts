@@ -2703,7 +2703,8 @@ export default function oaBus(pi: Pi): void {
     stopWatchingName?.();
     stopWatchingName = undefined;
     if (identity.kind === "pi") {
-      if ((event as { reason?: string }).reason === "startup") {
+      const reason = (event as { reason?: string }).reason;
+      if (reason === "startup") {
         let startName: string | undefined;
         const argv = process.argv.slice(2);
         for (let i = 0; i < argv.length && argv[i] !== "--"; i++) {
@@ -2711,6 +2712,15 @@ export default function oaBus(pi: Pi): void {
         }
         const name = piTitle(startName);
         if (nameOf(name, "") && name === ctx.sessionManager.getSessionName?.())
+          identity.nameChosen = true;
+      }
+      // #3652: pi never titles a session itself, so a name the session
+      // already holds when it starts (a `--continue`, `--resume` or fork of a
+      // session a person named with `/name` or `--name`) was chosen by a
+      // person. Only a reload keeps what this process already knew.
+      if (reason !== "reload") {
+        const heldName = nameOf(ctx.sessionManager.getSessionName?.(), "");
+        if (heldName !== "" && !isFallbackName(heldName, identity.kind))
           identity.nameChosen = true;
       }
       stopWatchingName = watchNameCommand(ctx);

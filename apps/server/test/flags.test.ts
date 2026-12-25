@@ -120,6 +120,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "comments.reaction_cards": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
+      "auth.scoped_pats": false,
       "artifacts.streams": false,
       "asks.system": false,
       "artifacts.slug_urls": false,
@@ -145,7 +146,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "mobile.native_actions": false,
       "viewer.permission_requests": false,
       "app.command_palette": false,
-      "app.stale_tab_reload": false,
       "dashboard.auto_reload": false,
       "billing.referral_invites": false,
       "billing.grandfathered_pricing": false,
@@ -165,6 +165,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
       "capture.email": false,
+      "capture.meetings": false,
       "knowledge.graph": false,
     });
   });
@@ -717,6 +718,7 @@ describe("GET /api/v1/me flags payload", () => {
       "comments.reaction_cards": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
+      "auth.scoped_pats": false,
       "artifacts.streams": false,
       "asks.system": false,
       "artifacts.slug_urls": false,
@@ -742,7 +744,6 @@ describe("GET /api/v1/me flags payload", () => {
       "mobile.native_actions": false,
       "viewer.permission_requests": false,
       "app.command_palette": false,
-      "app.stale_tab_reload": false,
       "dashboard.auto_reload": false,
       "billing.referral_invites": false,
       "billing.grandfathered_pricing": false,
@@ -762,6 +763,7 @@ describe("GET /api/v1/me flags payload", () => {
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
       "capture.email": false,
+      "capture.meetings": false,
       "knowledge.graph": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.

@@ -2,13 +2,16 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   CONTEXT_BOOTSTRAP_FLAG,
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
+  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   type Member,
+  type PatScope,
   QUOTA_MESSAGE,
   type RuntimeFlags,
   type TokenScope,
 } from "@oa/shared";
 import { withAccessCache } from "../auth/authz.js";
+import { patMcpToolAllowed } from "../auth/pat-scopes.js";
 import type { Env } from "../env.js";
 import { offlineFlags } from "../flags/index.js";
 import { memoryAlwaysOnCeiling } from "../flags/memory-limit.js";
@@ -67,6 +70,8 @@ export type MemoryMcpContext = {
   exec?: Pick<ExecutionContext, "waitUntil">;
   clientVersion?: boolean;
   tokenScope?: TokenScope;
+  /** #5782: fine-grained scopes when authenticated by a scoped PAT (null/undefined = legacy). */
+  tokenScopes?: readonly PatScope[] | null;
   /** Validated harness kind from X-OA-Agent-Link-Kind (if present on linked proxy calls). */
   linkKind?: string;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
@@ -276,7 +281,20 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           "insufficient_scope",
           "Only the approved note can be forgotten.",
         );
-      if (ctx.tokenScope === "read" && !MEMORY_READONLY_TOOLS.has(toolName)) {
+      if (
+        ctx.tokenScopes != null &&
+        !patMcpToolAllowed(ctx.tokenScopes, toolName, "memory")
+      ) {
+        throw new ApiError(
+          "insufficient_scope",
+          "This token does not have permission for this tool",
+        );
+      }
+      if (
+        ctx.tokenScopes == null &&
+        ctx.tokenScope === "read" &&
+        !MEMORY_READONLY_TOOLS.has(toolName)
+      ) {
         throw new ApiError(
           "insufficient_scope",
           "This API key is read-only and does not allow this tool",
@@ -594,6 +612,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   // #5643: an agent stages candidates here; only the owner's browser decides.
   // Never offered to @Assistant's single-note credentials.
   if (
+    resolvedFlags[MEMORY_FLAG] === true &&
     resolvedFlags[CONTEXT_BOOTSTRAP_FLAG] === true &&
     ctx.credential.kind !== "assistant_save" &&
     ctx.credential.kind !== "assistant_forget" &&
@@ -641,8 +660,18 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
         }),
     );
 
+  // #5782: omit disallowed tools from tools/list for fine-grained scoped PATs.
   // #3997: omit write tools from tools/list for read-only PATs.
-  if (ctx.tokenScope === "read") {
+  if (ctx.tokenScopes != null) {
+    const registered = (
+      server as unknown as {
+        _registeredTools: Record<string, { disable: () => void }>;
+      }
+    )._registeredTools;
+    for (const [name, tool] of Object.entries(registered)) {
+      if (!patMcpToolAllowed(ctx.tokenScopes, name, "memory")) tool.disable();
+    }
+  } else if (ctx.tokenScope === "read") {
     const registered = (
       server as unknown as {
         _registeredTools: Record<string, { disable: () => void }>;
@@ -653,7 +682,14 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     }
   }
 
-  exportToolList(server);
+  // #5661: defensive tools/list omission for direct createMemoryServer callers
+  // when memory.enabled is off; runTool still fails closed on tools/call.
+  exportToolList(
+    server,
+    resolvedFlags[MEMORY_FLAG] === true
+      ? undefined
+      : new Set([...MEMORY_TOOL_NAMES, STAGE_MEMORY_PROPOSALS_TOOL]),
+  );
 
   instrumentMcpServer(server, {
     env: ctx.env,

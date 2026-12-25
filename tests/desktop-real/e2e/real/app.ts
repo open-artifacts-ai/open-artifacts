@@ -140,7 +140,7 @@ export async function launchDesktop(
     // The app has no download handler of its own, so Electron would open a
     // native Save dialog. The walk names the file instead, inside the
     // throwaway profile, and records how the download ended.
-    await app.evaluate(async ({ app, session }, dir) => {
+    await app.evaluate(async ({ app, BrowserWindow, session }, dir) => {
       // Playwright can attach to the main process before Electron has
       // initialized its session store, especially on macOS.
       await app.whenReady();
@@ -149,32 +149,59 @@ export async function launchDesktop(
       };
       const seen: Array<Record<string, string>> = [];
       g.__oaWalkDownloads = seen;
-      session.fromPartition("persist:oa-servers").on(
-        "will-download",
-        (
-          _event: unknown,
-          item: {
-            setSavePath(path: string): void;
-            getFilename(): string;
-            getMimeType(): string;
-            once(
-              event: "done",
-              handler: (event: unknown, state: string) => void,
-            ): void;
+      const attached = new WeakSet<object>();
+      const attachDownload = (
+        targetSession: ReturnType<typeof session.fromPartition>,
+      ) => {
+        if (!targetSession || attached.has(targetSession)) return;
+        attached.add(targetSession);
+        targetSession.on(
+          "will-download",
+          (
+            _event: unknown,
+            item: {
+              setSavePath(path: string): void;
+              getFilename(): string;
+              getMimeType(): string;
+              once(
+                event: "done",
+                handler: (event: unknown, state: string) => void,
+              ): void;
+            },
+          ) => {
+            const path = `${dir}/download-${seen.length}`;
+            item.setSavePath(path);
+            const entry = {
+              filename: item.getFilename(),
+              mime: item.getMimeType(),
+              state: "progressing",
+              path,
+            };
+            seen.push(entry);
+            item.once("done", (_e, state) => {
+              entry.state = state;
+            });
           },
-        ) => {
-          const path = `${dir}/download-${seen.length}`;
-          item.setSavePath(path);
-          const entry = {
-            filename: item.getFilename(),
-            mime: item.getMimeType(),
-            state: "progressing",
-            path,
+        );
+      };
+      // Attach to legacy shared partition, any existing views, and every
+      // per-instance isolated partition (`persist:oa-<hash>`) created later.
+      attachDownload(session.fromPartition("persist:oa-servers"));
+      for (const win of BrowserWindow.getAllWindows()) {
+        for (const child of win.contentView.children as Array<{
+          webContents?: {
+            session?: ReturnType<typeof session.fromPartition>;
           };
-          seen.push(entry);
-          item.once("done", (_e, state) => {
-            entry.state = state;
-          });
+        }>) {
+          if (child.webContents?.session) {
+            attachDownload(child.webContents.session);
+          }
+        }
+      }
+      app.on(
+        "session-created",
+        (created: ReturnType<typeof session.fromPartition>) => {
+          attachDownload(created);
         },
       );
     }, userDataDir);

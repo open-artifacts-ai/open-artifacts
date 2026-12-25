@@ -12,6 +12,7 @@ import {
   type MouseEvent,
   type Ref,
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -29,6 +30,9 @@ const labels = {
   cancelled: "Cancelled",
   gone: "Unavailable",
 } satisfies Record<AgentRun["state"], string>;
+
+const STOP_WAITING_HINT =
+  "Stop tracking this request. The agent may keep working. Completed work won’t be undone.";
 
 export const unavailable = () =>
   new ApiClientError("capability_denied", "Agent action unavailable", 403);
@@ -57,6 +61,8 @@ export function AgentRunPill({
   const [dialog, setDialog] = useState<"held" | "cancel" | null>(null);
   const [error, setError] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [stoppedWaiting, setStoppedWaiting] = useState(false);
+  const stopHintId = useId();
   const submitting = useRef(false);
   const request = useRef<{
     resolve: (run: AgentRun) => void;
@@ -66,6 +72,7 @@ export function AgentRunPill({
   const delivered = run.state === "working" || run.state === "delivered";
   const held = run.state === "held";
   const recipient = name ?? "The agent";
+  const dialogRecipient = name ?? "the agent";
   const published = run.state === "completed" ? run.newVersion : undefined;
   const Icon =
     run.state === "completed" || run.state === "cancelled"
@@ -130,6 +137,7 @@ export function AgentRunPill({
         AgentReceiptSchema,
       );
       if (result.runId !== run.runId) throw unavailable();
+      if (delivered && result.state === "cancelled") setStoppedWaiting(true);
       onUpdate(result);
       request.current?.resolve(result);
     } catch {
@@ -156,8 +164,12 @@ export function AgentRunPill({
             : run.threadId && run.state === "completed"
               ? "Replied"
               : cancelling && !done
-                ? "Cancelling"
-                : labels[run.state]}
+                ? delivered
+                  ? "Stopping"
+                  : "Cancelling"
+                : stoppedWaiting && run.state === "cancelled"
+                  ? "Stopped waiting"
+                  : labels[run.state]}
         </b>
         {published && (
           <button
@@ -182,34 +194,63 @@ export function AgentRunPill({
             Why?
           </button>
         )}
-        {!done && error && <span className="error">Couldn’t cancel.</span>}
+        {!done && error && (
+          <span className="error">
+            {delivered ? "Couldn’t stop waiting." : "Couldn’t cancel."}
+          </span>
+        )}
         {done ? (
           <button type="button" aria-label="Dismiss" onClick={onDismiss}>
             <X aria-hidden />
           </button>
         ) : (
-          !cancelling && (
+          !cancelling &&
+          (delivered ? (
+            <>
+              <span id={stopHintId} className="sr-only">
+                {STOP_WAITING_HINT}
+              </span>
+              <button
+                type="button"
+                title={STOP_WAITING_HINT}
+                aria-describedby={stopHintId}
+                onClick={cancel}
+              >
+                Stop waiting
+              </button>
+            </>
+          ) : (
             <button type="button" onClick={cancel}>
               Cancel
             </button>
-          )
+          ))
         )}
       </div>
       {!done && dialog && (
         <AgentDialog
-          title={dialog === "held" ? "Request held" : "Cancel request?"}
+          title={
+            dialog === "held"
+              ? "Request held"
+              : delivered
+                ? `Stop waiting for ${dialogRecipient}?`
+                : "Cancel request?"
+          }
           onClose={close}
           footer={
             <>
               <button type="button" onClick={close}>
-                {dialog === "held" ? "Back" : "Keep running"}
+                {dialog === "held"
+                  ? "Back"
+                  : delivered
+                    ? "Keep waiting"
+                    : "Keep running"}
               </button>
               <button
                 type="button"
                 className={dialog === "cancel" ? "primary" : undefined}
                 onClick={cancel}
               >
-                {delivered ? "Request cancellation" : "Cancel request"}
+                {delivered ? "Stop waiting" : "Cancel request"}
               </button>
             </>
           }
@@ -220,10 +261,7 @@ export function AgentRunPill({
               {recipient}. You can cancel while it waits.
             </p>
           ) : delivered ? (
-            <p>
-              {recipient} already received the request. Cancelling won’t undo
-              work already done.
-            </p>
+            <p>{STOP_WAITING_HINT}</p>
           ) : (
             <p>Cancel this request before it reaches {recipient}?</p>
           )}

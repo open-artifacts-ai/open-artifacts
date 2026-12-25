@@ -145,51 +145,28 @@ for (const [install, q] of INSTALLS) {
       );
     });
 
-    test("Pause border stills the rim on this device", async ({ page }) => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await open(page, `/?${ON}${q}`);
-      const pause = dialog(page).getByRole("button", { name: "Pause border" });
-      const resume = dialog(page).getByRole("button", {
-        name: "Resume border",
+    test("never renders a Pause border control in the panel header", async ({
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        localStorage.setItem("oa.library.rim-paused", "1");
       });
-      const closing = dialog(page).getByRole("button", { name: "Close" });
-      // A 28px face with a 44px touch height, clear of Close.
-      const box = await pause.boundingBox();
-      const next = await closing.boundingBox();
-      if (!box || !next) throw new Error("no header buttons");
-      await expect(pause).toHaveCSS("height", "28px");
-      expect(box.x + box.width).toBeLessThanOrEqual(next.x);
-      expect(
-        await pause.evaluate((el) => getComputedStyle(el, "::after").top),
-      ).toBe("-8px");
-      await pause.focus();
-      await page.keyboard.press("Enter");
-      await expect(resume).toBeFocused();
-      await closing.click();
-      await expect(pill(page)).toBeVisible();
-      expect(await motion(page)).toEqual([]);
-
-      await page.reload();
-      await expect(pill(page)).toBeVisible();
-      expect(await motion(page)).toEqual([]);
-      await pill(page).click();
-      await resume.click();
-      await closing.click();
-      await expect(pill(page)).toBeVisible();
-      expect(await motion(page)).toHaveLength(1);
-    });
-
-    test("reduced motion omits the pause control", async ({ page }) => {
-      await page.emulateMedia({ reducedMotion: "reduce" });
       await open(page, `/?${ON}${q}`);
       await expect(
-        dialog(page).getByRole("button", { name: /border$/ }),
+        dialog(page).getByRole("button", { name: /border$/i }),
       ).toHaveCount(0);
-      // The setting can change under an open panel.
-      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await dialog(page).getByRole("button", { name: "Close" }).click();
+      await expect(pill(page)).toBeVisible();
+      await expect(pill(page)).not.toHaveAttribute("data-rim-paused");
+      expect(await motion(page)).toHaveLength(1);
+
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      expect(await motion(page)).toEqual([]);
+      expect((await rim(page)).moving).toBe("none");
+      await pill(page).click();
       await expect(
-        dialog(page).getByRole("button", { name: "Pause border" }),
-      ).toBeVisible();
+        dialog(page).getByRole("button", { name: /border$/i }),
+      ).toHaveCount(0);
     });
 
     test("the panel header fits a 320px phone", async ({ page }) => {

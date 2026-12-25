@@ -15,6 +15,7 @@ import {
 } from "@oa/shared";
 import { authorize, capOfCaller } from "../../auth/authz.js";
 import { authConfig } from "../../auth/config.js";
+import { scopedPatArtifactWriteError } from "../../auth/pat-scopes.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -83,6 +84,7 @@ import {
   checkSliceArgs,
   INLINE_TEXT_BYTES,
   notSliceable,
+  SLICE_TEXT_BYTES,
   sliceText,
   wantsSlice,
 } from "../../services/text-window.js";
@@ -439,6 +441,12 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("publish_artifact", sp, docsCreationOpenFor(env, t.flags ?? {})),
     (input) =>
       guard(async () => {
+        const scopeErr = scopedPatArtifactWriteError(
+          t.tokenScopes,
+          input,
+          input.id !== undefined ? "update" : "create",
+        );
+        if (scopeErr) throw new ApiError("insufficient_scope", scopeErr);
         // An id with neither content nor files: settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);
@@ -535,13 +543,14 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       const attachments = await attachmentsFor(env, caller, input.id);
       const out: GetArtifactResult = { artifact, version };
       const assistantRead = t.credential?.kind === "assistant_read";
+      const textLimit = slicing ? SLICE_TEXT_BYTES : INLINE_TEXT_BYTES;
       if (
         virtualLiveDocJson ||
         (file &&
           !(assistantRead && version.format === "image") &&
           input.includeContent &&
           isTextType(file.contentType) &&
-          file.size <= INLINE_TEXT_BYTES)
+          file.size <= textLimit)
       ) {
         let raw = file
           ? await (
@@ -614,7 +623,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         slicing &&
         !(assistantRead && out.version.format === "image")
       ) {
-        throw notSliceable();
+        throw notSliceable(!assistantRead);
       } else if (!assistantRead) {
         out.downloadUrl = await downloadUrl(
           env,

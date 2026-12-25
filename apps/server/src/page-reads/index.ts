@@ -548,3 +548,9 @@ export {
   type CapturedAttachmentInput,
   publishCapturedAttachment,
 } from "./email-capture.js";
+export {
+  type PublishMeetingMarkdownInput,
+  publishMeetingMarkdown,
+  type ResolvedMeetingFolder,
+  resolveMeetingFolder,
+} from "./meeting-capture.js";

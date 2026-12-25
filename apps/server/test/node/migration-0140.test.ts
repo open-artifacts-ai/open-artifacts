@@ -10,7 +10,7 @@ import {
 } from "../../scripts/migration-timing.ts";
 
 const directory = join(import.meta.dirname, "../../migrations");
-const target = "0139_drop_artifacts_chat_columns.sql";
+const target = "0140_drop_artifacts_chat_columns.sql";
 const DROPPED = ["chat", "chat_agent", "chat_agent_name"] as const;
 
 it.each([false, true])(
@@ -91,7 +91,7 @@ it.each([false, true])(
   },
 );
 
-it("applies cleanly on a fresh database through 0139", () => {
+it("applies cleanly on a fresh database through 0140", () => {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(D1_MIGRATIONS);

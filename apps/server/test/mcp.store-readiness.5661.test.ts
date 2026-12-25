@@ -6,8 +6,11 @@ import { newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import { TOOL_POLICY } from "../src/auth/route-policy-table.js";
+import { createMemoryServer } from "../src/mcp/memory-server.js";
+import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
 import { FLAG_LISTED_TOOLS } from "../src/mcp/tool-list.js";
 import { toWireSchema } from "../src/mcp/wire-schema.js";
+import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
 import { connect, E, MCP_URL, MEMORY_URL, tool } from "./mcp-helpers.js";
 
@@ -229,6 +232,57 @@ describe("flag-off tools (#5661)", () => {
     }
     await c.close();
   });
+
+  it("direct createMemoryServer omits tools from tools/list while memory.enabled is off and fails closed on tools/call", async () => {
+    const u = await login(
+      `store-mem-direct-${newId().slice(0, 8).toLowerCase()}@x.com`,
+    );
+    const member = await getUser(env, u.userId);
+    if (!member) throw new Error("expected member");
+    const { id: tokenId } = await createPat(env, u.userId, "mem-direct");
+    const offEnv = E({
+      FLAG_OVERRIDES: "memory.enabled=0,onboarding.context_bootstrap=1",
+    });
+    const handler = mcpHandler(
+      offEnv,
+      () =>
+        createMemoryServer({
+          env: offEnv,
+          user: member,
+          caller: mintMcpCaller(member),
+          agent: { name: "test", version: null },
+          credential: { kind: "pat", tokenId, scope: "full" },
+        }),
+      "/memory/mcp",
+    );
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      const res = await handler.fetch(
+        new Request(MEMORY_URL, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const line = text
+        .split("\n")
+        .find((l) => l.startsWith("data: "))
+        ?.slice(6);
+      return JSON.parse(line ?? text);
+    };
+    const listed = await rpc("tools/list");
+    expect(listed.result.tools).toEqual([]);
+    const called = await rpc("tools/call", {
+      name: "load_memory",
+      arguments: {},
+    });
+    expect(called.result.isError).toBe(true);
+    expect(called.result.content[0]?.text).toMatch(/not_found:.*not enabled/i);
+  });
 });
 
 describe("toWireSchema (#5661)", () => {
@@ -260,5 +314,21 @@ describe("toWireSchema (#5661)", () => {
         id: { type: "string", format: "uuid" },
       },
     });
+  });
+
+  it("preserves both branches when a schema node combines oneOf and anyOf", () => {
+    const out = toWireSchema({
+      anyOf: [{ type: "string" }, { type: "number" }],
+      oneOf: [{ const: "a" }, { const: 1 }],
+      allOf: [{ description: "base" }],
+    });
+    expect(out).toEqual({
+      allOf: [
+        { description: "base" },
+        { anyOf: [{ type: "string" }, { type: "number" }] },
+        { anyOf: [{ enum: ["a"] }, { enum: [1] }] },
+      ],
+    });
+    expect(forbidden(out, "combined")).toEqual([]);
   });
 });

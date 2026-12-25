@@ -17,7 +17,6 @@ import {
   parseTier,
   R,
   SETTINGS_DIRECTORY_FLAG,
-  STALE_TAB_RELOAD_FLAG,
   SYSTEM_ASKS_FLAG,
   type Tier,
   workerPlanOf,
@@ -118,10 +117,7 @@ async function toMe(
   const appUrl = appOrigin(c.env);
   // #3947: evaluated runtime rollout flags (booleans only; no rules/secrets).
   const flags = await runtimeFlags(c.env, user, execCtx(c));
-  c.set(
-    "staleTabReload",
-    flags[STALE_TAB_RELOAD_FLAG] || flags[DASHBOARD_AUTO_RELOAD_FLAG],
-  );
+  c.set("staleTabReload", flags[DASHBOARD_AUTO_RELOAD_FLAG]);
   const me: Me = {
     // The user's own name stays raw to them (#1894); others see a fallback.
     user: {
@@ -167,7 +163,8 @@ async function toMe(
     }
   }
   const exp = c.var.sessionExp;
-  const isReadOnlyToken = c.var.tokenScope === "read";
+  const isReadOnlyToken =
+    c.var.tokenScope === "read" || c.var.tokenScopes !== null;
   // Neither client should send telemetry to an unconfigured workspace or
   // from a session that can't post to the onboarding endpoint.
   if (!analyticsOn(c.env) || isGuestRole(user.role) || cap || isReadOnlyToken)

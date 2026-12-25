@@ -1154,6 +1154,10 @@ export const tokens = sqliteTable(
     githubReads: integer("github_reads").notNull().default(0),
     // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
     scope: text("scope").notNull().default("full"),
+    // #5782: fine-grained scoped PAT columns (NULL = legacy full/read token).
+    scopes: text("scopes"),
+    busRecipient: text("bus_recipient"),
+    expiresAt: integer("expires_at"),
   },
   (t) => [
     index("tokens_active_user_idx")

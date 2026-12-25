@@ -1,5 +1,7 @@
 import { type AuthOptions, auth } from "@modelcontextprotocol/client";
 import {
+  brokerConnectorRefreshRequest,
+  CONNECTOR_OAUTH_SPECS,
   connectorBrokerPaths,
   isStaticOAuthConnectorPreset,
   pkceChallenge,
@@ -13,12 +15,14 @@ import {
 import type { MCPClientManager } from "agents/mcp/client";
 import { DurableObjectOAuthClientProvider } from "agents/mcp/do-oauth-client-provider";
 import { CompactEncrypt, compactDecrypt, jwtVerify, SignJWT } from "jose";
+import { brokerFetch, brokerTransportKind } from "../auth/broker-transport.js";
 import {
   type ConnectorOAuthConfig,
   connectorOAuthConfig,
 } from "../auth/config.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { parseOAuthTokens } from "./connector-broker.js";
 import { isReservedHeader } from "./connector-headers.js";
 import { connectorUrl, guardedFetch } from "./ssrf.js";
 
@@ -30,24 +34,163 @@ export type OAuthTokens = {
   scope?: string;
 };
 
+type StoredOAuthTokens = OAuthTokens & { expires_at?: number };
+
+type TokenCrypto = {
+  sealToken: (value: unknown) => Promise<string>;
+  unsealToken: <T>(sealed: string) => Promise<T>;
+  sealClient: (value: unknown) => Promise<string>;
+  unsealClient: <T>(sealed: string) => Promise<T>;
+};
+
+const SEALED_FIELD = "__sealed";
+function isSealedRecord(v: unknown): v is { [SEALED_FIELD]: string } {
+  return (
+    !!v &&
+    typeof v === "object" &&
+    SEALED_FIELD in v &&
+    typeof (v as Record<string, unknown>)[SEALED_FIELD] === "string"
+  );
+}
+
 /**
- * In-memory static OAuth client provider for non-DCR MCP presets in
- * self-hosted direct mode (#5474). Never persists client_secret to DO storage.
+ * Encrypts OAuth tokens (and any registered client information) at rest in DO
+ * storage (#5846), with backward-compatible read fallback for existing
+ * plaintext rows so live installs upgrade without forcing reconnects.
+ * Also captures the provider's RFC 7009 revocation_endpoint from discovery
+ * state before the SDK deletes discovery state on token save.
  */
-class StaticOAuthClientProvider extends DurableObjectOAuthClientProvider {
+class EncryptedOAuthClientProvider extends DurableObjectOAuthClientProvider {
   constructor(
     storage: DurableObjectStorage,
     clientName: string,
     redirectUrl: string,
-    private creds: { clientId: string; clientSecret: string },
+    protected readonly crypto: TokenCrypto,
   ) {
     super(storage, clientName, redirectUrl);
+  }
+  revocationEndpointKey() {
+    return `/${this.clientName}/${this.serverId}/revocation_endpoint`;
+  }
+  async revocationEndpoint(): Promise<string | undefined> {
+    const raw = await this.storage.get<unknown>(this.revocationEndpointKey());
+    return typeof raw === "string" && raw ? raw : undefined;
+  }
+  override async tokens(
+    _context?: Parameters<DurableObjectOAuthClientProvider["tokens"]>[0],
+  ) {
+    try {
+      const id = this.clientId;
+      const raw = await this.storage.get<unknown>(this.tokenKey(id));
+      if (!raw) return undefined;
+      if (isSealedRecord(raw)) {
+        return await this.crypto.unsealToken<StoredOAuthTokens>(
+          raw[SEALED_FIELD],
+        );
+      }
+      return raw as StoredOAuthTokens;
+    } catch {
+      return undefined;
+    }
+  }
+  override async saveTokens(
+    tokens: OAuthTokens,
+    _context?: Parameters<DurableObjectOAuthClientProvider["saveTokens"]>[1],
+  ) {
+    // Capture RFC 7009 revocation_endpoint from discovery metadata before it is deleted.
+    try {
+      const discovery = (await this.discoveryState()) as unknown as
+        | Record<string, unknown>
+        | undefined;
+      const asMeta =
+        discovery &&
+        typeof discovery.authorizationServerMetadata === "object" &&
+        discovery.authorizationServerMetadata
+          ? (discovery.authorizationServerMetadata as Record<string, unknown>)
+          : discovery;
+      const rawRevoke = asMeta?.revocation_endpoint;
+      if (typeof rawRevoke === "string" && rawRevoke) {
+        const safe = connectorUrl(rawRevoke).href;
+        await this.storage.put(this.revocationEndpointKey(), safe);
+      }
+    } catch {
+      // Non-fatal: missing or non-HTTPS revocation endpoint simply skips upstream revoke.
+    }
+    const stored: StoredOAuthTokens = { ...tokens };
+    if (
+      typeof tokens.expires_in === "number" &&
+      Number.isFinite(tokens.expires_in) &&
+      tokens.expires_in > 0 &&
+      stored.expires_at === undefined
+    ) {
+      stored.expires_at = Date.now() + tokens.expires_in * 1000;
+    }
+    const sealed = await this.crypto.sealToken(stored);
+    await this.storage.put(this.tokenKey(this.clientId), {
+      [SEALED_FIELD]: sealed,
+    });
+    await this.storage.delete(this.discoveryStateKey());
+  }
+  override async clientInformation(
+    _context?: Parameters<
+      DurableObjectOAuthClientProvider["clientInformation"]
+    >[0],
+  ) {
+    try {
+      const id = this.clientId;
+      const raw = await this.storage.get<unknown>(this.clientInfoKey(id));
+      if (!raw) return undefined;
+      if (isSealedRecord(raw)) {
+        return await this.crypto.unsealClient<
+          Awaited<
+            ReturnType<DurableObjectOAuthClientProvider["clientInformation"]>
+          >
+        >(raw[SEALED_FIELD]);
+      }
+      return raw as Awaited<
+        ReturnType<DurableObjectOAuthClientProvider["clientInformation"]>
+      >;
+    } catch {
+      return undefined;
+    }
+  }
+  override async saveClientInformation(
+    clientInformation: Parameters<
+      DurableObjectOAuthClientProvider["saveClientInformation"]
+    >[0],
+    _context?: Parameters<
+      DurableObjectOAuthClientProvider["saveClientInformation"]
+    >[1],
+  ) {
+    this.clientId = clientInformation.client_id;
+    const sealed = await this.crypto.sealClient(clientInformation);
+    await this.storage.put(this.clientInfoKey(clientInformation.client_id), {
+      [SEALED_FIELD]: sealed,
+    });
+  }
+}
+
+/**
+ * In-memory static OAuth client provider for non-DCR MCP presets in
+ * self-hosted direct mode (#5474). Never persists client_secret to DO storage,
+ * and requests the spec scopes required by GitHub/Slack MCP (#5846).
+ */
+class StaticOAuthClientProvider extends EncryptedOAuthClientProvider {
+  constructor(
+    storage: DurableObjectStorage,
+    clientName: string,
+    redirectUrl: string,
+    crypto: TokenCrypto,
+    private creds: { clientId: string; clientSecret: string; scope: string },
+  ) {
+    super(storage, clientName, redirectUrl, crypto);
     this.clientId = creds.clientId;
   }
   override get clientMetadata() {
     return {
       ...super.clientMetadata,
       token_endpoint_auth_method: "client_secret_post" as const,
+      scope: this.creds.scope,
     };
   }
   override async clientInformation() {
@@ -67,14 +210,15 @@ class StaticOAuthClientProvider extends DurableObjectOAuthClientProvider {
  * Uses a synthetic clientId strictly as a DO storage key namespace; never
  * holds a client_secret and never attempts dynamic client registration.
  */
-class BrokerOAuthClientProvider extends DurableObjectOAuthClientProvider {
+class BrokerOAuthClientProvider extends EncryptedOAuthClientProvider {
   constructor(
     storage: DurableObjectStorage,
     clientName: string,
     redirectUrl: string,
+    crypto: TokenCrypto,
     presetId: StaticOAuthConnectorPreset,
   ) {
-    super(storage, clientName, redirectUrl);
+    super(storage, clientName, redirectUrl, crypto);
     this.clientId = `broker:${presetId}`;
   }
   override async clientInformation() {
@@ -110,16 +254,39 @@ export type Invocation = {
   access: "read" | "write";
 };
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const EXPIRY_SKEW_MS = 60_000;
+
 export class RemoteClient {
   constructor(
     private env: Env,
     private ctx: DurableObjectState,
     private manager: MCPClientManager,
   ) {}
-  private async key(purpose: string) {
+
+  /**
+   * Key materials in preference order: dedicated CONNECTOR_ENCRYPTION_KEY
+   * (decoupled from SESSION_SECRET rotation), optional previous rotation key,
+   * and SESSION_SECRET as backward-compatible fallback (#5846).
+   */
+  private keyMaterials(): string[] {
+    const out: string[] = [];
+    for (const raw of [
+      this.env.CONNECTOR_ENCRYPTION_KEY,
+      this.env.CONNECTOR_ENCRYPTION_KEY_PREVIOUS,
+      this.env.SESSION_SECRET,
+    ]) {
+      if (typeof raw === "string" && raw.length > 0 && !out.includes(raw)) {
+        out.push(raw);
+      }
+    }
+    return out;
+  }
+
+  private async deriveKey(secret: string, purpose: string) {
     const key = await crypto.subtle.importKey(
       "raw",
-      encoder.encode(this.env.SESSION_SECRET),
+      encoder.encode(secret),
       "HKDF",
       false,
       ["deriveBits"],
@@ -137,6 +304,51 @@ export class RemoteClient {
       ),
     );
   }
+
+  private async sealJson(purpose: string, value: unknown): Promise<string> {
+    const [primary] = this.keyMaterials();
+    if (!primary) throw new Error("Missing connector encryption key");
+    return new CompactEncrypt(encoder.encode(JSON.stringify(value)))
+      .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+      .encrypt(await this.deriveKey(primary, purpose));
+  }
+
+  private async unsealJson<T>(
+    purpose: string | readonly string[],
+    jwe: string,
+  ): Promise<T> {
+    const purposes = typeof purpose === "string" ? [purpose] : purpose;
+    let lastError: unknown;
+    for (const p of purposes) {
+      for (const secret of this.keyMaterials()) {
+        try {
+          const { plaintext } = await compactDecrypt(
+            jwe,
+            await this.deriveKey(secret, p),
+          );
+          return JSON.parse(decoder.decode(plaintext)) as T;
+        } catch (e) {
+          lastError = e;
+        }
+      }
+    }
+    throw lastError ?? new Error("Unable to decrypt connector secret");
+  }
+
+  private tokenCrypto(connectorId: string): TokenCrypto {
+    const tokenPurpose = `oauth-token:${connectorId}`;
+    const clientPurpose = `oauth-client:${connectorId}`;
+    const legacyPurpose = `oauth:${connectorId}`;
+    return {
+      sealToken: (value) => this.sealJson(tokenPurpose, value),
+      unsealToken: (sealed) =>
+        this.unsealJson([tokenPurpose, legacyPurpose], sealed),
+      sealClient: (value) => this.sealJson(clientPurpose, value),
+      unsealClient: (sealed) =>
+        this.unsealJson([clientPurpose, legacyPurpose], sealed),
+    };
+  }
+
   async seal(
     id: string,
     input: Pick<ConnectorTestInput, "customHeaders" | "bearerToken">,
@@ -144,32 +356,36 @@ export class RemoteClient {
     const { bearerToken, customHeaders = {} } = input;
     if (Object.keys(customHeaders).some(isReservedHeader))
       throw new ApiError("validation_error", "Unsupported custom header.");
-    return new CompactEncrypt(
-      encoder.encode(JSON.stringify({ customHeaders, bearerToken })),
-    )
-      .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-      .encrypt(await this.key(id));
+    return this.sealJson(id, { customHeaders, bearerToken });
   }
+
   async credentials(
     c: Remote,
   ): Promise<Pick<ConnectorTestInput, "customHeaders" | "bearerToken">> {
     if (!c.secret) return {};
-    const { plaintext } = await compactDecrypt(c.secret, await this.key(c.id));
-    return JSON.parse(new TextDecoder().decode(plaintext));
+    return this.unsealJson(c.id, c.secret);
   }
+
   private oauthConfig(c: Remote): ConnectorOAuthConfig | null {
     if (!isStaticOAuthConnectorPreset(c.presetId)) return null;
     return connectorOAuthConfig(this.env, c.presetId);
   }
+
   private oauth(c: Remote, resolved?: ConnectorOAuthConfig | null) {
     const redirectUrl = appOrigin(this.env) + R.aiConnectorsOAuthCallback;
     const cfg = resolved === undefined ? this.oauthConfig(c) : resolved;
-    if (cfg?.kind === "direct") {
+    const tc = this.tokenCrypto(c.id);
+    if (cfg?.kind === "direct" && isStaticOAuthConnectorPreset(c.presetId)) {
       const p = new StaticOAuthClientProvider(
         this.ctx.storage,
         "Open Artifacts",
         redirectUrl,
-        { clientId: cfg.clientId, clientSecret: cfg.clientSecret },
+        tc,
+        {
+          clientId: cfg.clientId,
+          clientSecret: cfg.clientSecret,
+          scope: CONNECTOR_OAUTH_SPECS[c.presetId].scopes,
+        },
       );
       p.serverId = c.id;
       return p;
@@ -179,23 +395,78 @@ export class RemoteClient {
         this.ctx.storage,
         "Open Artifacts",
         redirectUrl,
+        tc,
         c.presetId,
       );
       p.serverId = c.id;
       return p;
     }
-    const p = new DurableObjectOAuthClientProvider(
+    const p = new EncryptedOAuthClientProvider(
       this.ctx.storage,
       "Open Artifacts",
       redirectUrl,
+      tc,
     );
     p.serverId = c.id;
     if (c.clientId) p.clientId = c.clientId;
     return p;
   }
+
   clear(c: Remote) {
     return this.oauth(c, null).clearServerStorage();
   }
+
+  /**
+   * Best-effort RFC 7009 token revocation when the OAuth authorization server
+   * advertised a revocation_endpoint, followed by wiping all local DO storage
+   * for this connector (#5846). Never blocks disconnect on upstream failures.
+   */
+  async revokeAndClear(c: Remote) {
+    try {
+      if (c.authType === "oauth") {
+        const cfg = this.oauthConfig(c);
+        if (cfg?.kind !== "broker") {
+          const p = this.oauth(c, cfg);
+          const endpoint = await p.revocationEndpoint();
+          const tokens = await p.tokens();
+          const token = tokens?.refresh_token ?? tokens?.access_token;
+          if (endpoint && token) {
+            const safeUrl = connectorUrl(endpoint).href;
+            const info = await p.clientInformation();
+            const form = new URLSearchParams({
+              token,
+              token_type_hint: tokens?.refresh_token
+                ? "refresh_token"
+                : "access_token",
+            });
+            if (info?.client_id) form.set("client_id", info.client_id);
+            if (
+              info &&
+              "client_secret" in info &&
+              typeof info.client_secret === "string" &&
+              info.client_secret
+            ) {
+              form.set("client_secret", info.client_secret);
+            }
+            const res = await guardedFetch(safeUrl, {
+              method: "POST",
+              headers: {
+                "content-type": "application/x-www-form-urlencoded",
+              },
+              body: form.toString(),
+              signal: AbortSignal.timeout(3000),
+            });
+            await res.body?.cancel();
+          }
+        }
+      }
+    } catch {
+      // Upstream revocation is best-effort; local wipe always runs.
+    } finally {
+      await this.clear(c);
+    }
+  }
+
   private fetcher(
     c: Remote,
     headers: Record<string, string>,
@@ -232,6 +503,7 @@ export class RemoteClient {
       }
     };
   }
+
   async start(c: Remote, returnTo?: string) {
     const cfg = this.oauthConfig(c);
     if (cfg?.kind === "unavailable")
@@ -241,8 +513,13 @@ export class RemoteClient {
     }
     const p = this.oauth(c, cfg);
     const { customHeaders } = await this.credentials(c);
+    const directScope =
+      cfg?.kind === "direct" && isStaticOAuthConnectorPreset(c.presetId)
+        ? CONNECTOR_OAUTH_SPECS[c.presetId].scopes
+        : undefined;
     const result = await auth(p, {
       serverUrl: c.serverUrl,
+      ...(directScope ? { scope: directScope } : {}),
       fetchFn: this.fetcher(c, customHeaders ?? {}, () => {}),
     });
     if (result !== "REDIRECT" || !p.authUrl)
@@ -255,14 +532,17 @@ export class RemoteClient {
       !url.searchParams.has("code_challenge")
     )
       throw new Error("Missing challenge");
+    const [primary] = this.keyMaterials();
+    if (!primary) throw new Error("Missing connector encryption key");
     const state = await new SignJWT({ nonce, id: c.id, returnTo })
       .setProtectedHeader({ alg: "HS256" })
       .setExpirationTime("10m")
-      .sign(await this.key("state"));
+      .sign(await this.deriveKey(primary, "state"));
     url.searchParams.set("state", state);
     c.clientId = p.clientId;
     return { connectorId: c.id, authorizeUrl: url.href, state };
   }
+
   private async startBroker(
     c: Remote,
     presetId: StaticOAuthConnectorPreset,
@@ -280,6 +560,8 @@ export class RemoteClient {
     synth.searchParams.set("state", nonce);
     synth.searchParams.set("code_challenge", challenge);
     await p.redirectToAuthorization(synth);
+    const [primary] = this.keyMaterials();
+    if (!primary) throw new Error("Missing connector encryption key");
     const state = await new SignJWT({
       nonce,
       id: c.id,
@@ -287,7 +569,7 @@ export class RemoteClient {
     })
       .setProtectedHeader({ alg: "HS256" })
       .setExpirationTime("10m")
-      .sign(await this.key("state"));
+      .sign(await this.deriveKey(primary, "state"));
     const url = new URL(
       `${cfg.url}${connectorBrokerPaths(presetId).authorize}`,
     );
@@ -300,10 +582,24 @@ export class RemoteClient {
     c.clientId = p.clientId;
     return { connectorId: c.id, authorizeUrl: url.href, state };
   }
+
   async verify(state: string) {
-    const { payload } = await jwtVerify(state, await this.key("state"), {
-      algorithms: ["HS256"],
-    });
+    let payload: Record<string, unknown> | undefined;
+    let lastError: unknown;
+    for (const secret of this.keyMaterials()) {
+      try {
+        const verified = await jwtVerify(
+          state,
+          await this.deriveKey(secret, "state"),
+          { algorithms: ["HS256"] },
+        );
+        payload = verified.payload as Record<string, unknown>;
+        break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (!payload) throw lastError ?? new Error("Invalid state");
     if (typeof payload.id !== "string" || typeof payload.nonce !== "string")
       throw new Error("Invalid state");
     return {
@@ -318,6 +614,7 @@ export class RemoteClient {
           : undefined,
     };
   }
+
   async clearBrokerFlow(c: Remote, nonce: string) {
     const cfg = this.oauthConfig(c);
     if (cfg?.kind !== "broker") return;
@@ -329,6 +626,7 @@ export class RemoteClient {
       await p.deleteCodeVerifier();
     });
   }
+
   async takeBrokerVerifier(c: Remote, nonce: string) {
     const cfg = this.oauthConfig(c);
     if (cfg?.kind !== "broker") throw new Error("Invalid broker state");
@@ -343,6 +641,7 @@ export class RemoteClient {
       }
     });
   }
+
   async saveBrokerTokens(
     c: Remote,
     tokens: OAuthTokens,
@@ -358,6 +657,7 @@ export class RemoteClient {
     }
     await p.saveTokens(tokens);
   }
+
   async readBrokerRefreshToken(c: Remote): Promise<string | null> {
     const cfg = this.oauthConfig(c);
     if (cfg?.kind !== "broker") return null;
@@ -366,6 +666,40 @@ export class RemoteClient {
       ? tokens.refresh_token
       : null;
   }
+
+  /**
+   * Attempts an inline broker refresh when this execution context can reach
+   * the auth broker directly (service binding or self-hosted HTTPS). On
+   * HOSTED=1 inside a DO without a binding, brokerTransportKind returns null
+   * so the Worker caller coordinates refresh via ctx.props.AUTH_BROKER.
+   */
+  private async tryDirectBrokerRefresh(
+    c: Remote,
+    presetId: StaticOAuthConnectorPreset,
+    cfg: Extract<ConnectorOAuthConfig, { kind: "broker" }>,
+  ): Promise<boolean> {
+    if (brokerTransportKind(this.env, "auth") === null) return false;
+    const refreshToken = await this.readBrokerRefreshToken(c);
+    if (!refreshToken) return false;
+    try {
+      const req = await brokerConnectorRefreshRequest(cfg, presetId, {
+        refreshToken,
+      });
+      const res = await brokerFetch(this.env, "auth", req);
+      let tokens: OAuthTokens | null = null;
+      if (res.ok) {
+        tokens = parseOAuthTokens(await res.json().catch(() => null));
+      } else {
+        await res.body?.cancel();
+      }
+      if (!tokens) return false;
+      await this.saveBrokerTokens(c, tokens, true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async finish(c: Remote, nonce: string, code?: string, iss?: string) {
     const cfg = this.oauthConfig(c);
     if (cfg?.kind === "unavailable")
@@ -391,6 +725,7 @@ export class RemoteClient {
       }
     });
   }
+
   async request(
     c: Remote,
     call?: Invocation,
@@ -398,99 +733,154 @@ export class RemoteClient {
   ) {
     connectorUrl(c.serverUrl);
     const { bearerToken, customHeaders = {} } = await this.credentials(c);
-    let failure: ApiError | undefined;
-    // Use the manager's in-memory path. Persist only encrypted credentials and
-    // our catalog. Restoring serialized transports would bypass guarded fetch.
-    try {
-      const cfg = c.authType === "oauth" ? this.oauthConfig(c) : null;
-      if (cfg?.kind === "unavailable")
-        throw new ApiError("unauthorized", "Reconnect this account.");
-      const isBroker = cfg?.kind === "broker";
-      const brokerToken = isBroker
-        ? (await this.oauth(c, cfg).tokens())?.access_token
-        : undefined;
-      if (isBroker && !brokerToken)
-        throw new ApiError("unauthorized", "Reconnect this account.");
-      const authProvider =
-        c.authType === "oauth" && !isBroker ? this.oauth(c, cfg) : undefined;
-      const send = this.fetcher(
-        c,
-        {
-          ...customHeaders,
-          ...(bearerToken
-            ? { Authorization: `Bearer ${bearerToken}` }
-            : brokerToken
-              ? { Authorization: `Bearer ${brokerToken}` }
-              : {}),
-        },
-        (e) => {
-          failure = e;
-        },
-      );
-      const connection = await this.manager.connect(c.serverUrl, {
-        reconnect: {
-          id: c.id,
-          oauthClientId: authProvider?.clientId ?? c.clientId,
-        },
-        transport: {
-          // Both transports use the guarded fetch, including SSE endpoint posts.
-          type: "auto",
-          fetch: send,
-          ...(authProvider ? { authProvider } : {}),
-        },
-      });
-      const mcp = this.manager.mcpConnections[c.id];
-      if (connection.authUrl)
-        throw new ApiError("unauthorized", "Reconnect this account.");
-      const tools: RemoteTool[] = mcp.tools.map((t) => ({
-        name: t.name,
-        description: t.description?.slice(0, 512),
-        access: t.annotations?.readOnlyHint === true ? "read" : "write",
-        inputSchema: t.inputSchema,
-      }));
+    const cfg = c.authType === "oauth" ? this.oauthConfig(c) : null;
+    if (cfg?.kind === "unavailable")
+      throw new ApiError("unauthorized", "Reconnect this account.");
+    const isBroker =
+      cfg?.kind === "broker" && isStaticOAuthConnectorPreset(c.presetId);
+    const brokerPreset = isBroker
+      ? (c.presetId as StaticOAuthConnectorPreset)
+      : null;
+
+    // Proactively refresh an expiring brokered token when this context can
+    // reach the broker directly.
+    if (isBroker && brokerPreset && cfg.kind === "broker") {
+      const stored = await this.oauth(c, cfg).tokens();
       if (
-        new Set(tools.map((t) => t.name)).size !== tools.length ||
-        tools.some((t) => !/^[-a-zA-Z0-9_.]{1,128}$/.test(t.name)) ||
-        encoder.encode(JSON.stringify(tools)).length > 512000
-      )
-        throw new Error("Invalid catalog");
-      if (
-        call &&
-        !tools.some(
-          (t) =>
-            t.name === call.tool &&
-            t.access === call.access &&
-            (!expected ||
-              (expected.tool.description === t.description &&
-                JSON.stringify(expected.tool.inputSchema) ===
-                  JSON.stringify(t.inputSchema))),
-        )
-      )
-        throw new ApiError(
-          "forbidden",
-          "Tool changed. Refresh this connector.",
+        stored?.expires_at !== undefined &&
+        stored.expires_at <= Date.now() + EXPIRY_SKEW_MS
+      ) {
+        await this.tryDirectBrokerRefresh(c, brokerPreset, cfg);
+      }
+    }
+
+    const runOnce = async (
+      onBeforeCall: () => void,
+    ): Promise<{
+      tools: RemoteTool[];
+      serverName: string | null;
+      output:
+        | Awaited<
+            ReturnType<
+              MCPClientManager["mcpConnections"][string]["client"]["callTool"]
+            >
+          >
+        | undefined;
+    }> => {
+      let failure: ApiError | undefined;
+      // Use the manager's in-memory path. Persist only encrypted credentials and
+      // our catalog. Restoring serialized transports would bypass guarded fetch.
+      try {
+        const brokerToken = isBroker
+          ? (await this.oauth(c, cfg).tokens())?.access_token
+          : undefined;
+        if (isBroker && !brokerToken)
+          throw new ApiError("unauthorized", "Reconnect this account.");
+        const authProvider =
+          c.authType === "oauth" && !isBroker ? this.oauth(c, cfg) : undefined;
+        const send = this.fetcher(
+          c,
+          {
+            ...customHeaders,
+            ...(bearerToken
+              ? { Authorization: `Bearer ${bearerToken}` }
+              : brokerToken
+                ? { Authorization: `Bearer ${brokerToken}` }
+                : {}),
+          },
+          (e) => {
+            failure = e;
+          },
         );
-      // Discovery and authentication are asynchronous. A proposal that
-      // expired during either step must never reach tools/call.
-      if (expected?.expires !== undefined && expected.expires <= Date.now())
-        throw new ApiError("forbidden", "Approval expired.");
-      expected?.beforeCall?.();
-      const output = call
-        ? await mcp.client.callTool(
-            { name: call.tool, arguments: call.args },
-            { timeout: 15000 },
+        const connection = await this.manager.connect(c.serverUrl, {
+          reconnect: {
+            id: c.id,
+            oauthClientId: authProvider?.clientId ?? c.clientId,
+          },
+          transport: {
+            // Both transports use the guarded fetch, including SSE endpoint posts.
+            type: "auto",
+            fetch: send,
+            ...(authProvider ? { authProvider } : {}),
+          },
+        });
+        const mcp = this.manager.mcpConnections[c.id];
+        if (connection.authUrl)
+          throw new ApiError("unauthorized", "Reconnect this account.");
+        const tools: RemoteTool[] = mcp.tools.map((t) => ({
+          name: t.name,
+          description: t.description?.slice(0, 512),
+          access: t.annotations?.readOnlyHint === true ? "read" : "write",
+          inputSchema: t.inputSchema,
+        }));
+        if (
+          new Set(tools.map((t) => t.name)).size !== tools.length ||
+          tools.some((t) => !/^[-a-zA-Z0-9_.]{1,128}$/.test(t.name)) ||
+          encoder.encode(JSON.stringify(tools)).length > 512000
+        )
+          throw new Error("Invalid catalog");
+        if (
+          call &&
+          !tools.some(
+            (t) =>
+              t.name === call.tool &&
+              t.access === call.access &&
+              (!expected ||
+                (expected.tool.description === t.description &&
+                  JSON.stringify(expected.tool.inputSchema) ===
+                    JSON.stringify(t.inputSchema))),
           )
-        : undefined;
-      return {
-        tools,
-        serverName: mcp.client.getServerVersion()?.name ?? null,
-        output,
-      };
+        )
+          throw new ApiError(
+            "forbidden",
+            "Tool changed. Refresh this connector.",
+          );
+        // Discovery and authentication are asynchronous. A proposal that
+        // expired during either step must never reach tools/call.
+        if (expected?.expires !== undefined && expected.expires <= Date.now())
+          throw new ApiError("forbidden", "Approval expired.");
+        onBeforeCall();
+        const output = call
+          ? await mcp.client.callTool(
+              { name: call.tool, arguments: call.args },
+              { timeout: 15000 },
+            )
+          : undefined;
+        return {
+          tools,
+          serverName: mcp.client.getServerVersion()?.name ?? null,
+          output,
+        };
+      } catch (e) {
+        throw e instanceof ApiError ? e : (failure ?? e);
+      } finally {
+        if (this.manager.mcpConnections[c.id])
+          await this.manager.closeConnection(c.id).catch(() => {});
+      }
+    };
+
+    let dispatched = false;
+    const onBeforeCall = () => {
+      dispatched = true;
+      expected?.beforeCall?.();
+    };
+    try {
+      return await runOnce(onBeforeCall);
     } catch (e) {
-      throw e instanceof ApiError ? e : (failure ?? e);
-    } finally {
-      if (this.manager.mcpConnections[c.id])
-        await this.manager.closeConnection(c.id).catch(() => {});
+      // Auto-refresh expired brokered GitHub/Slack token once on 401/403 before
+      // failing over to needs_reconnect, never retrying an already-dispatched write.
+      if (
+        !dispatched &&
+        isBroker &&
+        brokerPreset &&
+        cfg.kind === "broker" &&
+        e instanceof ApiError &&
+        e.code === "unauthorized" &&
+        (await this.tryDirectBrokerRefresh(c, brokerPreset, cfg))
+      ) {
+        return await runOnce(onBeforeCall);
+      }
+      throw e;
     }
   }
 }

@@ -330,7 +330,8 @@
     "0136_memory_distill_receipts.sql": "additive-reviewed",
     "0137_knowledge_graph.sql": "additive-reviewed",
     "0138_drop_bus_send_keys.sql": "non-additive",
-    "0139_drop_artifacts_chat_columns.sql": "non-additive"
+    "0139_scoped_pats.sql": "additive-reviewed",
+    "0140_drop_artifacts_chat_columns.sql": "non-additive"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -2239,6 +2240,13 @@
         "capture.email"
       ]
     },
+    "POST /api/v1/capture/meeting": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.meetings"
+      ]
+    },
     "POST /api/v1/design": {
       "action": "artifact.create",
       "auth": "org"
@@ -2873,10 +2881,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "app.stale_tab_reload": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "artifacts.agent_actions": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2917,6 +2921,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "auth.scoped_pats": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "billing.grandfathered_pricing": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2926,6 +2934,10 @@
       "tier": "internal"
     },
     "capture.email": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "capture.meetings": {
       "defaultEnabled": false,
       "tier": "internal"
     },
