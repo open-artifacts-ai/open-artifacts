@@ -963,13 +963,11 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   userId: text("user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
+  // #3687: retired. Nothing reads or writes it; a later release drops it.
   needsYouBrowser: integer("needs_you_browser").notNull().default(0),
   // #3024 step 3: what interrupts this account. "mentions" (asks and
   // @-mentions, the default), "everything" (adds replies in my threads and
-  // shares) or "none". needs_you_browser is kept for older reads; it is 0 only
-  // when interrupt is "none".
-  // Nullable on purpose: a row written before this column reads as "none" when
-  // its old browser switch was off, else "mentions" (services/notification-prefs.ts).
+  // shares) or "none". Nullable in the table; null reads as "mentions".
   interrupt: text("interrupt", {
     enum: ["mentions", "everything", "none"],
   }),
