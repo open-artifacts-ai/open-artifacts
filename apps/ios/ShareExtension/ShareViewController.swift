@@ -176,7 +176,9 @@ enum SharedItemLoader {
     )
   }
 
-  /// PNG, JPEG and GIF as they are; HEIC and others transcoded to JPEG.
+  /// PNG, JPEG and GIF as they are; HEIC and others transcoded to JPEG inside an
+  /// autoreleasepool with a post-transcode size check so the extension stays
+  /// well under its memory budget.
   private static func image(_ p: NSItemProvider) async throws -> SharedItem? {
     for type in [UTType.png, .jpeg, .gif] where p.hasItemConformingToTypeIdentifier(type.identifier) {
       if let item = try await file(p, type: type, fallbackName: "Photo.\(type.preferredFilenameExtension ?? "jpg")") {
@@ -184,9 +186,13 @@ enum SharedItemLoader {
       }
     }
     let suggested = p.suggestedName
-    guard let loaded = try await readFile(p, type: .image),
-          let image = UIImage(data: loaded.data),
-          let jpeg = image.jpegData(compressionQuality: 0.88) else { return nil }
+    guard let loaded = try await readFile(p, type: .image) else { return nil }
+    let jpegData: Data? = autoreleasepool {
+      guard let image = UIImage(data: loaded.data) else { return nil }
+      return image.jpegData(compressionQuality: 0.88)
+    }
+    guard let jpeg = jpegData else { return nil }
+    try ShareComposer.checkSize(jpeg.count)
     let name = ShareComposer.filename(suggested: suggested ?? loaded.lastPathComponent, ext: "jpg", fallback: "Photo.jpg")
     return .file(data: jpeg, filename: name, contentType: "image/jpeg")
   }

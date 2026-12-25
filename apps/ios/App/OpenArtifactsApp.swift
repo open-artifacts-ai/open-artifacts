@@ -324,7 +324,13 @@ struct OpenArtifactsApp: App {
       let count = await OfflineShareQueue.shared.count(forOrigin: ws.address.origin)
       guard count > 0 else { continue }
       let client = APIClient(workspace: ws.address, credentialStore: credentialStore, boundSession: credential.webSession)
-      _ = await OfflineShareQueue.shared.drain(for: ws.address, using: client)
+      let ownerKey: String?
+      if let me = try? await client.me() {
+        ownerKey = OfflineShareQueue.ownerKey(origin: ws.address.origin, userId: me.user.id)
+      } else {
+        ownerKey = nil
+      }
+      _ = await OfflineShareQueue.shared.drain(for: ws.address, using: client, ownerKey: ownerKey)
     }
   }
 

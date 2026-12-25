@@ -17,6 +17,7 @@ final class PreviewTests: XCTestCase {
       ("reader", "Comments ("), ("sheet", "Done"),
       ("voice", "Stop & edit"), ("voice-review", "Post comment"), ("voice-denied", "Type instead"),
       ("share", "Save to Open Artifacts"), ("share-attach", "Attach to Q4 Board Memo"),
+      ("share-attach-saved", "Attached to Q4 Board Memo"), ("share-attach-queued", "Queued on this device"),
       ("share-saved", "Saved to Captures"), ("share-dest-error", "Save to Unfiled"),
       ("share-note-error", "Retry note"), ("share-queued", "Queued on this device"),
       ("share-reauth", "Sign in again")

@@ -50,9 +50,14 @@ public struct ShareDestinations: Sendable {
     folder?.name ?? Self.unfiledLabel
   }
 
+  public var selectedFolderPathLabel: String? {
+    guard let folder else { return nil }
+    return folderOptions.first(where: { $0.folder.id == folder.id })?.pathLabel
+  }
+
   /// Folders ordered as a readable tree (top-level first, nested children indented).
   public var folderOptions: [FolderOption] {
-    let byId = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+    let byId = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let childrenByParent = Dictionary(grouping: folders) { folder -> String? in
       guard let parentId = folder.parentId, byId[parentId] != nil else { return nil }
       return parentId
