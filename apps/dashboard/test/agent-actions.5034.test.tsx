@@ -379,7 +379,22 @@ describe("actor-scoped run receipts", () => {
       />,
     );
     expect(screen.getByRole("status")).toHaveTextContent(label);
-    expect(!!screen.queryByRole("button", { name: "Cancel" })).toBe(active);
+    const delivered = state === "delivered" || state === "working";
+    const stopHint =
+      "Stop tracking this request. The agent may keep working. Completed work won’t be undone.";
+    if (!active) {
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop waiting" })).toBeNull();
+    } else if (delivered) {
+      const stopBtn = screen.getByRole("button", { name: "Stop waiting" });
+      expect(stopBtn).toHaveAttribute("title", stopHint);
+      expect(stopBtn).toHaveAccessibleDescription(stopHint);
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    } else {
+      const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+      expect(cancelBtn).not.toHaveAttribute("title");
+      expect(screen.queryByRole("button", { name: "Stop waiting" })).toBeNull();
+    }
     expect(screen.queryByRole("link")).toBeNull();
     if (state === "held") {
       fireEvent.click(screen.getByRole("button", { name: "Why?" }));
@@ -408,10 +423,266 @@ describe("actor-scoped run receipts", () => {
     act(() => {
       result = cancelRef.current?.(run.runId).catch((e) => e.code);
     });
-    expect(screen.getByRole("dialog")).toHaveTextContent("already received");
-    fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Stop waiting for Codex?",
+    });
+    expect(dialog).toHaveTextContent(
+      "Stop tracking this request. The agent may keep working. Completed work won’t be undone.",
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "Stop waiting" }),
+    ).toBeVisible();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Keep waiting" }),
+    );
     await expect(result).resolves.toBe("capability_denied");
     expect(posts).toHaveLength(0);
+  });
+  it("shows Stopped waiting only after the server confirms closure on delivered runs", async () => {
+    const stopHint =
+      "Stop tracking this request. The agent may keep working. Completed work won’t be undone.";
+    let resolveCancel!: (res: Response) => void;
+    server.use(
+      http.post(
+        `*${R.agentActionCancel(art.id, run.runId)}`,
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveCancel = resolve;
+          }),
+      ),
+    );
+    const props = {
+      artifactId: art.id,
+      onView: vi.fn(),
+      onDismiss: vi.fn(),
+      cancelRef: createRef<CancelReview>(),
+    };
+    let current: AgentReceipt = run;
+    const { rerender } = render(
+      <AgentRunPill
+        {...props}
+        run={current}
+        name="Manager"
+        onUpdate={(next) => {
+          current = next;
+        }}
+      />,
+    );
+    const stopBtn = screen.getByRole("button", { name: "Stop waiting" });
+    expect(stopBtn).toHaveAttribute("title", stopHint);
+    expect(stopBtn).toHaveAccessibleDescription(stopHint);
+    const reactPropsKey = Object.keys(stopBtn).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    if (!reactPropsKey)
+      throw new Error("Missing React props on Stop waiting button");
+    const openDialog = (
+      stopBtn as unknown as Record<string, { onClick: (e: unknown) => void }>
+    )[reactPropsKey]?.onClick;
+    act(() => {
+      openDialog?.({ nativeEvent: { isTrusted: true } });
+    });
+    const dialog = screen.getByRole("dialog", {
+      name: "Stop waiting for Manager?",
+    });
+    const confirmBtn = within(dialog).getByRole("button", {
+      name: "Stop waiting",
+    });
+    const confirmKey = Object.keys(confirmBtn).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    if (!confirmKey) throw new Error("Missing React props on confirm button");
+    const confirmClick = (
+      confirmBtn as unknown as Record<string, { onClick: (e: unknown) => void }>
+    )[confirmKey]?.onClick;
+    act(() => {
+      confirmClick?.({ nativeEvent: { isTrusted: true } });
+    });
+    // Server has not confirmed yet: must not claim Stopped waiting.
+    await waitFor(() => expect(resolveCancel).toBeTypeOf("function"));
+    expect(screen.getByRole("status")).toHaveTextContent("Stopping");
+    expect(screen.getByRole("status")).not.toHaveTextContent("Stopped waiting");
+    await act(async () => {
+      resolveCancel(
+        HttpResponse.json({ ...run, state: "cancelled", updatedAt: time }),
+      );
+    });
+    rerender(
+      <AgentRunPill
+        {...props}
+        run={current}
+        name="Manager"
+        onUpdate={(next) => {
+          current = next;
+        }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Stopped waiting");
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeVisible();
+  });
+  it("falls back to an error message if stopping wait fails on a delivered run", async () => {
+    server.use(
+      http.post(
+        `*${R.agentActionCancel(art.id, run.runId)}`,
+        () => new HttpResponse(null, { status: 500 }),
+      ),
+    );
+    render(
+      <AgentRunPill
+        artifactId={art.id}
+        run={run}
+        onView={vi.fn()}
+        onUpdate={vi.fn()}
+        onDismiss={vi.fn()}
+        cancelRef={createRef()}
+      />,
+    );
+    const stopBtn = screen.getByRole("button", { name: "Stop waiting" });
+    const k1 = Object.keys(stopBtn).find((k) => k.startsWith("__reactProps$"));
+    if (!k1) throw new Error("Missing React props");
+    act(() => {
+      (stopBtn as unknown as Record<string, { onClick: (e: unknown) => void }>)[
+        k1
+      ]?.onClick({ nativeEvent: { isTrusted: true } });
+    });
+    const dialog = screen.getByRole("dialog", {
+      name: "Stop waiting for the agent?",
+    });
+    const confirmBtn = within(dialog).getByRole("button", {
+      name: "Stop waiting",
+    });
+    const k2 = Object.keys(confirmBtn).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    if (!k2) throw new Error("Missing React props");
+    act(() => {
+      (
+        confirmBtn as unknown as Record<
+          string,
+          { onClick: (e: unknown) => void }
+        >
+      )[k2]?.onClick({ nativeEvent: { isTrusted: true } });
+    });
+    await screen.findByText("Couldn’t stop waiting.");
+    expect(screen.getByRole("status")).toHaveTextContent("Delivered");
+    expect(screen.getByRole("button", { name: "Stop waiting" })).toBeVisible();
+  });
+  it("keeps Published v2 if a race finishes before Stop waiting resolves", async () => {
+    server.use(
+      http.post(`*${R.agentActionCancel(art.id, run.runId)}`, () =>
+        HttpResponse.json({
+          ...run,
+          state: "completed",
+          newVersion: 2,
+          updatedAt: time,
+        }),
+      ),
+    );
+    const props = {
+      artifactId: art.id,
+      onView: vi.fn(),
+      onDismiss: vi.fn(),
+      cancelRef: createRef<CancelReview>(),
+    };
+    let current: AgentReceipt = run;
+    const { rerender } = render(
+      <AgentRunPill
+        {...props}
+        run={current}
+        name="Manager"
+        onUpdate={(next) => {
+          current = next;
+        }}
+      />,
+    );
+    const stopBtn = screen.getByRole("button", { name: "Stop waiting" });
+    const k1 = Object.keys(stopBtn).find((k) => k.startsWith("__reactProps$"));
+    if (!k1) throw new Error("Missing React props");
+    act(() => {
+      (stopBtn as unknown as Record<string, { onClick: (e: unknown) => void }>)[
+        k1
+      ]?.onClick({ nativeEvent: { isTrusted: true } });
+    });
+    const dialog = screen.getByRole("dialog", {
+      name: "Stop waiting for Manager?",
+    });
+    const confirmBtn = within(dialog).getByRole("button", {
+      name: "Stop waiting",
+    });
+    const k2 = Object.keys(confirmBtn).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    if (!k2) throw new Error("Missing React props");
+    await act(async () => {
+      (
+        confirmBtn as unknown as Record<
+          string,
+          { onClick: (e: unknown) => void }
+        >
+      )[k2]?.onClick({ nativeEvent: { isTrusted: true } });
+    });
+    rerender(
+      <AgentRunPill
+        {...props}
+        run={current}
+        name="Manager"
+        onUpdate={(next) => {
+          current = next;
+        }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Published v2");
+    expect(screen.getByRole("status")).not.toHaveTextContent("Stopped waiting");
+  });
+  it("shows Cancelled after cancelling a queued run before delivery", async () => {
+    const queued: AgentReceipt = { ...run, state: "queued" };
+    server.use(
+      http.post(`*${R.agentActionCancel(art.id, queued.runId)}`, () =>
+        HttpResponse.json({ ...queued, state: "cancelled", updatedAt: time }),
+      ),
+    );
+    const props = {
+      artifactId: art.id,
+      onView: vi.fn(),
+      onDismiss: vi.fn(),
+      cancelRef: createRef<CancelReview>(),
+    };
+    let current: AgentReceipt = queued;
+    const { rerender } = render(
+      <AgentRunPill
+        {...props}
+        run={current}
+        name="Manager"
+        onUpdate={(next) => {
+          current = next;
+        }}
+      />,
+    );
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    const k = Object.keys(cancelBtn).find((key) =>
+      key.startsWith("__reactProps$"),
+    );
+    if (!k) throw new Error("Missing React props");
+    await act(async () => {
+      (
+        cancelBtn as unknown as Record<
+          string,
+          { onClick: (e: unknown) => void }
+        >
+      )[k]?.onClick({ nativeEvent: { isTrusted: true } });
+    });
+    rerender(
+      <AgentRunPill
+        {...props}
+        run={current}
+        name="Manager"
+        onUpdate={(next) => {
+          current = next;
+        }}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Cancelled");
+    expect(screen.getByRole("status")).not.toHaveTextContent("Stopped waiting");
   });
   it("links only an explicit reply and offers the exact new version", () => {
     const view = vi.fn();
