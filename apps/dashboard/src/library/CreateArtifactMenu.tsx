@@ -4,6 +4,7 @@
 // - Thread S8cHEBtsNa6jTysa: upload_and_folder -> Upload files + New folder below hairline divider
 import {
   type AccessChangePreview,
+  CAPTURE_MEETINGS_FLAG,
   PublishResultSchema,
   R,
   SLIDES_MANIFEST_PATH,
@@ -21,7 +22,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Palette } from "lucide-react";
+import { CalendarDays, Palette } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -41,6 +42,7 @@ import {
 } from "../api/folders";
 import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
+import { openMeetingCapture } from "../capture/meetingCaptureStore";
 import {
   AccessPreviewBox,
   folderPreviewError,
@@ -434,8 +436,15 @@ const FolderSvg = () => (
 );
 
 type MenuItemDef = {
-  id: "doc" | "slides" | "design" | "upload" | "folder" | "browse-examples";
-  group: "primary" | "secondary" | "tertiary";
+  id:
+    | "doc"
+    | "slides"
+    | "design"
+    | "meeting"
+    | "upload"
+    | "folder"
+    | "browse-examples";
+  group: "primary" | "capture" | "secondary" | "tertiary";
   iconClass: "doc" | "slides" | "design" | "util";
   icon: ReactNode;
   name: string;
@@ -839,6 +848,25 @@ function useCreateArtifactItems(
   }, [primaryItems]);
 
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
+  const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
+
+  const captureItems = useMemo<MenuItemDef[]>(() => {
+    if (!canCreateArtifacts || !meetingsCaptureEnabled) return [];
+    return [
+      {
+        id: "meeting",
+        group: "capture",
+        iconClass: "doc",
+        icon: <CalendarDays size={15} strokeWidth={1.75} aria-hidden="true" />,
+        name: "Meeting transcript",
+        hint: "Paste text or import a transcript",
+        onSelect: () => {
+          onSelectClose();
+          openMeetingCapture();
+        },
+      },
+    ];
+  }, [canCreateArtifacts, meetingsCaptureEnabled, onSelectClose]);
 
   const tertiaryItems = useMemo<MenuItemDef[]>(() => {
     if (!inspirationEnabled) return [];
@@ -875,6 +903,7 @@ function useCreateArtifactItems(
 
   return {
     primaryItems,
+    captureItems,
     secondaryItems,
     tertiaryItems,
     busy,
@@ -888,6 +917,7 @@ function useCreateArtifactItems(
 
 function CreateArtifactMenuList({
   primaryItems,
+  captureItems,
   secondaryItems,
   tertiaryItems,
   folderName,
@@ -897,6 +927,7 @@ function CreateArtifactMenuList({
   menuRef,
 }: {
   primaryItems: readonly MenuItemDef[];
+  captureItems: readonly MenuItemDef[];
   secondaryItems: readonly MenuItemDef[];
   tertiaryItems: readonly MenuItemDef[];
   folderName?: string;
@@ -1004,14 +1035,20 @@ function CreateArtifactMenuList({
           Create Artifact
         </SheetTitle>
       )}
-      {primaryItems.length > 0 && secondaryItems.length > 0 && (
-        <hr className="oa-cm-sep" />
+      {captureItems.length > 0 && (
+        <>
+          {primaryItems.length > 0 && <hr className="oa-cm-sep" />}
+          <div className="oa-cm-section-lbl">Capture</div>
+          {captureItems.map(renderItem)}
+        </>
       )}
+      {(primaryItems.length > 0 || captureItems.length > 0) &&
+        secondaryItems.length > 0 && <hr className="oa-cm-sep" />}
       {secondaryItems.map(renderItem)}
       {tertiaryItems.length > 0 &&
-        (secondaryItems.length > 0 || primaryItems.length > 0) && (
-          <hr className="oa-cm-sep" />
-        )}
+        (secondaryItems.length > 0 ||
+          captureItems.length > 0 ||
+          primaryItems.length > 0) && <hr className="oa-cm-sep" />}
       {tertiaryItems.map(renderItem)}
       {folderName && (
         <div className="oa-cm-folder-foot" data-create-folder-context="">
@@ -1263,6 +1300,7 @@ export function CreateArtifactSheet({
   }, [onEscapeReturnFocus, onOpenChange]);
   const {
     primaryItems,
+    captureItems,
     secondaryItems,
     tertiaryItems,
     busy,
@@ -1318,6 +1356,7 @@ export function CreateArtifactSheet({
           <div className="oa-create-sheet">
             <CreateArtifactMenuList
               primaryItems={primaryItems}
+              captureItems={captureItems}
               secondaryItems={secondaryItems}
               tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}
@@ -1375,6 +1414,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
 
   const {
     primaryItems,
+    captureItems,
     secondaryItems,
     tertiaryItems,
     busy,
@@ -1503,6 +1543,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
             <div className="oa-create-sheet">
               <CreateArtifactMenuList
                 primaryItems={primaryItems}
+                captureItems={captureItems}
                 secondaryItems={secondaryItems}
                 tertiaryItems={tertiaryItems}
                 folderName={sharedProps.folderName}
@@ -1563,6 +1604,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
           <div className="oa-create-menu">
             <CreateArtifactMenuList
               primaryItems={primaryItems}
+              captureItems={captureItems}
               secondaryItems={secondaryItems}
               tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}

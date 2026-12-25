@@ -123,6 +123,14 @@ export function PaletteIcon({ name }: { name: IconName }) {
           <path d="M10.75 10.75 14 14" />
         </Svg>
       );
+    case "meeting":
+      return (
+        <Svg>
+          <path d="M5.5 2v2M10.5 2v2" />
+          <rect x="2.25" y="3.25" width="11.5" height="10.5" rx="1.5" />
+          <path d="M2.25 6.5h11.5" />
+        </Svg>
+      );
     default:
       return (
         <Svg>

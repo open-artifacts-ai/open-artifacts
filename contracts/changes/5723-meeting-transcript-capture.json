@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Older snapshots default capture.meetings to false; POST /api/v1/capture/meeting returns 404 when off and fails closed across authz surface matrix. meeting-capture.5723 server and dashboard tests cover deterministic VTT/SRT/Markdown/plain-text parsing, participant extraction, HTML/script neutralization, size/extension/folder validation, >128 KB R2 upload path, private-by-default ACL, zero LLM spend on save, and flag-off/flag-on dashboard entry points (+ New and Cmd+K).",
+  "changes": [
+    "add routes POST /api/v1/capture/meeting",
+    "add runtimeFlags capture.meetings"
+  ]
+}
