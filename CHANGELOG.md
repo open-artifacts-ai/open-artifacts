@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.659.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.658.0...v0.659.0) (2026-12-25)
+
+
+### Features
+
+* **connectors:** local stdio MCP Desktop helper relay behind ai.local_stdio_connectors ([#5900](https://github.com/open-artifacts-ai/open-artifacts/issues/5900)) ([bca18a7](https://github.com/open-artifacts-ai/open-artifacts/commit/bca18a7bc8bdf1c4d02ae46f9ec7679559904d2c))
+
 ## [0.658.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.657.0...v0.658.0) (2026-12-25)
 
 
