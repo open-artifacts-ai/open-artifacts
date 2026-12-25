@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.654.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.0...v0.654.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **flags:** retire soaked analytics.onboarding flag ([#5083](https://github.com/open-artifacts-ai/open-artifacts/issues/5083)) ([#5877](https://github.com/open-artifacts-ai/open-artifacts/issues/5877)) ([eca6354](https://github.com/open-artifacts-ai/open-artifacts/commit/eca6354b648eb4c0093216214e697857875114c6))
+
 ## [0.654.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.653.1...v0.654.0) (2026-12-25)
 
 
