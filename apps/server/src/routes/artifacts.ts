@@ -70,7 +70,6 @@ import {
   requestCaller,
   restSearchCredential,
 } from "../http/middleware.js";
-import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
   applyInlineEdit,
   applyInlineEditSource,
@@ -528,8 +527,6 @@ export function mountArtifacts(app: AppType): void {
         "human_session_required",
         "Changing Always-on requires an interactive browser session.",
       );
-    if (!(await isMemoryEnabled(c.env, execCtx(c), user)))
-      throw new ApiError("not_found", "Not found");
     const id = idParam(c);
     const { alwaysOn } = await cappedJson(
       c,

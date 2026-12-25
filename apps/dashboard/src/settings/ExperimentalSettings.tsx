@@ -12,7 +12,6 @@ import {
   ESIGNING_FLAG,
   isRuntimeFlagKey,
   MEMORY_ALWAYS_ON_LIMIT_PRESETS,
-  MEMORY_FLAG,
   type MemoryAlwaysOnLimitView,
   RUNTIME_FLAG_CATALOG,
   SLIDES_MANUAL_EDIT_FLAG,
@@ -47,7 +46,6 @@ const ICON = { strokeWidth: 1.8, "aria-hidden": true } as const;
 /** What stays behind when a feature goes off, as the design names it. */
 const KEPT: Record<string, string> = {
   "design.enabled": "canvas items",
-  [MEMORY_FLAG]: "saved memories",
   [SLIDES_MANUAL_EDIT_FLAG]: "slide decks",
   [ESIGNING_FLAG]: "signed documents",
 };
@@ -281,20 +279,22 @@ export function ExperimentalSettings() {
                   turnedOff={turnedOff?.key === f.key ? turnedOff : null}
                   onToggle={(next) => toggle(f, next)}
                   onUndo={undo}
-                >
-                  {f.key === MEMORY_FLAG && f.enabled && memoryAlwaysOn && (
-                    <MemoryLimitPanel
-                      view={memoryAlwaysOn}
-                      save={(value) =>
-                        patch
-                          .mutateAsync({ memoryAlwaysOnLimit: value })
-                          .then(() => undefined)
-                      }
-                    />
-                  )}
-                </FeatureRow>
+                />
               ))}
             </div>
+          </XpCard>
+        )}
+
+        {memoryAlwaysOn && (
+          <XpCard labelledBy="xp-cap-title">
+            <MemoryLimitPanel
+              view={memoryAlwaysOn}
+              save={(value) =>
+                patch
+                  .mutateAsync({ memoryAlwaysOnLimit: value })
+                  .then(() => undefined)
+              }
+            />
           </XpCard>
         )}
       </div>
@@ -330,7 +330,6 @@ function FeatureRow({
   turnedOff,
   onToggle,
   onUndo,
-  children,
 }: {
   f: EarlyAccessFeature;
   autoEnroll: boolean;
@@ -342,8 +341,6 @@ function FeatureRow({
   turnedOff: TurnedOff | null;
   onToggle: (next: boolean) => void;
   onUndo: (t: TurnedOff) => void;
-  /** #4336: a panel nested under the row (the Memory Always-on limit). */
-  children?: ReactNode;
 }) {
   const locked = f.lockedBy !== null;
   const blocked = !locked && missingParent !== null;
@@ -471,7 +468,6 @@ function FeatureRow({
         </div>
       </div>
       {note}
-      {children}
     </div>
   );
 }

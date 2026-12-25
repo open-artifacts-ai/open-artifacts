@@ -36,7 +36,6 @@ export async function executeMemorySave(
     if (
       !flags[HOSTED_AI_FLAG] ||
       !flags[AI_TOOL_SEARCH_FLAG] ||
-      !flags["memory.enabled"] ||
       !agent.hosted ||
       capOfCaller(ctx.caller) !== null ||
       capOfCaller(fresh.caller) !== null
@@ -76,7 +75,6 @@ export function memoryStageAvailable(flags: RuntimeFlags) {
   return (
     flags[HOSTED_AI_FLAG] &&
     flags[AI_TOOL_SEARCH_FLAG] &&
-    flags["memory.enabled"] &&
     flags[CONTEXT_BOOTSTRAP_FLAG]
   );
 }

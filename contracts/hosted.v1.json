@@ -1498,7 +1498,6 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -1507,7 +1506,6 @@
       "auth": "org",
       "runtimeFlags": [
         "agents.hosted_ai",
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -1811,7 +1809,6 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -2462,7 +2459,6 @@
       "action": "mcp.connect",
       "auth": "org",
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -2471,7 +2467,6 @@
       "auth": "org",
       "runtimeFlags": [
         "agents.hosted_ai",
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -2480,7 +2475,6 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -3041,10 +3035,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "memory.enabled": {
-      "defaultEnabled": false,
-      "tier": "beta"
-    },
     "memory.semantic_recall": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -3272,16 +3262,10 @@
       ]
     },
     "memory_read": {
-      "auth": "user",
-      "runtimeFlags": [
-        "memory.enabled"
-      ]
+      "auth": "user"
     },
     "memory_search": {
-      "auth": "user",
-      "runtimeFlags": [
-        "memory.enabled"
-      ]
+      "auth": "user"
     },
     "move_artifact_folder": {
       "auth": "user"

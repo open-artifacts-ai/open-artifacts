@@ -36,7 +36,6 @@ const hosted: Me = {
   flags: {
     ...fixtures.me.flags,
     "onboarding.inspiration_v1": true,
-    "memory.enabled": true,
   },
 };
 

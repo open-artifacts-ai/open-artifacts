@@ -76,7 +76,6 @@ export function listenForNavigation(
   const destinations = navItems({
     guest: false,
     canUseBus,
-    memoryEnabled: false,
   });
   const follow = (key: string) => {
     const match = destinations.find((item) => item.shortcut?.[1] === key);

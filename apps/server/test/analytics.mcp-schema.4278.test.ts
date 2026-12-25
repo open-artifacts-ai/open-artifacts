@@ -17,7 +17,6 @@ import {
   ANALYTICS_MCP_TRACKING_FLAG,
   DEFAULT_RUNTIME_FLAGS,
   MCP_PATH,
-  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   newId,
 } from "@oa/shared";
@@ -63,7 +62,7 @@ const hostedEnv = (over: Partial<Env> = {}) =>
 
 const trackedEnv = (over: Partial<Env> = {}) =>
   hostedEnv({
-    FLAG_OVERRIDES: `${MEMORY_FLAG}=1,${ANALYTICS_MCP_TRACKING_FLAG}=1`,
+    FLAG_OVERRIDES: `${ANALYTICS_MCP_TRACKING_FLAG}=1`,
     ...over,
   });
 
@@ -503,7 +502,7 @@ describe("PostHog MCP schema end-to-end on /mcp and /memory/mcp (#4278)", () => 
   it("flag off on a hosted instance: zero PostHog calls for initialize, tools/call and resources/read on both endpoints", async () => {
     const u = await login(`mcp4278-off-${tag}@x.com`);
     const pat = (await createPat(env, u.userId, "pat-off")).token;
-    const e = hostedEnv({ FLAG_OVERRIDES: `${MEMORY_FLAG}=1` });
+    const e = hostedEnv();
     for (const step of ["agent_connected", "memory_connected"]) {
       await env.DB.prepare(
         "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",

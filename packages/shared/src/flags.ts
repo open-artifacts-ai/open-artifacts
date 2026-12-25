@@ -36,7 +36,6 @@ import { z } from "zod";
  * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
- * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
@@ -66,7 +65,7 @@ import { z } from "zod";
  * GetStarted checklist render identically with zero changes.
  * `onboarding.context_bootstrap`: Day-One Context Bootstrap (#5643): batched
  * private memory proposals, distillation of a locally redacted scan packet and
- * the bootstrap steps in the served skill. Needs `memory.enabled` too. Off, the
+ * the bootstrap steps in the served skill. Off, the
  * `/api/v1/memory/proposals` routes 404, the staging tool is not offered and
  * the skill is unchanged (fail closed).
  *
@@ -118,8 +117,6 @@ export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 /** Viewer rosters on the artifact events socket and agent presence. */
 export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
-/** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
-export const MEMORY_FLAG = "memory.enabled" as const;
 /** Internal install rollout, independent of the Memory connection. */
 export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
 /** Runtime flag key for manual editing on Slide artifacts (#4232). */
@@ -227,7 +224,6 @@ export const RUNTIME_FLAGS = [
   INBOX_SLIDE_OVER_TRAY_FLAG,
   AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
-  MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
   DESKTOP_APP_FLAG,
@@ -305,7 +301,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
-  [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
@@ -371,7 +366,6 @@ export const RuntimeFlagsSchema = z.object({
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
-  [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
@@ -530,13 +524,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
   [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
-  [MEMORY_FLAG]: {
-    tier: "beta",
-    title: "Shared Memory",
-    description:
-      "Give your agents a shared memory they can read and write across sessions.",
-    stage: "preview",
-  },
   [SEMANTIC_RECALL_FLAG]: { tier: "internal" },
   [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },
@@ -643,7 +630,7 @@ export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
 
 /**
  * Settings > Experimental's Always-on limit panel (GET/PATCH
- * R.settingsEarlyAccess, #4336; present only while `memory.enabled` is on).
+ * R.settingsEarlyAccess, #4336).
  * `defaultLimit` is the install ceiling (Quonfig, else compiled); `usageChars`
  * and `usageCount` are the caller's live per-session Always-on usage: Global plus the largest project (#4446).
  */
@@ -665,8 +652,7 @@ export const EarlyAccessViewSchema = z.object({
   autoEnroll: z.boolean(),
   features: z.array(EarlyAccessFeatureSchema),
   /**
-   * #4336: the Memory Always-on character limit panel, present only while
-   * `memory.enabled` is on for this workspace (absent: fail closed).
+   * #4336: the Memory Always-on character limit panel.
    */
   memoryAlwaysOn: MemoryAlwaysOnLimitViewSchema.optional(),
 });
@@ -684,7 +670,7 @@ export const EarlyAccessPatchSchema = z
     /**
      * #4336: the workspace's Always-on character limit, a whole number in
      * `[MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, install ceiling]` (400 otherwise);
-     * `null` resets it to the install default. 400 while `memory.enabled` is off.
+     * `null` resets it to the install default.
      */
     memoryAlwaysOnLimit: z.number().int().nullable().optional(),
   })
@@ -721,4 +707,5 @@ export const LEGACY_GA_WIRE_FLAGS = {
   "viewer.top_nav_v2": true,
   "share.panel_v2": true,
   "analytics.onboarding": true,
+  "memory.enabled": true,
 } as const;

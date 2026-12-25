@@ -636,9 +636,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("never offers Sidebar [+] CreateArtifactMenu inside a sealed Memory folder", async () => {
-      setupMe({
-        "memory.enabled": true,
-      });
+      setupMe({});
       server.use(
         http.get(`*${R.folder("FldMemSealed0001")}`, () =>
           HttpResponse.json({

@@ -18,7 +18,6 @@ import {
   KNOWLEDGE_GRAPH_FLAG,
   LIBRARY_PINS_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
-  MEMORY_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   REACT_RUNTIME_FLAG,
   REFERRAL_INVITES_FLAG,
@@ -626,31 +625,31 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     org: "artifact.create",
     runtimeFlag: HOSTED_AI_FLAG,
   },
-  // #5643: private memory proposals (fail-closed 404 while either flag is off).
+  // #5643: private memory proposals (fail-closed 404 while context bootstrap is off).
   // A token may stage; reading and deciding need the owner's browser (INTERACTIVE_ROUTES).
   "GET /api/v1/memory/proposals": {
     org: "mcp.connect",
-    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+    runtimeFlag: CONTEXT_BOOTSTRAP_FLAG,
   },
   "POST /api/v1/memory/proposals": {
     org: "mcp.connect",
-    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+    runtimeFlag: CONTEXT_BOOTSTRAP_FLAG,
   },
   "POST /api/v1/memory/proposals/review": {
     org: "mcp.connect",
-    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+    runtimeFlag: CONTEXT_BOOTSTRAP_FLAG,
   },
   "POST /api/v1/memory/proposals/distill": {
     org: "mcp.connect",
-    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG, HOSTED_AI_FLAG],
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, HOSTED_AI_FLAG],
   },
   "GET /api/v1/memory/proposals/distill/:receiptId": {
     org: "mcp.connect",
-    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG, HOSTED_AI_FLAG],
+    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, HOSTED_AI_FLAG],
   },
   "PATCH /api/v1/memory/proposals/:id": {
     org: "mcp.connect",
-    runtimeFlag: [CONTEXT_BOOTSTRAP_FLAG, MEMORY_FLAG],
+    runtimeFlag: CONTEXT_BOOTSTRAP_FLAG,
   },
   // #5425: the Library Assistant. Reading is open to any member who may
   // connect (guests never); only Create needs the right to make pages.
@@ -1641,14 +1640,12 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   github_list_releases: { org: "github.read" },
   github_get_file: { org: "github.read" },
   github_get_diff: { org: "github.read" },
-  // #1218: workspace L2 memory retrieval on main /mcp (gated behind memory.enabled).
+  // #1218: workspace L2 memory retrieval on main /mcp.
   memory_search: {
     user: "caller's own sealed memory and readable L2 records (#1218)",
-    runtimeFlag: "memory.enabled",
   },
   memory_read: {
     user: "caller's own sealed memory and readable L2 records (#1218)",
-    runtimeFlag: "memory.enabled",
   },
   // #3998: live telemetry stream health for the caller's own named stream.
   stream_health: {

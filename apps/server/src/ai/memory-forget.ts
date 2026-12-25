@@ -32,8 +32,7 @@ export function forgetAvailable(flags: RuntimeFlags) {
     flags[HOSTED_AI_FLAG] &&
     flags[AI_TOOL_SEARCH_FLAG] &&
     flags[AI_GUARDED_AUTHORING_FLAG] &&
-    flags[SYSTEM_ASKS_FLAG] &&
-    flags["memory.enabled"]
+    flags[SYSTEM_ASKS_FLAG]
   );
 }
 const denied: HostedAiToolOutcome = {

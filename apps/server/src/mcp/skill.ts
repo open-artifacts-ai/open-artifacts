@@ -8,7 +8,6 @@ import {
   type Harness,
   harnessSkills,
   MCP_INSTANCE_CONFIG_FLAG,
-  MEMORY_FLAG,
   parseFeatures,
   parseHarness,
   REACT_RUNTIME_FLAG,
@@ -117,10 +116,9 @@ export function formatFeaturesOf(
     docs,
     docCreation: docsCreationOpenFor(env, flags),
     reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
-    memory: flags[MEMORY_FLAG] === true,
     instanceConfig: flags[MCP_INSTANCE_CONFIG_FLAG] === true,
     // Absent, not false, while off: nothing derived from it may differ.
-    ...(flags[CONTEXT_BOOTSTRAP_FLAG] === true && flags[MEMORY_FLAG] === true
+    ...(flags[CONTEXT_BOOTSTRAP_FLAG] === true
       ? { contextBootstrap: true }
       : {}),
   };
@@ -157,7 +155,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|reactRuntime|github|bus|memory|instanceConfig|contextBootstrap)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|reactRuntime|github|bus|instanceConfig|contextBootstrap)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -185,7 +183,6 @@ export const applyFeatureGates = (
           | "docs"
           | "docCreation"
           | "reactRuntime"
-          | "memory"
           | "github"
           | "bus"
           | "instanceConfig"
@@ -304,7 +301,7 @@ export async function renderSkill(
   const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
   const docs = docsAvailable(env, resolvedFlags);
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}${features.contextBootstrap ? "c" : ""}|${harness ?? ""}`;
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.contextBootstrap ? "c" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const md = await fillSkillTokens(
@@ -448,9 +445,9 @@ export const skillEtag = (
   const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
   const hash =
-    hasRuntimeFormatFlag(features) || features.memory
+    hasRuntimeFormatFlag(features) || features.contextBootstrap
       ? fnv(
-          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}${features.contextBootstrap ? "\0context-bootstrap" : ""}`,
+          `${baseHash}\0${coreFormatHabits(features)}${features.contextBootstrap ? "\0context-bootstrap" : ""}`,
         )
       : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;

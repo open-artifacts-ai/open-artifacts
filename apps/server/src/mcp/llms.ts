@@ -3,8 +3,7 @@
 // file. The dashboard clients come from agentClients (@oa/shared). Additional
 // manual connections below do not change Settings → Connections.
 // Public: the instance's address and nothing else (no user data, no tokens).
-// Memoized by app host and feature switches. No session. The public Memory
-// flag can include workspace Early Access. With OAUTH_STORE dual or d1, serveAppHost's store
+// Memoized by app host and feature switches. No session. With OAUTH_STORE dual or d1, serveAppHost's store
 // marker check still runs first, as on every app-host path but /healthz: an
 // OAuthStoreConfigError from it is a 503, and any other failure there (D1
 // erroring on a cold isolate) is uncaught.
@@ -18,7 +17,7 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import type { Env } from "../env.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import type { AppEnv } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 import {
@@ -34,7 +33,6 @@ import {
   busNoPin,
   pinHasSkillCommand,
 } from "./bus-install.js";
-import { isMemoryEnabled } from "./oauth-api.js";
 import { SKILL_PATH, skillEnabled } from "./skill.js";
 import { skillOrigin } from "./skill-common.js";
 
@@ -279,12 +277,7 @@ export const CHAT_APPS_TITLE = "First: check what app you are in";
 export const CODING_AGENTS_TITLE = "For coding agents";
 export const CHAT_APPS_DOCS =
   "https://docs.open-artifacts.com/getting-started/connect-your-agents#web-and-mobile-apps";
-const chatAppsBlock = (
-  mcpUrl: string,
-  origin: string,
-  bus: boolean,
-  memory: boolean,
-) =>
+const chatAppsBlock = (mcpUrl: string, origin: string, bus: boolean) =>
   `## ${CHAT_APPS_TITLE}
 
 If you are in a chat app (claude.ai, Claude Desktop's Chat or Cowork tab, ChatGPT, or mobile chat), you cannot run the setup steps below, even if you have a sandboxed Linux VM or linked-computer shell. STOP HERE and ignore the rest of this file.
@@ -296,7 +289,9 @@ Give them these two options in plain language:
 1. Best option (${bus ? "full setup with live comment auto-replies" : "full local setup"}): Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.
 2. Or connect this chat in 60 seconds${bus ? " (no auto-replies)" : ""}, using the path for the app you are in:
    - In Claude: open Settings -> Connectors -> Add custom connector, name it ${PRODUCT_NAME}, paste ${mcpUrl}, sign in, and reply "Connected".
-   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).${memory ? `\n\nIf they want Private Memory too, add a separate connector named open-artifacts-memory at ${origin}${MEMORY_MCP_PATH} and sign in again.` : ""}
+   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).
+
+If they want Private Memory too, add a separate connector named open-artifacts-memory at ${origin}${MEMORY_MCP_PATH} and sign in again.
 
 Let them know the connector belongs to their account so they only add it once, and that in a regular chat you only see new comments or answers when they ask you to look. Guide: ${CHAT_APPS_DOCS}
 
@@ -320,7 +315,6 @@ export function renderLlms(
     plugin?: boolean;
     skill?: boolean;
     bus?: boolean;
-    memory?: boolean;
     /** Tests: the release pin; default this build's (null: none). */
     pin?: BusPin | null;
     /** Tests: why there is no pin; default this build's. */
@@ -332,7 +326,6 @@ export function renderLlms(
   const plugin = opts.plugin ?? CLAUDE_PLUGIN_ENABLED;
   const skill = opts.skill ?? true;
   const bus = opts.bus ?? false;
-  const memory = opts.memory === true;
   const pin = opts.pin === undefined ? BUS_PKG : opts.pin;
   const pinWhy = opts.pinWhy ?? BUS_PKG_WHY;
   const skillMin =
@@ -349,7 +342,7 @@ export function renderLlms(
   ];
   return `# ${PRODUCT_NAME} at ${host}
 
-${chatAppsBlock(mcpUrl, origin, bus, memory)}## ${CODING_AGENTS_TITLE}
+${chatAppsBlock(mcpUrl, origin, bus)}## ${CODING_AGENTS_TITLE}
 
 You are setting up ${PRODUCT_NAME} for the person you're working with. Do every step below yourself. Never ask them to paste a token, password or secret into this chat. Sign-in happens in their browser.
 
@@ -382,7 +375,7 @@ ${clients
   )
   .join("\n\n")}
 
-${memory ? memorySetup(origin, bus) : ""}## Restart
+${memorySetup(origin, bus)}## Restart
 
 ${clients.map((s) => `- ${s.agent}: ${s.reload}`).join("\n")}
 
@@ -412,14 +405,13 @@ const sha8 = async (s: string): Promise<string> => {
 /** The body and its ETag (version plus the body's hash), memoized per isolate. */
 export async function llmsDoc(
   env: LlmsEnv,
-  memory = false,
 ): Promise<{ body: string; etag: string }> {
   const skill = skillEnabled(env);
   const bus = busOn(env);
-  const key = `${env.APP_HOST}|${skill ? "s" : ""}${bus ? "b" : ""}${memory ? "m" : ""}`;
+  const key = `${env.APP_HOST}|${skill ? "s" : ""}${bus ? "b" : ""}`;
   const hit = memo.get(key);
   if (hit) return hit;
-  const body = renderLlms(env.APP_HOST, { skill, bus, memory });
+  const body = renderLlms(env.APP_HOST, { skill, bus });
   const h = await sha8(body);
   const doc = { body, etag: `"${VERSION}-llms-${h}"` };
   memo.set(key, doc);
@@ -427,13 +419,10 @@ export async function llmsDoc(
 }
 
 export async function serveLlms(c: Context<AppEnv>) {
-  const memory = await isMemoryEnabled(c.env, execCtx(c));
-  const { body, etag } = await llmsDoc(c.env, memory);
+  const { body, etag } = await llmsDoc(c.env);
   const headers = {
     "Content-Type": "text/plain; charset=utf-8",
-    "Cache-Control": memory
-      ? "public, max-age=0, must-revalidate"
-      : "public, max-age=300",
+    "Cache-Control": "public, max-age=300",
     "Access-Control-Allow-Origin": "*",
     ETag: etag,
   };
