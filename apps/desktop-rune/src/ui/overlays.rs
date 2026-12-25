@@ -537,6 +537,7 @@ pub fn quit_guard_modal(kind: QuitPromptKind, dirty_tabs: &[DesktopTab], t: &Stu
                                 for tm in s.tab_managers.values_mut() {
                                     tm.clear_all_dirty();
                                 }
+                                s.memory.cancel_scan();
                                 tx.quit();
                             }
                         }
@@ -915,11 +916,12 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                         col()
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(1.0)
+                            .gap(2.0)
                             .child(
                                 text("Import memories from conversations")
                                     .font(fonts::SM_SEMI)
-                                    .color(t.text),
+                                    .color(t.text)
+                                    .wrap(),
                             )
                             .child(
                                 text(if s.memory.flags.context_bootstrap {

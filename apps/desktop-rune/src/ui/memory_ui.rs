@@ -13,7 +13,9 @@ use crate::memory_bootstrap::{
     SourceStatus, short_receipt,
 };
 use crate::state::AppState;
-use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, StudioTheme, fonts};
+use crate::theme::{
+    RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, RADIUS_SM, StudioTheme, fonts,
+};
 
 static ICON_SPARKLES: Icon = Icon {
     name: "oa-sparkles",
@@ -78,13 +80,22 @@ fn button(
 }
 
 /// `.oa-mb-footer`: the first of several buttons sits left, the primary sits right.
-fn footer(mut buttons: Vec<El>, t: &StudioTheme) -> El {
+fn footer(buttons: Vec<El>, t: &StudioTheme) -> El {
+    footer_at(buttons, false, t)
+}
+
+/// Three buttons spread out on wide windows; narrow ones keep the last two together.
+fn footer_at(mut buttons: Vec<El>, spread: bool, t: &StudioTheme) -> El {
     let mut bar = row().w_full().flex_wrap().gap(10.0).items_center();
     let split = buttons.len() > 1;
     if !split {
         bar = bar.child(spacer());
     }
+    let last = buttons.len().saturating_sub(1);
     for (idx, b) in buttons.drain(..).enumerate() {
+        if spread && last > 1 && idx == last {
+            bar = bar.child(spacer());
+        }
         bar = bar.child(b);
         if split && idx == 0 {
             bar = bar.child(spacer());
@@ -269,7 +280,7 @@ fn days_picker(s: &AppState, t: &StudioTheme) -> El {
     wrap
 }
 
-fn start_step(s: &AppState, host: &str, t: &StudioTheme) -> El {
+fn start_step(s: &AppState, host: &str, compact: bool, t: &StudioTheme) -> El {
     let m = &s.memory;
     let matched = m.sources.iter().filter(|x| x.sessions > 0).count();
     let total: usize = m.sources.iter().map(|x| x.sessions).sum();
@@ -492,7 +503,7 @@ fn start_step(s: &AppState, host: &str, t: &StudioTheme) -> El {
             ),
         ]
     };
-    body.child(footer(buttons, t))
+    body.child(footer_at(buttons, !compact, t))
 }
 
 fn quote_card(s: &AppState, item: &PreviewItem, first: bool, t: &StudioTheme) -> El {
@@ -595,6 +606,7 @@ fn quote_card(s: &AppState, item: &PreviewItem, first: bool, t: &StudioTheme) ->
             .wrap(),
         );
     if open {
+        let scrolled = item.id.clone();
         card = card
             .child(
                 col()
@@ -604,10 +616,13 @@ fn quote_card(s: &AppState, item: &PreviewItem, first: bool, t: &StudioTheme) ->
                     .w_full()
                     .max_h(240.0)
                     .scroll(ScrollSpec::default())
+                    .on_scroll_offset_state(move |s: &mut AppState, at, _| {
+                        s.memory.note_scroll(&scrolled, at.offset[1], at.max[1]);
+                    })
                     .child(quote()),
             )
             .child(
-                text("Scroll to read the full text")
+                text(s.memory.scroll_hint(&item.id))
                     .font(fonts::STEP)
                     .color(t.text_muted),
             );
@@ -735,10 +750,10 @@ fn scanned_rows(s: &AppState, distilling: bool, t: &StudioTheme) -> Vec<El> {
     }
 }
 
-fn step_body(s: &AppState, host: &str, t: &StudioTheme) -> El {
+fn step_body(s: &AppState, host: &str, compact: bool, t: &StudioTheme) -> El {
     let m = &s.memory;
     match m.step {
-        ImportStep::Start => start_step(s, host, t),
+        ImportStep::Start => start_step(s, host, compact, t),
         ImportStep::Preview => preview_step(s, host, t),
         ImportStep::Scan => col()
             .w_full()
@@ -888,13 +903,21 @@ pub fn memory_import_screen(s: &AppState, compact: bool, t: &StudioTheme) -> El 
             BusRuntimeState::Error => "Helper offline",
         }
     };
+    // `.oa-pill`, `.oa-pill.ok`: green with a dot once the helper is ready.
+    let ready = !s.offline && s.bus_supervisor.state == BusRuntimeState::Running;
+    let (pill_fill, pill_text, pill_border) = if ready {
+        (t.success_soft, t.success_fg, Color::TRANSPARENT)
+    } else {
+        (t.surface_2, t.text_2, t.divider)
+    };
     let header = row()
         .key("memory-titlebar")
+        .window_drag()
         .w_full()
         .h(38.0)
         .px(12.0)
         .items_center()
-        .child(spacer())
+        .child(spacer().window_drag())
         .child(
             text(host.as_str())
                 .font(fonts::XS)
@@ -902,20 +925,28 @@ pub fn memory_import_screen(s: &AppState, compact: bool, t: &StudioTheme) -> El 
                 .truncate()
                 .max_w(220.0),
         )
-        .child(spacer())
+        .child(spacer().window_drag())
         .child(
             row()
-                .key("memory-helper-pill")
+                .key("helper-status-pill")
                 .role("button")
                 .label(pill)
                 .focusable(true)
-                .h(24.0)
-                .px(8.0)
-                .center()
-                .radius(999.0)
-                .border(1.0, t.divider)
+                .h(18.0)
+                .px(6.0)
+                .gap(4.0)
+                .items_center()
+                .radius(RADIUS_SM)
+                .fill(pill_fill)
+                .border(1.0, pill_border)
                 .on_press(|s: &mut AppState| s.helper_open = !s.helper_open)
-                .child(text(pill).font(fonts::XS).color(t.text_2).a11y_hidden()),
+                .child(
+                    el().size(7.0, 7.0)
+                        .radius(3.5)
+                        .fill(pill_text)
+                        .a11y_hidden(),
+                )
+                .child(text(pill).font(fonts::XS).color(pill_text).a11y_hidden()),
         );
     let mut trace = col().w_full();
     if let Some((notice, is_error)) = &s.memory.notice {
@@ -948,7 +979,7 @@ pub fn memory_import_screen(s: &AppState, compact: bool, t: &StudioTheme) -> El 
             ),
         );
     }
-    trace = trace.child(step_body(s, &host, t));
+    trace = trace.child(step_body(s, &host, compact, t));
     let card = col()
         .key("memory-card")
         .w_full()

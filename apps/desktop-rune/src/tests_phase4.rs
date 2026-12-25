@@ -13,10 +13,11 @@ use crate::bus_bridge::{
     MAX_LOCAL_STDIO_REGISTRY_BYTES, bounded_run_channel, installed_helper_spec,
     read_local_stdio_registry, run_bounded_command,
 };
+use crate::credentials::SessionSecret;
 use crate::memory_bootstrap::{
-    DistillOutcome, ImportStep, MemoryBootstrap, ReceiptOutcome, ScanError, SourceStatus,
-    classify_distill, classify_receipt, detect_local_sources, parse_desktop_flags,
-    parse_scan_output, scan_args,
+    DistillOutcome, ImportStep, MemoryBootstrap, MemorySession, ReceiptOutcome, ScanError,
+    SourceStatus, authorized_request, classify_distill, classify_receipt, detect_local_sources,
+    parse_desktop_flags, parse_scan_output, scan_args,
 };
 use crate::state::{AppState, DesktopScreen};
 
@@ -307,21 +308,21 @@ fn submit_sends_only_kept_signals() {
     let mut m = scanned();
     let first = m.items[0].id.clone();
     m.remove_excerpt(&first);
-    let job = m.begin_submit("rec_0123456789").expect("submit job");
+    let job = m.begin_submit().expect("submit job");
     let body: Value = serde_json::from_slice(&job.body).unwrap();
     assert_eq!(body["signals"].as_array().unwrap().len(), 1);
     assert_eq!(body["signals"][0]["text"], "never force push");
     assert_eq!(m.step, ImportStep::Distill);
-    assert!(m.begin_submit("rec_0123456789").is_none(), "no double send");
+    assert!(m.begin_submit().is_none(), "no double send");
 }
 
 #[test]
 fn unconfirmed_submit_holds_a_ram_receipt_that_blocks_a_new_scan() {
     let mut m = scanned();
-    let job = m.begin_submit("rec_0123456789").unwrap();
+    let job = m.begin_submit().unwrap();
     m.apply_distill(job.ticket, DistillOutcome::ReceiptPending("dropped".into()));
     assert_eq!(m.step, ImportStep::Start);
-    assert_eq!(m.pending_receipt.as_deref(), Some("rec_0123456789"));
+    assert_eq!(m.pending_receipt.as_deref(), Some(job.receipt_id.as_str()));
     assert!(m.begin_scan().is_none());
 
     let check = m.begin_check().unwrap();
@@ -336,7 +337,7 @@ fn unconfirmed_submit_holds_a_ram_receipt_that_blocks_a_new_scan() {
 #[test]
 fn stop_waiting_keeps_the_receipt_and_ignores_the_late_reply() {
     let mut m = scanned();
-    let job = m.begin_submit("rec_0123456789").unwrap();
+    let job = m.begin_submit().unwrap();
     m.stop_waiting();
     m.apply_distill(
         job.ticket,
@@ -352,7 +353,7 @@ fn stop_waiting_keeps_the_receipt_and_ignores_the_late_reply() {
 #[test]
 fn reset_drops_excerpts_receipt_and_in_flight_results() {
     let mut m = scanned();
-    let job = m.begin_submit("rec_0123456789").unwrap();
+    let job = m.begin_submit().unwrap();
     m.reset();
     m.apply_distill(job.ticket, DistillOutcome::ReceiptPending("late".into()));
     assert_eq!(m.step, ImportStep::Start);
@@ -458,6 +459,11 @@ fn helper_spec_is_only_the_installed_desktop_launcher() {
     let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
     fs::write(&node, "x").unwrap();
     fs::write(dir.join("oa-bus.mjs"), "x").unwrap();
+    #[cfg(unix)]
+    for private in [home.path().join("runtime"), dir.clone()] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let env = BTreeMap::from([
         ("CODEX_HOME".to_string(), "/tmp/codex".to_string()),
         ("AWS_SECRET_ACCESS_KEY".to_string(), "no".to_string()),
@@ -595,4 +601,175 @@ fn import_screen_opens_only_when_the_workspace_enables_it() {
     assert_eq!(s.screen, DesktopScreen::MemoryImport);
     s.open_memory_page("/memory/review");
     assert_eq!(s.screen, DesktopScreen::Workspace);
+}
+
+// ---------------------------------------------------------------------------
+// R2 review findings
+// ---------------------------------------------------------------------------
+
+#[test]
+fn workspace_clients_can_speak_https() {
+    let workspace = crate::auth::tls_http_client(rune_http::ClientConfig::new());
+    assert!(format!("{workspace:?}").contains("has_tls: true"));
+    let exchange = crate::auth::loopback_http_client();
+    assert!(format!("{exchange:?}").contains("has_tls: true"));
+}
+
+#[test]
+fn authorized_request_sends_bearer_and_idempotency_key_and_never_follows_redirects() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            head.push_str(&line.to_ascii_lowercase());
+        }
+        let mut body = [0u8; 2];
+        reader.read_exact(&mut body).unwrap();
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        head
+    });
+    let session = MemorySession {
+        origin,
+        token: SessionSecret::new("tok_abc").unwrap(),
+    };
+    let (status, _) = authorized_request(
+        &session,
+        "/api/v1/memory/proposals/distill",
+        Some((b"{}", "rec_0123456789")),
+        Duration::from_secs(5),
+    );
+    assert_eq!(status, 302);
+    let head = server.join().unwrap();
+    assert!(head.contains("authorization: bearer tok_abc"));
+    assert!(head.contains("idempotency-key: rec_0123456789"));
+}
+
+#[test]
+fn a_days_change_cannot_wedge_a_receipt_check() {
+    let mut m = scanned();
+    let job = m.begin_submit().unwrap();
+    m.apply_distill(job.ticket, DistillOutcome::ReceiptPending("x".into()));
+    let check = m.begin_check().unwrap();
+    let _newer = m.begin_detect();
+    m.apply_receipt(check.ticket, ReceiptOutcome::Pending);
+    assert!(!m.checking);
+}
+
+#[test]
+fn a_receipt_check_cannot_wedge_detection() {
+    let mut m = scanned();
+    let job = m.begin_submit().unwrap();
+    m.apply_distill(job.ticket, DistillOutcome::ReceiptPending("x".into()));
+    let detect = m.begin_detect();
+    m.begin_check().unwrap();
+    m.apply_detect(detect, Vec::new());
+    assert!(!m.detecting);
+}
+
+#[test]
+fn reopening_during_distill_still_receives_the_result() {
+    let mut m = scanned();
+    let job = m.begin_submit().unwrap();
+    assert!(
+        m.pending_receipt.is_some(),
+        "held from the moment of sending"
+    );
+    let _reopen = m.begin_detect();
+    m.apply_distill(
+        job.ticket,
+        DistillOutcome::Confirmed {
+            receipt_id: None,
+            pending: 1,
+        },
+    );
+    assert_eq!(m.step, ImportStep::Ready);
+    assert!(m.pending_receipt.is_none());
+}
+
+#[test]
+fn identical_excerpts_reuse_one_receipt_key_across_restarts() {
+    let first = scanned().begin_submit().unwrap().receipt_id;
+    let mut after_restart = scanned();
+    let job = after_restart.begin_submit().unwrap();
+    assert_eq!(job.receipt_id, first);
+
+    after_restart.apply_distill(job.ticket, DistillOutcome::ServerError("no".into()));
+    let retry = after_restart.begin_submit().unwrap().receipt_id;
+    assert_ne!(retry, first, "a confirmed failure gets a fresh key");
+
+    let mut fewer = scanned();
+    let id = fewer.items[0].id.clone();
+    fewer.remove_excerpt(&id);
+    assert_ne!(fewer.begin_submit().unwrap().receipt_id, first);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_or_dropping_the_handle_kills_the_child() {
+    let dir = TempDir::new("cancel");
+    let fifo_free = dir.path().to_path_buf();
+    let (cancel, waiter) = bounded_run_channel();
+    drop(cancel);
+    assert_eq!(
+        run_bounded_command(
+            &sh("exec tail -f /dev/null"),
+            &fifo_free,
+            16,
+            Duration::from_secs(30),
+            waiter
+        )
+        .unwrap_err(),
+        BoundedRunError::Cancelled
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn helper_folders_must_be_private_real_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempDir::new("helper-perms");
+    let dir = home.path().join("runtime/desktop");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("node"), "x").unwrap();
+    fs::write(dir.join("oa-bus.mjs"), "x").unwrap();
+    let mode = |path: &Path, m| fs::set_permissions(path, fs::Permissions::from_mode(m)).unwrap();
+    mode(&home.path().join("runtime"), 0o700);
+    mode(&dir, 0o777);
+    assert!(installed_helper_spec(home.path(), &[], &BTreeMap::new()).is_err());
+    mode(&dir, 0o700);
+    assert!(installed_helper_spec(home.path(), &[], &BTreeMap::new()).is_ok());
+}
+
+#[test]
+fn a_replayed_failure_is_a_failure_so_the_next_try_gets_a_new_key() {
+    let body = br#"{"error":{"code":"ai_unavailable","message":"Draft failed.","details":{"reason":"receipt_failed"}}}"#;
+    assert_eq!(
+        classify_distill(503, body),
+        DistillOutcome::ServerError("Draft failed.".into())
+    );
+}
+
+#[test]
+fn the_long_source_hint_follows_the_scroll_only_once_it_moves() {
+    let mut m = scanned();
+    m.note_scroll("a", 0.0, 0.0);
+    assert_eq!(m.scroll_hint("a"), "Scroll to read the full text");
+    m.note_scroll("a", 10.0, 100.0);
+    assert_eq!(m.scroll_hint("a"), "More below");
+    m.note_scroll("a", 98.0, 100.0);
+    assert_eq!(m.scroll_hint("a"), "End of source");
+    m.note_scroll("a", 0.0, 100.0);
+    assert_eq!(m.scroll_hint("a"), "More below");
 }

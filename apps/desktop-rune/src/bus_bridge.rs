@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -1518,12 +1519,17 @@ pub fn installed_helper_spec(
     extra_args: &[String],
     parent_env: &BTreeMap<String, String>,
 ) -> Result<BusSpawnSpec, String> {
-    let dir = bus_home.join("runtime").join("desktop");
+    let runtime = bus_home.join("runtime");
+    let dir = runtime.join("desktop");
+    if !is_private_dir(&runtime) || !is_private_dir(&dir) {
+        return Err("Desktop helper folder is not private".into());
+    }
     let exec = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
     let regular = std::fs::symlink_metadata(&exec).is_ok_and(|m| m.file_type().is_file());
     if !regular {
         return Err("Desktop helper is not installed".into());
     }
+    verify_contained_path(&dir, if cfg!(windows) { "node.exe" } else { "node" }, true)?;
     let mut spec = build_bus_spawn_spec(
         &exec,
         &dir,
@@ -1541,6 +1547,20 @@ pub fn installed_helper_spec(
     Ok(spec)
 }
 
+fn is_private_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 {
+            return false;
+        }
+    }
+    meta.file_type().is_dir()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundedRunError {
     Failed,
@@ -1549,30 +1569,78 @@ pub enum BoundedRunError {
     Cancelled,
 }
 
-enum RunMsg {
-    Done(Result<Vec<u8>, BoundedRunError>),
-    Cancel,
+/// The child is shared so cancel can kill it at once. Kill and wait always go through the
+/// owned `Child`, never a bare PID, so a reused PID can never be hit.
+#[derive(Default)]
+struct RunShared {
+    cancelled: AtomicBool,
+    child: Mutex<Option<Child>>,
 }
 
-/// Cancels one bounded run; dropping it does not cancel.
-#[derive(Clone, Debug)]
-pub struct BoundedRunCancel(mpsc::Sender<RunMsg>);
+impl RunShared {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Child>> {
+        self.child.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-impl BoundedRunCancel {
-    pub fn cancel(&self) {
-        let _ = self.0.send(RunMsg::Cancel);
+    fn kill(&self) {
+        if let Some(mut child) = self.slot().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
+/// Cancels one bounded run, when asked or when dropped.
+pub struct BoundedRunCancel {
+    shared: Arc<RunShared>,
+    wake: mpsc::Sender<RunMsg>,
+}
+
+impl std::fmt::Debug for BoundedRunCancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BoundedRunCancel")
+    }
+}
+
+impl BoundedRunCancel {
+    pub fn cancel(&self) {
+        self.shared.cancelled.store(true, Ordering::SeqCst);
+        self.shared.kill();
+        let _ = self.wake.send(RunMsg::Wake);
+    }
+}
+
+impl Drop for BoundedRunCancel {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+enum RunMsg {
+    Output(std::io::Result<Vec<u8>>),
+    Wake,
+}
+
 pub struct BoundedRunWaiter {
+    shared: Arc<RunShared>,
     tx: mpsc::Sender<RunMsg>,
     rx: mpsc::Receiver<RunMsg>,
 }
 
 pub fn bounded_run_channel() -> (BoundedRunCancel, BoundedRunWaiter) {
     let (tx, rx) = mpsc::channel();
-    (BoundedRunCancel(tx.clone()), BoundedRunWaiter { tx, rx })
+    let shared = Arc::new(RunShared::default());
+    (
+        BoundedRunCancel {
+            shared: Arc::clone(&shared),
+            wake: tx.clone(),
+        },
+        BoundedRunWaiter { shared, tx, rx },
+    )
 }
+
+/// How often a child that closed its output is checked for exit.
+const EXIT_CHECK: Duration = Duration::from_millis(20);
 
 /// Runs `spec` to completion, keeping at most `max_stdout` bytes. The child is killed on
 /// timeout, cancel or oversized output.
@@ -1583,6 +1651,10 @@ pub fn run_bounded_command(
     timeout: Duration,
     waiter: BoundedRunWaiter,
 ) -> Result<Vec<u8>, BoundedRunError> {
+    let BoundedRunWaiter { shared, tx, rx } = waiter;
+    if shared.cancelled.load(Ordering::SeqCst) {
+        return Err(BoundedRunError::Cancelled);
+    }
     let mut child = Command::new(&spec.command)
         .args(&spec.args)
         .env_clear()
@@ -1593,49 +1665,64 @@ pub fn run_bounded_command(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| BoundedRunError::Failed)?;
-    let pid = child.id();
     let stdout = child.stdout.take();
-    let done = waiter.tx.clone();
-    thread::Builder::new()
+    *shared.slot() = Some(child);
+    // A cancel between the first check and storing the child is caught here.
+    if shared.cancelled.load(Ordering::SeqCst) {
+        shared.kill();
+        return Err(BoundedRunError::Cancelled);
+    }
+    let reader = thread::Builder::new()
         .name("oa-bus-run".into())
         .spawn(move || {
             let mut out = Vec::new();
-            let read = stdout.ok_or(BoundedRunError::Failed).and_then(|s| {
-                s.take(max_stdout as u64 + 1)
-                    .read_to_end(&mut out)
-                    .map_err(|_| BoundedRunError::Failed)
-            });
-            let result = match read {
-                Ok(_) if out.len() > max_stdout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    Err(BoundedRunError::TooLarge)
-                }
-                Ok(_) => match child.wait() {
-                    Ok(status) if status.success() => Ok(out),
-                    _ => Err(BoundedRunError::Failed),
-                },
-                Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    Err(err)
-                }
+            let read = match stdout {
+                Some(s) => s.take(max_stdout as u64 + 1).read_to_end(&mut out),
+                None => Err(std::io::ErrorKind::BrokenPipe.into()),
             };
-            let _ = done.send(RunMsg::Done(result));
-        })
-        .map_err(|_| BoundedRunError::Failed)?;
-
-    match waiter.rx.recv_timeout(timeout) {
-        Ok(RunMsg::Done(result)) => result,
-        Ok(RunMsg::Cancel) => {
-            force_kill_pid(pid);
-            Err(BoundedRunError::Cancelled)
-        }
-        Err(_) => {
-            force_kill_pid(pid);
-            Err(BoundedRunError::TimedOut)
-        }
+            let _ = tx.send(RunMsg::Output(read.map(|_| out)));
+        });
+    if reader.is_err() {
+        shared.kill();
+        return Err(BoundedRunError::Failed);
     }
+
+    let deadline = Instant::now() + timeout;
+    let mut output: Option<Vec<u8>> = None;
+    let outcome = loop {
+        if shared.cancelled.load(Ordering::SeqCst) {
+            break Err(BoundedRunError::Cancelled);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break Err(BoundedRunError::TimedOut);
+        }
+        if output.is_some() {
+            match shared.slot().as_mut().map(Child::try_wait) {
+                Some(Ok(Some(status))) if status.success() => {
+                    break Ok(output.take().unwrap_or_default());
+                }
+                Some(Ok(None)) => {}
+                None => break Err(BoundedRunError::Cancelled),
+                _ => break Err(BoundedRunError::Failed),
+            }
+        }
+        let wait = if output.is_some() {
+            left.min(EXIT_CHECK)
+        } else {
+            left
+        };
+        match rx.recv_timeout(wait) {
+            Ok(RunMsg::Output(Ok(out))) if out.len() > max_stdout => {
+                break Err(BoundedRunError::TooLarge);
+            }
+            Ok(RunMsg::Output(Ok(out))) => output = Some(out),
+            Ok(RunMsg::Output(Err(_))) => break Err(BoundedRunError::Failed),
+            Ok(RunMsg::Wake) | Err(_) => {}
+        }
+    };
+    shared.kill();
+    outcome
 }
 
 // ---------------------------------------------------------------------------
@@ -1713,6 +1800,10 @@ fn read_registry_file(path: &Path) -> Result<Option<Registry>, ()> {
             || opened.ino() != meta.ino()
             || opened.nlink() != 1
             || opened.mode() & 0o077 != 0
+            || path
+                .parent()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .is_none_or(|parent| parent.uid() != opened.uid())
         {
             return Err(());
         }

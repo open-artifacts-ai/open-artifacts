@@ -25,6 +25,7 @@ pub mod single_instance;
 pub mod state;
 pub mod tabs;
 pub mod theme;
+pub mod tls;
 pub mod ui;
 pub mod updater;
 pub mod webview;

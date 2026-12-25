@@ -55,6 +55,8 @@ const SCENES: &[SceneEntry] = &[
     ("memory-preview-dark", |s| {
         s.apply_scene("memory-preview-dark")
     }),
+    ("memory-scanning", |s| s.apply_scene("memory-scanning")),
+    ("memory-ready", |s| s.apply_scene("memory-ready")),
     ("settings-appearance", |s| {
         s.apply_scene("settings-appearance")
     }),

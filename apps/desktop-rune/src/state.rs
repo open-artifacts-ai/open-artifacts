@@ -1866,10 +1866,15 @@ impl AppState {
                 self.onboarding_starter_copied = false;
                 self.screen = DesktopScreen::Onboarding;
             }
-            "memory-start" | "memory-start-dark" | "memory-preview" | "memory-preview-dark" => {
+            "memory-start"
+            | "memory-start-dark"
+            | "memory-preview"
+            | "memory-preview-dark"
+            | "memory-scanning"
+            | "memory-ready" => {
                 self.theme_override = Some(scene.ends_with("-dark"));
                 self.dismiss_all_overlays();
-                self.memory = crate::memory_bootstrap::scene_import(scene.contains("preview"));
+                self.memory = crate::memory_bootstrap::scene_import(scene);
                 self.screen = DesktopScreen::MemoryImport;
             }
             "onboarding-step-3" => {

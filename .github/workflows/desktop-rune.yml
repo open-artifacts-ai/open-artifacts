@@ -105,8 +105,8 @@ jobs:
 
       - name: Build unsigned macOS dogfood app and DMG
         run: |
-          bash apps/desktop-rune/scripts/package-mac.sh --out-dir "$PWD/apps/desktop-rune/target/dogfood"
-          cd apps/desktop-rune/target/dogfood
+          bash apps/desktop-rune/scripts/package-mac.sh --out-dir "$PWD/dist/desktop-rune"
+          cd dist/desktop-rune
           arch="$(uname -m)"
           zip_name="Open-Artifacts-mac-${arch}.app.zip"
           ditto -c -k --keepParent "Open Artifacts.app" "${zip_name}"
@@ -117,9 +117,9 @@ jobs:
         with:
           name: desktop-rune-macos-unsigned
           path: |
-            apps/desktop-rune/target/dogfood/*.dmg
-            apps/desktop-rune/target/dogfood/*.app.zip
-            apps/desktop-rune/target/dogfood/*.sha256
+            dist/desktop-rune/*.dmg
+            dist/desktop-rune/*.app.zip
+            dist/desktop-rune/*.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -165,14 +165,14 @@ jobs:
 
       - name: Build unsigned Windows dogfood ZIP
         shell: pwsh
-        run: ./apps/desktop-rune/scripts/package-win.ps1 -OutDir "$PWD/apps/desktop-rune/target/dogfood"
+        run: ./apps/desktop-rune/scripts/package-win.ps1 -OutDir "$PWD/dist/desktop-rune"
 
       - name: Upload unsigned Windows dogfood build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-rune-windows-unsigned
           path: |
-            apps/desktop-rune/target/dogfood/*.zip
-            apps/desktop-rune/target/dogfood/*.sha256
+            dist/desktop-rune/*.zip
+            dist/desktop-rune/*.sha256
           if-no-files-found: error
           retention-days: 14

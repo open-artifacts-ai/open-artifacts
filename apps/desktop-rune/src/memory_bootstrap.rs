@@ -8,11 +8,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use rune_http::{Client, ClientConfig, Request};
+use rune_http::{ClientConfig, Request};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
+use crate::auth::tls_http_client;
 use crate::bus_bridge::BoundedRunCancel;
 use crate::credentials::SessionSecret;
 
@@ -194,7 +197,9 @@ pub fn detect_local_sources(
     since_days: u32,
     now: SystemTime,
 ) -> Vec<DetectedSource> {
-    let since = now - Duration::from_secs(u64::from(since_days) * 86_400);
+    let since = now
+        .checked_sub(Duration::from_secs(u64::from(since_days) * 86_400))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     CORE_HARNESSES
         .iter()
         .chain(EXTRA_HARNESSES.iter())
@@ -448,6 +453,10 @@ pub fn classify_distill(status: u16, body: &[u8]) -> DistillOutcome {
         .filter(|m| !m.is_empty())
         .map(|m| m.chars().take(300).collect::<String>());
     match status {
+        // A replayed failure must move on to a new key, whatever status it carries.
+        _ if reason == "receipt_failed" => DistillOutcome::ServerError(
+            message.unwrap_or_else(|| "Could not create suggestions right now. Try again.".into()),
+        ),
         503 if code == "ai_unavailable" => DistillOutcome::ProcessingUnavailable,
         0 | 502 | 504 => DistillOutcome::ReceiptPending(DROPPED.into()),
         503 if code == "internal" || code == "cpu_limit" => {
@@ -464,7 +473,7 @@ pub fn classify_distill(status: u16, body: &[u8]) -> DistillOutcome {
                 "Could not start this import right now. Check your pending review.".into()
             })),
         },
-        s if s >= 500 && reason != "receipt_failed" => {
+        s if s >= 500 => {
             DistillOutcome::ReceiptPending(message.unwrap_or_else(|| UNCONFIRMED.into()))
         }
         404 => DistillOutcome::ProcessingUnavailable,
@@ -523,12 +532,25 @@ fn is_receipt_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
-/// New `rec_` + 24 hex idempotency key from the OS CSPRNG.
-pub fn new_receipt_id() -> Option<String> {
-    let mut raw = [0u8; 12];
-    rune_rand::fill_os_random(&mut raw).ok()?;
-    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    Some(format!("rec_{hex}"))
+/// Idempotency key derived from the excerpts themselves. The receipt lives in RAM only, so
+/// sending the same excerpts again (also after a restart) reuses the key and the server
+/// replays or refuses it instead of charging twice. `attempt` moves on only after the server
+/// confirmed a failure. Excerpts that changed get a new key.
+fn receipt_id_for(signals: &[Value], attempt: u32) -> String {
+    let mut hash = Sha256::new();
+    hash.update(attempt.to_le_bytes());
+    for signal in signals {
+        for key in ["kind", "text", "project"] {
+            let value = signal[key].as_str().unwrap_or_default();
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+    }
+    let hex: String = hash.finalize()[..12]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("rec_{hex}")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -574,7 +596,7 @@ pub fn authorized_request(
     post: Option<(&[u8], &str)>,
     timeout: Duration,
 ) -> (u16, Vec<u8>) {
-    let client = Client::with_config(
+    let client = tls_http_client(
         ClientConfig::new()
             .connect_timeout(Some(Duration::from_secs(5)))
             .header_timeout(Some(timeout))
@@ -630,6 +652,15 @@ pub struct Ticket {
     seq: u64,
 }
 
+/// One counter per kind of request, so one never invalidates another.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sequences {
+    detect: u64,
+    scan: u64,
+    submit: u64,
+    check: u64,
+}
+
 pub struct ScanJob {
     pub ticket: Ticket,
     pub harnesses: Vec<String>,
@@ -668,9 +699,11 @@ pub struct MemoryBootstrap {
     pub checking: bool,
     pub active_receipt: Option<String>,
     pub ready_count: u64,
-    scan_cancel: Option<BoundedRunCancel>,
+    scan_cancel: Option<Arc<BoundedRunCancel>>,
+    scroll_hints: BTreeMap<String, &'static str>,
+    failed_attempts: u32,
     generation: u64,
-    seq: u64,
+    seq: Sequences,
 }
 
 impl Default for MemoryBootstrap {
@@ -694,8 +727,10 @@ impl Default for MemoryBootstrap {
             active_receipt: None,
             ready_count: 0,
             scan_cancel: None,
+            scroll_hints: BTreeMap::new(),
+            failed_attempts: 0,
             generation: 0,
-            seq: 0,
+            seq: Sequences::default(),
         }
     }
 }
@@ -714,16 +749,44 @@ impl MemoryBootstrap {
         self.generation
     }
 
-    fn ticket(&mut self) -> Ticket {
-        self.seq += 1;
+    fn ticket(generation: u64, counter: &mut u64) -> Ticket {
+        *counter += 1;
         Ticket {
-            generation: self.generation,
-            seq: self.seq,
+            generation,
+            seq: *counter,
         }
     }
 
-    fn is_current(&self, ticket: Ticket) -> bool {
-        ticket.generation == self.generation && ticket.seq == self.seq
+    fn is_current(&self, ticket: Ticket, counter: u64) -> bool {
+        ticket.generation == self.generation && ticket.seq == counter
+    }
+
+    /// `LongSourceDisclosure` scroll status.
+    pub fn scroll_hint(&self, id: &str) -> &'static str {
+        self.scroll_hints
+            .get(id)
+            .copied()
+            .unwrap_or("Scroll to read the full text")
+    }
+
+    pub fn note_scroll(&mut self, id: &str, offset: f32, max: f32) {
+        // The first layout reports offset 0; only real movement changes the hint.
+        if offset <= 0.0 && !self.scroll_hints.contains_key(id) {
+            return;
+        }
+        let hint = if max - offset < 3.0 {
+            "End of source"
+        } else {
+            "More below"
+        };
+        self.scroll_hints.insert(id.to_owned(), hint);
+    }
+
+    /// Stops a running scan (quit, stop, workspace change).
+    pub fn cancel_scan(&mut self) {
+        if let Some(cancel) = self.scan_cancel.take() {
+            cancel.cancel();
+        }
     }
 
     fn say(&mut self, text: impl Into<String>, is_error: bool) {
@@ -732,9 +795,7 @@ impl MemoryBootstrap {
 
     /// Workspace switch or token loss: stop the scan and drop excerpts, receipt and flags.
     pub fn reset(&mut self) {
-        if let Some(cancel) = self.scan_cancel.take() {
-            cancel.cancel();
-        }
+        self.cancel_scan();
         *self = Self {
             generation: self.generation + 1,
             ..Self::default()
@@ -743,11 +804,11 @@ impl MemoryBootstrap {
 
     pub fn begin_detect(&mut self) -> Ticket {
         self.detecting = true;
-        self.ticket()
+        Self::ticket(self.generation, &mut self.seq.detect)
     }
 
     pub fn apply_detect(&mut self, ticket: Ticket, sources: Vec<DetectedSource>) {
-        if !self.is_current(ticket) {
+        if !self.is_current(ticket, self.seq.detect) {
             return;
         }
         self.detecting = false;
@@ -786,7 +847,7 @@ impl MemoryBootstrap {
         self.scan = None;
         self.step = ImportStep::Scan;
         Some(ScanJob {
-            ticket: self.ticket(),
+            ticket: Self::ticket(self.generation, &mut self.seq.scan),
             harnesses: self.selected.iter().map(|h| (*h).to_owned()).collect(),
             since_days: self.since_days,
             transcripts_only: self.transcripts_only,
@@ -794,11 +855,11 @@ impl MemoryBootstrap {
     }
 
     pub fn set_scan_cancel(&mut self, cancel: BoundedRunCancel) {
-        self.scan_cancel = Some(cancel);
+        self.scan_cancel = Some(Arc::new(cancel));
     }
 
     pub fn apply_scan(&mut self, ticket: Ticket, result: Result<ScanResult, ScanError>) {
-        if !self.is_current(ticket) {
+        if !self.is_current(ticket, self.seq.scan) {
             return;
         }
         self.scan_cancel = None;
@@ -824,10 +885,8 @@ impl MemoryBootstrap {
     }
 
     pub fn stop_scan(&mut self) {
-        if let Some(cancel) = self.scan_cancel.take() {
-            cancel.cancel();
-        }
-        self.seq += 1;
+        self.cancel_scan();
+        self.seq.scan += 1;
         self.step = ImportStep::Start;
         self.say("Scan stopped. Nothing sent.", false);
     }
@@ -876,7 +935,7 @@ impl MemoryBootstrap {
             || self.packet_bytes() > PACKET_MAX_BYTES
     }
 
-    pub fn begin_submit(&mut self, receipt_id: &str) -> Option<SubmitJob> {
+    pub fn begin_submit(&mut self) -> Option<SubmitJob> {
         if self.step != ImportStep::Preview || self.pending_receipt.is_some() {
             return None;
         }
@@ -884,7 +943,7 @@ impl MemoryBootstrap {
             self.step = ImportStep::Limited;
             return None;
         }
-        if self.items.is_empty() || self.over_budget() || !is_receipt_id(receipt_id) {
+        if self.items.is_empty() || self.over_budget() {
             return None;
         }
         let kept: BTreeSet<usize> = self
@@ -900,6 +959,7 @@ impl MemoryBootstrap {
             idx += 1;
             keep
         });
+        let receipt_id = receipt_id_for(packet["signals"].as_array()?, self.failed_attempts);
         let body = serde_json::to_vec(&packet).ok()?;
         if body.len() > PACKET_MAX_BYTES {
             self.say("Remove some excerpts to stay within 64 KiB.", true);
@@ -907,10 +967,12 @@ impl MemoryBootstrap {
         }
         self.notice = None;
         self.step = ImportStep::Distill;
-        self.active_receipt = Some(receipt_id.to_owned());
+        self.active_receipt = Some(receipt_id.clone());
+        // Held from the moment of sending, as in `memory-bootstrap.ts`.
+        self.pending_receipt = Some(receipt_id.clone());
         Some(SubmitJob {
-            ticket: self.ticket(),
-            receipt_id: receipt_id.to_owned(),
+            ticket: Self::ticket(self.generation, &mut self.seq.submit),
+            receipt_id,
             body,
         })
     }
@@ -937,7 +999,7 @@ impl MemoryBootstrap {
     }
 
     pub fn apply_distill(&mut self, ticket: Ticket, outcome: DistillOutcome) {
-        if !self.is_current(ticket) {
+        if !self.is_current(ticket, self.seq.submit) {
             return;
         }
         let Some(receipt) = self.active_receipt.clone() else {
@@ -948,7 +1010,10 @@ impl MemoryBootstrap {
                 receipt_id,
                 pending,
             } => self.confirmed(&receipt_id.unwrap_or(receipt), pending, true),
-            DistillOutcome::ProcessingUnavailable => self.step = ImportStep::Limited,
+            DistillOutcome::ProcessingUnavailable => {
+                self.pending_receipt = None;
+                self.step = ImportStep::Limited;
+            }
             DistillOutcome::ReceiptPending(message) => {
                 self.pending_receipt = Some(receipt);
                 self.receipt_unknown = false;
@@ -956,6 +1021,7 @@ impl MemoryBootstrap {
                 self.say(message, true);
             }
             DistillOutcome::BatchFull => {
+                self.pending_receipt = None;
                 self.step = ImportStep::Start;
                 self.say(
                     "Your review queue already has 15 pending suggestions. Review them before starting another import.",
@@ -963,6 +1029,8 @@ impl MemoryBootstrap {
                 );
             }
             DistillOutcome::ServerError(message) => {
+                self.pending_receipt = None;
+                self.failed_attempts += 1;
                 self.step = ImportStep::Preview;
                 self.say(message, true);
             }
@@ -973,8 +1041,7 @@ impl MemoryBootstrap {
         if self.step != ImportStep::Distill {
             return;
         }
-        self.seq += 1;
-        self.pending_receipt = self.active_receipt.clone();
+        self.seq.submit += 1;
         self.step = ImportStep::Start;
         self.say(
             "Stopped waiting. Already-sent excerpts cannot be recalled.",
@@ -987,16 +1054,19 @@ impl MemoryBootstrap {
             return None;
         }
         let receipt_id = self.pending_receipt.clone()?;
+        if self.step != ImportStep::Start {
+            return None;
+        }
         self.checking = true;
         self.notice = None;
         Some(CheckJob {
-            ticket: self.ticket(),
+            ticket: Self::ticket(self.generation, &mut self.seq.check),
             receipt_id,
         })
     }
 
     pub fn apply_receipt(&mut self, ticket: Ticket, outcome: ReceiptOutcome) {
-        if !self.is_current(ticket) {
+        if !self.is_current(ticket, self.seq.check) {
             return;
         }
         self.checking = false;
@@ -1013,6 +1083,7 @@ impl MemoryBootstrap {
                 );
             }
             ReceiptOutcome::Failed(message) => {
+                self.failed_attempts += 1;
                 self.pending_receipt = None;
                 self.say(message, true);
             }
@@ -1042,7 +1113,8 @@ impl MemoryBootstrap {
 }
 
 /// Fixed sample data for the headless `--scene memory-*` visual checks. Reads nothing.
-pub fn scene_import(preview: bool) -> MemoryBootstrap {
+pub fn scene_import(scene: &str) -> MemoryBootstrap {
+    let preview = scene.contains("preview");
     let mut m = MemoryBootstrap {
         flags: BootstrapFlags {
             context_bootstrap: true,
@@ -1073,12 +1145,21 @@ pub fn scene_import(preview: bool) -> MemoryBootstrap {
             source("gemini-cli", 0),
         ],
     );
+    if scene.contains("scanning") {
+        let _ = m.begin_scan();
+    }
+    if scene.contains("ready") {
+        m.step = ImportStep::Ready;
+        m.ready_count = 6;
+    }
     if preview && let Some(job) = m.begin_scan() {
         let packet = serde_json::json!({
             "version": 1,
             "redaction": { "applied": true, "count": 1 },
             "provenance": { "sessions": 52, "files": 52, "harnesses": [] },
             "signals": [
+                { "kind": "rule", "text": format!("# Review rules\n{}", "Read the diff before approving, and name the run that proves it.\n".repeat(16)), "harnesses": ["claude-code"] },
+                { "kind": "rule", "text": "Keep commits small and say why.", "harnesses": ["claude-code"] },
                 { "kind": "preference", "text": "I prefer pnpm over npm in every repository.",
                   "project": "github.com/acme/site", "harnesses": ["claude-code"], "occurrences": 4 },
                 { "kind": "correction", "text": "Never force push a shared branch. Token [REDACTED:secret] stays out of logs.",

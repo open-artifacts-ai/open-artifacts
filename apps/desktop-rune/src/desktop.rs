@@ -21,7 +21,7 @@ use crate::bus_bridge::{
 use crate::memory_bootstrap::{
     DISTILL_TIMEOUT, DistillOutcome, RECEIPT_TIMEOUT, ReceiptOutcome, SCAN_STDOUT_MAX_BYTES,
     SCAN_TIMEOUT, ScanError, authorized_request, classify_distill, classify_receipt,
-    detect_local_sources, new_receipt_id, parse_desktop_flags, parse_scan_output, scan_args,
+    detect_local_sources, parse_desktop_flags, parse_scan_output, scan_args,
 };
 use crate::single_instance::{
     SingleInstanceIpcServer, SingleInstanceMessage, default_single_instance_dir,
@@ -145,6 +145,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn request_quit(s: &mut AppState, tx: &mut Tx) {
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() {
+        s.memory.cancel_scan();
         tx.quit();
     } else {
         s.dismiss_all_overlays();
@@ -166,10 +167,12 @@ pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
 
 pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> QuitResponse {
     if reason == QuitReason::SessionEnd {
+        s.memory.cancel_scan();
         return QuitResponse::Quit;
     }
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() {
+        s.memory.cancel_scan();
         QuitResponse::Quit
     } else {
         s.dismiss_all_overlays();
@@ -281,10 +284,7 @@ pub fn submit_memory_import(s: &mut AppState) {
     let Some(session) = s.memory_session() else {
         return;
     };
-    let Some(receipt_id) = new_receipt_id() else {
-        return;
-    };
-    let Some(job) = s.memory.begin_submit(&receipt_id) else {
+    let Some(job) = s.memory.begin_submit() else {
         return;
     };
     let Some(handle) = s.app_handle.clone() else {
