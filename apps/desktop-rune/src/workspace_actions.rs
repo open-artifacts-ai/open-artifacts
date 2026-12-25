@@ -208,7 +208,6 @@ impl AppState {
                 self.folder_stop_confirm = Some(notes.folder_id);
             }
             "message" => {
-                self.folders[1].error = Some(UPLOAD_UNAVAILABLE.into());
                 self.folder_error = Some(UPLOAD_UNAVAILABLE.into());
                 self.folder_details = Some(notes.folder_id);
             }

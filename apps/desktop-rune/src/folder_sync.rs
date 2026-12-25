@@ -718,7 +718,10 @@ impl FolderSyncEngine {
             let outcome = uploader.upload(&folder.record, &changes);
             folder.syncing = false;
             if let Err(error) = outcome {
-                folder.error = Some(error.clone());
+                // A build with no uploader is not a broken folder: it stays pending.
+                if error != UPLOAD_UNAVAILABLE {
+                    folder.error = Some(error.clone());
+                }
                 return Err(error);
             }
             let mut baseline = folder.scan.files.clone();

@@ -328,7 +328,7 @@ pub fn stop_syncing_dialog(s: &AppState, t: &StudioTheme) -> Option<El> {
                 .child(studio_button(
                     "folder-stop-confirm",
                     "Stop syncing",
-                    ButtonVariant::Primary,
+                    ButtonVariant::Danger,
                     false,
                     t,
                     move |s, _| s.remove_folder(&id),

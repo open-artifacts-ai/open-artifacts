@@ -198,6 +198,7 @@ fn only_an_acknowledged_upload_clears_pending_changes() {
     );
     let status = engine.status(&id).unwrap();
     assert_eq!((status.pending_changes, status.last_synced_at), (1, None));
+    assert_eq!(status.state, SyncState::Idle, "still pending, not broken");
 
     // A vanished folder keeps its pending count.
     fs::remove_dir_all(&root).unwrap();
