@@ -107,6 +107,7 @@ public actor WorkspaceStore {
     guard let workspace = workspaces.first(where: { $0.id == id }) else { return }
     try await credentialStore.delete(for: workspace.address.origin)
     await ReaderStorage.shared.revoke(workspace.address.origin)
+    await OfflineShareQueue.shared.removeAll(forOrigin: workspace.address.origin)
     workspaces.removeAll { $0.id == id }
     if activeId == id {
       activeId = workspaces.first?.id

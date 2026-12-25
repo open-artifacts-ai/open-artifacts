@@ -140,7 +140,10 @@ struct OpenArtifactsApp: App {
       .oaAppearance(appearance.selection)
       .tint(OA.accent)
       .onChange(of: scenePhase) { _, phase in
-        if phase == .active { appearance.reload() }
+        if phase == .active {
+          appearance.reload()
+          Task { await drainOfflineShares() }
+        }
       }
       .safeAreaInset(edge: .top, spacing: 0) {
         if let linkMessage {
@@ -174,6 +177,13 @@ struct OpenArtifactsApp: App {
       .task {
         guard !LaunchOptions.demoMode, studio == nil else { return }
         await restoreSession()
+      }
+      .task(id: checkedSession && !LaunchOptions.demoMode) {
+        guard checkedSession, !LaunchOptions.demoMode else { return }
+        for await _ in ConnectionUpdates.available() {
+          guard !Task.isCancelled else { return }
+          await drainOfflineShares()
+        }
       }
       .task(id: router.switcherShown) {
         if router.switcherShown { await loadAskCounts() }
@@ -300,6 +310,22 @@ struct OpenArtifactsApp: App {
     if link != nil { pendingLink = nil }
     checkedSession = true
     await PushRegistrar.shared.refreshEnrollment(client)
+    await drainOfflineShares()
+  }
+
+  /// Drain any offline share captures persisted by the Share Extension once a
+  /// workspace has an active session and connectivity.
+  @MainActor
+  private func drainOfflineShares() async {
+    guard !LaunchOptions.demoMode else { return }
+    for ws in await workspaceStore.all {
+      guard let credential = try? await credentialStore.load(for: ws.address.origin),
+            credential.webSession?.isValid(for: ws.address) == true else { continue }
+      let count = await OfflineShareQueue.shared.count(forOrigin: ws.address.origin)
+      guard count > 0 else { continue }
+      let client = APIClient(workspace: ws.address, credentialStore: credentialStore, boundSession: credential.webSession)
+      _ = await OfflineShareQueue.shared.drain(for: ws.address, using: client)
+    }
   }
 
   /// The switcher's amber pills: each signed-in workspace's open asks.
