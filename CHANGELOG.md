@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.664.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.663.0...v0.664.0) (2026-12-25)
+
+
+### Features
+
+* **bus:** daemon confirm for every native kind's away rows ([#3661](https://github.com/open-artifacts-ai/open-artifacts/issues/3661)) ([#5929](https://github.com/open-artifacts-ai/open-artifacts/issues/5929)) ([f6e215a](https://github.com/open-artifacts-ai/open-artifacts/commit/f6e215ac8f47576c386152f9a581a07b96f8808f))
+
 ## [0.663.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.662.1...v0.663.0) (2026-12-25)
 
 
