@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.658.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.657.0...v0.658.0) (2026-12-25)
+
+
+### Features
+
+* **comments:** REST API & authz for human asks behind asks.human_create (Slice 1, Refs [#2666](https://github.com/open-artifacts-ai/open-artifacts/issues/2666)) ([#5892](https://github.com/open-artifacts-ai/open-artifacts/issues/5892)) ([64f151c](https://github.com/open-artifacts-ai/open-artifacts/commit/64f151cce8f77a1a47d8f29d11c3b20098d7b373))
+* **desktop-rune:** Phase 1 native Rune shell alongside Electron ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5891](https://github.com/open-artifacts-ai/open-artifacts/issues/5891)) ([828aa59](https://github.com/open-artifacts-ai/open-artifacts/commit/828aa59aa3109f37508e5fc6d5aa094ca50d584c))
+* **desktop:** add Desktop Settings Appearance picker, sync & finish [#4657](https://github.com/open-artifacts-ai/open-artifacts/issues/4657)/[#4778](https://github.com/open-artifacts-ai/open-artifacts/issues/4778)/[#5310](https://github.com/open-artifacts-ai/open-artifacts/issues/5310) parity ([#5888](https://github.com/open-artifacts-ai/open-artifacts/issues/5888)) ([8f8ab70](https://github.com/open-artifacts-ai/open-artifacts/commit/8f8ab7033f8eb0a8b7e77290bfc88c873494854a))
+* **ios:** close final iPhone v2 and Theme Picker parity gaps ([#5885](https://github.com/open-artifacts-ai/open-artifacts/issues/5885)) ([e806c17](https://github.com/open-artifacts-ai/open-artifacts/commit/e806c17df06df5928030a62167ce96164f75119c))
+
+
+### Bug Fixes
+
+* **ai:** require settings confirmation for page text in comment anchors ([#5897](https://github.com/open-artifacts-ai/open-artifacts/issues/5897)) ([737481f](https://github.com/open-artifacts-ai/open-artifacts/commit/737481f5a22dc56d093b2e84bd576958adbf8ac5))
+
 ## [0.657.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.656.0...v0.657.0) (2026-12-25)
 
 
