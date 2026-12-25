@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.650.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.649.0...v0.650.0) (2026-12-25)
+
+
+### Features
+
+* **desktop:** multi-instance core isolation, IPC, sync bindings & tray model (Refs [#4283](https://github.com/open-artifacts-ai/open-artifacts/issues/4283)) ([#5811](https://github.com/open-artifacts-ai/open-artifacts/issues/5811)) ([13c135a](https://github.com/open-artifacts-ai/open-artifacts/commit/13c135ab094425f64342a7df53992927bd93a615))
+
+
+### Bug Fixes
+
+* consolidate open-artifacts.com/docs onto docs.open-artifacts.com ([#5822](https://github.com/open-artifacts-ai/open-artifacts/issues/5822)) ([182f123](https://github.com/open-artifacts-ai/open-artifacts/commit/182f12382897a9db06185c5e338afc271569fbcc))
+
 ## [0.649.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.648.0...v0.649.0) (2026-12-25)
 
 
