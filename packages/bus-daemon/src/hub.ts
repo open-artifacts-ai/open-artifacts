@@ -91,6 +91,7 @@ export const HUB_EXTRA_CAPS = [
   BUS_CAPS.localStdioMcp,
   BUS_CAPS.childCheck,
   BUS_CAPS.nativeCheck,
+  BUS_CAPS.turnState,
 ] as const;
 
 /** Full list of capabilities this daemon can negotiate with a modern hub. */

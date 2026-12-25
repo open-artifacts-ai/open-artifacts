@@ -41,6 +41,8 @@ export class Lane {
   childCheck = false;
   /** #3661: this hub listed native_check: native_check frames come. */
   nativeCheck = false;
+  /** #4179: this hub listed turn_state: daemon may send `agent_turn` frames. */
+  turnState = false;
   ever = false;
   droppedAt?: number;
   /** The hub refused this instance's token; its link stays closed. */
@@ -84,6 +86,7 @@ export class Lane {
     this.localStdioMcp = has(BUS_CAPS.localStdioMcp);
     this.childCheck = has(BUS_CAPS.childCheck);
     this.nativeCheck = has(BUS_CAPS.nativeCheck);
+    this.turnState = has(BUS_CAPS.turnState);
     this.helloed = true;
   }
 
@@ -113,6 +116,7 @@ export class Lane {
     this.localStdioMcp = false;
     this.childCheck = false;
     this.nativeCheck = false;
+    this.turnState = false;
   }
 }
 

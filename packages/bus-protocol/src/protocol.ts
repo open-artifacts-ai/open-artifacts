@@ -26,6 +26,7 @@ import {
   IsoTimeSchema,
   StatusLabelSchema,
   StatusStateSchema,
+  TurnStateSchema,
 } from "./status.ts";
 
 export const PROTOCOL_VERSION = 1;
@@ -255,6 +256,18 @@ const AgentWaitingFrame = z.strictObject({
   type: z.literal("agent_waiting"),
   from_ref: AgentRefSchema,
   waiting: AgentWaitingInputSchema.nullable(),
+});
+
+/**
+ * #4179 (`BUS_CAPS.turnState`): a harness hook saw this agent's turn start or
+ * keep going (`working`), or end (`idle`). Separate from self-reported
+ * `status`, whose label it never writes. Fire and forget: no reply.
+ */
+const AgentTurnFrame = z.strictObject({
+  ...base,
+  type: z.literal("agent_turn"),
+  from_ref: AgentRefSchema,
+  state: TurnStateSchema,
 });
 
 /**
@@ -1030,6 +1043,7 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
   Fetch,
   Status,
   AgentWaitingFrame,
+  AgentTurnFrame,
   Rename,
   Follow,
   Unfollow,
@@ -1085,6 +1099,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   Fetch,
   Status,
   AgentWaitingFrame,
+  AgentTurnFrame,
   Rename,
   Follow,
   Unfollow,

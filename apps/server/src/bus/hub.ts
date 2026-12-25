@@ -67,7 +67,6 @@ import {
   WAITING_PERMISSION_HEADER,
   WireNamespaceSchema,
   WORKING_STATUS_TTL_MS,
-  workingExpiresAt,
 } from "@oa/bus-protocol";
 import {
   type AwayRoleAction,
@@ -295,9 +294,11 @@ import { HUB_SCHEMA, migrateHub } from "./schema.js";
 import {
   applyDueStatus,
   applyStatus,
+  applyTurn,
   applyWaiting,
   clearStatus,
   dueWaitingNotifications,
+  effectiveStatus,
   nextStatusDue,
   nextWaitingNotifyDue,
   STATUS_CLEAR,
@@ -556,6 +557,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.localStdioMcp,
   BUS_CAPS.childCheck,
   BUS_CAPS.nativeCheck,
+  BUS_CAPS.turnState,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
@@ -563,6 +565,12 @@ const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 const deliveryMetaGated = (ws: WebSocket): boolean => {
   const caps = attachmentOf(ws)?.caps;
   return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.deliveryMeta);
+};
+
+/** #4179: `agent_turn` comes only from a socket whose hello listed BUS_CAPS.turnState. */
+const turnStateGated = (ws: WebSocket): boolean => {
+  const caps = attachmentOf(ws)?.caps;
+  return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.turnState);
 };
 
 /** #3363: waiting_permission status goes to sockets that advertised the upgrade header or hello cap. */
@@ -3314,7 +3322,8 @@ const AGENT_DTO_COLS = `a.session_name as sessionName, a.id, a.namespace, a.name
   a.identity_id as identityId,
   a.machine_id as machineId, a.native_ref as nativeRef, a.global, a.live,
   a.updated_at as updatedAt, a.session_started_at as sessionStartedAt, m.label as machineLabel, a.status,
-  a.status_label as statusLabel, a.status_at as statusAt, a.status_seen_at as statusSeenAt, a.away_since as awaySince,
+  a.status_label as statusLabel, a.status_at as statusAt, a.status_seen_at as statusSeenAt,
+  a.turn_state as turnState, a.turn_at as turnAt, a.turn_seen_at as turnSeenAt, a.away_since as awaySince,
   a.waiting_kind as waitingKind, a.waiting_label as waitingLabel, a.waiting_since as waitingSince,
   a.name_chosen as nameChosen, a.takeover_route = a.name as privateSessionName,
   exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id) as roleHolder,
@@ -4547,6 +4556,7 @@ function senderRef(f: ClientFrame): string | null {
     f.type === "fetch" ||
     f.type === "status" ||
     f.type === "agent_waiting" ||
+    f.type === "agent_turn" ||
     f.type === "follow" ||
     f.type === "unfollow" ||
     f.type === "following"
@@ -8359,9 +8369,13 @@ export class BusHub extends DurableObject<Env> {
       key: string;
       status: string | null;
       statusAt: number | null;
-      seenAt: number | null;
+      statusSeenAt: number | null;
+      turnState: string | null;
+      turnAt: number | null;
+      turnSeenAt: number | null;
     };
-    const cols = `${PRESENCE_COLS}, a.status, a.status_at as statusAt, a.status_seen_at as seenAt`;
+    const cols = `${PRESENCE_COLS}, a.status, a.status_at as statusAt, a.status_seen_at as statusSeenAt,
+      a.turn_state as turnState, a.turn_at as turnAt, a.turn_seen_at as turnSeenAt`;
     const collect = (rows: Iterable<Row>) => {
       const byKey = new Map<string, DeliveryPresence>();
       for (const r of rows) {
@@ -8374,17 +8388,18 @@ export class BusHub extends DurableObject<Env> {
         }
         // A legacy name can match multiple sessions. Prefer a connected
         // session, keeping the earliest fresh start and its own deadline.
-        const until = workingExpiresAt(r.status, r.statusAt, r.seenAt);
+        const shown = effectiveStatus(r, now);
+        const until = shown?.state === "working" ? shown.until : undefined;
         if (
-          until !== null &&
+          shown !== null &&
+          until !== undefined &&
           until > now &&
           until <= now + WORKING_STATUS_TTL_MS &&
-          r.statusAt !== null &&
-          r.statusAt >= 0 &&
-          r.statusAt <= now &&
-          (prev?.since === undefined || r.statusAt < prev.since)
+          shown.at >= 0 &&
+          shown.at <= now &&
+          (prev?.since === undefined || shown.at < prev.since)
         ) {
-          byKey.set(r.key, { since: r.statusAt, until });
+          byKey.set(r.key, { since: shown.at, until });
         } else if (!prev || prev.offline) byKey.set(r.key, {});
       }
       return [...byKey];
@@ -9901,6 +9916,11 @@ export class BusHub extends DurableObject<Env> {
       return;
     }
 
+    if (f.type === "agent_turn" && !turnStateGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
     // Review Focus 1: a socket acts only for agents it registered itself.
     const ref = senderRef(f);
     // #2793 S3b: a guest binds its own proof; it is no agent and sends nothing else.
@@ -10270,6 +10290,13 @@ export class BusHub extends DurableObject<Env> {
         return;
       case "agent_waiting":
         if (sender) this.#waiting(ws, f, sender);
+        return;
+      case "agent_turn":
+        if (
+          sender &&
+          applyTurn(this.ctx.storage.sql, sender.id, f.state, this.#now())
+        )
+          this.#statusChanged([sender], ws);
         return;
       case "follow":
       case "unfollow":
@@ -12292,7 +12319,17 @@ export class BusHub extends DurableObject<Env> {
     const now = this.#now();
     sql.exec(
       `update agents set status_seen_at = ? where id = ? and live = 1 and status = 'working'
-         and coalesce(status_seen_at, status_at) + ? > ?`,
+         and coalesce(status_seen_at, status_at) + ? > ?
+         and coalesce(turn_state, 'working') = 'working'`,
+      now,
+      r.toAgent,
+      WORKING_STATUS_TTL_MS,
+      now,
+    );
+    // #4179: an active turn is also a turn heartbeat.
+    sql.exec(
+      `update agents set turn_seen_at = ? where id = ? and live = 1 and turn_state = 'working'
+         and turn_seen_at + ? > ?`,
       now,
       r.toAgent,
       WORKING_STATUS_TTL_MS,

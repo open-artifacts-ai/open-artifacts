@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { daemonSocketPath, statStartTicks } from "@oa/bus-adapter-claude-code";
-import { daemonSetWaiting } from "@oa/bus-ipc";
+import { daemonSetTurn, daemonSetWaiting } from "@oa/bus-ipc";
 import {
   AgentRefSchema,
   type AgentWaitingInput,
   type PermissionWaitLabel,
+  type TurnState,
 } from "@oa/bus-protocol";
 import type { Ctx } from "../context.ts";
 import { readStdin } from "./agy-hello.ts";
@@ -114,6 +115,39 @@ export function parseClaudeWaitingHook(
   return undefined;
 }
 
+export type TurnHookSignal = { agentRef: string; state: TurnState };
+
+/**
+ * #4179: the turn activity a Claude Code hook payload shows, or `undefined`.
+ * UserPromptSubmit and a finished main-thread tool call mean `working`; Stop
+ * and the idle notification (which covers an interrupted turn) mean `idle`.
+ * A subagent's tool call (`agent_id`) says nothing about the parent's turn.
+ */
+export function parseClaudeTurnHook(text: string): TurnHookSignal | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return undefined;
+  const obj = raw as Record<string, unknown>;
+  const ref = AgentRefSchema.safeParse(obj.session_id);
+  if (!ref.success || obj.agent_id !== undefined) return undefined;
+  const event = obj.hook_event_name;
+  const state =
+    event === "UserPromptSubmit" ||
+    event === "PostToolUse" ||
+    event === "PostToolUseFailure"
+      ? "working"
+      : event === "Stop" ||
+          (event === "Notification" && obj.notification_type === "idle_prompt")
+        ? "idle"
+        : undefined;
+  return state === undefined ? undefined : { agentRef: ref.data, state };
+}
+
 export type WaitingHookOrder = {
   atMs: number;
   startTicks?: string;
@@ -151,6 +185,11 @@ export type WaitingHookDeps = {
     order?: WaitingHookOrder,
   ) => Promise<void>;
   order: () => WaitingHookOrder;
+  sendTurn: (
+    agentRef: string,
+    state: TurnState,
+    order?: WaitingHookOrder,
+  ) => Promise<void>;
 };
 
 /**
@@ -187,6 +226,22 @@ export async function waitingHook(
       });
     });
 
+  const sendTurn =
+    deps?.sendTurn ??
+    (async (
+      agentRef: string,
+      state: TurnState,
+      hookOrder?: WaitingHookOrder,
+    ) => {
+      await daemonSetTurn({
+        path: daemonSocketPath(ctx.home),
+        agentRef,
+        state,
+        ...hookOrder,
+        timeoutMs: DAEMON_WAIT_MS,
+      });
+    });
+
   let text: string;
   try {
     text = await stdin();
@@ -194,11 +249,18 @@ export async function waitingHook(
     return 0;
   }
   const signal = parseClaudeWaitingHook(text);
-  if (!signal) return 0;
-  try {
-    await send(signal.agentRef, signal.waiting, order);
-  } catch {
-    // Fail open: a down daemon or older daemon never interrupts Claude Code.
-  }
+  if (signal)
+    try {
+      await send(signal.agentRef, signal.waiting, order);
+    } catch {
+      // Fail open: a down daemon or older daemon never interrupts Claude Code.
+    }
+  const turn = parseClaudeTurnHook(text);
+  if (turn)
+    try {
+      await sendTurn(turn.agentRef, turn.state, order);
+    } catch {
+      // Fail open, as above: an older daemon refuses `set_turn`.
+    }
   return 0;
 }

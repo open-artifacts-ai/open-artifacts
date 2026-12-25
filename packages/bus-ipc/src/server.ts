@@ -25,6 +25,7 @@ import {
   RegisterLaunchRequest,
   type RestoreStateReply,
   RestoreStateRequest,
+  SetTurnRequest,
   SetWaitingRequest,
   type StatusReply,
   StatusRequest,
@@ -103,6 +104,8 @@ export type ServeOptions = {
     bound: boolean;
     reason?: string;
   };
+  /** #4179: answers a `set_turn` request from a local harness hook; needs no hello. */
+  onSetTurn?: (req: SetTurnRequest) => { applied: boolean };
   /** #3363: answers a `set_waiting` request from a local harness hook; needs no hello. */
   onSetWaiting?: (req: SetWaitingRequest) => { applied: boolean };
   /** #3043: answers an un-helloed `habits` request (for the Codex SessionStart hook CLI). */
@@ -513,6 +516,39 @@ function handle(sock: Socket, opts: ServeOptions, pipeSecret?: string) {
           applied = opts.onSetWaiting(parsedWaiting.data).applied;
         } catch {}
         send({ type: "waiting_set", id: parsedWaiting.data.id, applied });
+        closeAfterFlush();
+        return;
+      }
+      if (
+        !hello &&
+        opts.onSetTurn &&
+        typeof raw === "object" &&
+        raw !== null &&
+        (raw as { type?: unknown }).type === "set_turn"
+      ) {
+        answered = true;
+        sock.pause();
+        const parsedTurn = SetTurnRequest.safeParse(raw);
+        if (!parsedTurn.success) {
+          const id =
+            typeof (raw as { id?: unknown }).id === "string" &&
+            (raw as { id: string }).id
+              ? (raw as { id: string }).id.slice(0, 64)
+              : "0";
+          send({
+            type: "error",
+            id,
+            code: "bad_frame",
+            message: "invalid turn state",
+          });
+          closeAfterFlush();
+          return;
+        }
+        let applied = false;
+        try {
+          applied = opts.onSetTurn(parsedTurn.data).applied;
+        } catch {}
+        send({ type: "turn_set", id: parsedTurn.data.id, applied });
         closeAfterFlush();
         return;
       }

@@ -22,7 +22,13 @@ import { windowsCommand } from "./windows-command.ts";
 
 export const CLAUDE_WAITING_HOOK_EVENTS = [
   { event: "PermissionRequest", matcher: "", async: false },
-  { event: "Notification", matcher: "permission_prompt", async: false },
+  {
+    event: "Notification",
+    matcher: "permission_prompt|idle_prompt",
+    async: false,
+    // #4179 added idle_prompt: an install from before it still covers waits.
+    also: "permission_prompt",
+  },
   { event: "PostToolUse", matcher: "", async: true },
   { event: "PostToolUseFailure", matcher: "", async: true },
   { event: "UserPromptSubmit", matcher: "", async: true },
@@ -141,7 +147,9 @@ export function claudeWaitingHookCoverage(opts: {
   if (!isRecord(hooks)) return "unsupported";
   const command = readRecord(opts.busHome)?.command;
   let complete = true;
-  for (const { event, matcher, async: isAsync } of CLAUDE_WAITING_HOOK_EVENTS) {
+  for (const spec of CLAUDE_WAITING_HOOK_EVENTS) {
+    const { event, matcher, async: isAsync } = spec;
+    const also = "also" in spec ? spec.also : matcher;
     const groups = hooks[event] === undefined ? [] : hooks[event];
     if (!validGroups(groups)) return "unsupported";
     let count = 0;
@@ -152,7 +160,8 @@ export function claudeWaitingHookCoverage(opts: {
         count++;
         if (
           hook.type !== "command" ||
-          (group.matcher ?? "") !== matcher ||
+          ((group.matcher ?? "") !== matcher &&
+            (group.matcher ?? "") !== also) ||
           (isAsync ? hook.async !== true : hook.async === true) ||
           group.disabled === true ||
           hook.disabled === true ||

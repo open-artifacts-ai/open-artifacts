@@ -103,6 +103,31 @@ export function agyHookCommand(
 }
 
 /**
+ * #4179: the hook command that tells the daemon a turn is going (PreInvocation,
+ * `working`) or ended (Stop). PreInvocation runs before every model call, so
+ * while the marker `agy-turn` wrote is under a minute old the shell answers
+ * without starting Node; Stop always runs it, which removes the marker.
+ */
+export function agyTurnHookCommand(
+  busBin: string[],
+  busHome: string,
+  event: "PreInvocation" | "Stop",
+  platform: string = process.platform,
+): string {
+  if (platform === "win32")
+    return windowsCommand([...busBin, "--home", busHome, "agy-turn"]);
+  const argv = [...busBin, "agy-turn"].map(sh).join(" ");
+  const home = `export OA_BUS_HOME=${sh(busHome)}; `;
+  if (event === "Stop") return `${home}exec ${argv}`;
+  return (
+    `${home}m="$OA_BUS_HOME/antigravity/turn.$ANTIGRAVITY_CONVERSATION_ID"; ` +
+    `if [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && ` +
+    `[ -n "$(find "$m" -mmin -1 2>/dev/null)" ]; ` +
+    `then echo '{}'; else exec ${argv}; fi`
+  );
+}
+
+/**
  * The plugin's fixed files the installer ships: the CLI bundle's
  * assets/agy-plugin (next to dist/), else packages/bus-cli/agy-plugin.
  */
@@ -152,10 +177,17 @@ export function agyPluginFiles(
     command: agyHookCommand(busBin, busHome, platform),
     timeout: AGY_HOOK_TIMEOUT_S,
   };
+  const turn = (event: "PreInvocation" | "Stop") => ({
+    type: "command",
+    command: agyTurnHookCommand(busBin, busHome, event, platform),
+    timeout: AGY_HOOK_TIMEOUT_S,
+  });
   const hooks = {
     [AGY_HOOK_NAME]: {
       SessionStart: [handler],
-      PreInvocation: [handler],
+      // agy-hello first: a new conversation joins before its turn is told.
+      PreInvocation: [handler, turn("PreInvocation")],
+      Stop: [turn("Stop")],
     },
   };
   return {

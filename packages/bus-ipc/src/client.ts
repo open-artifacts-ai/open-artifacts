@@ -1,5 +1,5 @@
 import { connect, type Socket } from "node:net";
-import type { AgentWaitingInput } from "@oa/bus-protocol";
+import type { AgentWaitingInput, TurnState } from "@oa/bus-protocol";
 import {
   ADAPTER_CAPS,
   CLIENT_VERSION,
@@ -597,6 +597,64 @@ export function daemonSetWaiting(opts: {
         for (const raw of decoder.push(chunk)) {
           const f = DaemonFrame.parse(raw);
           if (f.type === "waiting_set") return done(() => resolve(f.applied));
+          if (f.type === "error")
+            return done(() => reject(new Error(f.message)));
+        }
+      } catch (e) {
+        done(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  });
+}
+
+/**
+ * #4179: tells the daemon a live agent's turn started, goes on, or ended,
+ * without a hello. True when taken; an older daemon rejects.
+ */
+export function daemonSetTurn(opts: {
+  path: string;
+  agentRef: string;
+  state: TurnState;
+  atMs?: number;
+  startTicks?: string;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () => done(() => reject(new Error("daemon did not answer set_turn"))),
+      opts.timeoutMs ?? 2000,
+    );
+    sock.once("error", (e) => done(() => reject(e)));
+    sock.once("close", () =>
+      done(() => reject(new Error("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "turn",
+          type: "set_turn",
+          agent_ref: opts.agentRef,
+          state: opts.state,
+          ...(opts.atMs !== undefined ? { at_ms: opts.atMs } : {}),
+          ...(opts.startTicks !== undefined
+            ? { start_ticks: opts.startTicks }
+            : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "turn_set") return done(() => resolve(f.applied));
           if (f.type === "error")
             return done(() => reject(new Error(f.message)));
         }

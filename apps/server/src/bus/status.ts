@@ -13,6 +13,13 @@
  * refreshed within WORKING_STATUS_TTL_MS reads as `idle` with no label
  * (statusFields, statusWire, BusHub.busyOf): `status_at` keeps when the work
  * started, so a refresh extends the TTL without resetting the busy duration.
+ *
+ * #4179: `turn_state`, `turn_at` (when that state began) and `turn_seen_at`
+ * (last hook) are what the harness saw, kept apart from the self-reported
+ * columns, which a turn never rewrites. `effectiveStatus` merges the two on
+ * read: `blocked` and `waiting_on_owner` always stand; otherwise the newer of
+ * the self-report and the turn wins, and the label stays. A `working` turn
+ * with no hook for WORKING_STATUS_TTL_MS reads as `idle`.
  */
 import {
   type AgentStatus,
@@ -25,6 +32,9 @@ import {
   STATUS_WINDOW_MS,
   StatusLabelSchema,
   StatusStateSchema,
+  type TurnState,
+  TurnStateSchema,
+  WORKING_STATUS_TTL_MS,
   workingExpired,
   workingExpiresAt,
 } from "@oa/bus-protocol";
@@ -32,7 +42,7 @@ import { iso } from "./dto.js";
 
 /** SET clause clearing applied/pending status and daemon-set waiting state (no values). */
 export const STATUS_CLEAR =
-  "status = null, status_label = null, status_at = null, status_seen_at = null, status_next = null, status_due = null, waiting_kind = null, waiting_label = null, waiting_since = null, waiting_notified_at = null";
+  "status = null, status_label = null, status_at = null, status_seen_at = null, status_next = null, status_due = null, waiting_kind = null, waiting_label = null, waiting_since = null, waiting_notified_at = null, turn_state = null, turn_at = null, turn_seen_at = null";
 
 /** #3363: wait duration before notifying the owner once per wait. */
 export const WAITING_NOTIFY_MS = 5 * 60_000;
@@ -180,6 +190,63 @@ export function applyDueStatus(
   return changed;
 }
 
+/**
+ * #4179: records what a harness hook saw of open agent `agentId`'s turn.
+ * Never writes the self-reported state or label; a `working` hook only
+ * refreshes an unexpired self-reported `working`, so its note lasts as long
+ * as the work. True when what readers see changed.
+ */
+export function applyTurn(
+  sql: SqlStorage,
+  agentId: string,
+  state: TurnState,
+  now: number,
+): boolean {
+  const read = () =>
+    sql
+      .exec<{
+        status: string | null;
+        statusLabel: string | null;
+        statusAt: number | null;
+        statusSeenAt: number | null;
+        turnState: string | null;
+        turnAt: number | null;
+        turnSeenAt: number | null;
+      }>(
+        "select status, status_label as statusLabel, status_at as statusAt, status_seen_at as statusSeenAt, turn_state as turnState, turn_at as turnAt, turn_seen_at as turnSeenAt from agents where id = ? and live = 1",
+        agentId,
+      )
+      .toArray()[0];
+  const row = read();
+  if (row === undefined) return false;
+  const shown = (r: StatusCols) => {
+    const e = effectiveStatus(r, now);
+    return JSON.stringify(e && [e.state, e.label, e.at]);
+  };
+  const before = shown(row);
+  // A continuing span keeps its start; an expired `working` starts a new one.
+  const same =
+    row.turnState === state &&
+    !workingExpired(row.turnState, row.turnAt, row.turnSeenAt, now);
+  sql.exec(
+    "update agents set turn_state = ?, turn_at = ?, turn_seen_at = ? where id = ?",
+    state,
+    same ? row.turnAt : now,
+    now,
+    agentId,
+  );
+  if (state === "working")
+    sql.exec(
+      "update agents set status_seen_at = ? where id = ? and status = 'working' and coalesce(status_seen_at, status_at) + ? > ?",
+      now,
+      agentId,
+      WORKING_STATUS_TTL_MS,
+      now,
+    );
+  const after = read();
+  return after !== undefined && shown(after) !== before;
+}
+
 /** Clears applied and pending status of `agentIds`. */
 export function clearStatus(sql: SqlStorage, agentIds: string[]): void {
   if (agentIds.length === 0) return;
@@ -204,7 +271,65 @@ export type StatusCols = {
   statusAt?: number | null;
   /** #4138: last status frame (refresh), ms; null on rows from before it. */
   statusSeenAt?: number | null;
+  turnState?: string | null;
+  turnAt?: number | null;
+  turnSeenAt?: number | null;
 };
+
+export type EffectiveStatus = {
+  state: AgentStatus["state"];
+  label?: string;
+  /** When the shown state began, ms. */
+  at: number;
+  /** When a `working` state decays without a refresh, ms. */
+  until?: number;
+};
+
+/** The status readers see at `now`, or null when there is none. */
+export function effectiveStatus(
+  r: StatusCols,
+  now: number,
+): EffectiveStatus | null {
+  const state = StatusStateSchema.safeParse(r.status);
+  const self =
+    state.success && typeof r.statusAt === "number"
+      ? {
+          state: state.data,
+          at: r.statusAt,
+          seen: r.statusSeenAt ?? r.statusAt,
+        }
+      : null;
+  const parsed = StatusLabelSchema.safeParse(r.statusLabel);
+  const label = self && parsed.success ? { label: parsed.data } : {};
+  const expires =
+    self && workingExpiresAt(self.state, self.at, r.statusSeenAt ?? undefined);
+  const expired = typeof expires === "number" && now >= expires;
+  const turn = TurnStateSchema.safeParse(r.turnState);
+  const turnWins =
+    turn.success &&
+    typeof r.turnAt === "number" &&
+    typeof r.turnSeenAt === "number" &&
+    (self === null ||
+      ((self.state === "working" || self.state === "idle") &&
+        self.seen <= r.turnSeenAt));
+  if (turnWins) {
+    const kept = expired ? {} : label;
+    const until = workingExpiresAt(turn.data, r.turnAt, r.turnSeenAt);
+    if (until === null)
+      return { state: "idle", at: r.turnAt as number, ...kept };
+    return now >= until
+      ? { state: "idle", at: until, ...kept }
+      : { state: "working", at: r.turnAt as number, until, ...kept };
+  }
+  if (self === null) return null;
+  if (expired) return { state: "idle", at: expires as number };
+  return {
+    state: self.state,
+    at: self.at,
+    ...(typeof expires === "number" ? { until: expires } : {}),
+    ...label,
+  };
+}
 
 /**
  * A row's applied status as REST fields, or {} when it has none or a stored
@@ -220,20 +345,12 @@ export function statusFields(
   statusLabel?: string;
   statusAt?: string;
 } {
-  const state = StatusStateSchema.safeParse(r.status);
-  if (!state.success || typeof r.statusAt !== "number") return {};
-  const expires = workingExpiresAt(state.data, r.statusAt, r.statusSeenAt);
-  if (expires !== null && now >= expires)
-    return { status: "idle", statusAt: iso(expires) };
-  const label =
-    typeof r.statusLabel === "string" &&
-    StatusLabelSchema.safeParse(r.statusLabel).success
-      ? r.statusLabel
-      : undefined;
+  const e = effectiveStatus(r, now);
+  if (e === null) return {};
   return {
-    status: state.data,
-    ...(label === undefined ? {} : { statusLabel: label }),
-    statusAt: iso(r.statusAt),
+    status: e.state,
+    ...(e.label === undefined ? {} : { statusLabel: e.label }),
+    statusAt: iso(e.at),
   };
 }
 

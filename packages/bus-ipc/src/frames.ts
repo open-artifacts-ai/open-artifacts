@@ -21,6 +21,7 @@ import {
   SelfRoleSchema,
   StatusLabelSchema,
   StatusStateSchema,
+  TurnStateSchema,
   WireNamespaceSchema,
 } from "@oa/bus-protocol";
 import { z } from "zod";
@@ -407,6 +408,21 @@ export const SetWaitingRequest = z.strictObject({
   start_ticks: z.string().regex(/^\d+$/).max(32).optional(),
 });
 export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
+
+/**
+ * #4179: a harness hook telling the daemon a live agent's turn started or goes
+ * on (`working`) or ended (`idle`). No hello, as `set_waiting`.
+ */
+export const SetTurnRequest = z.strictObject({
+  ...base,
+  type: z.literal("set_turn"),
+  agent_ref: AGENT_REF,
+  state: TurnStateSchema,
+  /** Hook-process order metadata, as `set_waiting`. */
+  at_ms: z.number().finite().nonnegative().optional(),
+  start_ticks: z.string().regex(/^\d+$/).max(32).optional(),
+});
+export type SetTurnRequest = z.infer<typeof SetTurnRequest>;
 
 /** Harnesses supported by terminal `oa-bus restore` and `oa-bus start` (#3530). */
 export const RestorableKindSchema = z.enum(["claude-code", "codex", "pi"]);
@@ -885,6 +901,13 @@ export const WaitingSet = z.object({
   applied: z.boolean(),
 });
 
+/** The reply to `set_turn` (#4179): whether a live agent's turn state was taken. */
+export const TurnSet = z.object({
+  ...base,
+  type: z.literal("turn_set"),
+  applied: z.boolean(),
+});
+
 /** The reply to `habits`: the rules, or null when this install opted out. */
 export const HabitsReply = z.object({
   ...base,
@@ -948,6 +971,7 @@ export type LaunchCanceledReply = z.infer<typeof LaunchCanceledReply>;
 export const DaemonFrame = z.discriminatedUnion("type", [
   LinkProofed,
   WaitingSet,
+  TurnSet,
   Welcome,
   Receipt,
   Roster,
