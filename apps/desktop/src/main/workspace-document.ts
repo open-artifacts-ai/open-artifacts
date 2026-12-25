@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ThemePreference } from "@oa/desktop-core";
 import type { SwipeHistoryState } from "../preload/swipe-nav.ts";
 import type { WorkspaceContents } from "./workspace-ipc.ts";
 
@@ -14,12 +15,26 @@ export function workspaceDocument(
     canGoBack: false,
     canGoForward: false,
   }),
+  getThemePreference?: () => ThemePreference,
 ) {
   let current: string | undefined;
   let lastHistory: SwipeHistoryState | undefined;
+  let lastTheme: ThemePreference | undefined;
   function reset() {
     current = undefined;
     lastHistory = undefined;
+    lastTheme = undefined;
+  }
+  function setTheme(preference: ThemePreference) {
+    if (!current || !authorized()) return;
+    if (lastTheme === preference) return;
+    lastTheme = preference;
+    const frame: Frame = contents.mainFrame;
+    void frame
+      .executeJavaScript?.(
+        `window[${JSON.stringify(current)}]?.setTheme(${JSON.stringify(preference)})`,
+      )
+      ?.catch(() => {});
   }
   function setHistory(history: SwipeHistoryState) {
     if (!current || !authorized()) return;
@@ -62,11 +77,13 @@ export function workspaceDocument(
     const frame: Frame = contents.mainFrame;
     if (!source || !frame.executeJavaScript || !authorized()) return;
     const initialHistory = getHistory();
+    const initialTheme = getThemePreference?.();
     if (current) {
       await frame
         .executeJavaScript(`window[${JSON.stringify(current)}]?.changed()`)
         .catch(() => {});
       setHistory(initialHistory);
+      if (initialTheme !== undefined) setTheme(initialTheme);
       return;
     }
     const key = randomUUID();
@@ -75,6 +92,7 @@ export function workspaceDocument(
       canGoBack: initialHistory.canGoBack === true,
       canGoForward: initialHistory.canGoForward === true,
     };
+    lastTheme = initialTheme;
     const api = `window[${JSON.stringify(key)}]`;
     const active = () =>
       current === key && authorized() && frame === contents.mainFrame;
@@ -83,7 +101,7 @@ export function workspaceDocument(
       // Scope the receiver to this navigation, even for same-origin reloads.
       await frame.executeJavaScript(`(()=>{if(window!==top||location.origin!==${JSON.stringify(frame.origin)})return;
         ${source}
-        Workspace.install(${JSON.stringify(key)},${mac},${JSON.stringify(lastHistory)});
+        Workspace.install(${JSON.stringify(key)},${mac},${JSON.stringify(lastHistory)},${JSON.stringify(initialTheme)});
       })()`);
       while (active()) {
         const payload = await frame.executeJavaScript(`${api}.next()`);
@@ -107,6 +125,7 @@ export function workspaceDocument(
     notify,
     reset,
     setHistory,
+    setTheme,
     cancelSwipe,
     cancelUncommittedSwipe,
   };

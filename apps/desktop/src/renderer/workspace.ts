@@ -1,4 +1,8 @@
-import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
+import type {
+  DesktopSidebarState,
+  ThemePreference,
+  WorkspaceBridge,
+} from "@oa/desktop-core";
 import {
   type HistoryNavigationController,
   installHistoryNavigation,
@@ -12,8 +16,15 @@ type Connection = {
   request<T>(action: string, args?: object): Promise<T>;
   listeners: Set<(state: DesktopSidebarState) => void>;
   historyNav?: HistoryNavigationController;
+  themePreference?: ThemePreference;
   disconnect(): void;
 };
+
+function validThemePreference(value: unknown): ThemePreference | undefined {
+  return value === "system" || value === "light" || value === "dark"
+    ? value
+    : undefined;
+}
 
 // Browser-only adapter installed in an authenticated top-level document.
 // Main waits for one request at a time. No Electron objects enter the page.
@@ -21,6 +32,7 @@ export function install(
   key: string,
   mac: boolean,
   initialHistory?: SwipeHistoryState,
+  initialTheme?: ThemePreference,
 ) {
   const host = window as Window & { [binding]?: Connection };
   const previous = host[binding];
@@ -64,10 +76,13 @@ export function install(
         ).catch(() => {}),
     });
   if (previous && initialHistory) historyNav.setHistoryState(initialHistory);
+  const initialThemePref =
+    validThemePreference(initialTheme) ?? previous?.themePreference;
   const connection: Connection = {
     request: enqueue,
     listeners,
     historyNav,
+    themePreference: initialThemePref,
     disconnect() {
       wake?.(undefined);
       for (const pending of queue.splice(0)) pending.reject();
@@ -78,6 +93,9 @@ export function install(
   const read = () => request<DesktopSidebarState>("state");
   const api: WorkspaceBridge = {
     isDesktop: true,
+    get themePreference() {
+      return host[binding]?.themePreference;
+    },
     notificationStatus: () => request("notification-status"),
     testNotification: () => request("notification-test"),
     openPresenter: (url) => request("presenter", { url }),
@@ -119,6 +137,17 @@ export function install(
     setHistory: (canGoBack: boolean, canGoForward: boolean) => {
       if (host[binding] === connection) {
         historyNav.setHistoryState({ canGoBack, canGoForward });
+      }
+    },
+    setTheme: (preference: ThemePreference) => {
+      const valid = validThemePreference(preference);
+      if (host[binding] === connection && valid) {
+        connection.themePreference = valid;
+        window.dispatchEvent(
+          new CustomEvent("oa-desktop-theme", {
+            detail: { preference: valid },
+          }),
+        );
       }
     },
     cancelSwipe: () => {
