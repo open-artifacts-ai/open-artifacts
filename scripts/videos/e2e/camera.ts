@@ -1,173 +1,207 @@
-import { copyFileSync, linkSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { assemble, encodeShot, type Theme } from "../media.ts";
-import { type FilmId, films } from "../storyboards.ts";
-import { fps, motion, timeline } from "../timeline.ts";
+import type { Layout, Step, TakeShot } from "../film.ts";
+import type { Theme } from "../media.ts";
+import { type Film, type FilmId, films } from "../storyboards.ts";
+import { fps, timeline } from "../timeline.ts";
 
-type Gesture =
-  | "drag"
-  | "hold"
-  | { type: string; select?: boolean }
-  | { update: () => Promise<void> };
-export type Take = (
-  key: string,
-  target: Locator,
-  gesture?: Gesture,
-) => Promise<void>;
-type Position = { x: number; y: number };
+// Records a take: sharp stills of the real app plus where the pointer goes and
+// what to look at. compose.ts draws the film from it. Nothing here depends on
+// how fast this machine is, because a shot's clock only moves by these calls.
 
-// Chromium screenshots omit the system pointer. Draw it where Playwright
-// moves the mouse, outside the app's hit test. Use a touch ring on mobile.
-async function point(page: Page, position: Position) {
-  await page.mouse.move(position.x, position.y);
-  await page.evaluate(({ x, y }) => {
-    const pointer =
-      document.querySelector<HTMLElement>("#capture-pointer") ??
-      document.createElement("div");
-    pointer.id = "capture-pointer";
-    pointer.style.cssText = `position:fixed;pointer-events:none;z-index:2147483647;
-      top:${y}px;left:${x}px;width:22px;height:26px;filter:drop-shadow(0 1px 2px #0006)`;
-    if (window.innerWidth <= 420) {
-      Object.assign(pointer.style, {
-        width: "32px",
-        height: "32px",
-        border: "2px solid white",
-        borderRadius: "50%",
-        background: "#23407444",
-        transform: "translate(-50%, -50%)",
-      });
-    } else {
-      pointer.innerHTML =
-        '<svg viewBox="0 0 22 26"><path d="M1 1L19 15L11 16L7 24Z" fill="#17181a" stroke="white" stroke-width="1.6" stroke-linejoin="round"/></svg>';
-    }
-    if (!pointer.isConnected) document.body.append(pointer);
-  }, position);
+/** A window as wide or tall as its place in the picture, at a readable size. */
+export const views: Record<Layout, { width: number; height: number }> = {
+  split: { width: 1000, height: 803 },
+  wide: { width: 1280, height: 683 },
+  phone: { width: 390, height: 740 },
+};
+
+type Look = { on?: Locator; zoom?: number };
+const seconds = (n: number) => Math.round(n * fps);
+
+async function boxOf(locator: Locator) {
+  await expect(locator).toBeVisible();
+  const box = await locator.boundingBox();
+  if (!box) throw new Error(`No bounds for ${locator}`);
+  return box;
+}
+
+/** Waits for fonts, images and transitions: two identical pictures in a row. */
+async function settled(page: Page) {
+  await page.evaluate(() => document.fonts.ready);
+  let last: Buffer = Buffer.alloc(0);
+  await expect(async () => {
+    const next = await page.screenshot({ scale: "css", caret: "hide" });
+    const same = next.equals(last);
+    last = next;
+    expect(same, "The page is still moving").toBe(true);
+  }).toPass({ intervals: [0, 50, 100, 150], timeout: 15_000 });
 }
 
 export function camera(id: FilmId, theme: Theme) {
-  const film = films[id];
+  const film: Film = films[id];
   const shots = timeline(film);
-  const dir = test.info().outputPath("frames");
+  const dir = resolve("dist/takes", theme, id);
+  rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  const stills = process.env.OA_VIDEO_STILLS === "1";
-  let index = 0;
-  let previous: { position: Position; page: Page } | undefined;
+  const take: TakeShot[] = [];
+  let surface = 0;
+  let shown = "";
+  let count = 0;
 
-  const take: Take = async (key, target, gesture) => {
-    const shot = shots[index];
+  async function still(page: Page) {
+    const src = `${String(count++).padStart(3, "0")}.png`;
+    writeFileSync(
+      join(dir, src),
+      await page.screenshot({ animations: "disabled", caret: "hide" }),
+    );
+    return src;
+  }
+
+  function shotOf(key: string, layout: Layout) {
+    const shot = shots[take.length];
     expect(key, "Shot order must match the narration").toBe(shot?.key);
-    await test.step(key, async () => {
-      const page = target.page();
-      await expect(target).toBeVisible();
-      await target.scrollIntoViewIfNeeded();
-      await expect(target).toBeInViewport();
-      await page.evaluate(() => document.fonts.ready);
-      await target.evaluate((el) => el.ownerDocument.fonts.ready);
-      const box = await target.boundingBox();
-      const size = page.viewportSize();
-      if (!box || !size) throw new Error(`No bounds for ${key}`);
-      const capture = () =>
-        page.screenshot({ animations: "disabled", caret: "hide" });
-      let count = 0;
-      const path = () =>
-        join(dir, `${index}-${String(count++).padStart(4, "0")}.png`);
-      const sample = async (frames = 1) => {
-        if (stills) return;
-        const file = path();
-        writeFileSync(file, await capture());
-        for (let n = 1; n < frames; n++) linkSync(file, path());
-      };
-      const updating = typeof gesture === "object" && "update" in gesture;
-      const still = gesture === "hold" || updating;
-      const drag = gesture === "drag";
-      const x = box.x + box.width / 2;
-      const y = box.y + box.height / 2;
-      const last = previous?.page === page ? previous.position : undefined;
-      const start = drag
-        ? { x, y }
-        : last && last.x < size.width && last.y < size.height
-          ? last
-          : {
-              x: Math.min(x + 80, size.width - 16),
-              y: Math.min(y + 64, size.height - 16),
-            };
-      const end = { x, y: drag ? Math.max(50, y - 280) : y };
-      if (drag) {
-        await page.mouse.move(x, y);
-        await page.mouse.down();
-      }
-      if (!stills && !still) {
-        // pauseAt jumps the virtual clock. PNG compression time never
-        // changes the number, positions or presentation time of samples.
-        await page.clock.pauseAt(
-          new Date((await page.evaluate(() => Date.now())) + 1000),
-        );
-        try {
-          for (const { progress, ms } of motion) {
-            await point(page, {
-              x: start.x + progress * (end.x - start.x),
-              y: start.y + progress * (end.y - start.y),
-            });
-            await page.clock.runFor(ms);
-            await sample();
-          }
-          if (!drag) await sample(fps / 2);
-        } finally {
-          await page.clock.resume();
-          await page.evaluate(() =>
-            document.querySelector("#capture-pointer")?.remove(),
-          );
+    const steps: Step[] = [];
+    const stills: Record<string, string> = {};
+    take.push({ key, layout, steps, stills });
+    let clock = 0;
+    let page: Page | undefined;
+    const live = () => {
+      if (!page) throw new Error(`${key} needs show() first`);
+      return page;
+    };
+    const plate = async (cut = false, settle = !cut) => {
+      const target = live();
+      if (settle) await settled(target);
+      const view = target.viewportSize();
+      if (!view) throw new Error("No viewport");
+      const src = await still(target);
+      steps.push({ at: clock, do: "plate", src, view, surface, cut });
+    };
+    const s = {
+      /** Puts a page in the picture. The same address keeps the camera moving. */
+      async show(next: Page, look: Look = {}) {
+        page = next;
+        const size = next.viewportSize();
+        const place = `${new URL(next.url()).pathname}|${size?.width}`;
+        const cut = place !== shown;
+        if (cut) surface++;
+        shown = place;
+        await plate();
+        // A highlight belongs to the shot that drew it.
+        if (!cut && clock === 0) await s.ring(null);
+        if (cut || look.on || look.zoom) await s.look(look, cut ? 1 : 54);
+      },
+      /** Adds a still to a drawn card without showing it as a window. */
+      async still(name: string, from: Page) {
+        await settled(from);
+        stills[name] = await still(from);
+      },
+      async look({ on, zoom = 1 }: Look, frames = 66) {
+        const box = on ? await boxOf(on) : null;
+        steps.push({ at: clock, do: "focus", box, zoom, frames });
+      },
+      async ring(target: Locator | null) {
+        const box = target ? await boxOf(target) : null;
+        steps.push({ at: clock, do: "ring", box });
+      },
+      hold(time: number) {
+        clock += seconds(time);
+      },
+      async point(target: Locator, time = 0.75) {
+        await expect(target).toBeInViewport();
+        const { x, y, width, height } = await boxOf(target);
+        const at = { x: x + width / 2, y: y + height / 2 };
+        steps.push({
+          at: clock,
+          do: "pointer",
+          ...at,
+          frames: seconds(time),
+        });
+        await live().mouse.move(at.x, at.y);
+        clock += seconds(time);
+        await plate();
+      },
+      /** Glides, presses and shows what the click really did. */
+      async click(
+        target: Locator,
+        after?: () => Promise<unknown>,
+        act: () => Promise<unknown> = () => target.click(),
+      ) {
+        await s.point(target);
+        clock += 5;
+        steps.push({ at: clock, do: "press" });
+        clock += 5;
+        await act();
+        await after?.();
+        await plate();
+      },
+      /** Shows a change the app made by itself. */
+      async change(act: () => Promise<unknown>) {
+        await act();
+        await plate();
+      },
+      async type(text: string, each = 3) {
+        s.hide();
+        for (const character of text) {
+          await live().keyboard.insertText(character);
+          clock += each;
+          await plate(true);
         }
-      } else if (drag) {
-        await page.mouse.move(end.x, end.y, { steps: 10 });
-      }
-      if (drag) {
-        await page.mouse.up();
-        await expect(target).toHaveAttribute("aria-expanded", "true");
-      } else if (updating) {
-        // Same viewport before and after the real update. Discard variable
-        // network time without cutting directly to the finished result.
-        await page.mouse.move(0, 0);
-        await sample(fps * 2);
-        await gesture.update();
-      } else if (typeof gesture === "object") {
-        if (gesture.select) await target.click();
-        // Keep the actual input events and hold each glyph for three frames.
-        for (const character of gesture.type) {
-          await page.keyboard.insertText(character);
-          await sample(3);
+      },
+      hide() {
+        steps.push({ at: clock, do: "hide" });
+      },
+      /** Follows a real drag, one still for each 1/60 s. */
+      async drag(target: Locator, by: number, time = 0.8) {
+        await s.point(target);
+        const { x, y, width, height } = await boxOf(target);
+        const from = { x: x + width / 2, y: y + height / 2 };
+        const mouse = live().mouse;
+        await mouse.down();
+        const frames = seconds(time);
+        for (let n = 1; n <= frames; n++) {
+          const t = n / frames;
+          const to = from.y + by * t * t * (3 - 2 * t);
+          await mouse.move(from.x, to);
+          clock++;
+          steps.push({ at: clock, do: "pointer", x: from.x, y: to, frames: 1 });
+          await plate(true);
         }
-      }
-      // The reading hold never obscures text with a cursor or hover menu.
-      await page.mouse.move(0, 0);
-      await sample();
-      if (key === film.poster)
-        writeFileSync(join(dir, "poster.png"), await capture());
-      if (stills) writeFileSync(join(dir, `${key}.png`), await capture());
-      expect(count).toBeLessThanOrEqual(shot.frames);
-      previous = still ? undefined : { page, position: end };
-    });
-    index++;
-  };
+        await mouse.up();
+        await plate();
+      },
+    };
+    const done = () => {
+      const spare = shot.frames - clock;
+      expect(spare, `${key} runs past its cue`).toBeGreaterThanOrEqual(24);
+    };
+    return { s, done };
+  }
+
   return {
-    take,
+    async shot(
+      key: string,
+      layout: Layout,
+      act: (s: ReturnType<typeof shotOf>["s"]) => Promise<void>,
+    ) {
+      await test.step(key, async () => {
+        const { s, done } = shotOf(key, layout);
+        await act(s);
+        done();
+      });
+    },
+    /** A shot with no product on screen. cards.ts draws it. */
+    card(key: string) {
+      shotOf(key, "split").done();
+      shown = "";
+    },
     finish() {
-      expect(index).toBe(shots.length);
-      if (stills) return;
-      for (const [i, shot] of shots.entries()) {
-        encodeShot(dir, i, shot.frames, theme);
-      }
-      assemble(dir, film);
-      const out = join("dist", theme, id);
-      mkdirSync(out, { recursive: true });
-      for (const file of [
-        "video.mp4",
-        "captions.en.vtt",
-        "poster.png",
-        "timeline.json",
-      ])
-        copyFileSync(join(dir, file), join(out, file));
+      expect(take.length).toBe(shots.length);
+      writeFileSync(join(dir, "take.json"), JSON.stringify({ shots: take }));
     },
   };
 }
+export type Camera = ReturnType<typeof camera>;
+export type Lens = Parameters<Parameters<Camera["shot"]>[2]>[0];

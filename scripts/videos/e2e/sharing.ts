@@ -4,105 +4,162 @@ import {
   APP,
   artifactFrame,
 } from "../../../apps/dashboard/e2e/real/fixtures.ts";
-import { publish } from "./checklist.ts";
-import { palette } from "./picnic.ts";
+import * as bakery from "./bakery.ts";
+import { publish, total } from "./board.ts";
+import { views } from "./camera.ts";
 import { call, type Scene } from "./workspace.ts";
 
 export async function sharing(scene: Scene) {
-  const { page, agent, take } = scene;
+  const { page, agent, film } = scene;
+  film.card("intro");
+  await page.setViewportSize(views.split);
   const folder = await page.request.post(APP + R.folders, {
     headers: { "X-OA-Request": "1" },
-    data: { name: "Picnic plans" },
+    data: { name: "Opening day" },
   });
   await expect(folder).toBeOK();
   const { id: folderId } = await folder.json();
   const id = await publish(scene, { folderId });
   await call(agent, "publish_artifact", {
     folderId,
-    title: "Lunch menu",
-    format: "markdown",
-    content: "# Lunch for six\n\nSandwiches, fruit and lemonade.",
+    title: "Opening day plan",
+    format: "doc",
+    content: bakery.plan,
+  });
+  await call(agent, "publish_artifact", {
+    folderId,
+    title: "Spring menu",
+    format: "slides",
+    entry: "index.html",
+    files: bakery.deck.files,
   });
   const button = page.getByRole("button", { name: "Share", exact: true });
   const access = page.getByRole("combobox", { name: "General access" });
-  // OS select popups aren't visible in headless captures. Show three seeded
-  // local examples instead. Do not change access on the original checklist.
-  const open = async (example: string, first = false) => {
+  const manage = page.getByRole("button", { name: /^Manage access/ });
+  const show = async (example: string) => {
     await page.goto(`${APP}/a/${example}`);
-    await expect(artifactFrame(page).locator("output")).toContainText("packed");
-    if (first) await take("share", button);
-    await button.click();
-    await page.getByRole("button", { name: /^Manage access/ }).click();
+    await expect(total(page)).not.toHaveText("0");
   };
-  await open(id, true);
-  await expect(access).toHaveValue("private");
-  await take("restricted", access);
+  await show(id);
+  await film.shot("private", "split", async (s) => {
+    await s.show(page);
+    s.hold(0.6);
+    await s.click(button, () => expect(manage).toBeVisible());
+    await s.look({ on: manage, zoom: 1.35 });
+    s.hold(0.7);
+    await s.ring(page.getByText("Restricted", { exact: true }).last());
+  });
+  // Browser select menus do not appear in a headless capture. Show two seeded
+  // examples instead of changing who can open the first page.
   for (const visibility of ["team", "public"] as const) {
-    await open(await publish(scene, { visibility }));
+    await show(await publish(scene, { visibility }));
+    await button.click();
+    await manage.click();
     await expect(access).toHaveValue(visibility);
-    await take(visibility, access);
+    await film.shot(visibility, "split", async (s) => {
+      await s.show(page, { on: access, zoom: 1.4 });
+      s.hold(1);
+      await s.ring(access);
+    });
   }
-  await open(id);
-  const reviewer = "ellis@example.test";
-  await page.getByRole("textbox", { name: /^Email/ }).fill(reviewer);
-  await page.getByRole("combobox", { name: "Invite role" }).click();
-  await take("reviewer", page.getByRole("option", { name: "Commenter" }));
+  await show(id);
+  await button.click();
+  await manage.click();
+  const person = "ellis@example.test";
+  const invite = page.getByRole("textbox", { name: /^Email/ });
+  await film.shot("person", "split", async (s) => {
+    await s.show(page, { on: invite, zoom: 1.4 });
+    s.hold(0.4);
+    await s.click(invite);
+    await s.type(person, 4);
+    s.hold(0.2);
+    const role = page.getByRole("option", { name: "Commenter" });
+    await s.click(page.getByRole("combobox", { name: "Invite role" }), () =>
+      expect(role).toBeVisible(),
+    );
+    await s.point(role);
+  });
 
   await page.goto(`${APP}/f/${folderId}`);
   const menu = page.getByRole("button", { name: "Folder menu" });
-  await expect(page.getByRole("link", { name: "Lunch menu" })).toBeVisible();
-  await take("folder", menu);
-  await menu.click();
-  await page.getByRole("menuitem", { name: /Share/ }).click();
+  await expect(page.getByRole("link", { name: "Spring menu" })).toBeVisible();
+  await page.getByRole("button", { name: "List view" }).click();
+  const shareItem = page.getByRole("menuitem", { name: /Share/ });
+  await film.shot("folder", "split", async (s) => {
+    await s.show(page);
+    s.hold(0.8);
+    await s.look({ on: menu, zoom: 1.4 });
+    s.hold(0.6);
+    await s.click(menu, () => expect(shareItem).toBeVisible());
+    s.hold(0.2);
+    await s.point(shareItem, 0.5);
+  });
+  await shareItem.click();
   const dialog = page.getByRole("dialog");
   const email = dialog.getByLabel("Email address");
-  await email.fill(reviewer);
+  const share = dialog.getByRole("button", { name: "Share", exact: true });
+  await film.shot("inherit", "split", async (s) => {
+    await expect(email).toBeVisible();
+    await email.focus();
+    await s.show(page, { on: email, zoom: 1.45 });
+    s.hold(0.8);
+    await s.type(person, 4);
+    s.hold(0.4);
+    await s.point(share);
+  });
   await dialog.getByRole("combobox", { name: "Role" }).click();
   await page.getByRole("option", { name: "Commenter" }).click();
-  const share = dialog.getByRole("button", { name: "Share", exact: true });
-  await take("folder-share", share);
   await share.click();
-  await take(
-    "preview",
-    dialog.getByRole("button", { name: "Confirm share" }),
-    "hold",
-  );
+  const confirm = dialog.getByRole("button", { name: "Confirm share" });
+  await film.shot("preview", "split", async (s) => {
+    await expect(confirm).toBeVisible();
+    await s.show(page, { on: dialog, zoom: 1.4 });
+    s.hold(2.4);
+    await s.point(confirm);
+  });
 
   const agreement = await call(agent, "publish_artifact", {
-    title: "Picnic space agreement",
+    title: "Market stall agreement",
     format: "html",
     comments: true,
-    content: `<!doctype html><style>${palette}main{max-width:680px;margin:9vh auto} h1{font-size:48px}</style>
-      <main><small>River Park / West lawn</small><h1>Picnic space agreement</h1>
-      <p>Saturday from noon to two. Six guests will leave the lawn clear and return the borrowed tables.</p>
-      <hr><p>Organizer signature</p></main>`,
+    content: bakery.agreement,
   });
   const url = `${APP}/a/${agreement.id}`;
   await page.goto(url);
-  await take(
-    "version",
-    artifactFrame(page).getByText("Picnic space agreement"),
-  );
-  const request = await call(agent, "request_signatures", {
+  await film.shot("agreement", "split", async (s) => {
+    const line = artifactFrame(page).getByText("Stall holder signature");
+    await expect(line).toBeVisible();
+    await s.show(page);
+    s.hold(1.4);
+    await s.look({ on: line, zoom: 1.3 }, 100);
+  });
+  const signing = await call(agent, "request_signatures", {
     id: agreement.id,
     version: 1,
     parties: [
       { name: "Alex Lane", email: "alex@example.test", role: "signer" },
     ],
   });
-  await page.goto(`${url}?thread=${request.threadId}`);
-  await expect(
-    artifactFrame(page).getByText("Organizer signature"),
-  ).toBeVisible();
+  await page.goto(`${url}?thread=${signing.threadId}`);
   const card = page
     .locator("[data-ask]")
     .filter({ hasText: "Send signing invitations" });
-  await take(
-    "request",
-    card.getByText(/Send signing invitations for version 1/),
-    "hold",
-  );
-  await card.getByRole("button", { name: "More", exact: true }).click();
-  await take("signer", card.getByText(/alex@example.test/));
-  await take("hold", card.getByRole("button", { name: /Keep unsent/ }));
+  const more = card.getByRole("button", { name: "More", exact: true });
+  const signer = card.getByText(/alex@example.test/);
+  await film.shot("request", "split", async (s) => {
+    await expect(card).toBeVisible();
+    await s.show(page, { on: card, zoom: 1.45 });
+    s.hold(0.9);
+    if (await more.isVisible())
+      await s.click(more, () => expect(signer.first()).toBeVisible());
+    s.hold(0.7);
+    await s.ring(signer.first());
+  });
+  await film.shot("unsent", "split", async (s) => {
+    await s.show(page, { on: card, zoom: 1.6 });
+    s.hold(1);
+    await s.point(
+      card.locator("[data-option]").filter({ hasText: "Send invitations" }),
+    );
+  });
 }

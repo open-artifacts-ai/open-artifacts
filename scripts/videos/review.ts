@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { type FilmId, filmIds, films } from "./storyboards.ts";
 import { captions, timecode, timeline } from "./timeline.ts";
@@ -50,17 +51,17 @@ const labels: Record<FilmId, string> = {
   memory: "Memory",
   sharing: "Sharing",
 };
-const nav = filmIds.map(
-  (id, i) =>
-    `<button aria-controls="${id}" aria-pressed="${i === 0}">${labels[id]}</button>`,
-);
-
 const cuts = filmIds.map((id) => ({
   id,
   film: films[id],
   shots: timeline(films[id]),
   versions: available(id),
 }));
+
+const nav = cuts.map(
+  ({ id, versions: [theme] }, i) =>
+    `<button aria-controls="${id}" aria-pressed="${i === 0}">${theme ? `<img alt="" src="${theme}/${id}/poster.png">` : ""}<span>${labels[id]}</span></button>`,
+);
 
 function section(
   { id, film, shots, versions }: (typeof cuts)[number],
@@ -90,21 +91,44 @@ function section(
       <div>${escapeHtml(voice)}<small>${escapeHtml(direction)}</small></div>
     </li>`,
   );
+  const save = (name: string, type: string, text: string) =>
+    `<a download="${id}-${name}" href="data:${type};charset=utf-8,${encodeURIComponent(text)}">`;
+  const script = shots
+    .map(({ start, voice }) => `${timecode(start)}  ${voice}`)
+    .join("\n");
   return `<section id="${id}" ${i ? "hidden" : ""}>
     <div class="preview">
-      <p class="label">${i ? `Tutorial 0${i}` : "Launch film"} · ${timecode(shots.at(-1)?.end ?? 0)} · ${shots.length} shots</p>
+      <p class="label">${i ? `Tutorial ${i}` : "Launch film"} · ${timecode(shots.at(-1)?.end ?? 0)} · ${shots.length} shots</p>
       <h2>${escapeHtml(film.title)}</h2>
       ${player}
       <p class="dest">${film.destinations.map((d) => (d === "/" ? "Landing hero" : escapeHtml(d))).join(" &nbsp;·&nbsp; ")}</p>
     </div>
     <div class="script"><div class="tools"><strong>Narration</strong>
       <label><input type="checkbox" checked> Shot directions</label>
-    </div><ol>${rows.join("")}</ol></div>
+    </div><ol>${rows.join("")}</ol>
+    <p class="dest">Download ${save("script.txt", "text/plain", script)}the script</a> or ${save("captions.en.vtt", "text/vtt", captions(film))}the captions</a></p></div>
   </section>`;
 }
 
+const require = createRequire(
+  new URL("../../packages/ui/package.json", import.meta.url),
+);
+const fonts = [400, 500, 600].map((weight) => {
+  const file = require.resolve(
+    `@fontsource/geist/files/geist-latin-${weight}-normal.woff2`,
+  );
+  return `@font-face{font-family:Geist;font-weight:${weight};src:url(data:font/woff2;base64,${readFileSync(file, "base64")})}`;
+});
+// The page that links here, for a copy published among other pages.
+const parent = process.env.OA_VIDEO_PARENT;
 mkdirSync("dist", { recursive: true });
 const html = readFileSync(new URL("./review.html", import.meta.url), "utf8")
+  .replace("/* fonts */", () => fonts.join("\n  "))
+  .replace("<!-- parent -->", () =>
+    parent
+      ? `<p class="label"><a href="${escapeHtml(parent)}">← Overall status</a></p>`
+      : "",
+  )
   .replace("<!-- films -->", () => nav.join(""))
   .replace("<!-- cuts -->", () => cuts.map(section).join("\n"));
 writeFileSync("dist/index.html", html);
