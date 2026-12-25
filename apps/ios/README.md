@@ -4,8 +4,8 @@ Native SwiftUI iOS client for Open Artifacts.
 
 ## Structure
 
-- `Packages/OpenArtifactsCore/` — SwiftPM library with OAuth, API client, models
-- `App/` — SwiftUI app shell (requires Xcode)
+- `Packages/OpenArtifactsCore/`: SwiftPM library with OAuth, API client, models
+- `App/`: SwiftUI app shell (requires Xcode)
 
 ## Running Tests (no Xcode needed)
 

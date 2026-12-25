@@ -17,6 +17,10 @@ struct ArtifactWebView: UIViewRepresentable {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
 
+  static func interfaceStyle(for colorScheme: ColorScheme) -> UIUserInterfaceStyle {
+    colorScheme == .dark ? .dark : .light
+  }
+
   func makeCoordinator() -> Coordinator {
     Coordinator(workspaceOrigin: workspaceOrigin, dismiss: dismiss)
   }
@@ -38,7 +42,7 @@ struct ArtifactWebView: UIViewRepresentable {
     webView.backgroundColor = .clear
     webView.scrollView.backgroundColor = .clear
     webView.scrollView.contentInsetAdjustmentBehavior = .never
-    webView.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+    webView.overrideUserInterfaceStyle = Self.interfaceStyle(for: colorScheme)
     // Room for the floating dock over the end of the page.
     webView.additionalBottomInset = extraBottomInset
     webView.applyBottomInset()
@@ -48,7 +52,7 @@ struct ArtifactWebView: UIViewRepresentable {
   func updateUIView(_ webView: WKWebView, context: Context) {
     // Keep the existing WKWebView theme bridge synced with SwiftUI colorScheme
     // (propagates root .preferredColorScheme without overriding authored content).
-    let interfaceStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+    let interfaceStyle = Self.interfaceStyle(for: colorScheme)
     if webView.overrideUserInterfaceStyle != interfaceStyle {
       webView.overrideUserInterfaceStyle = interfaceStyle
     }
