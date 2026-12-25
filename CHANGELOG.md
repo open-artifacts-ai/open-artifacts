@@ -1,17 +1,5 @@
 # Changelog
 
-## [0.652.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.651.0...v0.652.0) (2026-12-25)
-
-
-### Features
-
-* **dashboard:** consolidate duplicate Roles tables on Agents &gt; Roles ([#5784](https://github.com/open-artifacts-ai/open-artifacts/issues/5784)) ([#5838](https://github.com/open-artifacts-ai/open-artifacts/issues/5838)) ([f7c1bf9](https://github.com/open-artifacts-ai/open-artifacts/commit/f7c1bf946d59438bb32744368578d056d109022c))
-
-
-### Bug Fixes
-
-* **mcp:** raise get_artifact slice limit to 5 MB with downloadUrl hint ([#5848](https://github.com/open-artifacts-ai/open-artifacts/issues/5848)) ([c1e17a8](https://github.com/open-artifacts-ai/open-artifacts/commit/c1e17a8756345bd1368caed9b3ae08f83bd96ef5))
-
 ## [0.651.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.2...v0.651.0) (2026-12-25)
 
 
