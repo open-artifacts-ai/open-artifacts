@@ -205,6 +205,18 @@ describe("agy split brain (#3520)", () => {
     expect(await hook(COPY)).toContain("Split-brain");
 
     os.alive.delete(OWNER);
+    // The copy's launch placeholder, as discovery would have listed it.
+    const placeholder = `agy-starting-${COPY}`;
+    h.daemon.agents.up({
+      ...(h.daemon.agents.byRef(REF) as NonNullable<
+        ReturnType<typeof h.daemon.agents.byRef>
+      >),
+      ref: placeholder,
+      pid: COPY,
+      busName: "agy-2",
+      proposedName: "agy-2",
+      starting: true,
+    });
     // Not swept yet, and the record still names the dead owner.
     expect(h.daemon.agents.byRef(REF)?.pid).toBe(OWNER);
     expect(await hook(COPY)).toBe("{}\n");
@@ -215,6 +227,7 @@ describe("agy split brain (#3520)", () => {
       procStart: "t5",
       live: true,
     });
+    expect(h.daemon.agents.byRef(placeholder)?.live).toBe(false);
     const copy = proxy(COPY);
     expect((await copy.call("publish_artifact", meta)).isError).toBeUndefined();
   });

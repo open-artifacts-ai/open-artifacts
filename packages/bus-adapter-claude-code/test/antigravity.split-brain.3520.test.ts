@@ -1,16 +1,15 @@
 // #3520: the oa_bus server of a second agy process on a held conversation says
-// split brain instead of speaking for it, and the read-only list the artifacts
-// proxy lets through stays the server's.
+// split brain instead of speaking for it.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ProcStartUnknownError } from "@oa/bus-ipc/process-start";
 import { describe, expect, it } from "vitest";
-import { READ_TOOLS } from "../../../apps/server/src/mcp/write-tools.ts";
 import {
   AGY_META_CONVERSATION,
-  AGY_READ_TOOLS,
+  agySplitBrain,
   antigravityServer,
   writeAgyConversation,
 } from "../src/antigravity.ts";
@@ -74,9 +73,20 @@ describe("agy split brain, oa_bus server (#3520)", () => {
     expect((await call(5555, false)).text).not.toContain("Split-brain");
   });
 
-  it("lets through exactly the server's read tools, plus shared memory's", () => {
-    expect([...AGY_READ_TOOLS].sort()).toEqual(
-      [...READ_TOOLS, "load_memory"].sort(),
+  it("keeps blocking while the owner's start time cannot be read, and skips bad pids", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ob-agsbu-"));
+    const row = (pid: number) => ({ ref: REF, pid, procStart: "t0" });
+    writeFileSync(
+      join(home, "antigravity-agents.json"),
+      JSON.stringify({ v: 1, agents: [row(0), row(-1), row(4242)] }),
+      { mode: 0o600 },
     );
+    const asked: number[] = [];
+    const split = await agySplitBrain(home, 5555, [REF], (pid) => {
+      asked.push(pid);
+      throw new ProcStartUnknownError(pid);
+    });
+    expect(split).toMatchObject({ caller: 5555, owner: 4242 });
+    expect(asked).toEqual([4242]);
   });
 });

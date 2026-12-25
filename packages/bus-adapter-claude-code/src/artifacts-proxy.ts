@@ -29,10 +29,10 @@ import {
   winBasename,
   winProcessInfoAsync,
 } from "@oa/bus-ipc";
+import { AGY_READ_TOOLS } from "./agy-read-tools.ts";
 import {
   AGY_META_CONVERSATION,
   AGY_META_ROOT_CONVERSATION,
-  AGY_READ_TOOLS,
   type AgyConversation,
   agyHello,
   agySplitBrain,
@@ -75,6 +75,7 @@ import {
   notASession,
   PS_TIMEOUT_MS,
   peerTokenFor,
+  procStartOf,
   readSessionFile,
   sessionHello,
   statStartTicks,
@@ -969,7 +970,7 @@ async function agySplitBrainRefusal(
     deps.home ?? busHome(),
     agy.pid,
     ids,
-    deps.procStart ?? procStartAsync,
+    deps.procStart ?? procStartOf,
   );
   return (
     split &&

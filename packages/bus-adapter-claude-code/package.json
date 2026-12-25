@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./main": "./src/main.ts",
+    "./agy-read-tools": "./src/agy-read-tools.ts",
     "./start": "./src/start.ts",
     "./codex": "./src/codex-main.ts",
     "./codex-proxy": "./src/codex-proxy-main.ts",

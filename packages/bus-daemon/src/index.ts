@@ -5590,6 +5590,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           agyMissedLock.delete(prev.ref);
           prev.pid = pid;
           prev.procStart = hello.attest.proc_start;
+          closeAgyStarting(prev);
         }
         if (prev?.live) {
           if (

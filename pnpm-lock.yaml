@@ -443,6 +443,9 @@ importers:
       '@oa/auth-core':
         specifier: workspace:*
         version: link:../../packages/auth-core
+      '@oa/bus-adapter-claude-code':
+        specifier: workspace:*
+        version: link:../../packages/bus-adapter-claude-code
       '@oa/bus-protocol':
         specifier: workspace:*
         version: link:../../packages/bus-protocol

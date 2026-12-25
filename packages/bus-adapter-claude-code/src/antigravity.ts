@@ -26,6 +26,7 @@ import {
   systemTool,
   winProcessInfo,
 } from "@oa/bus-ipc";
+import { ProcStartUnknownError } from "@oa/bus-ipc/process-start";
 import { procStartOf } from "./session.ts";
 import {
   AGY_META_CONVERSATION,
@@ -220,11 +221,17 @@ export async function agySplitBrain(
       const row = (raw ?? {}) as Record<string, unknown>;
       if (row.ref !== id || typeof id !== "string") continue;
       const { pid } = row;
-      if (typeof pid !== "number" || !Number.isInteger(pid) || pid === caller)
+      if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0)
         continue;
-      const start = await procStart(pid);
-      if (start !== null && start === row.procStart)
-        return { caller, owner: pid, conversationId: id };
+      if (pid === caller) continue;
+      let gone = false;
+      try {
+        gone = (await procStart(pid)) !== row.procStart;
+      } catch (e) {
+        // As in the daemon: a start time `ps` could not give is not "gone".
+        if (!(e instanceof ProcStartUnknownError)) throw e;
+      }
+      if (!gone) return { caller, owner: pid, conversationId: id };
     }
   }
   return undefined;
@@ -233,42 +240,6 @@ export async function agySplitBrain(
 /** What the copy is told. Fixed text of ours, two pids and a checked id. */
 export const agySplitBrainText = (s: AgySplitBrain, tool?: string) =>
   `Split-brain protection: agy process ${s.caller} (this one) opened conversation ${s.conversationId}, which agy process ${s.owner} already holds and is still running. ${tool === undefined ? "Writes from this process are blocked." : `${tool} was not run.`} Do not retry or work around it: stop, and tell your user to close one of the two agy processes. Once ${s.owner} exits, this one takes over on its next turn.`;
-
-/**
- * The read tools of `/mcp` and `/memory/mcp` a split-brain copy may still
- * call. Anything else is taken for a write. A test pins it to the server's.
- */
-export const AGY_READ_TOOLS: ReadonlySet<string> = new Set([
-  "get_artifact",
-  "design_inspect",
-  "download_pdf",
-  "signing_status",
-  "get_folder",
-  "suggest_folder",
-  "list_artifacts",
-  "search_artifacts",
-  "list_versions",
-  "artifact_data_get",
-  "artifact_data_list",
-  "artifact_data_query",
-  "list_comments",
-  "list_user_decisions",
-  "get_comment_picture",
-  "list_spaces",
-  "github_get_pr",
-  "github_get_checks",
-  "github_list_releases",
-  "github_get_file",
-  "github_get_diff",
-  "memory_search",
-  "memory_read",
-  "load_memory",
-  "stream_health",
-  "inspect_instance_config",
-  "get_backlinks",
-  "list_entities",
-  "get_entity_timeline",
-]);
 
 /** `<bus home>/antigravity/<agy pid>.json`: written by the hook, read by the MCP server. */
 export const agyStateDir = (busHome: string) => join(busHome, "antigravity");
