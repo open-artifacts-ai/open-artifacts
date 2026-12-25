@@ -1707,9 +1707,28 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         screen.getByRole("menuitem", { name: "Move to trash" }),
       ).toBeInTheDocument();
 
-      // Sealed subfolder omits overflow button.
+      // Sealed subfolder renders with no management actions (Rename/Move/Merge/Share/Trash).
+      const sealedMenuBtn = within(list).getByRole("button", {
+        name: "Actions for Memory",
+      });
+      fireEvent.click(sealedMenuBtn);
       expect(
-        within(list).queryByRole("button", { name: "Actions for Memory" }),
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: "Rename…" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: "Move…" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: "Merge into…" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: "Share…" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitem", { name: "Move to trash" }),
       ).not.toBeInTheDocument();
     });
 

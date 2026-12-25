@@ -93,7 +93,7 @@ describe("Inbox navigation & routing (#3017)", () => {
     await screen.findByRole("link", { name: /Inbox/ });
     const primary = screen.getByRole("navigation", { name: "Primary" });
     const links = within(primary).getAllByRole("link");
-    expect(links).toHaveLength(3);
+    expect(links).toHaveLength(4);
     expect(links[0]).toHaveAttribute("href", "/");
     expect(links[0]).toHaveTextContent("Library");
     expect(links[1]).toHaveAttribute("href", "/inbox");
@@ -102,6 +102,8 @@ describe("Inbox navigation & routing (#3017)", () => {
     // #4358: Decisions folded into Inbox (no dedicated rail link).
     expect(links[2]).toHaveAttribute("href", "/agents");
     expect(links[2]).toHaveTextContent("Agents");
+    expect(links[3]).toHaveAttribute("href", "/memory");
+    expect(links[3]).toHaveTextContent("Memory");
     expect(
       within(primary).queryByRole("link", { name: /Decisions/ }),
     ).toBeNull();
