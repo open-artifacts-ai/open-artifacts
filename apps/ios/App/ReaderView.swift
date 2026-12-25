@@ -125,6 +125,22 @@ enum ReaderThreadFilter: String, CaseIterable, Hashable, Sendable, Identifiable 
     }
     return cards.last
   }
+
+  /// Context-aware empty state copy for the `All` comments tab: uses "in the memo"
+  /// only when the artifact title names a memo, and "on this page" everywhere else.
+  static func emptyCommentPrompt(title: String, pageNoun: String?, canWriteComments: Bool) -> String {
+    guard canWriteComments else { return "No comments on this page yet." }
+    let isMemo: Bool
+    if let pageNoun {
+      isMemo = pageNoun == "memo"
+    } else {
+      let words = title.lowercased().split { !$0.isLetter && !$0.isNumber }
+      isMemo = words.contains("memo")
+    }
+    return isMemo
+      ? "Add a comment or highlight a passage in the memo."
+      : "Add a comment or highlight a passage on this page."
+  }
 }
 
 /// High-contrast gold surface & dark ink (`#281C04` on `#EAB308`, >8:1 contrast)

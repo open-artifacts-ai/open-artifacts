@@ -155,6 +155,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "settings.directory": false,
       "agents.hosted_ai": false,
       "ai.connectors": false,
+      "ai.local_stdio_connectors": false,
       "ai.ask_resume": false,
       "ai.workspace_reads": false,
       "ai.guarded_authoring": false,
@@ -168,6 +169,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
+      "asks.human_create": false,
     });
   });
 });
@@ -754,6 +756,7 @@ describe("GET /api/v1/me flags payload", () => {
       "settings.directory": false,
       "agents.hosted_ai": false,
       "ai.connectors": false,
+      "ai.local_stdio_connectors": false,
       "ai.ask_resume": false,
       "ai.workspace_reads": false,
       "ai.guarded_authoring": false,
@@ -767,6 +770,7 @@ describe("GET /api/v1/me flags payload", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
+      "asks.human_create": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.659.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.658.0...v0.659.0) (2026-12-25)
+
+
+### Features
+
+* **connectors:** local stdio MCP Desktop helper relay behind ai.local_stdio_connectors ([#5900](https://github.com/open-artifacts-ai/open-artifacts/issues/5900)) ([bca18a7](https://github.com/open-artifacts-ai/open-artifacts/commit/bca18a7bc8bdf1c4d02ae46f9ec7679559904d2c))
+
+## [0.658.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.657.0...v0.658.0) (2026-12-25)
+
+
+### Features
+
+* **comments:** REST API & authz for human asks behind asks.human_create (Slice 1, Refs [#2666](https://github.com/open-artifacts-ai/open-artifacts/issues/2666)) ([#5892](https://github.com/open-artifacts-ai/open-artifacts/issues/5892)) ([64f151c](https://github.com/open-artifacts-ai/open-artifacts/commit/64f151cce8f77a1a47d8f29d11c3b20098d7b373))
+* **desktop-rune:** Phase 1 native Rune shell alongside Electron ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5891](https://github.com/open-artifacts-ai/open-artifacts/issues/5891)) ([828aa59](https://github.com/open-artifacts-ai/open-artifacts/commit/828aa59aa3109f37508e5fc6d5aa094ca50d584c))
+* **desktop:** add Desktop Settings Appearance picker, sync & finish [#4657](https://github.com/open-artifacts-ai/open-artifacts/issues/4657)/[#4778](https://github.com/open-artifacts-ai/open-artifacts/issues/4778)/[#5310](https://github.com/open-artifacts-ai/open-artifacts/issues/5310) parity ([#5888](https://github.com/open-artifacts-ai/open-artifacts/issues/5888)) ([8f8ab70](https://github.com/open-artifacts-ai/open-artifacts/commit/8f8ab7033f8eb0a8b7e77290bfc88c873494854a))
+* **ios:** close final iPhone v2 and Theme Picker parity gaps ([#5885](https://github.com/open-artifacts-ai/open-artifacts/issues/5885)) ([e806c17](https://github.com/open-artifacts-ai/open-artifacts/commit/e806c17df06df5928030a62167ce96164f75119c))
+
+
+### Bug Fixes
+
+* **ai:** require settings confirmation for page text in comment anchors ([#5897](https://github.com/open-artifacts-ai/open-artifacts/issues/5897)) ([737481f](https://github.com/open-artifacts-ai/open-artifacts/commit/737481f5a22dc56d093b2e84bd576958adbf8ac5))
+
+## [0.657.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.656.0...v0.657.0) (2026-12-25)
+
+
+### Features
+
+* **landing:** fix video capture after docs migration and add R2 /videos/* delivery ([#4943](https://github.com/open-artifacts-ai/open-artifacts/issues/4943)) ([#5893](https://github.com/open-artifacts-ai/open-artifacts/issues/5893)) ([cb06bba](https://github.com/open-artifacts-ai/open-artifacts/commit/cb06bbaff9b05b32ccbee2e7aff52cb985316388))
+
+
+### Bug Fixes
+
+* **landing:** show Download in nav/footer and quiet Download Desktop on phones and Linux ([#5886](https://github.com/open-artifacts-ai/open-artifacts/issues/5886)) ([900b099](https://github.com/open-artifacts-ai/open-artifacts/commit/900b099fa091241271f48961e159578ccc0a7841))
+* **viewer:** use warning-border token on open Ask cards in flat right shelf ([#4780](https://github.com/open-artifacts-ai/open-artifacts/issues/4780)) ([#5894](https://github.com/open-artifacts-ai/open-artifacts/issues/5894)) ([207b81d](https://github.com/open-artifacts-ai/open-artifacts/commit/207b81d36cb150c0c47eb92d3770261348fe8092))
+
 ## [0.656.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.655.0...v0.656.0) (2026-12-25)
 
 

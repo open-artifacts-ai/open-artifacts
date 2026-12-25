@@ -378,6 +378,25 @@ final class ReaderThreadFilterTests: XCTestCase {
     XCTAssertNil(session.uncertainInlineAskId)
     XCTAssertNil(model.actionError)
   }
+
+  func testEmptyCommentPromptUsesPageNounAccurately() {
+    XCTAssertEqual(
+      ReaderThreadFilter.emptyCommentPrompt(title: "Q4 Board Memo", pageNoun: nil, canWriteComments: true),
+      "Add a comment or highlight a passage in the memo."
+    )
+    XCTAssertEqual(
+      ReaderThreadFilter.emptyCommentPrompt(title: "QBR Slides", pageNoun: nil, canWriteComments: true),
+      "Add a comment or highlight a passage on this page."
+    )
+    XCTAssertEqual(
+      ReaderThreadFilter.emptyCommentPrompt(title: "Q4 Board Memo", pageNoun: "page", canWriteComments: true),
+      "Add a comment or highlight a passage on this page."
+    )
+    XCTAssertEqual(
+      ReaderThreadFilter.emptyCommentPrompt(title: "Q4 Board Memo", pageNoun: "memo", canWriteComments: false),
+      "No comments on this page yet."
+    )
+  }
 }
 
 private actor CancellationCheckingDataSource: StudioDataSource {

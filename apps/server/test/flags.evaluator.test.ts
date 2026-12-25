@@ -103,6 +103,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "settings.directory": false,
       "agents.hosted_ai": false,
       "ai.connectors": false,
+      "ai.local_stdio_connectors": false,
       "ai.ask_resume": false,
       "ai.workspace_reads": false,
       "ai.guarded_authoring": false,
@@ -116,6 +117,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
+      "asks.human_create": false,
     });
   });
 

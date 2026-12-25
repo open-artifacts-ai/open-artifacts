@@ -4605,6 +4605,9 @@ a.sr:focus-visible {
 .hero-top .nav a {
   font-weight: 500;
 }
+.hero-top .nav a[aria-current] {
+  background: #ffffff24;
+}
 .bar .nav {
   gap: 0;
 }
@@ -4660,10 +4663,6 @@ a.sr:focus-visible {
 }
 .ds-closer .cta {
   justify-content: flex-end;
-}
-.ds-closer .cta a[hidden] + a {
-  background: #fff;
-  color: #14161a;
 }
 .ds-closer .cta .btn {
   justify-content: center;

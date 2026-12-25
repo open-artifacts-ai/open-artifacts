@@ -2,6 +2,7 @@ import {
   AGENT_ACTIONS_FLAG,
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_LOCAL_STDIO_CONNECTORS_FLAG,
   AI_MEMBER_CREDITS_FLAG,
   AI_TOOL_SEARCH_FLAG,
   AI_WORKSPACE_READS_FLAG,
@@ -620,6 +621,19 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "DELETE /api/v1/ai/connectors/handoffs/:token": {
     org: "mcp.connect",
     runtimeFlag: [MCP_INSTANCE_CONFIG_FLAG, AI_CONNECTORS_FLAG],
+  },
+  // #5309: local stdio MCP connectors relayed through the authenticated Desktop/bus helper.
+  "GET /api/v1/ai/connectors/local": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_CONNECTORS_FLAG, AI_LOCAL_STDIO_CONNECTORS_FLAG],
+  },
+  "GET /api/v1/ai/connectors/local/:id/tools": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_CONNECTORS_FLAG, AI_LOCAL_STDIO_CONNECTORS_FLAG],
+  },
+  "POST /api/v1/ai/connectors/local/:id/call": {
+    org: "mcp.connect",
+    runtimeFlag: [AI_CONNECTORS_FLAG, AI_LOCAL_STDIO_CONNECTORS_FLAG],
   },
   // #5211: Hosted built-in agent "Draft with AI" (fail-closed 404 when agents.hosted_ai is off).
   "POST /api/v1/ai/draft": {
@@ -1325,6 +1339,9 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/ai/connectors/handoffs/:token",
   "POST /api/v1/ai/connectors/handoffs/:token/complete",
   "DELETE /api/v1/ai/connectors/handoffs/:token",
+  "GET /api/v1/ai/connectors/local",
+  "GET /api/v1/ai/connectors/local/:id/tools",
+  "POST /api/v1/ai/connectors/local/:id/call",
   "GET /api/v1/memory/proposals",
   "PATCH /api/v1/memory/proposals/:id",
   "POST /api/v1/memory/proposals/review",

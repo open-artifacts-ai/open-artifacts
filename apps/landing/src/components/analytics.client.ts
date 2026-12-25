@@ -24,6 +24,7 @@ export function observe(allowed: () => boolean) {
         "nav",
         "pricing",
       ],
+      ['.nav a[href="/download/"]', "nav", "download_desktop"],
       [
         '.nav a[href^="https://docs.open-artifacts.com"], .nav-home a[href^="https://docs.open-artifacts.com"]',
         "nav",
@@ -39,6 +40,7 @@ export function observe(allowed: () => boolean) {
       ["#get [data-signup], .x-close .btns .p", "closer", "get_started"],
       ['footer a[href^="https://docs.open-artifacts.com"]', "footer", "docs"],
       ['footer a[href="/pricing"]', "footer", "pricing"],
+      ['footer a[href="/download/"]', "footer", "download_desktop"],
     ] as const) {
       for (const link of document.querySelectorAll(selector)) {
         link.addEventListener("click", () =>

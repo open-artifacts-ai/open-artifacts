@@ -174,3 +174,85 @@ export const ConnectorPromptSchema = z.object({
 });
 export type ConnectorTrace = z.infer<typeof ConnectorTraceSchema>;
 export type ConnectorPrompt = z.infer<typeof ConnectorPromptSchema>;
+
+// --- Local stdio MCP connectors via Desktop helper relay (#5309) ---
+
+export const LocalStdioConnectorStatusSchema = z.enum([
+  "ready",
+  "disabled",
+  "error",
+]);
+export type LocalStdioConnectorStatus = z.infer<
+  typeof LocalStdioConnectorStatusSchema
+>;
+
+/**
+ * Redacted summary of a user-configured local stdio MCP connector advertised
+ * from an online authenticated machine. Never carries local executable paths,
+ * args, working directories, or environment variables.
+ */
+export const LocalStdioConnectorSummarySchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/),
+  name: z.string().min(1).max(80),
+  writePolicy: ConnectorWritePolicySchema,
+  status: LocalStdioConnectorStatusSchema,
+  machineId: z.string().min(1).max(64),
+  machineLabel: z.string().min(1).max(128),
+});
+export type LocalStdioConnectorSummary = z.infer<
+  typeof LocalStdioConnectorSummarySchema
+>;
+
+export const LocalStdioConnectorsListResponseSchema = z.object({
+  connectors: z.array(LocalStdioConnectorSummarySchema),
+  machinesOnline: z.number().int().nonnegative(),
+});
+export type LocalStdioConnectorsListResponse = z.infer<
+  typeof LocalStdioConnectorsListResponseSchema
+>;
+
+export const LocalStdioConnectorToolSchema = z.object({
+  name: z.string().regex(/^[-a-zA-Z0-9_.]{1,128}$/),
+  description: z.string().max(512).optional(),
+  access: z.enum(["read", "write"]),
+  inputSchema: z.record(z.string(), z.unknown()),
+});
+export type LocalStdioConnectorTool = z.infer<
+  typeof LocalStdioConnectorToolSchema
+>;
+
+export const LocalStdioConnectorToolsResponseSchema = z.object({
+  connectorId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  machineId: z.string().min(1).max(64),
+  tools: z.array(LocalStdioConnectorToolSchema),
+});
+export type LocalStdioConnectorToolsResponse = z.infer<
+  typeof LocalStdioConnectorToolsResponseSchema
+>;
+
+export const LocalStdioToolCallInputSchema = z.strictObject({
+  machineId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .optional(),
+  tool: z.string().regex(/^[-a-zA-Z0-9_.]{1,128}$/),
+  args: z.record(z.string(), z.unknown()).default({}),
+  timeoutMs: z.number().int().min(1000).max(60000).optional(),
+});
+export type LocalStdioToolCallInput = z.infer<
+  typeof LocalStdioToolCallInputSchema
+>;
+
+export const LocalStdioToolCallResponseSchema = z.object({
+  ok: z.boolean(),
+  connectorId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  machineId: z.string().min(1).max(64),
+  tool: z.string(),
+  access: z.enum(["read", "write"]),
+  output: z.unknown().optional(),
+  error: z.string().optional(),
+});
+export type LocalStdioToolCallResponse = z.infer<
+  typeof LocalStdioToolCallResponseSchema
+>;
