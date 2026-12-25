@@ -136,6 +136,7 @@ export const SHAPE = {
   signature_events: 5_000,
   signing_public_keys: 5,
   support_access_grants: 20, // cloud #1132: customer-consented support access grants
+  api_error_counts: 200, // cloud #1132: hourly error-code buckets (14-day retention)
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -2481,6 +2482,26 @@ export const RULES: Record<string, Rule> = {
         handoff_consumed_at: null,
         operator_id: i % 3 === 0 ? "op@example.com" : null,
         reason: i % 3 === 0 ? "Support check" : null,
+      };
+    },
+  },
+  api_error_counts: {
+    rows: (c) => c.count("api_error_counts"),
+    row(i, c) {
+      const codes = [
+        "bad_request",
+        "unauthorized",
+        "not_found",
+        "rate_limited",
+        "internal",
+      ] as const;
+      const baseHour = Math.floor((START + SPAN) / 3_600_000) - 336;
+      const bucketHour = baseHour + Math.floor(i / codes.length);
+      return {
+        bucket_hour: bucketHour,
+        error_code: codes[i % codes.length] ?? "internal",
+        count: 1 + c.int(25),
+        last_seen_at: bucketHour * 3_600_000 + c.int(3_600_000),
       };
     },
   },

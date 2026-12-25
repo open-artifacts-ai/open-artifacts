@@ -8,7 +8,7 @@ import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
 import migrations from "../../src/multitenant/migrations.gen.json";
 import { tenant } from "./fixture.js";
 
-const target = "0142_backfill_legacy_ask_effects.sql";
+const target = "0142_telemetry_errors.sql";
 const bindings = env as unknown as SharedEnv & {
   DEDICATED: D1Database;
   TEST_MIGRATIONS: D1Migration[];
@@ -30,7 +30,7 @@ async function previousInstall(hosted: boolean) {
         ),
     };
   }
-  const config = tenant("i4730upgrade");
+  const config = tenant("i1132err0142");
   const db = bindings.WORKSPACE_DB.getByName(config.installId);
   await runInDurableObject(db, async (_, { storage }) => {
     await storage.deleteAll();
@@ -52,55 +52,33 @@ async function previousInstall(hosted: boolean) {
 }
 
 it.each([false, true])(
-  "backfills legacy folder_move_confirms and memory_always_on_proposals into ask_effects on upgrade (hosted=%s)",
+  "adds api_error_counts cleanly on upgrade (hosted=%s)",
   async (hosted) => {
     const { e, upgrade } = await previousInstall(hosted);
     const db = e.DB;
-    await db
-      .prepare(
-        "insert into users(id,email,name,role,created_at) values('u4730','u4730@example.org','User','member',1)",
-      )
-      .run();
-    await db
-      .prepare(
-        "insert into artifacts(id,owner_id,space_id,title,format,visibility,created_at,updated_at) values('a4730','u4730','u4730','Page','html','private',1,1)",
-      )
-      .run();
-    await db
-      .prepare(
-        `insert into folder_move_confirms
-          (id,comment_id,ask_artifact_id,thread_id,actor_id,action,item_id,confirm_token,preview_body,preview_question,created_at,expires_at)
-         values('f4730','cf4730','a4730','tf4730','u4730','artifact.move_folder','a4730','tok','body','Move?',10,20)`,
-      )
-      .run();
-    await db
-      .prepare(
-        `insert into memory_always_on_proposals
-          (id,user_id,artifact_id,version,title,ask_artifact_id,thread_id,comment_id,created_at)
-         values('m4730','u4730','a4730',1,'Rule','a4730','tm4730','cm4730',11)`,
-      )
-      .run();
 
     await upgrade();
 
-    const migrated = await db
+    const upsert =
+      "INSERT INTO api_error_counts (bucket_hour, error_code, count, last_seen_at) VALUES (?1, ?2, 1, ?3) ON CONFLICT(bucket_hour, error_code) DO UPDATE SET count = count + 1, last_seen_at = max(api_error_counts.last_seen_at, excluded.last_seen_at)";
+    await db
+      .prepare(upsert)
+      .bind(490000, "validation_error", 1_764_000_100_000)
+      .run();
+    await db
+      .prepare(upsert)
+      .bind(490000, "validation_error", 1_764_000_250_000)
+      .run();
+    const row = await db
       .prepare(
-        "select id, ask_ref, kind, status from ask_effects where id in ('f4730', 'm4730') order by id",
+        "select bucket_hour, error_code, count, last_seen_at from api_error_counts where bucket_hour = 490000 and error_code = 'validation_error'",
       )
-      .all();
-    expect(migrated.results).toEqual([
-      {
-        id: "f4730",
-        ask_ref: "artifact:a4730:tf4730:cf4730",
-        kind: "folder_move",
-        status: "pending",
-      },
-      {
-        id: "m4730",
-        ask_ref: "artifact:a4730:tm4730:cm4730",
-        kind: "memory_always_on",
-        status: "pending",
-      },
-    ]);
+      .first();
+    expect(row).toEqual({
+      bucket_hour: 490000,
+      error_code: "validation_error",
+      count: 2,
+      last_seen_at: 1_764_000_250_000,
+    });
   },
 );

@@ -3000,3 +3000,18 @@ export const supportAccessGrants = sqliteTable(
     ),
   ],
 );
+
+/** open-artifacts-cloud#1132: hourly allowlisted API error-code counters for hosted platform telemetry (14-day retention). */
+export const apiErrorCounts = sqliteTable(
+  "api_error_counts",
+  {
+    bucketHour: integer("bucket_hour").notNull(),
+    errorCode: text("error_code").notNull(),
+    count: integer("count").notNull().default(0),
+    lastSeenAt: integer("last_seen_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.bucketHour, t.errorCode] }),
+    check("api_error_counts_count_check", sql`${t.count} >= 0`),
+  ],
+);
