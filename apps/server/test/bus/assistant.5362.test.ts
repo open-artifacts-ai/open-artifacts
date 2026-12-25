@@ -195,6 +195,23 @@ it("reads only the pinned member's address and scoped roster through the shared 
     prompt: "Who can I reach?",
     skipRateLimit: true,
   });
+  const input = model.mock.calls[0][1];
+  expect(input.messages[0].content).toContain(
+    "Distinguish attached tools from tools discovered through search_tools",
+  );
+  const definitions = input.tools.map(
+    (tool: { function: { name: string; description: string } }) =>
+      tool.function,
+  );
+  expect(definitions).toContainEqual(
+    expect.objectContaining({
+      name: "send_message",
+      description: expect.stringContaining("requested in the current turn"),
+    }),
+  );
+  expect(definitions).not.toContainEqual(
+    expect.objectContaining({ name: "self" }),
+  );
   const results = model.mock.calls[1][1].messages
     .filter((m: { role: string }) => m.role === "tool")
     .map((m: { content: string }) => JSON.parse(m.content));

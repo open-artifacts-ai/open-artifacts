@@ -350,7 +350,7 @@ export function hostedAiToolDefinitions(
       function: {
         name: "send_message",
         description:
-          "Coordinate work with a listed peer on the user's behalf. Use to_namespace for duplicate names. Never send acknowledgments, secrets or approvals.",
+          "Message a listed peer only for outreach requested in the current turn. A question about tools does not request outreach. Use to_namespace for duplicate names. Never send acknowledgments, secrets or approvals.",
         parameters: sendParameters(replace),
       },
     },
