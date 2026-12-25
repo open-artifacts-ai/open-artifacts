@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.647.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.4...v0.647.0) (2026-12-25)
+
+
+### Features
+
+* **capture:** Email-to-Artifact Slice 2 Settings UI behind capture.email ([#5725](https://github.com/open-artifacts-ai/open-artifacts/issues/5725)) ([#5813](https://github.com/open-artifacts-ai/open-artifacts/issues/5813)) ([9900fab](https://github.com/open-artifacts-ai/open-artifacts/commit/9900fabdde22704c26221578de3d8d6e45a732fb))
+
 ## [0.646.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.3...v0.646.4) (2026-12-25)
 
 
