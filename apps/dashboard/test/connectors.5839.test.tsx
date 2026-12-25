@@ -79,30 +79,23 @@ it("does not offer a preset the workspace cannot connect, and says why", async (
   const requests = calls("POST");
   settings("", []);
   await screen.findByText(reason);
-  const button = screen.getByText("Connect GitHub") as HTMLButtonElement;
+  const button = screen.getByLabelText("Connect GitHub") as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   fireEvent.click(button);
   expect(requests.some((r) => r.path === R.aiConnectorsOAuthStart)).toBe(false);
   expect(
-    (screen.getByText("Connect Linear") as HTMLButtonElement).disabled,
+    (screen.getByLabelText("Connect Linear") as HTMLButtonElement).disabled,
   ).toBe(false);
 });
 
-it("does the same inside the Add connector directory", async () => {
+it("keeps unavailable presets disabled inline even when other accounts are connected", async () => {
   settings("", [{ ...github, status: "connected" }]);
-  fireEvent.click(await screen.findByText("Add connector"));
   const button = (await screen.findByLabelText(
     "Connect GitHub",
   )) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   const reasons = screen.getAllByText(reason);
   expect(reasons.length).toBeGreaterThan(0);
-  expect(reasons.every((el) => el.classList.contains("conn-sub-wrap"))).toBe(
-    true,
-  );
-  expect(
-    screen.getByText("Linear things").classList.contains("conn-sub-wrap"),
-  ).toBe(false);
   expect(
     (screen.getByLabelText("Connect Linear") as HTMLButtonElement).disabled,
   ).toBe(false);

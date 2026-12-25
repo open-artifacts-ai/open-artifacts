@@ -1,6 +1,8 @@
 # MCP Connectors: GitHub and Slack OAuth Setup
 
-Linear, Notion, Sentry, and Figma support OAuth 2.1 Dynamic Client Registration (DCR) and work without extra OAuth app setup.
+Linear, Notion, and Sentry support OAuth 2.1 Dynamic Client Registration (DCR) and work without extra OAuth app setup.
+
+Figma (`https://mcp.figma.com/mcp`) currently refuses dynamic client registration with HTTP 403 for unallowlisted client names, so it is marked unavailable in the catalog until Figma permits Open Artifacts or supports pre-registered OAuth.
 
 GitHub (`https://api.githubcopilot.com/mcp/`) and Slack (`https://mcp.slack.com/mcp`) require pre-registered OAuth apps with fixed redirect URIs.
 
@@ -20,6 +22,13 @@ Configure the optional environment variables/secrets on your server Worker:
 If these variables are not set, `GET /api/v1/ai/connectors` marks the preset as `available: false` with an actionable `unavailableReason`, and starting OAuth returns `connector_oauth_unavailable` instead of failing during DCR. On a brokered install the same holds when the broker holds no app for the preset: the install asks the broker (`POST /connectors/<preset>/status`, cached for 30 seconds) and shows the preset as unavailable, so no connector row is created and no sign-in loop starts. A connector whose first authorization fails is removed rather than left as `Needs reconnect`; one that connected once is kept.
 
 `client_secret` is never stored in Durable Object SQLite storage; it is read from the Worker environment at runtime.
+
+## Token Encryption, Key Rotation, and Revocation
+
+Connector bearer tokens, API key headers, and OAuth access/refresh tokens are encrypted at rest (A256GCM) in `AssistantAgent` Durable Object storage using HKDF-derived per-connector keys.
+
+- Set the optional `CONNECTOR_ENCRYPTION_KEY` secret to decouple connector secret sealing from `SESSION_SECRET` rotation. When unset, sealing falls back to `SESSION_SECRET`. During key rotation, set `CONNECTOR_ENCRYPTION_KEY_PREVIOUS` so existing connectors continue decrypting seamlessly.
+- Disconnecting an OAuth connector always clears all local Durable Object storage for that connector and sends a best-effort RFC 7009 token revocation request when the authorization server advertises a `revocation_endpoint`. For providers without an advertised revocation endpoint (such as GitHub or Slack), you can also revoke app access in the provider's account settings.
 
 ## Hosted Multi-Tenant Broker Mode
 

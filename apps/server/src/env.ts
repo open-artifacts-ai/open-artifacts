@@ -399,6 +399,15 @@ export interface Env {
   GOOGLE_DIRECTORY_CLIENT_ID?: string;
   GOOGLE_DIRECTORY_CLIENT_SECRET?: string;
   /**
+   * Dedicated sealing key for connector credentials and OAuth tokens stored in
+   * AssistantAgent DO storage (#5846). Decouples connector secrets from
+   * SESSION_SECRET rotation; when unset, falls back to SESSION_SECRET so
+   * existing installs keep working without migration.
+   */
+  CONNECTOR_ENCRYPTION_KEY?: string;
+  /** Previous connector sealing key during a key rotation; opened on read. */
+  CONNECTOR_ENCRYPTION_KEY_PREVIOUS?: string;
+  /**
    * Self-host direct mode only: static OAuth app credentials for non-DCR MCP
    * connector presets (#5474). HOSTED=1 never reads these and uses the auth
    * broker relay instead.

@@ -77,14 +77,19 @@ async function ask(
 }
 
 /**
- * Why a static-OAuth preset can't be connected right now, or null when it can
- * (or when that can't be told). Checks this install's own configuration and,
- * for a brokered install, the relay.
+ * Why a preset can't be connected right now, or null when it can (or when that
+ * can't be told). Checks static catalog availability, this install's own
+ * configuration, and for a brokered install, the relay.
  */
 export async function presetUnavailableReason(
   env: Env,
   presetId: string | null | undefined,
 ): Promise<string | null> {
+  if (!presetId) return null;
+  const item = catalogFor(env).find((p) => p.presetId === presetId);
+  if (item?.available === false) {
+    return item.unavailableReason ?? `${item.name} isn't available right now.`;
+  }
   if (!isStaticOAuthConnectorPreset(presetId)) return null;
   const cfg = connectorOAuthConfig(env, presetId);
   if (cfg.kind === "unavailable") return cfg.reason;
@@ -94,11 +99,17 @@ export async function presetUnavailableReason(
     : null;
 }
 
-/** Every static preset this install can't connect right now, by preset id. */
+/** Every preset this install can't connect right now (static or catalog-blocked), by preset id. */
 export async function unavailablePresets(
   env: Env,
-): Promise<Partial<Record<StaticOAuthConnectorPreset, string>>> {
-  const out: Partial<Record<StaticOAuthConnectorPreset, string>> = {};
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const item of catalogFor(env)) {
+    if (item.available === false) {
+      out[item.presetId] =
+        item.unavailableReason ?? `${item.name} isn't available right now.`;
+    }
+  }
   await Promise.all(
     STATIC_OAUTH_CONNECTOR_PRESETS.map(async (preset) => {
       const reason = await presetUnavailableReason(env, preset);
@@ -114,9 +125,7 @@ export async function catalogWithAvailability(
 ): Promise<ConnectorCatalogItem[]> {
   const unavailable = await unavailablePresets(env);
   return catalogFor(env).map((item) => {
-    const reason = isStaticOAuthConnectorPreset(item.presetId)
-      ? unavailable[item.presetId]
-      : undefined;
+    const reason = unavailable[item.presetId];
     if (!reason) return item;
     return { ...item, available: false, unavailableReason: reason };
   });

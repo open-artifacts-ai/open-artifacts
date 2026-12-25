@@ -44,6 +44,8 @@ type Change =
   | { writePolicy: ConnectorSummary["writePolicy"] }
   | { toolOverrides: Record<string, boolean> }
   | { assistantKey: string; enabled: boolean }
+  | { bearerToken: string }
+  | { customHeaders: Record<string, string> }
   | "refresh"
   | "disconnect";
 async function changeConnector(id: string, change: Change) {
@@ -86,6 +88,7 @@ async function changeConnector(id: string, change: Change) {
 // drops the projection without restoring stale snapshots of other rows.
 function project(c: ConnectorSummary, change?: Change) {
   if (!change || typeof change === "string") return c;
+  if ("bearerToken" in change || "customHeaders" in change) return c;
   if ("writePolicy" in change) return { ...c, writePolicy: change.writePolicy };
   if ("assistantKey" in change)
     return {
@@ -137,10 +140,24 @@ export function useConnectorChange(connector: ConnectorSummary) {
     ),
     busy: mutation.isPending,
     change: mutation.mutate,
+    changeAsync: mutation.mutateAsync,
   };
 }
 
-function authorize(url: string) {
+export async function rotateConnectorSecret(
+  id: string,
+  patch: { bearerToken: string } | { customHeaders: Record<string, string> },
+) {
+  await api.send("PATCH", R.aiConnector(id), patch, result);
+  return api.send(
+    "POST",
+    R.aiConnectorRefresh(id),
+    {},
+    result.extend({ ok: z.boolean() }),
+  );
+}
+
+export function authorize(url: string) {
   const target = new URL(url);
   if (target.protocol !== "https:")
     throw new Error("Invalid authorization URL");
