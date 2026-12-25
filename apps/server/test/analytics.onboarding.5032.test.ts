@@ -3,14 +3,7 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import {
-  ANALYTICS_ONBOARDING_FLAG,
-  DEFAULT_RUNTIME_FLAGS,
-  MEMORY_MCP_PATH,
-  newId,
-  type OnboardingEvent,
-  R,
-} from "@oa/shared";
+import { MEMORY_MCP_PATH, newId, type OnboardingEvent, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -58,8 +51,7 @@ const hosted = (over: Partial<Env> = {}) =>
     HOSTED: "1",
     INSTALL_ID: "inst-5032",
     POSTHOG_KEY: "phc_test",
-    FLAG_OVERRIDES:
-      "analytics.onboarding=true,memory.enabled=true,desktop.app=true",
+    FLAG_OVERRIDES: "memory.enabled=true,desktop.app=true",
     RL_ANON: limiter().RL_ANON,
     ...over,
   }) as Env;
@@ -253,7 +245,7 @@ describe("authenticated onboarding events (#5032)", () => {
     expect(events()).toEqual([saved.event, saved.event]);
   });
 
-  it("disables clients and no-ops before decoding, metering or claiming on an unconfigured install", async () => {
+  it("no-ops before decoding, metering or claiming on an unconfigured install", async () => {
     const { cookie, userId } = await member();
     const { RL_ANON, counts } = limiter(0);
     for (const over of [
@@ -265,13 +257,6 @@ describe("authenticated onboarding events (#5032)", () => {
     ]) {
       const e = hosted({ RL_ANON, ...over });
       expect((await post(e, cookie, {})).status).toBe(204);
-      const me = await api(app, R.me, cookie, {}, e);
-      expect(me.status).toBe(200);
-      expect(
-        (await me.json<{ flags: Record<string, boolean> }>()).flags[
-          ANALYTICS_ONBOARDING_FLAG
-        ],
-      ).toBe(false);
       const ctx = createExecutionContext();
       await noteMemberFirst(e, userId, "first_memory_saved", ctx);
       await waitOnExecutionContext(ctx);
@@ -285,32 +270,34 @@ describe("authenticated onboarding events (#5032)", () => {
     ).toBeNull();
   });
 
-  it("keeps the new route and milestones off by default, preserves legacy events, and permits later activation", async () => {
+  it("keeps onboarding events and milestones active without flag overrides and preserves legacy /me wire compatibility", async () => {
     const { cookie, userId } = await member();
-    const off = hosted({ FLAG_OVERRIDES: "" });
+    const e = hosted({ FLAG_OVERRIDES: "" });
     const ctx = createExecutionContext();
-    expect((await post(off, cookie, saved)).status).toBe(404);
+    expect((await post(e, cookie, saved)).status).toBe(204);
     await noteMemberFirst(
-      off,
+      e,
       userId,
       { event: "agent_connected", via: "token", clientKind: "codex" },
       ctx,
     );
-    await noteMemberFirst(off, userId, "first_memory_saved", ctx);
+    await noteMemberFirst(e, userId, "first_memory_saved", ctx);
     await waitOnExecutionContext(ctx);
-    expect(events()).toEqual(["agent_connected"]);
-    expect(captures()[0].properties).not.toHaveProperty("via");
-    const e = hosted();
+    expect(events()).toEqual([
+      saved.event,
+      "agent_connected",
+      "first_memory_saved",
+    ]);
+    expect(captures()[1].properties).toMatchObject({
+      via: "token",
+      client_kind: "codex",
+    });
     const me = await api(app, R.me, cookie, {}, e);
     expect(
       (await me.json<{ flags: Record<string, boolean> }>()).flags[
-        ANALYTICS_ONBOARDING_FLAG
+        "analytics.onboarding"
       ],
     ).toBe(true);
-    const again = createExecutionContext();
-    await noteMemberFirst(e, userId, "first_memory_saved", again);
-    await waitOnExecutionContext(again);
-    expect(events()).toEqual(["agent_connected", "first_memory_saved"]);
   });
 
   it("returns before PostHog responds, and absorbs network and HTTP failures", async () => {
@@ -557,12 +544,7 @@ describe("server-owned onboarding milestones (#5032)", () => {
         MEMORY_MCP_PATH,
         { kind: "oauth_grant", grantId: newId(), desktopTokenId: newId() },
         ctx,
-        {
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            [ANALYTICS_ONBOARDING_FLAG]: true,
-          },
-        },
+        {},
       );
     }
     await waitOnExecutionContext(ctx);

@@ -225,7 +225,6 @@ async function serveGatewayMcpUnguarded(
   );
   if (res.ok && req.method === "POST")
     noteMcpConnection(env, user.id, MCP_PATH, credential, ctx, {
-      flags,
       agent,
       linkKind: link.linkKind,
       userAgent: req.headers.get("user-agent") ?? undefined,

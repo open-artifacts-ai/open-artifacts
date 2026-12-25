@@ -13,12 +13,7 @@ import {
   PROTOCOL_VERSION_META_KEY,
   type ServerContext,
 } from "@modelcontextprotocol/server";
-import {
-  ANALYTICS_ONBOARDING_FLAG,
-  MEMORY_MCP_PATH,
-  type Member,
-  type RuntimeFlags,
-} from "@oa/shared";
+import { MEMORY_MCP_PATH, type Member, type RuntimeFlags } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { AgentAttr } from "../services/agent-usage.js";
@@ -172,9 +167,7 @@ export function noteMcpConnection(
   endpoint: McpAnalyticsEndpoint,
   credential: MemoryCredential,
   ctx: Pick<ExecutionContext, "waitUntil">,
-  client: Parameters<typeof detectMcpClientProduct>[0] & {
-    flags: RuntimeFlags;
-  },
+  client: Parameters<typeof detectMcpClientProduct>[0],
 ): void {
   if (!analyticsOn(env)) return;
   const via =
@@ -184,9 +177,6 @@ export function noteMcpConnection(
         ? "desktop"
         : "oauth";
   if (endpoint === MEMORY_MCP_PATH) {
-    // This path runs for every Memory tool. Don't schedule a D1 lookup
-    // for a disabled milestone when dispatch already evaluated the flag.
-    if (!client.flags[ANALYTICS_ONBOARDING_FLAG]) return;
     void noteMemberFirst(env, userId, { event: "memory_connected", via }, ctx);
     return;
   }

@@ -2887,10 +2887,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "analytics.onboarding": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "app.command_palette": {
       "defaultEnabled": false,
       "tier": "internal"

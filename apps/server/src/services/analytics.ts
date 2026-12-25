@@ -20,7 +20,6 @@ import { installCache } from "../install-cache.js";
 
 import {
   ANALYTICS_MCP_TRACKING_FLAG,
-  ANALYTICS_ONBOARDING_FLAG,
   DesktopOsSchema,
   type ErrorCode,
   MCP_PATH,
@@ -38,7 +37,6 @@ import { isGuestRole } from "../auth/policy.js";
 import { billingOn, readPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { runtimeFlags } from "../flags/index.js";
 import { logInfo, logWarn } from "../log.js";
 import {
   MEMORY_TOOL_NAMES,
@@ -102,15 +100,6 @@ const installId = (env: Env): string | null => env.INSTALL_ID?.trim() || null;
  */
 export const analyticsOn = (env: Env): boolean =>
   billingOn(env) && !!env.POSTHOG_KEY?.trim() && installId(env) !== null;
-
-/** Separate from MCP usage tracking. Never fetch flags just for a disabled install. */
-export async function onboardingAnalyticsOn(env: Env, user: Member, ctx?: Ctx) {
-  return (
-    analyticsOn(env) &&
-    !isGuestRole(user.role) &&
-    (await runtimeFlags(env, user, ctx))[ANALYTICS_ONBOARDING_FLAG] === true
-  );
-}
 
 /** The capture URL for the configured host. */
 function captureUrl(env: Env): string {
@@ -288,7 +277,6 @@ async function claimMemberFirst(
       event === "desktop_signed_in" ||
       event === "memory_connected" ||
       event === "first_memory_saved";
-    if (newStep && !(await onboardingAnalyticsOn(env, user))) return;
     // first_page_published counts the checklist's firstArtifact: not the
     // provisioner's self-test, not the seeded Welcome (by id once recorded; by
     // its title while the seed is still being written).
@@ -336,15 +324,14 @@ async function claimMemberFirst(
       .run();
     recordedFor(env).add(`${event}:${userId}`);
     if (!r.meta.changes) return;
-    const extended =
-      newStep ||
-      (COMPLETION_STEPS.has(event) && (await onboardingAnalyticsOn(env, user)));
+    const isCompletionStep = COMPLETION_STEPS.has(event);
+    const extended = newStep || isCompletionStep;
     const fields = extended && details ? firstProperties(details) : {};
     // A slow capture mustn't place the final reply after its completion.
     const timestamp = at ?? (extended ? now : undefined);
     await Promise.all([
       sendMemberEvent(env, userId, { event, ...fields }, now, timestamp),
-      extended && COMPLETION_STEPS.has(event) && claimCompletion(env, userId),
+      isCompletionStep && claimCompletion(env, userId),
     ]);
   } catch (e) {
     logWarn("analytics_first_failed", {
@@ -490,8 +477,7 @@ async function sendBackfilledFirst(env: Env, { event, userId, at }: Candidate) {
   await sendActivation(env, event, userId, Date.now(), at);
   if (!COMPLETION_STEPS.has(event)) return;
   const user = await getUser(env, userId);
-  if (user && (await onboardingAnalyticsOn(env, user)))
-    await claimCompletion(env, userId);
+  if (user && !isGuestRole(user.role)) await claimCompletion(env, userId);
 }
 
 /**

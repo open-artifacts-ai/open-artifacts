@@ -163,11 +163,7 @@ describe("the catalog (GET)", () => {
     const v = await view(await api(app, PATH, owner, {}, ON()));
     expect(v.autoEnroll).toBe(false);
     expect(v.features.map((f) => f.key)).toEqual(earlyAccessFlagKeys());
-    for (const internal of [
-      "docs.enabled",
-      "analytics.mcp_tracking",
-      "analytics.onboarding",
-    ])
+    for (const internal of ["docs.enabled", "analytics.mcp_tracking"])
       expect(v.features.map((f) => f.key)).not.toContain(internal);
     for (const f of v.features) {
       expect(f.enabled, f.key).toBe(false);
@@ -358,7 +354,6 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
     for (const k of [
       "docs.enabled",
       "analytics.mcp_tracking",
-      "analytics.onboarding",
       "auth.readonly_tokens",
     ] as RuntimeFlagKey[])
       expect(flags[k], k).toBe(false);

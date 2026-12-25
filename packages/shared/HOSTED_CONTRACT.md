@@ -213,9 +213,9 @@ Installs in one environment share a single Google client through the auth broker
 `OnboardingEventSchema` object with an `event` discriminator, capped at 1 KiB.
 The same uncapped member rule as `PUT R.onboarding` applies, including CSRF
 for cookies and the full-token scope for Desktop. Self-hosted or missing
-`POSTHOG_KEY` or `INSTALL_ID` returns 204 without reading the body. With
-analytics configured, the internal `analytics.onboarding` flag gates the
-route (404 when disabled). Both clients use the effective flag in `GET R.me`.
+`POSTHOG_KEY` or `INSTALL_ID` returns 204 without reading the body. Both
+clients check `GET R.me` (`instance.hosted`, plus member/writable checks in
+the dashboard) before posting.
 The server spends `RL_ANON` under `onboarding-events:u:<member id>` (30 per
 minute, 429 with Retry-After on exhaustion), dropping events if unbound.
 Invalid events and extra properties return 400, oversized bodies 413. A 204

@@ -754,12 +754,14 @@ describe("MCP PostHog tracking end-to-end across /mcp and /memory/mcp (#4251)", 
     const u = await login(`mcp-off-${tag}@x.com`);
     const pat = (await createPat(env, u.userId, "pat-flag-off")).token;
     const e = hostedEnv({ FLAG_OVERRIDES: `${MEMORY_FLAG}=1` });
-    // Pre-mark one-time activation step so we can assert zero PostHog calls total.
-    await env.DB.prepare(
-      "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",
-    )
-      .bind(`analytics:first:agent_connected:${u.userId}`, String(Date.now()))
-      .run();
+    // Pre-mark one-time activation steps so we can assert zero PostHog calls total.
+    for (const step of ["agent_connected", "memory_connected"]) {
+      await env.DB.prepare(
+        "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",
+      )
+        .bind(`analytics:first:${step}:${u.userId}`, String(Date.now()))
+        .run();
+    }
 
     const r1 = await callMcpRpc(
       rpcReq(MCP_URL, pat, {
