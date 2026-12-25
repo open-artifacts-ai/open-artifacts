@@ -1448,14 +1448,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   );
 
   const handleAddInstance = useCallback(
-    async (origin: string, label?: string) => {
+    async (origin: string) => {
       if (!bridge?.instances) return;
       setInstanceBusy(true);
       setInstanceError("");
       try {
         const res = (await bridge.instances.add({
           origin,
-          label,
           setActive: false,
         })) as
           | {
@@ -2693,10 +2692,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             busy={instanceBusy}
             error={instanceError}
             onClose={closeInstanceDialog}
-            onAddSubmit={(origin, label) =>
-              void handleAddInstance(origin, label)
-            }
-            onOpenWindow={(id) => void handleOpenInstanceWindow(id)}
+            onAddSubmit={(origin) => void handleAddInstance(origin)}
             onOpenSignOut={(id) => {
               setInstanceError("");
               setInstanceDialogTargetId(id);

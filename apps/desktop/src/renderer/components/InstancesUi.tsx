@@ -404,8 +404,7 @@ export interface InstanceDialogProps {
   busy?: boolean;
   error?: string;
   onClose: () => void;
-  onAddSubmit: (origin: string, label?: string) => void;
-  onOpenWindow: (instanceId: string) => void;
+  onAddSubmit: (origin: string) => void;
   onOpenSignOut: (instanceId: string) => void;
   onOpenRemove: (instanceId: string) => void;
   onSignIn: (instanceId: string) => void;
@@ -436,7 +435,6 @@ export function InstanceDialog({
   error = "",
   onClose,
   onAddSubmit,
-  onOpenWindow,
   onOpenSignOut,
   onOpenRemove,
   onSignIn,
@@ -448,7 +446,6 @@ export function InstanceDialog({
 }: InstanceDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [address, setAddress] = useState("");
-  const [label, setLabel] = useState("");
   const [localError, setLocalError] = useState("");
   const [destId, setDestId] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -472,7 +469,6 @@ export function InstanceDialog({
     setLocalError("");
     if (mode === "add") {
       setAddress("");
-      setLabel("");
     }
     if (mode === "folder") {
       const connectedList = currentInstances.filter(
@@ -526,8 +522,7 @@ export function InstanceDialog({
       return;
     }
     setLocalError("");
-    const trimmedLabel = label.trim();
-    onAddSubmit(check.origin, trimmedLabel || undefined);
+    onAddSubmit(check.origin);
   };
 
   let heading = "";
@@ -551,25 +546,6 @@ export function InstanceDialog({
             setAddress(e.target.value);
             if (localError) setLocalError("");
           }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              submitAdd();
-            }
-          }}
-        />
-        <label className="oa-inst-field-label" htmlFor="oa-inst-label-input">
-          Label (optional)
-        </label>
-        <input
-          id="oa-inst-label-input"
-          type="text"
-          className="oa-inst-input"
-          placeholder="Work"
-          maxLength={64}
-          value={label}
-          disabled={busy}
-          onChange={(e) => setLabel(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
@@ -605,14 +581,6 @@ export function InstanceDialog({
     );
     actions = (
       <>
-        <button
-          type="button"
-          className="oa-inst-btn"
-          disabled={busy}
-          onClick={() => onOpenWindow(target.instanceId)}
-        >
-          Open in new window
-        </button>
         <button
           type="button"
           className="oa-inst-btn err"

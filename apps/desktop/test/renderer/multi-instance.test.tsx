@@ -335,7 +335,6 @@ describe("InstanceSwitcherPopover & Titlebar integration (#4283)", () => {
         activeInstanceId={INST_HQ.instanceId}
         onClose={vi.fn()}
         onAddSubmit={vi.fn()}
-        onOpenWindow={vi.fn()}
         onOpenSignOut={vi.fn()}
         onOpenRemove={vi.fn()}
         onSignIn={vi.fn()}
@@ -495,7 +494,6 @@ describe("DesktopApp multi-instance flows (#4283)", () => {
       connectorGrants: [INST_HQ.instanceId],
       onClose: noop,
       onAddSubmit: noop,
-      onOpenWindow: noop,
       onOpenSignOut: noop,
       onOpenRemove: noop,
       onSignIn: noop,
@@ -506,12 +504,11 @@ describe("DesktopApp multi-instance flows (#4283)", () => {
       onSaveConnectorGrants: noop,
     };
 
-    // 1. Add dialog preserves typed address and label across fresh instances array references.
+    // 1. Add dialog asks only for the address (no Label field) and preserves input across refreshes.
     const { rerender } = render(<InstanceDialog {...baseProps} mode="add" />);
     const addrInput = screen.getByLabelText("Instance address");
-    const labelInput = screen.getByLabelText("Label (optional)");
+    expect(screen.queryByLabelText("Label (optional)")).toBeNull();
     fireEvent.change(addrInput, { target: { value: "team.example.com" } });
-    fireEvent.change(labelInput, { target: { value: "Team" } });
     rerender(
       <InstanceDialog
         {...baseProps}
@@ -520,7 +517,15 @@ describe("DesktopApp multi-instance flows (#4283)", () => {
       />,
     );
     expect(addrInput).toHaveValue("team.example.com");
-    expect(labelInput).toHaveValue("Team");
+
+    // 1b. Manage dialog has only Close, Remove, Sign out (no Open in new window button).
+    rerender(<InstanceDialog {...baseProps} mode="manage" target={INST_HQ} />);
+    expect(
+      screen.queryByRole("button", { name: "Open in new window" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Remove…" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Sign out…" })).toBeVisible();
 
     // 2. Folder destination dialog preserves chosen destination across background refresh.
     rerender(<InstanceDialog {...baseProps} mode="folder" />);
