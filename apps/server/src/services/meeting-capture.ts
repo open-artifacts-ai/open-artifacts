@@ -8,6 +8,14 @@ import {
   type Member,
   stripNameControls,
 } from "@oa/shared";
+import {
+  callerOf,
+  capOfCaller,
+  planOfMember,
+  suspendedMember,
+} from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
+import { refuseViewOnly } from "../billing/plan.js";
 import { type Cap, refundAll, takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -83,8 +91,7 @@ const VTT_CUE_TIME_RE =
   /^\s*((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*(?:\d{1,2}:)?\d{2}:\d{2}\.\d{3}/;
 const SRT_CUE_TIME_RE =
   /^\s*(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*\d{2}:\d{2}:\d{2},\d{3}/;
-const VTT_VOICE_RE = /^<v(?:\.[^>\s]+)*\s+([^>]+)>([\s\S]*?)(?:<\/v>)?$/i;
-const INLINE_HTML_TAG_RE = /<[^>]*>/g;
+const INLINE_HTML_TAG_RE = /<[^<>]*>/g;
 const TIMESTAMP_TOKEN_RE = /^(?:\d{1,2}:)?\d{2}:\d{2}(?:[.,]\d{1,3})?$/;
 const ISO_DATE_RE = /\b(20\d{2}-\d{2}-\d{2})\b/;
 const HEADER_DATE_RE = /^\s*(?:meeting\s+)?date\s*:\s*(.+)$/i;
@@ -210,6 +217,38 @@ function stripVttMarkup(line: string): string {
     .trim();
 }
 
+/**
+ * Linear-time WebVTT voice tag parser (`<v[.class...] Speaker>text</v>`).
+ * Avoids regex backtracking on pathological inputs such as `"<v" + ".".repeat(60) + ">"`.
+ */
+function parseVttVoiceTag(
+  input: string,
+): { speaker: string; body: string } | null {
+  if (input.length < 4 || input[0] !== "<") return null;
+  const tagChar = input[1];
+  if (tagChar !== "v" && tagChar !== "V") return null;
+  const closeIdx = input.indexOf(">", 2);
+  if (closeIdx === -1) return null;
+  const header = input.slice(2, closeIdx);
+  // Header is optional `.class` segments followed by whitespace and speaker name.
+  let wsIdx = -1;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i];
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+      wsIdx = i;
+      break;
+    }
+  }
+  if (wsIdx === -1) return null;
+  const speaker = header.slice(wsIdx).trim();
+  if (!speaker) return null;
+  let body = input.slice(closeIdx + 1);
+  if (body.length >= 4 && body.slice(-4).toLowerCase() === "</v>") {
+    body = body.slice(0, -4);
+  }
+  return { speaker, body };
+}
+
 function parseVttOrSrt(
   text: string,
   format: "vtt" | "srt",
@@ -253,13 +292,13 @@ function parseVttOrSrt(
     let speaker: string | null = null;
     let body = joined;
 
-    const voiceMatch = VTT_VOICE_RE.exec(joined);
+    const voiceMatch = parseVttVoiceTag(joined);
     if (voiceMatch) {
-      const candidate = sanitizeInline(voiceMatch[1] ?? "", 64);
+      const candidate = sanitizeInline(voiceMatch.speaker, 64);
       if (looksLikeValidSpeaker(candidate)) {
         speaker = candidate;
       }
-      body = stripVttMarkup(voiceMatch[2] ?? "");
+      body = stripVttMarkup(voiceMatch.body);
     } else {
       const stripped = stripVttMarkup(joined);
       const speakerMatch =
@@ -671,6 +710,21 @@ export async function captureMeetingTranscript(
   if (flags[CAPTURE_MEETINGS_FLAG] !== true) {
     throw new ApiError("not_found", "Not found");
   }
+
+  // Enforce org permission and view-only billing lock before parsing, consuming
+  // rate-limit slots, or auto-creating the Meetings folder.
+  if (
+    !orgCan(user, "artifact.create", {
+      cap: capOfCaller(callerOf(user)),
+      suspended: suspendedMember(user),
+    })
+  ) {
+    throw new ApiError(
+      "forbidden",
+      "You don't have permission to create artifacts.",
+    );
+  }
+  refuseViewOnly(planOfMember(user));
 
   if (input.filename && !isAllowedTranscriptFilename(input.filename)) {
     throw new ApiError(

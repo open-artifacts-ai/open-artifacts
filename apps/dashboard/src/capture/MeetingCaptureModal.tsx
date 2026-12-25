@@ -213,6 +213,10 @@ function MeetingCaptureDialog({ me }: { me: Me }) {
     }
     try {
       const content = await file.text();
+      if (content.length > CAPTURE_MEETING_LIMITS.maxChars) {
+        setError("Transcript is too long. Choose up to 500,000 characters.");
+        return;
+      }
       if (
         new TextEncoder().encode(content).byteLength >
         CAPTURE_MEETING_LIMITS.maxBytes
@@ -238,6 +242,10 @@ function MeetingCaptureDialog({ me }: { me: Me }) {
     if (!text.trim()) {
       setError("Add some text before saving.");
       textareaRef.current?.focus();
+      return;
+    }
+    if (text.length > CAPTURE_MEETING_LIMITS.maxChars) {
+      setError("Transcript is too long. Choose up to 500,000 characters.");
       return;
     }
     if (

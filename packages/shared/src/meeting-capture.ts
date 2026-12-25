@@ -26,8 +26,8 @@ export type MeetingCaptureFormat = z.infer<typeof MeetingCaptureFormatSchema>;
 export const CAPTURE_MEETING_LIMITS = {
   /** Maximum UTF-8 byte size for a transcript file or request payload. */
   maxBytes: 1024 * 1024,
-  /** Maximum JSON HTTP body size (1 MiB transcript + envelope headroom). */
-  maxBodyBytes: 1024 * 1024 + 64 * 1024,
+  /** Maximum JSON HTTP body size (1 MiB transcript + JSON escaping headroom). */
+  maxBodyBytes: 1024 * 1024 + 512 * 1024,
   /** Maximum transcript characters accepted. */
   maxChars: 500_000,
   /** Maximum explicit or inferred title length. */

@@ -199,10 +199,20 @@ describe("Meeting transcript capture UI (#5723)", () => {
       );
     });
 
-    // Paste transcript, hit server failure, confirm draft preserved
     const textarea = within(dialog).getByLabelText(
       "Transcript",
     ) as HTMLTextAreaElement;
+
+    // Over 500,000 chars rejected client-side before request
+    fireEvent.change(textarea, {
+      target: { value: "a".repeat(500_001) },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "Transcript is too long. Choose up to 500,000 characters.",
+    );
+
+    // Paste transcript, hit server failure, confirm draft preserved
     fireEvent.change(textarea, {
       target: { value: "09:14 Maya Chen: Keep draft on failure." },
     });

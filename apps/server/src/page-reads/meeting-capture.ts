@@ -18,9 +18,39 @@ export type ResolvedMeetingFolder = {
 };
 
 /**
+ * Returns true if `folderId` has a direct or ancestor-inherited share grant.
+ * Ensures a capture promising `Only me` / `visibility: "private"` never
+ * silently grants access to third parties via folder share inheritance.
+ */
+async function folderHasInheritedShare(
+  env: Env,
+  folderId: string,
+): Promise<boolean> {
+  const shared = await stmt(
+    env.DB,
+    `select 1 as ok
+     from share_rows sr
+     where sr.resource_kind = 'folder'
+       and (
+         sr.resource_id = ?1
+         or sr.resource_id in (
+           select fp.ancestor_id
+           from folder_paths fp
+           where fp.folder_id = ?1
+         )
+       )
+     limit 1`,
+  )
+    .bind(folderId)
+    .first<{ ok: number }>();
+  return shared !== null;
+}
+
+/**
  * Resolve the destination folder for a private meeting capture (#5723).
- * Only writable, non-deleted, non-sealed folders in the caller's personal space
- * are eligible.
+ * Only writable, non-deleted, non-sealed, unshared folders in the caller's
+ * personal space are eligible. Folders outside the caller's personal space
+ * return 404 (Rule 11: no cross-user existence oracle).
  */
 export async function resolveMeetingFolder(
   env: Env,
@@ -48,13 +78,20 @@ export async function resolveMeetingFolder(
         deleted_at: number | null;
       }>();
 
-    if (!row || row.deleted_at !== null) {
+    // Rule 11: return identical 404 for missing, deleted, or foreign folders.
+    if (!row || row.deleted_at !== null || row.space_id !== user.id) {
       throw new ApiError("not_found", "Selected folder not found.");
     }
-    if (row.space_id !== user.id || row.kind !== "normal") {
+    if (row.kind !== "normal") {
       throw new ApiError(
         "forbidden",
         "Choose a private folder in your Library.",
+      );
+    }
+    if (await folderHasInheritedShare(env, row.id)) {
+      throw new ApiError(
+        "forbidden",
+        "This folder is shared. Choose a private folder so your transcript stays Only me.",
       );
     }
     return { folderId: row.id, folderName: row.name };
@@ -74,6 +111,12 @@ export async function resolveMeetingFolder(
 
   const existing = await findExisting();
   if (existing) {
+    if (await folderHasInheritedShare(env, existing.id)) {
+      throw new ApiError(
+        "forbidden",
+        "Your Meetings folder is shared. Choose a private folder so your transcript stays Only me.",
+      );
+    }
     return { folderId: existing.id, folderName: existing.name };
   }
 
@@ -84,9 +127,18 @@ export async function resolveMeetingFolder(
     });
     return { folderId: created.id, folderName: created.name };
   } catch (e) {
-    if (e instanceof ApiError && e.code === "conflict") {
+    if (
+      e instanceof ApiError &&
+      (e.code === "conflict" || e.code === "folder_name_taken")
+    ) {
       const winner = await findExisting();
       if (winner) {
+        if (await folderHasInheritedShare(env, winner.id)) {
+          throw new ApiError(
+            "forbidden",
+            "Your Meetings folder is shared. Choose a private folder so your transcript stays Only me.",
+          );
+        }
         return { folderId: winner.id, folderName: winner.name };
       }
     }

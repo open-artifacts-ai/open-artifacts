@@ -10,6 +10,7 @@ import {
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { sweepEmailCounters } from "../src/email/send.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import { parseMeetingTranscript } from "../src/services/meeting-capture.js";
@@ -203,6 +204,27 @@ describe("parseMeetingTranscript (deterministic, zero LLM)", () => {
     // Fence must be strictly longer than the `~~~` sequence inside the transcript.
     expect(out.markdown).toContain("~~~~text");
   });
+
+  it("handles pathological VTT voice tags and unclosed '<' runs in linear time (ReDoS guard)", () => {
+    const t0 = performance.now();
+    const evilVoice = [
+      "WEBVTT",
+      "",
+      "00:00:01.000 --> 00:00:02.000",
+      `<v${".".repeat(60)}>`,
+    ].join("\n");
+    parseMeetingTranscript({ transcript: evilVoice });
+
+    const evilAngles = [
+      "WEBVTT",
+      "",
+      "00:00:01.000 --> 00:00:02.000",
+      "<".repeat(100_000),
+    ].join("\n");
+    parseMeetingTranscript({ transcript: evilAngles });
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });
 
 describe("POST /api/v1/capture/meeting (#5723)", () => {
@@ -360,7 +382,7 @@ describe("POST /api/v1/capture/meeting (#5723)", () => {
     expect([400, 413]).toContain(tooBig.status);
   });
 
-  it("rejects non-existent or another member's folderId", async () => {
+  it("returns 404 for non-existent or foreign folderId (Rule 11 no existence oracle)", async () => {
     resetFlagsMemoryCache();
     const onEnv = makeEnv(FLAG_ON);
     const { cookie: ownerCookie } = await login("meet-folder-a@example.com");
@@ -376,7 +398,7 @@ describe("POST /api/v1/capture/meeting (#5723)", () => {
     expect(folderRes.status).toBe(201);
     const otherFolder = (await folderRes.json()) as { id: string };
 
-    const forbidden = await fetchAndWait(
+    const foreign = await fetchAndWait(
       app,
       makeReq("POST", R.captureMeeting, {
         cookie: ownerCookie,
@@ -387,7 +409,7 @@ describe("POST /api/v1/capture/meeting (#5723)", () => {
       }),
       onEnv,
     );
-    expect(forbidden.status).toBe(403);
+    expect(foreign.status).toBe(404);
 
     const missing = await fetchAndWait(
       app,
@@ -401,5 +423,116 @@ describe("POST /api/v1/capture/meeting (#5723)", () => {
       onEnv,
     );
     expect(missing.status).toBe(404);
+  });
+
+  it("refuses personal folders with direct or ancestor-inherited shares so Only me stays honest", async () => {
+    resetFlagsMemoryCache();
+    const onEnv = makeEnv(FLAG_ON);
+    const { cookie, userId } = await login("meet-shared-owner@example.com");
+
+    // Create parent folder, child subfolder, and default Meetings folder
+    const parentRes = await fetchAndWait(
+      app,
+      makeReq("POST", R.folders, { cookie, body: { name: "Shared Parent" } }),
+      onEnv,
+    );
+    expect(parentRes.status).toBe(201);
+    const parent = (await parentRes.json()) as { id: string };
+
+    const childRes = await fetchAndWait(
+      app,
+      makeReq("POST", R.folders, {
+        cookie,
+        body: { name: "Nested Notes", parentId: parent.id },
+      }),
+      onEnv,
+    );
+    expect(childRes.status).toBe(201);
+    const child = (await childRes.json()) as { id: string };
+
+    const meetingsRes = await fetchAndWait(
+      app,
+      makeReq("POST", R.folders, {
+        cookie,
+        body: { name: DEFAULT_MEETINGS_FOLDER_NAME },
+      }),
+      onEnv,
+    );
+    expect(meetingsRes.status).toBe(201);
+    const meetings = (await meetingsRes.json()) as { id: string };
+
+    // Insert direct folder shares on parent and Meetings
+    const now = Date.now();
+    await onEnv.DB.batch([
+      onEnv.DB.prepare(
+        `insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at)
+         values (?1, 'folder', ?2, 'email', 'peer@example.com', 'viewer', ?3, ?4)`,
+      ).bind(newId(), parent.id, userId, now),
+      onEnv.DB.prepare(
+        `insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at)
+         values (?1, 'folder', ?2, 'email', 'peer@example.com', 'viewer', ?3, ?4)`,
+      ).bind(newId(), meetings.id, userId, now),
+    ]);
+
+    // Direct share on parent -> 403
+    const directRes = await fetchAndWait(
+      app,
+      makeReq("POST", R.captureMeeting, {
+        cookie,
+        body: { transcript: SAMPLE_MEETING_TRANSCRIPT, folderId: parent.id },
+      }),
+      onEnv,
+    );
+    expect(directRes.status).toBe(403);
+
+    // Inherited share on child subfolder -> 403
+    const inheritedRes = await fetchAndWait(
+      app,
+      makeReq("POST", R.captureMeeting, {
+        cookie,
+        body: { transcript: SAMPLE_MEETING_TRANSCRIPT, folderId: child.id },
+      }),
+      onEnv,
+    );
+    expect(inheritedRes.status).toBe(403);
+
+    // Default Meetings folder shared -> 403 (never silently exposes Only me capture)
+    const defaultRes = await fetchAndWait(
+      app,
+      makeReq("POST", R.captureMeeting, {
+        cookie,
+        body: { transcript: SAMPLE_MEETING_TRANSCRIPT },
+      }),
+      onEnv,
+    );
+    expect(defaultRes.status).toBe(403);
+  });
+
+  it("sweeps expired cap_meeting:* rate-limit rows in sweepEmailCounters", async () => {
+    const dbEnv = makeEnv(FLAG_ON);
+    const oldHourKey = `cap_meeting:h:test-sweep-${newId()}`;
+    const oldDayKey = `cap_meeting:d:test-sweep-${newId()}`;
+    const freshKey = `cap_meeting:d:test-fresh-${newId()}`;
+    const today = new Date().toISOString().slice(0, 10);
+    await dbEnv.DB.batch([
+      dbEnv.DB.prepare(
+        "insert into counters (key, n, day) values (?1, 3, '2020-01-01T00')",
+      ).bind(oldHourKey),
+      dbEnv.DB.prepare(
+        "insert into counters (key, n, day) values (?1, 5, '2020-01-01')",
+      ).bind(oldDayKey),
+      dbEnv.DB.prepare(
+        "insert into counters (key, n, day) values (?1, 1, ?2)",
+      ).bind(freshKey, today),
+    ]);
+
+    await sweepEmailCounters(dbEnv, Date.now());
+
+    const rows = await dbEnv.DB.prepare(
+      "select key from counters where key in (?1, ?2, ?3)",
+    )
+      .bind(oldHourKey, oldDayKey, freshKey)
+      .all<{ key: string }>();
+    expect(rows.results.map((r) => r.key)).toEqual([freshKey]);
   });
 });
