@@ -11,7 +11,7 @@ final class Slice2SearchAndUpdatesUITests: XCTestCase {
     ]
     app.launch()
 
-    // Needs you and Updates ONLY — zero Decisions tab
+    // Needs you and Updates ONLY: zero Decisions tab
     let updatesSegment = app.buttons["Updates (3)"]
     XCTAssertTrue(updatesSegment.waitForExistence(timeout: 20))
     XCTAssertFalse(app.buttons["Decisions"].exists)
