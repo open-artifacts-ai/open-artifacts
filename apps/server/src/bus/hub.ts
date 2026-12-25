@@ -107,6 +107,7 @@ import {
   WORKSPACE_NAME_KEY,
 } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { PEEK_LAZY_IMPL } from "../lazy-do.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
   closeMigrationSockets,
@@ -5017,6 +5018,21 @@ export function incomingRoleMoveNotice(opts: {
   return `You now hold "${roleName}"${nsQualifier}. No live previous holder is available to send a handoff briefing, so do not wait for one. Self-orient immediately using load_memory, memory_search, and list_user_decisions.`;
 }
 
+/** Symbol-keyed storage initializer used by the lazy BusHub entrypoint shell. */
+const INIT_BUS_HUB = Symbol("initBusHub");
+
+/** Runs BusHub storage init outside the constructor for the lazy DO shell. */
+export function initBusHub(hub: BusHub): Promise<void> {
+  return hub[INIT_BUS_HUB]();
+}
+
+function unwrapHub(hub: BusHub): BusHub {
+  const peek = (hub as { [PEEK_LAZY_IMPL]?: () => BusHub | undefined })[
+    PEEK_LAZY_IMPL
+  ];
+  return peek?.() ?? hub;
+}
+
 /**
  * The bus hub: one SQLite Durable Object per member (#1291). Reached only
  * through the Worker: GET /bus/connect forwards a verified daemon upgrade,
@@ -5033,7 +5049,7 @@ export class BusHub extends DurableObject<Env> {
    * prototype and a stub cannot call it over RPC.
    */
   static setTestClock(hub: BusHub, ms: number | null): void {
-    hub.#clock = ms;
+    unwrapHub(hub).#clock = ms;
   }
 
   /** #3132: a gate the queued follow work (re-keys, unfollows) waits on; null in production. */
@@ -5041,15 +5057,19 @@ export class BusHub extends DurableObject<Env> {
 
   /** Tests only, like setTestClock: holds queued follow work until `gate` settles. */
   static setTestFollowGate(hub: BusHub, gate: Promise<void> | null): void {
-    hub.#followGate = gate;
+    unwrapHub(hub).#followGate = gate;
   }
 
   /** Tests only, like setTestClock: number of in-flight native-ref `agent_up` waiters. */
   static nativeWaiterCount(hub: BusHub): number {
-    return hub.#nativeWaiterCount;
+    return unwrapHub(hub).#nativeWaiterCount;
   }
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(
+    ctx: DurableObjectState,
+    env: Env,
+    opts?: { deferInit?: boolean },
+  ) {
     super(ctx, env);
     // Every daemon socket gets "pong" for "ping" from the runtime, without
     // waking the hub.
@@ -5064,11 +5084,15 @@ export class BusHub extends DurableObject<Env> {
           for (const w of this.#whenIdle.splice(0)) w();
       },
     });
-    void ctx.blockConcurrencyWhile(async () => {
-      ctx.storage.sql.exec(HUB_SCHEMA);
-      migrateHub(ctx.storage.sql);
-      await this.#armOnWake();
-    });
+    if (!opts?.deferInit) {
+      void ctx.blockConcurrencyWhile(() => this[INIT_BUS_HUB]());
+    }
+  }
+
+  async [INIT_BUS_HUB](): Promise<void> {
+    this.ctx.storage.sql.exec(HUB_SCHEMA);
+    migrateHub(this.ctx.storage.sql);
+    await this.#armOnWake();
   }
 
   #persistHeld(id: string, h: Held) {
@@ -5217,7 +5241,8 @@ export class BusHub extends DurableObject<Env> {
 
   /** Tests only: static, so not on the RPC surface. */
   static heldStats(hub: BusHub): { bytes: number; ids: string[] } {
-    return { bytes: hub.#heldBytes, ids: [...hub.#held.keys()] };
+    const h = unwrapHub(hub);
+    return { bytes: h.#heldBytes, ids: [...h.#held.keys()] };
   }
 
   /**
@@ -5229,11 +5254,12 @@ export class BusHub extends DurableObject<Env> {
     ws: WebSocket,
     tokens: number,
   ): void {
+    const h = unwrapHub(hub);
     const machineId = machineOf(ws);
     if (machineId !== null)
-      hub.#machineBudgets.set(machineId, {
+      h.#machineBudgets.set(machineId, {
         tokens,
-        at: hub.#now(),
+        at: h.#now(),
         cooldownUntil: 0,
       });
   }
@@ -5244,13 +5270,14 @@ export class BusHub extends DurableObject<Env> {
    * send_keys directly.
    */
   static setSendKeysTotalForTests(hub: BusHub, cap: number | null): void {
-    hub.#sendKeysCap = cap ?? SEND_KEYS_TOTAL;
-    hub.#sendKeys = null;
+    const h = unwrapHub(hub);
+    h.#sendKeysCap = cap ?? SEND_KEYS_TOTAL;
+    h.#sendKeys = null;
   }
 
   /** Tests only (static, not RPC): the per-agent send-key cap (null: SEND_KEYS_PER_AGENT). */
   static setSendKeysPerAgentForTests(hub: BusHub, cap: number | null): void {
-    hub.#sendKeysPerAgent = cap ?? SEND_KEYS_PER_AGENT;
+    unwrapHub(hub).#sendKeysPerAgent = cap ?? SEND_KEYS_PER_AGENT;
   }
 
   /** Tests only (static, not RPC): the closed-agent cap check (#roomForClosed). */
@@ -5259,13 +5286,14 @@ export class BusHub extends DurableObject<Env> {
     machineId: string,
     ref: string,
   ): boolean {
-    return hub.#roomForClosed(machineId, ref);
+    return unwrapHub(hub).#roomForClosed(machineId, ref);
   }
 
   /** Tests only (static, not RPC): an eviction drops every held body. */
   static dropHeldForTests(hub: BusHub): void {
-    hub.#held.clear();
-    hub.#heldBytes = 0;
+    const h = unwrapHub(hub);
+    h.#held.clear();
+    h.#heldBytes = 0;
   }
 
   // The hosted agent has no daemon or machine. It is global *within this
@@ -5624,7 +5652,7 @@ export class BusHub extends DurableObject<Env> {
 
   /** Tests only (static, not RPC): the role cap (null: BUS_ROLE_MAX). */
   static setMaxRolesForTests(hub: BusHub, max: number | null): void {
-    hub.#maxRoles = max ?? BUS_ROLE_MAX;
+    unwrapHub(hub).#maxRoles = max ?? BUS_ROLE_MAX;
   }
 
   #maxRoles = BUS_ROLE_MAX;
@@ -6190,7 +6218,7 @@ export class BusHub extends DurableObject<Env> {
 
   /** Tests only (static, not RPC): the link cap (null: BUS_LINK_MAX). */
   static setMaxLinksForTests(hub: BusHub, max: number | null): void {
-    hub.#maxLinks = max ?? BUS_LINK_MAX;
+    unwrapHub(hub).#maxLinks = max ?? BUS_LINK_MAX;
   }
 
   // ------------------------------------------------------------------ reach
@@ -8998,23 +9026,25 @@ export class BusHub extends DurableObject<Env> {
   }
   /** Tests only (static, not RPC): how many close/error handlers have finished. */
   static closesDone(hub: BusHub): number {
-    return hub.#closesDone;
+    return unwrapHub(hub).#closesDone;
   }
   /** Tests only (static, not RPC): resolves once `n` close/error handlers have finished, woken by the n-th. */
   static whenClosesDone(hub: BusHub, n: number): Promise<void> {
-    if (hub.#closesDone >= n) return Promise.resolve();
-    return new Promise((resolve) => hub.#closeWaiters.push({ n, resolve }));
+    const h = unwrapHub(hub);
+    if (h.#closesDone >= n) return Promise.resolve();
+    return new Promise((resolve) => h.#closeWaiters.push({ n, resolve }));
   }
   static whenIdle(hub: BusHub): Promise<void> {
-    if (hub.#inFlight === 0) return Promise.resolve();
-    return new Promise((resolve) => hub.#whenIdle.push(resolve));
+    const h = unwrapHub(hub);
+    if (h.#inFlight === 0) return Promise.resolve();
+    return new Promise((resolve) => h.#whenIdle.push(resolve));
   }
 
   #indexGoneTimeoutMs = INDEX_GONE_TIMEOUT_MS;
 
   /** Tests only (static, not RPC): the bound on a `gone` call (null: INDEX_GONE_TIMEOUT_MS). */
   static setIndexGoneTimeoutForTests(hub: BusHub, ms: number | null): void {
-    hub.#indexGoneTimeoutMs = ms ?? INDEX_GONE_TIMEOUT_MS;
+    unwrapHub(hub).#indexGoneTimeoutMs = ms ?? INDEX_GONE_TIMEOUT_MS;
   }
 
   /**
@@ -9849,8 +9879,9 @@ export class BusHub extends DurableObject<Env> {
     v: string | null,
     previous: string | null = PREVIOUS_RELEASE,
   ): void {
-    hub.#previousRelease = previous;
-    hub.#serverVersion = v ?? VERSION;
+    const h = unwrapHub(hub);
+    h.#previousRelease = previous;
+    h.#serverVersion = v ?? VERSION;
   }
 
   /**

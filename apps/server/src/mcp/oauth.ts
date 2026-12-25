@@ -433,19 +433,6 @@ export function resourceServer(
   return rs;
 }
 
-// Module-scope warm-up (startup limit, not a request's CPU): the first
-// OAuthAuthorizationServer and OAuthResourceServer construction compiles their
-// validation code, ~1 ms of a cold isolate's first request. The real ones need
-// env, so they stay lazy; these use a placeholder host and are discarded.
-{
-  const warm = { APP_HOST: "warmup.invalid", ENVIRONMENT: "production" } as Env;
-  authServer(warm, false);
-  authServer(warm, true);
-  resourceServer(warm, MCP_PATH);
-  resourceServer(warm, MEMORY_MCP_PATH);
-  resourceServersFor().clear();
-}
-
 /**
  * Dynamic client registration is unauthenticated and each one is a KV write
  * (Free plan: 1000/day): RL_ANON per client IP (`reg:ip:<ipKey>`, IPv6 per /64),
