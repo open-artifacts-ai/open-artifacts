@@ -11,9 +11,22 @@ import { getResponse } from "msw";
 
 const LONG_RULE = [
   "Lead with the change someone can use. Put the feature name in the first sentence only if it helps them find it. Never open with a ticket number or a list of internal changes.",
+  "Audience and access",
   "For a new control, name the screen, the action and the result. For a fix, explain which behavior changed and who was affected. If someone must update a setting, give the steps in the order they appear.",
   "Example: “In Library, select a page and choose Move to keep its comments and history together.” Use the same labels as the interface, including capitalization.",
+  "Evidence before publishing",
   "Before publishing, check the instructions with a member account as well as an owner. If access differs, say which role can complete the action. Remove internal links, names from test data and dates that have not been confirmed.",
+  "Final handoff",
+  "Read the notes aloud once. If a sentence requires two breaths, split the instructions into a short guide and keep the release note focused on the outcome. Send the owner a separate list of unresolved questions with one supporting link for each.",
+].join("\n\n");
+
+const LONG_SOURCE = [
+  "Write shorter release notes",
+  "Please lead with what changed for the user and keep each note to one sentence. Last week the first three lines were internal build fixes. Start from the change someone can actually see.",
+  "Audience and access: check who gets the change. If an owner can set a rule but a member can only see the result, write two short notes under the appropriate headings using the exact labels on the screen.",
+  "Evidence before publishing: verify in a running build using a fresh workspace and an existing workspace. Keep internal ticket numbers and real emails like sample@example.org out of public copy.",
+  "Writing and review: keep one action per note. Lead with the outcome, then tell the reader how to get there. Put limitations next to the instructions they affect.",
+  "Final handoff: compare every note with the review checklist. Remove duplicates, unshipped previews, and internal links. Leave announcements in draft until audience and dates are confirmed.",
 ].join("\n\n");
 
 function buildProposals(count = 15): MemoryProposalsOutput {
@@ -196,6 +209,12 @@ test("review UI paginates 5 per page, retains selection across pages, and fits d
   await expect(page.getByLabel("Full rule")).toContainText(
     "Lead with the change someone can use.",
   );
+  // Long multi-paragraph rule shows scroll progress and "End of rule" at bottom.
+  await expect(page.getByText(/Scroll for more · \d+% shown/)).toBeVisible();
+  await page.getByLabel("Full rule").evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(page.getByText("End of rule")).toBeVisible();
 
   // Select item 1 on page 1, navigate to page 2, confirm selection count retained.
   await page.getByLabel("Select Write release notes for the reader").check();
@@ -228,7 +247,7 @@ test("review UI paginates 5 per page, retains selection across pages, and fits d
   expect(mobileOverflow).toBe(false);
 });
 
-test("web import flow masks summary and displays honest billing copy", async ({
+test("web import flow masks multi-paragraph source, shows end marker, and displays honest hosted/self-hosted copy", async ({
   page,
 }) => {
   await setupRoutes(page, {
@@ -242,14 +261,52 @@ test("web import flow masks summary and displays honest billing copy", async ({
   await expect(
     page.getByRole("heading", { name: "Import from a web app" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Try sample" }).click();
+  await page.getByLabel("Paste a summary").fill(LONG_SOURCE);
   await page.getByRole("button", { name: "Mask & preview" }).click();
 
   await expect(
     page.getByRole("heading", { name: "Review what leaves this device" }),
   ).toBeVisible();
   await expect(
-    page.getByText(/Subject to workspace usage limits\./),
+    page.getByText(
+      /Only the selected excerpts and their labels will be sent to .*Subject to workspace usage limits\./,
+    ),
   ).toBeVisible();
+  await expect(
+    page.getByText(
+      "Check for sensitive details before sending. You'll review each suggestion before saving it.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Suggest memories" }),
+  ).toBeEnabled();
   await expect(page.getByText(/sample@example\.org/)).toHaveCount(0);
+  await expect(
+    page.getByText(/characters · \d+ excerpts sent together/),
+  ).toBeVisible();
+
+  const sourceRegion = page.getByRole("region", { name: "Full source text" });
+  await expect(sourceRegion).toBeVisible();
+  await sourceRegion.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(page.getByText("End of source")).toBeVisible();
+
+  // Verify hosted billing wording as well.
+  await setupRoutes(page, {
+    bootstrap: true,
+    hosted: true,
+    proposals: { batches: [] },
+  });
+  await page.goto("/memory/import?mock=off");
+  await page.getByRole("button", { name: "Try sample" }).click();
+  await page.getByRole("button", { name: "Mask & preview" }).click();
+  await expect(
+    page.getByText(
+      /Only the selected excerpts and their labels will be sent to .*Uses your Assistant credits\./,
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Suggest memories" }),
+  ).toBeEnabled();
 });
