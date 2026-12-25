@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.665.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.664.1...v0.665.0) (2026-12-25)
+
+
+### Features
+
+* **bus:** attribute subagent calls to the parent through a daemon-verified binding ([#5932](https://github.com/open-artifacts-ai/open-artifacts/issues/5932)) ([9aa34fb](https://github.com/open-artifacts-ai/open-artifacts/commit/9aa34fb890f58b859c39906946d5a5e09d187e9c))
+
 ## [0.664.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.664.0...v0.664.1) (2026-12-25)
 
 
