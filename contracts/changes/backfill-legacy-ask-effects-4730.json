@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Node and multitenant migration-0142 tests verify additive backfill of legacy folder_move_confirms, memory_always_on_proposals, and pre-v0.495 signature_events rows into ask_effects on empty, populated, self-hosted, and hosted upgrades. Focused ask-effects, folder-move, and memory suites verify zero regression.",
+  "changes": ["add migrations 0142_backfill_legacy_ask_effects.sql"]
+}

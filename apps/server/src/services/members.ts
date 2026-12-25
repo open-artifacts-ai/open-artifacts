@@ -1270,7 +1270,6 @@ const ERASE_WIPES = [
   // stays, so the cascade never fires), plus memory metadata and proposals.
   `delete from memory_forgets where user_id = ?1`,
   `delete from ask_effects where actor_id = ?1`,
-  `delete from memory_always_on_proposals where user_id = ?1`,
   `delete from memory_meta where user_id = ?1`,
   // #5643: proposals nobody decided, the titles of decided ones, and distill receipts.
   `delete from memory_distill_receipts where owner_id = ?1`,
