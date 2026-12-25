@@ -49,8 +49,10 @@
   gap: 6px;
   font: 500 var(--oa-text-xs) / 1 var(--oa-font-sans);
   white-space: nowrap;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 186px;
+  overflow: hidden;
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
@@ -557,9 +559,26 @@
 }
 
 @media (max-width: 560px) {
-  .oa-inst-switch {
-    max-width: 118px;
-    padding: 0 6px 0 4px;
+  .oa-titlebar .oa-tb-left {
     gap: 4px;
+    overflow-x: clip;
+  }
+  .oa-inst-switch {
+    flex: 0 1 auto;
+    min-width: 44px;
+    max-width: 96px;
+    padding: 0 4px;
+    gap: 2px;
+  }
+  .oa-titlebar .oa-tab-strip {
+    flex: 1 1 56px;
+    min-width: 46px;
+  }
+  .oa-titlebar .oa-tab-home {
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .oa-titlebar .oa-tab-home svg {
+    flex: none;
   }
 }

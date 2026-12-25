@@ -33,6 +33,8 @@ import {
 } from "@oa/bus-ipc";
 import {
   DEFAULT_AUTH_TTL_MS,
+  originTokenKey,
+  partitionForInstanceOrigin,
   resolveConnectorConfigPath,
   type WorkspaceBridge,
 } from "@oa/desktop-core";
@@ -747,15 +749,20 @@ function linkNotice(app: ElectronApplication) {
   return app.evaluate(() => (globalThis as { linkNotice?: string }).linkNotice);
 }
 
+function serverPartitionFor(origin: string): string {
+  return partitionForInstanceOrigin(origin, { allowDevHttp: true });
+}
+
 async function routeTestWorkspace(
   app: ElectronApplication,
   origin: string,
   workspace = "https://workspace.test",
 ) {
+  const partition = serverPartitionFor(workspace);
   // The form accepts HTTPS domains only. Route the test workspace to our
   // loopback server without changing the app's address or IPC validation.
   await app.evaluate(
-    ({ shell, session }, { origin, workspace }) => {
+    ({ shell, session }, { origin, workspace, partition }) => {
       const request = globalThis.fetch;
       const local = (url: string) => url.replace(workspace, origin);
       shell.openExternal = async (url: string) => {
@@ -764,10 +771,10 @@ async function routeTestWorkspace(
       globalThis.fetch = (input, init) =>
         request(typeof input === "string" ? local(input) : input, init);
       session
-        .fromPartition("persist:oa-servers")
+        .fromPartition(partition)
         .protocol.handle("https", (req: Request) => request(local(req.url)));
     },
-    { origin, workspace },
+    { origin, workspace, partition },
   );
 }
 
@@ -1071,15 +1078,29 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     try {
       app = await launch();
       await signInToMock(app, await getChromeWindow(app), mock.origin);
-      await app.evaluate(async ({ session }, origin) => {
-        const jar = session.fromPartition("persist:oa-servers").cookies;
-        await jar.remove(`${origin}/`, "oa_session");
-        await jar.flushStore();
-      }, mock.origin);
-      await app.close();
-      expect(existsSync(join(userDataDir, "tokens", "session_token.bin"))).toBe(
-        true,
+      const partition = serverPartitionFor(mock.origin);
+      await app.evaluate(
+        async ({ session }, { origin, partition }) => {
+          const jar = session.fromPartition(partition).cookies;
+          await jar.remove(`${origin}/`, "oa_session");
+          await jar.flushStore();
+        },
+        { origin: mock.origin, partition },
       );
+      await app.close();
+      const registry = JSON.parse(
+        readFileSync(join(userDataDir, "instances.json"), "utf8"),
+      ) as { activeInstanceId?: string | null };
+      expect(registry.activeInstanceId).toBeTruthy();
+      expect(
+        existsSync(
+          join(
+            userDataDir,
+            "tokens",
+            `${originTokenKey(registry.activeInstanceId as string)}.bin`,
+          ),
+        ),
+      ).toBe(true);
       app = await launch();
       const win = await getChromeWindow(app);
       expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
@@ -1736,8 +1757,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       const target = urls[1] as string;
       await deliverLink(app, "open-url", target);
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
-      await app.evaluate(({ session }) =>
-        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      await app.evaluate(
+        ({ session }, partition) =>
+          session.fromPartition(partition).cookies.flushStore(),
+        serverPartitionFor(mock.origin),
       );
       await app.close();
       app = await launch();
@@ -1954,8 +1977,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     let app = await launch();
     try {
       await signInToMock(app, await getChromeWindow(app), mock.origin);
-      await app.evaluate(({ session }) =>
-        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      await app.evaluate(
+        ({ session }, partition) =>
+          session.fromPartition(partition).cookies.flushStore(),
+        serverPartitionFor(mock.origin),
       );
       await app.close();
       const target = `${mock.origin}/folders/project`;
@@ -3017,7 +3042,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       const partitionReport = await app.evaluate(
         async (
           { BrowserWindow, WebContentsView, session, shell },
-          { origin, localOrigin },
+          { origin, localOrigin, serverPartition },
         ) => {
           // Capture openExternal calls without opening the host OS browser.
           const openedExternal: string[] = [];
@@ -3035,7 +3060,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
               executeJavaScript(code: string): Promise<unknown>;
             };
           }>;
-          const serverSession = session.fromPartition("persist:oa-servers");
+          const serverSession = session.fromPartition(serverPartition);
           const localSession = session.fromPartition("persist:oa-local-pages");
 
           for (const child of children) {
@@ -3134,7 +3159,11 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             localViewPreload,
           };
         },
-        { origin: mock.origin, localOrigin: previewOrigin },
+        {
+          origin: mock.origin,
+          localOrigin: previewOrigin,
+          serverPartition: serverPartitionFor(mock.origin),
+        },
       );
 
       expect(partitionReport.childCount).toBe(2);
@@ -3278,7 +3307,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       expect(phaseA.folderId).toBeTruthy();
 
-      // Verify POST /auth/desktop/token Set-Cookie was installed into `persist:oa-servers`
+      // Verify POST /auth/desktop/token Set-Cookie was installed into the instance's isolated partition
       // (and never leaked into `persist:oa-local-pages`), and verify Chromium accepts
       // our production `buildElectronCookieSetDetails` host-only `__Host-oa_session` payload.
       const hostPrefixDetails = buildElectronCookieSetDetails(
@@ -3293,9 +3322,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           maxAgeSeconds: 3600,
         },
       );
+      const mockServerPartition = serverPartitionFor(mock.origin);
       const cookieAfterSignIn = await app.evaluate(
-        async ({ session }, details) => {
-          const serverSession = session.fromPartition("persist:oa-servers");
+        async ({ session }, { details, partition }) => {
+          const serverSession = session.fromPartition(partition);
           const serverCookies = await serverSession.cookies.get({
             name: "oa_session",
           });
@@ -3349,7 +3379,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             hostPrefixAfterRemoveCount: hostPrefixAfterRemove.length,
           };
         },
-        hostPrefixDetails,
+        { details: hostPrefixDetails, partition: mockServerPartition },
       );
       expect(cookieAfterSignIn.serverCookies).toEqual([
         {
@@ -3439,11 +3469,14 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         signedIn: false,
         instanceOrigin: mock.origin,
       });
-      const cookiesAfterSignOut = await app.evaluate(async ({ session }) => {
-        return session
-          .fromPartition("persist:oa-servers")
-          .cookies.get({ name: "oa_session" });
-      });
+      const cookiesAfterSignOut = await app.evaluate(
+        async ({ session }, partition) => {
+          return session
+            .fromPartition(partition)
+            .cookies.get({ name: "oa_session" });
+        },
+        mockServerPartition,
+      );
       expect(cookiesAfterSignOut).toHaveLength(0);
       const diagnostics = readFileSync(
         join(userDataDir, "home", ".oa-bus", "logs", "desktop.log"),
@@ -3519,8 +3552,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             syncExplanation: "Changes sync automatically.",
           },
         ]);
-      await app.evaluate(({ session }) =>
-        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      await app.evaluate(
+        ({ session }, partition) =>
+          session.fromPartition(partition).cookies.flushStore(),
+        serverPartitionFor(mock.origin),
       );
       await app.close();
       app = null;
@@ -4863,16 +4898,22 @@ for (const withCursor of [false, true]) {
         visibleTabs: [],
         overflowTabs: [],
       });
+      // Multi-instance isolation (#4283): the new workspace partition has zero
+      // cookies from the previous workspace, and signing into a second workspace
+      // keeps the previous workspace isolated without revoking its token.
       expect(
         await app.evaluate(
-          ({ session }, url) =>
+          ({ session }, { partition, url }) =>
             session
-              .fromPartition("persist:oa-servers")
+              .fromPartition(partition)
               .cookies.get({ url, name: "oa_session" }),
-          mock.origin,
+          {
+            partition: serverPartitionFor("https://workspace.test"),
+            url: mock.origin,
+          },
         ),
       ).toEqual([]);
-      expect(mock.revoked).toEqual([`/api/v1/tokens/${"C".repeat(16)}`]);
+      expect(mock.revoked).toEqual([]);
       expect(next.revoked).toEqual([]);
       await expect.poll(() => next.feedRequests.length).toBeGreaterThan(0);
     } finally {

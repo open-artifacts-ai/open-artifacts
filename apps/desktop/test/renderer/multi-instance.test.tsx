@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ChromeDesktopApi } from "../../src/preload/chrome-bridge.ts";
@@ -7,6 +9,7 @@ import {
   type InstanceUiSummary,
   validateInstanceAddress,
 } from "../../src/renderer/components/InstancesUi.tsx";
+import { Titlebar } from "../../src/renderer/components/Titlebar.tsx";
 import { TrayPopover } from "../../src/renderer/components/TrayPopover.tsx";
 import { DesktopApp } from "../../src/renderer/DesktopApp.tsx";
 
@@ -817,6 +820,89 @@ describe("TrayPopover multi-instance status (#4283)", () => {
 
     fireEvent.click(screen.getByText("studio.example.org"));
     expect(onAction).toHaveBeenCalledWith("instance:inst_studio");
+  });
+
+  it("keeps Back to workspace clickable alongside #oa-instance-switch and Checking helper pill at narrow widths", () => {
+    const onActivateTab = vi.fn();
+    const onToggleInstanceMenu = vi.fn();
+    render(
+      <Titlebar
+        os="mac"
+        snapshot={{
+          homeTab: {
+            id: "tab_home",
+            url: "http://localhost:8847/",
+            title: "Workspace",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          activeTabId: "tab_home",
+          visibleTabs: [],
+          overflowTabs: [],
+          dirtyTabIds: [],
+        }}
+        suppressActiveTab
+        offline={false}
+        busState="offline"
+        instances={[
+          {
+            instanceId: "inst_local",
+            origin: "http://localhost:8847",
+            host: "localhost:8847",
+            label: "localhost:8847",
+            status: "connected",
+            isActive: true,
+            folderCount: 1,
+            pendingChangesCount: 0,
+            connectorIds: [],
+            duplicateLabel: false,
+          },
+        ]}
+        activeInstanceId="inst_local"
+        onActivateTab={onActivateTab}
+        onCloseTab={vi.fn()}
+        onToggleInstanceMenu={onToggleInstanceMenu}
+        onWindowMinimize={vi.fn()}
+        onWindowMaximize={vi.fn()}
+        onWindowClose={vi.fn()}
+      />,
+    );
+
+    const switchBtn = screen.getByRole("button", {
+      name: "Switch instance (localhost:8847)",
+    });
+    const backBtn = screen.getByRole("button", { name: "Back to workspace" });
+    const helperBtn = screen.getByRole("button", { name: "Checking helper" });
+    expect(switchBtn).toBeVisible();
+    expect(backBtn).toBeVisible();
+    expect(helperBtn).toBeVisible();
+    expect(backBtn.closest(".oa-tab-strip")).not.toBeNull();
+    expect(backBtn.closest(".oa-tb-right")).toBeNull();
+    expect(switchBtn.closest(".oa-tb-left")).toBe(
+      backBtn.closest(".oa-tb-left"),
+    );
+    fireEvent.click(backBtn);
+    expect(onActivateTab).toHaveBeenCalledWith("tab_home");
+
+    // Verify instances.css allows #oa-instance-switch to shrink and clips .oa-tb-left at <=560px
+    // so long host labels + Checking helper can never push .oa-tab-home under .oa-tb-right.
+    const css = readFileSync(
+      resolve(
+        import.meta.dirname,
+        "../../src/renderer/components/instances.css",
+      ),
+      "utf8",
+    );
+    expect(css).toMatch(
+      /\.oa-inst-switch\s*\{[^}]*flex:\s*0\s+1\s+auto;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s,
+    );
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*560px\)\s*\{[^@]*\.oa-titlebar\s+\.oa-tb-left\s*\{[^}]*overflow-x:\s*clip;/s,
+    );
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*560px\)\s*\{[^@]*\.oa-titlebar\s+\.oa-tab-strip\s*\{[^}]*min-width:\s*46px;/s,
+    );
   });
 });
 
