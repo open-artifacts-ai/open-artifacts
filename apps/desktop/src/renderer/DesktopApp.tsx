@@ -682,6 +682,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   >(undefined);
   const [requestedSection, setRequestedSection] = useState<Section>();
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
+  const screenRef = useRef<DesktopChromeScreen>(screen);
+  screenRef.current = screen;
   const exitSettings = useCallback(() => setScreen("workspace"), []);
   const [importState, setImportState] = useState<ImportState | null>(null);
   const [command, setCommand] = useState("");
@@ -793,6 +795,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const instanceTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [instanceDialogMode, setInstanceDialogMode] =
     useState<InstanceDialogMode | null>(null);
+  const instanceDialogModeRef = useRef<InstanceDialogMode | null>(
+    instanceDialogMode,
+  );
+  instanceDialogModeRef.current = instanceDialogMode;
+  const instanceSwitchSeqRef = useRef(0);
   const [instanceDialogTargetId, setInstanceDialogTargetId] = useState<
     string | null
   >(null);
@@ -1445,6 +1452,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       const prevActiveId = activeInstanceId;
       const prevOrigin = workspaceOrigin;
+      const switchSeq = ++instanceSwitchSeqRef.current;
+      const screenAtStart = screenRef.current;
       // Optimistic switch with clean rollback on IPC refusal or error.
       setActiveInstanceId(instanceId);
       setWorkspaceOrigin(target.origin);
@@ -1453,6 +1462,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       if (!bridge?.instances) return;
       try {
         const res = await bridge.instances.switch(instanceId);
+        if (switchSeq !== instanceSwitchSeqRef.current) return;
         if (
           res &&
           typeof res === "object" &&
@@ -1467,9 +1477,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           return;
         }
         applyInstanceSnapshot(res);
-        setScreen("workspace");
+        // Never yank the user out of Settings or a modal if they navigated
+        // away while the background instance switch IPC was still in flight.
+        if (
+          screenRef.current === screenAtStart &&
+          instanceDialogModeRef.current === null
+        ) {
+          setScreen("workspace");
+        }
         await refreshState("workspace");
       } catch {
+        if (switchSeq !== instanceSwitchSeqRef.current) return;
         setActiveInstanceId(prevActiveId);
         setWorkspaceOrigin(prevOrigin);
         setInstanceError("Could not switch instance. Try again.");

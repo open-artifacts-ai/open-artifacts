@@ -739,6 +739,63 @@ describe("DesktopApp multi-instance flows (#4283)", () => {
       }),
     );
   });
+
+  it("keeps Settings -> Instances mounted when user opens Manage instances while an optimistic switch is in flight", async () => {
+    let resolveSwitch!: (value: unknown) => void;
+    const { bridge, instancesApi } = makeMultiBridge();
+    instancesApi.switch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+
+    render(<DesktopApp bridge={bridge} />);
+    const switcher = await screen.findByRole("button", {
+      name: /Switch instance \(hq\.open-artifacts\.app\)/,
+    });
+
+    // Trigger optimistic switch to Personal (IPC stays pending).
+    fireEvent.click(switcher);
+    fireEvent.click(screen.getByText("artifacts.example.org"));
+    await waitFor(() => expect(resolveSwitch).toBeDefined());
+
+    // Immediately navigate to Settings -> Instances while the switch is in flight.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Switch instance \(artifacts\.example\.org\)/,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Manage instances" }));
+    const manageButtons = await screen.findAllByRole("button", {
+      name: "Manage",
+    });
+    expect(manageButtons.length).toBeGreaterThan(0);
+
+    // Resolving the earlier switch must NOT yank the user out of Settings -> Instances.
+    resolveSwitch({
+      activeInstanceId: INST_PERSONAL.instanceId,
+      instances: [
+        { ...INST_HQ, isActive: false },
+        { ...INST_PERSONAL, isActive: true },
+        INST_DUP_LABEL,
+      ],
+      connectorGrants: { "claude-code": [INST_HQ.instanceId] },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Switch here or use the title bar. Other instances stay connected.",
+        ),
+      ).toBeVisible();
+    });
+    // Clicking Manage still opens the Manage dialog cleanly (never detached).
+    fireEvent.click(screen.getAllByRole("button", { name: "Manage" })[1]);
+    expect(
+      await screen.findByRole("dialog", { name: "Personal" }),
+    ).toBeVisible();
+  });
 });
 
 describe("TrayPopover multi-instance status (#4283)", () => {

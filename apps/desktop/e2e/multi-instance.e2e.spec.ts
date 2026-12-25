@@ -910,6 +910,9 @@ test.describe("Open Artifacts Desktop multi-instance E2E (#4283)", () => {
         .locator(`[data-instance-host="${secondary.host}"] .oa-inst-pick`)
         .click();
       await expect(switchTrigger).toHaveAttribute("title", secondary.host);
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toEqual([deepLinkSecondaryUrl]);
 
       await switchTrigger.click();
       await chrome.getByRole("button", { name: "Manage instances" }).click();
