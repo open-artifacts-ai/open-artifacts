@@ -50,6 +50,7 @@ import {
 } from "./routes/apple-app-site-association.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
+import { recordApiErrorCount } from "./services/admin-telemetry.js";
 import { memberIndexKick } from "./services/member-index.js";
 import {
   isSupportAccessEnabled,
@@ -253,6 +254,7 @@ export function createApp(
   // middleware or handler: an unlisted route is 404 before anything runs.
   app.use("*", enforcePolicy({ ...ROUTE_POLICY, ...extraPolicy }));
   app.onError((e, c) => {
+    execCtx(c)?.waitUntil(recordApiErrorCount(c.env, e).catch(() => {}));
     const res = toErrorResponse(e);
     if (!c.var.clearSupportCookie) return res;
     const headers = new Headers(res.headers);

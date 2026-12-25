@@ -91,6 +91,48 @@ export type AdminTelemetrySupportGrant = z.infer<
   typeof AdminTelemetrySupportGrantSchema
 >;
 
+export const AdminTelemetrySupportMemberSchema = z.object({
+  userId: z.string(),
+  maskedEmail: z.string().max(120),
+  role: z.enum(["owner", "admin", "member", "guest"]),
+  hasGrant: z.boolean(),
+  grantId: z.string().nullable(),
+  grantStatus: z.enum(["none", "active", "live"]),
+  grantExpiresAt: z.string().nullable(),
+  impersonationExpiresAt: z.string().nullable(),
+});
+export type AdminTelemetrySupportMember = z.infer<
+  typeof AdminTelemetrySupportMemberSchema
+>;
+
+export const AdminTelemetryErrorByCodeSchema = z.object({
+  code: z.string(),
+  count24h: z.number().int().min(0),
+  count7d: z.number().int().min(0),
+});
+export type AdminTelemetryErrorByCode = z.infer<
+  typeof AdminTelemetryErrorByCodeSchema
+>;
+
+export const AdminTelemetryAiFeatureSchema = z.enum([
+  "assistant",
+  "memory",
+  "capture",
+  "other",
+]);
+export type AdminTelemetryAiFeature = z.infer<
+  typeof AdminTelemetryAiFeatureSchema
+>;
+
+export const AdminTelemetryAiByFeatureSchema = z.object({
+  feature: AdminTelemetryAiFeatureSchema,
+  used30dCents: z.number().int().min(0),
+  turns30d: z.number().int().min(0),
+});
+export type AdminTelemetryAiByFeature = z.infer<
+  typeof AdminTelemetryAiByFeatureSchema
+>;
+
 export const AdminTelemetryFormatBucketSchema = z.object({
   count: z.number().int().min(0),
   bytes: z.number().int().min(0),
@@ -172,12 +214,14 @@ export const AdminTelemetrySnapshotSchema = z.object({
     trashBytesTotal: z.number().int().min(0),
     trashItemCount: z.number().int().min(0),
     trashRetentionDays: z.number().int().min(0),
+    nextPurgeAt: z.string().nullable(),
     byFormat: z.record(z.string(), AdminTelemetryFormatBucketSchema),
     sqlitePageCount: z.number().int().min(0).nullable(),
     sqlitePageSize: z.number().int().min(0).nullable(),
     sqliteBytes: z.number().int().min(0).nullable(),
     vectorCount: z.number().int().min(0),
     vectorPendingCount: z.number().int().min(0),
+    vectorDimensions: z.number().int().min(1),
     lastIndexedAt: z.string().nullable(),
   }),
   config: z.object({
@@ -189,6 +233,7 @@ export const AdminTelemetrySnapshotSchema = z.object({
     directoryMode: z.enum(["off", "sync_google", "sync_frozen"]),
     directoryStatus: z.string().nullable(),
     emailEnabled: z.boolean(),
+    emailFromDomain: z.string().nullable(),
     byokConfiguredCount: z.number().int().min(0),
     connectorsCount: z.number().int().min(0),
     flags: z.record(z.string(), AdminTelemetryFlagValueSchema),
@@ -198,6 +243,12 @@ export const AdminTelemetrySnapshotSchema = z.object({
     balanceCents: z.number().int(),
     monthlyLimitCents: z.number().int().nullable(),
     used30dCents: z.number().int().min(0),
+    byFeature: z.array(AdminTelemetryAiByFeatureSchema),
+  }),
+  errors: z.object({
+    total24h: z.number().int().min(0),
+    total7d: z.number().int().min(0),
+    byCode: z.array(AdminTelemetryErrorByCodeSchema),
   }),
   sparklines30d: z.object({
     publishes: z.array(z.number().int().min(0)).length(30),
@@ -209,6 +260,7 @@ export const AdminTelemetrySnapshotSchema = z.object({
     activeGrantCount: z.number().int().min(0),
     liveSessionCount: z.number().int().min(0),
     grants: z.array(AdminTelemetrySupportGrantSchema),
+    members: z.array(AdminTelemetrySupportMemberSchema),
   }),
 });
 export type AdminTelemetrySnapshot = z.infer<
