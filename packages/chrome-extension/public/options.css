@@ -185,3 +185,22 @@ button.danger {
   border-color: var(--success);
   color: var(--success);
 }
+
+#capture-defaults button {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+@media (max-width: 600px) {
+  #capture-defaults button::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+}

@@ -43,6 +43,7 @@ export interface QuickCaptureModalProps {
   folders?: readonly QuickCaptureFolderOption[];
   foldersLoading?: boolean;
   foldersError?: string;
+  onRetryFolders?: () => void;
   defaultFolderId?: string | null;
   onSaveDefaultFolder?: (folderId: string | null | undefined) => void;
   onSave: (payload: QuickCapturePayload) => Promise<QuickCaptureSaveResult>;
@@ -236,6 +237,7 @@ export function QuickCaptureModal({
   folders = EMPTY_FOLDERS,
   foldersLoading = false,
   foldersError = "",
+  onRetryFolders,
   defaultFolderId,
   onSaveDefaultFolder,
   onSave,
@@ -252,6 +254,7 @@ export function QuickCaptureModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sessionRef = useRef(0);
   const attemptRef = useRef(0);
+  const userOverrodeFolderRef = useRef(false);
 
   const [view, setView] = useState<ViewState>(signedIn ? "form" : "signed-out");
   const [authExpired, setAuthExpired] = useState(false);
@@ -321,11 +324,16 @@ export function QuickCaptureModal({
   }, [folders]);
 
   const effectiveDefaultValue = useMemo(() => {
-    if (
-      savedDefaultValue === ROOT_VALUE ||
-      savedDefaultValue === DEFAULT_CAPTURES_VALUE ||
-      folderOptions.some((f) => f.value === savedDefaultValue)
-    ) {
+    if (savedDefaultValue === ROOT_VALUE) {
+      return ROOT_VALUE;
+    }
+    if (savedDefaultValue === DEFAULT_CAPTURES_VALUE) {
+      return (
+        folderOptions.find((f) => f.isDefaultCaptures)?.value ??
+        DEFAULT_CAPTURES_VALUE
+      );
+    }
+    if (folderOptions.some((f) => f.value === savedDefaultValue)) {
       return savedDefaultValue;
     }
     return (
@@ -360,6 +368,7 @@ export function QuickCaptureModal({
     if (!open) return;
     sessionRef.current += 1;
     attemptRef.current += 1;
+    userOverrodeFolderRef.current = false;
     setError("");
     setSavedResult(null);
     setAuthExpired(false);
@@ -400,6 +409,18 @@ export function QuickCaptureModal({
   }, [defaultFolderId]);
 
   useEffect(() => {
+    if (!open || userOverrodeFolderRef.current) return;
+    setSelectedFolderValue(effectiveDefaultValue);
+  }, [open, effectiveDefaultValue]);
+
+  useEffect(() => {
+    if (open && foldersError && isUnauthorizedError(foldersError)) {
+      setAuthExpired(true);
+      setView("signed-out");
+    }
+  }, [open, foldersError]);
+
+  useEffect(() => {
     if (!open || view !== "form") return;
     if (tab === "url") {
       urlInputRef.current?.focus();
@@ -412,8 +433,11 @@ export function QuickCaptureModal({
     if (!folderMenuOpen) return;
     const btnRect = folderBtnRef.current?.getBoundingClientRect();
     if (btnRect) {
-      const spaceBelow = window.innerHeight - btnRect.bottom - 12;
-      setFolderMenuUp(spaceBelow < 200);
+      const containerBottom = Math.min(
+        window.innerHeight,
+        dialogRef.current?.getBoundingClientRect().bottom ?? window.innerHeight,
+      );
+      setFolderMenuUp(containerBottom - btnRect.bottom - 12 < 200);
     }
     const selectedOpt =
       folderMenuRef.current?.querySelector<HTMLElement>(
@@ -462,13 +486,16 @@ export function QuickCaptureModal({
       setView("signed-out");
       return;
     }
+    if (foldersLoading) {
+      return;
+    }
     setError("");
     const folderId =
-      selectedFolderValue === DEFAULT_CAPTURES_VALUE
+      selectedFolder.value === DEFAULT_CAPTURES_VALUE
         ? undefined
-        : selectedFolderValue === ROOT_VALUE || selectedFolderValue === ""
+        : selectedFolder.value === ROOT_VALUE || selectedFolder.value === ""
           ? null
-          : selectedFolderValue;
+          : selectedFolder.value;
 
     let payload: QuickCapturePayload;
     if (tab === "url") {
@@ -523,7 +550,8 @@ export function QuickCaptureModal({
     }
   }, [
     signedIn,
-    selectedFolderValue,
+    foldersLoading,
+    selectedFolder.value,
     tab,
     urlValue,
     clipboardText,
@@ -669,6 +697,7 @@ export function QuickCaptureModal({
         ev.preventDefault();
         const val = opts[idx]?.dataset.value;
         if (val !== undefined) {
+          userOverrodeFolderRef.current = true;
           setSelectedFolderValue(val);
           setFolderMenuOpen(false);
           folderBtnRef.current?.focus();
@@ -810,7 +839,7 @@ export function QuickCaptureModal({
                 type="button"
                 className="oa-qc-btn go"
                 onClick={handleSaveDefaults}
-                disabled={draftDefaultValue === savedDefaultValue}
+                disabled={draftDefaultValue === effectiveDefaultValue}
               >
                 Save changes
               </button>
@@ -1171,7 +1200,7 @@ export function QuickCaptureModal({
                       onKeyDown={handleFolderKeyDown}
                     >
                       {folderOptions.map((opt) => {
-                        const selected = opt.value === selectedFolderValue;
+                        const selected = opt.value === selectedFolder.value;
                         return (
                           <button
                             key={opt.value}
@@ -1192,6 +1221,7 @@ export function QuickCaptureModal({
                                 : "oa-qc-folder-opt"
                             }
                             onClick={() => {
+                              userOverrodeFolderRef.current = true;
                               setSelectedFolderValue(opt.value);
                               setFolderMenuOpen(false);
                               folderBtnRef.current?.focus();
@@ -1221,13 +1251,22 @@ export function QuickCaptureModal({
                   )}
                 </div>
                 {foldersError && (
-                  <p className="oa-qc-folder-meta" role="alert">
-                    {foldersError}
-                  </p>
+                  <div className="oa-qc-line oa-qc-folder-meta" role="alert">
+                    <span>{foldersError}</span>
+                    {onRetryFolders && (
+                      <button
+                        type="button"
+                        className="oa-qc-btn ghost link"
+                        onClick={onRetryFolders}
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
                 )}
                 <div className="oa-qc-footroute">
                   <small>
-                    {selectedFolderValue === effectiveDefaultValue
+                    {selectedFolder.value === effectiveDefaultValue
                       ? "Default folder"
                       : "This capture only"}
                   </small>
@@ -1259,7 +1298,9 @@ export function QuickCaptureModal({
                 type="button"
                 className="oa-qc-btn go"
                 onClick={() => void handleSave()}
-                disabled={tab === "screen" && !screenDataUrl}
+                disabled={
+                  foldersLoading || (tab === "screen" && !screenDataUrl)
+                }
               >
                 <svg
                   width="14"

@@ -227,13 +227,17 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
       "Save v2",
     );
 
-    // Toggling Publish as new reveals destination controls
+    // Toggling Publish as new reveals destination controls, replaces heading, hides Inherited access
     const checkbox = document.getElementById(
       "publish-as-new",
     ) as HTMLInputElement;
     checkbox.checked = true;
     checkbox.dispatchEvent(new Event("change"));
     expect(document.getElementById("destination-box")?.hidden).toBe(false);
+    expect(document.getElementById("version-heading")?.textContent).toBe(
+      "Publish as new page",
+    );
+    expect(document.getElementById("inherited-badge")?.hidden).toBe(true);
     expect(document.getElementById("capture-btn-label")?.textContent).toBe(
       "Save new",
     );
@@ -242,6 +246,10 @@ describe("chrome-extension popup UI (#5726 DoR v6)", () => {
     checkbox.checked = false;
     checkbox.dispatchEvent(new Event("change"));
     expect(document.getElementById("destination-box")?.hidden).toBe(true);
+    expect(document.getElementById("version-heading")?.textContent).toBe(
+      "Update existing page",
+    );
+    expect(document.getElementById("inherited-badge")?.hidden).toBe(false);
 
     document.getElementById("capture-btn")?.click();
     await flushUi();

@@ -1,7 +1,10 @@
 import type { BackgroundResponse } from "./background.ts";
 import type { FolderItem, PublishResult } from "./lib/api-client.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
-import { DEFAULT_CAPTURES_FOLDER_NAME } from "./lib/constants.ts";
+import {
+  DEFAULT_CAPTURES_FOLDER_NAME,
+  ROOT_FOLDER_SENTINEL,
+} from "./lib/constants.ts";
 import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import {
   getActiveInstance,
@@ -27,7 +30,7 @@ interface FolderChoice {
 }
 
 const DEFAULT_CAPTURES_VALUE = "__captures__";
-const ROOT_VALUE = "__root__";
+const ROOT_VALUE = ROOT_FOLDER_SENTINEL;
 const AUTH_ERROR_RE =
   /\b401\b|unauthorized|authentication required|token expired|sign in again/i;
 
@@ -65,6 +68,8 @@ const folderHint = el<HTMLElement>("folder-hint");
 const optionsBtn = el<HTMLButtonElement>("options-btn");
 
 const versionBanner = el<HTMLDivElement>("version-banner");
+const versionHeading = el<HTMLElement>("version-heading");
+const inheritedBadge = el<HTMLSpanElement>("inherited-badge");
 const versionText = el<HTMLSpanElement>("version-text");
 const publishAsNewCheckbox = el<HTMLInputElement>("publish-as-new");
 const errorBanner = el<HTMLDivElement>("error-banner");
@@ -253,9 +258,13 @@ function renderVersionAndDestination(): void {
   if (hasExisting && existingMappingVersion !== null) {
     const nextVersion = existingMappingVersion + 1;
     if (updating) {
+      versionHeading.textContent = "Update existing page";
+      inheritedBadge.hidden = false;
       versionText.textContent = `Previously captured. Saving updates v${nextVersion} in place.`;
       captureBtnLabel.textContent = `Save v${nextVersion}`;
     } else {
+      versionHeading.textContent = "Publish as new page";
+      inheritedBadge.hidden = true;
       versionText.textContent = "Saving a separate private copy.";
       captureBtnLabel.textContent = "Save new";
     }

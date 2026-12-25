@@ -126,6 +126,9 @@ export async function listQuickCaptureFolders(input: {
   const MAX_PAGES = 20;
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const url = new URL(R.folders, origin);
+    if (!isSameOriginUrl(origin, url.href)) {
+      throw new Error("Invalid workspace origin.");
+    }
     url.searchParams.set("limit", "100");
     if (cursor) url.searchParams.set("cursor", cursor);
     const listRes = await fetchFn(url.href, {

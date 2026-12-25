@@ -355,4 +355,150 @@ describe("QuickCaptureModal (#5726 DoR v6)", () => {
     fireEvent.click(btn);
     expect(onAction).toHaveBeenCalledWith("quick-capture");
   });
+
+  it("syncs hydrated custom defaultFolderId and real Captures ID into listbox and Edit defaults", () => {
+    const { rerender } = render(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        folders={[]}
+        defaultFolderId={undefined}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Folders finish loading with real Captures ID
+    rerender(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        folders={[
+          { id: "fld_cap", name: "Captures", depth: 0, path: "Captures" },
+        ]}
+        defaultFolderId={undefined}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Folder/ }));
+    expect(screen.getByRole("option", { name: "Captures" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit defaults" }));
+    expect(screen.getByLabelText("Default folder")).toHaveValue("fld_cap");
+
+    // Reopen with hydrated custom defaultFolderId
+    rerender(
+      <QuickCaptureModal
+        os="mac"
+        open={false}
+        workspaceName="Studio"
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    rerender(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        folders={[
+          { id: "fld_cap", name: "Captures", depth: 0, path: "Captures" },
+          { id: "fld_q4", name: "Q4", depth: 0, path: "Q4" },
+        ]}
+        defaultFolderId="fld_q4"
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Folder/ })).toHaveTextContent(
+      "Q4",
+    );
+    expect(screen.getByText("Default folder")).toBeInTheDocument();
+  });
+
+  it("never submits stale defaultFolderId when missing or folder load fails, and exposes Retry", async () => {
+    const onSave = vi.fn(async () => ({
+      id: "art_safe",
+      url: "https://hq.open-artifacts.app/a/art_safe",
+    }));
+    const onRetryFolders = vi.fn();
+
+    render(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        clipboardPreview={{ kind: "note", content: "Safe note" }}
+        folders={[
+          { id: "fld_cap", name: "Captures", depth: 0, path: "Captures" },
+        ]}
+        foldersError="Could not load folders."
+        onRetryFolders={onRetryFolders}
+        defaultFolderId="fld_deleted_or_stale"
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not load folders.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryFolders).toHaveBeenCalledTimes(1);
+
+    // Label, submitted folderId, and saved receipt must match resolved Captures (never fld_deleted_or_stale)
+    expect(screen.getByRole("button", { name: /Folder/ })).toHaveTextContent(
+      "Captures",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save ↵" }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith({
+        kind: "note",
+        content: "Safe note",
+        folderId: "fld_cap",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Saved to Captures")).toBeInTheDocument();
+    });
+  });
+
+  it("disables Save and blocks Enter while foldersLoading is true, and transitions to Sign in again on 401 foldersError", () => {
+    const onSave = vi.fn();
+    const { rerender } = render(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        clipboardPreview={{ kind: "url", content: "https://example.org/a" }}
+        foldersLoading={true}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Save ↵" })).toBeDisabled();
+    fireEvent.keyDown(screen.getByLabelText("Page URL"), { key: "Enter" });
+    expect(onSave).not.toHaveBeenCalled();
+
+    rerender(
+      <QuickCaptureModal
+        os="mac"
+        open={true}
+        workspaceName="Studio"
+        foldersError="Could not list folders: sign in again (HTTP 401)."
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Sign in again")).toBeInTheDocument();
+  });
 });

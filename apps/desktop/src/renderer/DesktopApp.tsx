@@ -1389,18 +1389,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   );
   const showQuickCapture =
     quickCaptureOpen && Boolean(bridge?.capture) && !quitGuardDirtyTabs.length;
-  useEffect(() => {
-    if (!showQuickCapture || !workspaceOrigin) return;
-    try {
-      const raw = window.localStorage.getItem(
-        `oa.quickCaptureDefaultFolder:${workspaceOrigin}`,
-      );
-      setQuickCaptureDefaultFolder(
-        raw === null ? undefined : raw === "__root__" ? null : raw,
-      );
-    } catch {
-      setQuickCaptureDefaultFolder(undefined);
-    }
+  const loadQuickCaptureFolders = useCallback(() => {
     const listFolders = bridge?.capture?.listFolders;
     if (!listFolders) return;
     const reqId = ++qcFolderReqRef.current;
@@ -1438,7 +1427,22 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         );
         setQuickCaptureFoldersLoading(false);
       });
-  }, [showQuickCapture, workspaceOrigin, bridge?.capture]);
+  }, [bridge?.capture]);
+  useEffect(() => {
+    if (!showQuickCapture || !workspaceOrigin) return;
+    setQuickCaptureFolders([]);
+    try {
+      const raw = window.localStorage.getItem(
+        `oa.quickCaptureDefaultFolder:${workspaceOrigin}`,
+      );
+      setQuickCaptureDefaultFolder(
+        raw === null ? undefined : raw === "__root__" ? null : raw,
+      );
+    } catch {
+      setQuickCaptureDefaultFolder(undefined);
+    }
+    loadQuickCaptureFolders();
+  }, [showQuickCapture, workspaceOrigin, loadQuickCaptureFolders]);
   const handleSaveQuickCaptureDefault = useCallback(
     (folderId: string | null | undefined) => {
       setQuickCaptureDefaultFolder(folderId);
@@ -1870,6 +1874,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             folders={quickCaptureFolders}
             foldersLoading={quickCaptureFoldersLoading}
             foldersError={quickCaptureFoldersError}
+            onRetryFolders={loadQuickCaptureFolders}
             defaultFolderId={quickCaptureDefaultFolder}
             onSaveDefaultFolder={handleSaveQuickCaptureDefault}
             onSave={async (payload) => {

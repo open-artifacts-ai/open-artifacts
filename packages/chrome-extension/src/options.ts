@@ -1,6 +1,9 @@
 import type { BackgroundResponse } from "./background.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
-import { DEFAULT_CAPTURES_FOLDER_NAME } from "./lib/constants.ts";
+import {
+  DEFAULT_CAPTURES_FOLDER_NAME,
+  ROOT_FOLDER_SENTINEL,
+} from "./lib/constants.ts";
 import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import {
   clearUrlArtifactMappings,
@@ -35,7 +38,7 @@ const defaultFolderSelect = el<HTMLSelectElement>("default-folder-select");
 const saveDefaultsBtn = el<HTMLButtonElement>("save-defaults-btn");
 const resetDefaultsBtn = el<HTMLButtonElement>("reset-defaults-btn");
 
-const ROOT_VALUE = "__root__";
+const ROOT_VALUE = ROOT_FOLDER_SENTINEL;
 const DEFAULT_CAPTURES_VALUE = "__captures__";
 let currentDefaultValue = DEFAULT_CAPTURES_VALUE;
 let activeDefaultInstance: InstanceConfig | null = null;
