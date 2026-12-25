@@ -44,6 +44,7 @@ import { mountPasskeys } from "./passkeys.js";
 import { mountPins } from "./pins.js";
 import { mountPush } from "./push.js";
 import { mountReferrals } from "./referrals.js";
+import { mountReviewerAuth } from "./reviewer.js";
 import { mountSearch } from "./search.js";
 import { mountSettings } from "./settings.js";
 import { mountRemindOff } from "./setup-reminder-off.js";
@@ -65,6 +66,7 @@ export type AppType = Hono<AppEnv>;
 // Called before the SPA fallback, which is always registered last.
 export function mountRoutes(app: AppType): void {
   mountAuth(app);
+  mountReviewerAuth(app);
   mountDesktopAuth(app);
   mountCodes(app);
   mountCommentUnsub(app);

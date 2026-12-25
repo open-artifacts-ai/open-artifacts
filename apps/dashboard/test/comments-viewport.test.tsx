@@ -445,6 +445,18 @@ describe("silent iOS viewport snap-back and single-thread keyboard clearance (#5
     expect(block).toContain(".shelf-comments");
     expect(block).toContain("padding-bottom:");
   });
+
+  it("uses --oa-warning-border without a yellow fill on open Ask cards in topNavV2.css (#4780)", () => {
+    const css = readFileSync(
+      resolve(__dirname, "../src/viewer/topNavV2.css"),
+      "utf8",
+    );
+    const match = css.match(
+      /& \[data-thread\]:has\(\[data-needs-you\]\)\s*\{([^}]*)\}/,
+    );
+    expect(match?.[1]).toContain("border-color: var(--oa-warning-border);");
+    expect(match?.[1]).not.toMatch(/background/);
+  });
 });
 
 describe("focusField after blur (#2267)", () => {

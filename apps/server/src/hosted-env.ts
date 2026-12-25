@@ -1,6 +1,7 @@
-import { parseDomains } from "@oa/auth-core";
+import { normalizeEmail, parseDomains } from "@oa/auth-core";
 import { isEd25519Pkcs8 } from "./auth/config.js";
 import { MIN_DIRECTORY_KEY_LENGTH } from "./auth/keys.js";
+import { parseReviewerPasswordHash } from "./auth/reviewer.js";
 import type { Env } from "./env.js";
 import {
   hostedOptoutOn,
@@ -149,6 +150,32 @@ export function validateHostedEnv(env: Partial<Env>): string[] {
     ) {
       errors.push(
         `DIRECTORY_BROKER_URL requires DIRECTORY_TOKEN_KEY (${MIN_DIRECTORY_KEY_LENGTH}+ characters)`,
+      );
+    }
+  }
+
+  if (
+    nonEmpty(e.REVIEWER_LOGIN_EMAIL) ||
+    nonEmpty(e.REVIEWER_LOGIN_PASSWORD_HASH)
+  ) {
+    if (!nonEmpty(e.REVIEWER_LOGIN_EMAIL)) {
+      errors.push("REVIEWER_LOGIN_PASSWORD_HASH requires REVIEWER_LOGIN_EMAIL");
+    } else {
+      const reviewerEmail = normalizeEmail(e.REVIEWER_LOGIN_EMAIL.trim());
+      const ownerEmail = nonEmpty(e.OWNER_EMAIL)
+        ? normalizeEmail(e.OWNER_EMAIL.trim())
+        : null;
+      if (!reviewerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reviewerEmail)) {
+        errors.push("REVIEWER_LOGIN_EMAIL must be a valid email address");
+      } else if (ownerEmail && reviewerEmail === ownerEmail) {
+        errors.push("REVIEWER_LOGIN_EMAIL must not equal OWNER_EMAIL");
+      }
+    }
+    if (!nonEmpty(e.REVIEWER_LOGIN_PASSWORD_HASH)) {
+      errors.push("REVIEWER_LOGIN_EMAIL requires REVIEWER_LOGIN_PASSWORD_HASH");
+    } else if (!parseReviewerPasswordHash(e.REVIEWER_LOGIN_PASSWORD_HASH)) {
+      errors.push(
+        "REVIEWER_LOGIN_PASSWORD_HASH must be a valid pbkdf2_sha256$100000$<salt>$<key> hash",
       );
     }
   }

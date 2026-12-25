@@ -191,6 +191,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "POST /auth/logout": { public: "sign-out (same-origin, CSRF)" },
   "GET /auth/dev-login": { public: "dev only; refused outside dev" },
+  // #5661 Deliverable 3: dedicated store-reviewer sandbox sign-in; 404 unless configured.
+  "GET /auth/reviewer": {
+    public: "reviewer sandbox sign-in form; 404 unless configured",
+  },
+  "POST /auth/reviewer": {
+    public: "reviewer sandbox sign-in submit; 404 unless configured",
+  },
   // P2 test hooks: 404 unless TEST_HOOKS is on (test-hooks/index.ts decides).
   "ALL /__test/*": { public: "test hooks; 404 unless TEST_HOOKS is on" },
   // #1008 the OAuth KV -> D1 copy: 404 unless OAUTH_COPY_KEY is set

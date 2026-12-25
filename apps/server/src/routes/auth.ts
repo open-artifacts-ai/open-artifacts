@@ -35,6 +35,7 @@ import { googleProvider } from "../auth/providers/google.js";
 import { microsoftProvider } from "../auth/providers/microsoft.js";
 import type { OidcProvider } from "../auth/providers/types.js";
 import { isFreshAuthTime } from "../auth/reauth.js";
+import { reviewerLoginConfig } from "../auth/reviewer.js";
 import {
   clearSessionCookie,
   GUEST_MAX_AGE_S,
@@ -131,6 +132,15 @@ const catchStage = (e: unknown) =>
 
 export function mountAuth(app: AppType): void {
   app.get(AUTH.login, async (c) => {
+    // Dedicated connector-directory review sandbox (#5661): direct un-parameterized
+    // /auth/login (including /oauth/authorize redirects) to the reviewer form.
+    // Ordinary installs leave REVIEWER_LOGIN_* unset (reviewerLoginConfig -> null).
+    if (reviewerLoginConfig(c.env) && !c.req.query("via")) {
+      return redirect(
+        `${AUTH.reviewerLogin}?next=${encodeURIComponent(safeNext(c.env, c.req.query("next")))}`,
+        [],
+      );
+    }
     const cfg = authConfig(c.env);
     const live = await authProvidersLive(c.env);
     // Direct sign-in: the SPA chooser; its Access button comes back with via=access.

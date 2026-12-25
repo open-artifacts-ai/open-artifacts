@@ -225,7 +225,8 @@ export type SessionPayload = {
     | "apple"
     | "code"
     | "dev"
-    | "test";
+    | "test"
+    | "reviewer";
   t?: string;
   /**
    * The signature-checked Google token's `hd` (lowercase), set at the Google

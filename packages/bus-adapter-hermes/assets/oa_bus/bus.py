@@ -203,6 +203,10 @@ class _Root:
         self.wake_off_until = None
         # The newest session id seen for this root.
         self.session_id = None
+        # #3593: reuse this root's proof value per origin across transient reconnects (memory only).
+        self.proof_values = {}
+        # #3593: (origin, value) from a transiently lost link; kept for direct HTTP while reconnecting.
+        self.last_proof = None
 
 
 class Bus:
@@ -210,8 +214,9 @@ class Bus:
 
     def __init__(self, roots, inject=None, connect=None, start=None, cwd=None, spawn=None,
                  current_session=None, codex_runtime=None, title_of=None,
-                 clock=None, store=None, session_exists=None, wake_allow=None):
+                 clock=None, store=None, session_exists=None, wake_allow=None, schedule=None):
         self._clock = clock or time.monotonic
+        self._schedule = schedule
         self._store = store
         # The owner's list (plugins.entries.<id>.settings.wake): session keys and platform names.
         self._wake_allow = wake_allow or (lambda: [])
@@ -253,6 +258,8 @@ class Bus:
             on_deliver,
             on_notice,
             on_lost,
+            proof_values=root.proof_values,
+            schedule=self._schedule,
         ).open()
 
     def state(self, ref):
@@ -273,6 +280,8 @@ class Bus:
                 self._retry_later(root, e.refused)
                 raise
             root.link = link
+            # A new connection can belong to a different lane: never fall back to the previous link's proof.
+            root.last_proof = None
             root.refusals = 0
             return link
 
@@ -312,13 +321,18 @@ class Bus:
 
     def _on_lost(self, link):
         root = self.state(link.ref)
-        if root.link is link:
-            root.link = None
-            self._retry_later(root, False)
+        with root.lock:
+            if root.link is link:
+                if not root.stopped and link.proof and link.proof_origin:
+                    root.last_proof = (link.proof_origin, link.proof)
+                root.link = None
+                self._retry_later(root, False)
 
     def close(self, ref):
         root = self.state(ref)
         root.stopped = True
+        root.last_proof = None
+        root.proof_values.clear()
         if root.retry is not None:
             root.retry.cancel()
             root.retry = None
@@ -357,6 +371,27 @@ class Bus:
         if link is None or link.closed:
             return None
         return (link.proof_origin, link.proof) if link.proof else None
+
+    def proof_for_call(self, session_id):
+        """Like `proof_for`, returning `(origin, value, link_open)` for wire injection (#3593).
+
+        While a link is transiently reconnecting after `_on_lost`, returns `(origin, value, False)`
+        so direct HTTP calls keep their bound proof while managed stdio proxy calls wait until
+        the new link re-verifies. Never opens a link or creates state."""
+        try:
+            ref = self.roots.resolve(session_id)
+        except NotOnBus:
+            return None
+        if self._codex_runtime() is not False:
+            return None
+        root = self._by_root.get(ref)
+        if root is None or root.stopped:
+            return None
+        link = root.link
+        if link is not None and not link.closed:
+            return (link.proof_origin, link.proof, True) if link.proof else None
+        last = root.last_proof
+        return (last[0], last[1], False) if last is not None else None
 
     # --- Delivery.
 

@@ -449,8 +449,10 @@ function canMintWebSessionProvider(
   provider: string,
 ): provider is SessionProvider {
   return (
-    isInteractiveAuthMethod(provider) ||
-    (env.ENVIRONMENT === "dev" && (provider === "dev" || provider === "test"))
+    provider !== "reviewer" &&
+    (isInteractiveAuthMethod(provider) ||
+      (env.ENVIRONMENT === "dev" &&
+        (provider === "dev" || provider === "test")))
   );
 }
 

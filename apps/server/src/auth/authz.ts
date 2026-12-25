@@ -175,6 +175,7 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
   "github",
   "apple",
   "code",
+  "reviewer",
 ]);
 
 export const isInteractiveAuthMethod = (method: string) =>

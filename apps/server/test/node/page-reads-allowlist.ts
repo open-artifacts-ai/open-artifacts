@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [4c4bd547709f] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [262d3d2f2a0c] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [6a3ac5690965] export const TOOL_POLICY: Readonly<Record<string, Pol...": 13,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
     },
@@ -207,7 +207,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [38c169ff7d43] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [296f8c71adff] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {
@@ -342,8 +342,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "SKILL_TEMPLATE [75b0306e8144] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [cf70e99c693b] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
-      "SKILL_PART_TEMPLATES [f35f4e294807] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [1d838d95c1c1] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [08ae86629817] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [c6284b41ad0c] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
     },
   },
   "mcp/skill.ts": {

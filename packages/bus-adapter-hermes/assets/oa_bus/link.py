@@ -23,6 +23,9 @@ HELLO_TIMEOUT_S = 5.0
 PROOF_TIMEOUT_S = 2.0
 # A link whose proof was not taken (the hub was down) tries again on a later turn, at most this often.
 PROOF_RETRY_S = 60.0
+# #3593: timer-driven retries of an untaken offer on the same open link: 1, 2, 4, 8 s, then 15 s.
+PROOF_BACKOFF_S = (1.0, 2.0, 4.0, 8.0)
+PROOF_BACKOFF_CAP_S = 15.0
 _monotonic = time.monotonic
 RECONNECT_S = 3.0
 MAX_REFUSED_BACKOFF_S = 60.0
@@ -320,13 +323,19 @@ _BIND_TOKENS = {}
 class Link:
     """Connects and says hello in `open`; then `deliver` and `notice` frames arrive on a reader thread."""
 
-    def __init__(self, ref, cwd, name, proc_start, pid, on_deliver, on_notice, on_lost, home=None):
+    def __init__(self, ref, cwd, name, proc_start, pid, on_deliver, on_notice, on_lost,
+                 home=None, proof_values=None, schedule=None):
         self.ref = ref
         self.welcome = {}
         # #1822: this link's proof, in memory only (never written or logged); set once the
-        # daemon took its hash. A reconnect is a new Link, so a new proof.
+        # daemon took its hash. When `proof_values` is shared by a root, a reconnect re-offers
+        # the same value for the same origin (#3593).
         self.proof = None
         self.proof_origin = None
+        self._proof_values = proof_values
+        self._schedule = schedule
+        self._proof_cancel = None
+        self._proof_tries = 0
         self._candidates = None  # one proof per origin; a retry offers the same one
         self._tried_at = None
         self._proving = False
@@ -394,10 +403,64 @@ class Link:
             caps = self.welcome.get("caps")
             if not isinstance(caps, list) or "link" not in caps or "link_origin" not in caps:
                 return
-            self._candidates = {}
+            self._candidates = self._proof_values if self._proof_values is not None else {}
             self._attempt()
         except Exception:
             pass
+
+    def _disarm_proof(self):
+        with self._lock:
+            cancel, self._proof_cancel = self._proof_cancel, None
+            self._proof_tries = 0
+        if cancel is not None:
+            try:
+                cancel()
+            except Exception:
+                pass
+
+    def _arm_proof(self):
+        """#3593: retries an untaken offer on the same open link: 1, 2, 4, 8 s, then every 15 s."""
+        with self._lock:
+            if self._ended or self.proof is not None:
+                return
+            prev, self._proof_cancel = self._proof_cancel, None
+            delay = (
+                PROOF_BACKOFF_S[self._proof_tries]
+                if self._proof_tries < len(PROOF_BACKOFF_S)
+                else PROOF_BACKOFF_CAP_S
+            )
+            self._proof_tries += 1
+        if prev is not None:
+            try:
+                prev()
+            except Exception:
+                pass
+
+        def fire():
+            with self._lock:
+                self._proof_cancel = None
+                if self._ended or self.proof is not None:
+                    return
+            self._attempt()
+
+        if self._schedule is not None:
+            cancel = self._schedule(fire, delay)
+        else:
+            t = threading.Timer(delay, fire)
+            t.daemon = True
+            t.start()
+            cancel = t.cancel
+        with self._lock:
+            if self._ended or self.proof is not None:
+                do_cancel = True
+            else:
+                self._proof_cancel = cancel
+                do_cancel = False
+        if do_cancel and cancel is not None:
+            try:
+                cancel()
+            except Exception:
+                pass
 
     def retry_proof(self):
         """A later turn: offers the same proof again when the daemon did not take it (its hub link
@@ -418,7 +481,9 @@ class Link:
             self._proving = True
         try:
             self._tried_at = _monotonic()
-            for origin in dict.fromkeys(origin for origin, _ in proof_servers().values()):
+            for origin in dict.fromkeys(origin for origin, _ in proof_servers(self._home).values()):
+                if self._ended:
+                    break
                 if origin not in self._candidates:
                     self._candidates[origin] = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
                 candidate = self._candidates[origin]
@@ -432,6 +497,10 @@ class Link:
             pass
         finally:
             self._proving = False
+        if self.proof is not None:
+            self._disarm_proof()
+        elif not self._ended:
+            self._arm_proof()
 
     def _send(self, partial):
         data = frames.encode(partial)
@@ -478,6 +547,7 @@ class Link:
             was_open = not self._ended
             self._ended = True
             pending = list(self._pending.values())
+        self._disarm_proof()
         sock = self._sock
         if sock is not None:
             try:

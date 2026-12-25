@@ -4840,6 +4840,9 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "POST /auth/unsubscribe/shares",
   "POST /auth/logout",
   "GET /auth/dev-login",
+  // #5661 Deliverable 3: dedicated store-reviewer sandbox sign-in; 404 unless configured.
+  "GET /auth/reviewer",
+  "POST /auth/reviewer",
   // #4005: Ed25519 public signing keys (JWKS), gated behind artifacts.esigning.
   "GET /.well-known/oa-signing.json",
   "ALL /__test/*",

@@ -951,6 +951,8 @@ export const AUTH = {
    * the address comes from the browser's own cookie) and CodeVerify as usual.
    */
   codeLink: "/auth/code/link",
+  /** GET -> HTML sign-in form; POST -> sign-in for dedicated directory reviewer sandbox (#5661). 404 unless configured. */
+  reviewerLogin: "/auth/reviewer",
 } as const;
 
 export const MCP_PATH = "/mcp";

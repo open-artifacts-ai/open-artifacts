@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   anchorResponseSchema,
+  drawingAnchorInputSchema,
   noteAnchorSchema,
   pinAnchorSchema,
   textAnchorSchema,
@@ -625,6 +626,7 @@ export const CommentListSchema = z.object({
   /** Signed-out readers have no /me. The comments route supplies their rollout bits. */
   permalinks: z.literal(true).optional(),
   reactionCards: z.literal(true).optional(),
+  freehandDrawings: z.literal(true).optional(),
   open: z.number().int().min(0),
   truncated: z.boolean(),
   /** #3168: opaque cursor for the next list_comments `since` read. */
@@ -673,7 +675,7 @@ export type CompactCommentList = z.infer<typeof CompactCommentListSchema>;
 
 export type CommentStatusFilter = "open" | "resolved" | "all";
 
-/** An anchor as a client sends it: `version` is optional on text and pin (the current version). */
+/** An anchor as a client sends it: `version` is optional on text, pin and drawing (the current version). */
 export const anchorInputSchema = z.discriminatedUnion("kind", [
   noteAnchorSchema,
   textAnchorSchema.extend({
@@ -688,6 +690,8 @@ export const anchorInputSchema = z.discriminatedUnion("kind", [
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
   }),
+  // #1468: freehand drawing anchor on images and PDFs; server stamps version & contentHash.
+  drawingAnchorInputSchema,
 ]);
 export type AnchorInput = z.infer<typeof anchorInputSchema>;
 

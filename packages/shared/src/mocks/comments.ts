@@ -2605,11 +2605,11 @@ export function createCommentMock({
       const anchor: Anchor =
         d.kind === "note"
           ? d
-          : d.kind === "pin"
+          : d.kind === "pin" || d.kind === "drawing"
             ? {
                 ...d,
                 version: d.version ?? a.currentVersion,
-                // The server stamps a pin's hash; null when the version has none.
+                // The server stamps a pin/drawing's hash; null when the version has none.
                 contentHash:
                   contentHash?.(a.id, d.version ?? a.currentVersion) ?? null,
               }
