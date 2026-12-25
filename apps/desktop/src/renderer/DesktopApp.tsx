@@ -1,7 +1,9 @@
-import type {
-  ConnectorId,
-  DesktopAuthIssue,
-  DesktopLoadError,
+import {
+  type ConnectorId,
+  type DesktopAuthIssue,
+  type DesktopLoadError,
+  type QuickCapturePayload,
+  QuickCapturePayloadSchema,
 } from "@oa/desktop-core";
 import {
   GUIDED_APPS,
@@ -18,6 +20,10 @@ import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { signInFailure, signInFailureOrigin } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
+import {
+  QuickCaptureModal,
+  type QuickCaptureSaveResult,
+} from "./components/QuickCaptureModal.tsx";
 import {
   type Section,
   SettingsView,
@@ -531,6 +537,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const commandDialog = useRef<HTMLDivElement>(null);
   const closeCommand = useCallback(() => setCommand(""), []);
   const [quickOpenRequest, requestQuickOpen] = useState(0);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [quickCapturePreview, setQuickCapturePreview] =
+    useState<QuickCapturePayload | null>(null);
   const [signInMode, setSignInMode] = useState<SignInMode>("input");
   const [workspaceOrigin, setWorkspaceOrigin] = useState("");
   const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
@@ -885,6 +894,21 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           if (modal.current.importing || modal.current.guarding) return;
           setScreen("workspace");
           requestQuickOpen((n) => n + 1);
+        }
+        if ("screen" in payload && payload.screen === "quick-capture") {
+          if (modal.current.importing || modal.current.guarding) return;
+          const rawPreview =
+            "clipboardPreview" in payload
+              ? payload.clipboardPreview
+              : undefined;
+          const parsedPreview = rawPreview
+            ? QuickCapturePayloadSchema.safeParse(rawPreview)
+            : null;
+          setQuickCapturePreview(
+            parsedPreview?.success ? parsedPreview.data : null,
+          );
+          setQuickCaptureOpen(true);
+          return;
         }
         if (
           "screen" in payload &&
@@ -1344,7 +1368,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const shell = (
     <DesktopShell
       dockedSettings={portal !== null}
-      overlayOpen={!!importState || dialogOpen}
+      overlayOpen={!!importState || dialogOpen || quickCaptureOpen}
       search={search}
       closingTab={closingTab}
       os={os}
@@ -1735,6 +1759,45 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                 )
                 .then(() => setScreen("workspace"))
                 .catch(() => undefined);
+            }}
+          />
+        )}
+        {quickCaptureOpen && bridge?.capture && !quitGuardDirtyTabs.length && (
+          <QuickCaptureModal
+            os={os}
+            open={quickCaptureOpen}
+            signedIn={
+              Boolean(workspaceOrigin) &&
+              authIssue !== "expired" &&
+              authIssue !== "keychain_unavailable"
+            }
+            workspaceName={workspaceHost || "Workspace"}
+            clipboardPreview={quickCapturePreview}
+            onSave={async (payload) => {
+              if (!bridge.capture) {
+                throw new Error("Quick capture is unavailable.");
+              }
+              const saved = await bridge.capture.quickSave(payload);
+              return saved as QuickCaptureSaveResult;
+            }}
+            onOpenArtifact={(url) => {
+              void bridge.tabs
+                .open(url)
+                .then(() => {
+                  setScreen("workspace");
+                  return refreshState();
+                })
+                .catch(() => undefined);
+            }}
+            onEditDefaults={() => {
+              setScreen("settings");
+            }}
+            onSignIn={() => {
+              setScreen("signin");
+            }}
+            onClose={() => {
+              setQuickCaptureOpen(false);
+              setQuickCapturePreview(null);
             }}
           />
         )}

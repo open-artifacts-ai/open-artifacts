@@ -3,44 +3,219 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Open Artifacts</title>
+  <title>Clip to Library</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <main class="popup">
-    <header class="header">
-      <h1>Open Artifacts</h1>
-      <button id="options-btn" type="button" class="icon-btn" title="Extension Options">Options</button>
-    </header>
+  <main class="card tiny" role="dialog" aria-labelledby="popup-title">
+    <div id="view-form">
+      <div class="line header-row">
+        <h2 id="popup-title">
+          <i class="seal" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
+              <path d="M2 12h20"/>
+            </svg>
+          </i>
+          <span>Clip to Library</span>
+        </h2>
+        <button id="close-btn" type="button" class="ghost muted icon-close" aria-label="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"/>
+            <path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
 
-    <div class="field">
-      <label for="instance-select">Instance</label>
-      <select id="instance-select"></select>
+      <div class="seg" role="group" aria-label="Capture mode">
+        <button id="tab-full" type="button" data-mode="full" aria-pressed="true">Full page</button>
+        <button id="tab-selection" type="button" data-mode="selection" aria-pressed="false">Selection</button>
+        <button id="tab-screenshot" type="button" data-mode="screenshot" aria-pressed="false">Screenshot</button>
+      </div>
+
+      <div id="mode-issue" class="failure" role="alert" hidden></div>
+
+      <div id="preview-card" class="sample">
+        <div id="preview-thumb" class="thumb" aria-hidden="true">
+          <svg id="preview-thumb-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/>
+            <path d="M14 2v5a1 1 0 0 0 1 1h5"/>
+            <path d="M10 9H8"/>
+            <path d="M16 13H8"/>
+            <path d="M16 17H8"/>
+          </svg>
+          <img id="preview-thumb-img" alt="Visible screenshot preview" hidden>
+        </div>
+        <div class="sample-body">
+          <b id="preview-title">Loading tab...</b>
+          <p id="preview-subtitle"></p>
+        </div>
+      </div>
+
+      <div id="minihelp" class="minihelp">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+        </svg>
+        <span id="minihelp-text">Page text and images</span>
+      </div>
+
+      <div class="block hint destination-box">
+        <div class="line ws-row">
+          <label for="instance-select" class="plain-label">Workspace</label>
+          <select id="instance-select" aria-label="Workspace"></select>
+        </div>
+
+        <section class="pick">
+          <div class="line pick-head">
+            <label id="folder-label" for="folder-btn">Folder</label>
+            <span class="private">
+              <svg width="13" height="13" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true">
+                <rect x="3" y="7" width="10" height="7" rx="2"/>
+                <path d="M5 7V5a3 3 0 016 0v2"/>
+              </svg>
+              Only me
+            </span>
+          </div>
+          <div class="folder-picker">
+            <button
+              id="folder-btn"
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              aria-labelledby="folder-label folder-btn"
+            >
+              <svg class="folder-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+              </svg>
+              <span id="folder-btn-label">Captures</span>
+              <svg class="chevron-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"/>
+              </svg>
+            </button>
+            <div id="folder-list" class="folderList" role="listbox" aria-label="Folder" hidden></div>
+          </div>
+          <div class="footroute">
+            <small id="folder-hint">Default folder</small>
+            <button id="options-btn" type="button" class="ghost link-action">Edit defaults</button>
+          </div>
+        </section>
+      </div>
+
+      <div id="version-banner" class="version-row" hidden>
+        <span id="version-text" class="hint-text">Previously captured. Saving updates the next version.</span>
+        <label class="checkbox">
+          <input id="publish-as-new" type="checkbox">
+          <span>Publish as new</span>
+        </label>
+      </div>
+
+      <div id="error-banner" class="failure" role="alert" hidden></div>
+
+      <div class="line rule footer-row">
+        <small>Saving uses no AI credits.</small>
+        <button id="capture-btn" type="button" class="go">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"/>
+          </svg>
+          <span id="capture-btn-label">Save</span>
+        </button>
+      </div>
     </div>
 
-    <div id="auth-banner" class="banner warning" hidden></div>
-
-    <div class="field">
-      <label for="folder-select">Folder</label>
-      <select id="folder-select">
-        <option value="">My Artifacts (root)</option>
-      </select>
+    <div id="view-signed-out" hidden>
+      <div class="line header-row">
+        <h2>
+          <i class="seal" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
+              <path d="M2 12h20"/>
+            </svg>
+          </i>
+          <span id="signed-out-title">Sign in to save</span>
+        </h2>
+        <button id="close-signed-out-btn" type="button" class="ghost muted icon-close" aria-label="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"/>
+            <path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+      <p id="signed-out-copy" class="block state-copy">Sign in to continue. Review the destination before saving.</p>
+      <div class="quickresume">
+        <button id="signin-btn" type="button" class="go">Sign in</button>
+      </div>
     </div>
 
-    <div id="version-banner" class="version-row" hidden>
-      <span class="hint">Previously captured — will publish next version.</span>
-      <label class="checkbox">
-        <input id="publish-as-new" type="checkbox">
-        <span>Publish as new</span>
-      </label>
+    <div id="view-busy" hidden>
+      <div class="line header-row">
+        <h2>
+          <i class="seal" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
+              <path d="M2 12h20"/>
+            </svg>
+          </i>
+          <span id="busy-title">Saving privately...</span>
+        </h2>
+        <button id="close-busy-btn" type="button" class="ghost muted icon-close" aria-label="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"/>
+            <path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="block" role="status">
+        <progress aria-label="Working"></progress>
+        <p id="busy-meta" class="state-copy">Captures · Only me</p>
+      </div>
+      <div class="end">
+        <button id="cancel-busy-btn" type="button">Cancel</button>
+      </div>
     </div>
 
-    <div class="actions">
-      <button id="capture-btn" type="button" class="primary">Capture Page (Private)</button>
-      <button id="folder-upload-btn" type="button">Publish Local Folder…</button>
+    <div id="view-saved" hidden>
+      <div class="line header-row">
+        <h2>
+          <i class="seal" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <path d="m16 9-5.5 5.5L8 12"/>
+            </svg>
+          </i>
+          <span id="saved-title">Saved to Captures</span>
+        </h2>
+        <button id="close-saved-btn" type="button" class="ghost muted icon-close" aria-label="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"/>
+            <path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="block saved-body">
+        <span class="private">
+          <svg width="13" height="13" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true">
+            <rect x="3" y="7" width="10" height="7" rx="2"/>
+            <path d="M5 7V5a3 3 0 016 0v2"/>
+          </svg>
+          Only me
+        </span>
+        <p id="saved-meta" class="state-copy">Captures</p>
+        <p class="state-copy">No AI credits used.</p>
+      </div>
+      <div class="end">
+        <button id="open-saved-btn" type="button" class="go">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14"/>
+            <path d="m12 5 7 7-7 7"/>
+          </svg>
+          <span>Open page</span>
+        </button>
+      </div>
     </div>
-
-    <div id="status" class="status" hidden></div>
   </main>
   <script type="module" src="popup.js"></script>
 </body>
