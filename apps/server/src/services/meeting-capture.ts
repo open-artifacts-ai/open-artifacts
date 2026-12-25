@@ -240,6 +240,7 @@ function parseVttVoiceTag(
     }
   }
   if (wsIdx === -1) return null;
+  if (wsIdx > 0 && header[0] !== ".") return null;
   const speaker = header.slice(wsIdx).trim();
   if (!speaker) return null;
   let body = input.slice(closeIdx + 1);
@@ -721,7 +722,7 @@ export async function captureMeetingTranscript(
   ) {
     throw new ApiError(
       "forbidden",
-      "You don't have permission to create artifacts.",
+      "You don't have permission to capture meeting transcripts.",
     );
   }
   refuseViewOnly(planOfMember(user));

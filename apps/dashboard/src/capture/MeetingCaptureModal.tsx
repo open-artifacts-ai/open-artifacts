@@ -287,7 +287,10 @@ function MeetingCaptureDialog({ me }: { me: Me }) {
       setMode("form");
       if (
         err instanceof ApiClientError &&
-        (err.status === 400 || err.status === 413 || err.status === 429)
+        (err.status === 400 ||
+          err.status === 403 ||
+          err.status === 413 ||
+          err.status === 429)
       ) {
         setError(err.message);
       } else {
