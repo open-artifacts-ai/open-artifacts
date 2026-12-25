@@ -319,6 +319,8 @@ body.settings-slot .dsetup .sections button {
   color: var(--oa-accent-fg);
   font: 600 13px / 1 var(--oa-font-sans);
   padding: 5px;
+  white-space: nowrap;
+  flex: none;
 }
 @media (max-width: 640px) {
   .dsetup .nativePick {

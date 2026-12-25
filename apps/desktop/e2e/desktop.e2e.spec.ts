@@ -3182,6 +3182,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         "reportThemePreference",
         "subscribeDesktopSidebarState",
         "testNotification",
+        "themePreference",
       ];
       expect(partitionReport.preloadsInServerViews).toEqual([methods, methods]);
       expect(partitionReport.offOriginPrevented).toBe(true);

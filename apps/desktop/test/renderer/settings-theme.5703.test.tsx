@@ -319,4 +319,90 @@ describe("Desktop Settings Appearance picker (#4657)", () => {
     );
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("keeps radio focus across async arrow-key saves and rollback, and ignores stale initial read (#4657)", async () => {
+    let resolveRead!: (value: unknown) => void;
+    const readPromise = new Promise((resolve) => {
+      resolveRead = resolve;
+    });
+    let resolveSave!: (value: unknown) => void;
+    let rejectSave!: (reason?: unknown) => void;
+    let callCount = 0;
+
+    const settings = vi.fn((action: string) => {
+      if (action === "read") return readPromise;
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          resolveSave = resolve;
+        });
+      }
+      return new Promise((_resolve, reject) => {
+        rejectSave = reject;
+      });
+    });
+
+    renderStartup(settings as NonNullable<ChromeDesktopApi["app"]["settings"]>);
+    const group = await screen.findByRole("radiogroup", { name: "Appearance" });
+    const systemBtn = screen.getByRole("radio", { name: "System" });
+    const lightBtn = screen.getByRole("radio", { name: "Light" });
+    const darkBtn = screen.getByRole("radio", { name: "Dark" });
+
+    // Focus System, press ArrowRight -> Light while save is still pending.
+    systemBtn.focus();
+    expect(document.activeElement).toBe(systemBtn);
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    expect(lightBtn).toHaveAttribute("aria-checked", "true");
+    expect(document.activeElement).toBe(lightBtn);
+    expect(lightBtn).not.toBeDisabled();
+
+    // A late initial read returning "system" must not overwrite the user's choice.
+    await act(async () => {
+      resolveRead({
+        version: "1.0.0",
+        system: "macOS arm64",
+        tray: true,
+        login: true,
+        themePreference: "system",
+        bin: "/usr/local/bin",
+        packaged: true,
+      });
+      await Promise.resolve();
+    });
+    expect(lightBtn).toHaveAttribute("aria-checked", "true");
+    expect(document.activeElement).toBe(lightBtn);
+
+    // Finish the first save; focus remains on Light.
+    await act(async () => {
+      resolveSave({
+        version: "1.0.0",
+        system: "macOS arm64",
+        tray: true,
+        login: true,
+        themePreference: "light",
+        bin: "/usr/local/bin",
+        packaged: true,
+      });
+      await Promise.resolve();
+    });
+    expect(lightBtn).toHaveAttribute("aria-checked", "true");
+    expect(document.activeElement).toBe(lightBtn);
+
+    // Press ArrowRight -> Dark, then fail the save; focus rolls back to Light (never document.body).
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    expect(darkBtn).toHaveAttribute("aria-checked", "true");
+    expect(document.activeElement).toBe(darkBtn);
+
+    await act(async () => {
+      rejectSave(new Error("disk full"));
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(lightBtn).toHaveAttribute("aria-checked", "true"),
+    );
+    expect(document.activeElement).toBe(lightBtn);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn’t save appearance. Your last choice is still active.",
+    );
+  });
 });

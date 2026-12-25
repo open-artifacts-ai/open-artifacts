@@ -256,7 +256,10 @@ export function SettingsView({
   );
   const [appearanceFailed, setAppearanceFailed] =
     useState<ThemePreference | null>(null);
+  const [appearanceBusy, setAppearanceBusy] = useState(false);
   const appearanceGroup = useRef<HTMLDivElement>(null);
+  const appearanceTouched = useRef(false);
+  const appearanceSaving = useRef(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const host = new URL(origin).host;
@@ -264,6 +267,7 @@ export function SettingsView({
   const settings = bridge.app.settings;
   useEffect(() => {
     if (themePreference) {
+      appearanceTouched.current = true;
       setAppearance(themePreference);
       setAppearanceFailed(null);
     }
@@ -276,9 +280,10 @@ export function SettingsView({
         const next = data as Preferences;
         setPrefs(next);
         if (
-          next?.themePreference === "system" ||
-          next?.themePreference === "light" ||
-          next?.themePreference === "dark"
+          !appearanceTouched.current &&
+          (next?.themePreference === "system" ||
+            next?.themePreference === "light" ||
+            next?.themePreference === "dark")
         ) {
           setAppearance(next.themePreference);
         }
@@ -291,7 +296,7 @@ export function SettingsView({
     };
   }, [settings]);
   async function chooseAppearance(next: ThemePreference) {
-    if (busy) return;
+    if (appearanceSaving.current) return;
     const focusOption = (target: ThemePreference) => {
       appearanceGroup.current
         ?.querySelectorAll<HTMLButtonElement>('button[role="radio"]')
@@ -301,11 +306,14 @@ export function SettingsView({
       focusOption(next);
       return;
     }
+    appearanceTouched.current = true;
+    appearanceSaving.current = true;
     const previous = appearance;
     setAppearance(next);
     setAppearanceFailed(null);
-    setBusy(true);
+    setAppearanceBusy(true);
     setNote("");
+    focusOption(next);
     try {
       if (!settings) throw new Error("Settings unavailable");
       const updated = (await settings(`theme-${next}`)) as
@@ -320,16 +328,15 @@ export function SettingsView({
             ? updated.themePreference
             : next;
         setAppearance(confirmed);
-        focusOption(confirmed);
-      } else {
-        focusOption(next);
+        if (confirmed !== next) focusOption(confirmed);
       }
     } catch {
       setAppearance(previous);
       setAppearanceFailed(next);
       focusOption(previous);
     } finally {
-      setBusy(false);
+      appearanceSaving.current = false;
+      setAppearanceBusy(false);
     }
   }
   const navigate = useCallback(
@@ -625,6 +632,7 @@ export function SettingsView({
                   className="nativePick"
                   role="radiogroup"
                   aria-label="Appearance"
+                  aria-busy={appearanceBusy || undefined}
                   ref={appearanceGroup}
                   onKeyDown={(event) => {
                     const index = THEME_CHOICES.indexOf(appearance);
@@ -664,7 +672,6 @@ export function SettingsView({
                       role="radio"
                       aria-checked={appearance === choice}
                       tabIndex={appearance === choice ? 0 : -1}
-                      disabled={busy}
                       onClick={() => void chooseAppearance(choice)}
                     >
                       <AppearanceIcon choice={choice} />
@@ -677,7 +684,7 @@ export function SettingsView({
                     Couldn’t save appearance. Your last choice is still active.
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={appearanceBusy}
                       onClick={() => void chooseAppearance(appearanceFailed)}
                     >
                       Retry
