@@ -20,11 +20,13 @@ use crate::bus_bridge::{
     BusDaemonStatus, BusRuntimeState, BusSupervisorMachine, LiveAgentInfo, default_bus_home,
     default_daemon_socket_path,
 };
+use crate::bus_bridge::{LocalStdioRelayStatus, read_local_stdio_registry};
 use crate::credentials::InstanceCredentialStore;
 use crate::instances::{
     FileInstanceRegistryStore, InstanceConnectionStatus, InstanceRecord, InstanceRegistryState,
     now_millis,
 };
+use crate::memory_bootstrap::{MemoryBootstrap, MemorySession};
 use crate::origins::{
     DEEP_LINK_SCHEME, NormalizeOriginOptions, ValidateCanonicalOriginOptions,
     validate_canonical_instance_origin,
@@ -47,6 +49,8 @@ pub enum DesktopScreen {
     Settings,
     SignIn,
     Onboarding,
+    /// Local conversation import (`MemoryBootstrapView.tsx` parity).
+    MemoryImport,
     TrayPreview,
 }
 
@@ -215,6 +219,11 @@ pub struct AppState {
     pub onboarding_origin: Option<String>,
     pub onboarding_starter_copied: bool,
     pub pending_handoff: Option<PendingHandoffConfirmation>,
+    /// Day-One Context Bootstrap (`#5643`); RAM only, dropped on workspace switch or token loss.
+    pub memory: MemoryBootstrap,
+    pub memory_days_open: bool,
+    /// Read-only local stdio MCP relay status for the active workspace (`#5309`).
+    pub local_stdio: LocalStdioRelayStatus,
     pub consumed_handoff_codes: ConsumedStateRegistry,
     pub handoff_confirm_dialog: Arc<dyn HandoffConfirmDialog>,
 
@@ -487,6 +496,9 @@ impl AppState {
             onboarding_step: OnboardingStep::ConnectAiApps,
             onboarding_origin: None,
             onboarding_starter_copied: false,
+            memory: MemoryBootstrap::default(),
+            memory_days_open: false,
+            local_stdio: LocalStdioRelayStatus::None,
             pending_handoff: None,
             consumed_handoff_codes: ConsumedStateRegistry::new(),
             handoff_confirm_dialog: Arc::new(NativeHandoffConfirmDialog),
@@ -717,6 +729,8 @@ impl AppState {
     pub fn switch_instance(&mut self, instance_id: &str) {
         if self.registry.switch_active(instance_id).is_ok() {
             self.dismiss_popovers();
+            self.reset_workspace_local_state();
+            self.refresh_local_stdio_status();
             self.screen = DesktopScreen::Workspace;
             self.sync_active_webview(None);
             if let Some(inst) = self.registry.get_by_id(instance_id) {
@@ -872,6 +886,9 @@ impl AppState {
         {
             Ok(()) => {
                 let _ = self.credentials.delete_session_token(instance_id);
+                if self.registry.active_instance_id.as_deref() == Some(instance_id) {
+                    self.reset_workspace_local_state();
+                }
                 if let Some(partition) = target_partition {
                     let _ = self
                         .webview_host
@@ -908,6 +925,9 @@ impl AppState {
         match self.registry.remove_instance(instance_id, pending) {
             Ok(removed) => {
                 let removed_partition = removed.partition(self.allow_dev_http);
+                if was_primary_active {
+                    self.reset_workspace_local_state();
+                }
                 let _ = self.credentials.delete_session_token(instance_id);
                 // Purge strictly the removed instance's isolated partition so removing an
                 // inactive instance never wipes the active workspace's session cookies.
@@ -1559,6 +1579,7 @@ impl AppState {
         self.pending_auth = None;
         self.signin_waiting_origin = None;
         self.signin_error = None;
+        self.reset_workspace_local_state();
         self.screen = DesktopScreen::Workspace;
         // Switch and bind the active webview to the signed-in instance's isolated partition
         // BEFORE setting any session cookie, and verify the attached origin matches strictly.
@@ -1628,6 +1649,82 @@ impl AppState {
             self.bus_supervisor.last_error = status.error.clone();
         }
         self.bus_status = status;
+        self.refresh_local_stdio_status();
+    }
+
+    /// Step 2 of onboarding; asks the workspace whether import is enabled.
+    pub fn show_import_step(&mut self) {
+        self.onboarding_step = OnboardingStep::ImportMemories;
+        crate::desktop::refresh_memory_flags(self);
+    }
+
+    pub fn open_memory_import(&mut self) {
+        if !self.memory.flags.context_bootstrap {
+            return;
+        }
+        self.screen = DesktopScreen::MemoryImport;
+        self.memory_days_open = false;
+        crate::desktop::load_memory_sources(self);
+    }
+
+    /// `Skip`: back to the workspace's home tab.
+    pub fn leave_memory_import(&mut self) {
+        self.screen = DesktopScreen::Workspace;
+        self.sync_active_webview(None);
+    }
+
+    fn reset_workspace_local_state(&mut self) {
+        self.memory.reset();
+        self.local_stdio = LocalStdioRelayStatus::None;
+        if self.screen == DesktopScreen::MemoryImport {
+            self.screen = DesktopScreen::Workspace;
+        }
+    }
+
+    /// Origin and keychain token of the active workspace. Token loss drops the import.
+    pub fn memory_session(&mut self) -> Option<MemorySession> {
+        let session = self.connected_active_instance().and_then(|inst| {
+            let token = self
+                .credentials
+                .read_session_token(&inst.instance_id)
+                .ok()??;
+            Some(MemorySession {
+                origin: inst.origin.clone(),
+                token,
+            })
+        });
+        if session.is_none() {
+            self.memory.reset();
+            self.memory.notice = Some(("Sign in to a workspace first.".into(), true));
+        }
+        session
+    }
+
+    /// Re-reads the connector registry `oa-bus` owns. Never launches a connector.
+    pub fn refresh_local_stdio_status(&mut self) {
+        self.local_stdio = match (&self.bus_home, self.connected_active_instance()) {
+            (Some(home), Some(inst)) => read_local_stdio_registry(
+                home,
+                &inst.origin,
+                self.bus_supervisor.state == BusRuntimeState::Running,
+            ),
+            _ => LocalStdioRelayStatus::None,
+        };
+    }
+
+    /// Opens a workspace Memory page (`/memory`, `/memory/import`, `/memory/review`) in a tab.
+    pub fn open_memory_page(&mut self, path: &str) {
+        let Some(origin) = self.active_instance().map(|i| i.origin.clone()) else {
+            return;
+        };
+        let Some(id) = self.registry.active_instance_id.clone() else {
+            return;
+        };
+        if let Some(tabs) = self.tab_managers.get_mut(&id) {
+            let _ = tabs.open_tab(&format!("{origin}{path}"), Some("Memory"));
+        }
+        self.screen = DesktopScreen::Workspace;
+        self.sync_active_webview(None);
     }
 
     pub fn persist_registry(&self) {
@@ -1765,8 +1862,15 @@ impl AppState {
                 self.dismiss_all_overlays();
                 self.onboarding_origin = Some("https://hq.open-artifacts.app".into());
                 self.onboarding_step = OnboardingStep::ImportMemories;
+                self.memory.flags.context_bootstrap = true;
                 self.onboarding_starter_copied = false;
                 self.screen = DesktopScreen::Onboarding;
+            }
+            "memory-start" | "memory-start-dark" | "memory-preview" | "memory-preview-dark" => {
+                self.theme_override = Some(scene.ends_with("-dark"));
+                self.dismiss_all_overlays();
+                self.memory = crate::memory_bootstrap::scene_import(scene.contains("preview"));
+                self.screen = DesktopScreen::MemoryImport;
             }
             "onboarding-step-3" => {
                 self.theme_override = Some(false);

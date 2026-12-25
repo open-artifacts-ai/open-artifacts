@@ -1497,3 +1497,278 @@ pub fn parse_bus_status_reply_verified(
         .collect();
     result
 }
+
+// ---------------------------------------------------------------------------
+// Bounded one-shot helper runs (`oa-bus scan --memories`, #5643)
+// ---------------------------------------------------------------------------
+
+/// Variables the local scan reads to find non-default AI app folders.
+const SCAN_ENV: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "KIMI_CODE_HOME",
+    "XDG_DATA_HOME",
+];
+
+/// Spawn spec for the Desktop-installed `oa-bus` launcher
+/// (`<busHome>/runtime/desktop/{node, oa-bus.mjs}`, `bus-launcher.ts`). Nothing else is ever
+/// executed: no `PATH` lookup and no user-supplied command.
+pub fn installed_helper_spec(
+    bus_home: &Path,
+    extra_args: &[String],
+    parent_env: &BTreeMap<String, String>,
+) -> Result<BusSpawnSpec, String> {
+    let dir = bus_home.join("runtime").join("desktop");
+    let exec = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+    let regular = std::fs::symlink_metadata(&exec).is_ok_and(|m| m.file_type().is_file());
+    if !regular {
+        return Err("Desktop helper is not installed".into());
+    }
+    let mut spec = build_bus_spawn_spec(
+        &exec,
+        &dir,
+        "oa-bus.mjs",
+        bus_home,
+        extra_args,
+        parent_env,
+        true,
+    )?;
+    for &key in SCAN_ENV {
+        if let Some(value) = parent_env.get(key).filter(|v| !v.is_empty()) {
+            spec.env.insert(key.to_owned(), value.clone());
+        }
+    }
+    Ok(spec)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoundedRunError {
+    Failed,
+    TooLarge,
+    TimedOut,
+    Cancelled,
+}
+
+enum RunMsg {
+    Done(Result<Vec<u8>, BoundedRunError>),
+    Cancel,
+}
+
+/// Cancels one bounded run; dropping it does not cancel.
+#[derive(Clone, Debug)]
+pub struct BoundedRunCancel(mpsc::Sender<RunMsg>);
+
+impl BoundedRunCancel {
+    pub fn cancel(&self) {
+        let _ = self.0.send(RunMsg::Cancel);
+    }
+}
+
+pub struct BoundedRunWaiter {
+    tx: mpsc::Sender<RunMsg>,
+    rx: mpsc::Receiver<RunMsg>,
+}
+
+pub fn bounded_run_channel() -> (BoundedRunCancel, BoundedRunWaiter) {
+    let (tx, rx) = mpsc::channel();
+    (BoundedRunCancel(tx.clone()), BoundedRunWaiter { tx, rx })
+}
+
+/// Runs `spec` to completion, keeping at most `max_stdout` bytes. The child is killed on
+/// timeout, cancel or oversized output.
+pub fn run_bounded_command(
+    spec: &BusSpawnSpec,
+    cwd: &Path,
+    max_stdout: usize,
+    timeout: Duration,
+    waiter: BoundedRunWaiter,
+) -> Result<Vec<u8>, BoundedRunError> {
+    let mut child = Command::new(&spec.command)
+        .args(&spec.args)
+        .env_clear()
+        .envs(&spec.env)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| BoundedRunError::Failed)?;
+    let pid = child.id();
+    let stdout = child.stdout.take();
+    let done = waiter.tx.clone();
+    thread::Builder::new()
+        .name("oa-bus-run".into())
+        .spawn(move || {
+            let mut out = Vec::new();
+            let read = stdout.ok_or(BoundedRunError::Failed).and_then(|s| {
+                s.take(max_stdout as u64 + 1)
+                    .read_to_end(&mut out)
+                    .map_err(|_| BoundedRunError::Failed)
+            });
+            let result = match read {
+                Ok(_) if out.len() > max_stdout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(BoundedRunError::TooLarge)
+                }
+                Ok(_) => match child.wait() {
+                    Ok(status) if status.success() => Ok(out),
+                    _ => Err(BoundedRunError::Failed),
+                },
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(err)
+                }
+            };
+            let _ = done.send(RunMsg::Done(result));
+        })
+        .map_err(|_| BoundedRunError::Failed)?;
+
+    match waiter.rx.recv_timeout(timeout) {
+        Ok(RunMsg::Done(result)) => result,
+        Ok(RunMsg::Cancel) => {
+            force_kill_pid(pid);
+            Err(BoundedRunError::Cancelled)
+        }
+        Err(_) => {
+            force_kill_pid(pid);
+            Err(BoundedRunError::TimedOut)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local stdio MCP connector relay status (#5309 / #5900). Read-only: the `oa-bus`
+// daemon alone launches connectors and enforces their write policy.
+// ---------------------------------------------------------------------------
+
+pub const LOCAL_STDIO_REGISTRY_FILE: &str = "local-stdio-connectors.json";
+pub const MAX_LOCAL_STDIO_REGISTRY_BYTES: u64 = 512 * 1024;
+const MAX_LOCAL_STDIO_CONNECTORS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalStdioWritePolicy {
+    ReadOnly,
+    AskToWrite,
+    AllowWrites,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalStdioConnectorStatus {
+    pub id: String,
+    pub name: String,
+    pub write_policy: LocalStdioWritePolicy,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalStdioRelayStatus {
+    /// No connector is configured for this workspace.
+    #[default]
+    None,
+    Configured {
+        connectors: Vec<LocalStdioConnectorStatus>,
+        helper_running: bool,
+    },
+    /// The registry is unsafe, oversized or corrupt.
+    Unreadable,
+}
+
+/// Only these fields are deserialized, so commands, arguments and environment values never
+/// enter Desktop memory as data.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistryEntry {
+    id: String,
+    name: String,
+    instance_origin: String,
+    #[serde(default)]
+    write_policy: String,
+    #[serde(default)]
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+struct Registry {
+    version: u32,
+    connectors: Vec<RegistryEntry>,
+}
+
+fn read_registry_file(path: &Path) -> Result<Option<Registry>, ()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_LOCAL_STDIO_REGISTRY_BYTES {
+        return Err(());
+    }
+    let file = std::fs::File::open(path).map_err(|_| ())?;
+    let opened = file.metadata().map_err(|_| ())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != meta.dev()
+            || opened.ino() != meta.ino()
+            || opened.nlink() != 1
+            || opened.mode() & 0o077 != 0
+        {
+            return Err(());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCAL_STDIO_REGISTRY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if !opened.is_file() || bytes.len() as u64 > MAX_LOCAL_STDIO_REGISTRY_BYTES {
+        return Err(());
+    }
+    let registry: Registry = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if registry.version != 1 {
+        return Err(());
+    }
+    Ok(Some(registry))
+}
+
+/// Reads the connector registry shared with `oa-bus`, scoped to one workspace origin.
+pub fn read_local_stdio_registry(
+    bus_home: &Path,
+    instance_origin: &str,
+    helper_running: bool,
+) -> LocalStdioRelayStatus {
+    let registry = match read_registry_file(&bus_home.join(LOCAL_STDIO_REGISTRY_FILE)) {
+        Ok(Some(r)) => r,
+        Ok(None) => return LocalStdioRelayStatus::None,
+        Err(()) => return LocalStdioRelayStatus::Unreadable,
+    };
+    let connectors: Vec<_> = registry
+        .connectors
+        .into_iter()
+        .filter(|c| c.instance_origin.trim_end_matches('/') == instance_origin)
+        .take(MAX_LOCAL_STDIO_CONNECTORS)
+        .map(|c| LocalStdioConnectorStatus {
+            id: c.id.chars().take(64).collect(),
+            name: c
+                .name
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(80)
+                .collect(),
+            write_policy: match c.write_policy.as_str() {
+                "read_only" => LocalStdioWritePolicy::ReadOnly,
+                "allow_writes" => LocalStdioWritePolicy::AllowWrites,
+                _ => LocalStdioWritePolicy::AskToWrite,
+            },
+            enabled: c.enabled,
+        })
+        .collect();
+    if connectors.is_empty() {
+        LocalStdioRelayStatus::None
+    } else {
+        LocalStdioRelayStatus::Configured {
+            connectors,
+            helper_running,
+        }
+    }
+}

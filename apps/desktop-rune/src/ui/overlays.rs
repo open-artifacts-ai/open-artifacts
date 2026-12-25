@@ -767,7 +767,11 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                 .label(label)
                 .focusable(true)
                 .on_press(move |s: &mut AppState| {
-                    s.onboarding_step = step;
+                    if step == OnboardingStep::ImportMemories {
+                        s.show_import_step();
+                    } else {
+                        s.onboarding_step = step;
+                    }
                 })
                 .child(
                     text(label)
@@ -870,7 +874,7 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                             false,
                             false,
                             t,
-                            |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                            |s, _| s.show_import_step(),
                         ))
                         .child(spacer())
                         .child(df_button(
@@ -879,7 +883,7 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                             true,
                             false,
                             t,
-                            |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                            |s, _| s.show_import_step(),
                         )),
                 )
         }
@@ -918,7 +922,11 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                                     .color(t.text),
                             )
                             .child(
-                                text("Choose apps, preview what leaves this computer, then approve each one.")
+                                text(if s.memory.flags.context_bootstrap {
+                                    "Choose apps, preview what leaves this computer, then approve each one."
+                                } else {
+                                    "Memory import is not enabled on this workspace yet."
+                                })
                                     .font(fonts::STEP)
                                     .color(t.text_2)
                                     .wrap(),
@@ -928,11 +936,9 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                         "onboard-scan-memories",
                         "Scan",
                         false,
-                        false,
+                        !s.memory.flags.context_bootstrap,
                         t,
-                        |s, _| {
-                            s.status_line = "Opened local memory scan".into();
-                        },
+                        |s, _| s.open_memory_import(),
                     )),
             )
             .child(
@@ -1021,7 +1027,7 @@ pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
                         false,
                         false,
                         t,
-                        |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                        |s, _| s.show_import_step(),
                     ))
                     .child(spacer())
                     .child(df_button(
