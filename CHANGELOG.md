@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.661.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.661.0...v0.661.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **flags:** retire soaked comments.reaction_cards flag ([#5109](https://github.com/open-artifacts-ai/open-artifacts/issues/5109)) ([#5908](https://github.com/open-artifacts-ai/open-artifacts/issues/5908)) ([75a46db](https://github.com/open-artifacts-ai/open-artifacts/commit/75a46dbcd357268d797c1b2468e192ba2340908c))
+* **flags:** retire soaked memory.enabled flag ([#5103](https://github.com/open-artifacts-ai/open-artifacts/issues/5103)) ([#5896](https://github.com/open-artifacts-ai/open-artifacts/issues/5896)) ([393b3c0](https://github.com/open-artifacts-ai/open-artifacts/commit/393b3c0d38ae0fed14306ced80e32c7466aa7f2c))
+
 ## [0.661.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.660.0...v0.661.0) (2026-12-25)
 
 
