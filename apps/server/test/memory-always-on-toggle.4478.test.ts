@@ -74,29 +74,19 @@ const row = (id: string) =>
 const pendingCount = async (id: string) =>
   (
     await env.DB.prepare(
-      "select count(*) as n from memory_ask_proposals where artifact_id = ? and status = 'pending'",
+      "select count(*) as n from ask_effects where kind = 'memory_always_on' and target_artifact_id = ? and status = 'pending'",
     )
       .bind(id)
       .first<{ n: number }>()
   )?.n;
 
-async function makeLegacy(proposalId: string) {
-  await env.DB.batch([
-    env.DB.prepare(
-      "insert into memory_always_on_proposals select * from memory_ask_proposals where id=?",
-    ).bind(proposalId),
-    env.DB.prepare("delete from ask_effects where id=?").bind(proposalId),
-  ]);
-}
-
 describe("#4478 Always-on toggle", () => {
-  it("adopts a pending legacy proposal and replays its exact receipt", async () => {
-    const { user, cookie } = await person("legacy4730");
-    const saved = await save(user, `legacy-${tag}`);
+  it("commits a pending proposal and replays its exact receipt", async () => {
+    const { user, cookie } = await person("replay4730");
+    const saved = await save(user, `replay-${tag}`);
     const made = await toggle(cookie, saved.id, true);
     const { proposal: p } = (await made.json()) as MemoryAlwaysOnToggleOutput;
     if (!p) throw new Error("missing proposal");
-    await makeLegacy(p.proposalId);
     expect(await pendingCount(saved.id)).toBe(1);
     const confirm = () =>
       api(
@@ -265,34 +255,11 @@ describe("#4478 Always-on toggle", () => {
     expect(await versionOf()).toBe(v1);
     expect(await pendingCount(saved.id)).toBe(1);
     const cards = await env.DB.prepare(
-      "select count(*) as n from memory_ask_proposals where artifact_id = ?",
+      "select count(*) as n from ask_effects where kind = 'memory_always_on' and target_artifact_id = ?",
     )
       .bind(saved.id)
       .first<{ n: number }>();
     expect(cards?.n).toBe(1);
-  });
-
-  it("withdraws a legacy proposal before the first pick without changing its legacy row", async () => {
-    const { user, cookie } = await person("withdraw4730");
-    const saved = await save(user, `withdraw-${tag}`);
-    const { proposal } = (await (
-      await toggle(cookie, saved.id, true)
-    ).json()) as MemoryAlwaysOnToggleOutput;
-    if (!proposal) throw new Error("missing proposal");
-    await makeLegacy(proposal.proposalId);
-    expect((await toggle(cookie, saved.id, false)).status).toBe(200);
-    expect(await pendingCount(saved.id)).toBe(0);
-    expect(
-      await env.DB.prepare(`select e.status, e.ask_artifact_id, e.target_artifact_id, p.status as legacy
-        from ask_effects e join memory_always_on_proposals p on p.id=e.id where e.id=?`)
-        .bind(proposal.proposalId)
-        .first(),
-    ).toEqual({
-      status: "cancelled",
-      ask_artifact_id: saved.id,
-      target_artifact_id: saved.id,
-      legacy: "pending",
-    });
   });
 
   it("Remove from Always-on on a pending item withdraws the proposal and its Ask card", async () => {
@@ -306,11 +273,11 @@ describe("#4478 Always-on toggle", () => {
     expect(res.status).toBe(200);
     expect(await pendingCount(saved.id)).toBe(0);
     const st = await env.DB.prepare(
-      "select status from memory_ask_proposals where id = ?",
+      "select status from ask_effects where kind = 'memory_always_on' and id = ?",
     )
       .bind(made.proposal?.proposalId)
       .first<{ status: string }>();
-    expect(st?.status).toBe("rejected");
+    expect(st?.status).toBe("cancelled");
     expect((await row(saved.id))?.v).toBe(0);
     // The Ask card is withdrawn: answering it is refused.
     const p = made.proposal;

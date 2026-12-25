@@ -331,10 +331,18 @@ export async function recordFolderMoveConfirm(
   ]);
 }
 
-const CONFIRM_COLS = `id, comment_id as commentId, ask_artifact_id as askArtifactId,
-  thread_id as threadId, actor_id as actorId, action, item_id as itemId,
-  destination_id as destinationId, confirm_token as confirmToken,
-  preview_body as previewBody, preview_question as previewQuestion, status,
+const CONFIRM_COLS = `id,
+  json_extract(payload_json,'$.commentId') as commentId,
+  ask_artifact_id as askArtifactId,
+  json_extract(payload_json,'$.threadId') as threadId,
+  actor_id as actorId,
+  json_extract(payload_json,'$.action') as action,
+  json_extract(payload_json,'$.itemId') as itemId,
+  json_extract(payload_json,'$.destinationId') as destinationId,
+  json_extract(payload_json,'$.confirmToken') as confirmToken,
+  json_extract(payload_json,'$.previewBody') as previewBody,
+  json_extract(payload_json,'$.previewQuestion') as previewQuestion,
+  case status when 'committed' then 'confirmed' else status end as status,
   created_at as createdAt, expires_at as expiresAt`;
 
 export async function findFolderMoveConfirmByCard(
@@ -344,19 +352,20 @@ export async function findFolderMoveConfirmByCard(
   commentId: string,
   id?: string,
 ): Promise<FolderMoveConfirmRow | null> {
+  const ref = askRef(askArtifactId, threadId, commentId);
   if (id !== undefined) {
     return env.DB.prepare(
-      `select ${CONFIRM_COLS} from folder_move_asks
-       where id = ? and comment_id = ? and ask_artifact_id = ? and thread_id = ?`,
+      `select ${CONFIRM_COLS} from ask_effects
+       where kind = 'folder_move' and id = ? and ask_ref = ?`,
     )
-      .bind(id, commentId, askArtifactId, threadId)
+      .bind(id, ref)
       .first<FolderMoveConfirmRow>();
   }
   return env.DB.prepare(
-    `select ${CONFIRM_COLS} from folder_move_asks
-     where comment_id = ? and ask_artifact_id = ? and thread_id = ?`,
+    `select ${CONFIRM_COLS} from ask_effects
+     where kind = 'folder_move' and ask_ref = ?`,
   )
-    .bind(commentId, askArtifactId, threadId)
+    .bind(ref)
     .first<FolderMoveConfirmRow>();
 }
 
@@ -425,13 +434,12 @@ export async function readActorMovePreviews(
   for (let i = 0; i < commentIds.length; i += 50) {
     const chunk = commentIds.slice(i, i + 50);
     const { results } = await env.DB.prepare(
-      `select comment_id as commentId, preview_body as previewBody, preview_question as previewQuestion
-       from folder_move_asks
-       where actor_id = ?1 and comment_id in (select value from json_each(?2))
-       union all
-       select json_extract(payload_json,'$.commentId'), json_extract(payload_json,'$.previewBody'),
-              json_extract(payload_json,'$.previewQuestion')
-       from ask_effects where kind='bulk_folder_move' and actor_id=?1
+      `select json_extract(payload_json,'$.commentId') as commentId,
+              json_extract(payload_json,'$.previewBody') as previewBody,
+              json_extract(payload_json,'$.previewQuestion') as previewQuestion
+       from ask_effects
+       where kind in ('folder_move', 'bulk_folder_move')
+         and actor_id = ?1
          and json_extract(payload_json,'$.commentId') in (select value from json_each(?2))`,
     )
       .bind(actorId, JSON.stringify(chunk))

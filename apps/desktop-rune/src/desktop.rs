@@ -2,8 +2,10 @@
 //! system tray (`Tray::new`), `rune_notify` notifications, deep links, close/quit guards,
 //! and off-UI-thread `oa-bus` daemon probing.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rune::{
     AppHandle, CloseResponse, Key, KeyEvent, MenuItem, QuitReason, QuitResponse, Shortcut, Tray,
@@ -13,6 +15,14 @@ use rune_notify::Identity;
 
 use crate::auth::{DesktopHandoffLink, exchange_desktop_handoff_code, loopback_http_client};
 use crate::bus_bridge::probe_bus_home;
+use crate::bus_bridge::{
+    BoundedRunError, bounded_run_channel, installed_helper_spec, run_bounded_command,
+};
+use crate::memory_bootstrap::{
+    DISTILL_TIMEOUT, DistillOutcome, RECEIPT_TIMEOUT, ReceiptOutcome, SCAN_STDOUT_MAX_BYTES,
+    SCAN_TIMEOUT, ScanError, authorized_request, classify_distill, classify_receipt,
+    detect_local_sources, parse_desktop_flags, parse_scan_output, scan_args,
+};
 use crate::single_instance::{
     SingleInstanceIpcServer, SingleInstanceMessage, default_single_instance_dir,
 };
@@ -135,6 +145,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn request_quit(s: &mut AppState, tx: &mut Tx) {
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() {
+        s.memory.cancel_scan();
         tx.quit();
     } else {
         s.dismiss_all_overlays();
@@ -156,10 +167,12 @@ pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
 
 pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> QuitResponse {
     if reason == QuitReason::SessionEnd {
+        s.memory.cancel_scan();
         return QuitResponse::Quit;
     }
     let dirty = s.all_dirty_tabs();
     if dirty.is_empty() {
+        s.memory.cancel_scan();
         QuitResponse::Quit
     } else {
         s.dismiss_all_overlays();
@@ -191,6 +204,125 @@ pub fn spawn_bus_probe(s: &mut AppState) {
         handle.update(move |s: &mut AppState, _| {
             s.apply_bus_probe(status);
         });
+    });
+}
+
+/// Refreshes the workspace's import flags off the UI thread.
+pub fn refresh_memory_flags(s: &mut AppState) {
+    let Some(handle) = s.app_handle.clone() else {
+        return;
+    };
+    let Some(session) = s.memory_session() else {
+        return;
+    };
+    let epoch = s.memory.epoch();
+    let _ = rune::task::spawn("oa-memory-flags", move || {
+        let (status, body) = authorized_request(&session, "/api/v1/me", None, RECEIPT_TIMEOUT);
+        handle.update(move |s: &mut AppState, _| {
+            if let Some(flags) = parse_desktop_flags(status, &body)
+                && s.memory.epoch() == epoch
+            {
+                s.memory.flags = flags;
+            }
+        });
+    });
+}
+
+/// Metadata-only check of local AI apps.
+pub fn load_memory_sources(s: &mut AppState) {
+    let ticket = s.memory.begin_detect();
+    let days = s.memory.since_days;
+    let Some(handle) = s.app_handle.clone() else {
+        return;
+    };
+    let _ = rune::task::spawn("oa-memory-detect", move || {
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
+        let sources = home.map_or_else(Vec::new, |home| {
+            detect_local_sources(Path::new(home), &env, days, SystemTime::now())
+        });
+        handle.update(move |s: &mut AppState, _| s.memory.apply_detect(ticket, sources));
+    });
+}
+
+/// Runs `oa-bus scan --memories` through the Desktop-installed helper.
+pub fn start_memory_scan(s: &mut AppState) {
+    let Some(job) = s.memory.begin_scan() else {
+        return;
+    };
+    let (Some(handle), Some(bus_home)) = (s.app_handle.clone(), s.bus_home.clone()) else {
+        s.memory.apply_scan(job.ticket, Err(ScanError::Failed));
+        return;
+    };
+    let (cancel, waiter) = bounded_run_channel();
+    s.memory.set_scan_cancel(cancel);
+    let _ = rune::task::spawn("oa-memory-scan", move || {
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let args = scan_args(&job.harnesses, job.since_days, job.transcripts_only);
+        let result = installed_helper_spec(&bus_home, &args, &env)
+            .map_err(|_| ScanError::Failed)
+            .and_then(|spec| {
+                run_bounded_command(
+                    &spec,
+                    &bus_home,
+                    SCAN_STDOUT_MAX_BYTES,
+                    SCAN_TIMEOUT,
+                    waiter,
+                )
+                .map_err(|err| match err {
+                    BoundedRunError::Cancelled => ScanError::Cancelled,
+                    _ => ScanError::Failed,
+                })
+            })
+            .and_then(|out| parse_scan_output(&out));
+        handle.update(move |s: &mut AppState, _| s.memory.apply_scan(job.ticket, result));
+    });
+}
+
+/// Sends the kept excerpts once, with a fresh idempotency key.
+pub fn submit_memory_import(s: &mut AppState) {
+    let Some(session) = s.memory_session() else {
+        return;
+    };
+    let Some(job) = s.memory.begin_submit() else {
+        return;
+    };
+    let Some(handle) = s.app_handle.clone() else {
+        s.memory
+            .apply_distill(job.ticket, DistillOutcome::ProcessingUnavailable);
+        return;
+    };
+    let _ = rune::task::spawn("oa-memory-distill", move || {
+        let (status, body) = authorized_request(
+            &session,
+            "/api/v1/memory/proposals/distill",
+            Some((&job.body, &job.receipt_id)),
+            DISTILL_TIMEOUT,
+        );
+        let outcome = classify_distill(status, &body);
+        handle.update(move |s: &mut AppState, _| s.memory.apply_distill(job.ticket, outcome));
+    });
+}
+
+/// Reads the receipt status; never re-sends excerpts.
+pub fn check_memory_receipt(s: &mut AppState) {
+    let Some(session) = s.memory_session() else {
+        return;
+    };
+    let Some(job) = s.memory.begin_check() else {
+        return;
+    };
+    let Some(handle) = s.app_handle.clone() else {
+        s.memory
+            .apply_receipt(job.ticket, ReceiptOutcome::Unavailable);
+        return;
+    };
+    let _ = rune::task::spawn("oa-memory-receipt", move || {
+        // Receipt ids are `[A-Za-z0-9._:-]`, safe as a path segment.
+        let path = format!("/api/v1/memory/proposals/distill/{}", job.receipt_id);
+        let (status, body) = authorized_request(&session, &path, None, RECEIPT_TIMEOUT);
+        let outcome = classify_receipt(status, &body);
+        handle.update(move |s: &mut AppState, _| s.memory.apply_receipt(job.ticket, outcome));
     });
 }
 

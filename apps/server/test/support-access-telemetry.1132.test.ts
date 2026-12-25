@@ -5,6 +5,8 @@ import {
   ADMIN_TELEMETRY_PATH,
   AdminTelemetrySnapshotSchema,
   AUTH,
+  type ErrorCode,
+  LIMITS,
   MeSchema,
   newId,
   R,
@@ -17,7 +19,16 @@ import { ADMIN_OBSERVABILITY_PROPS } from "../src/auth/broker-transport.js";
 import { createPat } from "../src/auth/pat.js";
 import { supportSessionCookieName } from "../src/auth/support-impersonation.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
+import { ApiError } from "../src/http/errors.js";
+import {
+  emailFromDomainOf,
+  maskEmailForTelemetry,
+  recordApiErrorCount,
+  sweepApiErrorCounts,
+  telemetryErrorCodeOf,
+} from "../src/services/admin-telemetry.js";
 import { publish } from "../src/services/artifacts.js";
+import { RECALL_DIMENSIONS } from "../src/services/user-word-recall.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
 import { APP, callWorker, E, limiter } from "./mcp-helpers.js";
@@ -848,5 +859,391 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
     // Operator's next request is rejected immediately.
     const nextOp = await req(R.me, h, { cookie: impCookie });
     expect(nextOp.status).toBe(401);
+  });
+});
+
+describe("open-artifacts-cloud#1132 Slice 2 full telemetry fields", () => {
+  it("records allowlisted ApiError codes into api_error_counts, bounds unknown strings, surfaces 24h/7d totals, and prunes rows older than 14d", async () => {
+    await env.DB.prepare("DELETE FROM api_error_counts").run();
+    const h = hostedEnv();
+    const now = Date.now();
+    const currentHour = Math.floor(now / 3_600_000);
+
+    // Unknown/unlisted error strings cannot cause cardinality explosion, and
+    // unhandled 5xx share the allowlisted "internal" bucket with explicit ApiError("internal").
+    expect(
+      telemetryErrorCodeOf(
+        new ApiError("attacker_injected_code_999" as ErrorCode, "nope"),
+      ),
+    ).toBe("internal");
+    expect(telemetryErrorCodeOf(new Error("boom"))).toBe("internal");
+    expect(telemetryErrorCodeOf(new ApiError("internal", "explicit"))).toBe(
+      "internal",
+    );
+    expect(telemetryErrorCodeOf(new ApiError("validation_error", "bad"))).toBe(
+      "validation_error",
+    );
+
+    // Self-hosted calls never write to api_error_counts.
+    await recordApiErrorCount(
+      selfHostedEnv() as never,
+      new ApiError("bad_request", "self-hosted"),
+      now,
+    );
+    const selfHostCount = await env.DB.prepare(
+      "SELECT count(*) as n FROM api_error_counts",
+    ).first<{ n: number }>();
+    expect(selfHostCount?.n).toBe(0);
+
+    // Trigger real ApiError through Worker app.onError on hosted (validation_error on redeem).
+    const badRedeem = await req(ADMIN_SUPPORT_ACCESS_REDEEM_PATH, h, {
+      method: "POST",
+      token: KEY,
+      body: { userId: "", operator: "", reason: "x", ttlMinutes: 15 },
+    });
+    expect(badRedeem.status).toBe(400);
+
+    // Record another validation_error now, an unlisted attacker string (must clamp to internal),
+    // an explicit ApiError("internal") sharing the same bucket, a 3-day-old rate_limited bucket
+    // (in 7d, outside 24h), and a 15-day-old bucket (pruned by sweep).
+    const validationSeenAt = now + 5_000;
+    const internalSeenAt = now + 7_000;
+    const rateLimitedSeenAt = (currentHour - 72) * 3_600_000 + 123_000;
+    const oldNotFoundSeenAt = (currentHour - 360) * 3_600_000;
+    await recordApiErrorCount(
+      h as never,
+      new ApiError("validation_error", "second"),
+      validationSeenAt,
+    );
+    await recordApiErrorCount(
+      h as never,
+      new ApiError("bogus_unlisted_card_attack" as ErrorCode, "attack"),
+      now + 1_000,
+    );
+    await recordApiErrorCount(
+      h as never,
+      new ApiError("internal", "explicit 500"),
+      internalSeenAt,
+    );
+    await env.DB.prepare(
+      "INSERT INTO api_error_counts (bucket_hour, error_code, count, last_seen_at) VALUES (?1, 'rate_limited', 5, ?2), (?3, 'not_found', 99, ?4)",
+    )
+      .bind(
+        currentHour - 72,
+        rateLimitedSeenAt,
+        currentHour - 360,
+        oldNotFoundSeenAt,
+      )
+      .run();
+
+    const snapRes = await req(ADMIN_TELEMETRY_PATH, h, {
+      props: { [ADMIN_OBSERVABILITY_PROPS]: true },
+    });
+    expect(snapRes.status).toBe(200);
+    const snap = AdminTelemetrySnapshotSchema.parse(await snapRes.json());
+
+    // 7d includes rate_limited (5), internal (2), validation_error (2); excludes 15d not_found (99).
+    expect(snap.errors.total7d).toBe(9);
+    expect(snap.errors.total24h).toBe(4);
+    expect(snap.errors.byCode).toEqual([
+      {
+        code: "rate_limited",
+        count24h: 0,
+        count7d: 5,
+        lastSeenAt: new Date(rateLimitedSeenAt).toISOString(),
+      },
+      {
+        code: "internal",
+        count24h: 2,
+        count7d: 2,
+        lastSeenAt: new Date(internalSeenAt).toISOString(),
+      },
+      {
+        code: "validation_error",
+        count24h: 2,
+        count7d: 2,
+        lastSeenAt: new Date(validationSeenAt).toISOString(),
+      },
+    ]);
+    for (const entry of snap.errors.byCode) {
+      expect(Number.isNaN(Date.parse(entry.lastSeenAt))).toBe(false);
+    }
+    expect(
+      snap.errors.byCode.some((r) => r.code.includes("bogus_unlisted")),
+    ).toBe(false);
+
+    // Daily sweep prunes rows older than 14 days (bucket_hour < currentHour - 336) and keeps newer rows.
+    await sweepApiErrorCounts(h as never, now);
+    const oldRow = await env.DB.prepare(
+      "SELECT count(*) as n FROM api_error_counts WHERE error_code = 'not_found'",
+    ).first<{ n: number }>();
+    expect(oldRow?.n).toBe(0);
+    const keptRows = await env.DB.prepare(
+      "SELECT count(*) as n FROM api_error_counts",
+    ).first<{ n: number }>();
+    expect(keptRows?.n).toBe(3);
+  });
+
+  it("aggregates aiCredits.byFeature over 30d with clamping and legacy fallback", async () => {
+    await env.DB.prepare("DELETE FROM ai_credit_ledger").run();
+    const owner = await login(
+      `ai-feat-${newId().slice(0, 6)}@example.org`,
+      "owner",
+    );
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const insertTurn = (
+      id: string,
+      microUsd: number,
+      metaJson: string,
+      createdAt: number,
+    ) =>
+      env.DB.prepare(
+        `INSERT INTO ai_credit_ledger (
+           id, scope_id, user_id, kind, period_key, model, tariff_version,
+           input_tokens, cached_input_tokens, output_tokens,
+           amount_micro_usd, included_delta_micro_usd, prepaid_delta_micro_usd,
+           idempotency_key, metadata_json, created_at
+         ) VALUES (?1, 'workspace', ?2, 'turn_usage', '2026-12', 'test-model', 'v1',
+                   100, 0, 50, ?3, ?3, 0, ?4, ?5, ?6)`,
+      )
+        .bind(id, owner.userId, -microUsd, `idem-${id}`, metaJson, createdAt)
+        .run();
+
+    // 2 assistant turns (1 explicit, 1 legacy without feature -> assistant) = 350_000 microUsd = 35 cents.
+    await insertTurn(
+      "led_asst_1",
+      200_000,
+      JSON.stringify({ feature: "assistant" }),
+      now - dayMs,
+    );
+    await insertTurn("led_asst_legacy", 150_000, "{}", now - 2 * dayMs);
+    // 1 memory turn = 120_000 microUsd = 12 cents.
+    await insertTurn(
+      "led_mem_1",
+      120_000,
+      JSON.stringify({ feature: "memory" }),
+      now - 3 * dayMs,
+    );
+    // 1 capture turn = 80_000 microUsd = 8 cents.
+    await insertTurn(
+      "led_cap_1",
+      80_000,
+      JSON.stringify({ feature: "capture" }),
+      now - 4 * dayMs,
+    );
+    // 2 unknown features clamp and merge into "other" = 50_000 microUsd = 5 cents.
+    await insertTurn(
+      "led_unk_1",
+      30_000,
+      JSON.stringify({ feature: "experimental_x" }),
+      now - 5 * dayMs,
+    );
+    await insertTurn(
+      "led_unk_2",
+      20_000,
+      JSON.stringify({ feature: "experimental_y" }),
+      now - 6 * dayMs,
+    );
+    // Turn older than 30 days is excluded.
+    await insertTurn(
+      "led_old_1",
+      900_000,
+      JSON.stringify({ feature: "assistant" }),
+      now - 35 * dayMs,
+    );
+
+    const snap = AdminTelemetrySnapshotSchema.parse(
+      await (
+        await req(ADMIN_TELEMETRY_PATH, hostedEnv(), {
+          props: { [ADMIN_OBSERVABILITY_PROPS]: true },
+        })
+      ).json(),
+    );
+    expect(snap.aiCredits.used30dCents).toBe(60);
+    expect(snap.aiCredits.byFeature).toEqual([
+      { feature: "assistant", used30dCents: 35, turns30d: 2 },
+      { feature: "memory", used30dCents: 12, turns30d: 1 },
+      { feature: "capture", used30dCents: 8, turns30d: 1 },
+      { feature: "other", used30dCents: 5, turns30d: 2 },
+    ]);
+  });
+
+  it("populates storage.nextPurgeAt, storage.vectorDimensions, and domain-only config.emailFromDomain", async () => {
+    expect(emailFromDomainOf(undefined)).toBeNull();
+    expect(emailFromDomainOf("not-an-email")).toBeNull();
+    expect(emailFromDomainOf("noreply@open-artifacts.app")).toBe(
+      "open-artifacts.app",
+    );
+    expect(
+      emailFromDomainOf("Open Artifacts <personal.local@Mail.Example.COM>"),
+    ).toBe("mail.example.com");
+
+    // Start with empty trash to confirm nextPurgeAt === null.
+    await env.DB.prepare(
+      "UPDATE artifacts SET deleted_at = NULL WHERE deleted_at IS NOT NULL",
+    ).run();
+
+    const h = hostedEnv({
+      EMAIL_FROM: "Open Artifacts <secret-sender-local@open-artifacts.app>",
+    });
+    const emptyTrashRes = await req(ADMIN_TELEMETRY_PATH, h, {
+      props: { [ADMIN_OBSERVABILITY_PROPS]: true },
+    });
+    const emptyTrashText = await emptyTrashRes.text();
+    const emptyTrashSnap = AdminTelemetrySnapshotSchema.parse(
+      JSON.parse(emptyTrashText),
+    );
+    expect(emptyTrashSnap.storage.nextPurgeAt).toBeNull();
+    expect(emptyTrashSnap.storage.vectorDimensions).toBe(RECALL_DIMENSIONS);
+    expect(emptyTrashSnap.config.emailFromDomain).toBe("open-artifacts.app");
+    expect(emptyTrashText).not.toContain("secret-sender-local");
+
+    // Soft-delete two artifacts with distinct deleted_at timestamps and verify earliest purge time.
+    const owner = await login(
+      `trash-tel-${newId().slice(0, 6)}@example.org`,
+      "owner",
+    );
+    const ownerRow = await getUser(env, owner.userId);
+    if (!ownerRow) throw new Error("expected owner row");
+    const a1 = await publish(
+      env,
+      ownerRow,
+      { title: "Trash Older", format: "markdown", content: "old" },
+      null,
+    );
+    const a2 = await publish(
+      env,
+      ownerRow,
+      { title: "Trash Newer", format: "markdown", content: "new" },
+      null,
+    );
+    const earliestDeletedAt = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const laterDeletedAt = Date.UTC(2026, 11, 15, 12, 0, 0);
+    await env.DB.prepare("UPDATE artifacts SET deleted_at = ?1 WHERE id = ?2")
+      .bind(earliestDeletedAt, a1.id)
+      .run();
+    await env.DB.prepare("UPDATE artifacts SET deleted_at = ?1 WHERE id = ?2")
+      .bind(laterDeletedAt, a2.id)
+      .run();
+
+    const trashedSnap = AdminTelemetrySnapshotSchema.parse(
+      await (
+        await req(ADMIN_TELEMETRY_PATH, h, {
+          props: { [ADMIN_OBSERVABILITY_PROPS]: true },
+        })
+      ).json(),
+    );
+    expect(trashedSnap.storage.nextPurgeAt).toBe(
+      new Date(
+        earliestDeletedAt + LIMITS.softDeleteDays * 86_400_000,
+      ).toISOString(),
+    );
+    expect(trashedSnap.storage.vectorDimensions).toBe(RECALL_DIMENSIONS);
+  });
+
+  it("returns pre-masked supportAccess.members ordered by active grant first with zero raw email leakage", async () => {
+    expect(maskEmailForTelemetry("maria@acme.com")).toBe("m***@acme.com");
+    expect(maskEmailForTelemetry("Maria@Acme.COM")).toBe("m***@acme.com");
+    expect(maskEmailForTelemetry("a@acme.com")).toBe("***@acme.com");
+    expect(maskEmailForTelemetry("ab@acme.com")).toBe("a***@acme.com");
+    expect(maskEmailForTelemetry("🦊@acme.com")).toBe("***@acme.com");
+    expect(maskEmailForTelemetry("🦊fox@acme.com")).toBe("🦊***@acme.com");
+    expect(maskEmailForTelemetry("invalid")).toBe("***");
+    const maskedAstralDomain = maskEmailForTelemetry(
+      `user@${"🦊".repeat(80)}.com`,
+    );
+    expect(maskedAstralDomain.length).toBeLessThanOrEqual(120);
+    expect(maskedAstralDomain).toBe(`u***@${"🦊".repeat(57)}`);
+    expect(
+      maskEmailForTelemetry(`longuser@${"x".repeat(200)}.com`).length,
+    ).toBeLessThanOrEqual(120);
+
+    const emailNoGrant = `alice-nogrant-${newId().slice(0, 6)}@acme.test`;
+    const emailWithGrant = `maria-grant-${newId().slice(0, 6)}@acme.test`;
+    const emailSuspended = `bob-susp-${newId().slice(0, 6)}@acme.test`;
+    const noGrantUser = await login(emailNoGrant, "member");
+    const withGrantUser = await login(emailWithGrant, "owner");
+    const suspendedUser = await login(emailSuspended, "member");
+    await env.DB.prepare("UPDATE users SET status = 'suspended' WHERE id = ?1")
+      .bind(suspendedUser.userId)
+      .run();
+
+    const h = hostedEnv();
+    // Create active grant for withGrantUser (created AFTER noGrantUser, yet must sort FIRST).
+    const grantRes = await req(R.meSupportAccess, h, {
+      method: "POST",
+      cookie: withGrantUser.cookie,
+    });
+    expect(grantRes.status).toBe(200);
+    const grantStatus = SupportAccessStatusSchema.parse(await grantRes.json());
+
+    const telRes = await req(ADMIN_TELEMETRY_PATH, h, {
+      props: { [ADMIN_OBSERVABILITY_PROPS]: true },
+    });
+    expect(telRes.status).toBe(200);
+    const rawBody = await telRes.text();
+    const snap = AdminTelemetrySnapshotSchema.parse(JSON.parse(rawBody));
+
+    // Zero raw emails anywhere in serialized payload.
+    expect(rawBody).not.toContain(emailNoGrant);
+    expect(rawBody).not.toContain(emailWithGrant);
+    expect(rawBody).not.toContain(emailSuspended);
+
+    const grantMemberIdx = snap.supportAccess.members.findIndex(
+      (m) => m.userId === withGrantUser.userId,
+    );
+    const noGrantMemberIdx = snap.supportAccess.members.findIndex(
+      (m) => m.userId === noGrantUser.userId,
+    );
+    expect(grantMemberIdx).toBeGreaterThanOrEqual(0);
+    expect(noGrantMemberIdx).toBeGreaterThan(grantMemberIdx);
+
+    const grantMember = snap.supportAccess.members[grantMemberIdx];
+    expect(grantMember).toEqual({
+      userId: withGrantUser.userId,
+      maskedEmail: "m***@acme.test",
+      role: "owner",
+      hasGrant: true,
+      grantId: grantStatus.grantId,
+      grantStatus: "active",
+      grantExpiresAt: grantStatus.expiresAt,
+      impersonationExpiresAt: null,
+    });
+
+    const noGrantMember = snap.supportAccess.members[noGrantMemberIdx];
+    expect(noGrantMember).toEqual({
+      userId: noGrantUser.userId,
+      maskedEmail: "a***@acme.test",
+      role: "member",
+      hasGrant: false,
+      grantId: null,
+      grantStatus: "none",
+      grantExpiresAt: null,
+      impersonationExpiresAt: null,
+    });
+
+    // Suspended member is excluded from active supportAccess.members directory.
+    expect(
+      snap.supportAccess.members.some((m) => m.userId === suspendedUser.userId),
+    ).toBe(false);
+
+    // Flag OFF fails closed: supportAccess.enabled=false, grants=[], members=[].
+    const flagOffSnap = AdminTelemetrySnapshotSchema.parse(
+      await (
+        await req(
+          ADMIN_TELEMETRY_PATH,
+          hostedEnv({ FLAG_OVERRIDES: `${ADMIN_SUPPORT_ACCESS_FLAG}=false` }),
+          { props: { [ADMIN_OBSERVABILITY_PROPS]: true } },
+        )
+      ).json(),
+    );
+    expect(flagOffSnap.supportAccess).toEqual({
+      enabled: false,
+      activeGrantCount: 0,
+      liveSessionCount: 0,
+      grants: [],
+      members: [],
+    });
   });
 });

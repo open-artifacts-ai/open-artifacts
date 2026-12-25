@@ -33,6 +33,7 @@ export interface TelemetryPageMetrics {
   trashBytesTotal: number;
   trashItemCount: number;
   trashRetentionDays: number;
+  earliestTrashDeletedAt: number | null;
   byFormat: Record<string, { count: number; bytes: number }>;
   vectorCount: number;
   vectorPendingCount: number;
@@ -105,7 +106,8 @@ export async function readTelemetryPageMetrics(
          sum(case when deleted_at is not null then 1 else 0 end) as trash,
          sum(case when created_at >= ?1 then 1 else 0 end) as created7d,
          sum(case when created_at >= ?2 then 1 else 0 end) as created30d,
-         max(updated_at) as lastAt
+         max(updated_at) as lastAt,
+         min(case when deleted_at is not null then deleted_at end) as earliestDeletedAt
        from artifacts`,
     )
       .bind(since7d, since30d)
@@ -116,6 +118,7 @@ export async function readTelemetryPageMetrics(
         created7d: number | null;
         created30d: number | null;
         lastAt: number | null;
+        earliestDeletedAt: number | null;
       }>(),
     stmt(
       env.DB,
@@ -319,6 +322,11 @@ export async function readTelemetryPageMetrics(
     trashBytesTotal,
     trashItemCount: Number(artRow?.trash ?? 0),
     trashRetentionDays: LIMITS.softDeleteDays,
+    earliestTrashDeletedAt:
+      typeof artRow?.earliestDeletedAt === "number" &&
+      Number.isFinite(artRow.earliestDeletedAt)
+        ? artRow.earliestDeletedAt
+        : null,
     byFormat,
     vectorCount: Number(vectorRow?.total ?? 0),
     vectorPendingCount: Number(pendingRow?.pending ?? 0),

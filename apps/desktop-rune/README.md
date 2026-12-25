@@ -48,3 +48,22 @@ cargo run --manifest-path apps/desktop-rune/Cargo.toml -- \
   --tree shots/workspace-light.json \
   --scene workspace-light --size 1280x800 --scale 2
 ```
+
+## Dogfood builds
+
+The `Desktop Rune (Rust)` workflow (also runnable by hand) uploads unsigned builds for 14 days:
+`desktop-rune-macos-unsigned` (`.dmg`, zipped `.app`) and `desktop-rune-windows-unsigned`
+(portable `.zip`), each with a `.sha256`. macOS quarantines unsigned downloads:
+`xattr -dr com.apple.quarantine "Open Artifacts.app"`.
+
+## Memory import and local connectors
+
+- Scanning runs `oa-bus scan --memories` through the helper the Electron app installs at
+  `<busHome>/runtime/desktop/`. Without it, Scan reports that it could not scan.
+- HTTPS uses `rustls` with the system trust store (`src/tls.rs`); Rune has no public TLS connector.
+- The pending import receipt is held in memory only; quitting forgets it. The receipt key is
+  derived from the excerpts, so sending the same ones again is not charged twice. A new scan
+  that finds different excerpts is a new, separately charged import.
+- OpenCode sessions are not detected yet (they are stored in SQLite).
+- The preview omits the truncated count, which the helper does not report.
+- Local stdio connectors are read-only status. `oa-bus` alone launches them.
