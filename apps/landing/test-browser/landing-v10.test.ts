@@ -280,6 +280,53 @@ for (const width of [1440, 390]) {
   }
 }
 
+it("keeps every /pricing/ top nav link inside the sky panel at tablet widths", async () => {
+  for (const width of [761, 768, 820]) {
+    const page = await browser.newPage({
+      viewport: { width, height: 900 },
+      colorScheme: "light",
+    });
+    await page.goto(new URL("/pricing/", base).href);
+    await page.evaluate(() => document.fonts.ready);
+    const layout = await page.evaluate(() => {
+      const sky = document
+        .querySelector(".pp-top .sky")
+        ?.getBoundingClientRect();
+      const links = [
+        ...document.querySelectorAll<HTMLAnchorElement>(".pp-top .nav a"),
+      ].map((a) => ({
+        text: a.textContent?.trim(),
+        left: a.getBoundingClientRect().left,
+        right: a.getBoundingClientRect().right,
+      }));
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        skyLeft: sky?.left ?? 0,
+        links,
+      };
+    });
+    expect(layout.scrollWidth, `${width}px scrollWidth`).toBe(width);
+    expect(layout.links.map((l) => l.text)).toEqual([
+      "Docs",
+      "Pricing",
+      "Download",
+      "GitHub",
+      "Get started",
+    ]);
+    for (const link of layout.links) {
+      expect(
+        link.left,
+        `${width}px ${link.text} stays right of .sky`,
+      ).toBeGreaterThan(layout.skyLeft);
+      expect(
+        link.right,
+        `${width}px ${link.text} stays inside viewport`,
+      ).toBeLessThanOrEqual(width);
+    }
+    await page.close();
+  }
+});
+
 it("preserves old deep links, search parameters and back navigation", async () => {
   const page = await browser.newPage({ reducedMotion: "reduce" });
   await page.goto(base.href);
