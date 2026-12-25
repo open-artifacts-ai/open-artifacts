@@ -309,6 +309,28 @@ describe("local stdio command, args, cwd, and env security policy (#5309)", () =
       ["docker", ["run", "-v", "/etc/passwd:/x", "img"]],
       ["docker", ["run", "-v", "/root/.ssh:/x", "img"]],
       ["docker", ["-H", "unix:///var/run/docker.sock", "run", "img"]],
+      // R3: attached short-flag values without "=" or whitespace
+      ["python3", ["-c'print(1)'"]],
+      ["python3", ["-cprint(1)"]],
+      ["python3", ["-uc'print(1)'"]],
+      ["python3", ["-ucprint(1)"]],
+      ["python3", ["-mhttp.server"]],
+      ["node", ["-e'1'"]],
+      ["node", ["-p'1+1'"]],
+      ["node", ["-r./evil.js", "server.js"]],
+      ["bun", ["-e'1'"]],
+      ["bun", ["-r./evil.js", "server.ts"]],
+      ["npx", ["-p@scope/pkg", "mcp"]],
+      ["npx", ['-c"sh"']],
+      ["npx", ["-csh -i"]],
+      ["npx", ["-yp@scope/pkg", "mcp"]],
+      ["bunx", ["-p@scope/pkg", "mcp"]],
+      ["uvx", ['-c"sh"']],
+      ["uvx", ["-wrequests", "mcp-server-sqlite"]],
+      ["docker", ["run", "-v/etc:/x", "img"]],
+      ["docker", ["run", "-iv/etc:/x", "img"]],
+      ["docker", ["-Hunix:///var/run/docker.sock", "run", "img"]],
+      ["docker", ["-DHunix:///var/run/docker.sock", "run", "img"]],
     ] as const) {
       expect(
         () => validateLocalStdioArgs(cmd, args),
@@ -316,7 +338,7 @@ describe("local stdio command, args, cwd, and env security policy (#5309)", () =
       ).toThrow(LocalStdioPolicyError);
     }
 
-    // Safe arguments pass
+    // Safe arguments pass (including python -Wignore / -Xutf8 and safe docker -v)
     expect(
       validateLocalStdioArgs("npx", [
         "-y",
@@ -328,8 +350,25 @@ describe("local stdio command, args, cwd, and env security policy (#5309)", () =
       "/opt/mcp/server.mjs",
     ]);
     expect(
+      validateLocalStdioArgs("python3", [
+        "-u",
+        "-Wignore",
+        "-Xutf8",
+        "/opt/mcp/server.py",
+      ]),
+    ).toEqual(["-u", "-Wignore", "-Xutf8", "/opt/mcp/server.py"]);
+    expect(
       validateLocalStdioArgs("docker", ["run", "--rm", "-i", "mcp/sqlite"]),
     ).toEqual(["run", "--rm", "-i", "mcp/sqlite"]);
+    expect(
+      validateLocalStdioArgs("docker", [
+        "run",
+        "--rm",
+        "-i",
+        "-v/tmp/work:/work",
+        "mcp/sqlite",
+      ]),
+    ).toEqual(["run", "--rm", "-i", "-v/tmp/work:/work", "mcp/sqlite"]);
   });
 
   it("validates cwd strictly and blocks injection env vars while stripping parent secrets", () => {

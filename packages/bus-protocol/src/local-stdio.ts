@@ -759,6 +759,7 @@ export function validateLocalStdioArgs(
       if (
         arg === "-" ||
         hasShortFlagChar(arg, "epr") ||
+        /^-[cehiprv]*[epr]/.test(arg) ||
         matchesLongFlag(arg, [
           "--eval",
           "--print",
@@ -786,7 +787,7 @@ export function validateLocalStdioArgs(
     for (const arg of out) {
       if (
         arg === "-" ||
-        hasShortFlagChar(arg, "cim") ||
+        /^-[bBdEhiIOqPsSuvVx]*[cim]/.test(arg) ||
         matchesLongFlag(arg, ["--command"])
       ) {
         throw new LocalStdioPolicyError(
@@ -841,6 +842,7 @@ export function validateLocalStdioArgs(
       if (
         arg === "-" ||
         hasShortFlagChar(arg, "epr") ||
+        /^-[bcehiprv]*[epr]/.test(arg) ||
         matchesLongFlag(arg, [
           "--eval",
           "--print",
@@ -869,7 +871,8 @@ export function validateLocalStdioArgs(
   } else if (family === "npx" || family === "bunx") {
     for (const arg of out) {
       if (
-        hasShortFlagChar(arg, "cp") ||
+        hasShortFlagChar(arg, "cps") ||
+        /^-[ynqob]*[cps]/.test(arg) ||
         matchesLongFlag(arg, [
           "--call",
           "--shell",
@@ -888,7 +891,8 @@ export function validateLocalStdioArgs(
   } else if (family === "uvx") {
     for (const arg of out) {
       if (
-        hasShortFlagChar(arg, "c") ||
+        hasShortFlagChar(arg, "cpws") ||
+        /^-[nqv]*[cpws]/.test(arg) ||
         matchesLongFlag(arg, [
           "--call",
           "--shell",
@@ -916,8 +920,8 @@ export function validateLocalStdioArgs(
       const arg = out[i] ?? "";
       const lower = arg.toLowerCase();
       if (
-        lower === "-h" ||
-        lower.startsWith("-h=") ||
+        lower.startsWith("-h") ||
+        /^-[D]*H/.test(arg) ||
         matchesLongFlag(arg, [
           "--host",
           "--context",
@@ -965,18 +969,36 @@ export function validateLocalStdioArgs(
           );
         }
       }
+      const clusteredVol = /^-[itdPq]+v(.*)$/.exec(arg);
       if (
         lower === "-v" ||
         lower === "--volume" ||
         lower.startsWith("-v=") ||
-        lower.startsWith("--volume=")
+        lower.startsWith("--volume=") ||
+        (lower.startsWith("-v") && arg.length > 2) ||
+        clusteredVol !== null
       ) {
-        const spec = lower.startsWith("-v=")
-          ? arg.slice(3)
-          : lower.startsWith("--volume=")
-            ? arg.slice(9)
-            : (out[i + 1] ?? "");
-        const hostSide = spec.split(":")[0] ?? "";
+        let spec: string;
+        if (lower.startsWith("-v=")) {
+          spec = arg.slice(3);
+        } else if (lower.startsWith("--volume=")) {
+          spec = arg.slice(9);
+        } else if (lower === "-v" || lower === "--volume") {
+          spec = out[i + 1] ?? "";
+        } else if (clusteredVol !== null) {
+          const rest = clusteredVol[1] ?? "";
+          spec = rest.startsWith("=")
+            ? rest.slice(1)
+            : rest.length > 0
+              ? rest
+              : (out[i + 1] ?? "");
+        } else {
+          spec = arg.slice(2);
+        }
+        const splitIdx = WINDOWS_ABS_RE.test(spec)
+          ? spec.indexOf(":", 2)
+          : spec.indexOf(":");
+        const hostSide = splitIdx === -1 ? spec : spec.slice(0, splitIdx);
         if (isForbiddenBindSource(hostSide)) {
           throw new LocalStdioPolicyError(
             "invalid_args",
