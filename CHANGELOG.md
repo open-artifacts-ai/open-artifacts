@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.662.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.661.1...v0.662.0) (2026-12-25)
+
+
+### Features
+
+* **admin:** add hosted support-access grants, read-only impersonation, and metadata telemetry behind admin.support_access ([#5910](https://github.com/open-artifacts-ai/open-artifacts/issues/5910)) ([6bfb357](https://github.com/open-artifacts-ai/open-artifacts/commit/6bfb357a457be42db6bebcf8d36f8f7a03f4d266))
+* **desktop-rune:** Phase 3 handoff onboarding, theme sync, single-instance IPC, native webview & cross-platform CI ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5915](https://github.com/open-artifacts-ai/open-artifacts/issues/5915)) ([bf0e330](https://github.com/open-artifacts-ai/open-artifacts/commit/bf0e33004014840be8d2010b998b0ca40016ada8))
+
 ## [0.661.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.661.0...v0.661.1) (2026-12-25)
 
 
