@@ -21,6 +21,7 @@ import {
   useOnboarding,
   useSetOnboarding,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { setupPrompt } from "../settings/AgentSetupCard";
 import {
@@ -29,6 +30,11 @@ import {
   CopyBox,
   FIRST_CHAT_PROMPT,
 } from "../settings/VisualOnboarding";
+import {
+  DesktopBrowserFallback,
+  DesktopHeroCard,
+  useDesktopDownloadTarget,
+} from "./DesktopFirstOnboarding";
 import { Step, Waiting } from "./steps";
 import { useFirstPageRefresh } from "./useFirstPageRefresh";
 
@@ -234,6 +240,8 @@ export function MemberGetStarted() {
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const member = isMember(me?.user.role);
+  const desktopFirst = useFlag("onboarding.desktop_first");
+  const desktopTarget = useDesktopDownloadTarget(desktopFirst);
   const onboarding = useOnboarding(member);
   const userId = me?.user.id;
   const setOnboarding = useSetOnboarding(userId ? { userId } : undefined);
@@ -299,7 +307,7 @@ export function MemberGetStarted() {
     on[k] ? "done" : stalled === k ? "cur" : "todo";
   const no = (k: SetupStep) => sum.steps.indexOf(k) + 1;
 
-  return (
+  const card = (
     <section aria-labelledby="oa-get-started-h" data-member="" className={CARD}>
       <div className="mb-[var(--oa-space-2)] flex items-baseline gap-[var(--oa-space-2)]">
         <h2
@@ -422,6 +430,16 @@ export function MemberGetStarted() {
       )}
     </section>
   );
+
+  if (desktopFirst && desktopTarget && o?.desktopConnected !== true) {
+    return (
+      <>
+        <DesktopHeroCard target={desktopTarget} />
+        <DesktopBrowserFallback>{card}</DesktopBrowserFallback>
+      </>
+    );
+  }
+  return card;
 }
 
 /**

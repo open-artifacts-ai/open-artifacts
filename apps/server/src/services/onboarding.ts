@@ -14,6 +14,7 @@ import {
   setupSteps,
 } from "@oa/shared";
 import { accessLevel, callerOf } from "../auth/authz.js";
+import { DESKTOP_TOKEN_SQL } from "../auth/desktop-token.js";
 import { isGuestRole, isInstanceOwner } from "../auth/policy.js";
 import { notSealedRaw } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
@@ -75,6 +76,9 @@ export const NOT_A_WELCOME = `id not in (select coalesce(json_extract(value, '$.
 /** #2577: recorded once, when the person was asked about "listens to". */
 export const listensAskedKey = (userId: string) =>
   `onboarding:listens-asked:${userId}`;
+/** #5851: recorded once, when the person permanently dismisses the returning-user Desktop line. */
+export const desktopNudgeDismissedKey = (userId: string) =>
+  `onboarding:desktop-nudge-dismissed:${userId}`;
 
 /** One row per user who has posted a comment (any thread or reply); see onboarding-firsts.ts. */
 export { commentedKey };
@@ -91,7 +95,7 @@ const SET = `insert into settings (key, value) values (?1, ?2)
 export async function getOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
-  opts?: { excludeMemory?: boolean },
+  opts?: { excludeMemory?: boolean; desktopFirst?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
   // The owner's rows from before #2632 are install-wide: read as theirs.
@@ -179,6 +183,17 @@ export async function getOnboarding(
   // steps. A recorded name or reply proves the bus too (a machine may be gone since).
   const busConnected =
     agentNamed || mentionReplied || (await hasConnectedMachine(env, userId));
+  const desktopExtras = opts?.desktopFirst
+    ? await env.DB.batch([
+        stmt(
+          env.DB,
+          `select 1 as x from tokens t where t.user_id = ?1 and ${DESKTOP_TOKEN_SQL} limit 1`,
+        ).bind(userId),
+        stmt(env.DB, "select 1 as x from settings where key = ?1").bind(
+          desktopNudgeDismissedKey(userId),
+        ),
+      ])
+    : null;
   return {
     dismissed: keys.has(dismissedKey(userId)) || keys.has(DISMISSED_KEY),
     completed,
@@ -209,6 +224,12 @@ export async function getOnboarding(
     teamStep: keys.has(teamStepKey(userId)),
     listensAsked: keys.has(listensAskedKey(userId)),
     invitedBy: inviter ? { name: await realName(env, inviter) } : null,
+    ...(desktopExtras
+      ? {
+          desktopConnected: desktopExtras[0].results.length > 0,
+          desktopNudgeDismissed: desktopExtras[1].results.length > 0,
+        }
+      : {}),
   };
 }
 
@@ -489,7 +510,7 @@ export async function setOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
   patch: OnboardingPatch,
-  opts?: { excludeMemory?: boolean },
+  opts?: { excludeMemory?: boolean; desktopFirst?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
   const now = String(Date.now());
@@ -502,6 +523,9 @@ export async function setOnboarding(
           dismissedKey(userId),
           isInstanceOwner(user) ? DISMISSED_KEY : "",
         )
+      : null,
+    patch.desktopNudgeDismissed === true && opts?.desktopFirst === true
+      ? stmt(env.DB, SET).bind(desktopNudgeDismissedKey(userId), now)
       : null,
     // Only for the user Welcome was seeded for; anyone else's is a no-op.
     patch.welcomeOpened

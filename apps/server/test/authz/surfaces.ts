@@ -2801,6 +2801,10 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: invalid(),
     real: { req: () => ({ path: "", body: { start: {} } }), allow: badRequest },
   },
+  "POST /api/v1/desktop/handoff": {
+    refuse: { req: async () => ({ path: "" }), allow: ok(200) },
+    real: { req: () => ({ path: "" }), allow: ok(200) },
+  },
   "POST /api/v1/me/inbox/read": {
     refuse: invalid(),
     real: {
@@ -4373,6 +4377,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/desktop/feed", U, [200]],
   ["POST /api/v1/desktop/connections", U],
   ["POST /api/v1/desktop/enroll-machine", U],
+  ["POST /api/v1/desktop/handoff", org("onboarding.own"), [200]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],

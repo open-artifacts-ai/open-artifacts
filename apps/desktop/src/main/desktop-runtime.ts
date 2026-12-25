@@ -12,6 +12,7 @@ import {
   normalizeInstanceOrigin,
   OAuthOriginMismatchError,
   originTokenKey,
+  parseDesktopHandoffLink,
   type QuickCapturePayload,
   resolveWorkspaceLink,
   updateInstanceStatus,
@@ -35,6 +36,7 @@ import {
 } from "@oa/local-sync";
 import {
   CONTEXT_BOOTSTRAP_FLAG,
+  ONBOARDING_DESKTOP_FIRST_FLAG,
   type OnboardingEvent,
   OnboardingEventSchema,
   R,
@@ -80,7 +82,10 @@ import {
   type MemoryBootstrapControllerOptions,
   type PendingReceiptStore,
 } from "./memory-bootstrap.ts";
-import type { DesktopWebSessionCookie } from "./oauth-loopback.ts";
+import {
+  type DesktopWebSessionCookie,
+  parseDesktopWebSessionCookie,
+} from "./oauth-loopback.ts";
 import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
 import { listQuickCaptureFolders, saveQuickCapture } from "./quick-capture.ts";
 import {
@@ -148,7 +153,15 @@ export interface DesktopWindowHost {
   close(): void;
   focus(): void;
   focusActiveTab?(): void;
-  showLinkNotice?(reason: "invalid" | "mismatch"): void;
+  showLinkNotice?(
+    reason: "invalid" | "mismatch" | "handoff_blocked" | "handoff_failed",
+  ): void;
+  /**
+   * #5851: Explicit user confirmation before redeeming an `open-artifacts://handoff`
+   * deep link for an origin that is not already saved or enrolled on this machine.
+   * Must clearly display the exact `origin` and default to Cancel.
+   */
+  confirmHandoffOrigin?(origin: string): Promise<boolean>;
   getContentBounds(): { width: number; height: number };
   sendToChrome(
     channel: "app:quit-guard" | "app:state-changed",
@@ -395,6 +408,7 @@ type LocalSyncFlagState = "on" | "off" | "unknown";
 type DesktopFlags = {
   sync: LocalSyncFlagState;
   onboarding?: boolean;
+  desktopFirst?: boolean;
   contextBootstrap?: boolean;
   memoryDistill?: boolean;
   hosted?: boolean;
@@ -423,6 +437,7 @@ async function fetchDesktopFlags(
     if (res.status === 401 || res.status === 403) {
       return {
         sync: "off",
+        desktopFirst: false,
         contextBootstrap: false,
         memoryDistill: false,
         hosted: false,
@@ -447,6 +462,7 @@ async function fetchDesktopFlags(
       contextBootstrap && body?.flags?.["agents.hosted_ai"] === true;
     return {
       sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
+      desktopFirst: body?.flags?.[ONBOARDING_DESKTOP_FIRST_FLAG] === true,
       onboarding:
         hosted && body?.user?.role !== "guest" && body?.auth?.readOnly !== true,
       contextBootstrap,
@@ -991,6 +1007,7 @@ export function createDesktopRuntime(
 
   const pendingDocs = new Map<string, Set<string>>();
   let syncDisabled = opts.localSyncEnabled === false;
+  let desktopFirstOnboarding = false;
   let contextBootstrapFlag = false;
   let memoryDistillFlag = false;
   let workspaceHostedFlag = false;
@@ -1265,6 +1282,7 @@ export function createDesktopRuntime(
   });
 
   const resetBootstrapState = (): void => {
+    desktopFirstOnboarding = false;
     contextBootstrapFlag = false;
     memoryDistillFlag = false;
     workspaceHostedFlag = false;
@@ -1272,6 +1290,7 @@ export function createDesktopRuntime(
   };
 
   const stopBootstrapRuntime = (): void => {
+    desktopFirstOnboarding = false;
     contextBootstrapFlag = false;
     memoryDistillFlag = false;
     workspaceHostedFlag = false;
@@ -1368,7 +1387,7 @@ export function createDesktopRuntime(
         surface: "desktop",
       });
     const resolvedFlags = await flags;
-    const { sync: flagState } = resolvedFlags;
+    const { sync: flagState, desktopFirst } = resolvedFlags;
     if (
       stopped ||
       checkGen !== flagCheckGeneration ||
@@ -1376,30 +1395,36 @@ export function createDesktopRuntime(
     ) {
       return;
     }
-    let bootstrapChanged = false;
+    let flagsChanged = false;
+    if (
+      typeof desktopFirst === "boolean" &&
+      desktopFirst !== desktopFirstOnboarding
+    ) {
+      desktopFirstOnboarding = desktopFirst;
+      flagsChanged = true;
+    }
     if (
       resolvedFlags.contextBootstrap !== undefined &&
       resolvedFlags.contextBootstrap !== contextBootstrapFlag
     ) {
       contextBootstrapFlag = resolvedFlags.contextBootstrap;
-      bootstrapChanged = true;
+      flagsChanged = true;
     }
     if (
       resolvedFlags.memoryDistill !== undefined &&
       resolvedFlags.memoryDistill !== memoryDistillFlag
     ) {
       memoryDistillFlag = resolvedFlags.memoryDistill;
-      bootstrapChanged = true;
+      flagsChanged = true;
     }
     if (
       resolvedFlags.hosted !== undefined &&
       resolvedFlags.hosted !== workspaceHostedFlag
     ) {
       workspaceHostedFlag = resolvedFlags.hosted;
-      bootstrapChanged = true;
+      flagsChanged = true;
     }
-    if (bootstrapChanged) notifyStateChanged();
-
+    if (flagsChanged) notifyStateChanged();
     const retryIds = [...pendingRetryFolderIds];
     pendingRetryFolderIds.clear();
 
@@ -1703,8 +1728,168 @@ export function createDesktopRuntime(
   // Only keep the most recent valid request in memory. A saved workspace
   // or the tab allowlist is not evidence of an authenticated session.
   let pendingLink: string | undefined;
+  function isTrustedHandoffOrigin(origin: string): boolean {
+    const saved = opts.instanceConfigStore?.getInstanceOrigin();
+    if (saved) {
+      try {
+        if (
+          normalizeInstanceOrigin(saved, {
+            allowDevHttp: opts.allowDevHttp,
+          }) === origin
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed saved origin.
+      }
+    }
+    const enrolled = instanceCoordinator?.list().instances ?? [];
+    for (const inst of enrolled) {
+      try {
+        if (
+          normalizeInstanceOrigin(inst.origin, {
+            allowDevHttp: opts.allowDevHttp,
+          }) === origin
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed registry entry.
+      }
+    }
+    return false;
+  }
+
+  let handoffInFlight = false;
+  async function redeemDesktopHandoff(origin: string, code: string) {
+    if (stopped || handoffInFlight || signedInOrigin()) return;
+    handoffInFlight = true;
+    try {
+      if (!isTrustedHandoffOrigin(origin)) {
+        if (!opts.windowHost.confirmHandoffOrigin) {
+          opts.windowHost.showLinkNotice?.("handoff_blocked");
+          return;
+        }
+        const confirmed = await opts.windowHost
+          .confirmHandoffOrigin(origin)
+          .catch(() => false);
+        if (!confirmed || stopped || signedInOrigin()) return;
+      }
+
+      const fetchImpl = opts.fetchFn ?? fetch;
+      const osName =
+        platform === "darwin"
+          ? "macos"
+          : platform === "win32"
+            ? "windows"
+            : "linux";
+      const body = new URLSearchParams({
+        grant_type: "handoff_code",
+        code,
+        os: osName,
+        bus_machine_label: "Open Artifacts Desktop",
+      });
+      let res: Response;
+      try {
+        res = await fetchImpl(new URL("/auth/desktop/token", origin).href, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+          },
+          body: body.toString(),
+          redirect: "error",
+        });
+      } catch {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      if (!res.ok) {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      let payload: Record<string, unknown>;
+      try {
+        payload = (await res.json()) as Record<string, unknown>;
+      } catch {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      const sessionToken =
+        typeof payload.session_token === "string"
+          ? payload.session_token
+          : typeof payload.access_token === "string"
+            ? payload.access_token
+            : undefined;
+      if (!sessionToken) {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      const tokenId =
+        typeof payload.token_id === "string" ? payload.token_id : undefined;
+      const webSessionCookie = parseDesktopWebSessionCookie(
+        res.headers,
+        origin,
+        opts.allowDevHttp === true,
+      );
+      const busMachine =
+        payload.bus_machine && typeof payload.bus_machine === "object"
+          ? (payload.bus_machine as Awaited<
+              ReturnType<typeof opts.signInRunner>
+            >["busMachine"])
+          : undefined;
+      try {
+        await commitSignIn(
+          origin,
+          {
+            instanceOrigin: origin,
+            sessionToken,
+            tokenId,
+            webSessionCookie,
+            busMachine,
+          },
+          ++signInGeneration,
+          { awaitFlags: true },
+        );
+        opts.windowHost.sendToChrome("app:state-changed", {
+          screen: "onboarding",
+          desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+          contextBootstrapEnabled: isContextBootstrapEnabled(),
+        });
+      } catch {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+      }
+    } finally {
+      handoffInFlight = false;
+    }
+  }
+
   function handleWorkspaceLink(link: string) {
     if (stopped) return;
+    const handoff = parseDesktopHandoffLink(link, {
+      allowDevHttp: opts.allowDevHttp,
+    });
+    if (handoff) {
+      opts.windowHost.focus();
+      const current = signedInOrigin();
+      if (current) {
+        if (
+          normalizeInstanceOrigin(current, {
+            allowDevHttp: opts.allowDevHttp,
+          }) === handoff.origin
+        ) {
+          opts.windowHost.sendToChrome("app:state-changed", {
+            screen: "workspace",
+          });
+        } else {
+          // Never silently switch or overwrite an active signed-in workspace (#5851).
+          opts.windowHost.showLinkNotice?.("handoff_blocked");
+        }
+        return;
+      }
+      void redeemDesktopHandoff(handoff.origin, handoff.code);
+      return;
+    }
     const decision = resolveWorkspaceLink(link, signedInOrigin(), {
       allowDevHttp: opts.allowDevHttp,
     });
@@ -2578,6 +2763,238 @@ export function createDesktopRuntime(
     return result;
   }
 
+  async function commitSignIn(
+    origin: string,
+    result: Awaited<ReturnType<typeof opts.signInRunner>>,
+    generation: number = ++signInGeneration,
+    options: { awaitFlags?: boolean } = {},
+  ) {
+    const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
+      allowDevHttp: opts.allowDevHttp,
+    });
+    const machine = machineForOrigin(result.busMachine, nextOrigin);
+    const cleanup: Promise<unknown>[] = [];
+    if (generation === signInGeneration && !stopped) {
+      signInCommittingGeneration = generation;
+    }
+    try {
+      try {
+        // Cancel, a newer attempt or sign-out moved on while the browser
+        // hand-off was in flight: drop this result before it is stored.
+        if (generation !== signInGeneration || stopped) {
+          throw new SignInError("cancelled");
+        }
+        if (origin !== SIGNUP_ORIGIN) {
+          const expectedOrigin = normalizeInstanceOrigin(origin, {
+            allowDevHttp: opts.allowDevHttp,
+          });
+          if (nextOrigin !== expectedOrigin) {
+            throw new OAuthOriginMismatchError(expectedOrigin, nextOrigin);
+          }
+        }
+        if (opts.hasWebSession && !result.webSessionCookie) {
+          throw new Error("Sign-in failed: missing workspace session cookie");
+        }
+        let encrypted: Buffer;
+        try {
+          if (!(await opts.safeStorage.isEncryptionAvailable()))
+            throw new Error("unavailable");
+          if (generation !== signInGeneration || stopped)
+            throw new SignInError("cancelled");
+          encrypted = await opts.safeStorage.encryptString(
+            JSON.stringify({
+              origin: nextOrigin,
+              token: result.sessionToken,
+              ...(result.tokenId ? { tokenId: result.tokenId } : {}),
+              ...(machine?.machine_id ? { machineId: machine.machine_id } : {}),
+            }),
+          );
+        } catch {
+          if (generation !== signInGeneration || stopped)
+            throw new SignInError("cancelled");
+          if (!signedIn) authIssue = "keychain_unavailable";
+          notifyStateChanged();
+          throw new Error("OS keychain encryption is unavailable");
+        }
+        if (generation !== signInGeneration || stopped) {
+          throw new SignInError("cancelled");
+        }
+        authIssue = undefined;
+        const cookie = result.webSessionCookie;
+        const previousOrigin = currentInstanceOrigin;
+        const pending: PendingHome = {
+          origin: nextOrigin,
+          installed: false,
+        };
+        pendingHome = pending;
+        try {
+          if (cookie) {
+            await writeCookies(async () => {
+              if (pendingHome !== pending || stopped)
+                throw new SignInError("cancelled");
+              await opts.onInstallSessionCookie?.(nextOrigin, cookie);
+              if (pendingHome !== pending || stopped) {
+                await opts.onClearSessionCookies?.(nextOrigin);
+                throw new SignInError("cancelled");
+              }
+              pending.installed = true;
+            });
+          }
+          if (pendingHome !== pending || stopped)
+            throw new SignInError("cancelled");
+          const switching = signedIn;
+          const candidate = switching
+            ? tabManager.prepareHome(`${nextOrigin}/`)
+            : undefined;
+          const nextView = pendingView;
+          if (candidate) {
+            pendingView = null;
+            pending.discard = candidate.discard;
+            const loaded = await candidate.loaded;
+            if (pendingHome !== pending || stopped)
+              throw new SignInError("cancelled");
+            if (!loaded || !nextView)
+              throw new Error("Could not open workspace");
+          } else {
+            await wrappedTabManager.navigateHome(`${nextOrigin}/`);
+          }
+          if (pendingHome !== pending || stopped)
+            throw new SignInError("cancelled");
+          if (authIssue) throw new Error("Workspace session expired");
+
+          if (instanceCoordinator) {
+            // Multi-instance mode: persist token strictly under the target
+            // instance's scoped keychain key and NEVER revoke/clear another
+            // connected instance's credentials, cookies, or bus enrollment.
+            if (switching && previousOrigin !== nextOrigin) {
+              saveCurrentInstanceTabs();
+            }
+            let targetInst =
+              instanceCoordinator.getInstanceByOrigin(nextOrigin);
+            if (!targetInst) {
+              targetInst = instanceCoordinator.addInstance({
+                origin: nextOrigin,
+                setActive: false,
+                status: "needs_signin",
+              }).instance;
+            }
+            await instanceCoordinator.completeInstanceSignIn({
+              instanceId: targetInst.instanceId,
+              callbackOrigin: nextOrigin,
+              sessionToken: result.sessionToken,
+              tokenId: result.tokenId,
+              machineId: machine?.machine_id,
+            });
+            if (pendingHome !== pending || stopped) {
+              throw new SignInError("cancelled");
+            }
+            if (switching) clearWorkspace();
+            instanceCoordinator.switchInstance(targetInst.instanceId);
+            opts.tabSession?.clear();
+            opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
+            stopLiveSync();
+            resetBootstrapState();
+            stopRoster();
+            if (candidate && nextView) {
+              void opts.busSupervisor?.stop(false);
+              candidate.commit();
+              viewsByTabId.clear();
+              folderScanCache.clear();
+              viewsByTabId.set(
+                tabManager.getTabBarSnapshot().homeTab.id,
+                nextView,
+              );
+              sendTabs();
+            }
+            if (
+              !switching &&
+              previousOrigin !== nextOrigin &&
+              !instanceCoordinator.getInstanceByOrigin(previousOrigin)
+            ) {
+              cleanup.push(
+                writeCookies(() =>
+                  opts.onClearSessionCookies?.(previousOrigin),
+                ),
+              );
+              syncStore.setCacheSession(previousOrigin, null);
+            }
+          } else {
+            // Legacy single-instance mode (no multi-instance registry).
+            const oldSession = switching
+              ? storedSession(previousOrigin)
+              : undefined;
+            if (switching) clearWorkspace();
+            opts.tokenStore.set(tokenKey, encrypted);
+            opts.tabSession?.clear();
+            opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
+            stopLiveSync();
+            resetBootstrapState();
+            stopRoster();
+            if (candidate && nextView) {
+              void opts.busSupervisor?.stop(true);
+              candidate.commit();
+              viewsByTabId.clear();
+              folderScanCache.clear();
+              viewsByTabId.set(
+                tabManager.getTabBarSnapshot().homeTab.id,
+                nextView,
+              );
+              sendTabs();
+              if (oldSession)
+                cleanup.push(
+                  oldSession.then((saved) =>
+                    revokeSaved(previousOrigin, saved),
+                  ),
+                );
+            }
+            if (previousOrigin !== nextOrigin) {
+              cleanup.push(
+                writeCookies(() =>
+                  opts.onClearSessionCookies?.(previousOrigin),
+                ),
+              );
+              syncStore.setCacheSession(previousOrigin, null);
+            }
+          }
+          currentInstanceOrigin = nextOrigin;
+          pendingHome = undefined;
+        } catch (error) {
+          if (pendingHome === pending) await discardPendingHome();
+          throw error;
+        }
+      } catch (error) {
+        // The exchange can finish after a cancellation or before a failed
+        // cookie install. Its PAT also owns any newly enrolled machine.
+        if (result.tokenId)
+          await opts
+            .revokeSession?.(nextOrigin, result.tokenId, result.sessionToken)
+            .catch(() => {});
+        if (origin === SIGNUP_ORIGIN && !(error instanceof SignInError)) {
+          throw new SignInError("error", nextOrigin);
+        }
+        throw error;
+      }
+      completeSignIn();
+      opts.busSupervisor?.start(nextOrigin, machine, machine?.machine_id);
+      startRoster(result.sessionToken);
+      ensureFlagPollTimer();
+      if (options.awaitFlags) {
+        await startOrRefreshLiveSync(result.sessionToken, true).catch(() => {});
+      } else {
+        // This push precedes the IPC reply. DesktopApp keeps interactive
+        // sign-in on the waiting card until that reply starts setup.
+        notifyStateChanged();
+        void startOrRefreshLiveSync(result.sessionToken, true);
+      }
+      await Promise.allSettled(cleanup);
+      return { ok: true, instanceOrigin: currentInstanceOrigin };
+    } finally {
+      if (signInCommittingGeneration === generation) {
+        signInCommittingGeneration = null;
+      }
+    }
+  }
+
   registerDesktopIpc({
     ipcMain: opts.ipcMain,
     expectedSender: opts.expectedSender,
@@ -2631,234 +3048,7 @@ export function createDesktopRuntime(
         cancelConnectorSession();
         void discardPendingHome();
         const result = await opts.signInRunner(origin);
-        const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
-          allowDevHttp: opts.allowDevHttp,
-        });
-        const machine = machineForOrigin(result.busMachine, nextOrigin);
-        const cleanup: Promise<unknown>[] = [];
-        if (generation === signInGeneration && !stopped) {
-          signInCommittingGeneration = generation;
-        }
-        try {
-          try {
-            // Cancel, a newer attempt or sign-out moved on while the browser
-            // hand-off was in flight: drop this result before it is stored.
-            if (generation !== signInGeneration || stopped) {
-              throw new SignInError("cancelled");
-            }
-            if (origin !== SIGNUP_ORIGIN) {
-              const expectedOrigin = normalizeInstanceOrigin(origin, {
-                allowDevHttp: opts.allowDevHttp,
-              });
-              if (nextOrigin !== expectedOrigin) {
-                throw new OAuthOriginMismatchError(expectedOrigin, nextOrigin);
-              }
-            }
-            if (opts.hasWebSession && !result.webSessionCookie) {
-              throw new Error(
-                "Sign-in failed: missing workspace session cookie",
-              );
-            }
-            let encrypted: Buffer;
-            try {
-              if (!(await opts.safeStorage.isEncryptionAvailable()))
-                throw new Error("unavailable");
-              if (generation !== signInGeneration || stopped)
-                throw new SignInError("cancelled");
-              encrypted = await opts.safeStorage.encryptString(
-                JSON.stringify({
-                  origin: nextOrigin,
-                  token: result.sessionToken,
-                  ...(result.tokenId ? { tokenId: result.tokenId } : {}),
-                  ...(machine?.machine_id
-                    ? { machineId: machine.machine_id }
-                    : {}),
-                }),
-              );
-            } catch {
-              if (generation !== signInGeneration || stopped)
-                throw new SignInError("cancelled");
-              if (!signedIn) authIssue = "keychain_unavailable";
-              notifyStateChanged();
-              throw new Error("OS keychain encryption is unavailable");
-            }
-            if (generation !== signInGeneration || stopped) {
-              throw new SignInError("cancelled");
-            }
-            authIssue = undefined;
-            const cookie = result.webSessionCookie;
-            const previousOrigin = currentInstanceOrigin;
-            const pending: PendingHome = {
-              origin: nextOrigin,
-              installed: false,
-            };
-            pendingHome = pending;
-            try {
-              if (cookie) {
-                await writeCookies(async () => {
-                  if (pendingHome !== pending || stopped)
-                    throw new SignInError("cancelled");
-                  await opts.onInstallSessionCookie?.(nextOrigin, cookie);
-                  if (pendingHome !== pending || stopped) {
-                    await opts.onClearSessionCookies?.(nextOrigin);
-                    throw new SignInError("cancelled");
-                  }
-                  pending.installed = true;
-                });
-              }
-              if (pendingHome !== pending || stopped)
-                throw new SignInError("cancelled");
-              const switching = signedIn;
-              const candidate = switching
-                ? tabManager.prepareHome(`${nextOrigin}/`)
-                : undefined;
-              const nextView = pendingView;
-              if (candidate) {
-                pendingView = null;
-                pending.discard = candidate.discard;
-                const loaded = await candidate.loaded;
-                if (pendingHome !== pending || stopped)
-                  throw new SignInError("cancelled");
-                if (!loaded || !nextView)
-                  throw new Error("Could not open workspace");
-              } else {
-                await wrappedTabManager.navigateHome(`${nextOrigin}/`);
-              }
-              if (pendingHome !== pending || stopped)
-                throw new SignInError("cancelled");
-              if (authIssue) throw new Error("Workspace session expired");
-
-              if (instanceCoordinator) {
-                // Multi-instance mode: persist token strictly under the target
-                // instance's scoped keychain key and NEVER revoke/clear another
-                // connected instance's credentials, cookies, or bus enrollment.
-                if (switching && previousOrigin !== nextOrigin) {
-                  saveCurrentInstanceTabs();
-                }
-                let targetInst =
-                  instanceCoordinator.getInstanceByOrigin(nextOrigin);
-                if (!targetInst) {
-                  targetInst = instanceCoordinator.addInstance({
-                    origin: nextOrigin,
-                    setActive: false,
-                    status: "needs_signin",
-                  }).instance;
-                }
-                await instanceCoordinator.completeInstanceSignIn({
-                  instanceId: targetInst.instanceId,
-                  callbackOrigin: nextOrigin,
-                  sessionToken: result.sessionToken,
-                  tokenId: result.tokenId,
-                  machineId: machine?.machine_id,
-                });
-                if (pendingHome !== pending || stopped) {
-                  throw new SignInError("cancelled");
-                }
-                if (switching) clearWorkspace();
-                instanceCoordinator.switchInstance(targetInst.instanceId);
-                opts.tabSession?.clear();
-                opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
-                stopLiveSync();
-                resetBootstrapState();
-                stopRoster();
-                if (candidate && nextView) {
-                  void opts.busSupervisor?.stop(false);
-                  candidate.commit();
-                  viewsByTabId.clear();
-                  folderScanCache.clear();
-                  viewsByTabId.set(
-                    tabManager.getTabBarSnapshot().homeTab.id,
-                    nextView,
-                  );
-                  sendTabs();
-                }
-                if (
-                  !switching &&
-                  previousOrigin !== nextOrigin &&
-                  !instanceCoordinator.getInstanceByOrigin(previousOrigin)
-                ) {
-                  cleanup.push(
-                    writeCookies(() =>
-                      opts.onClearSessionCookies?.(previousOrigin),
-                    ),
-                  );
-                  syncStore.setCacheSession(previousOrigin, null);
-                }
-              } else {
-                // Legacy single-instance mode (no multi-instance registry).
-                const oldSession = switching
-                  ? storedSession(previousOrigin)
-                  : undefined;
-                if (switching) clearWorkspace();
-                opts.tokenStore.set(tokenKey, encrypted);
-                opts.tabSession?.clear();
-                opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
-                stopLiveSync();
-                resetBootstrapState();
-                stopRoster();
-                if (candidate && nextView) {
-                  void opts.busSupervisor?.stop(true);
-                  candidate.commit();
-                  viewsByTabId.clear();
-                  folderScanCache.clear();
-                  viewsByTabId.set(
-                    tabManager.getTabBarSnapshot().homeTab.id,
-                    nextView,
-                  );
-                  sendTabs();
-                  if (oldSession)
-                    cleanup.push(
-                      oldSession.then((saved) =>
-                        revokeSaved(previousOrigin, saved),
-                      ),
-                    );
-                }
-                if (previousOrigin !== nextOrigin) {
-                  cleanup.push(
-                    writeCookies(() =>
-                      opts.onClearSessionCookies?.(previousOrigin),
-                    ),
-                  );
-                  syncStore.setCacheSession(previousOrigin, null);
-                }
-              }
-              currentInstanceOrigin = nextOrigin;
-              pendingHome = undefined;
-            } catch (error) {
-              if (pendingHome === pending) await discardPendingHome();
-              throw error;
-            }
-          } catch (error) {
-            // The exchange can finish after a cancellation or before a failed
-            // cookie install. Its PAT also owns any newly enrolled machine.
-            if (result.tokenId)
-              await opts
-                .revokeSession?.(
-                  nextOrigin,
-                  result.tokenId,
-                  result.sessionToken,
-                )
-                .catch(() => {});
-            if (origin === SIGNUP_ORIGIN && !(error instanceof SignInError)) {
-              throw new SignInError("error", nextOrigin);
-            }
-            throw error;
-          }
-          completeSignIn();
-          opts.busSupervisor?.start(nextOrigin, machine, machine?.machine_id);
-          startRoster(result.sessionToken);
-          ensureFlagPollTimer();
-          // This push precedes the IPC reply. DesktopApp keeps interactive
-          // sign-in on the waiting card until that reply starts setup.
-          notifyStateChanged();
-          void startOrRefreshLiveSync(result.sessionToken, true);
-          await Promise.allSettled(cleanup);
-          return { ok: true, instanceOrigin: currentInstanceOrigin };
-        } finally {
-          if (signInCommittingGeneration === generation) {
-            signInCommittingGeneration = null;
-          }
-        }
+        return commitSignIn(origin, result, generation);
       },
       getInstanceOrigin: () => currentInstanceOrigin,
       getSavedInstanceOrigin: () =>
@@ -2888,6 +3078,7 @@ export function createDesktopRuntime(
         signInGeneration += 1;
         signInCommittingGeneration = null;
         signedIn = false;
+        desktopFirstOnboarding = false;
         const busStop = opts.busSupervisor?.stop(true);
         const origin = currentInstanceOrigin;
         const stdioStop = opts.localStdioRelay
@@ -3292,6 +3483,7 @@ export function createDesktopRuntime(
           signedIn &&
           liveSyncEngine !== null &&
           liveSyncActiveOrigin === currentInstanceOrigin,
+        desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
         contextBootstrapEnabled: isContextBootstrapEnabled(),
         memoryDistillEnabled: isMemoryDistillEnabled(),
         workspaceHosted: isWorkspaceHosted(),

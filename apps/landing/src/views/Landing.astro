@@ -29,6 +29,7 @@ const downloads = await landingDownloads();
 const hasDownloads = Object.keys(downloads).length > 0;
 const preview = await landingPreviewInstallers();
 const overview = videos.get("/");
+const desktopFirst = import.meta.env.ONBOARDING_DESKTOP_FIRST === "1";
 ---
 
 <!doctype html>
@@ -38,7 +39,7 @@ const overview = videos.get("/");
       fallbacks={gatesFor("index")} ogPath="/og-home.png" ogAlt={OG_ALT} />
     <script is:inline src="/landing-init.js"></script>
   </head>
-  <body data-installers={JSON.stringify(downloads)} data-preview-installers={JSON.stringify(preview)}>
+  <body data-installers={JSON.stringify(downloads)} data-preview-installers={JSON.stringify(preview)} data-desktop-first={desktopFirst ? "1" : undefined}>
 <a class="sr" href="#main">Skip to content</a>
 
 <header class="bar" id="bar">

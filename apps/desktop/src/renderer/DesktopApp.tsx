@@ -502,6 +502,7 @@ function readBusStatus(raw: unknown): BusState | undefined {
 
 function parseAppStatus(raw: unknown): {
   localSyncEnabled?: boolean;
+  desktopFirstOnboarding?: boolean;
   contextBootstrapEnabled?: boolean;
   memoryDistillEnabled?: boolean;
   workspaceHosted?: boolean;
@@ -516,6 +517,7 @@ function parseAppStatus(raw: unknown): {
   const obj = raw as Record<string, unknown>;
   return {
     localSyncEnabled: obj.localSyncEnabled === true,
+    desktopFirstOnboarding: obj.desktopFirstOnboarding === true,
     contextBootstrapEnabled: obj.contextBootstrapEnabled === true,
     memoryDistillEnabled: obj.memoryDistillEnabled === true,
     workspaceHosted: obj.workspaceHosted === true,
@@ -730,6 +732,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const signInAttemptRef = useRef<symbol | null>(null);
   const signInWaitingAttemptRef = useRef<symbol | null>(null);
   const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
+  const [desktopFirstOnboarding, setDesktopFirstOnboarding] = useState(false);
   const [contextBootstrapEnabled, setContextBootstrapEnabled] = useState(false);
   const [memoryDistillEnabled, setMemoryDistillEnabled] = useState(false);
   const [workspaceHosted, setWorkspaceHosted] = useState(false);
@@ -864,6 +867,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setDuplicateId(undefined);
           setSelectedFolderId(undefined);
           setLocalSyncEnabled(false);
+          setDesktopFirstOnboarding(false);
           setContextBootstrapEnabled(false);
           setMemoryDistillEnabled(false);
           setWorkspaceHosted(false);
@@ -882,6 +886,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           .then((raw) => {
             const status = parseAppStatus(raw);
             setLocalSyncEnabled(status.localSyncEnabled === true);
+            setDesktopFirstOnboarding(status.desktopFirstOnboarding === true);
             const bootstrapOn = status.contextBootstrapEnabled === true;
             setContextBootstrapEnabled(bootstrapOn);
             setMemoryDistillEnabled(
@@ -1124,6 +1129,22 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           } else if (nextCount === 0 || nextCount !== prevCount) {
             setLiveAgents([]);
           }
+          return;
+        }
+        if ("screen" in payload && payload.screen === "onboarding") {
+          if (
+            "desktopFirstOnboarding" in payload &&
+            typeof payload.desktopFirstOnboarding === "boolean"
+          ) {
+            setDesktopFirstOnboarding(payload.desktopFirstOnboarding);
+          }
+          if (
+            "contextBootstrapEnabled" in payload &&
+            typeof payload.contextBootstrapEnabled === "boolean"
+          ) {
+            setContextBootstrapEnabled(payload.contextBootstrapEnabled);
+          }
+          void refreshState("onboarding");
           return;
         }
         if ("screen" in payload && payload.screen === "quick-open") {
@@ -2397,6 +2418,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       selectedFolderPath={selectedFolder?.localPath ?? null}
       offline={offline}
       localSyncEnabled={localSyncEnabled}
+      desktopFirstOnboarding={desktopFirstOnboarding}
       contextBootstrapEnabled={contextBootstrapEnabled}
       memoryDistillEnabled={memoryDistillEnabled}
       workspaceHosted={workspaceHosted}
