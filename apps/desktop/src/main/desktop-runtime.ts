@@ -33,7 +33,12 @@ import {
   type SyncStateStore,
   scanSyncedFolder,
 } from "@oa/local-sync";
-import { type OnboardingEvent, OnboardingEventSchema, R } from "@oa/shared";
+import {
+  CONTEXT_BOOTSTRAP_FLAG,
+  type OnboardingEvent,
+  OnboardingEventSchema,
+  R,
+} from "@oa/shared";
 import {
   EMPTY_LIVE_AGENTS,
   type LiveAgentsSnapshot,
@@ -69,6 +74,10 @@ import {
   registerDesktopIpc,
   type SafeStorageAdapter,
 } from "./ipc-router.ts";
+import {
+  createMemoryBootstrapController,
+  type MemoryBootstrapControllerOptions,
+} from "./memory-bootstrap.ts";
 import type { DesktopWebSessionCookie } from "./oauth-loopback.ts";
 import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
 import { listQuickCaptureFolders, saveQuickCapture } from "./quick-capture.ts";
@@ -270,6 +279,20 @@ export interface DesktopRuntimeOptions {
     instanceOrigin: string;
     token: string;
   }) => Promise<boolean>;
+  /**
+   * Optional static override for `#5643` (`memory.enabled` + `onboarding.context_bootstrap`).
+   * When omitted, fails closed (`false`) until `/api/v1/me` confirms both flags.
+   */
+  contextBootstrapEnabled?: boolean;
+  /** Optional static override for `agents.hosted_ai` memory distillation availability. */
+  memoryDistillEnabled?: boolean;
+  /** Optional static override for whether the active workspace is hosted (`HOSTED=1`). */
+  workspaceHosted?: boolean;
+  /** Optional overrides for local-scan filesystem root/env/functions (used in tests). */
+  memoryBootstrapHome?: string;
+  memoryBootstrapEnv?: Record<string, string | undefined>;
+  scanMemoriesFn?: MemoryBootstrapControllerOptions["scanMemoriesFn"];
+  detectSourcesFn?: MemoryBootstrapControllerOptions["detectSourcesFn"];
   /** Optional injected RemoteSyncClient (defaults to `createHttpRemoteSyncClient`). */
   remoteSyncClient?: RemoteSyncClient;
   /** Optional tuning/watcher overrides for `createFolderSyncEngine`. */
@@ -361,7 +384,13 @@ export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
 
 type LocalSyncFlagState = "on" | "off" | "unknown";
 
-type DesktopFlags = { sync: LocalSyncFlagState; onboarding?: boolean };
+type DesktopFlags = {
+  sync: LocalSyncFlagState;
+  onboarding?: boolean;
+  contextBootstrap?: boolean;
+  memoryDistill?: boolean;
+  hosted?: boolean;
+};
 
 async function fetchDesktopFlags(
   instanceOrigin: string,
@@ -383,20 +412,38 @@ async function fetchDesktopFlags(
       redirect: "error",
       signal: controller.signal,
     });
-    if (res.status === 401 || res.status === 403) return { sync: "off" };
+    if (res.status === 401 || res.status === 403) {
+      return {
+        sync: "off",
+        contextBootstrap: false,
+        memoryDistill: false,
+        hosted: false,
+      };
+    }
     if (!res.ok) return { sync: "unknown" };
     const body = (await res.json()) as {
       flags?: Record<string, unknown>;
       instance?: { hosted?: boolean };
       user?: { role?: string };
       auth?: { readOnly?: boolean };
+      canConnect?: boolean;
     };
+    const hosted = body?.instance?.hosted === true;
+    const contextBootstrap =
+      body?.flags?.["memory.enabled"] === true &&
+      body?.flags?.[CONTEXT_BOOTSTRAP_FLAG] === true &&
+      body?.canConnect !== false &&
+      body?.user?.role !== "guest" &&
+      body?.auth?.readOnly !== true;
+    const memoryDistill =
+      contextBootstrap && body?.flags?.["agents.hosted_ai"] === true;
     return {
       sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
       onboarding:
-        body?.instance?.hosted === true &&
-        body?.user?.role !== "guest" &&
-        body?.auth?.readOnly !== true,
+        hosted && body?.user?.role !== "guest" && body?.auth?.readOnly !== true,
+      contextBootstrap,
+      memoryDistill,
+      hosted,
     };
   } catch {
     return { sync: "unknown" };
@@ -936,6 +983,9 @@ export function createDesktopRuntime(
 
   const pendingDocs = new Map<string, Set<string>>();
   let syncDisabled = opts.localSyncEnabled === false;
+  let contextBootstrapFlag = false;
+  let memoryDistillFlag = false;
+  let workspaceHostedFlag = false;
   const folderSnapshots = new Map<string, FolderSyncSnapshot>();
   let liveSyncEngine: FolderSyncEngine | null = null;
   let liveSyncActiveOrigin: string | null = null;
@@ -1159,6 +1209,55 @@ export function createDesktopRuntime(
     }
   };
 
+  const isContextBootstrapEnabled = (): boolean => {
+    if (!signedIn || stopped) return false;
+    if (opts.contextBootstrapEnabled !== undefined) {
+      return opts.contextBootstrapEnabled;
+    }
+    return contextBootstrapFlag;
+  };
+  const isMemoryDistillEnabled = (): boolean => {
+    if (!isContextBootstrapEnabled()) return false;
+    if (opts.memoryDistillEnabled !== undefined) {
+      return opts.memoryDistillEnabled;
+    }
+    return memoryDistillFlag;
+  };
+  const isWorkspaceHosted = (): boolean => {
+    if (opts.workspaceHosted !== undefined) return opts.workspaceHosted;
+    return workspaceHostedFlag;
+  };
+
+  const memoryBootstrap = createMemoryBootstrapController({
+    isEnabled: isContextBootstrapEnabled,
+    isDistillEnabled: isMemoryDistillEnabled,
+    getOrigin: () => signedInOrigin(),
+    getToken: getStoredSessionToken,
+    getGeneration: () => signInGeneration,
+    fetchFn: opts.fetchFn ?? fetch,
+    home: opts.memoryBootstrapHome,
+    env: opts.memoryBootstrapEnv,
+    scanMemoriesFn: opts.scanMemoriesFn,
+    detectSourcesFn: opts.detectSourcesFn,
+    onSuggestionsReady: ({ origin, pending }) => {
+      if (stopped || !signedIn || origin !== signedInOrigin()) return;
+      opts.notify?.({
+        title: `${pending} suggested ${pending === 1 ? "memory" : "memories"}`,
+        body: "Review suggestions before saving them to Memory.",
+        open: () =>
+          showArtifact(`${origin}/memory/review`, "Suggested memories"),
+        snooze: () => {},
+      });
+    },
+  });
+
+  const resetBootstrapState = (): void => {
+    contextBootstrapFlag = false;
+    memoryDistillFlag = false;
+    workspaceHostedFlag = false;
+    memoryBootstrap.resetForSessionChange();
+  };
+
   const stopLiveSync = (): void => {
     flagCheckGeneration += 1;
     liveSyncEngineGeneration += 1;
@@ -1246,7 +1345,8 @@ export function createDesktopRuntime(
         stage: "connect_apps",
         surface: "desktop",
       });
-    const { sync: flagState } = await flags;
+    const resolvedFlags = await flags;
+    const { sync: flagState } = resolvedFlags;
     if (
       stopped ||
       checkGen !== flagCheckGeneration ||
@@ -1254,6 +1354,30 @@ export function createDesktopRuntime(
     ) {
       return;
     }
+    let bootstrapChanged = false;
+    if (
+      resolvedFlags.contextBootstrap !== undefined &&
+      resolvedFlags.contextBootstrap !== contextBootstrapFlag
+    ) {
+      contextBootstrapFlag = resolvedFlags.contextBootstrap;
+      bootstrapChanged = true;
+    }
+    if (
+      resolvedFlags.memoryDistill !== undefined &&
+      resolvedFlags.memoryDistill !== memoryDistillFlag
+    ) {
+      memoryDistillFlag = resolvedFlags.memoryDistill;
+      bootstrapChanged = true;
+    }
+    if (
+      resolvedFlags.hosted !== undefined &&
+      resolvedFlags.hosted !== workspaceHostedFlag
+    ) {
+      workspaceHostedFlag = resolvedFlags.hosted;
+      bootstrapChanged = true;
+    }
+    if (bootstrapChanged) notifyStateChanged();
+
     const retryIds = [...pendingRetryFolderIds];
     pendingRetryFolderIds.clear();
 
@@ -1389,6 +1513,7 @@ export function createDesktopRuntime(
       void discardPendingHome();
       clearFlagPollTimer();
       stopLiveSync();
+      resetBootstrapState();
       busStopped = opts.busSupervisor?.stop();
     } finally {
       stopped = true;
@@ -1984,6 +2109,7 @@ export function createDesktopRuntime(
     syncBoundsAndVisibility();
     clearFlagPollTimer();
     stopLiveSync();
+    resetBootstrapState();
     refreshTrayMenu();
     await busStop;
     notifyStateChanged();
@@ -2033,6 +2159,7 @@ export function createDesktopRuntime(
     signInCommittingGeneration = null;
     clearWorkspace();
     stopLiveSync();
+    resetBootstrapState();
     stopRoster();
     void opts.busSupervisor?.stop(false);
 
@@ -2761,6 +2888,7 @@ export function createDesktopRuntime(
         syncBoundsAndVisibility();
         clearFlagPollTimer();
         stopLiveSync();
+        resetBootstrapState();
         const clearingCurrent =
           pendingHome?.installed && pendingHome.origin === origin;
         const cleanup = discardPendingHome();
@@ -3128,6 +3256,9 @@ export function createDesktopRuntime(
           signedIn &&
           liveSyncEngine !== null &&
           liveSyncActiveOrigin === currentInstanceOrigin,
+        contextBootstrapEnabled: isContextBootstrapEnabled(),
+        memoryDistillEnabled: isMemoryDistillEnabled(),
+        workspaceHosted: isWorkspaceHosted(),
         update: opts.appHost.updateState?.(),
         busStatus: opts.busSupervisor?.getStatus() ?? null,
       }),
@@ -3381,6 +3512,7 @@ export function createDesktopRuntime(
           },
         }
       : {}),
+    memoryScan: memoryBootstrap,
   });
   coordinatorReady = true;
 

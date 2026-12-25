@@ -32,6 +32,7 @@
     "@oa/bus-adapter-mcp-json": "workspace:*",
     "@oa/bus-ipc": "workspace:*",
     "@oa/desktop-core": "workspace:*",
+    "@oa/local-scan": "workspace:*",
     "@oa/local-sync": "workspace:*",
     "@oa/shared": "workspace:*",
     "@oa/ui": "workspace:*",

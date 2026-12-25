@@ -3,6 +3,8 @@ import type {
   ConnectorDocsId,
   ConnectorId,
   DesktopIpcChannel,
+  MemoryScanDays,
+  MemoryScanHarnessId,
   QuickCapturePayload,
   WorkspaceAction,
 } from "@oa/desktop-core";
@@ -154,6 +156,23 @@ export interface ChromeDesktopApi {
       instanceId: string,
       folderId: string,
     ) => Promise<unknown>;
+  };
+  readonly memoryScan?: {
+    readonly detect: (sinceDays?: MemoryScanDays) => Promise<unknown>;
+    readonly run: (input: {
+      harnesses: readonly MemoryScanHarnessId[];
+      sinceDays: MemoryScanDays;
+      transcriptsOnly: boolean;
+    }) => Promise<unknown>;
+    readonly cancel: () => Promise<unknown>;
+    readonly submit: (input: {
+      scanId: string;
+      keptSignalIndices: readonly number[];
+      receiptId?: string;
+    }) => Promise<unknown>;
+    readonly checkReceipt: (receiptId: string) => Promise<unknown>;
+    readonly getReceipt: () => Promise<unknown>;
+    readonly clearReceipt: () => Promise<unknown>;
   };
   readonly events?: {
     readonly onQuitGuard: (listener: (payload: unknown) => void) => () => void;
@@ -396,6 +415,50 @@ export function createChromeBridge(
           instanceId: clampString(instanceId, MAX_ID_LEN),
           folderId: clampString(folderId, MAX_ID_LEN),
         }),
+    }),
+    memoryScan: Object.freeze({
+      detect: (sinceDays?: MemoryScanDays) =>
+        invoke(
+          "memory-scan:detect",
+          sinceDays === undefined ? {} : { sinceDays },
+        ),
+      run: (input: {
+        harnesses: readonly MemoryScanHarnessId[];
+        sinceDays: MemoryScanDays;
+        transcriptsOnly: boolean;
+      }) =>
+        invoke("memory-scan:run", {
+          harnesses: Array.isArray(input?.harnesses)
+            ? input.harnesses
+                .slice(0, 20)
+                .map((h) => clampString(h, MAX_ID_LEN))
+            : [],
+          sinceDays: input?.sinceDays,
+          transcriptsOnly: Boolean(input?.transcriptsOnly),
+        }),
+      cancel: () => invoke("memory-scan:cancel", {}),
+      submit: (input: {
+        scanId: string;
+        keptSignalIndices: readonly number[];
+        receiptId?: string;
+      }) =>
+        invoke("memory-scan:submit", {
+          scanId: clampString(input?.scanId, MAX_ID_LEN),
+          keptSignalIndices: Array.isArray(input?.keptSignalIndices)
+            ? input.keptSignalIndices
+                .slice(0, 200)
+                .map((n) => Math.trunc(Number(n)))
+            : [],
+          ...(input?.receiptId !== undefined
+            ? { receiptId: clampString(input.receiptId, 128) }
+            : {}),
+        }),
+      checkReceipt: (receiptId: string) =>
+        invoke("memory-scan:check-receipt", {
+          receiptId: clampString(receiptId, 128),
+        }),
+      getReceipt: () => invoke("memory-scan:get-receipt", {}),
+      clearReceipt: () => invoke("memory-scan:clear-receipt", {}),
     }),
     events: Object.freeze({
       onQuitGuard: (listener: (payload: unknown) => void) =>
