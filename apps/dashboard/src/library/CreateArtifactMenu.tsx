@@ -5,6 +5,7 @@
 import {
   type AccessChangePreview,
   CAPTURE_MEETINGS_FLAG,
+  CAPTURE_URL_FLAG,
   PublishResultSchema,
   R,
   SLIDES_MANIFEST_PATH,
@@ -22,7 +23,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { CalendarDays, Palette } from "lucide-react";
+import { CalendarDays, Link2, Palette } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -43,6 +44,7 @@ import {
 import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
 import { openMeetingCapture } from "../capture/meetingCaptureStore";
+import { openUrlCapture } from "../capture/store";
 import {
   AccessPreviewBox,
   folderPreviewError,
@@ -440,6 +442,7 @@ type MenuItemDef = {
     | "doc"
     | "slides"
     | "design"
+    | "capture-url"
     | "meeting"
     | "upload"
     | "folder"
@@ -730,6 +733,7 @@ function useCreateArtifactItems(
 ) {
   const docsEnabled = useDocsCreationAllowed();
   const designEnabled = useOptionalFlag("design.enabled");
+  const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
   const [docsGateOpen, setDocsGateOpen] = useState(false);
   const { createDoc, busy: docBusy } = useCreateDoc(props, () =>
     setDocsGateOpen(true),
@@ -802,6 +806,53 @@ function useCreateArtifactItems(
     props.docs,
   ]);
 
+  const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
+
+  const captureItems = useMemo<MenuItemDef[]>(() => {
+    if (!canCreateArtifacts) return [];
+    const list: MenuItemDef[] = [];
+    if (captureUrlEnabled) {
+      list.push({
+        id: "capture-url",
+        group: "capture",
+        iconClass: "doc",
+        icon: (
+          <Link2
+            className="size-[15px]"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        ),
+        name: "From URL",
+        hint: "Save an article or PDF",
+        onSelect: () => {
+          onSelectClose();
+          openUrlCapture();
+        },
+      });
+    }
+    if (meetingsCaptureEnabled) {
+      list.push({
+        id: "meeting",
+        group: "capture",
+        iconClass: "doc",
+        icon: <CalendarDays size={15} strokeWidth={1.75} aria-hidden="true" />,
+        name: "Meeting transcript",
+        hint: "Paste text or import a transcript",
+        onSelect: () => {
+          onSelectClose();
+          openMeetingCapture();
+        },
+      });
+    }
+    return list;
+  }, [
+    canCreateArtifacts,
+    captureUrlEnabled,
+    meetingsCaptureEnabled,
+    onSelectClose,
+  ]);
+
   const secondaryItems = useMemo<MenuItemDef[]>(() => {
     const list: MenuItemDef[] = [];
     if (canCreateArtifacts && props.onUploadFiles) {
@@ -848,25 +899,6 @@ function useCreateArtifactItems(
   }, [primaryItems]);
 
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
-  const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
-
-  const captureItems = useMemo<MenuItemDef[]>(() => {
-    if (!canCreateArtifacts || !meetingsCaptureEnabled) return [];
-    return [
-      {
-        id: "meeting",
-        group: "capture",
-        iconClass: "doc",
-        icon: <CalendarDays size={15} strokeWidth={1.75} aria-hidden="true" />,
-        name: "Meeting transcript",
-        hint: "Paste text or import a transcript",
-        onSelect: () => {
-          onSelectClose();
-          openMeetingCapture();
-        },
-      },
-    ];
-  }, [canCreateArtifacts, meetingsCaptureEnabled, onSelectClose]);
 
   const tertiaryItems = useMemo<MenuItemDef[]>(() => {
     if (!inspirationEnabled) return [];
@@ -1324,6 +1356,7 @@ export function CreateArtifactSheet({
 
   if (
     primaryItems.length === 0 &&
+    captureItems.length === 0 &&
     secondaryItems.length === 0 &&
     !docsGateOpen &&
     !pendingFolderConfirm
@@ -1439,6 +1472,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
 
   if (
     primaryItems.length === 0 &&
+    captureItems.length === 0 &&
     secondaryItems.length === 0 &&
     !docsGateOpen &&
     !pendingFolderConfirm

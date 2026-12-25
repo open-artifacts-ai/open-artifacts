@@ -5,6 +5,83 @@ function blocked(): never {
   throw new ApiError("ssrf_blocked", "This network address is not allowed.");
 }
 
+/**
+ * Shared SSRF host/IP blocklist. Expects a WHATWG URL-normalized hostname
+ * (which already canonicalizes legacy decimal, hex, octal, and short IPv4
+ * literals and compresses IPv6 addresses).
+ */
+export function assertPublicHostname(hostname: string): void {
+  const raw = hostname.toLowerCase();
+  if (!raw || raw.startsWith(".") || raw.includes("..")) blocked();
+  // Strip at most a single trailing FQDN root dot AFTER rejecting `..` so
+  // WHATWG fallback domain strings like `0177.0.0.1..` or `127.1..` cannot bypass.
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
+  if (!h) blocked();
+  if (h.startsWith("[")) {
+    // Only global unicast IPv6 (2000::/3). Excludes loopback (::1),
+    // unspecified (::), mapped IPv4 (::ffff:*), ULA (fc00::/7), link-local
+    // (fe80::/10), NAT64 (64:ff9b::/96), Teredo (2001:0::/32), docs
+    // (2001:db8::/32), 6to4 (2002::/16), and multicast (ff00::/8).
+    if (!/^\[[23][\da-f]{3}:/.test(h) || /^\[(2002:|2001:(0:|:|db8:))/.test(h))
+      blocked();
+  } else if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const parts = h.split(".").map(Number);
+    const a = parts[0] ?? -1;
+    const b = parts[1] ?? -1;
+    const c = parts[2] ?? -1;
+    if (
+      parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255) ||
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || b === 0)) ||
+      (a === 192 && b === 0 && c === 2) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 198 && (b === 18 || b === 19))
+    )
+      blocked();
+  } else if (
+    !h.includes(".") ||
+    h === "localhost" ||
+    /\.(localhost|local|internal|localdomain|home\.arpa)$/.test(h) ||
+    h === "metadata.google.internal" ||
+    h === "metadata.goog" ||
+    // Reject bare numeric/hex/octal host tokens or dotted hosts ending in numeric/hex labels.
+    /^(0x[\da-f]+|\d+)$/i.test(h) ||
+    /\.(?:\d+|0x[\da-f]+)$/i.test(h)
+  )
+    blocked();
+}
+
+/**
+ * Validate a public URL for URL Quick Capture (#5722).
+ * Allows only `http:` and `https:`, rejects embedded credentials, and enforces
+ * strict SSRF blocking on loopback, link-local, RFC1918, IPv6 ULA/mapped/etc.,
+ * metadata endpoints, and numeric/hex/octal IP aliases.
+ */
+export function captureUrl(raw: string): URL {
+  const trimmed = raw.trim();
+  const u = URL.parse(trimmed);
+  if (!u || u.username || u.password) {
+    throw new ApiError(
+      "bad_request",
+      "Enter a valid public HTTP or HTTPS URL.",
+    );
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    throw new ApiError("ssrf_blocked", "Only HTTP and HTTPS URLs are allowed.");
+  }
+  assertPublicHostname(u.hostname);
+  // Strip fragment before server-side fetch.
+  u.hash = "";
+  return u;
+}
+
 /** URL parsing normalizes legacy decimal, hex and octal IPv4 and compresses IPv6. */
 export function connectorUrl(raw: string, allowLocalDev = false): URL {
   const u = URL.parse(raw);
@@ -19,30 +96,7 @@ export function connectorUrl(raw: string, allowLocalDev = false): URL {
     return u;
   if (u.protocol !== "https:")
     throw new ApiError("invalid_connector_url", "Use an HTTPS server URL.");
-  if (h.startsWith("[")) {
-    // Only global unicast. Excludes mapped IPv4, ULA, loopback, NAT64, link local and multicast.
-    if (!/^\[[23][\da-f]{3}:/.test(h) || /^\[(2002:|2001:(0:|:|db8:))/.test(h))
-      blocked();
-  } else if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
-    const [a, b] = h.split(".").map(Number);
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      a >= 224 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 168 || b === 0)) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 198 && (b === 18 || b === 19))
-    )
-      blocked();
-  } else if (
-    !h.includes(".") ||
-    /\.(localhost|local|internal|localdomain|home\.arpa)$/.test(h) ||
-    h === "metadata.google.internal"
-  )
-    blocked();
+  assertPublicHostname(h);
   return u;
 }
 

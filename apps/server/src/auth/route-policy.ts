@@ -5,6 +5,7 @@ import {
   AnswerBodySchema,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_MEETINGS_FLAG,
+  CAPTURE_URL_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   HOSTED_AI_FLAG,
   isId,
@@ -155,6 +156,7 @@ export async function enforce(
       allowStale:
         !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
         !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
+        !reqFlags.includes(CAPTURE_URL_FLAG) &&
         !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
         !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
@@ -319,6 +321,7 @@ export const enforcePolicy = (
         allowStale:
           !reqFlags.includes(AGENT_ACTIONS_FLAG) &&
           !reqFlags.includes(CAPTURE_EMAIL_FLAG) &&
+          !reqFlags.includes(CAPTURE_URL_FLAG) &&
           !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
           !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&

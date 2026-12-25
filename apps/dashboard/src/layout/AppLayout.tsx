@@ -81,6 +81,7 @@ import { inboxTotalCount } from "../foryou/model";
 import { useMemoryPendingCount } from "./useMemoryPendingCount";
 import "../folders/folderTree.css";
 import { MeetingCaptureHost } from "../capture/MeetingCaptureModal";
+import { UrlCaptureModalHost } from "../capture/UrlCaptureModal";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
 import { Handoff, OpenInApp } from "../handoff/Handoff";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
@@ -178,6 +179,8 @@ export function AppLayout() {
       <Toaster />
       {/* #4513: Cmd+K / Ctrl+K, only while app.command_palette is on. */}
       <PaletteHost />
+      {/* #5722: URL Quick Capture dialog, only while capture.url is on. */}
+      <UrlCaptureModalHost />
       {/* #5723: zero-bot meeting transcript capture, only while capture.meetings is on. */}
       <MeetingCaptureHost />
       {/* #2512 slice 3: a notification clicked while the app is open opens its page here. */}

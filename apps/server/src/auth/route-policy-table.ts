@@ -7,6 +7,7 @@ import {
   AI_WORKSPACE_READS_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_MEETINGS_FLAG,
+  CAPTURE_URL_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -288,6 +289,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/capture/email/rotate": {
     user: "the caller",
     runtimeFlag: CAPTURE_EMAIL_FLAG,
+  },
+  // #5722: URL Quick Capture into clean reader-mode Markdown or PDF. 404 while capture.url is off.
+  "POST /api/v1/capture/url": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_URL_FLAG,
+  },
+  "POST /api/v1/capture/url/preview": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_URL_FLAG,
   },
   // #5723: zero-bot meeting transcript capture into private Meeting artifacts. 404 while capture.meetings is off.
   "POST /api/v1/capture/meeting": {
@@ -1314,6 +1324,8 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/capture/email",
   "PUT /api/v1/capture/email",
   "POST /api/v1/capture/email/rotate",
+  "POST /api/v1/capture/url",
+  "POST /api/v1/capture/url/preview",
   "POST /api/v1/capture/meeting",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",

@@ -164,6 +164,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
       "capture.email": false,
+      "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
     });
@@ -761,6 +762,7 @@ describe("GET /api/v1/me flags payload", () => {
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
       "capture.email": false,
+      "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
     });

@@ -3489,6 +3489,21 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/capture/email/rotate": {
     real: { req: () => ({ path: "" }), allow: ok(200) },
   },
+  // #5722: 404 to everyone here, as capture.url is off (CAPTURE_URL_OFF_ROUTES).
+  "POST /api/v1/capture/url": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { url: "http://127.0.0.1/" } }),
+      allow: code("ssrf_blocked"),
+    },
+  },
+  "POST /api/v1/capture/url/preview": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { url: "http://127.0.0.1/" } }),
+      allow: code("ssrf_blocked"),
+    },
+  },
   // #5723: 404 to everyone here, as capture.meetings is off (CAPTURE_MEETINGS_OFF_ROUTES).
   "POST /api/v1/capture/meeting": {
     refuse: invalid(),
@@ -4531,6 +4546,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/capture/email", U, [200]],
   ["PUT /api/v1/capture/email", U],
   ["POST /api/v1/capture/email/rotate", U],
+  ["POST /api/v1/capture/url", U],
+  ["POST /api/v1/capture/url/preview", U],
   ["POST /api/v1/capture/meeting", U],
   ["GET /api/v1/ai/github-reads", org("github.read"), [200]],
   ["PATCH /api/v1/ai/github-reads", org("github.read"), []],

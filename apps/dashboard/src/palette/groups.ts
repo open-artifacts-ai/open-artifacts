@@ -70,6 +70,7 @@ export type PaletteAccess = {
   foldersEnabled: boolean;
   designEnabled: boolean;
   memoryEnabled: boolean;
+  captureUrlEnabled?: boolean;
   meetingsCaptureEnabled?: boolean;
 };
 
@@ -162,6 +163,8 @@ export type QuickActionHandlers = {
   newFolder?: () => void;
   /** Present only where the Library shell can open its file picker. */
   upload?: () => void;
+  /** #5722: open the URL Quick Capture dialog when `capture.url` is on. */
+  captureUrl?: () => void;
   /** Present only while `capture.meetings` is on. */
   captureMeeting?: () => void;
   toggleTheme: () => void;
@@ -208,6 +211,14 @@ export function quickActionItems(
       "New Design",
       "Open an HTML artboard canvas",
       h.newDesign,
+    );
+  if (a.canCreateArtifacts && a.captureUrlEnabled && h.captureUrl)
+    row(
+      "qa-capture-url",
+      "link",
+      "Save from URL",
+      "Save an article or PDF privately",
+      h.captureUrl,
     );
   if (a.canCreateArtifacts && a.meetingsCaptureEnabled && h.captureMeeting)
     row(

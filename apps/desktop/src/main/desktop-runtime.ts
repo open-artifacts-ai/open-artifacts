@@ -388,10 +388,15 @@ async function fetchDesktopFlags(
     const body = (await res.json()) as {
       flags?: Record<string, unknown>;
       instance?: { hosted?: boolean };
+      user?: { role?: string };
+      auth?: { readOnly?: boolean };
     };
     return {
       sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
-      onboarding: body?.instance?.hosted === true,
+      onboarding:
+        body?.instance?.hosted === true &&
+        body?.user?.role !== "guest" &&
+        body?.auth?.readOnly !== true,
     };
   } catch {
     return { sync: "unknown" };

@@ -2247,6 +2247,20 @@
         "capture.meetings"
       ]
     },
+    "POST /api/v1/capture/url": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.url"
+      ]
+    },
+    "POST /api/v1/capture/url/preview": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.url"
+      ]
+    },
     "POST /api/v1/design": {
       "action": "artifact.create",
       "auth": "org"
@@ -2934,6 +2948,10 @@
       "tier": "internal"
     },
     "capture.meetings": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "capture.url": {
       "defaultEnabled": false,
       "tier": "internal"
     },
