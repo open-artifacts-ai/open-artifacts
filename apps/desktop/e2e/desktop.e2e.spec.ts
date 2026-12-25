@@ -4583,7 +4583,9 @@ test("A4 Settings keeps the current session on Back, signs out and clears every 
       visibleTabs: [{ url: `${mock.origin}/a/old` }],
     });
     await expect(
-      win.getByText(new URL(mock.origin).host, { exact: true }),
+      win
+        .getByRole("region", { name: "Settings" })
+        .getByText(new URL(mock.origin).host, { exact: true }),
     ).toBeVisible();
     expect(mock.revoked).toEqual([]);
     await win.getByRole("button", { name: "← Workspace" }).click();

@@ -581,4 +581,16 @@
   .oa-titlebar .oa-tab-home svg {
     flex: none;
   }
+  .oa-titlebar[data-failed-tab] .oa-inst-switch {
+    width: 28px;
+    min-width: 28px;
+    max-width: 28px;
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+  }
+  .oa-titlebar[data-failed-tab] .oa-inst-switch-label,
+  .oa-titlebar[data-failed-tab] .oa-inst-switch svg {
+    display: none;
+  }
 }

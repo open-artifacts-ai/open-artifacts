@@ -903,6 +903,12 @@ describe("TrayPopover multi-instance status (#4283)", () => {
     expect(css).toMatch(
       /@media\s*\(max-width:\s*560px\)\s*\{[^@]*\.oa-titlebar\s+\.oa-tab-strip\s*\{[^}]*min-width:\s*46px;/s,
     );
+    expect(css).toMatch(
+      /@media\s*\(max-width:\s*560px\)\s*\{[^@]*\.oa-titlebar\[data-failed-tab\]\s+\.oa-inst-switch\s*\{[^}]*width:\s*28px;/s,
+    );
+    expect(css).toMatch(
+      /\.oa-titlebar\[data-failed-tab\]\s+\.oa-inst-switch-label,\s*\.oa-titlebar\[data-failed-tab\]\s+\.oa-inst-switch\s+svg\s*\{\s*display:\s*none;\s*\}/s,
+    );
   });
 });
 
