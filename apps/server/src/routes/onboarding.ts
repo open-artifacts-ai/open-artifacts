@@ -84,6 +84,7 @@ export function mountOnboarding(app: AppType): void {
     const user = member(c);
     const desktopFirst = (
       await runtimeFlags(c.env, user, execCtx(c), {
+        allowStale: false,
         only: [ONBOARDING_DESKTOP_FIRST_FLAG],
       })
     )[ONBOARDING_DESKTOP_FIRST_FLAG];

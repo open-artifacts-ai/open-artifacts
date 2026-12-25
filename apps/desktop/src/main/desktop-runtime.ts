@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { ConnectorAction } from "@oa/desktop-core";
 import {
   CONNECTOR_DOCS_URLS,
@@ -35,6 +35,7 @@ import {
   scanSyncedFolder,
 } from "@oa/local-sync";
 import {
+  CONTEXT_BOOTSTRAP_FLAG,
   ONBOARDING_DESKTOP_FIRST_FLAG,
   type OnboardingEvent,
   OnboardingEventSchema,
@@ -75,6 +76,12 @@ import {
   registerDesktopIpc,
   type SafeStorageAdapter,
 } from "./ipc-router.ts";
+import {
+  createFilePendingReceiptStore,
+  createMemoryBootstrapController,
+  type MemoryBootstrapControllerOptions,
+  type PendingReceiptStore,
+} from "./memory-bootstrap.ts";
 import {
   type DesktopWebSessionCookie,
   parseDesktopWebSessionCookie,
@@ -146,7 +153,15 @@ export interface DesktopWindowHost {
   close(): void;
   focus(): void;
   focusActiveTab?(): void;
-  showLinkNotice?(reason: "invalid" | "mismatch"): void;
+  showLinkNotice?(
+    reason: "invalid" | "mismatch" | "handoff_blocked" | "handoff_failed",
+  ): void;
+  /**
+   * #5851: Explicit user confirmation before redeeming an `open-artifacts://handoff`
+   * deep link for an origin that is not already saved or enrolled on this machine.
+   * Must clearly display the exact `origin` and default to Cancel.
+   */
+  confirmHandoffOrigin?(origin: string): Promise<boolean>;
   getContentBounds(): { width: number; height: number };
   sendToChrome(
     channel: "app:quit-guard" | "app:state-changed",
@@ -279,6 +294,21 @@ export interface DesktopRuntimeOptions {
     instanceOrigin: string;
     token: string;
   }) => Promise<boolean>;
+  /**
+   * Optional static override for `#5643` (`memory.enabled` + `onboarding.context_bootstrap`).
+   * When omitted, fails closed (`false`) until `/api/v1/me` confirms both flags.
+   */
+  contextBootstrapEnabled?: boolean;
+  /** Optional static override for `agents.hosted_ai` memory distillation availability. */
+  memoryDistillEnabled?: boolean;
+  /** Optional static override for whether the active workspace is hosted (`HOSTED=1`). */
+  workspaceHosted?: boolean;
+  /** Optional overrides for local-scan filesystem root/env/functions (used in tests). */
+  memoryBootstrapHome?: string;
+  memoryBootstrapEnv?: Record<string, string | undefined>;
+  memoryReceiptStore?: PendingReceiptStore;
+  scanMemoriesFn?: MemoryBootstrapControllerOptions["scanMemoriesFn"];
+  detectSourcesFn?: MemoryBootstrapControllerOptions["detectSourcesFn"];
   /** Optional injected RemoteSyncClient (defaults to `createHttpRemoteSyncClient`). */
   remoteSyncClient?: RemoteSyncClient;
   /** Optional tuning/watcher overrides for `createFolderSyncEngine`. */
@@ -374,6 +404,9 @@ type DesktopFlags = {
   sync: LocalSyncFlagState;
   onboarding?: boolean;
   desktopFirst?: boolean;
+  contextBootstrap?: boolean;
+  memoryDistill?: boolean;
+  hosted?: boolean;
 };
 
 async function fetchDesktopFlags(
@@ -396,22 +429,40 @@ async function fetchDesktopFlags(
       redirect: "error",
       signal: controller.signal,
     });
-    if (res.status === 401 || res.status === 403)
-      return { sync: "off", desktopFirst: false };
+    if (res.status === 401 || res.status === 403) {
+      return {
+        sync: "off",
+        desktopFirst: false,
+        contextBootstrap: false,
+        memoryDistill: false,
+        hosted: false,
+      };
+    }
     if (!res.ok) return { sync: "unknown" };
     const body = (await res.json()) as {
       flags?: Record<string, unknown>;
       instance?: { hosted?: boolean };
       user?: { role?: string };
       auth?: { readOnly?: boolean };
+      canConnect?: boolean;
     };
+    const hosted = body?.instance?.hosted === true;
+    const contextBootstrap =
+      body?.flags?.["memory.enabled"] === true &&
+      body?.flags?.[CONTEXT_BOOTSTRAP_FLAG] === true &&
+      body?.canConnect !== false &&
+      body?.user?.role !== "guest" &&
+      body?.auth?.readOnly !== true;
+    const memoryDistill =
+      contextBootstrap && body?.flags?.["agents.hosted_ai"] === true;
     return {
       sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
       desktopFirst: body?.flags?.[ONBOARDING_DESKTOP_FIRST_FLAG] === true,
       onboarding:
-        body?.instance?.hosted === true &&
-        body?.user?.role !== "guest" &&
-        body?.auth?.readOnly !== true,
+        hosted && body?.user?.role !== "guest" && body?.auth?.readOnly !== true,
+      contextBootstrap,
+      memoryDistill,
+      hosted,
     };
   } catch {
     return { sync: "unknown" };
@@ -952,6 +1003,9 @@ export function createDesktopRuntime(
   const pendingDocs = new Map<string, Set<string>>();
   let syncDisabled = opts.localSyncEnabled === false;
   let desktopFirstOnboarding = false;
+  let contextBootstrapFlag = false;
+  let memoryDistillFlag = false;
+  let workspaceHostedFlag = false;
   const folderSnapshots = new Map<string, FolderSyncSnapshot>();
   let liveSyncEngine: FolderSyncEngine | null = null;
   let liveSyncActiveOrigin: string | null = null;
@@ -1175,6 +1229,69 @@ export function createDesktopRuntime(
     }
   };
 
+  const isContextBootstrapEnabled = (): boolean => {
+    if (!signedIn || stopped) return false;
+    if (opts.contextBootstrapEnabled !== undefined) {
+      return opts.contextBootstrapEnabled;
+    }
+    return contextBootstrapFlag;
+  };
+  const isMemoryDistillEnabled = (): boolean => {
+    if (!isContextBootstrapEnabled()) return false;
+    if (opts.memoryDistillEnabled !== undefined) {
+      return opts.memoryDistillEnabled;
+    }
+    return memoryDistillFlag;
+  };
+  const isWorkspaceHosted = (): boolean => {
+    if (opts.workspaceHosted !== undefined) return opts.workspaceHosted;
+    return workspaceHostedFlag;
+  };
+
+  const memoryBootstrap = createMemoryBootstrapController({
+    isEnabled: isContextBootstrapEnabled,
+    isDistillEnabled: isMemoryDistillEnabled,
+    getOrigin: () => signedInOrigin(),
+    getToken: getStoredSessionToken,
+    getGeneration: () => signInGeneration,
+    fetchFn: opts.fetchFn ?? fetch,
+    home: opts.memoryBootstrapHome,
+    env: opts.memoryBootstrapEnv,
+    receiptStore:
+      opts.memoryReceiptStore ??
+      createFilePendingReceiptStore(
+        join(dirname(opts.syncDbPath), "memory-distill-receipt.json"),
+      ),
+    scanMemoriesFn: opts.scanMemoriesFn,
+    detectSourcesFn: opts.detectSourcesFn,
+    onSuggestionsReady: ({ origin, pending }) => {
+      if (stopped || !signedIn || origin !== signedInOrigin()) return;
+      opts.notify?.({
+        title: `${pending} suggested ${pending === 1 ? "memory" : "memories"}`,
+        body: "Review suggestions before saving them to Memory.",
+        open: () =>
+          showArtifact(`${origin}/memory/review`, "Suggested memories"),
+        snooze: () => {},
+      });
+    },
+  });
+
+  const resetBootstrapState = (): void => {
+    desktopFirstOnboarding = false;
+    contextBootstrapFlag = false;
+    memoryDistillFlag = false;
+    workspaceHostedFlag = false;
+    memoryBootstrap.resetForSessionChange();
+  };
+
+  const stopBootstrapRuntime = (): void => {
+    desktopFirstOnboarding = false;
+    contextBootstrapFlag = false;
+    memoryDistillFlag = false;
+    workspaceHostedFlag = false;
+    memoryBootstrap.dispose();
+  };
+
   const stopLiveSync = (): void => {
     flagCheckGeneration += 1;
     liveSyncEngineGeneration += 1;
@@ -1251,6 +1368,8 @@ export function createDesktopRuntime(
     if (!token) {
       clearFlagPollTimer();
       stopLiveSync();
+      resetBootstrapState();
+      notifyStateChanged();
       return;
     }
 
@@ -1262,7 +1381,8 @@ export function createDesktopRuntime(
         stage: "connect_apps",
         surface: "desktop",
       });
-    const { sync: flagState, desktopFirst } = await flags;
+    const resolvedFlags = await flags;
+    const { sync: flagState, desktopFirst } = resolvedFlags;
     if (
       stopped ||
       checkGen !== flagCheckGeneration ||
@@ -1270,13 +1390,36 @@ export function createDesktopRuntime(
     ) {
       return;
     }
+    let flagsChanged = false;
     if (
       typeof desktopFirst === "boolean" &&
       desktopFirst !== desktopFirstOnboarding
     ) {
       desktopFirstOnboarding = desktopFirst;
-      notifyStateChanged();
+      flagsChanged = true;
     }
+    if (
+      resolvedFlags.contextBootstrap !== undefined &&
+      resolvedFlags.contextBootstrap !== contextBootstrapFlag
+    ) {
+      contextBootstrapFlag = resolvedFlags.contextBootstrap;
+      flagsChanged = true;
+    }
+    if (
+      resolvedFlags.memoryDistill !== undefined &&
+      resolvedFlags.memoryDistill !== memoryDistillFlag
+    ) {
+      memoryDistillFlag = resolvedFlags.memoryDistill;
+      flagsChanged = true;
+    }
+    if (
+      resolvedFlags.hosted !== undefined &&
+      resolvedFlags.hosted !== workspaceHostedFlag
+    ) {
+      workspaceHostedFlag = resolvedFlags.hosted;
+      flagsChanged = true;
+    }
+    if (flagsChanged) notifyStateChanged();
     const retryIds = [...pendingRetryFolderIds];
     pendingRetryFolderIds.clear();
 
@@ -1412,6 +1555,7 @@ export function createDesktopRuntime(
       void discardPendingHome();
       clearFlagPollTimer();
       stopLiveSync();
+      stopBootstrapRuntime();
       busStopped = opts.busSupervisor?.stop();
     } finally {
       stopped = true;
@@ -1576,74 +1720,139 @@ export function createDesktopRuntime(
   // Only keep the most recent valid request in memory. A saved workspace
   // or the tab allowlist is not evidence of an authenticated session.
   let pendingLink: string | undefined;
+  function isTrustedHandoffOrigin(origin: string): boolean {
+    const saved = opts.instanceConfigStore?.getInstanceOrigin();
+    if (saved) {
+      try {
+        if (
+          normalizeInstanceOrigin(saved, {
+            allowDevHttp: opts.allowDevHttp,
+          }) === origin
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed saved origin.
+      }
+    }
+    const enrolled = instanceCoordinator?.list().instances ?? [];
+    for (const inst of enrolled) {
+      try {
+        if (
+          normalizeInstanceOrigin(inst.origin, {
+            allowDevHttp: opts.allowDevHttp,
+          }) === origin
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed registry entry.
+      }
+    }
+    return false;
+  }
+
+  let handoffInFlight = false;
   async function redeemDesktopHandoff(origin: string, code: string) {
-    const fetchImpl = opts.fetchFn ?? fetch;
-    const osName =
-      platform === "darwin"
-        ? "macos"
-        : platform === "win32"
-          ? "windows"
-          : "linux";
-    const body = new URLSearchParams({
-      grant_type: "handoff_code",
-      code,
-      os: osName,
-      bus_machine_label: "Open Artifacts Desktop",
-    });
-    let res: Response;
+    if (stopped || handoffInFlight || signedInOrigin()) return;
+    handoffInFlight = true;
     try {
-      res = await fetchImpl(new URL("/auth/desktop/token", origin).href, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: body.toString(),
-        redirect: "error",
+      if (!isTrustedHandoffOrigin(origin)) {
+        if (!opts.windowHost.confirmHandoffOrigin) {
+          opts.windowHost.showLinkNotice?.("handoff_blocked");
+          return;
+        }
+        const confirmed = await opts.windowHost
+          .confirmHandoffOrigin(origin)
+          .catch(() => false);
+        if (!confirmed || stopped || signedInOrigin()) return;
+      }
+
+      const fetchImpl = opts.fetchFn ?? fetch;
+      const osName =
+        platform === "darwin"
+          ? "macos"
+          : platform === "win32"
+            ? "windows"
+            : "linux";
+      const body = new URLSearchParams({
+        grant_type: "handoff_code",
+        code,
+        os: osName,
+        bus_machine_label: "Open Artifacts Desktop",
       });
-    } catch {
-      return;
-    }
-    if (!res.ok) return;
-    let payload: Record<string, unknown>;
-    try {
-      payload = (await res.json()) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    const sessionToken =
-      typeof payload.session_token === "string"
-        ? payload.session_token
-        : typeof payload.access_token === "string"
-          ? payload.access_token
+      let res: Response;
+      try {
+        res = await fetchImpl(new URL("/auth/desktop/token", origin).href, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+          },
+          body: body.toString(),
+          redirect: "error",
+        });
+      } catch {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      if (!res.ok) {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      let payload: Record<string, unknown>;
+      try {
+        payload = (await res.json()) as Record<string, unknown>;
+      } catch {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      const sessionToken =
+        typeof payload.session_token === "string"
+          ? payload.session_token
+          : typeof payload.access_token === "string"
+            ? payload.access_token
+            : undefined;
+      if (!sessionToken) {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+        return;
+      }
+      const tokenId =
+        typeof payload.token_id === "string" ? payload.token_id : undefined;
+      const webSessionCookie = parseDesktopWebSessionCookie(
+        res.headers,
+        origin,
+        opts.allowDevHttp === true,
+      );
+      const busMachine =
+        payload.bus_machine && typeof payload.bus_machine === "object"
+          ? (payload.bus_machine as Awaited<
+              ReturnType<typeof opts.signInRunner>
+            >["busMachine"])
           : undefined;
-    if (!sessionToken) return;
-    const tokenId =
-      typeof payload.token_id === "string" ? payload.token_id : undefined;
-    const webSessionCookie = parseDesktopWebSessionCookie(
-      res.headers,
-      origin,
-      opts.allowDevHttp === true,
-    );
-    const busMachine =
-      payload.bus_machine && typeof payload.bus_machine === "object"
-        ? (payload.bus_machine as Awaited<
-            ReturnType<typeof opts.signInRunner>
-          >["busMachine"])
-        : undefined;
-    try {
-      await commitSignIn(origin, {
-        instanceOrigin: origin,
-        sessionToken,
-        tokenId,
-        webSessionCookie,
-        busMachine,
-      });
-      opts.windowHost.sendToChrome("app:state-changed", {
-        screen: "onboarding",
-      });
-    } catch {
-      // Handoff failed or was superseded; stay on the current screen.
+      try {
+        await commitSignIn(
+          origin,
+          {
+            instanceOrigin: origin,
+            sessionToken,
+            tokenId,
+            webSessionCookie,
+            busMachine,
+          },
+          ++signInGeneration,
+          { awaitFlags: true },
+        );
+        opts.windowHost.sendToChrome("app:state-changed", {
+          screen: "onboarding",
+          desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+          contextBootstrapEnabled: isContextBootstrapEnabled(),
+        });
+      } catch {
+        opts.windowHost.showLinkNotice?.("handoff_failed");
+      }
+    } finally {
+      handoffInFlight = false;
     }
   }
 
@@ -1655,15 +1864,19 @@ export function createDesktopRuntime(
     if (handoff) {
       opts.windowHost.focus();
       const current = signedInOrigin();
-      if (
-        current &&
-        normalizeInstanceOrigin(current, {
-          allowDevHttp: opts.allowDevHttp,
-        }) === handoff.origin
-      ) {
-        opts.windowHost.sendToChrome("app:state-changed", {
-          screen: "workspace",
-        });
+      if (current) {
+        if (
+          normalizeInstanceOrigin(current, {
+            allowDevHttp: opts.allowDevHttp,
+          }) === handoff.origin
+        ) {
+          opts.windowHost.sendToChrome("app:state-changed", {
+            screen: "workspace",
+          });
+        } else {
+          // Never silently switch or overwrite an active signed-in workspace (#5851).
+          opts.windowHost.showLinkNotice?.("handoff_blocked");
+        }
         return;
       }
       void redeemDesktopHandoff(handoff.origin, handoff.code);
@@ -2098,6 +2311,7 @@ export function createDesktopRuntime(
     syncBoundsAndVisibility();
     clearFlagPollTimer();
     stopLiveSync();
+    resetBootstrapState();
     refreshTrayMenu();
     await busStop;
     notifyStateChanged();
@@ -2147,6 +2361,7 @@ export function createDesktopRuntime(
     signInCommittingGeneration = null;
     clearWorkspace();
     stopLiveSync();
+    resetBootstrapState();
     stopRoster();
     void opts.busSupervisor?.stop(false);
 
@@ -2540,6 +2755,7 @@ export function createDesktopRuntime(
     origin: string,
     result: Awaited<ReturnType<typeof opts.signInRunner>>,
     generation: number = ++signInGeneration,
+    options: { awaitFlags?: boolean } = {},
   ) {
     const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
       allowDevHttp: opts.allowDevHttp,
@@ -2665,6 +2881,7 @@ export function createDesktopRuntime(
             opts.tabSession?.clear();
             opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
             stopLiveSync();
+            resetBootstrapState();
             stopRoster();
             if (candidate && nextView) {
               void opts.busSupervisor?.stop(false);
@@ -2699,6 +2916,7 @@ export function createDesktopRuntime(
             opts.tabSession?.clear();
             opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
             stopLiveSync();
+            resetBootstrapState();
             stopRoster();
             if (candidate && nextView) {
               void opts.busSupervisor?.stop(true);
@@ -2751,7 +2969,12 @@ export function createDesktopRuntime(
       // This push precedes the IPC reply. DesktopApp keeps interactive
       // sign-in on the waiting card until that reply starts setup.
       notifyStateChanged();
-      void startOrRefreshLiveSync(result.sessionToken, true);
+      const flagsSync = startOrRefreshLiveSync(result.sessionToken, true);
+      if (options.awaitFlags) {
+        await flagsSync.catch(() => {});
+      } else {
+        void flagsSync;
+      }
       await Promise.allSettled(cleanup);
       return { ok: true, instanceOrigin: currentInstanceOrigin };
     } finally {
@@ -2876,6 +3099,7 @@ export function createDesktopRuntime(
         syncBoundsAndVisibility();
         clearFlagPollTimer();
         stopLiveSync();
+        resetBootstrapState();
         const clearingCurrent =
           pendingHome?.installed && pendingHome.origin === origin;
         const cleanup = discardPendingHome();
@@ -3244,6 +3468,9 @@ export function createDesktopRuntime(
           liveSyncEngine !== null &&
           liveSyncActiveOrigin === currentInstanceOrigin,
         desktopFirstOnboarding: signedIn && desktopFirstOnboarding,
+        contextBootstrapEnabled: isContextBootstrapEnabled(),
+        memoryDistillEnabled: isMemoryDistillEnabled(),
+        workspaceHosted: isWorkspaceHosted(),
         update: opts.appHost.updateState?.(),
         busStatus: opts.busSupervisor?.getStatus() ?? null,
       }),
@@ -3497,6 +3724,7 @@ export function createDesktopRuntime(
           },
         }
       : {}),
+    memoryScan: memoryBootstrap,
   });
   coordinatorReady = true;
 

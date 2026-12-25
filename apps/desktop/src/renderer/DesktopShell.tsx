@@ -5,9 +5,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveAgentSummary } from "../live-agents.ts";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
+import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
 import { HelperPopover } from "./components/HelperPopover.tsx";
 import type { InstanceUiSummary } from "./components/InstancesUi.tsx";
+import { MemoryBootstrapView } from "./components/MemoryBootstrapView.tsx";
 import { OnboardingConnectView } from "./components/OnboardingConnectView.tsx";
 import { QuickOpenModal } from "./components/QuickOpenModal.tsx";
 import { QuitGuardDialog } from "./components/QuitGuardDialog.tsx";
@@ -49,6 +51,7 @@ export type DesktopChromeScreen =
   | "switch"
   | "signin"
   | "onboarding"
+  | "memory-bootstrap"
   | "workspace"
   | "connectors"
   | "folder"
@@ -96,7 +99,14 @@ export interface DesktopShellProps {
   selectedFolderPath?: string | null;
   localSyncEnabled?: boolean;
   desktopFirstOnboarding?: boolean;
-  onOpenMemoryImport?: () => void;
+  contextBootstrapEnabled?: boolean;
+  memoryDistillEnabled?: boolean;
+  workspaceHosted?: boolean;
+  memoryScan?: ChromeDesktopApi["memoryScan"];
+  onOpenMemoryBootstrap?: () => void;
+  onOpenMemoryUrl?: (
+    path: "/memory" | "/memory/import" | "/memory/review",
+  ) => void;
   offline?: boolean;
   busState?: BusState;
   onDisconnectConnector?: (id: ConnectorId) => void;
@@ -209,7 +219,12 @@ export function DesktopShell({
   selectedFolderPath = null,
   localSyncEnabled = false,
   desktopFirstOnboarding = false,
-  onOpenMemoryImport,
+  contextBootstrapEnabled = false,
+  memoryDistillEnabled = false,
+  workspaceHosted = false,
+  memoryScan,
+  onOpenMemoryBootstrap,
+  onOpenMemoryUrl,
   offline = false,
   busState,
   onDisconnectConnector,
@@ -386,6 +401,7 @@ export function DesktopShell({
     if (
       screen === "signin" ||
       screen === "onboarding" ||
+      screen === "memory-bootstrap" ||
       screen === "settings" ||
       screen === "switch"
     ) {
@@ -481,6 +497,35 @@ export function DesktopShell({
     );
   }
 
+  if (screen === "memory-bootstrap" && contextBootstrapEnabled && memoryScan) {
+    return (
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
+        {helper}
+        <MemoryBootstrapView
+          key={workspaceOrigin || workspaceHost}
+          os={os}
+          theme={theme}
+          workspaceHost={workspaceHost}
+          hosted={workspaceHosted}
+          distillEnabled={memoryDistillEnabled}
+          memoryScan={memoryScan}
+          busState={busState}
+          offline={offline || workspaceUnreachable}
+          helperOpen={helperOpen}
+          onHelper={() => setHelperOpen((open) => !open)}
+          helperTriggerRef={helperTrigger}
+          onSkip={() => onActivateTab?.(tabSnapshot.homeTab.id)}
+          onOpenWebImport={() => onOpenMemoryUrl?.("/memory/import")}
+          onOpenMemoryReview={() => onOpenMemoryUrl?.("/memory/review")}
+          onOpenMemory={() => onOpenMemoryUrl?.("/memory")}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
+      </main>
+    );
+  }
+
   if (screen === "onboarding") {
     return (
       <main className="oa-solo-main" data-os={os} data-theme={theme}>
@@ -499,7 +544,8 @@ export function DesktopShell({
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
           desktopFirst={desktopFirstOnboarding}
-          onOpenMemoryImport={onOpenMemoryImport}
+          contextBootstrapEnabled={contextBootstrapEnabled}
+          onImportMemories={onOpenMemoryBootstrap}
           guided={guided}
           scanFailed={scanFailed}
           checkingApps={checkingApps}

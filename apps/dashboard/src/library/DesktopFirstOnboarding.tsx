@@ -34,6 +34,15 @@ function writeLocalNudgeDismissed(userId: string | undefined): void {
   }
 }
 
+function removeLocalNudgeDismissed(userId: string | undefined): void {
+  if (!userId) return;
+  try {
+    localStorage.removeItem(NUDGE_DISMISSED_KEY(userId));
+  } catch {
+    // Storage unavailable.
+  }
+}
+
 function openProtocolUrl(href: string): void {
   const anchor = document.createElement("a");
   anchor.href = href;
@@ -129,7 +138,7 @@ export function DesktopHeroCard({ target }: { target: DesktopDownloadTarget }) {
       >
         Get Open Artifacts Desktop
       </h2>
-      <ul className="m-0 mb-[12px] list-disc pl-[18px] text-[13px] leading-[1.7]">
+      <ul className="m-0 mb-[12px] list-none pl-[18px] text-[13px] leading-[1.7]">
         <li>Connect your AI apps in one click</li>
         <li>Get notified when an agent needs you</li>
         <li>Bring in folders and memories from this computer</li>
@@ -198,6 +207,7 @@ export function DesktopReturnNudge() {
   );
   const qc = useQueryClient();
   const [optimisticDismissed, setOptimisticDismissed] = useState(false);
+  const [dismissError, setDismissError] = useState<string | null>(null);
 
   const localDismissed = readLocalNudgeDismissed(userId);
   const data = onboarding.data;
@@ -217,12 +227,28 @@ export function DesktopReturnNudge() {
   if (!show || !target) return null;
 
   const dismiss = () => {
+    const previous = qc.getQueryData(qk.onboarding);
+    setDismissError(null);
     setOptimisticDismissed(true);
     writeLocalNudgeDismissed(userId);
     qc.setQueryData(qk.onboarding, (prev: typeof data) =>
       prev ? { ...prev, desktopNudgeDismissed: true } : prev,
     );
-    setOnboarding.mutate({ desktopNudgeDismissed: true });
+    setOnboarding.mutate(
+      { desktopNudgeDismissed: true },
+      {
+        onSuccess: (updated) => {
+          setDismissError(null);
+          if (updated) qc.setQueryData(qk.onboarding, updated);
+        },
+        onError: () => {
+          setOptimisticDismissed(false);
+          removeLocalNudgeDismissed(userId);
+          qc.setQueryData(qk.onboarding, previous);
+          setDismissError("Could not hide right now. Try again.");
+        },
+      },
+    );
   };
 
   return (
@@ -250,6 +276,11 @@ export function DesktopReturnNudge() {
           Not now
         </button>
       </div>
+      {dismissError && (
+        <p role="alert" className="m-0 w-full text-[12px] text-destructive">
+          {dismissError}
+        </p>
+      )}
     </div>
   );
 }

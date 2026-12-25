@@ -24,6 +24,8 @@ export interface OnboardingConnectViewProps extends SwitchProps {
   initialStep?: DesktopFirstStep;
   onOpenMemoryImport?: () => void;
   onCopyStarterPrompt?: (prompt: string) => void;
+  contextBootstrapEnabled?: boolean;
+  onImportMemories?: () => void;
   onUseCustomServer?: () => void;
   onOpenWorkspace: () => void;
   onCopyMcpUrl: (mcpUrl: string) => void;
@@ -62,9 +64,11 @@ function DesktopFirstFlow({
   connectors,
   mcpUrl,
   initialStep = "connect",
+  contextBootstrapEnabled = false,
   onConnect,
   onRestartApp,
   onCopyMcpUrl,
+  onImportMemories,
   onOpenMemoryImport,
   onCopyStarterPrompt,
   onOpenWorkspace,
@@ -72,15 +76,20 @@ function DesktopFirstFlow({
   connectors: readonly ConnectorItemState[];
   mcpUrl: string;
   initialStep?: DesktopFirstStep;
+  contextBootstrapEnabled?: boolean;
   onConnect: SwitchProps["onConnect"];
   onRestartApp?: SwitchProps["onRestartApp"];
   onCopyMcpUrl: (mcpUrl: string) => void;
+  onImportMemories?: () => void;
   onOpenMemoryImport?: () => void;
   onCopyStarterPrompt?: (prompt: string) => void;
   onOpenWorkspace: () => void;
 }) {
   const [step, setStep] = useState<DesktopFirstStep>(initialStep);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const scanHandler = contextBootstrapEnabled
+    ? (onImportMemories ?? onOpenMemoryImport)
+    : onOpenMemoryImport;
 
   const detected = connectors.filter(
     (item) => item.detected || item.status !== "not_installed",
@@ -229,17 +238,16 @@ function DesktopFirstFlow({
                 <b>Import memories from conversations</b>
                 <br />
                 <span className="oa-df-row-sub">
-                  Choose apps, preview what leaves this computer, then approve
-                  each one.
+                  {scanHandler
+                    ? "Choose apps, preview what leaves this computer, then approve each one."
+                    : "Memory import is not enabled on this workspace yet."}
                 </span>
               </span>
               <button
                 type="button"
                 className="oa-df-btn"
-                onClick={() => {
-                  if (onOpenMemoryImport) onOpenMemoryImport();
-                  else onOpenWorkspace();
-                }}
+                disabled={!scanHandler}
+                onClick={() => scanHandler?.()}
               >
                 Scan
               </button>
@@ -321,6 +329,8 @@ export function OnboardingConnectView({
   initialStep,
   onOpenMemoryImport,
   onCopyStarterPrompt,
+  contextBootstrapEnabled = false,
+  onImportMemories,
   onUseCustomServer,
   onOpenWorkspace,
   onCopyMcpUrl,
@@ -374,9 +384,11 @@ export function OnboardingConnectView({
           connectors={connectors}
           mcpUrl={mcpUrl}
           initialStep={initialStep}
+          contextBootstrapEnabled={contextBootstrapEnabled}
           onConnect={props.onConnect}
           onRestartApp={props.onRestartApp}
           onCopyMcpUrl={onCopyMcpUrl}
+          onImportMemories={onImportMemories}
           onOpenMemoryImport={onOpenMemoryImport}
           onCopyStarterPrompt={onCopyStarterPrompt}
           onOpenWorkspace={onOpenWorkspace}
@@ -411,6 +423,41 @@ export function OnboardingConnectView({
           os={os}
           {...props}
         >
+          {contextBootstrapEnabled && onImportMemories && (
+            <div className="oa-mb-entry-bar" data-memory-bootstrap-entry="">
+              <span className="oa-mb-entry-bar-copy">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+                  <path d="M20 3v4" />
+                  <path d="M22 5h-4" />
+                  <path d="M4 17v2" />
+                  <path d="M5 18H3" />
+                </svg>
+                <span>
+                  <strong>Optional:</strong> Import memories from local AI
+                  conversations on this computer
+                </span>
+              </span>
+              <button
+                type="button"
+                className="oa-btn sm"
+                onClick={onImportMemories}
+              >
+                Import memories
+              </button>
+            </div>
+          )}
           <div className="oa-foot">
             <span>
               Workspace: <strong>{workspaceName(workspaceHost)}</strong> ·{" "}

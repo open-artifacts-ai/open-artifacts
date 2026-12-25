@@ -146,6 +146,10 @@ describe("Desktop single-use auth handoff link (#5851)", () => {
     `open-artifacts://handoff?origin=https://team.example/path&code=${validCode}`,
     `open-artifacts://handoff?origin=https://team.example&code=${validCode}#frag`,
     `open-artifacts://handoff?origin=https://team.example\n&code=${validCode}`,
+    `open-artifacts://handoff?origin=https://intranet&code=${validCode}`,
+    `open-artifacts://handoff?origin=https://2130706433&code=${validCode}`,
+    `open-artifacts://handoff?origin=https://0x7f000001&code=${validCode}`,
+    `open-artifacts://handoff?origin=https://bad..example&code=${validCode}`,
     `open-artifacts://open?url=https://team.example/`,
   ])("rejects malformed or unsafe handoff link (%s)", (link) => {
     expect(parseDesktopHandoffLink(link)).toBeNull();

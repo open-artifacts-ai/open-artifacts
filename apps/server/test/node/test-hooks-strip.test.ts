@@ -26,6 +26,8 @@ const MARKERS = [
   // Only test builds track unfinished T19 erasures.
   "test_purge_pending",
   "from artifacts where space_id = ? order by id limit ?",
+  // Staging-only Library index hook (#5706).
+  "where s.artifact_id = c.artifact_id and s.indexed_seq < s.source_seq",
   // The Turnstile test-key acceptance (turnstileTestKeyPass).
   "result_with_testing_key",
   // The refusal reasons the hooks give after the key verifies.

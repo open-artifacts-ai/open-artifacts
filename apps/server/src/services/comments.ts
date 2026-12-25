@@ -13,6 +13,7 @@ import {
   askPictureSummary,
   type BusAddress,
   BusAddressSchema,
+  COMMENTS_FREEHAND_DRAWINGS_FLAG,
   type Comment,
   type CommentAuthor,
   type CommentList,
@@ -22,6 +23,8 @@ import {
   type CompactAnswer,
   type CompactCommentList,
   type CompactMention,
+  DRAWING_LIMITS,
+  drawingPayloadBytes,
   HELD_LAPSE_MS,
   HOSTED_AI_AGENT_KEY,
   HOSTED_AI_AGENT_NAME,
@@ -66,7 +69,7 @@ import {
 } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { runtimeFlags } from "../flags/index.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { installCache } from "../install-cache.js";
 import { logError, logInfo, logWarn } from "../log.js";
@@ -405,6 +408,19 @@ export function checkBody(body: unknown, allowEmpty = false): string {
   return body.trim();
 }
 
+/** Fail-closed evaluation of Quonfig `comments.freehand_drawings` (#1468). */
+export const isFreehandDrawingsEnabled = async (
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> =>
+  (
+    await runtimeFlags(env, flagUserOf(caller), ctx, {
+      allowStale: false,
+      only: [COMMENTS_FREEHAND_DRAWINGS_FLAG],
+    })
+  )[COMMENTS_FREEHAND_DRAWINGS_FLAG] === true;
+
 /** What verification produced: the anchor to store and the version it names. */
 export type CheckedAnchor = { anchor: Anchor; version: number };
 
@@ -428,6 +444,8 @@ export async function checkAnchor(
   /** #4540: whether this caller has `design.html_artboards`; artboard pins fail closed without it. */
   artboardPins?: () => Promise<boolean>,
   request?: RequestCaller,
+  /** #1468: whether this caller has `comments.freehand_drawings`; drawings fail closed without it. */
+  freehandDrawings?: () => Promise<boolean>,
 ): Promise<CheckedAnchor> {
   const p = anchorInputSchema.safeParse(raw);
   if (!p.success)
@@ -477,37 +495,78 @@ export async function checkAnchor(
     return { anchor: input, version: current };
   }
   const version = input.version ?? current;
-  if (input.kind === "pin") {
+  if (input.kind === "pin" || input.kind === "drawing") {
+    if (input.kind === "drawing" && (await freehandDrawings?.()) !== true)
+      throw new ApiError("invalid_anchor", "Drawing comments are not enabled", [
+        { path: ["kind"], message: "Drawing comments are not enabled" },
+      ]);
     const format = await versionFormat(env, a.id, version);
     if (format === null)
       throw new ApiError(
         "anchor_not_in_version",
         "That version does not exist",
       );
-    // v1 pins are for images and pdf; on html the hash is a free channel into the frame.
-    if (format === "slides")
-      throw new ApiError(
-        "invalid_anchor",
-        "Slides support whole-deck notes only.",
-      );
-    // #4540: a Design page takes artboard pins, behind design.html_artboards.
-    const boardPin =
-      input.artboardId !== undefined &&
-      format === "design" &&
-      (await artboardPins?.()) === true;
-    if (!boardPin && (format === "html" || format === "design"))
-      throw new ApiError("invalid_anchor", "Pins are not available on html", [
-        { path: ["kind"], message: "Pins are not available on html" },
-      ]);
-    if (!boardPin && input.artboardId !== undefined)
-      throw new ApiError(
-        "invalid_anchor",
-        "Artboard pins are for Design pages",
-        [{ path: ["artboardId"], message: "Not a Design page" }],
-      );
+    let boardPin = false;
+    if (input.kind === "drawing") {
+      if (format !== "image" && format !== "pdf")
+        throw new ApiError(
+          "invalid_anchor",
+          "Drawings are only available on images and PDFs",
+          [
+            {
+              path: ["kind"],
+              message: "Drawings are only available on images and PDFs",
+            },
+          ],
+        );
+      if (format === "pdf" && input.page === undefined)
+        throw new ApiError(
+          "invalid_anchor",
+          "PDF drawing anchors require a page number",
+          [
+            {
+              path: ["page"],
+              message: "Page number is required for PDF drawings",
+            },
+          ],
+        );
+      if (format === "image" && input.page !== undefined)
+        throw new ApiError(
+          "invalid_anchor",
+          "Image drawing anchors cannot include a page number",
+          [
+            {
+              path: ["page"],
+              message: "Page number is not allowed on image drawings",
+            },
+          ],
+        );
+    } else {
+      // v1 pins are for images and pdf; on html the hash is a free channel into the frame.
+      if (format === "slides")
+        throw new ApiError(
+          "invalid_anchor",
+          "Slides support whole-deck notes only.",
+        );
+      // #4540: a Design page takes artboard pins, behind design.html_artboards.
+      boardPin =
+        input.artboardId !== undefined &&
+        format === "design" &&
+        (await artboardPins?.()) === true;
+      if (!boardPin && (format === "html" || format === "design"))
+        throw new ApiError("invalid_anchor", "Pins are not available on html", [
+          { path: ["kind"], message: "Pins are not available on html" },
+        ]);
+      if (!boardPin && input.artboardId !== undefined)
+        throw new ApiError(
+          "invalid_anchor",
+          "Artboard pins are for Design pages",
+          [{ path: ["artboardId"], message: "Not a Design page" }],
+        );
+    }
     // Rate limit first: the hash may cost an R2 read (a pre-digest version).
     await beforeVerify?.();
-    if (boardPin && input.artboardId !== undefined) {
+    if (input.kind === "pin" && boardPin && input.artboardId !== undefined) {
       if (!(await designBoardInVersion(env, a.id, version, input.artboardId)))
         throw new ApiError(
           "anchor_not_in_version",
@@ -530,10 +589,16 @@ export async function checkAnchor(
         "anchor_not_in_version",
         "That version has no entry file",
       );
-    return {
-      anchor: { ...input, version, contentHash: entry.hash },
-      version,
-    };
+    const stamped: Anchor = { ...input, version, contentHash: entry.hash };
+    if (
+      stamped.kind === "drawing" &&
+      drawingPayloadBytes(stamped) > DRAWING_LIMITS.maxBytes
+    )
+      throw new ApiError(
+        "invalid_anchor",
+        `Drawing anchor exceeds ${DRAWING_LIMITS.maxBytes} bytes`,
+      );
+    return { anchor: stamped, version };
   }
   await beforeVerify?.();
   if (
@@ -3978,6 +4043,12 @@ async function addThreadInner(
     async () =>
       viewer.caller ? isDesignHtmlArtboardsEnabled(env, viewer.caller) : false,
     viewer.caller,
+    async () =>
+      isFreehandDrawingsEnabled(
+        env,
+        viewer.caller ?? { kind: "anonymous" },
+        opts.after?.ctx,
+      ),
   );
   if (!taken) await take();
   const page0 =

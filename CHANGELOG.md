@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.656.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.655.0...v0.656.0) (2026-12-25)
+
+
+### Features
+
+* **comments:** freehand drawing anchors backend, schema & authz ([#1468](https://github.com/open-artifacts-ai/open-artifacts/issues/1468) Slice 1) ([#5889](https://github.com/open-artifacts-ai/open-artifacts/issues/5889)) ([9384a1a](https://github.com/open-artifacts-ai/open-artifacts/commit/9384a1ad5de78c7a69d2665f1bff2e72e1df189d))
+* **desktop:** add 1-click local-scan and memory import UI (Refs [#5643](https://github.com/open-artifacts-ai/open-artifacts/issues/5643)) ([#5884](https://github.com/open-artifacts-ai/open-artifacts/issues/5884)) ([0a54570](https://github.com/open-artifacts-ai/open-artifacts/commit/0a5457087461294a7d03288a0fe08348583183b6))
+* **search:** add test-only library-index hook for staging retrieval benchmarks ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5890](https://github.com/open-artifacts-ai/open-artifacts/issues/5890)) ([f81f6bb](https://github.com/open-artifacts-ai/open-artifacts/commit/f81f6bbb01c030007e4e85393315122c24de39b2))
+
+## [0.655.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.2...v0.655.0) (2026-12-25)
+
+
+### Features
+
+* **auth:** add opt-in directory reviewer sandbox sign-in and workspace seeder ([#5661](https://github.com/open-artifacts-ai/open-artifacts/issues/5661)) ([#5882](https://github.com/open-artifacts-ai/open-artifacts/issues/5882)) ([1fbcfeb](https://github.com/open-artifacts-ai/open-artifacts/commit/1fbcfeb997e78f690095e2441c9d29f130823a6b))
+
 ## [0.654.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.1...v0.654.2) (2026-12-25)
 
 

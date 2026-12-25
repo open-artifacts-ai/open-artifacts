@@ -1,6 +1,7 @@
 import {
   type NormalizeOriginOptions,
   normalizeInstanceOrigin,
+  validateCanonicalInstanceOrigin,
 } from "./origins.ts";
 
 export type WorkspaceLink =
@@ -93,7 +94,10 @@ export function parseDesktopHandoffLink(
     ) {
       return null;
     }
-    const origin = normalizeInstanceOrigin(rawOrigin, options);
+    const origin = validateCanonicalInstanceOrigin(rawOrigin, {
+      ...options,
+      allowBareHost: false,
+    });
     return { origin, code };
   } catch {
     return null;

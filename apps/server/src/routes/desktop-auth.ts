@@ -526,6 +526,15 @@ function parseDesktopSessionMeta(
  * Gated fail-closed behind `desktop.app` AND `onboarding.desktop_first`.
  */
 async function createDesktopHandoff(c: Context<AppEnv>) {
+  const secFetchSite = c.req.header("sec-fetch-site");
+  const reqOrigin = c.req.header("origin");
+  if (
+    secFetchSite === "cross-site" ||
+    (reqOrigin !== undefined && reqOrigin !== appOrigin(c.env))
+  ) {
+    return tokenJson(403, { error: "access_denied" });
+  }
+
   const user = requireUser(c);
   if (
     c.req.header("authorization") !== undefined ||
@@ -548,31 +557,31 @@ async function createDesktopHandoff(c: Context<AppEnv>) {
   }
 
   const now = Date.now();
-  let sessionMetaJson: string | null = null;
   const browserSession = await readSession(
     c.env,
     getCookie(c, sessionCookieName(c.env)),
     now,
   );
   if (
-    browserSession &&
-    browserSession.uid === user.id &&
-    canMintWebSessionProvider(c.env, browserSession.p)
+    !browserSession ||
+    browserSession.uid !== user.id ||
+    !canMintWebSessionProvider(c.env, browserSession.p)
   ) {
-    const meta: DesktopSessionMeta = {
-      p: browserSession.p,
-      ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
-      ...(browserSession.p === "google" && browserSession.h !== undefined
-        ? { h: browserSession.h }
-        : {}),
-      ...(browserSession.g !== undefined ? { g: browserSession.g } : {}),
-      ...(browserSession.a !== undefined ? { a: browserSession.a } : {}),
-      ...(browserSession.m === 1 ? { m: 1 as const } : {}),
-      e: browserSession.e,
-      s: browserSession.sid,
-    };
-    sessionMetaJson = JSON.stringify(meta);
+    return tokenJson(403, { error: "access_denied" });
   }
+  const meta: DesktopSessionMeta = {
+    p: browserSession.p,
+    ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
+    ...(browserSession.p === "google" && browserSession.h !== undefined
+      ? { h: browserSession.h }
+      : {}),
+    ...(browserSession.g !== undefined ? { g: browserSession.g } : {}),
+    ...(browserSession.a !== undefined ? { a: browserSession.a } : {}),
+    ...(browserSession.m === 1 ? { m: 1 as const } : {}),
+    e: browserSession.e,
+    s: browserSession.sid,
+  };
+  const sessionMetaJson = JSON.stringify(meta);
 
   const code = randomToken();
   const codeHash = await sha256Hex(code);
@@ -947,7 +956,12 @@ export function mountDesktopAuth(app: AppType): void {
       return tokenJson(403, { error: "access_denied" });
     }
 
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
+    const flags = await runtimeFlags(c.env, user, execCtx(c), {
+      allowStale: false,
+      only: isHandoff
+        ? [DESKTOP_APP_FLAG, ONBOARDING_DESKTOP_FIRST_FLAG]
+        : [DESKTOP_APP_FLAG],
+    });
     if (
       flags[DESKTOP_APP_FLAG] !== true ||
       (isHandoff && flags[ONBOARDING_DESKTOP_FIRST_FLAG] !== true)

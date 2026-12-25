@@ -8,8 +8,11 @@ import {
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { hashReviewerPassword } from "../src/auth/reviewer.js";
+import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import { DESKTOP_TOKEN_PATH } from "../src/routes/desktop-auth.js";
+import { sha256Hex } from "../src/util/crypto.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -274,5 +277,153 @@ describe("Desktop-first onboarding (#5851)", () => {
 
     // Clean up helper import reference.
     expect(typeof api).toBe("function");
+  });
+
+  it("hardens POST /api/v1/desktop/handoff against cross-site, reviewer sessions, rate limits, expiry, and PKCE cross-grant", async () => {
+    resetFlagsMemoryCache();
+    const o = await login(`df-sec-${tag()}@example.com`, "owner");
+    const onEnv = desktopFirstEnv();
+
+    // 1. Cross-site Sec-Fetch-Site is rejected with 403.
+    const crossSiteRes = await app.fetch(
+      new Request(`http://localhost${R.desktopHandoff}`, {
+        method: "POST",
+        headers: {
+          cookie: o.cookie,
+          "x-oa-request": "1",
+          "sec-fetch-site": "cross-site",
+        },
+      }),
+      onEnv,
+    );
+    expect(crossSiteRes.status).toBe(403);
+
+    // 2. Mismatched Origin header is rejected with 403.
+    const badOriginRes = await app.fetch(
+      new Request(`http://localhost${R.desktopHandoff}`, {
+        method: "POST",
+        headers: {
+          cookie: o.cookie,
+          "x-oa-request": "1",
+          origin: "https://evil.example.com",
+        },
+      }),
+      onEnv,
+    );
+    expect(badOriginRes.status).toBe(403);
+
+    // 3. Reviewer session cookie authenticates /me (200) but cannot mint persistent Desktop PATs (403).
+    const reviewerEmail = `df-rev-${tag()}@example.com`;
+    const reviewerUser = await login(reviewerEmail, "member");
+    const reviewerHash = await hashReviewerPassword("Rev!Pass-5851-987654321");
+    const reviewerEnv = desktopFirstEnv({
+      REVIEWER_LOGIN_EMAIL: reviewerEmail,
+      REVIEWER_LOGIN_PASSWORD_HASH: reviewerHash,
+    });
+    const epochRow = await env.DB.prepare(
+      "select session_epoch e from users where id = ?",
+    )
+      .bind(reviewerUser.userId)
+      .first<{ e: number }>();
+    const reviewerToken = await signSession(
+      reviewerEnv,
+      reviewerUser.userId,
+      Date.now(),
+      {
+        provider: "reviewer",
+        epoch: Number(epochRow?.e ?? 0),
+      },
+    );
+    const reviewerCookie = `${sessionCookieName(reviewerEnv)}=${reviewerToken}`;
+    const reviewerMe = await app.fetch(
+      new Request(`http://localhost${R.me}`, {
+        headers: { cookie: reviewerCookie },
+      }),
+      reviewerEnv,
+    );
+    expect(reviewerMe.status).toBe(200);
+    const reviewerRes = await app.fetch(
+      new Request(`http://localhost${R.desktopHandoff}`, {
+        method: "POST",
+        headers: {
+          cookie: reviewerCookie,
+          "x-oa-request": "1",
+        },
+      }),
+      reviewerEnv,
+    );
+    expect(reviewerRes.status).toBe(403);
+
+    // 4. Rate limit returns 429.
+    const limitedEnv = desktopFirstEnv({
+      RL_ANON: {
+        limit: async () => ({ success: false }),
+      },
+    });
+    const rlRes = await app.fetch(
+      new Request(`http://localhost${R.desktopHandoff}`, {
+        method: "POST",
+        headers: {
+          cookie: o.cookie,
+          "x-oa-request": "1",
+        },
+      }),
+      limitedEnv,
+    );
+    expect(rlRes.status).toBe(429);
+
+    // 5. Expired handoff code (>60s) is rejected with 400.
+    const mintForExpiry = await app.fetch(
+      new Request(`http://localhost${R.desktopHandoff}`, {
+        method: "POST",
+        headers: { cookie: o.cookie, "x-oa-request": "1" },
+      }),
+      onEnv,
+    );
+    expect(mintForExpiry.status).toBe(200);
+    const expiredMinted = DesktopHandoffResponseSchema.parse(
+      await mintForExpiry.json(),
+    );
+    const expiredHash = await sha256Hex(expiredMinted.code);
+    await env.DB.prepare(
+      "update desktop_auth_codes set expires_at = ? where token_hash = ?",
+    )
+      .bind(Date.now() - 1000, expiredHash)
+      .run();
+    const expiredRes = await app.fetch(
+      new Request(`http://localhost${DESKTOP_TOKEN_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "handoff_code",
+          code: expiredMinted.code,
+        }).toString(),
+      }),
+      onEnv,
+    );
+    expect(expiredRes.status).toBe(400);
+
+    // 6. A PKCE authorization_code cannot be redeemed as grant_type=handoff_code.
+    const pkceCode = "p".repeat(43);
+    const pkceHash = await sha256Hex(pkceCode);
+    await env.DB.prepare(
+      `insert into desktop_auth_codes
+        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, session_meta, client)
+       values (?1, 'code', ?2, 'open-artifacts://auth/callback', 'pkce-challenge', '', ?3, ?4, null, 'desktop')`,
+    )
+      .bind(pkceHash, o.userId, Date.now(), Date.now() + 60_000)
+      .run();
+    const pkceAsHandoffRes = await app.fetch(
+      new Request(`http://localhost${DESKTOP_TOKEN_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "handoff_code",
+          code: pkceCode,
+        }).toString(),
+      }),
+      onEnv,
+    );
+    expect(pkceAsHandoffRes.status).toBe(400);
   });
 });

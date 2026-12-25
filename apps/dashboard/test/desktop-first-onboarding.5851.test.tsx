@@ -235,6 +235,8 @@ describe("Post-signup Desktop hero card & collapsible browser fallback (#5851)",
           name: "Get Open Artifacts Desktop",
         });
         const heroSection = hero.closest("section") as HTMLElement;
+        expect(heroSection.querySelector("ul")).toHaveClass("list-none");
+        expect(heroSection.querySelector("ul")).not.toHaveClass("list-disc");
         expect(
           within(heroSection).getByText("Connect your AI apps in one click"),
         ).toBeVisible();
@@ -421,5 +423,59 @@ describe("Returning web user Desktop line (#5851)", () => {
     );
     await screen.findByRole("heading", { name: "Library" });
     expect(document.querySelector("[data-desktop-return-nudge]")).toBeNull();
+  });
+
+  it("rolls back optimistic dismissal and shows visible error feedback when server refuses Not now", async () => {
+    setBrowser(MAC_BROWSER);
+    mountSelfHostedWithMe(
+      withFlags({ "onboarding.desktop_first": true }, "owner"),
+      [
+        http.get("*/api/v1/onboarding", () =>
+          HttpResponse.json({
+            dismissed: true,
+            completed: true,
+            welcomeId: null,
+            welcomeOpened: true,
+            agentConnected: true,
+            firstArtifact: null,
+            commented: false,
+            agentNamed: true,
+            agentName: "Atlas",
+            mentionReplied: true,
+            mentionStalled: false,
+            askAnswered: true,
+            busConnected: true,
+            desktopConnected: false,
+            desktopNudgeDismissed: false,
+          }),
+        ),
+        http.put("*/api/v1/onboarding", () =>
+          HttpResponse.json(
+            { error: { code: "internal", message: "Server unavailable" } },
+            { status: 500 },
+          ),
+        ),
+      ],
+    );
+
+    const nudge = await waitFor(() => {
+      const el = document.querySelector("[data-desktop-return-nudge]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+
+    fireEvent.click(within(nudge).getByRole("button", { name: "Not now" }));
+
+    // Server 500 triggers rollback: nudge returns, localStorage cleared, alert visible.
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not hide right now.");
+    expect(
+      document.querySelector("[data-desktop-return-nudge]"),
+    ).not.toBeNull();
+    expect(
+      localStorage.getItem(
+        `oa.onboarding.desktop-nudge-dismissed.${fixtures.me.user.id}`,
+      ),
+    ).toBeNull();
   });
 });

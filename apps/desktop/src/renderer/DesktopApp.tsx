@@ -503,6 +503,9 @@ function readBusStatus(raw: unknown): BusState | undefined {
 function parseAppStatus(raw: unknown): {
   localSyncEnabled?: boolean;
   desktopFirstOnboarding?: boolean;
+  contextBootstrapEnabled?: boolean;
+  memoryDistillEnabled?: boolean;
+  workspaceHosted?: boolean;
   busState?: BusState;
   offline?: boolean;
   liveAgentCount?: number;
@@ -515,6 +518,9 @@ function parseAppStatus(raw: unknown): {
   return {
     localSyncEnabled: obj.localSyncEnabled === true,
     desktopFirstOnboarding: obj.desktopFirstOnboarding === true,
+    contextBootstrapEnabled: obj.contextBootstrapEnabled === true,
+    memoryDistillEnabled: obj.memoryDistillEnabled === true,
+    workspaceHosted: obj.workspaceHosted === true,
     busState: readBusStatus(obj.busStatus),
     offline: typeof obj.offline === "boolean" ? obj.offline : undefined,
     liveAgentCount:
@@ -724,6 +730,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const signInWaitingAttemptRef = useRef<symbol | null>(null);
   const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
   const [desktopFirstOnboarding, setDesktopFirstOnboarding] = useState(false);
+  const [contextBootstrapEnabled, setContextBootstrapEnabled] = useState(false);
+  const [memoryDistillEnabled, setMemoryDistillEnabled] = useState(false);
+  const [workspaceHosted, setWorkspaceHosted] = useState(false);
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
@@ -856,6 +865,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setSelectedFolderId(undefined);
           setLocalSyncEnabled(false);
           setDesktopFirstOnboarding(false);
+          setContextBootstrapEnabled(false);
+          setMemoryDistillEnabled(false);
+          setWorkspaceHosted(false);
           liveAgentCountRef.current = 0;
           setLiveAgentCount(0);
           setLiveAgents([]);
@@ -872,6 +884,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             const status = parseAppStatus(raw);
             setLocalSyncEnabled(status.localSyncEnabled === true);
             setDesktopFirstOnboarding(status.desktopFirstOnboarding === true);
+            const bootstrapOn = status.contextBootstrapEnabled === true;
+            setContextBootstrapEnabled(bootstrapOn);
+            setMemoryDistillEnabled(
+              bootstrapOn && status.memoryDistillEnabled === true,
+            );
+            setWorkspaceHosted(status.workspaceHosted === true);
+            if (!bootstrapOn) {
+              setScreen((prev) =>
+                prev === "memory-bootstrap" ? "workspace" : prev,
+              );
+            }
             return status;
           });
 
@@ -956,8 +979,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
 
         setScreen((prev) =>
-          prev === "signin" ||
-          (prev === "switch" && targetAfterSignIn === "onboarding")
+          prev === "signin" || targetAfterSignIn === "onboarding"
             ? targetAfterSignIn
             : prev,
         );
@@ -1094,6 +1116,22 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           } else if (nextCount === 0 || nextCount !== prevCount) {
             setLiveAgents([]);
           }
+          return;
+        }
+        if ("screen" in payload && payload.screen === "onboarding") {
+          if (
+            "desktopFirstOnboarding" in payload &&
+            typeof payload.desktopFirstOnboarding === "boolean"
+          ) {
+            setDesktopFirstOnboarding(payload.desktopFirstOnboarding);
+          }
+          if (
+            "contextBootstrapEnabled" in payload &&
+            typeof payload.contextBootstrapEnabled === "boolean"
+          ) {
+            setContextBootstrapEnabled(payload.contextBootstrapEnabled);
+          }
+          void refreshState("onboarding");
           return;
         }
         if ("screen" in payload && payload.screen === "quick-open") {
@@ -1819,6 +1857,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         kind: "action",
         badge: "View",
       },
+      ...(contextBootstrapEnabled
+        ? [
+            {
+              id: "nav:memory-bootstrap",
+              title: "Import memories from conversations",
+              subtitle: "Scan local AI sessions on this computer",
+              kind: "action" as const,
+              badge: "Memory",
+            },
+          ]
+        : []),
       ...folders.map(
         (folder): QuickOpenItem => ({
           id: `folder:${folder.id}`,
@@ -1857,7 +1906,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       });
     }
     return [...instanceItems, ...tabItems, ...navItems];
-  }, [tabSnapshot, folders, multiInstances, activeInstanceId]);
+  }, [
+    tabSnapshot,
+    folders,
+    multiInstances,
+    activeInstanceId,
+    contextBootstrapEnabled,
+  ]);
 
   const handleSelectQuickOpen = useCallback(
     (id: string) => {
@@ -1910,6 +1965,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setScreen("connectors");
         return;
       }
+      if (id === "nav:memory-bootstrap" && contextBootstrapEnabled) {
+        setScreen("memory-bootstrap");
+        return;
+      }
       if (id.startsWith("folder:")) {
         setSelectedFolderId(id.slice("folder:".length));
         setDuplicateId(undefined);
@@ -1932,6 +1991,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       handleSwitchInstance,
       handleOpenInstanceWindow,
       bridge,
+      contextBootstrapEnabled,
     ],
   );
 
@@ -2310,6 +2370,15 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               void handleRetryMultiFolder(instId, fldId)
             }
             connectorAccessSection={connectorAccessSection}
+            contextBootstrapEnabled={contextBootstrapEnabled}
+            onImportMemories={
+              contextBootstrapEnabled
+                ? () => {
+                    exitSettings();
+                    setScreen("memory-bootstrap");
+                  }
+                : undefined
+            }
             onWindowMinimize={() => void bridge.window?.minimize()}
             onWindowMaximize={() => void bridge.window?.maximize()}
             onWindowClose={() => void bridge.window?.close()}
@@ -2336,19 +2405,26 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       offline={offline}
       localSyncEnabled={localSyncEnabled}
       desktopFirstOnboarding={desktopFirstOnboarding}
-      onOpenMemoryImport={
-        bridge && workspaceOrigin
-          ? () => {
-              void bridge.tabs
-                .open(`${workspaceOrigin.replace(/\/$/, "")}/memory/import`)
-                .then(() => {
-                  setScreen("workspace");
-                  return refreshState();
-                })
-                .catch(() => undefined);
-            }
+      contextBootstrapEnabled={contextBootstrapEnabled}
+      memoryDistillEnabled={memoryDistillEnabled}
+      workspaceHosted={workspaceHosted}
+      memoryScan={bridge?.memoryScan}
+      onOpenMemoryBootstrap={
+        contextBootstrapEnabled
+          ? () => setScreen("memory-bootstrap")
           : undefined
       }
+      onOpenMemoryUrl={(path) => {
+        if (!bridge || !workspaceOrigin) return;
+        const target = `${workspaceOrigin.replace(/\/$/, "")}${path}`;
+        void bridge.tabs
+          .open(target)
+          .then(() => {
+            setScreen("workspace");
+            return refreshState();
+          })
+          .catch(() => undefined);
+      }}
       busState={busState}
       liveAgentCount={liveAgentCount}
       liveAgents={liveAgents}

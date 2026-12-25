@@ -58,7 +58,9 @@ async function offerDownload() {
     : preview.some((id) => id === "mac-arm64" || id === "mac-x64");
 
   const label = !platform
-    ? "Download Desktop"
+    ? desktopFirst && isMac(navigator)
+      ? "Download for Mac"
+      : "Download Desktop"
     : isWindows
       ? "Download for Windows"
       : "Download for Mac";

@@ -652,6 +652,29 @@ it("shows Download for Mac/Windows + Get started in browser + unsigned preview c
     expect((await page.locator(".hero .plat").innerText()).trim()).toBe(note);
     await page.close();
   }
+
+  // macOS Safari (no navigator.userAgentData, MacIntel platform) also reads "Download for Mac".
+  const safariPage = await browser.newPage({
+    userAgent:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+  });
+  await safariPage.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgentData", { value: undefined });
+    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+    Object.defineProperty(navigator, "maxTouchPoints", { value: 0 });
+  });
+  await mockDesktopFirst(safariPage, {
+    installers: {
+      "mac-arm64": "/download/?installer=mac-arm64",
+      "mac-x64": "/download/?installer=mac-x64",
+    },
+    preview: ["mac-arm64", "mac-x64"],
+  });
+  await safariPage.goto(base.href);
+  expect(
+    (await safariPage.locator(".hero [data-download]").innerText()).trim(),
+  ).toBe("Download for Mac");
+  await safariPage.close();
 });
 
 it("keeps Linux and iPhone browser-first even when desktop-first is enabled (#5851)", async () => {
