@@ -35,7 +35,7 @@ function keyConfigured(env: Pick<Env, "ADMIN_TELEMETRY_KEY">): boolean {
  *
  * Strictly hosted-only (`HOSTED === "1"`). Accepts EITHER:
  * 1. Platform-injected `ctx.props.ADMIN_OBSERVABILITY === true` (WfP dispatch /
- *    service binding capability — impossible to spoof from public HTTP), OR
+ *    service binding capability; impossible to spoof from public HTTP), OR
  * 2. Constant-time `Authorization: Bearer <ADMIN_TELEMETRY_KEY>` (>= 32 chars),
  *    rate-limited via `RL_ANON`.
  *

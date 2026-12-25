@@ -15,6 +15,7 @@ export const ERROR_CODES = [
   "capability_denied",
   "data_editors_only",
   "read_only_impersonation",
+  "no_support_access_grant",
   "internal",
   // Hosted M1 (packages/shared/HOSTED_CONTRACT.md).
   "space_forbidden",
@@ -183,6 +184,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   data_editors_only: 403,
   /** A mutation or sensitive route blocked during read-only support impersonation (open-artifacts-cloud#1132). */
   read_only_impersonation: 403,
+  /** No active unconsumed customer support-access grant exists for redemption (open-artifacts-cloud#1132). */
+  no_support_access_grant: 403,
   internal: 500,
   /** #3593: a write by a session that linked before but sent no valid proof this time; nothing was written, retry. */
   not_linked: 503,

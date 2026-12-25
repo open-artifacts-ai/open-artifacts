@@ -41,8 +41,10 @@ export function SupportAccessCard({ me }: { me: Me }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const status = query.data;
-  const isLive =
-    status?.state === "live" && Boolean(status.impersonationExpiresAt);
+  const liveExpiresAt =
+    me.auth?.impersonatedBy?.expiresAt ??
+    (status?.state === "live" ? status.impersonationExpiresAt : null);
+  const isLive = Boolean(liveExpiresAt);
 
   useEffect(() => {
     if (!isLive) return;
@@ -56,7 +58,7 @@ export function SupportAccessCard({ me }: { me: Me }) {
   const busy = allow.isPending || revoke.isPending;
   const serverState = status?.state ?? "off";
   const viewState = isImpersonated
-    ? "off"
+    ? "live"
     : confirming && (serverState === "off" || serverState === "used")
       ? "confirm"
       : serverState;
@@ -220,11 +222,11 @@ export function SupportAccessCard({ me }: { me: Me }) {
             </div>
           )}
 
-          {viewState === "live" && status?.impersonationExpiresAt && (
+          {viewState === "live" && liveExpiresAt && (
             <div data-sa="live" className="grid gap-3">
               <p className="m-0 text-[length:var(--oa-text-sm)]">
                 Support is viewing your account now. Ends in{" "}
-                {formatCountdownMmSs(status.impersonationExpiresAt, nowMs)}.
+                {formatCountdownMmSs(liveExpiresAt, nowMs)}.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button

@@ -362,7 +362,7 @@ export async function redeemSupportAccessGrant(
 
   if (!candidate) {
     throw new ApiError(
-      "not_found",
+      "no_support_access_grant",
       "No active support access grant for this user",
     );
   }

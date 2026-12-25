@@ -60,6 +60,7 @@ import {
   DOC_NAME_HEADER,
   DOC_NAMED_HEADER,
   DOC_ROLE_HEADER,
+  DOC_SILENT_PRESENCE_HEADER,
   DOC_VERSION_HEADER,
   DOC_VIEWER_HEADER,
   type DocRole,
@@ -733,7 +734,7 @@ export function mountRuntime(app: AppType): void {
         emailDomain: fu.email.split("@")[1]?.toLowerCase() ?? "",
       });
     }
-    if (flags?.[VIEWER_PRESENCE_FLAG]) {
+    if (flags?.[VIEWER_PRESENCE_FLAG] && c.var.impersonation === null) {
       let identity = actor;
       if (who.kind !== "user") {
         const pid = getCookie(c, PRESENCE_COOKIE);
@@ -853,8 +854,9 @@ export function mountRuntime(app: AppType): void {
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
     const ctx = accessCtx(who, r, null);
+    const isImpersonated = c.var.impersonation !== null;
     let role: DocRole = "read";
-    if (who.kind === "user") {
+    if (!isImpersonated && who.kind === "user") {
       if (can(r.level, "publish", ctx)) {
         role = "edit";
       } else if (
@@ -888,14 +890,15 @@ export function mountRuntime(app: AppType): void {
               )
                 ? "1"
                 : "0",
-            ...(who.kind === "user"
+            ...(who.kind === "user" && !isImpersonated
               ? {
                   [DOC_NAME_HEADER]: encodeDocNameHeader(who.user),
                   [DOC_VIEWER_HEADER]: who.user.id,
                 }
               : {}),
+            ...(isImpersonated ? { [DOC_SILENT_PRESENCE_HEADER]: "1" } : {}),
             [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
-            ...(role !== "read" && who.kind === "user"
+            ...(role !== "read" && who.kind === "user" && !isImpersonated
               ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
               : {}),
           },

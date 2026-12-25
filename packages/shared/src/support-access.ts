@@ -53,7 +53,7 @@ export const SupportAccessRedeemInputSchema = z.strictObject({
   userId: z.string().min(1).max(128),
   grantId: z.string().min(1).max(128).optional(),
   operator: z.string().trim().min(1).max(160),
-  reason: z.string().trim().min(3).max(200),
+  reason: z.string().trim().min(4).max(200),
   ttlMinutes: z
     .number()
     .int()

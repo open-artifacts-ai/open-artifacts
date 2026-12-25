@@ -10,7 +10,9 @@ import {
   R,
   SupportAccessStatusSchema,
 } from "@oa/shared";
+import * as encoding from "lib0/encoding";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { ADMIN_OBSERVABILITY_PROPS } from "../src/auth/broker-transport.js";
 import { createPat } from "../src/auth/pat.js";
 import { supportSessionCookieName } from "../src/auth/support-impersonation.js";
@@ -142,6 +144,10 @@ describe("open-artifacts-cloud#1132 internal metadata telemetry", () => {
     const secretComment = "PRIVATE_EXECUTIVE_COMMENT_TEXT_55209";
 
     const owner = await login(secretEmail, "owner");
+    const teammate = await login(
+      `tel-mate-${newId().slice(0, 6).toLowerCase()}@example.org`,
+      "member",
+    );
     const userRow = await getUser(env, owner.userId);
     if (!userRow) throw new Error("expected owner row");
     const art = await publish(
@@ -151,12 +157,20 @@ describe("open-artifacts-cloud#1132 internal metadata telemetry", () => {
         title: secretTitle,
         format: "markdown",
         content: secretBody,
+        visibility: "team",
       },
       null,
     );
+    // Seed an active OAuth grant row and a teammate comment (produces a real
+    // 'comment' inbox_items row for the owner) to verify non-zero accurate counts.
+    await env.DB.prepare(
+      "insert into agent_grants (grant_id, user_id, label, last_used_at) values (?1, ?2, ?3, ?4)",
+    )
+      .bind(`grant-${newId()}`, owner.userId, "Claude Code", Date.now())
+      .run();
     const commentRes = await req(R.comments(art.id), hostedEnv(), {
       method: "POST",
-      cookie: owner.cookie,
+      cookie: teammate.cookie,
       body: { anchor: { kind: "note" }, body: secretComment },
     });
     expect(commentRes.status).toBe(201);
@@ -177,7 +191,8 @@ describe("open-artifacts-cloud#1132 internal metadata telemetry", () => {
     expect(parsedProps.hosted).toBe(true);
     expect(parsedProps.plan).toBe("paid");
     expect(parsedProps.content.artifactsTotal).toBeGreaterThanOrEqual(1);
-    expect(parsedProps.content.commentsTotal).toBeGreaterThanOrEqual(0);
+    expect(parsedProps.content.commentsTotal).toBeGreaterThanOrEqual(1);
+    expect(parsedProps.agents.oauthGrantsActive).toBeGreaterThanOrEqual(1);
     expect(parsedProps.members.active).toBeGreaterThanOrEqual(1);
     expect(parsedProps.sparklines30d.publishes).toHaveLength(30);
     expect(parsedProps.sparklines30d.activeMembers).toHaveLength(30);
@@ -313,7 +328,20 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
     );
     expect(s0.state).toBe("off");
 
-    // Redeem fails when no grant exists.
+    // Redeem validates reason min length 4 (aligned with Cloud).
+    const shortReasonRedeem = await req(ADMIN_SUPPORT_ACCESS_REDEEM_PATH, h, {
+      method: "POST",
+      token: KEY,
+      body: {
+        userId: member.userId,
+        operator: "ops@open-artifacts.app",
+        reason: "abc",
+        ttlMinutes: 15,
+      },
+    });
+    expect(shortReasonRedeem.status).toBe(400);
+
+    // Redeem fails with 403 no_support_access_grant when no active grant exists.
     const noGrantRedeem = await req(ADMIN_SUPPORT_ACCESS_REDEEM_PATH, h, {
       method: "POST",
       token: KEY,
@@ -324,7 +352,11 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
         ttlMinutes: 15,
       },
     });
-    expect(noGrantRedeem.status).toBe(404);
+    expect(noGrantRedeem.status).toBe(403);
+    expect(
+      ((await noGrantRedeem.json()) as { error?: { code?: string } }).error
+        ?.code,
+    ).toBe("no_support_access_grant");
 
     // Create 24h grant.
     const beforeGrant = Date.now();
@@ -423,7 +455,7 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
       new URL(redeemed.handoffUrl).pathname +
       new URL(redeemed.handoffUrl).search;
 
-    // Second redeem of the same grant is rejected (single-use).
+    // Second redeem of the same grant is rejected with 403 no_support_access_grant (single-use).
     const secondRedeem = await req(ADMIN_SUPPORT_ACCESS_REDEEM_PATH, h, {
       method: "POST",
       props: { [ADMIN_OBSERVABILITY_PROPS]: true },
@@ -434,7 +466,11 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
         ttlMinutes: 15,
       },
     });
-    expect(secondRedeem.status).toBe(404);
+    expect(secondRedeem.status).toBe(403);
+    expect(
+      ((await secondRedeem.json()) as { error?: { code?: string } }).error
+        ?.code,
+    ).toBe("no_support_access_grant");
 
     // 3. Browser exchanges one-time handoff code for dedicated support session cookie.
     const handoffRes = await req(handoffPath, h);
@@ -518,7 +554,7 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
       });
     }
 
-    // 7. Sensitive GET routes hard-blocked with 403 read_only_impersonation.
+    // 7. Sensitive GET routes (including inline-edit WS) hard-blocked with 403 read_only_impersonation.
     const blockedGets = [
       R.meSignInMethods,
       R.meSupportAccess,
@@ -530,6 +566,7 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
       R.shares(artifact.id),
       R.aiByok,
       R.directory,
+      `/api/v1/artifacts/${artifact.id}/inline-edit/ws`,
     ];
     for (const path of blockedGets) {
       const r = await req(path, h, { cookie: impCookie });
@@ -540,13 +577,177 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
       });
     }
 
-    // 8. Flipping admin.support_access OFF mid-session immediately kills impersonation.
+    // 7b. Live Doc WebSocket during read-only impersonation:
+    // - forced to role="read" (never "edit" or "suggest")
+    // - cannot mutate Yjs doc
+    // - awareness/presence frames are silently dropped (never relayed to peers)
+    const docCreate = await req(
+      R.artifacts,
+      hostedEnv({
+        FLAG_OVERRIDES: `${ADMIN_SUPPORT_ACCESS_FLAG}=true,docs.enabled=true`,
+      }),
+      {
+        method: "POST",
+        cookie: owner.cookie,
+        body: {
+          title: "Impersonation Doc",
+          format: "doc",
+          content: "# Original\n\nSafe body.\n",
+        },
+      },
+    );
+    expect(docCreate.status).toBe(201);
+    const createdDoc = (await docCreate.json()) as { id: string };
+    const docEnv = hostedEnv({
+      FLAG_OVERRIDES: `${ADMIN_SUPPORT_ACCESS_FLAG}=true,docs.enabled=true`,
+    });
+
+    const openDocWs = async (cookie: string) => {
+      const res = await callWorker(
+        new Request(`${APP}/api/v1/artifacts/${createdDoc.id}/doc`, {
+          method: "GET",
+          headers: {
+            Upgrade: "websocket",
+            cookie,
+          },
+        }),
+        docEnv,
+      );
+      expect(res.status).toBe(101);
+      const ws = res.webSocket;
+      if (!ws) throw new Error("expected WebSocket");
+      ws.accept();
+      return ws;
+    };
+
+    const nextTextFrame = (ws: WebSocket) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const onMessage = (ev: MessageEvent) => {
+          if (typeof ev.data === "string") {
+            ws.removeEventListener("message", onMessage);
+            resolve(JSON.parse(ev.data) as Record<string, unknown>);
+          }
+        };
+        ws.addEventListener("message", onMessage);
+        ws.addEventListener("close", () => reject(new Error("ws closed")), {
+          once: true,
+        });
+      });
+
+    const peerWs = await openDocWs(owner.cookie);
+    const peerHello = await nextTextFrame(peerWs);
+    expect(peerHello.type).toBe("hello");
+    expect(peerHello.role).toBe("edit");
+
+    const peerAwarenessFrames: Uint8Array[] = [];
+    peerWs.addEventListener("message", (ev: MessageEvent) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const bytes = new Uint8Array(ev.data);
+        if (bytes[0] === 1) peerAwarenessFrames.push(bytes);
+      }
+    });
+
+    const impWs = await openDocWs(impCookie);
+    const impHello = await nextTextFrame(impWs);
+    expect(impHello.type).toBe("hello");
+    expect(impHello.role).toBe("read");
+
+    // Attempt to send a Yjs awareness frame (MSG_AWARENESS = 1) as impersonated viewer.
+    const awInner = encoding.createEncoder();
+    encoding.writeVarUint(awInner, 1);
+    encoding.writeVarUint(awInner, 99991);
+    encoding.writeVarUint(awInner, 1);
+    encoding.writeVarString(
+      awInner,
+      JSON.stringify({ user: { name: "Sneaky Support", color: "#ff0000" } }),
+    );
+    const awFrame = encoding.createEncoder();
+    encoding.writeVarUint(awFrame, 1); // MSG_AWARENESS
+    encoding.writeVarUint8Array(awFrame, encoding.toUint8Array(awInner));
+    impWs.send(encoding.toUint8Array(awFrame));
+
+    // Attempt to send a Yjs sync update (MSG_SYNC = 0, sub = 2) as impersonated viewer.
+    const rogue = new Y.Doc();
+    rogue.getText("rogue").insert(0, "UNAUTHORIZED_EDIT");
+    const syncFrame = encoding.createEncoder();
+    encoding.writeVarUint(syncFrame, 0); // MSG_SYNC
+    encoding.writeVarUint(syncFrame, 2); // SYNC_UPDATE
+    encoding.writeVarUint8Array(syncFrame, Y.encodeStateAsUpdate(rogue));
+    impWs.send(encoding.toUint8Array(syncFrame));
+
+    // Barrier: send SYNC_STEP1 on the same ordered socket and wait for the
+    // room's binary SYNC_STEP2 reply — proves awareness + rogue update were
+    // already processed with zero sleeps, and lets us inspect the live state.
+    const step1 = encoding.createEncoder();
+    encoding.writeVarUint(step1, 0); // MSG_SYNC
+    encoding.writeVarUint(step1, 0); // SYNC_STEP1
+    encoding.writeVarUint8Array(step1, Y.encodeStateVector(new Y.Doc()));
+    const stateReplyPromise = new Promise<Uint8Array>((resolve, reject) => {
+      const onMsg = (ev: MessageEvent) => {
+        if (ev.data instanceof ArrayBuffer) {
+          impWs.removeEventListener("message", onMsg);
+          resolve(new Uint8Array(ev.data));
+        }
+      };
+      impWs.addEventListener("message", onMsg);
+      impWs.addEventListener("close", () => reject(new Error("ws closed")), {
+        once: true,
+      });
+    });
+    impWs.send(encoding.toUint8Array(step1));
+    const stateReply = await stateReplyPromise;
+    expect(new TextDecoder().decode(stateReply)).not.toContain(
+      "UNAUTHORIZED_EDIT",
+    );
+    // Zero awareness frames relayed to peer.
+    expect(peerAwarenessFrames).toHaveLength(0);
+
+    impWs.close();
+    peerWs.close();
+
+    // 7c. PUBLIC_HOME: active impersonation cookie on GET / does NOT bounce to PUBLIC_HOME.
+    const publicArt = await publish(
+      env,
+      ownerRow,
+      {
+        title: "Public Home",
+        format: "markdown",
+        content: "# Welcome",
+        visibility: "public",
+      },
+      null,
+    );
+    const fakeAssets = {
+      fetch: async () =>
+        new Response("<!doctype html><html><body>SPA</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    };
+    const publicHomeEnv = hostedEnv({
+      PUBLIC_HOME: publicArt.id,
+      ASSETS: fakeAssets,
+    });
+    const anonHome = await req("/", publicHomeEnv);
+    expect(anonHome.status).toBe(302);
+    expect(anonHome.headers.get("location")).toContain(publicArt.id);
+    const impHome = await req("/", publicHomeEnv, { cookie: impCookie });
+    expect(impHome.status).toBe(200);
+
+    // 8. Flipping admin.support_access OFF mid-session immediately kills impersonation
+    // AND emits clearSupportSessionCookie (Max-Age=0) + private, no-store on the 401 response.
     const killedByFlag = await req(
       R.me,
       hostedEnv({ FLAG_OVERRIDES: `${ADMIN_SUPPORT_ACCESS_FLAG}=false` }),
       { cookie: impCookie },
     );
     expect(killedByFlag.status).toBe(401);
+    expect(killedByFlag.headers.get("cache-control")).toBe("private, no-store");
+    expect(
+      killedByFlag.headers
+        .getSetCookie()
+        .some((c) => c.startsWith(cookiePrefix) && c.includes("Max-Age=0")),
+    ).toBe(true);
 
     // 9. Operator exiting via POST /api/v1/support-access/exit clears support cookie & ends grant.
     const exitRes = await req(R.supportAccessExit, h, {
@@ -561,9 +762,15 @@ describe("open-artifacts-cloud#1132 support-access grants and read-only imperson
         .some((c) => c.startsWith(cookiePrefix) && c.includes("Max-Age=0")),
     ).toBe(true);
 
-    // Subsequent call with old impersonation cookie fails immediately.
+    // Subsequent call with old impersonation cookie fails 401 and emits clear cookie.
     const afterExit = await req(R.me, h, { cookie: impCookie });
     expect(afterExit.status).toBe(401);
+    expect(afterExit.headers.get("cache-control")).toBe("private, no-store");
+    expect(
+      afterExit.headers
+        .getSetCookie()
+        .some((c) => c.startsWith(cookiePrefix) && c.includes("Max-Age=0")),
+    ).toBe(true);
 
     // Customer now sees "used" state with lastViewedAt + lastDurationMinutes.
     const customerUsed = SupportAccessStatusSchema.parse(

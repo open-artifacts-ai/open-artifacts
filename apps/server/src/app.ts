@@ -12,6 +12,11 @@ import {
 } from "./auth/route-policy.js";
 import { readSession, sessionCookieName } from "./auth/session.js";
 import { authProvidersLive } from "./auth/sign-in.js";
+import {
+  clearSupportSessionCookie,
+  supportSessionCookieName,
+  verifySupportImpersonationToken,
+} from "./auth/support-impersonation.js";
 import { withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeatsAfter, SEAT_ROUTES } from "./billing/seats.js";
@@ -48,7 +53,12 @@ import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
 import { within } from "./services/bus.js";
 import { memberIndexKick } from "./services/member-index.js";
+import {
+  isSupportAccessEnabled,
+  verifyLiveImpersonationGrant,
+} from "./services/support-access.js";
 import { recallMode } from "./services/user-word-recall.js";
+import { getUserWithEpoch } from "./services/users.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
 import { DASHBOARD_BUILD, VERSION } from "./version.gen.js";
 
@@ -244,7 +254,17 @@ export function createApp(
   // Every route's access rule (auth/route-policy.ts), before any other
   // middleware or handler: an unlisted route is 404 before anything runs.
   app.use("*", enforcePolicy({ ...ROUTE_POLICY, ...extraPolicy }));
-  app.onError((e) => toErrorResponse(e));
+  app.onError((e, c) => {
+    const res = toErrorResponse(e);
+    if (!c.var.clearSupportCookie) return res;
+    const headers = new Headers(res.headers);
+    const clear = clearSupportSessionCookie(c.env);
+    if (!headers.getSetCookie().includes(clear)) {
+      headers.append("set-cookie", clear);
+    }
+    headers.set("cache-control", "private, no-store");
+    return new Response(res.body, { status: res.status, headers });
+  });
   app.notFound(() => toErrorResponse(new ApiError("not_found", "Not found")));
 
   // installId last: exact-shape tests pin the key order. It is the trimmed
@@ -336,18 +356,53 @@ export function createApp(
     const text = TEXT_FILE.test(path);
     if (text && !bundle) return textNotFound();
     // PUBLIC_HOME: a signed-out visitor at exactly "/" goes to a public
-    // artifact. Signed in = a valid session cookie (including the revocation check).
-    if (
-      c.env.PUBLIC_HOME &&
-      new URL(c.req.url).pathname === "/" &&
-      !(await readSession(c.env, getCookie(c, sessionCookieName(c.env))))
-    ) {
-      const to = await publicHome(c.env);
-      if (to)
-        return new Response(null, {
-          status: 302,
-          headers: { Location: to, "Cache-Control": "no-store" },
-        });
+    // artifact. Signed in = a valid session cookie OR a valid live support
+    // impersonation session cookie (so handoff redirect to "/" lands in-app).
+    if (c.env.PUBLIC_HOME && new URL(c.req.url).pathname === "/") {
+      const hasRegularSession = Boolean(
+        await readSession(c.env, getCookie(c, sessionCookieName(c.env))),
+      );
+      let hasSupportSession = false;
+      if (!hasRegularSession) {
+        const rawImp = getCookie(c, supportSessionCookieName(c.env));
+        if (rawImp) {
+          const now = Date.now();
+          const impToken = await verifySupportImpersonationToken(
+            c.env,
+            rawImp,
+            now,
+          );
+          const impRow = impToken
+            ? await getUserWithEpoch(c.env, impToken.uid, { cookie: true })
+            : null;
+          const impEnabled =
+            impToken && impRow
+              ? await isSupportAccessEnabled(c.env, impRow.user, execCtx(c))
+              : false;
+          const liveGrant =
+            impToken &&
+            impRow &&
+            impEnabled &&
+            impToken.e === impRow.sessionEpoch
+              ? await verifyLiveImpersonationGrant(
+                  c.env,
+                  impToken.sid,
+                  impToken.gid,
+                  impToken.uid,
+                  now,
+                )
+              : null;
+          hasSupportSession = Boolean(liveGrant);
+        }
+      }
+      if (!hasRegularSession && !hasSupportSession) {
+        const to = await publicHome(c.env);
+        if (to)
+          return new Response(null, {
+            status: 302,
+            headers: { Location: to, "Cache-Control": "no-store" },
+          });
+      }
     }
     const res = await c.env.ASSETS.fetch(c.req.raw);
     // A missing bundle .txt/.md gets ASSETS' SPA fallback (200 text/html):

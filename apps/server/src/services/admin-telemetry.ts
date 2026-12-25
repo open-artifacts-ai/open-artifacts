@@ -114,18 +114,13 @@ export async function collectAdminTelemetry(
     )
       .bind(now)
       .first<{ active: number }>(),
-    stmt(
-      env.DB,
-      `select count(*) as active from agent_grants where revoked_at is null`,
-    )
-      .first<{ active: number }>()
-      .catch(() => null),
+    stmt(env.DB, `select count(*) as active from agent_grants`).first<{
+      active: number;
+    }>(),
     stmt(
       env.DB,
       `select count(*) as active from stream_keys where revoked_at is null`,
-    )
-      .first<{ active: number }>()
-      .catch(() => null),
+    ).first<{ active: number }>(),
     stmt(
       env.DB,
       `select count(*) as cnt from ai_byok_credentials where tombstone = 0`,
@@ -232,8 +227,14 @@ export async function collectAdminTelemetry(
     typeof sqlitePageSizeRow?.page_size === "number"
       ? sqlitePageSizeRow.page_size
       : null;
+  const sizeAfter =
+    typeof activeMemberBuckets.meta?.size_after === "number" &&
+    Number.isFinite(activeMemberBuckets.meta.size_after) &&
+    activeMemberBuckets.meta.size_after >= 0
+      ? activeMemberBuckets.meta.size_after
+      : null;
   const sqliteBytes =
-    pageCount !== null && pageSize !== null ? pageCount * pageSize : null;
+    pageCount !== null && pageSize !== null ? pageCount * pageSize : sizeAfter;
 
   const flagsOut: AdminTelemetrySnapshot["config"]["flags"] = {};
   for (const key of RUNTIME_FLAGS) {

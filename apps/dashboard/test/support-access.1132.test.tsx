@@ -333,7 +333,9 @@ describe("SupportAccessCard (DoR J9yzBFEWY1qt38YW v1)", () => {
     });
   });
 
-  it("dims and disables the button during read-only impersonation without calling the blocked status endpoint", () => {
+  it("renders live state with countdown and dimmed disabled End access during read-only impersonation without calling the blocked status endpoint", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-25T14:15:28.000Z"));
     const fetchSpy = vi.fn();
     const me = makeMe({
       impersonatedBy: {
@@ -342,8 +344,11 @@ describe("SupportAccessCard (DoR J9yzBFEWY1qt38YW v1)", () => {
       },
     });
     renderWithQuery(<SupportAccessCard me={me} />, me, fetchSpy);
+    expect(
+      screen.getByText("Support is viewing your account now. Ends in 14:32."),
+    ).toBeTruthy();
     const btn = screen.getByRole("button", {
-      name: "Allow support access",
+      name: "End access",
     }) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(btn.getAttribute("data-ro")).toBe("true");

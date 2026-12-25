@@ -144,19 +144,18 @@ export async function readTelemetryPageMetrics(
     stmt(
       env.DB,
       `select
-         count(*) as total,
-         sum(case when created_at >= ?1 then 1 else 0 end) as c7d,
-         sum(case when created_at >= ?2 then 1 else 0 end) as c30d
+         count(distinct coalesce(comment_id, id)) as total,
+         count(distinct case when created_at >= ?1 then coalesce(comment_id, id) end) as c7d,
+         count(distinct case when created_at >= ?2 then coalesce(comment_id, id) end) as c30d
        from inbox_items
-       where kind in ('mention', 'update', 'ask')`,
+       where kind in ('comment', 'reply', 'mention')`,
     )
       .bind(since7d, since30d)
       .first<{
         total: number;
         c7d: number | null;
         c30d: number | null;
-      }>()
-      .catch(() => null),
+      }>(),
     stmt(
       env.DB,
       `select

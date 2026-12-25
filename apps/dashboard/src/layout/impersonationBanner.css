@@ -32,8 +32,25 @@
   cursor: default;
 }
 
-/* Offset the fixed desktop sidebar below the sticky impersonation warning bar. */
+/* Offset the fixed desktop sidebar, shell height, and mobile sticky top bar
+   below the sticky impersonation warning bar (open-artifacts-cloud#1132). */
+html[data-oa-impersonating="true"] [data-slot="sidebar-wrapper"] {
+  min-height: calc(100svh - var(--oa-imp-banner-h, 37px));
+}
+
 html[data-oa-impersonating="true"] [data-slot="sidebar-container"] {
   top: var(--oa-imp-banner-h, 37px);
   height: calc(100svh - var(--oa-imp-banner-h, 37px));
+}
+
+@media (min-width: 768px) {
+  html[data-oa-impersonating="true"] .oa-shell {
+    height: calc(100svh - var(--oa-imp-banner-h, 37px) - 2 * var(--oa-space-2));
+  }
+}
+
+@media (max-width: 767px) {
+  html[data-oa-impersonating="true"] .oa-shell-header {
+    top: var(--oa-imp-banner-h, 37px);
+  }
 }

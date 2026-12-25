@@ -206,6 +206,7 @@ const BLOCKED_IMPERSONATION_READ_PATTERNS: readonly RegExp[] = [
   /^\/api\/v1\/folders\/[^/]+\/shares(\/|$)/,
   /^\/api\/v1\/artifacts\/[^/]+\/pdf\/download$/,
   /^\/api\/v1\/artifacts\/[^/]+\/doc\/state$/,
+  /^\/api\/v1\/artifacts\/[^/]+\/inline-edit\/ws$/,
   /^\/api\/v1\/artifacts\/[^/]+\/storage(\/|$)/,
   /^\/api\/v1\/artifacts\/[^/]+\/signatures(\/|$)/,
   /^\/api\/v1\/artifacts\/[^/]+\/streams(\/|$)/,
