@@ -1,4 +1,4 @@
-//! Open Artifacts Desktop — Native Rune Shell (Phase 1 alongside Electron).
+//! Open Artifacts Desktop: Native Rune Shell (Phase 1 alongside Electron).
 //!
 //! Run interactively:
 //!   cargo run --manifest-path apps/desktop-rune/Cargo.toml
@@ -42,6 +42,7 @@ const SCENES: &[SceneEntry] = &[
     ("tray", |s| s.apply_scene("tray")),
     ("tab-failed", |s| s.apply_scene("tab-failed")),
     ("update-ready", |s| s.apply_scene("update-ready")),
+    ("workspace-debug", |s| s.apply_scene("workspace-debug")),
 ];
 
 fn main() {
@@ -85,7 +86,7 @@ fn main() {
 
     let sec_spec = SharedWindowSpec::new(
         SECONDARY_WINDOW_KEY,
-        "Open Artifacts — Pinned Instance",
+        "Open Artifacts (Pinned Instance)",
         (1040.0, 720.0),
         ui::view,
     )

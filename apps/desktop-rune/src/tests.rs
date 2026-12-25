@@ -29,7 +29,8 @@ use crate::tabs::{InstanceTabManager, QuitGuardDecision};
 use crate::ui::view;
 use crate::webview::{
     ContentPermission, EmbeddedWebViewSlot, NativeHostHandleKind, PartitionStorageSpec,
-    WorkspaceBridgeRequest, authorize_workspace_bridge_sender, guard_content_permission,
+    WorkspaceBridgeRequest, WorkspaceHistoryDirection, WorkspaceHistorySource,
+    WorkspaceThemePreference, authorize_workspace_bridge_sender, guard_content_permission,
     handle_workspace_bridge_message,
 };
 
@@ -52,6 +53,7 @@ fn partition_hash_matches_desktop_core_sha256_prefix() {
         NormalizeOriginOptions::default(),
     )
     .unwrap();
+    assert_eq!(p, "persist:oa-3e47ff843efe7e85b88d9d8d");
     assert!(is_server_partition(Some(&p)));
     assert_eq!(p.len(), "persist:oa-".len() + 24);
     let p2 = partition_for_instance_origin(
@@ -111,8 +113,29 @@ fn csp_parser_extracts_single_concrete_sandbox_origin_and_fails_closed() {
         ),
         vec!["https://hq.open-artifacts.page".to_owned()]
     );
-    // Rejects wildcard, multiple policies, or ambiguous frame-src ∩ connect-src.
+    // Rejects wildcard, multiple policies, backslashes, paths, or ambiguous frame-src ∩ connect-src.
     assert!(content_origins_from_csp("frame-src https://*.open-artifacts.page", opts).is_empty());
+    assert!(
+        content_origins_from_csp(
+            "frame-src https://hq.open-artifacts.page\\evil; connect-src https://hq.open-artifacts.page\\evil",
+            opts
+        )
+        .is_empty()
+    );
+    assert!(
+        content_origins_from_csp(
+            "frame-src https://hq.open-artifacts.page:8443/path; connect-src https://hq.open-artifacts.page:8443/path",
+            opts
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        content_origins_from_csp(
+            "frame-src https://hq.open-artifacts.page:8443; connect-src https://hq.open-artifacts.page:8443",
+            opts
+        ),
+        vec!["https://hq.open-artifacts.page:8443".to_owned()]
+    );
     assert!(
         content_origins_from_csp("frame-src https://a.page, frame-src https://b.page", opts)
             .is_empty()
@@ -475,6 +498,118 @@ fn webview_bridge_and_permissions_block_sandboxed_artifact_subframes() {
         .is_err()
     );
 
+    // Strict schema validation: unknown fields (on both unit and struct variants), invalid enums,
+    // oversized bounds, and bad presenter URLs rejected.
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"settings","extra":true}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"tab","url":"/a/1","extra":1}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        handle_workspace_bridge_message(
+            r#"{"action":"theme","preference":"dark"}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .unwrap(),
+        WorkspaceBridgeRequest::Theme {
+            preference: WorkspaceThemePreference::Dark,
+        }
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"theme","preference":"neon"}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        handle_workspace_bridge_message(
+            r#"{"action":"history","direction":"back","source":"iframe-wheel"}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .unwrap(),
+        WorkspaceBridgeRequest::History {
+            direction: WorkspaceHistoryDirection::Back,
+            source: Some(WorkspaceHistorySource::IframeWheel),
+        }
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"history","direction":"sideways"}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"folders","folderId":""}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            &format!(
+                r#"{{"action":"tab","url":"/a/1","title":"{}"}}"#,
+                "x".repeat(257)
+            ),
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"presenter","url":"javascript:alert(1)"}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"presenter","url":"https://user:pass@hq.open-artifacts.app/p"}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"presenter","url":"https://hq.open-artifacts.app/a/1/present"}"#,
+            "https://hq.open-artifacts.app/",
+            true,
+            ws_origin,
+        )
+        .is_ok()
+    );
+
     // Permissions: only main-frame workspace fullscreen + sanitized clipboard write allowed.
     assert!(guard_content_permission(
         ContentPermission::Fullscreen,
@@ -510,15 +645,29 @@ fn webview_bridge_and_permissions_block_sandboxed_artifact_subframes() {
         ));
     }
 
-    // EmbeddedWebViewSlot tracks CSP sandbox origin, navigation guard, and headless NativeView handle.
+    // EmbeddedWebViewSlot starts fail-closed (no synthesized *.open-artifacts.page origin before CSP),
+    // fails closed on invalid bind_tab, and populates sandbox origin strictly via apply_shell_csp.
     let mut slot = EmbeddedWebViewSlot::new(ws_origin, false);
     assert!(slot.bridge_attached);
     assert!(!slot.suppressed_by_overlay);
+    assert!(slot.allowed_content_origins.is_empty());
+    assert!(slot.sandbox_iframe_origin.is_none());
     assert_eq!(
         slot.inspect_handle_kind(),
         NativeHostHandleKind::UnavailableHeadless
     );
     assert!(!slot.has_display_handle());
+    let before_partition = slot.active_partition.clone();
+    let before_url = slot.active_url.clone();
+    assert!(!slot.bind_tab(
+        "http://evil.example.com",
+        "http://evil.example.com/x",
+        false
+    ));
+    assert_eq!(slot.active_partition, before_partition);
+    assert_eq!(slot.active_url, before_url);
+    assert!(slot.bind_tab(ws_origin, "https://hq.open-artifacts.app/a/1", false));
+    assert!(slot.allowed_content_origins.is_empty());
     slot.apply_shell_csp(
         "frame-src https://hq.open-artifacts.page; connect-src 'self' https://hq.open-artifacts.page",
         false,
@@ -537,11 +686,12 @@ fn webview_bridge_and_permissions_block_sandboxed_artifact_subframes() {
         ),
         NavigationDecision::Allow { .. }
     ));
+    let before_blocked = slot.blocked_navigation_count;
     assert!(matches!(
         slot.check_navigation(ws_origin, "https://evil.example.com", false, false, false),
         NavigationDecision::Block { .. }
     ));
-    assert_eq!(slot.blocked_navigation_count, 1);
+    assert_eq!(slot.blocked_navigation_count, before_blocked + 1);
 
     // Storage partition specs yield distinct directories and RFC-4122 UUIDs.
     let spec_a = PartitionStorageSpec::for_instance(
@@ -649,9 +799,20 @@ fn bus_spawn_containment_env_sanitization_and_backoff_supervisor() {
     let resolved = verify_contained_path(&dir, "runtime/oa-bus.mjs", true).unwrap();
     assert!(resolved.ends_with("runtime/oa-bus.mjs"));
 
-    // Traversal and absolute paths rejected.
+    // Traversal, absolute paths, and symlink escapes outside base_dir rejected.
     assert!(verify_contained_path(&dir, "../etc/passwd", false).is_err());
     assert!(verify_contained_path(&dir, "/etc/passwd", false).is_err());
+    #[cfg(unix)]
+    {
+        let escape_target =
+            std::env::temp_dir().join(format!("oa-escape-{}.txt", std::process::id()));
+        std::fs::write(&escape_target, "outside").unwrap();
+        let link_path = runtime_dir.join("escape-link.mjs");
+        let _ = std::fs::remove_file(&link_path);
+        std::os::unix::fs::symlink(&escape_target, &link_path).unwrap();
+        assert!(verify_contained_path(&dir, "runtime/escape-link.mjs", true).is_err());
+        let _ = std::fs::remove_file(&escape_target);
+    }
 
     // Environment sanitizer strips NODE_OPTIONS / LD_PRELOAD / unrelated secrets.
     let mut parent_env = BTreeMap::new();
@@ -730,7 +891,7 @@ fn bus_unix_socket_probe_speaks_bus_ipc_status_protocol() {
     assert_eq!(status.live_agents[0].name, "rune-lead");
     assert_eq!(status.instance_lanes.len(), 1);
 
-    // Malformed / error frames fail closed.
+    // Malformed / error / unsupported protocol version frames fail closed.
     let err_status = parse_bus_status_reply(
         r#"{"v":1,"id":"status","type":"error","message":"unauthorized"}"#,
         &PathBuf::from("/tmp/bus.sock"),
@@ -743,6 +904,30 @@ fn bus_unix_socket_probe_speaks_bus_ipc_status_protocol() {
             .unwrap()
             .contains("unauthorized")
     );
+    let wrong_v = parse_bus_status_reply(
+        r#"{"v":2,"id":"status","type":"status","pid":1,"hub":"connected"}"#,
+        &PathBuf::from("/tmp/bus.sock"),
+    );
+    assert!(!wrong_v.reachable);
+    assert!(wrong_v.error.as_deref().unwrap().contains("version"));
+
+    // Unterminated socket reply fails closed instead of reading unbounded memory.
+    let big_sock =
+        std::env::temp_dir().join(format!("oa-rune-bus-big-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&big_sock);
+    let big_listener = UnixListener::bind(&big_sock).unwrap();
+    let big_server = std::thread::spawn(move || {
+        let (mut conn, _) = big_listener.accept().unwrap();
+        let mut req_line = String::new();
+        let mut r = BufReader::new(conn.try_clone().unwrap());
+        let _ = r.read_line(&mut req_line);
+        let _ = conn.write_all(b"{\"v\":1,\"type\":\"status\"}");
+    });
+    let big_status = crate::bus_bridge::probe_local_bus_daemon(&big_sock, Duration::from_secs(2));
+    big_server.join().unwrap();
+    let _ = std::fs::remove_file(&big_sock);
+    assert!(!big_status.reachable);
+    assert!(big_status.error.as_deref().unwrap().contains("newline"));
 }
 
 // ---------------------------------------------------------------------------
@@ -941,6 +1126,8 @@ fn all_named_visual_scenes_layout_without_panics_at_desktop_and_compact_widths()
         "signin",
         "tray",
         "tab-failed",
+        "update-ready",
+        "workspace-debug",
     ];
     for scene in scenes {
         for &(w, h) in &[(1280.0, 800.0), (390.0, 844.0)] {

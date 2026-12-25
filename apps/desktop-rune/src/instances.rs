@@ -691,17 +691,29 @@ impl FileInstanceRegistryStore {
 }
 
 fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), RegistryError> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| RegistryError::Io(e.to_string()))?;
     }
     let json = serde_json::to_string_pretty(value).map_err(|e| RegistryError::Io(e.to_string()))?;
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&tmp, format!("{json}\n")).map_err(|e| RegistryError::Io(e.to_string()))?;
+    let mut open_opts = fs::OpenOptions::new();
+    open_opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
     }
+    let mut file = open_opts
+        .open(&tmp)
+        .map_err(|e| RegistryError::Io(e.to_string()))?;
+    file.write_all(format!("{json}\n").as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            RegistryError::Io(e.to_string())
+        })?;
+    drop(file);
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         RegistryError::Io(e.to_string())

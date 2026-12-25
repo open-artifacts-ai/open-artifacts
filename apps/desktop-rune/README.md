@@ -2,7 +2,7 @@
 
 Phase 1 of the Electron → [`anomalyco/rune`](https://github.com/anomalyco/rune) migration (GitHub issue [`#4997`](https://github.com/open-artifacts-ai/open-artifacts/issues/4997); full architecture plan, spike findings & 16-shot visual proof published at [`hq.open-artifacts.app/a/5BUdUgXTUfBwSmbs`](https://hq.open-artifacts.app/a/5BUdUgXTUfBwSmbs)).
 
-Built cleanly alongside `apps/desktop/` (Electron) so `pnpm typecheck`, Biome, and Electron CI stay 100% green throughout phased cutover.
+Phase 1 is a **non-installable parallel foundation** built cleanly alongside `apps/desktop/` (Electron) so `pnpm typecheck`, Biome, and Electron CI stay 100% green throughout phased cutover. Full Electron side-by-side visual parity proof is required before dogfood builds ship in Phase 2.
 
 ## What Phase 1 Ships
 
@@ -34,7 +34,7 @@ cargo run --manifest-path apps/desktop-rune/Cargo.toml -- \
   --tree shots/workspace-light.json \
   --scene workspace-light --size 1280x800 --scale 2
 
-# List all 16 built-in headless visual scenes
+# List all 17 built-in headless visual scenes (including opt-in `workspace-debug`)
 cargo run --manifest-path apps/desktop-rune/Cargo.toml -- --list-scenes
 ```
 

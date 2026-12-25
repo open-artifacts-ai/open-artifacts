@@ -403,7 +403,6 @@ fn settings_instances_section(s: &AppState, t: &StudioTheme) -> El {
                 },
             ));
 
-            let partition = inst.partition(s.allow_dev_http);
             let title_text = if is_current {
                 format!("{} · Current", inst.label)
             } else {
@@ -425,11 +424,7 @@ fn settings_instances_section(s: &AppState, t: &StudioTheme) -> El {
                             .min_w(0.0)
                             .gap(2.0)
                             .child(text(title_text).font(fonts::SM_SEMI).color(t.text))
-                            .child(
-                                text(format!("{} · {}", inst.host(), partition))
-                                    .font(fonts::XS)
-                                    .color(t.text_muted),
-                            )
+                            .child(text(inst.host()).font(fonts::XS).color(t.text_muted))
                             .child(status_badge(inst.status, t)),
                     )
                     .child(actions),
@@ -665,16 +660,14 @@ fn settings_general_section(s: &AppState, t: &StudioTheme) -> El {
                                 .grow(1.0)
                                 .gap(2.0)
                                 .child(
-                                    text("Native OS notifications")
+                                    text("Desktop alerts")
                                         .font(fonts::SM_SEMI)
                                         .color(t.text),
                                 )
                                 .child(
-                                    text(
-                                        "Powered by rune-notify (macOS, Windows Toast, Linux XDG).",
-                                    )
-                                    .font(fonts::XS)
-                                    .color(t.text_muted),
+                                    text("Show system notifications for pending asks and sync updates.")
+                                        .font(fonts::XS)
+                                        .color(t.text_muted),
                                 ),
                         )
                         .child(studio_button(

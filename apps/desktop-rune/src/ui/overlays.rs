@@ -518,11 +518,13 @@ pub fn quit_guard_modal(kind: QuitPromptKind, dirty_tabs: &[DesktopTab], t: &Stu
                         s.quit_prompt = None;
                         match kind {
                             QuitPromptKind::CloseTab => {
+                                let wk = tx.window_key().map(str::to_owned);
                                 if let Some(id) = &first_dirty_id
-                                    && let Some(tm) = s.tabs_for_window_mut(tx.window_key())
+                                    && let Some(tm) = s.tabs_for_window_mut(wk.as_deref())
                                 {
                                     tm.mark_tab_dirty(id, false);
                                     tm.close_tab(id);
+                                    s.sync_active_webview(wk.as_deref());
                                 }
                             }
                             QuitPromptKind::CloseWindow => {
@@ -588,7 +590,7 @@ pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
                 .color(t.text),
         )
         .child(
-            text("Use the name of your workspace or its web address. We'll sign in through your browser with S256 PKCE.")
+            text("Use the name of your workspace or its web address. We'll open your browser to sign you in.")
                 .font(fonts::SM)
                 .color(t.text_muted)
                 .w_full()

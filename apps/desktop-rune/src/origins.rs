@@ -352,24 +352,70 @@ pub fn assert_oauth_callback_origin_match(
 }
 
 fn content_origin(raw: &str, allow_dev_http: bool) -> Option<String> {
-    // Reject wildcards, paths beyond `/`, schemes other than http(s), or userinfo.
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    // Match `origins.ts:291`: /^https?:\/\/([a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?\/?$/i
+    // Never turn paths, backslashes, wildcards, credentials, or malformed ports into origin grants.
+    if raw.contains('\\') || raw.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
     let rest = lower
         .strip_prefix("https://")
         .or_else(|| lower.strip_prefix("http://"))?;
-    let rest_no_slash = rest.strip_suffix('/').unwrap_or(rest);
-    if rest_no_slash.is_empty() || rest_no_slash.contains(['/', '?', '#', '@', '*']) {
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty() || authority.contains(['/', '\\', '?', '#', '@', '*']) {
         return None;
     }
-    let url = parse_safe_url(trimmed)?;
+    let (host_part, port_part) = if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        let host = &authority[..=close];
+        if host.len() <= 2
+            || !host[1..close]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':')
+        {
+            return None;
+        }
+        let tail = &authority[close + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(tail.strip_prefix(':')?)
+        };
+        (host, port)
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        {
+            return None;
+        }
+        (host, port)
+    };
+    if let Some(port) = port_part
+        && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let url = parse_safe_url(raw)?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
     let host = url.host_str()?;
     let dev_content = allow_dev_http && url.scheme() == "http" && host.ends_with(".localhost");
     if !is_allowed_http_url(&url, allow_dev_http) && !dev_content {
         return None;
     }
-    let raw_host = extract_raw_host(trimmed);
-    if raw_host != host {
+    if host_part != host {
         return None;
     }
     if !has_valid_dns_labels(host) {

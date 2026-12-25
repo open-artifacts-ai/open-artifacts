@@ -158,9 +158,11 @@ pub struct AppState {
     pub signin_waiting_origin: Option<String>,
     pub signin_error: Option<String>,
 
-    /// Last deep link / diagnostic notice shown in footer / status.
+    /// Last deep link / diagnostic notice shown only in debug scene / logs.
     pub last_deep_link: Option<String>,
     pub status_line: String,
+    /// Opt-in developer diagnostics panel (enabled only by the `workspace-debug` scene).
+    pub show_diagnostics: bool,
 
     /// Live Rune handles (populated when running windowed).
     pub app_handle: Option<AppHandle<AppState>>,
@@ -251,9 +253,13 @@ impl AppState {
         tab_managers.insert(staging.instance_id.clone(), staging_tabs);
 
         let mut webview = EmbeddedWebViewSlot::new(&hq.origin, false);
-        webview.bind_tab(
+        let _ = webview.bind_tab(
             &hq.origin,
             "https://hq.open-artifacts.app/a/rune-migration-4997",
+            false,
+        );
+        webview.apply_shell_csp(
+            "default-src 'self'; frame-src https://hq.open-artifacts.page; connect-src 'self' https://hq.open-artifacts.page",
             false,
         );
         let secondary_webview = EmbeddedWebViewSlot::new(&personal.origin, false);
@@ -409,7 +415,8 @@ impl AppState {
             signin_waiting_origin: None,
             signin_error: None,
             last_deep_link: None,
-            status_line: "Rune native shell ready · isolated partitions active".into(),
+            status_line: "Ready".into(),
+            show_diagnostics: false,
             app_handle: None,
             secondary_window: None,
         }
@@ -616,7 +623,7 @@ impl AppState {
                 self.instance_dialog = None;
                 self.dialog_error = None;
                 self.settings_notice = Some(format!(
-                    "Added {} ({}) — sign in to connect. Existing AI app access unchanged.",
+                    "Added {} ({}). Sign in to connect. Existing AI app access unchanged.",
                     inst.label,
                     inst.host()
                 ));
@@ -1136,6 +1143,12 @@ impl AppState {
                 self.update_state = UpdateBannerState::Ready {
                     version: "0.655.0".into(),
                 };
+            }
+            "workspace-debug" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                self.show_diagnostics = true;
             }
             _ => {}
         }

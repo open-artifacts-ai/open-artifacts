@@ -6,8 +6,9 @@ use rune::{Cx, El, ScrollSpec, col, el, row, spacer, text};
 
 use crate::state::AppState;
 use crate::tabs::DesktopTab;
-use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, StudioTheme, fonts};
+use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_SM, StudioTheme, fonts};
 use crate::ui::instances_ui::{ButtonVariant, studio_button};
+use crate::ui::titlebar::oa_brand_mark;
 
 pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El {
     let wk = cx.window_key();
@@ -27,12 +28,8 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
     let instance_label = inst.map_or_else(|| "Workspace".into(), |i| i.label.clone());
     let tab_title = active_tab.map_or_else(|| "Workspace".into(), |tab| tab.title.clone());
     let tab_url = active_tab.map_or_else(|| slot.active_url.clone(), |tab| tab.url.clone());
-    let sandbox_origin = slot
-        .sandbox_iframe_origin
-        .as_deref()
-        .unwrap_or("https://hq.open-artifacts.page");
 
-    let mut content = col()
+    let content = col()
         .key("workspace-pane")
         .w_full()
         .grow(1.0)
@@ -40,9 +37,78 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
         .fill(t.surface);
 
     // Mount Rune's `El::native_view` slot ONLY when no modal/popover covers the workspace.
-    // In live desktop runs (macOS WKWebView / Windows WebView2 / Linux X11/Wayland), this
+    // In Phase 2 live runs (macOS WKWebView / Windows WebView2 / Linux X11/Wayland), this
     // container hosts the native OS webview; Rune automatically synchronizes geometry,
     // clips, and hides it when overlays open.
+    if !s.show_diagnostics {
+        let mut slot_host = col()
+            .key("oa-webview-slot")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .fill(t.bg)
+            .padding(if compact { 16.0 } else { 32.0 })
+            .center();
+
+        if webview_visible {
+            slot_host = slot_host.native_view(&slot.native_view);
+        }
+
+        let placeholder = col()
+            .key("workspace-webview-placeholder")
+            .w_full()
+            .max_w(440.0)
+            .padding(if compact { 20.0 } else { 28.0 })
+            .gap(10.0)
+            .radius(RADIUS_MODAL)
+            .fill(t.surface)
+            .border(1.0, t.divider)
+            .items_center()
+            .child(
+                el().size(40.0, 40.0)
+                    .radius(10.0)
+                    .fill(t.surface_2)
+                    .border(1.0, t.divider)
+                    .center()
+                    .child(oa_brand_mark(20.0, t)),
+            )
+            .child(
+                text(tab_title)
+                    .font(fonts::LG_SEMI)
+                    .color(t.text)
+                    .truncate(),
+            )
+            .child(
+                text(tab_url)
+                    .font(fonts::MONO_XS)
+                    .color(t.text_muted)
+                    .truncate(),
+            )
+            .child(el().w_full().h(1.0).fill(t.divider).my(4.0).a11y_hidden())
+            .child(
+                text("Native webview placeholder")
+                    .font(fonts::XS_SEMI)
+                    .color(t.text_2),
+            )
+            .child(
+                text(format!(
+                    "Live pages for {host_name} render inside this native view once platform webviews connect in Phase 2."
+                ))
+                .font(fonts::SM)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+            );
+
+        return content.child(slot_host.child(placeholder));
+    }
+
+    // Opt-in developer diagnostics view (`--scene workspace-debug` only).
+    let sandbox_origin = slot
+        .sandbox_iframe_origin
+        .as_deref()
+        .unwrap_or("none (awaiting server CSP)");
+
     let mut slot_host = col()
         .key("oa-webview-slot")
         .w_full()
@@ -60,110 +126,47 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
         slot_host = slot_host.native_view(&slot.native_view);
     }
 
-    let action_buttons = row()
-        .gap(6.0)
-        .child(studio_button(
-            "btn-find-trigger",
-            "Find  ⌘F",
-            ButtonVariant::Default,
-            false,
-            t,
-            |s, _| s.toggle_find_bar(),
-        ))
-        .child(studio_button(
-            "btn-open-secondary-win",
-            "Split Window",
-            ButtonVariant::Default,
-            false,
-            t,
-            |s, tx| {
-                let target = s
-                    .registry
-                    .instances
-                    .get(1)
-                    .or_else(|| s.registry.instances.first())
-                    .map(|i| i.instance_id.clone());
-                if let Some(id) = target {
-                    s.open_instance_in_secondary_window(&id, tx);
-                }
-            },
-        ));
-
-    // Header strip showing active document & strict sandbox boundary metadata
-    let doc_header = if compact {
-        col()
-            .w_full()
-            .gap(8.0)
-            .child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .child(
-                        text(tab_title)
-                            .font(fonts::LG_SEMI)
-                            .color(t.text)
-                            .truncate(),
-                    )
-                    .child(badge_chip(
-                        format!("{} · {}", instance_label, host_name),
-                        t.accent_soft,
-                        t.accent_fg,
-                    ))
-                    .child(
-                        text(tab_url)
-                            .font(fonts::MONO_XS)
-                            .color(t.text_muted)
-                            .truncate(),
-                    ),
-            )
-            .child(action_buttons)
-    } else {
-        row()
-            .w_full()
-            .items_center()
-            .gap(10.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(3.0)
-                    .child(
-                        row()
-                            .items_center()
-                            .gap(8.0)
-                            .child(
-                                text(tab_title)
-                                    .font(fonts::XL_SEMI)
-                                    .color(t.text)
-                                    .truncate(),
-                            )
-                            .child(badge_chip(
-                                format!("{} · {}", instance_label, host_name),
-                                t.accent_soft,
-                                t.accent_fg,
-                            )),
-                    )
-                    .child(
-                        text(tab_url)
-                            .font(fonts::MONO_SM)
-                            .color(t.text_muted)
-                            .truncate(),
-                    ),
-            )
-            .child(action_buttons)
-    };
+    let doc_header = col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text(tab_title)
+                        .font(if compact {
+                            fonts::LG_SEMI
+                        } else {
+                            fonts::XL_SEMI
+                        })
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(badge_chip(
+                    format!("{instance_label} · {host_name}"),
+                    t.accent_soft,
+                    t.accent_fg,
+                )),
+        )
+        .child(
+            text(tab_url)
+                .font(fonts::MONO_SM)
+                .color(t.text_muted)
+                .truncate(),
+        );
 
     let sandbox_header = if compact {
         col()
             .w_full()
             .gap(6.0)
             .child(
-                text("SANDBOXED ARTIFACT FRAME")
+                text("DEVELOPER DIAGNOSTICS")
                     .font(fonts::MONO_XS)
                     .color(t.text_muted),
             )
             .child(badge_chip(
-                format!("Opaque: {sandbox_origin}"),
+                format!("CSP Content: {sandbox_origin}"),
                 t.success_soft,
                 t.success,
             ))
@@ -186,12 +189,12 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
             .items_center()
             .gap(8.0)
             .child(
-                text("SANDBOXED ARTIFACT FRAME")
+                text("DEVELOPER DIAGNOSTICS")
                     .font(fonts::MONO_XS)
                     .color(t.text_muted),
             )
             .child(badge_chip(
-                format!("Opaque Origin: {sandbox_origin}"),
+                format!("CSP Content: {sandbox_origin}"),
                 t.success_soft,
                 t.success,
             ))
@@ -219,7 +222,7 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
             ("Store UUID", slot.active_storage_uuid.clone()),
             (
                 "Workspace Bridge",
-                "Main-frame only · zero preload in *.open-artifacts.page".into(),
+                "Main-frame only · zero preload in sandboxed subframes".into(),
             ),
             (
                 "Permissions",
@@ -280,7 +283,6 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
             .child(invariants_card)
     };
 
-    // Embedded WebView + Sandbox Isolation Preview
     let mut sandbox_card = col()
         .key("sandbox-artifact-preview")
         .w_full()
@@ -291,42 +293,13 @@ pub fn workspace_pane_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> 
         .padding(if compact { 12.0 } else { 18.0 })
         .gap(if compact { 10.0 } else { 14.0 })
         .child(sandbox_header)
-        .child(cards_layout)
-        .child(
-            row()
-                .w_full()
-                .px(12.0)
-                .py(9.0)
-                .radius(RADIUS_MD)
-                .fill(t.surface)
-                .border(1.0, t.divider)
-                .items_center()
-                .gap(10.0)
-                .child(el().size(7.0, 7.0).radius(3.5).fill(t.accent))
-                .child(
-                    text(s.status_line.as_str())
-                        .font(fonts::XS)
-                        .color(t.text_2)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(
-                    text(if compact {
-                        "Rune · P1"
-                    } else {
-                        "Rune GPU Shell · Phase 1"
-                    })
-                    .font(fonts::MONO_XS)
-                    .color(t.text_muted),
-                ),
-        );
+        .child(cards_layout);
     if !compact {
         sandbox_card = sandbox_card.grow(1.0);
     }
 
     slot_host = slot_host.child(doc_header).child(sandbox_card);
-    content = content.child(slot_host);
-    content
+    content.child(slot_host)
 }
 
 fn security_card(
@@ -424,7 +397,7 @@ fn tab_failed_card(tab: &DesktopTab, t: &StudioTheme) -> El {
                         .color(t.text),
                 )
                 .child(
-                    text(format!("{} · {}", url, code))
+                    text(format!("{url} · {code}"))
                         .font(fonts::MONO_XS)
                         .color(t.danger)
                         .wrap(),

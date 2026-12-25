@@ -269,8 +269,12 @@ pub struct BusInstanceLane {
     pub revoked: bool,
 }
 
+/// Maximum allowed byte length of a single JSON-line frame from the local `oa-bus` daemon.
+pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Deserialize)]
 struct RawStatusFrame {
+    v: Option<u32>,
     #[serde(rename = "type")]
     frame_type: String,
     pid: Option<u32>,
@@ -362,11 +366,23 @@ pub fn probe_local_bus_daemon(socket_path: &Path, timeout: Duration) -> BusDaemo
         return result;
     }
 
-    let mut reader = BufReader::new(stream);
+    use std::io::Read;
+    let mut reader = BufReader::new(stream.take((MAX_LINE_BYTES + 1) as u64));
     let mut line = String::new();
-    if let Err(err) = reader.read_line(&mut line) {
-        result.error = Some(format!("Read failed: {err}"));
-        return result;
+    match reader.read_line(&mut line) {
+        Ok(0) => {
+            result.error = Some("Empty reply from oa-bus daemon".into());
+            return result;
+        }
+        Ok(n) if n > MAX_LINE_BYTES || !line.ends_with('\n') => {
+            result.error = Some("Daemon reply exceeded max frame size or lacked newline".into());
+            return result;
+        }
+        Ok(_) => {}
+        Err(err) => {
+            result.error = Some(format!("Read failed: {err}"));
+            return result;
+        }
     }
 
     parse_bus_status_reply(&line, socket_path)
@@ -393,6 +409,10 @@ pub fn parse_bus_status_reply(line: &str, socket_path: &Path) -> BusDaemonStatus
             return result;
         }
     };
+    if parsed.v != Some(1) {
+        result.error = Some("Unsupported daemon protocol version".into());
+        return result;
+    }
     if parsed.frame_type == "error" {
         result.error = Some(
             parsed

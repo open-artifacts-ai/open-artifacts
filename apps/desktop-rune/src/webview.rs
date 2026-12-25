@@ -12,7 +12,7 @@
 //!   WPE data dir on Linux).
 //! - [`WorkspaceBridgeRequest`] enforces 1:1 parity with Electron's `workspace:request` IPC
 //!   allowlist (`apps/desktop/src/main/workspace-ipc.ts`), strictly authorized ONLY for the
-//!   top-level workspace document origin — NEVER exposed inside `*.open-artifacts.page` subframes.
+//!   top-level workspace document origin (never exposed inside `*.open-artifacts.page` subframes).
 //! - [`guard_content_permission`] enforces fail-closed permissions (deny all except main-frame
 //!   `fullscreen` and `clipboard-sanitized-write`).
 
@@ -168,9 +168,33 @@ pub fn guard_content_permission(
     parsed.origin().is_tuple() && parsed.origin().ascii_serialization() == workspace_origin
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceThemePreference {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceHistoryDirection {
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceHistorySource {
+    Wheel,
+    Key,
+    IframeWheel,
+    IframeKey,
+}
+
 /// Exact workspace-to-shell bridge message allowlist (`apps/desktop/src/main/workspace-ipc.ts`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "kebab-case")]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum WorkspaceBridgeRequest {
     Authorize,
     State,
@@ -184,11 +208,11 @@ pub enum WorkspaceBridgeRequest {
     },
     Pick,
     Theme {
-        preference: String,
+        preference: WorkspaceThemePreference,
     },
     History {
-        direction: String,
-        source: Option<String>,
+        direction: WorkspaceHistoryDirection,
+        source: Option<WorkspaceHistorySource>,
     },
     Tab {
         url: String,
@@ -197,6 +221,14 @@ pub enum WorkspaceBridgeRequest {
     Presenter {
         url: String,
     },
+}
+
+const MAX_BRIDGE_URL_LEN: usize = 4096;
+const MAX_BRIDGE_TITLE_LEN: usize = 256;
+const MAX_BRIDGE_FOLDER_ID_LEN: usize = 64;
+
+fn has_control_char(s: &str) -> bool {
+    s.bytes().any(|b| b <= 0x1f || b == 0x7f)
 }
 
 /// Verifies that an inbound JS-to-native bridge message came strictly from the main frame
@@ -234,18 +266,84 @@ pub fn handle_workspace_bridge_message(
 ) -> Result<WorkspaceBridgeRequest, String> {
     authorize_workspace_bridge_sender(sender_url, sender_is_main_frame, expected_workspace_origin)
         .map_err(str::to_owned)?;
-    let req: WorkspaceBridgeRequest =
+    // Enforce strict object keys explicitly: serde's internally-tagged `deny_unknown_fields`
+    // does not reject extra keys on unit enum variants.
+    let value: serde_json::Value =
         serde_json::from_str(raw_json).map_err(|e| format!("Invalid bridge payload: {e}"))?;
-    if let WorkspaceBridgeRequest::Tab { ref url, .. } = req {
-        let base = Url::parse(expected_workspace_origin).map_err(|_| "Invalid base origin")?;
-        let resolved = base.join(url).map_err(|_| "Invalid workspace tab URL")?;
-        if !matches!(resolved.scheme(), "https" | "http")
-            || !resolved.username().is_empty()
-            || resolved.password().is_some()
-            || resolved.origin().ascii_serialization() != expected_workspace_origin
-        {
-            return Err("Tab URL must stay on the active workspace origin".into());
+    let Some(obj) = value.as_object() else {
+        return Err("Bridge payload must be a JSON object".into());
+    };
+    let Some(action) = obj.get("action").and_then(serde_json::Value::as_str) else {
+        return Err("Bridge payload missing action".into());
+    };
+    let allowed_keys: &[&str] = match action {
+        "authorize"
+        | "state"
+        | "notification-status"
+        | "notification-test"
+        | "agents"
+        | "settings"
+        | "pick" => &["action"],
+        "folders" => &["action", "folderId"],
+        "theme" => &["action", "preference"],
+        "history" => &["action", "direction", "source"],
+        "tab" => &["action", "url", "title"],
+        "presenter" => &["action", "url"],
+        _ => return Err(format!("Unknown bridge action: {action}")),
+    };
+    for key in obj.keys() {
+        if !allowed_keys.contains(&key.as_str()) {
+            return Err(format!(
+                "Unexpected field '{key}' for bridge action '{action}'"
+            ));
         }
+    }
+    let mut req: WorkspaceBridgeRequest =
+        serde_json::from_value(value).map_err(|e| format!("Invalid bridge payload: {e}"))?;
+    match &mut req {
+        WorkspaceBridgeRequest::Folders { folder_id } => {
+            if let Some(id) = folder_id.as_deref()
+                && (id.is_empty() || id.len() > MAX_BRIDGE_FOLDER_ID_LEN || has_control_char(id))
+            {
+                return Err("Folder ID must be 1..=64 printable characters".into());
+            }
+        }
+        WorkspaceBridgeRequest::Tab { url, title } => {
+            if url.is_empty() || url.len() > MAX_BRIDGE_URL_LEN || has_control_char(url) {
+                return Err("Tab URL must be 1..=4096 printable characters".into());
+            }
+            if let Some(t) = title.as_mut() {
+                let trimmed = t.trim().to_owned();
+                if trimmed.len() > MAX_BRIDGE_TITLE_LEN || has_control_char(&trimmed) {
+                    return Err("Tab title must be <=256 printable characters".into());
+                }
+                *t = trimmed;
+            }
+            let base = Url::parse(expected_workspace_origin).map_err(|_| "Invalid base origin")?;
+            let resolved = base.join(url).map_err(|_| "Invalid workspace tab URL")?;
+            if !matches!(resolved.scheme(), "https" | "http")
+                || !resolved.username().is_empty()
+                || resolved.password().is_some()
+                || !resolved.origin().is_tuple()
+                || resolved.origin().ascii_serialization() != expected_workspace_origin
+            {
+                return Err("Tab URL must stay on the active workspace origin".into());
+            }
+        }
+        WorkspaceBridgeRequest::Presenter { url } => {
+            if url.is_empty() || url.len() > MAX_BRIDGE_URL_LEN || has_control_char(url) {
+                return Err("Presenter URL must be 1..=4096 printable characters".into());
+            }
+            let parsed = Url::parse(url).map_err(|_| "Invalid presenter URL")?;
+            if !matches!(parsed.scheme(), "https" | "http")
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || !parsed.origin().is_tuple()
+            {
+                return Err("Presenter URL must be a valid HTTP(S) URL without credentials".into());
+            }
+        }
+        _ => {}
     }
     Ok(req)
 }
@@ -294,14 +392,6 @@ impl EmbeddedWebViewSlot {
             })
             .unwrap_or_default();
 
-        let host_prefix = normalized
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .split('.')
-            .next()
-            .unwrap_or("sandbox");
-        let default_sandbox = format!("https://{host_prefix}.open-artifacts.page");
-
         Self {
             native_view: NativeView::new(),
             driver: if rune::is_headless() {
@@ -312,12 +402,13 @@ impl EmbeddedWebViewSlot {
             active_url: format!("{normalized}/"),
             active_partition: partition,
             active_storage_uuid: uuid,
-            allowed_content_origins: vec![default_sandbox.clone()],
+            // Fail closed: never synthesize a sandbox content host before observing server CSP.
+            allowed_content_origins: Vec::new(),
             bridge_attached: true,
-            sandbox_iframe_origin: Some(default_sandbox),
+            sandbox_iframe_origin: None,
             suppressed_by_overlay: false,
             blocked_navigation_count: 0,
-            last_policy_event: "Main frame pinned · *.open-artifacts.page iframe sandboxed".into(),
+            last_policy_event: "Main frame pinned; awaiting server CSP".into(),
         }
     }
 
@@ -339,42 +430,65 @@ impl EmbeddedWebViewSlot {
     }
 
     /// Rebinds the slot to another instance's isolated partition & active tab URL.
-    pub fn bind_tab(&mut self, origin: &str, url: &str, allow_dev_http: bool) {
+    /// Fails closed without mutating `active_url` or `active_partition` if the origin,
+    /// partition, storage UUID, or tab URL fails validation.
+    pub fn bind_tab(&mut self, origin: &str, url: &str, allow_dev_http: bool) -> bool {
         let opts = NormalizeOriginOptions { allow_dev_http };
-        if let Ok(partition) = partition_for_instance_origin(origin, opts) {
-            self.active_partition = partition;
+        let Ok(normalized_origin) = normalize_instance_origin(origin, opts) else {
+            self.blocked_navigation_count += 1;
+            self.last_policy_event = "Rejected invalid instance origin on tab bind".into();
+            return false;
+        };
+        let Ok(partition) = partition_for_instance_origin(&normalized_origin, opts) else {
+            self.blocked_navigation_count += 1;
+            self.last_policy_event = "Rejected invalid storage partition on tab bind".into();
+            return false;
+        };
+        let Ok(b) = storage_uuid_for_origin(&normalized_origin, opts) else {
+            self.blocked_navigation_count += 1;
+            self.last_policy_event = "Rejected invalid storage UUID on tab bind".into();
+            return false;
+        };
+        let Ok(parsed_url) = Url::parse(url) else {
+            self.blocked_navigation_count += 1;
+            self.last_policy_event = "Rejected malformed tab URL on tab bind".into();
+            return false;
+        };
+        if !parsed_url.username().is_empty()
+            || parsed_url.password().is_some()
+            || !parsed_url.origin().is_tuple()
+            || parsed_url.origin().ascii_serialization() != normalized_origin
+        {
+            self.blocked_navigation_count += 1;
+            self.last_policy_event = "Rejected cross-origin tab URL on tab bind".into();
+            return false;
         }
-        if let Ok(b) = storage_uuid_for_origin(origin, opts) {
-            self.active_storage_uuid = format!(
-                "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                b[0],
-                b[1],
-                b[2],
-                b[3],
-                b[4],
-                b[5],
-                b[6],
-                b[7],
-                b[8],
-                b[9],
-                b[10],
-                b[11],
-                b[12],
-                b[13],
-                b[14],
-                b[15]
-            );
-        }
-        self.active_url = url.to_owned();
-        let slug = origin
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .split('.')
-            .next()
-            .unwrap_or("sandbox");
-        let sandbox = format!("https://{slug}.open-artifacts.page");
-        self.allowed_content_origins = vec![sandbox.clone()];
-        self.sandbox_iframe_origin = Some(sandbox);
+        self.active_partition = partition;
+        self.active_storage_uuid = format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            b[0],
+            b[1],
+            b[2],
+            b[3],
+            b[4],
+            b[5],
+            b[6],
+            b[7],
+            b[8],
+            b[9],
+            b[10],
+            b[11],
+            b[12],
+            b[13],
+            b[14],
+            b[15]
+        );
+        self.active_url = parsed_url.to_string();
+        // Reset allowed content origins until the bound document's server CSP is observed.
+        self.allowed_content_origins.clear();
+        self.sandbox_iframe_origin = None;
+        self.last_policy_event = "Main frame pinned; awaiting server CSP".into();
+        true
     }
 
     /// Applies an observed `Content-Security-Policy` header from the workspace server response.
@@ -382,6 +496,11 @@ impl EmbeddedWebViewSlot {
         let parsed = content_origins_from_csp(csp, NormalizeOriginOptions { allow_dev_http });
         self.sandbox_iframe_origin = parsed.first().cloned();
         self.allowed_content_origins = parsed;
+        self.last_policy_event = if let Some(origin) = &self.sandbox_iframe_origin {
+            format!("Main frame pinned · sandboxed iframe origin {origin}")
+        } else {
+            "Main frame pinned · fail-closed CSP (no sandbox iframe origin)".into()
+        };
     }
 
     /// Evaluates a navigation attempt inside the hosted webview against `decide_navigation`.
