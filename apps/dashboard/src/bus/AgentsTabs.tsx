@@ -716,17 +716,17 @@ export function AgentsTabs({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            className="min-w-[175px] rounded-[9px] border-[var(--oa-divider)] bg-[var(--oa-surface)] p-[5px] shadow-[var(--oa-shadow-2)]"
+            className="min-w-[175px] rounded-[9px] border-[var(--oa-divider)] bg-[var(--oa-surface)] p-[5px] shadow-[var(--oa-shadow-2)] max-sm:flex max-sm:flex-col max-sm:gap-[8px]"
           >
             <DropdownMenuItem
-              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] max-sm:min-h-[44px]"
+              className="oa-touch-hit cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] [--oa-touch-inset-y:-4px]"
               onSelect={() => edit(role)}
             >
               Move
             </DropdownMenuItem>
             <DropdownMenuItem
               variant="destructive"
-              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] text-[var(--oa-danger)] focus:text-[var(--oa-danger)] max-sm:min-h-[44px]"
+              className="oa-touch-hit cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] text-[var(--oa-danger)] [--oa-touch-inset-y:-4px] focus:text-[var(--oa-danger)]"
               onSelect={() => {
                 setFreeError(null);
                 setFreeing(role);
