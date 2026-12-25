@@ -5,7 +5,7 @@ import { type GetArtifactResult, newId } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
-import { WINDOW_CHARS } from "../src/services/text-window.js";
+import { SLICE_TEXT_BYTES, WINDOW_CHARS } from "../src/services/text-window.js";
 import { login } from "./helpers.js";
 import { APP, callWorker, connect, E, textOf, tool } from "./mcp-helpers.js";
 
@@ -49,12 +49,11 @@ describe.each([
     await stranger?.close();
   });
 
-  /** Text over the inline limit has to arrive as an upload. */
-  const uploadBig = async () => {
-    const body = "x".repeat(1024 * 1024 + 1);
-    const up = (
-      await tool(client, "create_upload", { path: "a.txt", size: body.length })
-    ).structuredContent as {
+  /** Upload text over the inline or slice limit. */
+  const uploadText = async (path: string, body: string) => {
+    const size = new TextEncoder().encode(body).byteLength;
+    const up = (await tool(client, "create_upload", { path, size }))
+      .structuredContent as {
       uploadId: string;
       artifactId: string;
       url: string;
@@ -63,14 +62,14 @@ describe.each([
       new Request(up.url.replace(/^https?:\/\/[^/]+/, APP), {
         method: "PUT",
         body,
-        headers: { "content-length": String(body.length) },
+        headers: { "content-length": String(size) },
       }),
       installEnv,
     );
     expect(put.status).toBe(204);
     const { id } = await publish({
       id: up.artifactId,
-      files: { "a.txt": { uploadId: up.uploadId } },
+      files: { [path]: { uploadId: up.uploadId } },
     });
     return id;
   };
@@ -87,10 +86,17 @@ describe.each([
     expect(r.isError, textOf(r)).toBeFalsy();
     return r.structuredContent as GetArtifactResult;
   };
-  const refused = async (args: Record<string, unknown>, code: string) => {
+  const refused = async (
+    args: Record<string, unknown>,
+    code: string,
+    contains?: string,
+  ) => {
     const r = await tool(client, "get_artifact", args);
     expect(r.isError, JSON.stringify(args)).toBe(true);
-    expect(textOf(r)).toContain(`${code}: `);
+    const msg = textOf(r);
+    expect(msg).toContain(`${code}: `);
+    if (contains) expect(msg).toContain(contains);
+    return msg;
   };
 
   it("edits the bottom of a 44 KB page from a raw find, without a full read", async () => {
@@ -176,6 +182,52 @@ describe.each([
     expect(seen).toBe(560);
   });
 
+  it("searches and slices a 2.5 MB UTF-8 HTML design artifact in place (#5841)", async () => {
+    // 2.5 MB UTF-8 HTML with multibyte characters and a unique target near the end.
+    const chunk = `<section class="card"><span>Résumé café</span><p>${"style ".repeat(160)}</p></section>\n`;
+    const repeatCount = Math.floor(
+      (2.5 * 1024 * 1024) / new TextEncoder().encode(chunk).byteLength,
+    );
+    const tail =
+      '<footer data-marker="design-end">Final total: 42€</footer>\n</body>\n</html>\n';
+    const bigHtml = `<!doctype html>\n<html>\n<body>\n${chunk.repeat(repeatCount)}${tail}`;
+    expect(new TextEncoder().encode(bigHtml).byteLength).toBeGreaterThan(
+      2.4 * 1024 * 1024,
+    );
+    const id = await uploadText("index.html", bigHtml);
+
+    // Without slice args, >1 MB still returns downloadUrl and no inline content.
+    const full = await get({ id });
+    expect(full.content).toBeUndefined();
+    expect(full.downloadUrl).toBeTruthy();
+
+    // find locates the target near the end of the 2.5 MB HTML file.
+    const found = await get({ id, find: 'data-marker="design-end"' });
+    expect(found.matches).toBe(1);
+    const hit = found.search?.hits[0];
+    expect(hit?.content).toContain("Final total: 42€");
+    expect(hit?.startOffset).toBeGreaterThan(2 * 1024 * 1024);
+
+    // startLine + maxLines reads the exact line.
+    const slice = await get({ id, startLine: hit?.line, maxLines: 1 });
+    expect(slice.content).toBe(
+      '<footer data-marker="design-end">Final total: 42€</footer>\n',
+    );
+
+    // offset + cursor pagination works over 2.5 MB.
+    const byOffset = await get({ id, offset: hit?.startOffset });
+    expect(byOffset.content).toContain("Final total: 42€");
+    const head = await get({ id, startLine: 1, maxLines: 2 });
+    expect(head.nextCursor).toBeTruthy();
+    const cont = await get({ id, cursor: head.nextCursor, maxLines: 2 });
+    expect(cont.content).toContain("<body>");
+
+    // view: "text" with find also works on the 2.5 MB HTML file.
+    const prose = await get({ id, view: "text", find: "Final total: 42" });
+    expect(prose.matches).toBe(1);
+    expect(prose.content).not.toContain("<footer");
+  });
+
   it("refuses a slice of something with no text to slice", async () => {
     const { id } = await publish({
       entry: "index.html",
@@ -184,7 +236,7 @@ describe.each([
         "blob.bin": { base64: "AAECAw==" },
       },
     });
-    const big = await uploadBig();
+    const tooBig = await uploadText("a.txt", "x".repeat(SLICE_TEXT_BYTES + 1));
     for (const slice of [
       { find: "x" },
       { startLine: 1 },
@@ -193,15 +245,27 @@ describe.each([
       { cursor: "e30" },
     ]) {
       await refused({ id, includeContent: false, ...slice }, "bad_request");
-      await refused({ id, path: "blob.bin", ...slice }, "bad_request");
-      await refused({ id: big, ...slice }, "bad_request");
+      await refused(
+        { id, path: "blob.bin", ...slice },
+        "bad_request",
+        "downloadUrl",
+      );
+      const errMsg = await refused(
+        { id: tooBig, ...slice },
+        "bad_request",
+        "5 MB",
+      );
+      expect(errMsg).toContain("downloadUrl");
+      expect(errMsg).toContain(
+        "without find, startLine, maxLines, offset, or cursor",
+      );
       await refused(
         { id, version: 2, sinceVersion: 1, ...slice },
         "bad_request",
       );
     }
     // Without a slice, both still offer the file itself.
-    for (const args of [{ id, path: "blob.bin" }, { id: big }])
+    for (const args of [{ id, path: "blob.bin" }, { id: tooBig }])
       expect((await get(args)).downloadUrl).toBeTruthy();
     // Nor is an image, which only the Assistant reads whole.
     const image = await publish({

@@ -328,7 +328,8 @@
     "0134_library_search.sql": "additive-reviewed",
     "0135_capture_email.sql": "additive-reviewed",
     "0136_memory_distill_receipts.sql": "additive-reviewed",
-    "0137_knowledge_graph.sql": "additive-reviewed"
+    "0137_knowledge_graph.sql": "additive-reviewed",
+    "0138_drop_bus_send_keys.sql": "non-additive"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -2875,10 +2876,6 @@
       "tier": "internal"
     },
     "app.command_palette": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "app.stale_tab_reload": {
       "defaultEnabled": false,
       "tier": "internal"
     },

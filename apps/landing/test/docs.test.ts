@@ -1,293 +1,170 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { CONNECTOR_DOCS_URLS, CONNECTOR_REGISTRY } from "@oa/desktop-core";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { CONNECTOR_DOCS_URLS } from "@oa/desktop-core";
 import { describe, expect, it } from "vitest";
+import { CONNECTOR_SLUGS, DOCS_SITE, docsUrl } from "../src/lib/docs-urls";
 
-const site = "https://open-artifacts.com";
 const dist = new URL("../dist/", import.meta.url);
+const srcDocs = new URL("../src/content/docs/", import.meta.url);
+const redirectsPath = new URL("../public/_redirects", import.meta.url);
+
 const read = (file: string) => readFileSync(new URL(file, dist), "utf8");
 const index = read("llms.txt");
 const full = read("llms-full.txt");
-
-describe("Feature guides", () => {
-  const guides = [
-    "asks-and-comments",
-    "formats",
-    "memory",
-    "sharing",
-    "assistant",
-  ];
-
-  it("keeps T3 Code pairing consistent in the bus guide and agent docs", () => {
-    const md = read("docs/agent-bus.md");
-    const t3Section = (guide: string) =>
-      guide.split("## T3 Code\n")[1]?.split("\n## ")[0]?.trim();
-    const section = t3Section(md);
-    expect(section).toContain(
-      "**Settings → Sharing & access** and click **+ Create link**",
-    );
-    expect(section).toContain("Do not click **Use in another app (MCP)**");
-    expect(section).toContain("t3 auth pairing create");
-    expect(section).toContain("**Sign-in code**");
-    expect(section).toContain("**Full access**");
-    expect(section).toContain("**Auto**");
-    expect(section).toContain("**Read only**");
-    const repoGuide = readFileSync(
-      new URL("../../../docs/agent-bus.md", import.meta.url),
-      "utf8",
-    );
-    expect(t3Section(repoGuide)).toEqual(section);
-    expect(index).toContain(`${site}/docs/agent-bus.md#t3-code`);
-    expect(read("docs/agent-bus/index.html")).toContain('id="t3-code"');
-    expect(read("docs/connect-agents/index.html")).toContain(
-      "/docs/agent-bus/#t3-code",
-    );
-    expect(full).toContain(md);
+const redirects = readFileSync(redirectsPath, "utf8")
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .filter((line) => line && !line.startsWith("#"))
+  .map((line) => {
+    const [from, to, status] = line.split(/\s+/);
+    return { from, to, status };
   });
 
-  it.each(guides)("builds %s and its Markdown mirror", (slug) => {
-    const html = read(`docs/${slug}/index.html`);
-    const md = read(`docs/${slug}.md`);
-    expect(html).toContain(`href="/docs/${slug}/" aria-current="page"`);
-    expect(html).toContain(`href="/docs/${slug}.md"`);
-    expect(md).toMatch(/^# /);
-    expect(md).not.toContain("<!--");
-    expect(index).toContain(`](${site}/docs/${slug}.md)`);
-    expect(full).toContain(md);
+describe("Mintlify docs consolidation (#5747)", () => {
+  it("retires duplicate Astro docs pages from dist/", () => {
+    expect(existsSync(new URL("docs/", dist))).toBe(false);
+    expect(existsSync(new URL("llms.txt", dist))).toBe(true);
+    expect(existsSync(new URL("llms-full.txt", dist))).toBe(true);
   });
 
-  it("puts the guides between connection and reference docs in both indexes", () => {
-    const slugs = ["agent-bus", ...guides, "mcp-tools"];
-    const links = index.split("## Docs\n")[1] ?? "";
-    const offsets = slugs.map((slug) => links.indexOf(`/docs/${slug}.md)`));
-    expect(offsets).not.toContain(-1);
-    expect(offsets).toEqual([...offsets].sort((a, b) => a - b));
-    expect(full).toContain(
-      slugs.map((slug) => read(`docs/${slug}.md`)).join("\n---\n\n"),
-    );
-  });
-});
-
-describe("Manual agent connections (#4186)", () => {
-  const guide = read("docs/connect-agents.md");
-  const bus = read("docs/agent-bus.md");
-  it.each([
-    [
-      "kimi-work",
-      "Kimi Work",
-      "runtime/kimi-code/home/mcp.json",
-      "~/Library/Application Support/kimi-desktop/daimon-share/daimon/skills/<name>/SKILL.md",
-      { url: "https://artifacts.example.com/mcp", auth: "oauth" },
-    ],
-    [
-      "kimi-code",
-      "Kimi Code",
-      "~/.kimi-code/mcp.json",
-      "~/.kimi-code/skills/<name>/SKILL.md",
-      { url: "https://artifacts.example.com/mcp" },
-    ],
-    [
-      "gemini-cli",
-      "Gemini CLI",
-      "~/.gemini/settings.json",
-      "~/.gemini/skills/<name>/SKILL.md",
-      { httpUrl: "https://artifacts.example.com/mcp" },
-    ],
-  ] as const)(
-    "builds %s with workspace and local bus verification",
-    (slug, name, config, skill, server) => {
-      const path = `docs/connectors/${slug}`;
-      const md = read(`${path}.md`);
-      expect(read(`${path}/index.html`)).toContain(`<h1>${name}</h1>`);
-      for (const source of [guide, bus, index])
-        expect(source).toContain(`${site}/${path}.md`);
-      expect(full).toContain(md);
-      expect(md).toContain(config);
-      expect(md).toContain(skill);
-      expect(
-        JSON.parse(md.split("```json\n")[1]?.split("\n```")[0] ?? ""),
-      ).toEqual({ mcpServers: { "open-artifacts": server } });
-      for (const term of [
-        "oa_bus",
-        "oa-bus skill --check",
-        "self",
-        "follow",
-        "idle",
-        "A follow skips your own comments",
-        "list_comments",
-      ])
-        expect(md).toContain(term);
-    },
-  );
-
-  it("explains Orca host, worktree and pod boundaries and manual editor setup", () => {
-    for (const term of [
-      "orca.dev/docs/model/worktrees",
-      "itsorca.dev",
-      "orca-desktop.com",
-      "oa-bus status --instances",
-      "oa-bus use",
-      "primary checkout",
-      "registry",
-      "second clone",
-      "container pods",
-    ])
-      expect(bus).toContain(term);
-    for (const name of [
-      "Windsurf",
-      "Cursor",
-      "Cline",
-      "Roo Code",
-      "Goose",
-      "Amp",
-      "Zed",
-    ])
-      expect(guide).toContain(`[${name}]`);
-  });
-});
-
-describe("Desktop docs links", () => {
-  const guide = read("docs/connect-agents.md");
-  it.each(Object.entries(CONNECTOR_DOCS_URLS))(
-    "builds the URL Desktop opens for %s and its Markdown mirror",
-    (id, url) => {
-      const { pathname, origin } = new URL(url);
-      expect(origin).toBe(site);
-      expect(pathname).toBe(`/docs/connectors/${id}`);
-      const html = read(`.${pathname}/index.html`);
-      const md = read(`.${pathname}.md`);
-      const app = CONNECTOR_REGISTRY.find((item) => item.id === id);
-      expect(html).toContain(`<h1>${app?.displayName}</h1>`);
-      expect(html).toContain(`href="${pathname}/" aria-current="page"`);
-      expect(html).toContain(`href="${pathname}.md"`);
-      expect(md).toContain("## Manual setup");
-      expect(md).toContain("## Verify publishing and comments");
-      const lead = md.split("\n## ")[0];
-      expect(lead).toContain(
-        app?.supportsOneClick ? "Open Artifacts Desktop" : "/mcp",
-      );
-      expect(guide).toContain(`](${url}.md)`);
-      expect(index).toContain(`](${url}.md)`);
-      expect(full).toContain(md);
-    },
-  );
-
-  it("starts with Desktop and Hosted before self-hosting in both indexes", () => {
-    const html = read("docs/get-started/index.html");
-    const nav = html.match(/<nav class="docs-nav".*?<\/nav>/s)?.[0] ?? "";
-    const links = [...nav.matchAll(/href="\/docs\/([^"]+)\/"/g)].map(
-      (m) => m[1],
-    );
-    expect(links.slice(0, 3)).toEqual(["get-started", "desktop", "hosted"]);
-    expect(links.indexOf("setup")).toBeGreaterThan(links.indexOf("hosted"));
-    expect(index.split("## Docs\n")[1]?.trimStart()).toMatch(
-      /^- \[Get started\]\(https:\/\/open-artifacts\.com\/docs\/get-started\.md\)/,
-    );
-    expect(full).toContain(read("docs/get-started.md"));
-    expect(full).toContain(read("docs/desktop.md"));
-    expect(full).not.toMatch(/invite-only|waitlist|private beta/i);
-  });
-
-  it.each(["connect-agents", "claude-and-chatgpt"])(
-    "puts Desktop before manual page and Memory connections in %s",
-    (id) => {
-      const md = read(`docs/${id}.md`);
-      expect(md.split("\n## ")[0]).toContain("`oa-bus` machine proxy");
-      expect(md).toContain("https://artifacts.example.com/mcp");
-      expect(md).toContain("https://artifacts.example.com/memory/mcp");
-    },
-  );
-
-  it("keeps local docs links, fragments and Markdown links usable", () => {
-    const files = readdirSync(new URL("docs/", dist), {
+  it("redirects every retired /docs route with 301 to docs.open-artifacts.com", () => {
+    const byFrom = new Map(redirects.map((r) => [r.from, r]));
+    const sourceSlugs = readdirSync(srcDocs, {
       recursive: true,
       encoding: "utf8",
-    });
-    for (const file of files.filter((name) => name.endsWith(".html"))) {
-      const html = read(`docs/${file}`);
-      for (const [, href] of html.matchAll(/<a [^>]*href="([^"]+)"/g)) {
-        const url = new URL(href, `${site}/docs/${file}`);
-        if (url.origin !== site) continue;
-        const path = url.pathname.endsWith("/")
-          ? `${url.pathname}index.html`
-          : url.pathname;
-        const target = read(`.${path}`);
-        if (url.hash)
-          expect(target, `${file}: ${href}`).toContain(
-            `id="${url.hash.slice(1)}"`,
-          );
-      }
+    })
+      .filter((name) => name.endsWith(".md"))
+      .map((name) => name.replaceAll("\\", "/").replace(/\.md$/, ""))
+      .sort();
+
+    expect(sourceSlugs.length).toBeGreaterThan(25);
+    for (const r of redirects) {
+      expect(r.status, r.from).toBe("301");
+      expect(r.to, r.from).toMatch(/^https:\/\/docs\.open-artifacts\.com\//);
     }
+
+    for (const [from, to] of [
+      ["/docs", docsUrl("get-started")],
+      ["/docs/", docsUrl("get-started")],
+      ["/docs/connectors", docsUrl("connect-agents")],
+      ["/docs/connectors/", docsUrl("connect-agents")],
+      ["/docs/bus-installs", docsUrl("bus-installs")],
+      ["/docs/bus-installs/", docsUrl("bus-installs")],
+      ["/docs/*", docsUrl("get-started")],
+    ]) {
+      expect(byFrom.get(from)?.to, from).toBe(to);
+      expect(byFrom.get(from)?.status, from).toBe("301");
+    }
+
+    for (const slug of sourceSlugs) {
+      const htmlTarget = docsUrl(slug);
+      const mdTarget = docsUrl(slug, { md: true });
+      expect(byFrom.get(`/docs/${slug}`)?.to, `/docs/${slug}`).toBe(htmlTarget);
+      expect(byFrom.get(`/docs/${slug}/`)?.to, `/docs/${slug}/`).toBe(
+        htmlTarget,
+      );
+      expect(byFrom.get(`/docs/${slug}.md`)?.to, `/docs/${slug}.md`).toBe(
+        mdTarget,
+      );
+    }
+
+    for (const id of CONNECTOR_SLUGS) {
+      expect(byFrom.get(`/docs/connectors/${id}/`)?.to, id).toBe(
+        docsUrl(`connectors/${id}`),
+      );
+    }
+
+    for (const [id, hash] of [
+      ["claude-web", "#claude-web"],
+      ["chatgpt", "#chatgpt"],
+      ["kimi-code", "#kimi-code"],
+      ["kimi-work", "#kimi-work"],
+      ["gemini", "#gemini"],
+      ["gemini-cli", "#gemini-cli"],
+      ["claude-desktop", "#claude-desktop"],
+      ["vscode", "#vs-code"],
+      ["antigravity", "#antigravity"],
+      ["windsurf", "#windsurf"],
+    ] as const) {
+      expect(byFrom.get(`/docs/connectors/${id}`)?.to, id).toBe(
+        `${DOCS_SITE}/getting-started/connect-your-agents${hash}`,
+      );
+    }
+
+    // Catch-all must stay last so explicit redirects always match first.
+    expect(redirects.at(-1)?.from).toBe("/docs/*");
+  });
+
+  it("keeps no internal /docs/ hrefs in any built HTML page", () => {
+    const htmlFiles = readdirSync(dist, {
+      recursive: true,
+      encoding: "utf8",
+    }).filter((name) => name.endsWith(".html"));
+    expect(htmlFiles.length).toBeGreaterThan(0);
+    for (const file of htmlFiles) {
+      const html = read(file);
+      expect(html, file).not.toMatch(/href="\/docs(?:\/|")/);
+      expect(html, file).not.toContain("https://open-artifacts.com/docs");
+    }
+  });
+
+  it("points llms.txt and llms-full.txt doc links to docs.open-artifacts.com", () => {
+    expect(index).not.toContain("](/docs/");
+    expect(index).not.toContain("https://open-artifacts.com/docs/");
     expect(full).not.toContain("](/docs/");
-  });
-});
-
-describe("Landing and docs refresh (#1457)", () => {
-  const html = (slug: string) => read(`docs/${slug}/index.html`);
-
-  it.each([
-    [
-      "assistant",
-      [
-        "Ask a question, draft a page or connect a personal tool.",
-        "## Start in the Library",
-        "If you see **Open Assistant**",
-        "check **Who is notified** before posting",
-        "A workspace limit can pause requests even with a positive balance.",
-        "**Approve once** applies only to the displayed request.",
-        "## Connect personal tools (Connectors)",
-      ],
-    ],
-    [
-      "connectors/kimi-code",
-      [
-        "[Connect your workspace](#manual-setup) to publish pages. [Add the bus](#add-the-bus-and-skill) if you also want comment notices. An idle terminal waits for your next prompt.",
-      ],
-    ],
-    [
-      "desktop",
-      [
-        "Using the `kimi` command? [Set up Kimi Code manually](https://open-artifacts.com/docs/connectors/kimi-code.md). The [Kimi Work desktop app](https://open-artifacts.com/docs/connectors/kimi-work.md) has separate settings.",
-      ],
-    ],
-    [
-      "formats",
-      [
-        "## Edit a slide",
-        "switch to **Editing**. Select a thumbnail",
-        "**Discard** drops the failed change.",
-      ],
-    ],
-    [
-      "get-started",
-      [
-        "Already have a workspace? [Connect Kimi Code in your terminal](https://open-artifacts.com/docs/connectors/kimi-code.md) and continue at step 4, or [start in the Library](https://open-artifacts.com/docs/assistant.md#start-in-the-library) if your workspace offers Assistant.",
-      ],
-    ],
-    [
-      "mcp-tools",
-      [
-        "Choose **Approve with passkey** or **Decline**. Enter connector secrets only in the browser handoff.",
-      ],
-    ],
-    [
-      "setup",
-      [
-        "# Self-host Open Artifacts",
-        "Set up a workspace on your own account and domain.",
-      ],
-    ],
-  ])("publishes the approved %s copy", (slug, lines) => {
-    const md = read(`docs/${slug}.md`);
-    for (const line of lines) expect(md).toContain(line);
-    expect(full).toContain(md);
+    expect(full).not.toContain("https://open-artifacts.com/docs/");
+    expect(index).toContain(docsUrl("get-started", { md: true }));
+    expect(index).toContain(docsUrl("connect-agents", { md: true }));
+    expect(index).toContain(docsUrl("agent-bus", { md: true }));
+    expect(index).toContain(docsUrl("move-from-claude", { md: true }));
+    expect(index).toContain(docsUrl("mcp-tools", { md: true }));
+    expect(index).toContain(docsUrl("setup", { md: true }));
+    expect(index).toContain(docsUrl("security", { md: true }));
   });
 
-  it.each([
-    ["formats", "edit-a-slide"],
-    ["assistant", "start-in-the-library"],
-    ["connectors/kimi-code", "manual-setup"],
-    ["connectors/kimi-code", "add-the-bus-and-skill"],
-  ])("keeps the anchor %s#%s", (slug, anchor) => {
-    expect(html(slug)).toContain(`id="${anchor}"`);
+  it("points Desktop connector docs URLs to docs.open-artifacts.com", () => {
+    const expectedAnchors: Record<string, string> = {
+      "claude-desktop": "#claude-desktop",
+      vscode: "#vs-code",
+      antigravity: "#antigravity",
+      windsurf: "#windsurf",
+      chatgpt: "#chatgpt",
+      gemini: "#gemini",
+    };
+    for (const [id, url] of Object.entries(CONNECTOR_DOCS_URLS)) {
+      expect(url, id).toBe(
+        `${DOCS_SITE}/getting-started/connect-your-agents${expectedAnchors[id] ?? ""}`,
+      );
+    }
+  });
+
+  it("strips obsolete Astro #fragment suffixes from .md links in llms output", () => {
+    expect(index).not.toMatch(/\.md#/);
+    expect(full).not.toMatch(/\.md#/);
+  });
+
+  it("keeps llms-full.txt content complete with source docs", () => {
+    const guideHeadings = [
+      "# Get started",
+      "# Open Artifacts Desktop",
+      "# Hosted Open Artifacts",
+      "# Connect agents",
+      "# Connect your agents to each other",
+      "# Asks and comments",
+      "# Formats",
+      "# Memory",
+      "# Sharing",
+      "# Built-in assistant and connectors",
+      "# MCP tools",
+      "# Runtime API",
+      "# Security model",
+      "# Self-host Open Artifacts",
+    ];
+    let prev = -1;
+    for (const h of guideHeadings) {
+      const pos = full.indexOf(h);
+      expect(pos, h).toBeGreaterThan(prev);
+      prev = pos;
+    }
+    expect(full).not.toMatch(/invite-only|waitlist|private beta/i);
   });
 });

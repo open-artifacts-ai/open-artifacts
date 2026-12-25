@@ -6,19 +6,16 @@ const dist = (p: string) =>
   readFileSync(fileURLToPath(new URL(`../dist/${p}`, import.meta.url)), "utf8");
 
 describe("hosted docs", () => {
-  it.each(["docs/hosted/index.html", "docs/hosted.md", "llms-full.txt"])(
-    "describes immediate signup and Solo pricing in %s",
-    (path) => {
-      const doc = dist(path);
-      expect(doc).toContain(
-        "Sign up with Google to get an instance at your own address right away.",
-      );
-      expect(doc).toContain(
-        "Solo starts with a 30-day free trial, no card needed. After that, it costs $5/month or $50/year.",
-      );
-      expect(doc).not.toMatch(/invite-only|waitlist/i);
-    },
-  );
+  it("describes immediate signup and Solo pricing in llms-full.txt", () => {
+    const doc = dist("llms-full.txt");
+    expect(doc).toContain(
+      "Sign up with Google to get an instance at your own address right away.",
+    );
+    expect(doc).toContain(
+      "Solo starts with a 30-day free trial, no card needed. After that, it costs $5/month or $50/year.",
+    );
+    expect(doc).not.toMatch(/invite-only|waitlist/i);
+  });
 
   it("keeps the cancellation instructions in the copy for agents", () => {
     const full = dist("llms-full.txt");

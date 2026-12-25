@@ -15,6 +15,25 @@ export interface TrayFolderEntry {
   readonly paused: boolean;
 }
 
+export interface TrayInstanceStatus {
+  readonly instanceId: string;
+  readonly origin: string;
+  readonly host: string;
+  readonly label: string;
+  readonly connectionStatus: "connected" | "paused" | "needs_signin";
+  readonly helperStatus:
+    | "connected"
+    | "starting"
+    | "paused"
+    | "offline"
+    | "error";
+  readonly folderCount: number;
+  readonly syncedFolderCount: number;
+  readonly pausedFolderCount: number;
+  readonly pendingChangesCount: number;
+  readonly isActive: boolean;
+}
+
 export interface TrayMenuState {
   readonly signedIn?: boolean;
   readonly localSyncEnabled?: boolean;
@@ -28,6 +47,8 @@ export interface TrayMenuState {
   readonly pendingDecisions: number;
   readonly paused: boolean;
   readonly folders: readonly TrayFolderEntry[];
+  /** Optional per-host helper and folder status entries for multi-instance mode (#4283). */
+  readonly instances?: readonly TrayInstanceStatus[];
 }
 
 export interface TrayMenuItem {
@@ -111,8 +132,43 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
       enabled: true,
     },
     { id: "agents", type: "normal", label: "Agents", enabled: true },
-    { id: "sep-sync", type: "separator" },
   );
+
+  const hasInstances = Boolean(state.instances && state.instances.length > 0);
+  if (hasInstances && state.instances) {
+    items.push({ id: "sep-instances", type: "separator" });
+    for (const inst of state.instances) {
+      if (!SAFE_FOLDER_ID_RE.test(inst.instanceId)) {
+        throw new Error(`Invalid tray instanceId: ${inst.instanceId}`);
+      }
+      const syncSummary =
+        inst.connectionStatus !== "connected"
+          ? "Sync paused"
+          : `${inst.folderCount} ${inst.folderCount === 1 ? "synced folder" : "synced folders"}`;
+      const helperSummary =
+        inst.helperStatus === "connected"
+          ? "Helper connected"
+          : inst.helperStatus === "starting"
+            ? "Helper starting"
+            : inst.helperStatus === "paused"
+              ? "Helper paused"
+              : inst.helperStatus === "error"
+                ? "Helper error"
+                : "Helper offline";
+      items.push({
+        id: `instance:${inst.instanceId}`,
+        type: "normal",
+        label: inst.host.slice(0, 128),
+        sublabel: `${helperSummary} · ${syncSummary}`,
+        enabled: true,
+      });
+    }
+    if (state.localSyncEnabled !== false && state.folders.length > 0) {
+      items.push({ id: "sep-sync", type: "separator" });
+    }
+  } else {
+    items.push({ id: "sep-sync", type: "separator" });
+  }
 
   for (const folder of state.localSyncEnabled === false ? [] : state.folders) {
     if (!SAFE_FOLDER_ID_RE.test(folder.folderId)) {

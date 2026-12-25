@@ -86,6 +86,21 @@ describe("agents.consolidated_view: false (default production)", () => {
   });
 });
 
+async function openRoleMenu(row: HTMLElement, roleName: string) {
+  const trigger = within(row).getByRole("button", {
+    name: `Manage ${roleName}`,
+  });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  return screen.findByRole("menu");
+}
+
+function roleItems() {
+  const table = document.querySelector(".agents-table .table.roles");
+  if (!table) throw new Error("Missing consolidated roles table");
+  return [...table.querySelectorAll<HTMLElement>(".item")];
+}
+
 describe("agents.consolidated_view: true (consolidated Agents view)", () => {
   it("removes Settings > Agents from Settings nav while keeping Connections and Machines", async () => {
     withBus(true);
@@ -178,7 +193,7 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     expect(links[0]?.getAttribute("href")).toContain("/agents/projects?ns=");
   });
 
-  it("Roles tab renders live/away/vacant statuses, Move/Assign/Free/+ Add role, and warns when moving onto a session holding another role", async () => {
+  it("Roles tab renders one consolidated table with app marks, Held by, live/away/vacant statuses, ⋯ Move/Free menu, Assign, single Add role, and warns when moving onto a session holding another role", async () => {
     withBus(true);
     const liveAgents = A.filter(
       (a) => a.state === "live" && a.namespace === OA,
@@ -274,10 +289,10 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
             namespace: body.namespace,
             name: body.name,
             agentId: body.agentId,
-            holderName: holder2.name,
+            holderName: body.agentId === null ? null : holder2.name,
             vacant: body.agentId === null,
-            lastHolderName: null,
-            freedAt: null,
+            lastHolderName: body.agentId === null ? holder2.name : null,
+            freedAt: body.agentId === null ? "2026-12-05T08:00:00.000Z" : null,
             setAt: "2026-12-05T08:00:00.000Z",
           },
         });
@@ -286,73 +301,75 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", {
-      name: "Roles in open-artifacts",
+    await waitFor(() => {
+      expect(roleItems()).toHaveLength(5);
     });
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(4);
-    expect(list).not.toHaveTextContent("open-artifacts");
-    const other = screen.getByRole("list", {
-      name: "Roles in another-project",
-    });
-    expect(within(other).getAllByRole("listitem")).toHaveLength(1);
-    expect(other).toHaveTextContent("Research");
+    // No duplicate table or duplicate summary, and Requests is hidden when empty
+    expect(screen.queryByText("Manage roles and requests")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Requests" })).toBeNull();
+    // Single Add role button in toolbar
+    expect(screen.getAllByRole("button", { name: /Add role/i })).toHaveLength(
+      1,
+    );
+
+    const rows = roleItems();
+    expect(rows[1]?.textContent).toContain("Research");
+    expect(rows[1]?.textContent).toContain("another-project");
 
     // Status dots: live, away, vacant
-    expect(list.querySelectorAll('[data-role-status="live"]').length).toBe(2);
-    expect(list.querySelectorAll('[data-role-status="away"]').length).toBe(1);
-    expect(list.querySelectorAll('[data-role-status="vacant"]').length).toBe(1);
+    const table = document.querySelector(".agents-table .table.roles")!;
+    expect(table.querySelectorAll('[data-role-status="live"]').length).toBe(2);
+    expect(table.querySelectorAll('[data-role-status="away"]').length).toBe(1);
+    expect(table.querySelectorAll('[data-role-status="vacant"]').length).toBe(
+      2,
+    );
 
-    // Held role has Move & Free; Away role (vacant: true + awayHolder: true)
-    // shows holder, away age, Move & Free (NOT Vacant / Assign); Vacant role has Assign.
+    // Held role shows app mark + Held by <session> and ⋯ menu with Move & Free
     const managerRow = rows[0] as HTMLElement;
-    expect(
-      within(managerRow).getByRole("button", { name: "Move" }),
-    ).toBeTruthy();
-    expect(
-      within(managerRow).getByRole("button", { name: "Free" }),
-    ).toBeTruthy();
-
-    expect(within(managerRow).getByText("OA Manager L")).toBeTruthy();
+    expect(within(managerRow).getByText("Held by OA Manager L")).toBeTruthy();
     expect(within(managerRow).getAllByText("Manager")).toHaveLength(1);
     expect(
       within(managerRow).getByRole("img", { name: holder1.product }),
     ).toBeTruthy();
-    const productRow = rows[2] as HTMLElement;
+    expect(within(managerRow).getByText("open-artifacts")).toBeTruthy();
+    expect(
+      within(managerRow).getByRole("button", { name: "Manage Manager" }),
+    ).toBeTruthy();
+
+    // Away role (vacant: true + awayHolder: true) shows holder, away age, ⋯ menu (NOT Vacant / Assign)
+    const productRow = rows[3] as HTMLElement;
     expect(
       productRow.querySelector('[data-role-status="away"]'),
     ).not.toBeNull();
     expect(productRow.textContent).toContain(
-      awayAgent.sessionName ?? awayAgent.name,
+      `Held by ${awayAgent.sessionName ?? awayAgent.name}`,
     );
     expect(productRow.textContent).toMatch(/away 2\s*h/i);
     expect(productRow.textContent).not.toContain("Vacant");
     expect(
-      within(productRow).getByRole("button", { name: "Move" }),
-    ).toBeTruthy();
-    expect(
-      within(productRow).getByRole("button", { name: "Free" }),
+      within(productRow).getByRole("button", { name: "Manage Product" }),
     ).toBeTruthy();
     expect(
       within(productRow).queryByRole("button", { name: "Assign" }),
     ).toBeNull();
 
-    const designRow = rows[3] as HTMLElement;
+    // Vacant role shows No holder, Waiting for a session · last held by ..., Unassigned, and Assign
+    const designRow = rows[4] as HTMLElement;
     expect(
       within(designRow).getByRole("button", { name: "Assign" }),
     ).toBeTruthy();
     expect(
-      within(designRow).queryByRole("button", { name: "Free" }),
+      within(designRow).queryByRole("button", { name: "Manage Design" }),
     ).toBeNull();
+    expect(within(designRow).getByText("No holder")).toBeTruthy();
+    expect(within(designRow).getByText("Unassigned")).toBeTruthy();
     expect(
       within(designRow).getByText(/last held by OA Design W/i),
     ).toBeTruthy();
 
-    // + Add role button present
-    expect(screen.getByRole("button", { name: "+ Add role" })).toBeTruthy();
-
-    // Open Move on Manager and select holder2 (who already holds Reviewer)
-    fireEvent.click(within(managerRow).getByRole("button", { name: "Move" }));
+    // Open ⋯ -> Move on Manager and select holder2 (who already holds Reviewer)
+    const moveMenu = await openRoleMenu(managerRow, "Manager");
+    fireEvent.click(within(moveMenu).getByRole("menuitem", { name: "Move" }));
     const dialog = await screen.findByRole("dialog", { name: "Move Manager" });
     const selectBtn = within(dialog).getByRole("combobox", { name: "Held by" });
     fireEvent.click(selectBtn);
@@ -378,8 +395,10 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
       });
     });
 
-    // Freeing Manager confirms and sends agentId: null
-    fireEvent.click(within(managerRow).getByRole("button", { name: "Free" }));
+    // Freeing Manager via ⋯ -> Free confirms and sends agentId: null
+    const updatedManagerRow = roleItems()[0] as HTMLElement;
+    const freeMenu = await openRoleMenu(updatedManagerRow, "Manager");
+    fireEvent.click(within(freeMenu).getByRole("menuitem", { name: "Free" }));
     const freeDialog = await screen.findByRole("alertdialog", {
       name: "Free Manager?",
     });
@@ -391,6 +410,316 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
         agentId: null,
       });
     });
+  });
+
+  it("shows conditional Requests section only when pending proposals exist and supports optimistic Yes/No with rollback", async () => {
+    withBus(true);
+    const liveAgents = A.filter(
+      (a) => a.state === "live" && a.namespace === OA,
+    ) as BusAgent[];
+    const [first, second] = liveAgents as [BusAgent, BusAgent];
+    const role: BusRole = {
+      id: "BrReqRole0000001",
+      namespace: OA,
+      name: "Manager",
+      agentId: first.id,
+      holderName: first.name,
+      sessionName: "Release lead",
+      vacant: false,
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-14T07:00:00.000Z",
+    };
+    const proposal: BusRoleProposal = {
+      id: "BpReq00000000001",
+      action: "repoint",
+      namespace: OA,
+      name: "Manager",
+      roleId: role.id,
+      agentId: second.id,
+      agentName: "Release backup",
+      priorAgentId: first.id,
+      priorHolderName: "Release lead",
+      targetMachine: "Workstation",
+      freedRole: null,
+      status: "pending",
+      reason: null,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + 42 * 60_000).toISOString(),
+      decidedAt: null,
+    };
+    let resolvePost!: (res: Response) => void;
+    const postPromise = new Promise<Response>((r) => {
+      resolvePost = r;
+    });
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [first, second] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [role], proposals: [proposal] }),
+      ),
+      http.post(`*${R.busRoleProposal(proposal.id)}`, () => postPromise),
+    );
+
+    mount("/agents/roles");
+
+    const reqs = await screen.findByRole("region", { name: "Requests" });
+    expect(within(reqs).getByText("1")).toBeTruthy();
+    expect(within(reqs).getByText(/Workstation · Expires in/)).toBeTruthy();
+    const yesBtn = within(reqs).getByRole("button", {
+      name: "Yes, hand it over",
+    });
+
+    // Clicking Yes optimistically hides the Requests section while POST is in flight
+    fireEvent.click(yesBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Requests" })).toBeNull();
+    });
+
+    // Server refusal rolls back the Requests section and surfaces the alert
+    resolvePost(
+      HttpResponse.json(
+        {
+          error: {
+            code: "conflict",
+            message: "Role changed",
+            details: { reason: "changed" },
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    const rolledBack = await screen.findByRole("region", { name: "Requests" });
+    expect(await within(rolledBack).findByRole("alert")).toHaveTextContent(
+      /changed since this was asked/i,
+    );
+  });
+
+  it("strips stale holder metadata on Free/replace, keeps Filter hint accurate, cleans up canonicalized optimistic rows, and scopes rollback to roles", async () => {
+    withBus(true);
+    const liveAgents = A.filter(
+      (a) => a.state === "live" && a.namespace === OA,
+    ) as BusAgent[];
+    const [first, second] = liveAgents as [BusAgent, BusAgent];
+    const oldHolder: BusAgent = {
+      ...first,
+      name: "old-session",
+      sessionName: "Old Session",
+      kind: "codex",
+      product: "Codex",
+      machineLabel: "Studio",
+      linked: true,
+    };
+    const bareTarget: BusAgent = {
+      ...second,
+      id: "BaBareTarget0001",
+      name: "bare-session",
+      sessionName: undefined,
+      kind: "custom",
+      product: undefined,
+      machineLabel: "Workstation",
+      linked: false,
+    };
+    const role: BusRole = {
+      id: "BrStrip000000001",
+      namespace: OA,
+      name: "Design",
+      agentId: oldHolder.id,
+      holderName: oldHolder.name,
+      sessionName: oldHolder.sessionName,
+      machineLabel: "Studio",
+      kind: "codex",
+      product: "Codex",
+      holderLinked: true,
+      privateSessionName: true,
+      vacant: false,
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-10T07:00:00.000Z",
+    };
+    const proposal: BusRoleProposal = {
+      id: "BpKeepGone000001",
+      action: "repoint",
+      namespace: OA,
+      name: "Design",
+      roleId: role.id,
+      agentId: bareTarget.id,
+      agentName: bareTarget.name,
+      priorAgentId: oldHolder.id,
+      priorHolderName: oldHolder.name,
+      freedRole: null,
+      status: "pending",
+      reason: null,
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      decidedAt: null,
+    };
+
+    let releaseFree!: (res: Response) => void;
+    const freeGate = new Promise<Response>((r) => {
+      releaseFree = r;
+    });
+    let currentRoles: BusRole[] = [role];
+    let currentProposals: BusRoleProposal[] = [proposal];
+
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [oldHolder, bareTarget] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          live: true,
+          roles: currentRoles,
+          proposals: currentProposals,
+        }),
+      ),
+      http.post(`*${R.busRoleProposal(proposal.id)}`, () => {
+        currentProposals = [];
+        return HttpResponse.json({
+          proposal: { ...proposal, status: "refused", reason: "rejected" },
+          role: null,
+        });
+      }),
+      http.put(`*${R.busRoles}`, async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        if (body.agentId === null) return freeGate;
+        // Canonicalized name returned by server when adding a new role
+        const created: BusRole = {
+          id: "BrCanon000000001",
+          namespace: OA,
+          name: "ops-lead",
+          agentId: String(body.agentId),
+          holderName: bareTarget.name,
+          machineLabel: bareTarget.machineLabel,
+          kind: bareTarget.kind,
+          vacant: false,
+          lastHolderName: null,
+          freedAt: null,
+          setAt: "2026-12-12T07:00:00.000Z",
+        };
+        currentRoles = [role, created];
+        return HttpResponse.json({ role: created });
+      }),
+    );
+
+    mount("/agents/roles");
+    await waitFor(() => expect(roleItems()).toHaveLength(1));
+
+    // MINOR #4: Filter popover hint uses status:vacant on Roles tab
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    expect(screen.getByText("status:vacant")).toBeTruthy();
+    expect(screen.queryByText("status:queued")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close filters" }));
+
+    // Trigger Free (stays pending until releaseFree)
+    const menu = await openRoleMenu(roleItems()[0] as HTMLElement, "Design");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Free" }));
+    const freeDialog = await screen.findByRole("alertdialog", {
+      name: "Free Design?",
+    });
+    fireEvent.click(within(freeDialog).getByRole("button", { name: "Free" }));
+
+    // While Free is in flight, row is optimistically vacant and carries no stale app/machine text
+    await waitFor(() => {
+      const item = roleItems()[0] as HTMLElement;
+      expect(item.querySelector('[data-role-status="vacant"]')).not.toBeNull();
+      expect(item.textContent).not.toContain("Studio");
+      expect(item.textContent).not.toContain("Codex");
+    });
+
+    // Concurrently reject the pending Request card so proposals becomes empty
+    const reqs = await screen.findByRole("region", {
+      name: "Requests",
+      hidden: true,
+    });
+    fireEvent.click(
+      within(reqs).getByRole("button", { name: "No", hidden: true }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Requests", hidden: true }),
+      ).toBeNull();
+    });
+
+    // Now refuse the Free PUT: roles rolls back to Design Live, but answered Request stays gone
+    releaseFree(
+      HttpResponse.json(
+        {
+          error: {
+            code: "conflict",
+            message: "No bus",
+            details: { reason: "no_bus" },
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        roleItems()[0]?.querySelector('[data-role-status="live"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      screen.queryByRole("region", { name: "Requests", hidden: true }),
+    ).toBeNull();
+    fireEvent.click(within(freeDialog).getByRole("button", { name: "Cancel" }));
+
+    // Adding a role whose name the server canonicalizes cleans up the optimistic row (no phantom duplicate)
+    fireEvent.click(screen.getByRole("button", { name: "Add role" }));
+    const addDialog = await screen.findByRole("dialog", { name: "Add a role" });
+    fireEvent.change(within(addDialog).getByLabelText("Name"), {
+      target: { value: "Ops Lead" },
+    });
+    fireEvent.click(
+      within(addDialog).getByRole("combobox", { name: "Namespace" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: "open-artifacts" }),
+    );
+    fireEvent.click(
+      within(addDialog).getByRole("combobox", { name: "Held by" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: /bare-session/ }),
+    );
+    fireEvent.click(
+      within(addDialog).getByRole("button", { name: "Add role" }),
+    );
+    await waitFor(() => {
+      const names = roleItems().map(
+        (el) => el.querySelector(".name")?.textContent,
+      );
+      expect(names).toEqual(["Design", "ops-lead"]);
+    });
+  });
+
+  it("ignores stale app: and machine: filters on vacant roles with leftover metadata", async () => {
+    withBus(true);
+    const staleVacant: BusRole = {
+      id: "BrStaleVac000001",
+      namespace: OA,
+      name: "Ghost",
+      agentId: null,
+      holderName: null,
+      machineLabel: "OldHost",
+      kind: "codex",
+      product: "Codex",
+      vacant: true,
+      lastHolderName: null,
+      freedAt: "2026-12-01T00:00:00.000Z",
+      setAt: "2026-12-01T00:00:00.000Z",
+    };
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [staleVacant], proposals: [] }),
+      ),
+    );
+    mount("/agents/roles?q=app:Codex");
+    expect(await screen.findByText("No matches")).toBeTruthy();
   });
 
   it("renders the Cleared roles banner and wires Restore and Dismiss to /api/v1/bus/roles/cleared*", async () => {
@@ -589,9 +918,10 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     const restoreAlert = await within(banner).findByRole("alert");
     expect(restoreAlert.textContent).toContain("That name is taken");
 
-    // Free failure keeps dialog open and surfaces inline error alert
-    const list = screen.getByRole("list", { name: "Roles in open-artifacts" });
-    fireEvent.click(within(list).getByRole("button", { name: "Free" }));
+    // Free failure keeps dialog open, rolls back row, and surfaces inline error alert
+    const managerRow = roleItems()[0] as HTMLElement;
+    const freeMenu = await openRoleMenu(managerRow, "Manager");
+    fireEvent.click(within(freeMenu).getByRole("menuitem", { name: "Free" }));
     const freeDialog = await screen.findByRole("alertdialog", {
       name: "Free Manager?",
     });
@@ -602,6 +932,10 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     expect(
       screen.getByRole("alertdialog", { name: "Free Manager?" }),
     ).toBeTruthy();
+    // Optimistic free rolled back on refusal
+    expect(
+      roleItems()[0]?.querySelector('[data-role-status="live"]'),
+    ).not.toBeNull();
   });
 
   it("Dismiss all acknowledges the cleared-roles banner", async () => {
@@ -895,10 +1229,11 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", {
-      name: "Roles in open-artifacts",
+    const row = await waitFor(() => {
+      const items = roleItems();
+      expect(items).toHaveLength(1);
+      return items[0] as HTMLElement;
     });
-    const row = within(list).getByRole("listitem");
     // While /api/v1/bus/agents is pending, must NOT claim Live
     expect(row.querySelector('[data-role-status="live"]')).toBeNull();
     expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
@@ -913,9 +1248,13 @@ describe("@ mention picker ordering (#3933)", () => {
     );
 
     await waitFor(() => {
-      expect(row.querySelector('[data-role-status="away"]')).not.toBeNull();
+      expect(
+        roleItems()[0]?.querySelector('[data-role-status="away"]'),
+      ).not.toBeNull();
     });
-    expect(row.querySelector('[data-role-status="live"]')).toBeNull();
+    expect(
+      roleItems()[0]?.querySelector('[data-role-status="live"]'),
+    ).toBeNull();
   });
 
   it("Roles tab does not claim Live when agents query returns unavailable", async () => {
@@ -943,10 +1282,11 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", {
-      name: "Roles in open-artifacts",
+    const row = await waitFor(() => {
+      const items = roleItems();
+      expect(items).toHaveLength(1);
+      return items[0] as HTMLElement;
     });
-    const row = within(list).getByRole("listitem");
     expect(row.querySelector('[data-role-status="live"]')).toBeNull();
     expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
     expect(row.textContent).not.toContain("Live");
@@ -1009,11 +1349,13 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", {
-      name: "Roles in open-artifacts",
+    const row = await waitFor(() => {
+      const items = roleItems();
+      expect(items).toHaveLength(1);
+      return items[0] as HTMLElement;
     });
-    const row = within(list).getByRole("listitem");
-    fireEvent.click(within(row).getByRole("button", { name: "Move" }));
+    const moveMenu = await openRoleMenu(row, "Product");
+    fireEvent.click(within(moveMenu).getByRole("menuitem", { name: "Move" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Move Product" });
     const submitBtn = within(dialog).getByRole("button", { name: "Move" });
@@ -1066,10 +1408,11 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", {
-      name: "Roles in open-artifacts",
+    const row = await waitFor(() => {
+      const items = roleItems();
+      expect(items).toHaveLength(1);
+      return items[0] as HTMLElement;
     });
-    const row = within(list).getByRole("listitem");
     expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
     expect(within(row).getByText("Checking")).toBeInTheDocument();
     expect(within(row).queryByText("Live")).toBeNull();

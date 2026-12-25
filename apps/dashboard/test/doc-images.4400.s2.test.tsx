@@ -1,5 +1,10 @@
 // #4400 Slice 2: inline image toolbar, resize handles, caption, alt, comment/ask.
 import {
+  docFragment,
+  docToYXmlFragment,
+  yXmlFragmentToDoc,
+} from "@oa/doc-schema";
+import {
   act,
   fireEvent,
   render,
@@ -8,6 +13,7 @@ import {
 } from "@testing-library/react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { extractAskAnchor } from "../src/viewer/doc/DocBottomBar";
 import {
   cleanImageText,
@@ -258,11 +264,101 @@ describe("docImage inline controls (#4400 Slice 2)", () => {
     expect(imageAttrs().width).toBe("fit");
   });
 
-  it("snaps a dragged width to the three presets and cleans typed text", () => {
-    expect(snapDocImageWidth(300, 500)).toBe("fit");
+  it("persists custom widths when dragged smaller than fit and clamps to 80px (#5785)", async () => {
+    const offset = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockReturnValue(400);
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(500);
+    await mountWithImage();
+    const right = document.querySelector<HTMLElement>(
+      '.oa-doc-img-handle[data-side="right"]',
+    )!;
+    // Drag right edge left by 100px: 400 - 200 = 200px (0.4 of 500px column).
+    fireEvent.pointerDown(right, { clientX: 200, pointerId: 1 });
+    fireEvent.pointerMove(right, { clientX: 100, pointerId: 1 });
+    fireEvent.pointerUp(right, { clientX: 100, pointerId: 1 });
+    await waitFor(() => expect(imageAttrs().width).toBe("200px"));
+
+    const wrapper = document.querySelector<HTMLElement>("[data-doc-image]")!;
+    expect(wrapper.getAttribute("data-width")).toBe("200px");
+    expect(wrapper.classList.contains("oa-doc-img-custom")).toBe(true);
+    expect(wrapper.style.width).toBe("200px");
+    expect(wrapper.style.maxWidth).toBe("100%");
+    // No preset button is active for a custom width.
+    for (const label of ["Fit", "Wide", "Full"]) {
+      expect(screen.getByRole("button", { name: label })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    }
+
+    // Round-trips cleanly through Yjs without schema errors.
+    const ydoc = new Y.Doc();
+    docToYXmlFragment(lastEditor!.state.doc, docFragment(ydoc));
+    const roundTripped = yXmlFragmentToDoc(docFragment(ydoc));
+    let persistedWidth: unknown = null;
+    roundTripped.descendants((n) => {
+      if (n.type.name === "docImage") persistedWidth = n.attrs.width;
+      return undefined;
+    });
+    expect(persistedWidth).toBe("200px");
+
+    // Dragging below 80px clamps cleanly to 80px instead of bouncing to fit.
+    fireEvent.pointerDown(right, { clientX: 200, pointerId: 2 });
+    fireEvent.pointerUp(right, { clientX: 0, pointerId: 2 });
+    await waitFor(() => expect(imageAttrs().width).toBe("80px"));
+
+    // Clicking a toolbar preset switches back cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Wide" }));
+    await waitFor(() => expect(imageAttrs().width).toBe("wide"));
+    offset.mockRestore();
+    client.mockRestore();
+  });
+
+  it("arrow keys step custom widths by 20px and can snap back into fit (#5785)", async () => {
+    const client = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(500);
+    await mountWithImage({}, { width: "200px" });
+    const left = document.querySelector<HTMLElement>(
+      '.oa-doc-img-handle[data-side="left"]',
+    )!;
+    fireEvent.keyDown(left, { key: "ArrowLeft" });
+    await waitFor(() => expect(imageAttrs().width).toBe("180px"));
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    await waitFor(() => expect(imageAttrs().width).toBe("200px"));
+
+    // Stepping into the fit snap zone [0.72, 0.8] snaps to "fit".
+    act(() => {
+      lastEditor!.commands.updateAttributes("docImage", { width: "350px" });
+    });
+    await waitFor(() => expect(imageAttrs().width).toBe("350px"));
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    await waitFor(() => expect(imageAttrs().width).toBe("fit"));
+    client.mockRestore();
+  });
+
+  it("clamps a custom width to maxWidth: 100% so narrow viewports never overflow (#5785)", async () => {
+    await mountWithImage({}, { width: "480px" });
+    const wrapper = document.querySelector<HTMLElement>("[data-doc-image]")!;
+    expect(wrapper.classList.contains("oa-doc-img-custom")).toBe(true);
+    expect(wrapper.style.width).toBe("480px");
+    expect(wrapper.style.maxWidth).toBe("100%");
+  });
+
+  it("snaps a dragged width near presets, preserves custom widths, and cleans typed text", () => {
+    expect(snapDocImageWidth(50, 500)).toBe("80px");
+    expect(snapDocImageWidth(200, 500)).toBe("200px");
+    expect(snapDocImageWidth(300, 500)).toBe("300px");
+    expect(snapDocImageWidth(360, 500)).toBe("fit");
+    expect(snapDocImageWidth(400, 500)).toBe("fit");
+    expect(snapDocImageWidth(430, 500)).toBe("430px");
     expect(snapDocImageWidth(480, 500)).toBe("wide");
     expect(snapDocImageWidth(560, 500)).toBe("full");
     expect(snapDocImageWidth(100, 0)).toBe("fit");
+    expect(snapDocImageWidth(Number.NaN, 500)).toBe("fit");
     expect(cleanImageText("a\nb")).toBe("a b");
     expect(cleanImageText("   ")).toBeNull();
     expect(cleanImageText("x".repeat(600))).toHaveLength(500);

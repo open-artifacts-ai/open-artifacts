@@ -45,6 +45,11 @@ import {
   unwrapByokError,
 } from "./byok-endpoint.js";
 import {
+  callbackFailure,
+  knownCallbackError,
+  startFailure,
+} from "./connector-errors.js";
+import {
   catalog,
   catalogFor,
   remoteText,
@@ -81,7 +86,12 @@ export type ConnectorAction =
   | { op: "list" }
   | { op: "test"; input: ConnectorTestInput }
   | { op: "create"; input: ConnectorCreateInput }
-  | { op: "start"; input: ConnectorOAuthStart }
+  | {
+      op: "start";
+      input: ConnectorOAuthStart;
+      /** Presets the sign-in relay can't serve right now, with the reason (the route asks it). */
+      unavailable?: Record<string, string>;
+    }
   | {
       op: "callback";
       state: string;
@@ -714,10 +724,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         e instanceof ApiError && e.code !== "unauthorized"
           ? e
           : oauth
-            ? new ApiError(
-                "connector_oauth_unavailable",
-                "Unable to start authorization.",
-              )
+            ? startFailure(e, "This server")
             : new ApiError(
                 "connector_unreachable",
                 "Could not connect to this server.",
@@ -769,29 +776,42 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         return await this.#create(a.input);
       case "start": {
         const { connectorId, presetId, name, serverUrl, returnTo } = a.input;
+        const blocked = (id: string | null | undefined) =>
+          (id && a.unavailable?.[id]) || undefined;
+        // A preset whose first attempt never finished leaves a half-made row.
+        // Starting that preset again picks the row back up instead of failing
+        // with "already exists".
         const restart =
           connectorId ??
           (presetId &&
             this.#all().find(
-              (c) => c.presetId === presetId && c.status === "pending_oauth",
+              (c) => c.presetId === presetId && c.status !== "connected",
             )?.id);
         if (restart)
           return await this.#exclusive(restart, async () => {
             const c = this.#load(restart);
             if (c.authType !== "oauth") throw invalid();
-            await this.#remote.clear(c);
-            c.revision = newId();
-            c.clientId = undefined;
-            c.status = "needs_reconnect";
-            this.#save(c);
-            const flow = await this.#remote.start(c, returnTo);
-            c.oauthState = flow.state;
-            c.oauthReturnTo = uiReturnTo(returnTo, appOrigin(this.env));
-            c.oauthPendingRedeem = undefined;
-            c.status = "pending_oauth";
-            c.statusMessage = null;
-            this.#save(c);
-            return flow;
+            try {
+              const reason = blocked(c.presetId);
+              if (reason)
+                throw new ApiError("connector_oauth_unavailable", reason);
+              await this.#remote.clear(c);
+              c.revision = newId();
+              c.clientId = undefined;
+              c.status = "needs_reconnect";
+              this.#save(c);
+              const flow = await this.#remote.start(c, returnTo);
+              c.oauthState = flow.state;
+              c.oauthReturnTo = uiReturnTo(returnTo, appOrigin(this.env));
+              c.oauthPendingRedeem = undefined;
+              c.status = "pending_oauth";
+              c.statusMessage = null;
+              this.#save(c);
+              return flow;
+            } catch (e) {
+              await this.#dropIfNeverAuthorized(c);
+              throw startFailure(e, c.name);
+            }
           });
         const preset = catalog.find((p) => p.presetId === presetId);
         if (!preset && !serverUrl) throw invalid();
@@ -799,18 +819,25 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           const cfg = connectorOAuthConfig(this.env, preset.presetId);
           if (cfg.kind === "unavailable")
             throw new ApiError("connector_oauth_unavailable", cfg.reason);
+          const reason = blocked(preset.presetId);
+          if (reason) throw new ApiError("connector_oauth_unavailable", reason);
         }
-        const created = await this.#create(
-          {
-            name:
-              preset?.name ?? name ?? connectorUrl(serverUrl ?? "").hostname,
-            serverUrl: preset?.serverUrl ?? serverUrl ?? "",
-            authType: "oauth",
-          },
-          preset?.presetId,
-          returnTo,
-        );
-        return created.flow;
+        const label =
+          preset?.name ?? name ?? connectorUrl(serverUrl ?? "").hostname;
+        try {
+          const created = await this.#create(
+            {
+              name: label,
+              serverUrl: preset?.serverUrl ?? serverUrl ?? "",
+              authType: "oauth",
+            },
+            preset?.presetId,
+            returnTo,
+          );
+          return created.flow;
+        } catch (e) {
+          throw startFailure(e, label);
+        }
       }
       case "callback":
         return { redirect: await this.#callback(a) };
@@ -999,6 +1026,27 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       ...(c.statusMessage ? { error: c.statusMessage } : {}),
     };
   }
+  /**
+   * A connector that never finished authorizing holds no account, no tools and
+   * no tokens, so a failed attempt removes it instead of leaving a row that
+   * can only say "Needs reconnect". One that was connected once is kept.
+   * Callers hold the connector's lock.
+   */
+  async #dropIfNeverAuthorized(c: Stored) {
+    if (c.lastCheckedAt !== null || c.tools.length > 0) return false;
+    await this.#remote.clear(c).catch(() => {});
+    this.#kv.delete(key(c.id));
+    for (const [k] of this.#kv.list({ prefix: `pending:${c.id}:` }))
+      this.#kv.delete(k);
+    return true;
+  }
+  /** Marks a connector that once worked as needing a fresh sign-in, or drops one that never did. */
+  async #failAuthorization(c: Stored) {
+    if (await this.#dropIfNeverAuthorized(c)) return;
+    c.status = "needs_reconnect";
+    c.statusMessage = "Reconnect this account.";
+    this.#save(c);
+  }
   async #callback(a: Extract<ConnectorAction, { op: "callback" }>) {
     const fail = "/settings/connectors?oauth_error=";
     const safeError =
@@ -1017,20 +1065,16 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         c.oauthPendingRedeem = undefined;
         if (brokerPreset) {
           await this.#remote.clearBrokerFlow(c, nonce).catch(() => {});
-          c.status = "needs_reconnect";
-          c.statusMessage = "Reconnect this account.";
-          this.#save(c);
+          await this.#failAuthorization(c);
           return `${fail}${safeError ?? (a.code ? "authorization_failed" : "access_denied")}`;
         }
         try {
           await this.#remote.finish(c, nonce, a.code, a.iss);
-        } catch {
-          c.status = "needs_reconnect";
-          c.statusMessage = "Reconnect this account.";
-          this.#save(c);
+        } catch (e) {
+          await this.#failAuthorization(c);
           return (
             fail +
-            (safeError ?? (a.code ? "authorization_failed" : "access_denied"))
+            (safeError ?? (a.code ? callbackFailure(e) : "access_denied"))
           );
         }
         c.status = "connected";
@@ -1086,9 +1130,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           };
         } catch {
           c.oauthPendingRedeem = undefined;
-          c.status = "needs_reconnect";
-          c.statusMessage = "Reconnect this account.";
-          this.#save(c);
+          await this.#failAuthorization(c);
           return { redirect: `${fail}invalid_state` };
         }
       });
@@ -1106,17 +1148,13 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         return `${fail}invalid_state`;
       c.oauthPendingRedeem = undefined;
       if (a.error || !a.tokens) {
-        c.status = "needs_reconnect";
-        c.statusMessage = "Reconnect this account.";
-        this.#save(c);
-        return `${fail}${a.error ?? "authorization_failed"}`;
+        await this.#failAuthorization(c);
+        return `${fail}${knownCallbackError(a.error) ?? "authorization_failed"}`;
       }
       try {
         await this.#remote.saveBrokerTokens(c, a.tokens);
       } catch {
-        c.status = "needs_reconnect";
-        c.statusMessage = "Reconnect this account.";
-        this.#save(c);
+        await this.#failAuthorization(c);
         return `${fail}authorization_failed`;
       }
       c.status = "connected";

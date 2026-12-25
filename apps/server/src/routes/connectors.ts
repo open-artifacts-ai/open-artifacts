@@ -16,7 +16,10 @@ import {
 import type { Context } from "hono";
 import type { ConnectorAction } from "../ai/assistant-agent.js";
 import { assistant } from "../ai/assistant-stub.js";
-import { catalogFor } from "../ai/connector-tools.js";
+import {
+  catalogWithAvailability,
+  unavailablePresets,
+} from "../ai/connector-availability.js";
 import type { OAuthTokens } from "../ai/remote.js";
 import { interactiveSession } from "../auth/authz.js";
 import { brokerFetch } from "../auth/broker-transport.js";
@@ -71,7 +74,7 @@ export function mountConnectors(app: AppType) {
     const data = await run(c, { op: "list" });
     return c.json({
       ...(data && "connectors" in data ? { connectors: data.connectors } : {}),
-      catalog: catalogFor(c.env),
+      catalog: await catalogWithAvailability(c.env),
     });
   });
   app.post(R.aiConnectorsTest, async (c) =>
@@ -99,12 +102,14 @@ export function mountConnectors(app: AppType) {
   });
   app.post(R.aiConnectorsOAuthStart, async (c) => {
     const input = await body(c, ConnectorOAuthStartSchema);
-    if (isStaticOAuthConnectorPreset(input.presetId)) {
-      const cfg = connectorOAuthConfig(c.env, input.presetId);
-      if (cfg.kind === "unavailable")
-        throw new ApiError("connector_oauth_unavailable", cfg.reason);
-    }
-    return c.json(await run(c, { op: "start", input }));
+    // Say no before any row is made when the preset can't be connected here:
+    // this install has no app for it, or the sign-in relay holds none.
+    const unavailable = await unavailablePresets(c.env);
+    const reason = isStaticOAuthConnectorPreset(input.presetId)
+      ? unavailable[input.presetId]
+      : undefined;
+    if (reason) throw new ApiError("connector_oauth_unavailable", reason);
+    return c.json(await run(c, { op: "start", input, unavailable }));
   });
   app.get(R.aiConnectorsOAuthCallback, async (c) => {
     const { state, code, error, iss, bstate } = c.req.query();
@@ -125,6 +130,7 @@ export function mountConnectors(app: AppType) {
       ) {
         const cfg = connectorOAuthConfig(c.env, prepared.presetId);
         let tokens: OAuthTokens | undefined;
+        let failure = "authorization_failed";
         if (cfg.kind === "broker") {
           try {
             const req = await brokerConnectorRedeemRequest(
@@ -143,7 +149,11 @@ export function mountConnectors(app: AppType) {
               tokens =
                 parseOAuthTokens(await res.json().catch(() => null)) ??
                 undefined;
-            else await res.body?.cancel();
+            else {
+              // The relay answers 503 when it holds no app for this preset.
+              if (res.status === 503) failure = "not_configured";
+              await res.body?.cancel();
+            }
           } catch {
             tokens = undefined;
           }
@@ -154,7 +164,7 @@ export function mountConnectors(app: AppType) {
           flowId: prepared.flowId,
           tokens,
           returnTo: prepared.returnTo,
-          error: tokens ? undefined : "authorization_failed",
+          error: tokens ? undefined : failure,
         });
         return c.redirect(
           (finished && "redirect" in finished ? finished.redirect : null) ??

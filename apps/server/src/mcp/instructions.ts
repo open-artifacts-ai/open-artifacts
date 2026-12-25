@@ -226,7 +226,7 @@ ${SLIDES_FORMAT_LINE}- The entry's content must fit its format: code, markdown a
   },
   reading: {
     title: "Reading",
-    body: () => `- get_artifact returns metadata and, for text files up to 1 MB, the content in windows of 32 KB (pass nextCursor back as cursor); otherwise a downloadUrl valid for 10 minutes.
+    body: () => `- get_artifact returns metadata and, for text files up to 1 MB, the content in windows of 32 KB (pass nextCursor back as cursor); otherwise a downloadUrl valid for 10 minutes. Text files up to 5 MB can still be searched or read in parts by passing find, startLine, maxLines, offset, or cursor.
 - list_artifacts, search_artifacts and list_versions page with cursor; restore_version publishes an old version again.`,
   },
   sharing: {

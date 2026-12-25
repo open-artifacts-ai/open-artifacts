@@ -15,7 +15,7 @@ export {
   type SyncDecision,
   writeConflictCopySafe,
 } from "./conflict-policy.ts";
-export { diskIdentity } from "./path-utils.ts";
+export { diskIdentity, pathsOverlap } from "./path-utils.ts";
 export {
   createHttpRemoteSyncClient,
   DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
@@ -44,6 +44,7 @@ export {
 export {
   type AddFolderInput,
   type FolderArtifact,
+  FolderPathOverlapError,
   openSyncStateStore,
   type SyncedFileRecord,
   type SyncedFileState,

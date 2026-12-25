@@ -186,7 +186,7 @@ describe("viewer slow notice", () => {
     expect(
       screen.getByRole("link", { name: /Learn more/ }).getAttribute("href"),
     ).toBe(
-      "https://open-artifacts.com/docs/self-hosting-costs/#hitting-the-cpu-limit",
+      "https://docs.open-artifacts.com/technical-details/self-hosting-run-it#hitting-the-cpu-limit",
     );
   });
 

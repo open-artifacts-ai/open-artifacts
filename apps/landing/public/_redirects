@@ -1,4 +1,142 @@
-/docs /docs/get-started/ 301
-/docs/ /docs/get-started/ 301
-/docs/connectors /docs/connect-agents/ 301
-/docs/connectors/ /docs/connect-agents/ 301
+/docs https://docs.open-artifacts.com/getting-started/what-is-open-artifacts 301
+/docs/ https://docs.open-artifacts.com/getting-started/what-is-open-artifacts 301
+/docs/connectors https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+
+/docs/get-started https://docs.open-artifacts.com/getting-started/what-is-open-artifacts 301
+/docs/get-started/ https://docs.open-artifacts.com/getting-started/what-is-open-artifacts 301
+/docs/get-started.md https://docs.open-artifacts.com/getting-started/what-is-open-artifacts.md 301
+
+/docs/connect-agents https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connect-agents/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connect-agents.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/claude-and-chatgpt https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/claude-and-chatgpt/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/claude-and-chatgpt.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/move-from-claude https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/move-from-claude/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/move-from-claude.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/desktop https://docs.open-artifacts.com/working-with-artifacts/desktop-and-assistant 301
+/docs/desktop/ https://docs.open-artifacts.com/working-with-artifacts/desktop-and-assistant 301
+/docs/desktop.md https://docs.open-artifacts.com/working-with-artifacts/desktop-and-assistant.md 301
+
+/docs/assistant https://docs.open-artifacts.com/working-with-artifacts/desktop-and-assistant 301
+/docs/assistant/ https://docs.open-artifacts.com/working-with-artifacts/desktop-and-assistant 301
+/docs/assistant.md https://docs.open-artifacts.com/working-with-artifacts/desktop-and-assistant.md 301
+
+/docs/formats https://docs.open-artifacts.com/working-with-artifacts/presentations-and-signatures 301
+/docs/formats/ https://docs.open-artifacts.com/working-with-artifacts/presentations-and-signatures 301
+/docs/formats.md https://docs.open-artifacts.com/working-with-artifacts/presentations-and-signatures.md 301
+
+/docs/memory https://docs.open-artifacts.com/working-with-artifacts/memory 301
+/docs/memory/ https://docs.open-artifacts.com/working-with-artifacts/memory 301
+/docs/memory.md https://docs.open-artifacts.com/working-with-artifacts/memory.md 301
+
+/docs/sharing https://docs.open-artifacts.com/working-with-artifacts/share-an-artifact 301
+/docs/sharing/ https://docs.open-artifacts.com/working-with-artifacts/share-an-artifact 301
+/docs/sharing.md https://docs.open-artifacts.com/working-with-artifacts/share-an-artifact.md 301
+
+/docs/asks-and-comments https://docs.open-artifacts.com/comments-and-asks/asks 301
+/docs/asks-and-comments/ https://docs.open-artifacts.com/comments-and-asks/asks 301
+/docs/asks-and-comments.md https://docs.open-artifacts.com/comments-and-asks/asks.md 301
+
+/docs/agent-bus https://docs.open-artifacts.com/technical-details/the-bus 301
+/docs/agent-bus/ https://docs.open-artifacts.com/technical-details/the-bus 301
+/docs/agent-bus.md https://docs.open-artifacts.com/technical-details/the-bus.md 301
+
+/docs/bus-installs https://docs.open-artifacts.com/technical-details/the-bus 301
+/docs/bus-installs/ https://docs.open-artifacts.com/technical-details/the-bus 301
+/docs/bus-installs.md https://docs.open-artifacts.com/technical-details/the-bus.md 301
+
+/docs/hosted https://docs.open-artifacts.com/technical-details/hosted 301
+/docs/hosted/ https://docs.open-artifacts.com/technical-details/hosted 301
+/docs/hosted.md https://docs.open-artifacts.com/technical-details/hosted.md 301
+
+/docs/mcp-tools https://docs.open-artifacts.com/technical-details/mcp-tools 301
+/docs/mcp-tools/ https://docs.open-artifacts.com/technical-details/mcp-tools 301
+/docs/mcp-tools.md https://docs.open-artifacts.com/technical-details/mcp-tools.md 301
+
+/docs/runtime-api https://docs.open-artifacts.com/technical-details/runtime-api 301
+/docs/runtime-api/ https://docs.open-artifacts.com/technical-details/runtime-api 301
+/docs/runtime-api.md https://docs.open-artifacts.com/technical-details/runtime-api.md 301
+
+/docs/security https://docs.open-artifacts.com/technical-details/security-model 301
+/docs/security/ https://docs.open-artifacts.com/technical-details/security-model 301
+/docs/security.md https://docs.open-artifacts.com/technical-details/security-model.md 301
+
+/docs/self-hosting-costs https://docs.open-artifacts.com/technical-details/self-hosting-run-it#costs 301
+/docs/self-hosting-costs/ https://docs.open-artifacts.com/technical-details/self-hosting-run-it#costs 301
+/docs/self-hosting-costs.md https://docs.open-artifacts.com/technical-details/self-hosting-run-it.md 301
+
+/docs/setup https://docs.open-artifacts.com/technical-details/self-hosting-set-up 301
+/docs/setup/ https://docs.open-artifacts.com/technical-details/self-hosting-set-up 301
+/docs/setup.md https://docs.open-artifacts.com/technical-details/self-hosting-set-up.md 301
+
+/docs/uninstall https://docs.open-artifacts.com/technical-details/self-hosting-run-it#uninstall 301
+/docs/uninstall/ https://docs.open-artifacts.com/technical-details/self-hosting-run-it#uninstall 301
+/docs/uninstall.md https://docs.open-artifacts.com/technical-details/self-hosting-run-it.md 301
+
+/docs/upgrade https://docs.open-artifacts.com/technical-details/self-hosting-run-it#upgrade 301
+/docs/upgrade/ https://docs.open-artifacts.com/technical-details/self-hosting-run-it#upgrade 301
+/docs/upgrade.md https://docs.open-artifacts.com/technical-details/self-hosting-run-it.md 301
+
+/docs/connectors/antigravity https://docs.open-artifacts.com/getting-started/connect-your-agents#antigravity 301
+/docs/connectors/antigravity/ https://docs.open-artifacts.com/getting-started/connect-your-agents#antigravity 301
+/docs/connectors/antigravity.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/chatgpt https://docs.open-artifacts.com/getting-started/connect-your-agents#chatgpt 301
+/docs/connectors/chatgpt/ https://docs.open-artifacts.com/getting-started/connect-your-agents#chatgpt 301
+/docs/connectors/chatgpt.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/claude-code https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/claude-code/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/claude-code.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/claude-desktop https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-desktop 301
+/docs/connectors/claude-desktop/ https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-desktop 301
+/docs/connectors/claude-desktop.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/claude-web https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-web 301
+/docs/connectors/claude-web/ https://docs.open-artifacts.com/getting-started/connect-your-agents#claude-web 301
+/docs/connectors/claude-web.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/codex https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/codex/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/codex.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/cursor https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/cursor/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/cursor.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/gemini https://docs.open-artifacts.com/getting-started/connect-your-agents#gemini 301
+/docs/connectors/gemini/ https://docs.open-artifacts.com/getting-started/connect-your-agents#gemini 301
+/docs/connectors/gemini.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/gemini-cli https://docs.open-artifacts.com/getting-started/connect-your-agents#gemini-cli 301
+/docs/connectors/gemini-cli/ https://docs.open-artifacts.com/getting-started/connect-your-agents#gemini-cli 301
+/docs/connectors/gemini-cli.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/kimi-code https://docs.open-artifacts.com/getting-started/connect-your-agents#kimi-code 301
+/docs/connectors/kimi-code/ https://docs.open-artifacts.com/getting-started/connect-your-agents#kimi-code 301
+/docs/connectors/kimi-code.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/kimi-work https://docs.open-artifacts.com/getting-started/connect-your-agents#kimi-work 301
+/docs/connectors/kimi-work/ https://docs.open-artifacts.com/getting-started/connect-your-agents#kimi-work 301
+/docs/connectors/kimi-work.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/opencode https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/opencode/ https://docs.open-artifacts.com/getting-started/connect-your-agents 301
+/docs/connectors/opencode.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/vscode https://docs.open-artifacts.com/getting-started/connect-your-agents#vs-code 301
+/docs/connectors/vscode/ https://docs.open-artifacts.com/getting-started/connect-your-agents#vs-code 301
+/docs/connectors/vscode.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/connectors/windsurf https://docs.open-artifacts.com/getting-started/connect-your-agents#windsurf 301
+/docs/connectors/windsurf/ https://docs.open-artifacts.com/getting-started/connect-your-agents#windsurf 301
+/docs/connectors/windsurf.md https://docs.open-artifacts.com/getting-started/connect-your-agents.md 301
+
+/docs/* https://docs.open-artifacts.com/getting-started/what-is-open-artifacts 301

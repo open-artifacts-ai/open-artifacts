@@ -18,8 +18,9 @@ export type CodexThreadName = { name: string; chosen: boolean };
 /**
  * Codex records thread names, including automatic titles, in
  * `<codex home>/session_index.jsonl`. The latest entry for an id wins.
- * A name is chosen when it differs from the first name visible in the read. Only
- * that file is read, never a rollout or a session. The read is bounded (the
+ * Codex writes an automatic title once, so a thread's first visible entry is
+ * a harness title and any later entry for it is a person's `/rename`, even one
+ * that repeats the same words (#3652). Only that file is read, never a rollout or a session. The read is bounded (the
  * last 1 MB), a partial first line, a bad line or a nameless entry is skipped,
  * and a missing file (an older Codex) is no names, never an error.
  *
@@ -111,7 +112,7 @@ export const codexThreadNames = (
       closeSync(fd);
     } catch {}
   }
-  const firstNames = new Map<string, string>();
+  const seen = new Map<string, number>();
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let o: unknown;
@@ -129,9 +130,9 @@ export const codexThreadNames = (
       names.delete(id);
       continue;
     }
-    const first = firstNames.get(id) ?? name;
-    firstNames.set(id, first);
-    names.set(id, { name, chosen: name !== first });
+    const before = seen.get(id) ?? 0;
+    seen.set(id, before + 1);
+    names.set(id, { name, chosen: before > 0 });
   }
   return names;
 };

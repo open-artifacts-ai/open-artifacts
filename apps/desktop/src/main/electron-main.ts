@@ -16,9 +16,11 @@ import {
   decideNavigation,
   type GlobalShortcutLike,
   type HardenedWebPreferences,
+  isServerPartition,
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
+  partitionForInstanceOrigin,
   readClipboardCapture,
   webPreferencesForZone,
 } from "@oa/desktop-core";
@@ -115,6 +117,11 @@ export interface ElectronSessionLike {
   };
   fetch?(url: string, init: RequestInit): Promise<Response>;
   cookies?: ElectronCookiesLike;
+  clearStorageData?(opts?: {
+    storages?: string[];
+    origin?: string;
+  }): Promise<void>;
+  clearCache?(): Promise<void>;
   setPermissionRequestHandler?(
     handler: (
       webContents: unknown,
@@ -504,6 +511,49 @@ export function registerDesktopSchemes(
       },
     },
   ]);
+}
+
+/**
+ * Resolves the isolated Electron session for a specific canonical instance origin (#4283).
+ */
+export function partitionSessionForOrigin(
+  electron: Pick<ElectronModuleLike, "session">,
+  origin: string,
+  opts: { allowDevHttp?: boolean } = {},
+): {
+  partition: `persist:oa-${string}`;
+  session: ElectronSessionLike | undefined;
+} {
+  const partition = partitionForInstanceOrigin(origin, opts);
+  return {
+    partition,
+    session: electron.session?.fromPartition(partition),
+  };
+}
+
+/**
+ * Clears cookies, caches, localStorage, and IndexedDB (`y-indexeddb` drafts) strictly
+ * for a single instance's isolated partition (#4283). Never affects other instances.
+ */
+export async function clearInstancePartitionData(
+  electron: Pick<ElectronModuleLike, "session">,
+  origin: string,
+  opts: { allowDevHttp?: boolean } = {},
+): Promise<`persist:oa-${string}`> {
+  const { partition, session } = partitionSessionForOrigin(
+    electron,
+    origin,
+    opts,
+  );
+  if (session?.clearStorageData) {
+    // Omit `storages` filter so Chromium clears ALL site storage including OPFS,
+    // cookies, localStorage, IndexedDB (`y-indexeddb`), CacheStorage, and Service Workers.
+    await session.clearStorageData();
+  }
+  if (session?.clearCache) {
+    await session.clearCache();
+  }
+  return partition;
 }
 
 export function createFileTokenStore(tokenDir: string): EncryptedTokenStore {
@@ -1339,9 +1389,13 @@ export async function bootElectronDesktop(
   // Electron has one listener per session event. Keep only the pending
   // main document for each view and grant nothing until it commits.
   const pendingPolicies = new WeakMap<object, { url: string; csp: string }>();
-  const servers = electron.session?.fromPartition(PARTITION_SERVERS);
-  if (servers)
-    guardContentPermissions(servers, (wc) => {
+  const guardedServerSessions = new WeakSet<ElectronSessionLike>();
+  const ensureServerSessionGuarded = (
+    targetSession: ElectronSessionLike | undefined,
+  ): void => {
+    if (!targetSession || guardedServerSessions.has(targetSession)) return;
+    guardedServerSessions.add(targetSession);
+    guardContentPermissions(targetSession, (wc) => {
       const contents = wc as InstanceType<
         ElectronModuleLike["WebContentsView"]
       >["webContents"];
@@ -1349,24 +1403,27 @@ export async function bootElectronDesktop(
         ? contents.mainFrame.origin
         : undefined;
     });
+    targetSession.webRequest?.onResponseStarted(
+      ({ webContents, resourceType, statusCode, url, responseHeaders }) => {
+        if (!webContents || resourceType !== "mainFrame") return;
+        pendingPolicies.delete(webContents);
+        if (statusCode < 200 || statusCode >= 300) return;
+        const policies = Object.entries(responseHeaders ?? {})
+          .filter(([name]) => name.toLowerCase() === "content-security-policy")
+          .flatMap(([, values]) => values);
+        if (policies.length === 1) {
+          pendingPolicies.set(webContents, {
+            url: url.split("#")[0],
+            csp: policies[0],
+          });
+        }
+      },
+    );
+  };
+  const servers = electron.session?.fromPartition(PARTITION_SERVERS);
+  ensureServerSessionGuarded(servers);
   const localPages = electron.session?.fromPartition(PARTITION_LOCAL_PAGES);
   if (localPages) guardContentPermissions(localPages);
-  servers?.webRequest?.onResponseStarted(
-    ({ webContents, resourceType, statusCode, url, responseHeaders }) => {
-      if (!webContents || resourceType !== "mainFrame") return;
-      pendingPolicies.delete(webContents);
-      if (statusCode < 200 || statusCode >= 300) return;
-      const policies = Object.entries(responseHeaders ?? {})
-        .filter(([name]) => name.toLowerCase() === "content-security-policy")
-        .flatMap(([, values]) => values);
-      if (policies.length === 1) {
-        pendingPolicies.set(webContents, {
-          url: url.split("#")[0],
-          csp: policies[0],
-        });
-      }
-    },
-  );
 
   const sourcePath = join(here, "workspace.js");
   const source = existsSync(sourcePath) ? readFileSync(sourcePath, "utf8") : "";
@@ -1554,6 +1611,11 @@ export async function bootElectronDesktop(
       },
     },
     createView: (prefs): HostWebContentsViewAdapter => {
+      if (prefs.partition && isServerPartition(prefs.partition)) {
+        ensureServerSessionGuarded(
+          electron.session?.fromPartition(prefs.partition),
+        );
+      }
       const view = new WebContentsView({
         webPreferences: { ...prefs, ...testRendering },
       });
@@ -1814,8 +1876,9 @@ export async function bootElectronDesktop(
             }
           : undefined,
         onBlocked: (handler) => wc.on("will-prevent-unload", handler),
-        workspaceContents:
-          prefs.partition === PARTITION_SERVERS ? view.webContents : undefined,
+        workspaceContents: isServerPartition(prefs.partition)
+          ? view.webContents
+          : undefined,
         captureBackdrop: async () =>
           (await view.webContents.capturePage?.())?.toDataURL(),
         onReady: (handler) => view.webContents.on("dom-ready", handler),

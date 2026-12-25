@@ -1,4 +1,4 @@
-import { DASHBOARD_AUTO_RELOAD_FLAG, STALE_TAB_RELOAD_FLAG } from "@oa/shared";
+import { DASHBOARD_AUTO_RELOAD_FLAG } from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { act, render, screen } from "@testing-library/react";
@@ -610,7 +610,6 @@ describe("StaleTabNotice with dashboard.auto_reload (#5739)", () => {
     client.setQueryData(qk.me, {
       user: { id: "reader" },
       flags: {
-        [STALE_TAB_RELOAD_FLAG]: true,
         ...flags,
       },
     });
@@ -618,7 +617,7 @@ describe("StaleTabNotice with dashboard.auto_reload (#5739)", () => {
     return { client, history };
   }
 
-  it("keeps exact existing StaleTabNotice behavior when dashboard.auto_reload is OFF", async () => {
+  it("renders nothing and does not auto-reload when dashboard.auto_reload is OFF", async () => {
     const { reload, assign } = stubLocation();
     const { client, history } = setup({ [DASHBOARD_AUTO_RELOAD_FLAG]: false });
     const build = nextBuild();
@@ -630,9 +629,7 @@ describe("StaleTabNotice with dashboard.auto_reload (#5739)", () => {
     );
 
     act(() => dashboardBuild.report(build));
-    expect(
-      screen.getByRole("region", { name: "App update" }),
-    ).toHaveTextContent("Update available");
+    expect(screen.queryByRole("region", { name: "App update" })).toBeNull();
 
     act(() => setHidden(true));
     act(() => vi.advanceTimersByTime(HIDDEN_GRACE_MS));
@@ -801,26 +798,20 @@ describe("StaleTabNotice with dashboard.auto_reload (#5739)", () => {
       client.setQueryData(qk.me, {
         user: { id: "reader" },
         flags: {
-          [STALE_TAB_RELOAD_FLAG]: true,
           [DASHBOARD_AUTO_RELOAD_FLAG]: false,
         },
       });
       vi.advanceTimersByTime(0);
     });
 
-    // Existing fallback notice mounts (aria-hidden while document.hidden) once flag flips off.
-    expect(screen.getByRole("region", { hidden: true })).toHaveAttribute(
-      "aria-hidden",
-      "true",
-    );
+    // Legacy stale-tab banner branch is retired; flipping auto_reload off unmounts the notice.
+    expect(screen.queryByRole("region", { hidden: true })).toBeNull();
 
     act(() => vi.advanceTimersByTime(HIDDEN_GRACE_MS));
     expect(reload).not.toHaveBeenCalled();
 
     act(() => setHidden(false));
-    expect(
-      screen.getByRole("region", { name: "App update" }),
-    ).toHaveTextContent("Update available");
+    expect(screen.queryByRole("region", { name: "App update" })).toBeNull();
     await act(async () => {
       history.push("/inbox");
       await Promise.resolve();

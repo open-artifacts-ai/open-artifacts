@@ -753,6 +753,52 @@ async function connectorRefresh(
   return json(tokens);
 }
 
+type ConnectorStatusBody = { install: string; ts: number };
+
+/**
+ * Tells a signed install whether this relay holds the preset's app
+ * credentials. Only a boolean leaves; the credentials never do.
+ */
+async function connectorStatus(
+  req: Request,
+  env: Env,
+  preset: StaticOAuthConnectorPreset,
+  now: number,
+): Promise<Response> {
+  const kid = req.headers.get("x-oa-kid") ?? "";
+  const sig = req.headers.get("x-oa-sig") ?? "";
+  const text = await req.text();
+  if (text.length > MAX_BODY) return refused();
+  let body: ConnectorStatusBody;
+  try {
+    body = JSON.parse(text) as ConnectorStatusBody;
+  } catch {
+    return refused();
+  }
+  if (
+    typeof body?.install !== "string" ||
+    typeof body.ts !== "number" ||
+    isPlatformPrincipalId(body.install)
+  )
+    return refused();
+  const limited = await ipLimited(env, req);
+  if (limited) return limited;
+  const entry = await lookupInstall(env.BROKER_REGISTRY, body.install, now);
+  if (!entry)
+    return log(`connector_${preset}_status`, "unknown_install"), refused();
+  const paths = connectorBrokerPaths(preset);
+  if (!(await verifyAssertion(entry, paths.status, kid, text, sig)))
+    return log(`connector_${preset}_status`, "bad_signature"), refused();
+  if (Math.abs(now - body.ts) > ASSERTION_SKEW_MS)
+    return log(`connector_${preset}_status`, "stale"), staleAssertion();
+  const configured = connectorCreds(env, preset) !== null;
+  log(
+    `connector_${preset}_status`,
+    configured ? "configured" : "not_configured",
+  );
+  return json({ configured });
+}
+
 export default {
   async fetch(req, env): Promise<Response> {
     const { pathname } = new URL(req.url);
@@ -764,7 +810,7 @@ export default {
     if (req.method === "POST" && pathname === REDEEM_PATH)
       return redeem(req, env, now);
     const match =
-      /^\/connectors\/([^/]+)\/(authorize|callback|redeem|refresh)$/.exec(
+      /^\/connectors\/([^/]+)\/(authorize|callback|redeem|refresh|status)$/.exec(
         pathname,
       );
     if (match && isStaticOAuthConnectorPreset(match[1])) {
@@ -778,6 +824,8 @@ export default {
         return connectorRedeem(req, env, preset, now);
       if (req.method === "POST" && action === "refresh")
         return connectorRefresh(req, env, preset, now);
+      if (req.method === "POST" && action === "status")
+        return connectorStatus(req, env, preset, now);
     }
     return notFound();
   },

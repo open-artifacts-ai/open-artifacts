@@ -45,10 +45,16 @@ export function roleDecideError(e: unknown): string {
 export function RoleCard({
   card,
   now,
+  layout = "stack",
+  meta,
 }: {
   card: RoleCardData;
   /** For the "away N min" wording (tests pin it). */
   now?: number;
+  /** Row layout used on Agents > Roles Requests section (#5784). */
+  layout?: "stack" | "row";
+  /** Optional subtitle line (project, machine, expiry) shown in row layout. */
+  meta?: string;
 }) {
   const decide = useDecideRoleProposal();
   const isPending = useIsRoleProposalPending(card.proposalId);
@@ -70,6 +76,52 @@ export function RoleCard({
     if (isPending || decide.isPending) return;
     decide.mutate({ id: card.proposalId, decision });
   };
+  if (layout === "row") {
+    return (
+      <div data-role-card={card.proposalId} className="req">
+        <div className="req-body">
+          <span>{roleCardText(card, now)}</span>
+          {(meta || card.transfer) && (
+            <small className="req-meta">
+              {meta}
+              {meta && card.transfer ? " · " : ""}
+              {card.transfer && (
+                <span data-role-transfer="">
+                  {roleTransferText(card.transfer)}
+                </span>
+              )}
+            </small>
+          )}
+          {error != null && (
+            <p
+              role="alert"
+              className="m-0 mt-1 text-[length:var(--oa-text-sm)] text-destructive"
+            >
+              {roleDecideError(error)}
+            </p>
+          )}
+        </div>
+        <span className="req-actions">
+          <Button
+            size="sm"
+            className="primary"
+            disabled={isPending || decide.isPending}
+            onClick={() => answer("confirm")}
+          >
+            {yes}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={isPending || decide.isPending}
+            onClick={() => answer("reject")}
+          >
+            No
+          </Button>
+        </span>
+      </div>
+    );
+  }
   return (
     <div data-role-card={card.proposalId} className="grid gap-1.5">
       <span>{roleCardText(card, now)}</span>

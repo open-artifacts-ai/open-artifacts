@@ -118,6 +118,43 @@ export interface ChromeDesktopApi {
     readonly listFolders?: () => Promise<unknown>;
     readonly quickSave: (payload: QuickCapturePayload) => Promise<unknown>;
   };
+  readonly instances?: {
+    readonly list: () => Promise<unknown>;
+    readonly add: (input: {
+      origin: string;
+      label?: string;
+      setActive?: boolean;
+    }) => Promise<unknown>;
+    readonly switch: (instanceId: string) => Promise<unknown>;
+    readonly openWindow: (instanceId: string) => Promise<unknown>;
+    readonly signOut: (instanceId: string) => Promise<unknown>;
+    readonly remove: (instanceId: string) => Promise<unknown>;
+    readonly getConnectorGrants: (
+      connectorId: ConnectorDocsId,
+    ) => Promise<unknown>;
+    readonly setConnectorGrants: (
+      connectorId: ConnectorDocsId,
+      instanceIds: readonly string[],
+    ) => Promise<unknown>;
+    readonly listFolders: (instanceId: string) => Promise<unknown>;
+    readonly pickAndAddFolder: (instanceId: string) => Promise<unknown>;
+    readonly removeFolder: (
+      instanceId: string,
+      folderId: string,
+    ) => Promise<unknown>;
+    readonly pauseFolder: (
+      instanceId: string,
+      folderId: string,
+    ) => Promise<unknown>;
+    readonly resumeFolder: (
+      instanceId: string,
+      folderId: string,
+    ) => Promise<unknown>;
+    readonly retryFolder: (
+      instanceId: string,
+      folderId: string,
+    ) => Promise<unknown>;
+  };
   readonly events?: {
     readonly onQuitGuard: (listener: (payload: unknown) => void) => () => void;
     readonly onStateChanged: (
@@ -288,6 +325,77 @@ export function createChromeBridge(
       listFolders: () => invoke("capture:list-folders", {}),
       quickSave: (payload: QuickCapturePayload) =>
         invoke("capture:quick-save", payload as Record<string, unknown>),
+    }),
+    instances: Object.freeze({
+      list: () => invoke("instances:list", {}),
+      add: (input: { origin: string; label?: string; setActive?: boolean }) =>
+        invoke("instances:add", {
+          origin: clampString(input?.origin, MAX_ORIGIN_LEN),
+          ...(input?.label !== undefined
+            ? { label: clampString(input.label, 64) }
+            : {}),
+          ...(input?.setActive !== undefined
+            ? { setActive: Boolean(input.setActive) }
+            : {}),
+        }),
+      switch: (instanceId: string) =>
+        invoke("instances:switch", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+        }),
+      openWindow: (instanceId: string) =>
+        invoke("instances:open-window", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+        }),
+      signOut: (instanceId: string) =>
+        invoke("instances:sign-out", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+        }),
+      remove: (instanceId: string) =>
+        invoke("instances:remove", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+        }),
+      getConnectorGrants: (connectorId: ConnectorDocsId) =>
+        invoke("instances:get-connector-grants", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+      setConnectorGrants: (
+        connectorId: ConnectorDocsId,
+        instanceIds: readonly string[],
+      ) =>
+        invoke("instances:set-connector-grants", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+          instanceIds: Array.isArray(instanceIds)
+            ? instanceIds.slice(0, 128).map((id) => clampString(id, MAX_ID_LEN))
+            : [],
+        }),
+      listFolders: (instanceId: string) =>
+        invoke("instances:list-folders", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+        }),
+      pickAndAddFolder: (instanceId: string) =>
+        invoke("instances:pick-and-add-folder", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+        }),
+      removeFolder: (instanceId: string, folderId: string) =>
+        invoke("instances:remove-folder", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      pauseFolder: (instanceId: string, folderId: string) =>
+        invoke("instances:pause-folder", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      resumeFolder: (instanceId: string, folderId: string) =>
+        invoke("instances:resume-folder", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      retryFolder: (instanceId: string, folderId: string) =>
+        invoke("instances:retry-folder", {
+          instanceId: clampString(instanceId, MAX_ID_LEN),
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
     }),
     events: Object.freeze({
       onQuitGuard: (listener: (payload: unknown) => void) =>

@@ -17,7 +17,7 @@ Configure the optional environment variables/secrets on your server Worker:
   - User token scopes: read/search scopes listed in `packages/auth-core/src/connectors.ts`
   - Env vars: `SLACK_MCP_CLIENT_ID` (var), `SLACK_MCP_CLIENT_SECRET` (secret)
 
-If these variables are not set, `GET /api/v1/ai/connectors` marks the preset as `available: false` with an actionable `unavailableReason`, and starting OAuth returns `connector_oauth_unavailable` instead of failing during DCR.
+If these variables are not set, `GET /api/v1/ai/connectors` marks the preset as `available: false` with an actionable `unavailableReason`, and starting OAuth returns `connector_oauth_unavailable` instead of failing during DCR. On a brokered install the same holds when the broker holds no app for the preset: the install asks the broker (`POST /connectors/<preset>/status`, cached for 30 seconds) and shows the preset as unavailable, so no connector row is created and no sign-in loop starts. A connector whose first authorization fails is removed rather than left as `Needs reconnect`; one that connected once is kept.
 
 `client_secret` is never stored in Durable Object SQLite storage; it is read from the Worker environment at runtime.
 
