@@ -472,23 +472,109 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
         name: "Review what leaves this device",
       }),
     ).toBeVisible();
+    expect(
+      screen.getByText(
+        /Only the selected excerpts and their labels will be sent/,
+      ),
+    ).toBeVisible();
     expect(screen.getByText(/Uses your Assistant credits\./)).toBeVisible();
+    expect(
+      screen.getByText(
+        "Check for sensitive details before sending. You'll review each suggestion before saving it.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText(/About \d+ \/ 64 KiB/)).toBeVisible();
     // Email address is masked before previewing/sending.
     expect(screen.queryByText(/sample@example\.org/)).toBeNull();
 
     // Remove and undo removal.
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(
-      screen.getByRole("button", { name: "Send one packet" }),
+      screen.getByRole("button", { name: "Suggest memories" }),
     ).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Undo removal" }));
     expect(
-      screen.getByRole("button", { name: "Send one packet" }),
+      screen.getByRole("button", { name: "Suggest memories" }),
     ).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest memories" }));
     expect(await screen.findByText("1 suggested memory")).toBeVisible();
     expect(capturedKey).toMatch(/^rec_/);
+  });
+
+  it("groups multi-paragraph pasted sources with character/excerpt counts and visible end markers (DoR v14-v16)", async () => {
+    serve({ bootstrap: true, hosted: true, hostedAi: true });
+    server.use(
+      http.get(`*${R.memoryProposals}`, () =>
+        HttpResponse.json({ batches: [] }),
+      ),
+    );
+
+    const multiParagraph = [
+      "Release note guidelines",
+      "Please lead with what changed for the user and keep each note to one sentence. Start from the change someone can actually see, and group commits by the task the reader wants to complete.",
+      "Audience and access: check who gets the change. If an owner can set a rule but a member can only see the result, write two short notes under the appropriate headings using labels on the screen.",
+      "Evidence before publishing: verify in a running build across fresh and existing workspaces, with feature flags both on and off, and omit internal ticket IDs and test accounts such as leak@example.org.",
+      "Final handoff: read the notes aloud once, keep one action per note, and leave announcements in draft until audience and dates are confirmed.",
+    ].join("\n\n");
+
+    mount("/memory/import");
+    const textarea = await screen.findByLabelText("Paste a summary");
+    fireEvent.change(textarea, { target: { value: multiParagraph } });
+    fireEvent.click(screen.getByRole("button", { name: "Mask & preview" }));
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Review what leaves this device",
+      }),
+    ).toBeVisible();
+    expect(screen.getByText("Release note guidelines")).toBeVisible();
+    expect(
+      screen.getByText(/characters · \d+ excerpts sent together/),
+    ).toBeVisible();
+    const region = screen.getByRole("region", { name: "Full source text" });
+    expect(region.textContent).toContain("Final handoff:");
+    expect(region.textContent).not.toContain("leak@example.org");
+    // In jsdom (scrollHeight === clientHeight === 0), end marker resolves to "End of source".
+    expect(screen.getByText("End of source")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Suggest memories" }),
+    ).toBeEnabled();
+  });
+
+  it("optimistically removes a dismissed suggestion and rolls back cleanly on server refusal", async () => {
+    serve({ bootstrap: true });
+    const batch = makeBatch(2);
+    server.use(
+      http.get(`*${R.memoryProposals}`, () => HttpResponse.json(batch)),
+      http.post(`*${R.memoryProposalsReview}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "internal",
+              message: "Could not dismiss right now.",
+            },
+          },
+          { status: 500 },
+        ),
+      ),
+    );
+
+    mount("/memory/review");
+    await screen.findByRole("heading", {
+      name: "Write release notes for the reader",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(
+      await screen.findByText("Could not dismiss right now."),
+    ).toBeVisible();
+    // Rolled back cleanly so the suggestion remains visible.
+    expect(
+      screen.getByRole("heading", {
+        name: "Write release notes for the reader",
+      }),
+    ).toBeVisible();
   });
 
   it("shows self-hosted billing wording and recovers a stored receipt on return", async () => {
@@ -545,7 +631,7 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
       await screen.findByText(/Subject to workspace usage limits\./),
     ).toBeVisible();
 
-    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest memories" }));
     expect(await screen.findByText("Processing unavailable")).toBeVisible();
   });
 
@@ -691,7 +777,7 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
     // 503 ai_unavailable stays on preview instead of showing receipt card.
     fireEvent.click(screen.getByRole("button", { name: "Try sample" }));
     fireEvent.click(screen.getByRole("button", { name: "Mask & preview" }));
-    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest memories" }));
     expect(
       await screen.findByText("Assistant temporarily unavailable."),
     ).toBeVisible();
@@ -700,7 +786,7 @@ describe("#5643 Slice 3B web import flow & receipt recovery (flag ON)", () => {
     ).toBeVisible();
 
     // 409 batch_full clears receipt and sends user back to web view.
-    fireEvent.click(screen.getByRole("button", { name: "Send one packet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest memories" }));
     expect(
       await screen.findByText(/already has 15 pending suggestions/i),
     ).toBeVisible();

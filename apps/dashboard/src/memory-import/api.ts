@@ -311,6 +311,34 @@ export function useReviewMemoryProposals() {
         input,
         ReviewMemoryProposalsOutputSchema,
       ),
+    onMutate: async (input) => {
+      // Optimistically remove dismissed suggestions (pure triage); approve stays
+      // server-confirmed so duplicate / stale / always-on checks are never spoofed.
+      if (input.action !== "dismiss" && input.action !== "dismiss_all") {
+        return undefined;
+      }
+      await qc.cancelQueries({ queryKey: mpk.list });
+      const previous = qc.getQueryData<MemoryProposalsOutput>(mpk.list);
+      if (previous) {
+        const next: MemoryProposalsOutput =
+          input.action === "dismiss_all"
+            ? {
+                batches: previous.batches.filter((b) => b.id !== input.batchId),
+              }
+            : {
+                batches: previous.batches
+                  .map((b) => ({
+                    ...b,
+                    proposals: b.proposals.filter(
+                      (p) => !input.ids.includes(p.id),
+                    ),
+                  }))
+                  .filter((b) => b.proposals.length > 0),
+              };
+        qc.setQueryData(mpk.list, next);
+      }
+      return { previous };
+    },
     onSuccess: (res) => {
       const settledIds = new Set(
         res.results
@@ -343,6 +371,9 @@ export function useReviewMemoryProposals() {
       ) {
         void qc.invalidateQueries({ queryKey: mpk.list });
       }
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(mpk.list, ctx.previous);
     },
   });
 }

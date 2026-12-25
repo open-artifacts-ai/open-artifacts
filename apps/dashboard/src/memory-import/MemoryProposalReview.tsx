@@ -176,14 +176,20 @@ export function MemoryProposalReview({
 
   const currentId = current?.id;
   const currentBodyLen = current?.body.length ?? 0;
+  const prevRuleIdRef = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     if (editingId) {
       titleInputRef.current?.focus();
       return;
     }
-    void currentId;
+    if (prevRuleIdRef.current !== currentId) {
+      prevRuleIdRef.current = currentId;
+      if (fullRef.current) fullRef.current.scrollTop = 0;
+    }
     void currentBodyLen;
     updateScrollProgress();
+    const raf = requestAnimationFrame(updateScrollProgress);
+    return () => cancelAnimationFrame(raf);
   }, [editingId, currentId, currentBodyLen, updateScrollProgress]);
 
   useEffect(() => {
@@ -1097,7 +1103,7 @@ export function MemoryProposalReview({
                     </p>
                   )}
 
-                  <div className="oa-mi-footer is-trailing">
+                  <div className="oa-mi-footer is-edit">
                     <button
                       type="button"
                       className="oa-mi-btn"
@@ -1188,6 +1194,21 @@ export function MemoryProposalReview({
                   >
                     <summary>Summary</summary>
                     <p>{current.summary}</p>
+                    {(current.provenance.firstSeen ||
+                      current.provenance.lastSeen) && (
+                      <p
+                        style={{ fontSize: 12, color: "var(--oa-text-muted)" }}
+                      >
+                        Seen{" "}
+                        {[
+                          current.provenance.firstSeen?.slice(0, 10),
+                          current.provenance.lastSeen?.slice(0, 10),
+                        ]
+                          .filter((v, i, arr) => v && arr.indexOf(v) === i)
+                          .join(" to ")}
+                        .
+                      </p>
+                    )}
                     <p style={{ fontSize: 12, color: "var(--oa-text-muted)" }}>
                       Raw conversation transcripts are not stored on this
                       proposal. Only provenance counts and masked summary
