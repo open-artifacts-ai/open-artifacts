@@ -260,6 +260,14 @@ export type BusHubRpc = {
   /** #1822: the live session whose proof hashes to `hash`, in this member's own hub; else null. */
   agentByProof(hash: string): Promise<AgentIdentity | null>;
   /** #3393: the single live eligible session for `(kind, nativeRef)`, in this member's own hub. */
+  /** #3661: the daemon holding an away row says whether its session is live. */
+  confirmNativeRef(
+    kind: string,
+    nativeRef: string,
+  ): Promise<{
+    identity: AgentIdentity | null;
+    why?: "refused" | "timeout" | "unsupported";
+  }>;
   agentByNativeRef(
     kind: string,
     nativeRef: string,
@@ -1303,6 +1311,9 @@ export const NATIVE_ARRIVE_WAIT_MS = 2000;
  */
 export const NATIVE_LOOKUP_MS = 3000;
 
+/** #3661: how long a daemon has to confirm an away native session. */
+export const NATIVE_CONFIRM_MS = 2000;
+
 /** #2110: a successful lookup at least this slow is logged (bus_link_lookup_ok). */
 export const LINK_LOOKUP_SLOW_MS = 150;
 
@@ -1715,6 +1726,46 @@ async function lookupNativeSession(
 }
 
 /**
+ * #3661: asks the daemon that holds an away row to vouch for it. Null when no
+ * daemon could be asked (none connected, or too old for the frame).
+ */
+async function confirmNativeSession(
+  env: Env,
+  userId: string,
+  session: NativeSession,
+): Promise<{ identity?: AgentIdentity; why?: UnlinkedWhy } | null> {
+  const t0 = Date.now();
+  try {
+    const hub = busHub(env, userId);
+    if (!hub) return null;
+    const r = await within(
+      Promise.resolve(hub.confirmNativeRef(session.kind, session.ref)),
+      NATIVE_CONFIRM_MS,
+    );
+    if (r?.why === "unsupported") return null;
+    if (r?.identity) {
+      logInfo("bus_link_lookup_ok", {
+        via: "confirm",
+        harness: session.kind,
+        ms: Date.now() - t0,
+      });
+      return { identity: r.identity };
+    }
+    const why = r?.why ?? "timeout";
+    logInfo("bus_link_lookup_none", {
+      reason: why === "timeout" ? "timeout" : "miss",
+      harness: session.kind,
+      why,
+      ms: Date.now() - t0,
+    });
+    return { why };
+  } catch (e) {
+    logError("bus_link_lookup_failed", e);
+    return { why: "error" };
+  }
+}
+
+/**
  * #3108: the check a proof-less /mcp body asks of the member's daemons, or
  * null. Kept as fallback until #3393 native lookup is proven live.
  */
@@ -1857,9 +1908,11 @@ async function codexCallLink(
 }
 
 /**
- * #3393: tries direct native-ID lookup first, falling back to the legacy
+ * #3393: tries direct native-ID lookup first. #3661: an away row is confirmed
+ * by its daemon, whatever the kind. Falls back to the legacy
  * Codex per-call daemon challenge when no usable native metadata is present or
- * when the native lookup returns `unbound`. Refused metadata and closed/revoked/
+ * when the native lookup returns `unbound`, or is `away` and no daemon knows
+ * the confirm frame. Refused metadata and closed/revoked/
  * ambiguous sessions fail closed without invoking the challenge path.
  */
 async function linkWithoutProof(
@@ -1881,10 +1934,14 @@ async function linkWithoutProof(
   if (parsed.status === "refused") return { why: "no_proof" };
   if (parsed.status === "ok") {
     const native = await lookupNativeSession(env, userId, parsed.session);
-    // #3593: "away" (only a row inside the away grace matches) takes the same
-    // daemon challenge as "unbound": the daemon must vouch for the session.
     if (native.identity || (native.why !== "unbound" && !native.away))
       return native;
+    // #3593: "away" (only a row inside the away grace matches) never resolves
+    // from the ref alone: the daemon must vouch for the session.
+    if (native.away) {
+      const confirmed = await confirmNativeSession(env, userId, parsed.session);
+      if (confirmed) return confirmed;
+    }
     const fallback = await codexCallLink(env, userId, bodyText, ctx);
     if (fallback.identity || fallback.attempted) return strip(fallback);
     const { away: _away, ...rest } = native;
