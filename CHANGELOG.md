@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.654.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.653.1...v0.654.0) (2026-12-25)
+
+
+### Features
+
+* **capture:** URL Quick Capture (+ New -&gt; From URL and Cmd+K) behind capture.url ([#5722](https://github.com/open-artifacts-ai/open-artifacts/issues/5722)) ([#5853](https://github.com/open-artifacts-ai/open-artifacts/issues/5853)) ([12a0b7a](https://github.com/open-artifacts-ai/open-artifacts/commit/12a0b7a022555cabfbd4eda56273279c7918dd18))
+
 ## [0.653.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.653.0...v0.653.1) (2026-12-25)
 
 
