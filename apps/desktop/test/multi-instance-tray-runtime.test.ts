@@ -14,6 +14,7 @@ import {
   PARTITION_SERVERS,
   partitionForInstanceOrigin,
 } from "@oa/desktop-core";
+import type { NativeWatcherLike, RemoteSyncClient } from "@oa/local-sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createDesktopRuntime,
@@ -151,6 +152,29 @@ describe("TrayWindow multi-instance action routing (#4283)", () => {
     ]);
     expect(store.didMigrateLegacy?.()).toBe(true);
   });
+
+  it("migrates legacy single-instance origin even when readLegacyConnectedConnectors throws", () => {
+    const dir = mkdtempSync(join(tmpdir(), "oa-inst-mig-err-"));
+    tempDirs.push(dir);
+    const legacyPath = join(dir, "instance-origin.json");
+    const registryPath = join(dir, "instances.json");
+    writeFileSync(
+      legacyPath,
+      JSON.stringify({ instanceOrigin: "https://hq.open-artifacts.app" }),
+    );
+    const store = createFileInstanceRegistryStore({
+      registryPath,
+      legacyConfigPath: legacyPath,
+      readLegacyConnectedConnectors: () => {
+        throw new Error("homeDir must be an absolute path for darwin");
+      },
+    });
+    const state = store.load();
+    expect(state.instances).toHaveLength(1);
+    expect(state.instances[0]?.origin).toBe("https://hq.open-artifacts.app");
+    expect(state.connectorGrants).toEqual({});
+    expect(store.didMigrateLegacy?.()).toBe(true);
+  });
 });
 
 function createMultiRuntimeHarness(
@@ -190,10 +214,43 @@ function createMultiRuntimeHarness(
   }> = [];
   const closedWindowInstances: string[] = [];
   const appliedGrants: Array<{ connectorId: string; origins: string[] }> = [];
+  const remoteSyncCalls: string[] = [];
   let grantApplyFailure: string | null = null;
   let persistedOrigin: string | null = null;
   let nextPickedFolder = join(dir, "folder-a");
   mkdirSync(nextPickedFolder, { recursive: true });
+
+  const remoteSyncClient: RemoteSyncClient = {
+    async listRemoteFiles({ instanceOrigin }) {
+      remoteSyncCalls.push(`list:${instanceOrigin}`);
+      return [];
+    },
+    async fetchRemoteContent({ artifactId }) {
+      remoteSyncCalls.push(`fetch:${artifactId}`);
+      return {
+        artifactId,
+        version: 1,
+        contentHash: "deadbeef",
+        bytes: Buffer.from("# Remote\n", "utf8"),
+      };
+    },
+    async publishFile({ relPath }) {
+      remoteSyncCalls.push(`publish:${relPath}`);
+      return {
+        artifactId: `art_${remoteSyncCalls.length}`,
+        version: 1,
+        contentHash: "cafebabe",
+      };
+    },
+  };
+  const fetchFn = vi.fn(async () => {
+    return new Response(
+      JSON.stringify({
+        flags: { "desktop.local_sync": opts.localSyncEnabled === true },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as unknown as typeof fetch;
 
   const webSessions = new Set<string>();
   const registryStore = createFileInstanceRegistryStore({
@@ -354,6 +411,16 @@ function createMultiRuntimeHarness(
       configPath: null,
       changed: true,
     }),
+    remoteSyncClient,
+    fetchFn,
+    flagPollIntervalMs: 0,
+    syncEngineOptions: {
+      remotePollIntervalMs: 0,
+      watchFn: (): NativeWatcherLike => ({
+        close: vi.fn(),
+        on: vi.fn(),
+      }),
+    },
   });
 
   const invoke = (channel: string, payload: unknown = {}) => {
@@ -377,6 +444,7 @@ function createMultiRuntimeHarness(
     openedWindows,
     closedWindowInstances,
     appliedGrants,
+    remoteSyncCalls,
     setGrantApplyFailure: (msg: string | null) => {
       grantApplyFailure = msg;
     },
@@ -641,6 +709,8 @@ describe("Multi-instance desktop runtime R2 wiring (#4283)", () => {
       })) as { ok: boolean; retried?: boolean };
       expect(retried.ok).toBe(true);
       expect(retried.retried).toBe(true);
+      expect(h.remoteSyncCalls).toContain("list:https://hq.open-artifacts.app");
+      expect(h.remoteSyncCalls.length).toBeGreaterThanOrEqual(2);
 
       await h.invoke("instances:remove-folder", {
         instanceId: hqId,

@@ -127,8 +127,13 @@ export function createFileInstanceRegistryStore(
           typeof legacy.instanceOrigin === "string"
             ? legacy.instanceOrigin
             : null;
-        const connectedConnectorIds =
-          opts.readLegacyConnectedConnectors?.() ?? [];
+        let connectedConnectorIds: readonly string[] = [];
+        try {
+          connectedConnectorIds = opts.readLegacyConnectedConnectors?.() ?? [];
+        } catch {
+          // Best-effort connector grant migration must never abort legacy instance migration.
+          connectedConnectorIds = [];
+        }
         const migrated = migrateLegacySingleInstanceState(
           {
             instanceOrigin: legacyOrigin,
