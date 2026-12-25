@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.646.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.3...v0.646.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* **desktop:** skip auto-update manifests for unsigned preview releases ([#5701](https://github.com/open-artifacts-ai/open-artifacts/issues/5701)) ([#5807](https://github.com/open-artifacts-ai/open-artifacts/issues/5807)) ([22cd19d](https://github.com/open-artifacts-ai/open-artifacts/commit/22cd19d02dc557352dd7b7a0a2902039d7356134))
+
 ## [0.646.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.646.2...v0.646.3) (2026-12-24)
 
 
