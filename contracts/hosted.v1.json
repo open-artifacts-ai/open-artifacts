@@ -2977,6 +2977,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "comments.freehand_drawings": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "comments.permalinks": {
       "defaultEnabled": false,
       "tier": "internal"

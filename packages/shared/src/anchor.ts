@@ -18,6 +18,127 @@ export const blockIdSchema = z.string().regex(BLOCK_ID_RE);
 
 const version = z.number().int().min(1);
 const unit = z.number().min(0).max(1);
+const finiteUnit = z.number().finite().min(0).max(1);
+
+/** Strict caps for freehand drawing comment anchors on images and PDFs (#1468). */
+export const DRAWING_LIMITS = {
+  maxStrokes: 20,
+  maxPointsPerStroke: 250,
+  maxTotalPoints: 1000,
+  maxBytes: 16_384,
+  maxPage: 100_000,
+  maxDimension: 100_000,
+  quote: 200,
+} as const;
+
+/** Safe semantic stroke palette tokens (never raw CSS or SVG values, #1468). */
+export const DRAWING_STROKE_COLORS = [
+  "amber",
+  "red",
+  "blue",
+  "green",
+  "purple",
+  "ink",
+] as const;
+export type DrawingStrokeColor = (typeof DRAWING_STROKE_COLORS)[number];
+export const drawingStrokeColorSchema = z.enum(DRAWING_STROKE_COLORS);
+
+/** Safe semantic stroke width tokens (never raw CSS/SVG units, #1468). */
+export const DRAWING_STROKE_WIDTHS = ["thin", "medium", "thick"] as const;
+export type DrawingStrokeWidth = (typeof DRAWING_STROKE_WIDTHS)[number];
+export const drawingStrokeWidthSchema = z.enum(DRAWING_STROKE_WIDTHS);
+
+export const DEFAULT_DRAWING_COLOR: DrawingStrokeColor = "amber";
+export const DEFAULT_DRAWING_WIDTH: DrawingStrokeWidth = "medium";
+
+/** Exact approved strings from spec fQDxUvo2UJanZTDy (Wording, #1468). */
+export const DRAWING_STRINGS = {
+  tool: "Draw",
+  done: "Done",
+  undo: "Undo",
+  cancel: "Cancel",
+  hint: "Draw on the page",
+  marker: "Drawing",
+  imageChanged: "The image changed since this was placed.",
+  pdfPageChanged: "This page changed since this was placed.",
+} as const;
+
+/** A normalized point `[x, y]` in `[0, 1] x [0, 1]` (x: fraction of width, y: from top). */
+export const drawingPointSchema = z.tuple([finiteUnit, finiteUnit]);
+export type DrawingPoint = z.infer<typeof drawingPointSchema>;
+
+const drawingStrokeShape = {
+  points: z
+    .array(drawingPointSchema)
+    .min(1)
+    .max(DRAWING_LIMITS.maxPointsPerStroke),
+  color: drawingStrokeColorSchema,
+  width: drawingStrokeWidthSchema,
+};
+export const drawingStrokeSchema = z.strictObject(drawingStrokeShape);
+const drawingStrokeResponseSchema = z.object(drawingStrokeShape);
+export type DrawingStroke = z.infer<typeof drawingStrokeSchema>;
+
+/** Client-submitted stroke: `color` and `width` default to `"amber"` and `"medium"`. */
+export const drawingStrokeInputSchema = z.strictObject({
+  points: drawingStrokeShape.points,
+  color: drawingStrokeColorSchema.default(DEFAULT_DRAWING_COLOR),
+  width: drawingStrokeWidthSchema.default(DEFAULT_DRAWING_WIDTH),
+});
+export type DrawingStrokeInput = z.input<typeof drawingStrokeInputSchema>;
+
+const drawingDim = z.number().finite().gt(0).max(DRAWING_LIMITS.maxDimension);
+const drawingDimensionsShape = {
+  width: drawingDim,
+  height: drawingDim,
+};
+export const drawingDimensionsSchema = z.strictObject(drawingDimensionsShape);
+const drawingDimensionsResponseSchema = z.object(drawingDimensionsShape);
+export type DrawingDimensions = z.infer<typeof drawingDimensionsSchema>;
+
+/** Optional nearest text quote on a drawing anchor (plain single-line text, no controls). */
+export const drawingQuoteSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(DRAWING_LIMITS.quote)
+  .regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u);
+
+const drawingUtf8Encoder = new TextEncoder();
+
+/** Total number of coordinate points across all strokes in a drawing anchor. */
+export function drawingPointCount(
+  strokes: readonly { points: readonly unknown[] }[],
+): number {
+  let total = 0;
+  for (const s of strokes) total += s.points.length;
+  return total;
+}
+
+/** UTF-8 byte length of a serialized drawing anchor payload. */
+export function drawingPayloadBytes(anchor: unknown): number {
+  return drawingUtf8Encoder.encode(JSON.stringify(anchor)).byteLength;
+}
+
+function validateDrawingCaps(
+  val: { strokes: readonly { points: readonly unknown[] }[] },
+  ctx: z.RefinementCtx,
+): void {
+  if (drawingPointCount(val.strokes) > DRAWING_LIMITS.maxTotalPoints) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["strokes"],
+      message: `Drawing exceeds ${DRAWING_LIMITS.maxTotalPoints} total points`,
+    });
+  }
+  if (drawingPayloadBytes(val) > DRAWING_LIMITS.maxBytes) {
+    ctx.addIssue({
+      code: "custom",
+      path: [],
+      message: `Drawing anchor exceeds ${DRAWING_LIMITS.maxBytes} bytes`,
+    });
+  }
+}
 
 const blockHintShape = {
   path: z.string().max(ANCHOR_LIMITS.path).optional(),
@@ -175,11 +296,108 @@ const elementAnchorShape = {
 export const elementAnchorSchema = z.strictObject(elementAnchorShape);
 export type ElementAnchor = z.infer<typeof elementAnchorSchema>;
 
+const drawingAnchorBaseShape = {
+  kind: z.literal("drawing"),
+  version,
+  /** 1-indexed PDF page number: required for PDFs, rejected on images. */
+  page: z.number().int().min(1).max(DRAWING_LIMITS.maxPage).optional(),
+  /** sha256 of the entry the server stamped; null when unknown (free instance without a digest). */
+  contentHash: z.string().min(1).max(ANCHOR_LIMITS.contentHash).nullable(),
+  /** Optional nearest text quote when there is one (e.g. nearby PDF text). */
+  quote: drawingQuoteSchema.optional(),
+};
+
+export const drawingAnchorSchema = z
+  .strictObject({
+    ...drawingAnchorBaseShape,
+    strokes: z.array(drawingStrokeSchema).min(1).max(DRAWING_LIMITS.maxStrokes),
+    dimensions: drawingDimensionsSchema.optional(),
+  })
+  .superRefine(validateDrawingCaps);
+export type DrawingAnchor = z.infer<typeof drawingAnchorSchema>;
+
+/** Client-submitted drawing anchor: `version` and `contentHash` are optional; server stamps both. */
+export const drawingAnchorInputSchema = z
+  .strictObject({
+    kind: z.literal("drawing"),
+    version: version.optional(),
+    page: drawingAnchorBaseShape.page,
+    strokes: z
+      .array(drawingStrokeInputSchema)
+      .min(1)
+      .max(DRAWING_LIMITS.maxStrokes),
+    contentHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    dimensions: drawingDimensionsSchema.optional(),
+    quote: drawingQuoteSchema.optional(),
+  })
+  .superRefine(validateDrawingCaps);
+export type DrawingAnchorInput = z.input<typeof drawingAnchorInputSchema>;
+
+export type DrawingDriftFormat = "image" | "pdf";
+export type DrawingDriftReason = "content_hash" | "dimensions";
+export type DrawingDrift = {
+  changed: boolean;
+  reason: DrawingDriftReason | null;
+  /** Exact spec copy when changed, else null. */
+  message: string | null;
+};
+
+/** Exact spec message when the underlying image or PDF page changed (#1468). */
+export function drawingChangedMessage(format: DrawingDriftFormat): string {
+  return format === "image"
+    ? DRAWING_STRINGS.imageChanged
+    : DRAWING_STRINGS.pdfPageChanged;
+}
+
+/**
+ * Detects whether the artifact version or page changed since a drawing anchor
+ * was placed (#1468). Checks authoritative entry `contentHash` first, then
+ * recorded page/image `dimensions` (when known on both sides). Unknown hashes
+ * or dimensions never falsely claim a change.
+ */
+export function detectDrawingDrift(
+  anchor: Pick<DrawingAnchor, "contentHash" | "dimensions">,
+  current: {
+    contentHash?: string | null;
+    dimensions?: DrawingDimensions | null;
+  },
+  format: DrawingDriftFormat,
+): DrawingDrift {
+  if (
+    anchor.contentHash &&
+    current.contentHash &&
+    anchor.contentHash !== current.contentHash
+  ) {
+    return {
+      changed: true,
+      reason: "content_hash",
+      message: drawingChangedMessage(format),
+    };
+  }
+  if (
+    anchor.dimensions &&
+    current.dimensions &&
+    (anchor.dimensions.width !== current.dimensions.width ||
+      anchor.dimensions.height !== current.dimensions.height)
+  ) {
+    return {
+      changed: true,
+      reason: "dimensions",
+      message: drawingChangedMessage(format),
+    };
+  }
+  return { changed: false, reason: null, message: null };
+}
+
 export const anchorSchema = z.discriminatedUnion("kind", [
   noteAnchorSchema,
   textAnchorSchema,
   pinAnchorSchema,
   elementAnchorSchema,
+  drawingAnchorSchema,
 ]);
 
 /** Forward-compatible anchor schema for API responses: accepts and strips unknown keys. */
@@ -193,6 +411,14 @@ export const anchorResponseSchema = z.discriminatedUnion("kind", [
   }),
   z.object(pinAnchorShape),
   z.object(elementAnchorShape),
+  z.object({
+    ...drawingAnchorBaseShape,
+    strokes: z
+      .array(drawingStrokeResponseSchema)
+      .min(1)
+      .max(DRAWING_LIMITS.maxStrokes),
+    dimensions: drawingDimensionsResponseSchema.optional(),
+  }),
 ]);
 
 /** A selection as the frame reports it: the shell adds the version it is viewing. */
