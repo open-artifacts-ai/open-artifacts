@@ -30,6 +30,7 @@ export const TEST_HOOKS = {
   directoryHeld: "/__test/directory-held",
   peoplePurge: "/__test/people-purge",
   librarySearchBench: "/__test/library-search-bench",
+  libraryIndex: "/__test/library-index",
 } as const;
 
 /**
@@ -326,6 +327,32 @@ export const TestLibrarySearchBenchInputSchema = z.strictObject({
 });
 export type TestLibrarySearchBenchInput = z.infer<
   typeof TestLibrarySearchBenchInputSchema
+>;
+
+export const TEST_LIBRARY_INDEX_DEFAULT_TICKS = 10;
+export const TEST_LIBRARY_INDEX_MAX_TICKS = 20;
+
+/**
+ * POST TEST_HOOKS.libraryIndex (#5706): staging-only bounded indexer for
+ * semantic Library search benchmarks. Runs production `indexLibrary(env)`
+ * until drained or `maxTicks` is reached. Clamped to 1..20 (default 10).
+ * Requires TEST_HOOKS_ALLOWED (build time), TEST_HOOKS=1, valid key, and
+ * search.semantic_library enabled. Dropped from release builds.
+ */
+export const TestLibraryIndexInputSchema = z.strictObject({
+  maxTicks: z.number().int().optional(),
+});
+export type TestLibraryIndexInput = z.infer<typeof TestLibraryIndexInputSchema>;
+export const TestLibraryIndexResultSchema = z.object({
+  ok: z.literal(true),
+  ticks: z.number().int().nonnegative(),
+  indexed: z.number().int().nonnegative(),
+  deleted: z.number().int().nonnegative(),
+  remaining: z.number().int().nonnegative(),
+  durationMs: z.number().int().nonnegative(),
+});
+export type TestLibraryIndexResult = z.infer<
+  typeof TestLibraryIndexResultSchema
 >;
 
 /**

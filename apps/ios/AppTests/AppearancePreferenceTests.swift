@@ -111,4 +111,30 @@ final class AppearancePreferenceTests: XCTestCase {
       XCTAssertGreaterThan(shareSize.height, 0)
     }
   }
+
+  func testReaderWebViewsSyncInterfaceStyleForLightAndDark() {
+    XCTAssertEqual(ArtifactWebView.interfaceStyle(for: .light), .light)
+    XCTAssertEqual(ArtifactWebView.interfaceStyle(for: .dark), .dark)
+    XCTAssertEqual(SavedReader.interfaceStyle(for: .light), .light)
+    XCTAssertEqual(SavedReader.interfaceStyle(for: .dark), .dark)
+
+    let savedHTML = SavedReader.html("<p>Offline summary</p>")
+    XCTAssertTrue(savedHTML.contains("@media(prefers-color-scheme:dark)"))
+    XCTAssertTrue(savedHTML.contains("@media(prefers-color-scheme:light)"))
+  }
+
+  func testAgentsSkeletonMeasuresInStandardAndAccessibilityType() {
+    let standard = UIHostingController(rootView: StudioSkeleton(surface: .agents))
+      .sizeThatFits(in: CGSize(width: 358, height: 600))
+    XCTAssertGreaterThan(standard.width, 0)
+    XCTAssertGreaterThan(standard.height, 0)
+
+    let accessible = UIHostingController(
+      rootView: StudioSkeleton(surface: .agents).environment(\.dynamicTypeSize, .accessibility3)
+    )
+    accessible.traitOverrides.userInterfaceStyle = .dark
+    let accessibleSize = accessible.sizeThatFits(in: CGSize(width: 358, height: 600))
+    XCTAssertGreaterThan(accessibleSize.width, 0)
+    XCTAssertGreaterThan(accessibleSize.height, 0)
+  }
 }

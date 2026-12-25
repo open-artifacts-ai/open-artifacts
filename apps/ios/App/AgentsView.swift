@@ -94,7 +94,11 @@ struct AgentsView: View {
           }.buttonStyle(.plain)
         }
         if !model.unavailable && model.lastSeen == nil {
-          ProgressView().frame(maxWidth: .infinity).padding(.top, 48)
+          if env.workspace?.features.libraryActions == true {
+            StudioSkeleton(surface: .agents)
+          } else {
+            ProgressView().frame(maxWidth: .infinity).padding(.top, 48)
+          }
         } else if !model.unavailable && model.groups.isEmpty {
           TriageEmpty(icon: "dot.radiowaves.left.and.right", title: "No agents connected",
                       message: "Connected agents will appear here when they join \(env.workspaceLabel).")

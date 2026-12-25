@@ -118,6 +118,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "slides.live_present": false,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
+      "comments.freehand_drawings": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "auth.scoped_pats": false,
@@ -167,6 +168,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
+      "asks.human_create": false,
     });
   });
 });
@@ -716,6 +718,7 @@ describe("GET /api/v1/me flags payload", () => {
       "slides.live_present": false,
       "comments.permalinks": false,
       "comments.reaction_cards": false,
+      "comments.freehand_drawings": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
       "auth.scoped_pats": false,
@@ -765,6 +768,7 @@ describe("GET /api/v1/me flags payload", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
+      "asks.human_create": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

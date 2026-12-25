@@ -25,6 +25,7 @@ import {
   TestDirectoryGroupsInputSchema,
   TestDirectoryHeldInputSchema,
   type TestHookRefusal,
+  TestLibraryIndexInputSchema,
   TestLibrarySearchBenchInputSchema,
   type TestOtpOutcome,
   type TestPeoplePurgeInput,
@@ -55,6 +56,7 @@ import { issuerOrigin, type McpEndpoint, mcpResource } from "../mcp/server.js";
 import {
   personalPagesForTestPurge,
   runLibraryBenchQuery,
+  runTestLibraryIndex,
 } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { revokeUserLive } from "../runtime/revoke.js";
@@ -256,6 +258,7 @@ type HookName =
   | "directory_held"
   | "people_purge"
   | "library_search_bench"
+  | "library_index"
   | "unknown";
 type Outcome = "ok" | "denied" | "refused" | "none" | "error";
 
@@ -282,7 +285,9 @@ const hookName = (path: string): HookName =>
                     ? "people_purge"
                     : path === TEST_HOOKS.librarySearchBench
                       ? "library_search_bench"
-                      : "unknown";
+                      : path === TEST_HOOKS.libraryIndex
+                        ? "library_index"
+                        : "unknown";
 
 // directory_groups seed: `test-` ids with an email exactly under TEST_DOMAIN
 // only, enforced here in SQL too (no LIKE wildcards), so a handler slip can't
@@ -1021,6 +1026,21 @@ export function mountTestHooks(app: AppType): void {
       }
       // Never record query text, page IDs, vectors, or candidate counts in audit.
       await audit(env, hook, ip, "ok", { email, userId: row.id });
+      return c.json(out);
+    }
+
+    if (hook === "library_index") {
+      const input = TestLibraryIndexInputSchema.safeParse(body);
+      if (!input.success) {
+        await audit(env, hook, ip, "refused");
+        return refused("bad_input");
+      }
+      const out = await runTestLibraryIndex(env, input.data.maxTicks);
+      if (!out) {
+        await audit(env, hook, ip, "refused");
+        return refused("bad_input");
+      }
+      await audit(env, hook, ip, "ok");
       return c.json(out);
     }
 

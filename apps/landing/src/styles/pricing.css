@@ -19,9 +19,6 @@
 .pp-top .hero-top {
   padding: 25px 32px 0 var(--pad);
 }
-.pp-top .nav a[aria-current] {
-  background: #ffffff24;
-}
 .pp-art {
   position: absolute;
   height: 135%;
@@ -291,8 +288,18 @@
   }
 }
 @media (min-width: 761px) and (max-width: 980px) {
+  .pp-top .hero-top {
+    padding-right: 14px;
+  }
+  .pp-top .nav {
+    gap: 0;
+    font-size: 13px;
+  }
   .pp-top .nav a {
-    padding: 0 9px;
+    padding: 0 6px;
+  }
+  .pp-top .nav .tt {
+    width: 30px;
   }
   .pp-top .pp-title {
     padding-right: 26px;

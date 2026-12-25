@@ -25,6 +25,7 @@ describe("runtime flag registry (#3947)", () => {
       "slides.live_present",
       "comments.permalinks",
       "comments.reaction_cards",
+      "comments.freehand_drawings",
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "auth.scoped_pats",
@@ -74,6 +75,7 @@ describe("runtime flag registry (#3947)", () => {
       "capture.url",
       "capture.meetings",
       "knowledge.graph",
+      "asks.human_create",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -92,6 +94,16 @@ describe("runtime flag registry (#3947)", () => {
     expect(parseFlagOverrides(key)[key]).toBe(true);
   });
 
+  it("keeps comments.freehand_drawings off by default, on older servers, and out of Early Access (#1468)", () => {
+    const key = "comments.freehand_drawings";
+    expect(DEFAULT_RUNTIME_FLAGS[key]).toBe(false);
+    const { [key]: _, ...older } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(older)[key]).toBe(false);
+    expect(runtimeFlagTier(key)).toBe("internal");
+    expect(parseFlagOverrides(key)[key]).toBe(true);
+    expect(parseFlagOverrides(`${key}=false`)[key]).toBe(false);
+  });
+
   it.each([
     "agents.hosted_ai",
     "ai.connectors",
@@ -101,6 +113,7 @@ describe("runtime flag registry (#3947)", () => {
     "ai.tool_search",
     "ai.member_credits",
     "ai.byok",
+    "asks.human_create",
   ] as const)(
     "keeps %s off by default, on older servers, and out of Early Access",
     (key) => {

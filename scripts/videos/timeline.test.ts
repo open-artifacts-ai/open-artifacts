@@ -16,14 +16,14 @@ describe("launch films", () => {
     expect(filmIds).toHaveLength(6);
     expect(filmIds.flatMap((id) => films[id].destinations).sort()).toEqual([
       "/",
-      "/docs/agent-bus",
-      "/docs/asks-and-comments",
-      "/docs/formats",
-      "/docs/get-started",
-      "/docs/memory",
-      "/docs/sharing",
       "/download",
       "Social",
+      "https://docs.open-artifacts.com/comments-and-asks/asks",
+      "https://docs.open-artifacts.com/getting-started/what-is-open-artifacts",
+      "https://docs.open-artifacts.com/technical-details/the-bus",
+      "https://docs.open-artifacts.com/working-with-artifacts/memory",
+      "https://docs.open-artifacts.com/working-with-artifacts/presentations-and-signatures",
+      "https://docs.open-artifacts.com/working-with-artifacts/share-an-artifact",
     ]);
   });
 

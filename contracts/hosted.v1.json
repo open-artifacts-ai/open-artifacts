@@ -2945,6 +2945,10 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
+    "asks.human_create": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
     "asks.system": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -2974,6 +2978,10 @@
       "tier": "internal"
     },
     "capture.url": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "comments.freehand_drawings": {
       "defaultEnabled": false,
       "tier": "internal"
     },

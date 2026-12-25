@@ -2591,6 +2591,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
     );
   }
   if (a.kind === "element") return <QuoteBar>{a.label}</QuoteBar>;
+  if (a.kind !== "text") return null;
   const where = a.block?.page
     ? `Page ${a.block.page}`
     : a.block?.line

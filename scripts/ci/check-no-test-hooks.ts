@@ -24,6 +24,7 @@ const HOOK_PATHS = [
   "/__test/directory-held",
   "/__test/people-purge",
   "/__test/library-search-bench",
+  "/__test/library-index",
   "/__test/x",
 ];
 const METHODS = ["GET", "POST"];

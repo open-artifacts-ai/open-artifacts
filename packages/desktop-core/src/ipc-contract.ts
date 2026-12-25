@@ -59,6 +59,37 @@ const WorkspaceAction = z.discriminatedUnion("action", [
 ]);
 export type WorkspaceAction = z.infer<typeof WorkspaceAction>;
 
+export const MEMORY_SCAN_HARNESSES = [
+  "claude-code",
+  "codex",
+  "antigravity",
+  "opencode",
+  "cursor",
+  "gemini-cli",
+  "pi",
+  "kimi-code",
+  "opentraces",
+] as const;
+
+export type MemoryScanHarnessId = (typeof MEMORY_SCAN_HARNESSES)[number];
+export type MemoryScanDays = 7 | 30 | 90;
+
+export interface MemoryScanDetectPayload {
+  readonly sinceDays?: MemoryScanDays;
+}
+
+export interface MemoryScanRunPayload {
+  readonly harnesses: readonly MemoryScanHarnessId[];
+  readonly sinceDays: MemoryScanDays;
+  readonly transcriptsOnly: boolean;
+}
+
+export interface MemoryScanSubmitPayload {
+  readonly scanId: string;
+  readonly keptSignalIndices: readonly number[];
+  readonly receiptId?: string;
+}
+
 export const DESKTOP_IPC_CHANNELS = [
   "app:workspace-action",
   "app:drop",
@@ -121,6 +152,13 @@ export const DESKTOP_IPC_CHANNELS = [
   "instances:pause-folder",
   "instances:resume-folder",
   "instances:retry-folder",
+  "memory-scan:detect",
+  "memory-scan:run",
+  "memory-scan:cancel",
+  "memory-scan:submit",
+  "memory-scan:check-receipt",
+  "memory-scan:get-receipt",
+  "memory-scan:clear-receipt",
   "window:minimize",
   "window:maximize",
   "window:close",
@@ -130,6 +168,45 @@ export type DesktopIpcChannel = (typeof DESKTOP_IPC_CHANNELS)[number];
 
 const ALLOWED_CHANNELS = new Set<string>(DESKTOP_IPC_CHANNELS);
 const OPAQUE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const DISTILL_RECEIPT_ID_RE = /^[A-Za-z0-9._:-]{8,128}$/;
+
+const MemoryScanDaysSchema = z.union([
+  z.literal(7),
+  z.literal(30),
+  z.literal(90),
+]);
+const MemoryScanDetectPayloadSchema = z
+  .object({
+    sinceDays: MemoryScanDaysSchema.optional(),
+  })
+  .strict();
+const MemoryScanRunPayloadSchema = z
+  .object({
+    harnesses: z
+      .array(z.enum(MEMORY_SCAN_HARNESSES))
+      .min(1)
+      .max(20)
+      .refine((arr) => new Set(arr).size === arr.length, "duplicate harness"),
+    sinceDays: MemoryScanDaysSchema,
+    transcriptsOnly: z.boolean(),
+  })
+  .strict();
+const MemoryScanSubmitPayloadSchema = z
+  .object({
+    scanId: z.string().regex(OPAQUE_ID_RE),
+    keptSignalIndices: z
+      .array(z.number().int().min(0).max(199))
+      .min(1)
+      .max(200)
+      .refine((arr) => new Set(arr).size === arr.length, "duplicate index"),
+    receiptId: z.string().regex(DISTILL_RECEIPT_ID_RE).optional(),
+  })
+  .strict();
+const MemoryScanCheckReceiptPayloadSchema = z
+  .object({
+    receiptId: z.string().regex(DISTILL_RECEIPT_ID_RE),
+  })
+  .strict();
 
 export class IpcValidationError extends Error {
   constructor(
@@ -384,6 +461,9 @@ function schemaForChannel(
     case "capture:open-quick-capture":
     case "capture:list-folders":
     case "instances:list":
+    case "memory-scan:cancel":
+    case "memory-scan:get-receipt":
+    case "memory-scan:clear-receipt":
     case "window:minimize":
     case "window:maximize":
     case "window:close":
@@ -409,6 +489,9 @@ function schemaForChannel(
           "desktop",
           "dismiss",
           "return",
+          "theme-system",
+          "theme-light",
+          "theme-dark",
         ]),
       });
     case "folders:thumbnail":
@@ -481,5 +564,13 @@ function schemaForChannel(
     case "instances:resume-folder":
     case "instances:retry-folder":
       return InstanceFolderPayload;
+    case "memory-scan:detect":
+      return MemoryScanDetectPayloadSchema;
+    case "memory-scan:run":
+      return MemoryScanRunPayloadSchema;
+    case "memory-scan:submit":
+      return MemoryScanSubmitPayloadSchema;
+    case "memory-scan:check-receipt":
+      return MemoryScanCheckReceiptPayloadSchema;
   }
 }

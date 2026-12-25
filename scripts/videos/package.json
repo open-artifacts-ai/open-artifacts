@@ -10,7 +10,8 @@
     "prepare-scenes": "pnpm --filter @oa/shared build && pnpm --filter @oa/server build && pnpm --filter @oa/server run version:emit && pnpm --filter @oa/desktop exec vite build && pnpm --filter @oa/landing run build:v10",
     "capture": "pnpm run prepare-scenes && playwright test && pnpm run compose",
     "compose": "node --experimental-strip-types compose.ts",
-    "review": "node --experimental-strip-types review.ts"
+    "review": "node --experimental-strip-types review.ts",
+    "publish:r2": "node --experimental-strip-types publish-r2.ts"
   },
   "devDependencies": {
     "@oa/dashboard": "workspace:*",

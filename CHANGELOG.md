@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.657.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.656.0...v0.657.0) (2026-12-25)
+
+
+### Features
+
+* **landing:** fix video capture after docs migration and add R2 /videos/* delivery ([#4943](https://github.com/open-artifacts-ai/open-artifacts/issues/4943)) ([#5893](https://github.com/open-artifacts-ai/open-artifacts/issues/5893)) ([cb06bba](https://github.com/open-artifacts-ai/open-artifacts/commit/cb06bbaff9b05b32ccbee2e7aff52cb985316388))
+
+
+### Bug Fixes
+
+* **landing:** show Download in nav/footer and quiet Download Desktop on phones and Linux ([#5886](https://github.com/open-artifacts-ai/open-artifacts/issues/5886)) ([900b099](https://github.com/open-artifacts-ai/open-artifacts/commit/900b099fa091241271f48961e159578ccc0a7841))
+* **viewer:** use warning-border token on open Ask cards in flat right shelf ([#4780](https://github.com/open-artifacts-ai/open-artifacts/issues/4780)) ([#5894](https://github.com/open-artifacts-ai/open-artifacts/issues/5894)) ([207b81d](https://github.com/open-artifacts-ai/open-artifacts/commit/207b81d36cb150c0c47eb92d3770261348fe8092))
+
+## [0.656.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.655.0...v0.656.0) (2026-12-25)
+
+
+### Features
+
+* **comments:** freehand drawing anchors backend, schema & authz ([#1468](https://github.com/open-artifacts-ai/open-artifacts/issues/1468) Slice 1) ([#5889](https://github.com/open-artifacts-ai/open-artifacts/issues/5889)) ([9384a1a](https://github.com/open-artifacts-ai/open-artifacts/commit/9384a1ad5de78c7a69d2665f1bff2e72e1df189d))
+* **desktop:** add 1-click local-scan and memory import UI (Refs [#5643](https://github.com/open-artifacts-ai/open-artifacts/issues/5643)) ([#5884](https://github.com/open-artifacts-ai/open-artifacts/issues/5884)) ([0a54570](https://github.com/open-artifacts-ai/open-artifacts/commit/0a5457087461294a7d03288a0fe08348583183b6))
+* **search:** add test-only library-index hook for staging retrieval benchmarks ([#5706](https://github.com/open-artifacts-ai/open-artifacts/issues/5706)) ([#5890](https://github.com/open-artifacts-ai/open-artifacts/issues/5890)) ([f81f6bb](https://github.com/open-artifacts-ai/open-artifacts/commit/f81f6bbb01c030007e4e85393315122c24de39b2))
+
 ## [0.655.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.654.2...v0.655.0) (2026-12-25)
 
 

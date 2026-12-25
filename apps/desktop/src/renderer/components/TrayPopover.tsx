@@ -220,7 +220,9 @@ export function TrayApp({ bridge }: { bridge: TrayBridge }) {
     document.documentElement.classList.add("oa-tray-root");
     const theme = matchMedia("(prefers-color-scheme: dark)");
     const sync = () => {
-      document.documentElement.dataset.theme = theme.matches ? "dark" : "light";
+      const resolved = theme.matches ? "dark" : "light";
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.style.colorScheme = resolved;
     };
     sync();
     theme.addEventListener("change", sync);
