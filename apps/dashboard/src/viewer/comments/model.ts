@@ -70,6 +70,7 @@ export function frameThreads(
     if (
       t.anchor.kind === "note" ||
       t.anchor.kind === "element" ||
+      t.anchor.kind === "drawing" ||
       !CommentIdSchema.safeParse(t.id).success
     )
       continue;
