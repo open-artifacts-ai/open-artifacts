@@ -44,6 +44,7 @@ import {
   useRevokeOnly,
 } from "./AgentSetupCard";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { EmailCaptureCard } from "./EmailCaptureCard";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
 import { McpSetup, MEMORY_MCP_ANCHOR, SnippetTabs } from "./McpSetup";
 import { MemoryHint } from "./MemoryHint";
@@ -786,6 +787,7 @@ export function Connections() {
       {memoryEnabled && canConnect && <MemoryHint onSetup={showMemory} />}
       <AgentSetupCard />
       <AgentRequests />
+      <EmailCaptureCard />
       {canConnect && mcpUrl && (
         <SettingsCard id="oa-mcp-h" title="MCP server">
           <McpSetup
