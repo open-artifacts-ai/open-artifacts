@@ -1,5 +1,11 @@
-import type { BusRole } from "@oa/shared";
-import { useIsMobile } from "@oa/ui/shadcn";
+import type { BusAgent, BusRole, BusRoleProposal } from "@oa/shared";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  useIsMobile,
+} from "@oa/ui/shadcn";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ChevronDown,
@@ -12,7 +18,6 @@ import {
   Radio,
   Search,
   Star,
-  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -24,18 +29,40 @@ import {
   useRef,
   useState,
 } from "react";
-import { useBusAgents, useBusLinks, useBusRoles } from "../api/queries";
+import {
+  useBusAgents,
+  useBusLinks,
+  useBusRoles,
+  usePutBusRole,
+} from "../api/queries";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { Notice } from "../layout/Notice";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { Projects } from "../settings/agents/Projects";
+import { cardOf, pending, roleError } from "../settings/agents/RolesAndAccess";
+import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { MemoryHint } from "../settings/MemoryHint";
+import { errorText } from "../settings/ui";
 import { AgentTile } from "../viewer/comments/AuthorFace";
-import { type AgentRow, rowsOf, statusWords, unnamedToggle } from "./agentRows";
+import { AppMark, appName } from "./AgentApp";
+import {
+  type AgentRow,
+  awayAge,
+  rowsOf,
+  statusWords,
+  unnamedToggle,
+} from "./agentRows";
+import { roleHolderLabel, shortDate, shortMachine } from "./format";
 import { LinkDialog } from "./Links";
-import { inScope, parseScope } from "./namespaces";
-import { HolderDialog, RolesTab } from "./RolesTab";
+import { inScope, parseScope, shortName } from "./namespaces";
+import { RoleCard } from "./RoleCard";
+import {
+  ClearedBanner,
+  HolderDialog,
+  type RoleStatus,
+  roleStatus,
+} from "./RolesTab";
 import { LIVE_DOWN } from "./ui";
 import "./agentsTable.css";
 
@@ -71,14 +98,109 @@ export function matchesAgent(r: AgentRow, q: string) {
     return token.startsWith("-") ? !hit : hit;
   });
 }
+type RoleEntry = {
+  role: BusRole;
+  holder?: BusAgent;
+  holderRow?: AgentRow;
+  status: RoleStatus;
+  label: string;
+  holderLabel: string;
+  app: string;
+  kind?: string;
+  product?: string;
+  project: string;
+  machine: string;
+  machineShort: string;
+  says: string;
+};
+
+function requestMeta(
+  p: BusRoleProposal,
+  allNs: string[],
+  agents: BusAgent[],
+): string {
+  const parts = [shortName(p.namespace, allNs)];
+  const machine =
+    p.targetMachine ??
+    p.priorMachine ??
+    agents.find((a) => a.id === p.agentId)?.machineLabel;
+  if (machine) parts.push(shortMachine(machine));
+  const msLeft = Date.parse(p.expiresAt) - Date.now();
+  if (Number.isFinite(msLeft) && msLeft > 0) {
+    const mins = Math.ceil(msLeft / 60_000);
+    parts.push(
+      mins < 60
+        ? `Expires in ${mins} min`
+        : `Expires in ${Math.ceil(mins / 60)} h`,
+    );
+  }
+  return parts.join(" · ");
+}
+
+function roleStatusLabel(status: RoleStatus, since?: string | null): string {
+  if (status === "live") return "Live";
+  if (status === "away")
+    return since ? awayAge(since).replace(/^away/, "Away") : "Away";
+  if (status === "vacant") return "Vacant";
+  return "Checking";
+}
+
+function roleStatusTitle(entry: RoleEntry): string | undefined {
+  if (entry.status === "away") {
+    const since = entry.role.awaySince ?? entry.holder?.since;
+    return since
+      ? `${awayAge(since).replace(/^away/, "Away")}. Its session closed; the bus keeps its name and mail for an hour.`
+      : "Its session closed. The bus keeps its name and its mail for an hour.";
+  }
+  if (entry.status === "vacant") {
+    return "No session currently holds this role.";
+  }
+  if (entry.status === "checking") {
+    return "Checking holder status.";
+  }
+  return entry.holderRow?.status.title;
+}
+
+export function matchesRole(entry: RoleEntry, q: string) {
+  return tokens(q.toLowerCase()).every((token) => {
+    const v = token.replace(/^-/, "").replaceAll('"', "");
+    const key = keys.find((k) => v.startsWith(k + ":"));
+    const term = v.slice(v.indexOf(":") + 1);
+    const val = (k: (typeof keys)[number]) =>
+      k === "machine"
+        ? entry.machineShort
+        : k === "project"
+          ? entry.project
+          : entry.app;
+    const hit = key
+      ? !term || val(key).toLowerCase() === term
+      : v.startsWith("status:")
+        ? !term || entry.status === term
+        : [
+            entry.label,
+            entry.holderLabel,
+            entry.says,
+            entry.project,
+            entry.machine,
+            entry.machineShort,
+            entry.app,
+            roleStatusLabel(entry.status),
+          ]
+            .join(" ")
+            .toLowerCase()
+            .includes(v);
+    return token.startsWith("-") ? !hit : hit;
+  });
+}
+
 function Toolbar({
-  rows,
+  options,
   tab,
   q,
   change,
   add,
 }: {
-  rows: AgentRow[];
+  options: Record<(typeof keys)[number], string[]>;
   tab: AgentsTab;
   q: string;
   change: (q: string) => void;
@@ -235,7 +357,7 @@ function Toolbar({
             </button>
           </div>
           {keys.map((k) => {
-            const options = unique(rows.map((r) => value(r, k)));
+            const list = options[k];
             return (
               <label key={k}>
                 {k.charAt(0).toUpperCase() + k.slice(1)}
@@ -243,7 +365,7 @@ function Toolbar({
                   ref={k === "project" ? project : undefined}
                   name={k}
                   defaultValue={
-                    options.find((x) =>
+                    list.find((x) =>
                       parts.some(
                         (t) =>
                           t.replaceAll('"', "").toLowerCase() ===
@@ -253,7 +375,7 @@ function Toolbar({
                   }
                 >
                   <option value="">Any {k}</option>
-                  {options.map((x) => (
+                  {list.map((x) => (
                     <option key={x}>{x}</option>
                   ))}
                 </select>
@@ -291,12 +413,33 @@ export function AgentsTabs({
   const { bridge } = useDesktopWorkspace();
   const agents = useBusAgents(true, true),
     roles = useBusRoles(),
-    links = useBusLinks(tab === "projects");
+    links = useBusLinks(tab === "projects"),
+    put = usePutBusRole();
   const location = useLocation();
   const { history } = useRouter();
   const table = useRef<HTMLDivElement>(null);
+  const requestsRef = useRef<HTMLElement>(null);
+  const scrolled = useRef<string | null>(null);
   const position = location.state.agentListPosition;
+  const targetProposal =
+    proposal ??
+    new URLSearchParams(location.searchStr).get("proposal") ??
+    undefined;
   const ready = agents.isSuccess && (tab !== "roles" || roles.isSuccess);
+  useEffect(() => {
+    if (tab !== "roles" || !targetProposal || !roles.data?.live) return;
+    if (scrolled.current === targetProposal) return;
+    const el = [
+      ...(requestsRef.current?.querySelectorAll<HTMLElement>(
+        "[data-role-card]",
+      ) ?? []),
+    ].find((node) => node.dataset.roleCard === targetProposal);
+    if (!el) return;
+    scrolled.current = targetProposal;
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center" });
+    }
+  }, [tab, targetProposal, roles.data]);
   useEffect(() => {
     if (!position || !ready) return;
     // Run after AppLayout's ContentScrollReset and the router's window reset.
@@ -345,6 +488,8 @@ export function AgentsTabs({
   const q = params.get("q") ?? "",
     show = params.has("unnamed");
   const [editing, edit] = useState<BusRole | "new" | "link" | null>(null);
+  const [freeing, setFreeing] = useState<BusRole | null>(null);
+  const [freeError, setFreeError] = useState<string | null>(null);
   function update(key: string, v: string) {
     if (v) params.set(key, v);
     else params.delete(key);
@@ -354,11 +499,16 @@ export function AgentsTabs({
       resetScroll: false,
     } as never);
   }
-  const sessions = agents.data?.agents ?? [],
+  const agentsKnown = agents.isSuccess && agents.data.live;
+  const sessions = agentsKnown ? agents.data.agents : [],
     all = rowsOf(sessions).map((r) =>
       r.unnamed ? { ...r, label: `Session on ${r.machineShort}` } : r,
     );
   const assignments = roles.data?.roles ?? [];
+  const allNamespaces = unique([
+    ...sessions.map((a) => a.namespace),
+    ...assignments.map((r) => r.namespace),
+  ]);
   const projects = unique(all.map((r) => r.agent.namespace));
   const counts = {
     sessions: all.filter((r) => !r.unnamed).length,
@@ -367,24 +517,77 @@ export function AgentsTabs({
   };
   const roleTab = tab === "roles",
     grouped = tab === "projects";
+  const holders = new Map(all.map((r) => [r.agent.id, r]));
+  const roleEntries: RoleEntry[] = assignments.map((role) => {
+    const holderRow = role.agentId ? holders.get(role.agentId) : undefined;
+    const holder = holderRow?.agent;
+    const status = roleStatus(role, holder, agentsKnown);
+    const kind = holder?.kind ?? role.kind ?? role.awayKind;
+    const product = holder?.product ?? role.product;
+    const app = kind || product ? appName({ kind: kind ?? "", product }) : "";
+    const machine =
+      holder?.machineLabel ?? role.machineLabel ?? role.awayMachine ?? "";
+    const machineShort = machine ? shortMachine(machine) : "";
+    const holderLabel =
+      status === "vacant" ? "" : roleHolderLabel(role, holder);
+    let says: string;
+    if (status === "vacant") {
+      says =
+        role.lastHolderName &&
+        role.lastHolderName.toLowerCase() !== role.name.toLowerCase()
+          ? `Waiting for a session · last held by ${role.lastHolderName}`
+          : "Waiting for a session";
+    } else if (holderRow?.says) {
+      says =
+        (holder?.state === "live" ? "" : "Last report · ") + holderRow.says;
+    } else if (status === "away" && (role.awaySince ?? holder?.since)) {
+      says = `Last report · ${awayAge(role.awaySince ?? holder?.since)}`;
+    } else {
+      says = "No update yet";
+    }
+    return {
+      role,
+      holder,
+      holderRow,
+      status,
+      label: role.name,
+      holderLabel,
+      app,
+      kind,
+      product,
+      project: shortName(role.namespace, allNamespaces),
+      machine,
+      machineShort,
+      says,
+    };
+  });
   const candidates = roleTab
-    ? assignments.flatMap((role) => {
-        const row = all.find((r) => r.agent.id === role.agentId);
-        return row ? [{ ...row, label: role.name, assignment: role }] : [];
-      })
+    ? []
     : all.filter((r) => inScope(r.agent, parseScope(scope)));
   const matches = candidates.filter((r) => matchesAgent(r, q));
-  const rows = matches.filter((r) => roleTab || !r.unnamed || show || q);
-  const hidden = matches.filter((r) => r.unnamed).length;
-  const free = roleTab
-    ? assignments.filter(
-        (role) =>
-          !all.some((r) => r.agent.id === role.agentId) &&
-          role.name.toLowerCase().includes(q.toLowerCase()),
-      )
-    : [];
-  const failure =
-    roleTab && roles.isError ? roles : agents.isError ? agents : null;
+  const rows = matches.filter((r) => !r.unnamed || show || q);
+  const roleRows = roleTab ? roleEntries.filter((e) => matchesRole(e, q)) : [];
+  const hidden = roleTab ? 0 : matches.filter((r) => r.unnamed).length;
+  const waitingProposals =
+    roleTab && roles.data?.live ? pending(roles.data.proposals) : [];
+  const filterOptions: Record<(typeof keys)[number], string[]> = roleTab
+    ? {
+        project: unique(roleEntries.map((r) => r.project).filter(Boolean)),
+        machine: unique(roleEntries.map((r) => r.machineShort).filter(Boolean)),
+        app: unique(roleEntries.map((r) => r.app).filter(Boolean)),
+      }
+    : {
+        project: unique(all.map((r) => value(r, "project"))),
+        machine: unique(all.map((r) => value(r, "machine"))),
+        app: unique(all.map((r) => value(r, "app"))),
+      };
+  const failure = roleTab
+    ? roles.isError
+      ? roles
+      : null
+    : agents.isError
+      ? agents
+      : null;
   const add = () => edit(roleTab ? "new" : "link");
   const connect = (heading = false) => (
     <button
@@ -400,7 +603,136 @@ export function AgentsTabs({
   );
   const back = new URLSearchParams(params);
   back.set("from", tab);
-  const renderRow = (r: AgentRow & { assignment?: BusRole }) => {
+  const renderRoleRow = (entry: RoleEntry) => {
+    const { role, holder, status, app, kind, product, holderLabel } = entry;
+    const isVacant = status === "vacant";
+    const statusText = roleStatusLabel(status, role.awaySince ?? holder?.since);
+    const statusTitle = roleStatusTitle(entry);
+    const animal = holder?.linked ? (holder.animal ?? null) : null;
+    if (isVacant) {
+      return (
+        <div className="item vacant" key={role.id}>
+          <div className="row">
+            <span className="identity flex">
+              <span className="tile ghost" aria-hidden="true">
+                <Users />
+              </span>
+              <span className="cell">
+                <b className="name">{role.name}</b>
+                <small>No holder</small>
+              </span>
+            </span>
+            <span className="report" title={entry.says}>
+              {entry.says}
+            </span>
+            <span className="meta">
+              <span className="cell">
+                <span>{entry.project}</span>
+              </span>
+            </span>
+            <span
+              className="status vacant"
+              data-role-status="vacant"
+              title={statusTitle}
+            >
+              <span>{statusText}</span>
+            </span>
+            <time className="unassigned">Unassigned</time>
+            <button
+              type="button"
+              className="btn row-action"
+              onClick={() => edit(role)}
+            >
+              Assign
+            </button>
+          </div>
+        </div>
+      );
+    }
+    const holderTitle = [app, holderLabel].filter(Boolean).join(" · ");
+    return (
+      <div className="item" key={role.id}>
+        <AppLink
+          className="row"
+          data-selected={position?.id === role.id || undefined}
+          data-agent-row={role.id}
+          onClick={openProfile}
+          href={`/agents/role/${encodeURIComponent(role.id)}?${back}`}
+          aria-label={`Open profile for ${role.name}${app ? ` · ${app}` : ""} · ${holderLabel}`}
+        >
+          <span className="identity flex">
+            <span className="tile">
+              <AgentTile animal={animal} size={24} />
+            </span>
+            <span className="cell">
+              <b className="name">{role.name}</b>
+              <small title={holderTitle}>
+                {kind && (
+                  <AppMark
+                    kind={kind}
+                    product={product}
+                    name={app}
+                    className="size-[15px] align-middle"
+                  />
+                )}
+                <span>Held by {holderLabel}</span>
+              </small>
+            </span>
+          </span>
+          <span className="report" title={entry.says}>
+            {entry.says}
+          </span>
+          <span className="meta">
+            <span className="cell">
+              <span>{entry.project}</span>
+              {entry.machineShort && <small>{entry.machineShort}</small>}
+            </span>
+          </span>
+          <span
+            className={`status ${status}`}
+            data-role-status={status}
+            title={statusTitle}
+          >
+            <span>{statusText}</span>
+          </span>
+          <time dateTime={role.setAt}>{shortDate(role.setAt)}</time>
+        </AppLink>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="icon more"
+              aria-label={`Manage ${role.name}`}
+            >
+              <Ellipsis />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="min-w-[175px] rounded-[9px] border-[var(--oa-divider)] bg-[var(--oa-surface)] p-[5px] shadow-[var(--oa-shadow-2)]"
+          >
+            <DropdownMenuItem
+              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550]"
+              onSelect={() => edit(role)}
+            >
+              Move
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              variant="destructive"
+              className="cursor-pointer rounded-[6px] px-[10px] py-[6px] text-[12px] font-[550] text-[var(--oa-danger)] focus:text-[var(--oa-danger)]"
+              onSelect={() => {
+                setFreeError(null);
+                setFreeing(role);
+              }}
+            >
+              Free
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    );
+  };
+  const renderRow = (r: AgentRow) => {
     const status = (
       <span
         className={`status ${r.status.status.toLowerCase().split(" ")[0]}`}
@@ -412,15 +744,14 @@ export function AgentsTabs({
     const report = r.says
       ? (r.agent.state === "live" ? "" : "Last report · ") + r.says
       : "No update yet";
-    const role = r.assignment;
     return (
-      <div className="item" key={role?.id ?? r.agent.id}>
+      <div className="item" key={r.agent.id}>
         <AppLink
           className="row"
-          data-selected={position?.id === (role?.id ?? r.agent.id) || undefined}
-          data-agent-row={role?.id ?? r.agent.id}
+          data-selected={position?.id === r.agent.id || undefined}
+          data-agent-row={r.agent.id}
           onClick={openProfile}
-          href={`/agents/${role ? "role" : "session"}/${encodeURIComponent(role?.id ?? r.agent.id)}?${back}`}
+          href={`/agents/session/${encodeURIComponent(r.agent.id)}?${back}`}
           aria-label={`Open profile for ${r.label} · ${r.app} · ${r.machineShort}`}
         >
           <span className="identity flex">
@@ -434,7 +765,7 @@ export function AgentsTabs({
               <b className="name">{r.label}</b>
               <small>
                 {r.app}
-                {r.role && !roleTab && (
+                {r.role && (
                   <span className="roleMark" title="Assigned role">
                     <Star />
                   </span>
@@ -452,18 +783,8 @@ export function AgentsTabs({
             </span>
           </span>
           {status}
-          {!role && <ChevronRight className="arrow" />}
+          <ChevronRight className="arrow" />
         </AppLink>
-        {role && (
-          <button
-            type="button"
-            className="icon more"
-            aria-label={`Manage ${role.name}`}
-            onClick={() => edit(role)}
-          >
-            <Ellipsis />
-          </button>
-        )}
       </div>
     );
   };
@@ -506,12 +827,15 @@ export function AgentsTabs({
         {(!grouped || !ns) && (
           <>
             <Toolbar
-              rows={all}
+              options={filterOptions}
               tab={tab}
               q={q}
               change={(v) => update("q", v)}
               add={add}
             />
+            {roleTab && !roles.isError && roles.data?.live && (
+              <ClearedBanner ns={allNamespaces} />
+            )}
             {failure ? (
               <div className="table zero" role="alert">
                 <Radio />
@@ -529,15 +853,47 @@ export function AgentsTabs({
                   Retry
                 </button>
               </div>
-            ) : agents.isPending || (roleTab && roles.isPending) ? (
+            ) : (roleTab ? roles.isPending : agents.isPending) ? (
               <div className="table zero" role="status">
                 Loading…
               </div>
-            ) : !agents.data?.live || (roleTab && !roles.data?.live) ? (
+            ) : (roleTab ? !roles.data?.live : !agents.data?.live) ? (
               <Notice tone="warning">{LIVE_DOWN}</Notice>
             ) : (
               <div className={`table ${tab}`}>
-                {rows.length || free.length ? (
+                {roleTab ? (
+                  roleRows.length ? (
+                    <>
+                      <div className="cols">
+                        <span>Role</span>
+                        <span>Activity</span>
+                        <span>Project</span>
+                        <span>Status</span>
+                        <span>Set</span>
+                      </div>
+                      {roleRows.map(renderRoleRow)}
+                    </>
+                  ) : (
+                    <div className="zero" role="status">
+                      <Empty />
+                      <h2>{q ? "No matches" : "No roles yet"}</h2>
+                      <p>
+                        {q
+                          ? "Try a different name or remove a filter."
+                          : "Give a session a name that stays with the role. Use Add role above."}
+                      </p>
+                      {q && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => update("q", "")}
+                        >
+                          Clear search
+                        </button>
+                      )}
+                    </div>
+                  )
+                ) : rows.length ? (
                   grouped ? (
                     unique(rows.map((r) => r.agent.namespace)).map((n) => {
                       const group = rows.filter((r) => r.agent.namespace === n);
@@ -567,46 +923,12 @@ export function AgentsTabs({
                   ) : (
                     <>
                       <div className="cols">
-                        <span>{roleTab ? "Role" : "Agent"}</span>
+                        <span>Agent</span>
                         <span>Activity</span>
                         <span>Project</span>
                         <span>Status</span>
                       </div>
                       {rows.map(renderRow)}
-                      {free.map((r) => (
-                        <div key={r.id} className="item vacant">
-                          <span className="tile ghost">
-                            <UserRound />
-                          </span>
-                          <div className="grow cell">
-                            {r.agentId ? (
-                              <AppLink
-                                data-agent-row={r.id}
-                                onClick={openProfile}
-                                href={`/agents/role/${r.id}?${back}`}
-                              >
-                                {r.name}
-                              </AppLink>
-                            ) : (
-                              <b className="name">{r.name}</b>
-                            )}
-                            <small>
-                              {r.awayHolder
-                                ? "Away"
-                                : r.agentId
-                                  ? "Checking"
-                                  : "Unassigned"}
-                            </small>
-                          </div>
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => edit(r)}
-                          >
-                            Assign
-                          </button>
-                        </div>
-                      ))}
                     </>
                   )
                 ) : (
@@ -622,11 +944,9 @@ export function AgentsTabs({
                     <p>
                       {q
                         ? "Try a different name or remove a filter."
-                        : roleTab
-                          ? "Give a session a name that stays with the role."
-                          : grouped
-                            ? "Link a project to see its agents together."
-                            : "Connect an AI app, then start a conversation to see your first agent."}
+                        : grouped
+                          ? "Link a project to see its agents together."
+                          : "Connect an AI app, then start a conversation to see your first agent."}
                     </p>
                     {q ? (
                       <button
@@ -640,7 +960,7 @@ export function AgentsTabs({
                       connect()
                     ) : (
                       <button type="button" className="btn" onClick={add}>
-                        {roleTab ? "Add role" : "Link project"}
+                        Link project
                       </button>
                     )}
                   </div>
@@ -656,7 +976,7 @@ export function AgentsTabs({
                 {unnamedToggle(hidden, show)}
               </button>
             )}
-            {rows.some((r) => r.agent.state === "queued") && (
+            {!roleTab && rows.some((r) => r.agent.state === "queued") && (
               <p className="help">
                 Queued messages expire if the machine doesn’t reconnect within
                 one hour.
@@ -666,11 +986,38 @@ export function AgentsTabs({
         )}
       </div>
       {tab === "sessions" && <MemoryHint consolidated />}
-      {roleTab && (
-        <details open={!!proposal || !!roles.data?.proposals.length}>
-          <summary>Manage roles and requests</summary>
-          {!roles.isError && <RolesTab proposal={proposal} />}
-        </details>
+      {roleTab && !roles.isError && waitingProposals.length > 0 && (
+        <section
+          ref={requestsRef}
+          className="agents-requests"
+          aria-label="Requests"
+        >
+          <h2>
+            Requests <span className="num">{waitingProposals.length}</span>
+          </h2>
+          <div className="req-list">
+            {waitingProposals.map((p) => {
+              const targeted = targetProposal === p.id;
+              return (
+                <div
+                  key={p.id}
+                  data-role-card-target={targeted ? "" : undefined}
+                  className={
+                    targeted
+                      ? "rounded-[9px] ring-2 ring-[var(--oa-accent)]"
+                      : undefined
+                  }
+                >
+                  <RoleCard
+                    card={cardOf(p, sessions)}
+                    layout="row"
+                    meta={requestMeta(p, allNamespaces, sessions)}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
       {grouped &&
         (ns ? (
@@ -697,6 +1044,49 @@ export function AgentsTabs({
             onClose={close}
           />
         )
+      )}
+      {freeing && (
+        <ConfirmDialog
+          open
+          onClose={() => {
+            if (put.isPending) return;
+            setFreeing(null);
+            setFreeError(null);
+          }}
+          title={`Free ${freeing.name}?`}
+          body={
+            <>
+              <p>
+                {freeing.name} becomes vacant. Mentions and asks to it are kept
+                for its next holder.
+              </p>
+              {freeError && (
+                <p role="alert" className={`m-0 ${errorText}`}>
+                  {freeError}
+                </p>
+              )}
+            </>
+          }
+          confirm="Free"
+          pending="Freeing…"
+          busy={put.isPending}
+          danger
+          onConfirm={() => {
+            void (async () => {
+              setFreeError(null);
+              try {
+                await put.mutateAsync({
+                  namespace: freeing.namespace,
+                  name: freeing.name,
+                  agentId: null,
+                });
+                setFreeing(null);
+              } catch (e) {
+                setFreeError(roleError(e));
+              }
+            })();
+          }}
+        />
       )}
     </div>
   );
