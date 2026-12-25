@@ -198,6 +198,14 @@ export const BUS_CAPS = {
    * daemons never see `local_stdio_request` or `local_stdio_response`.
    */
   localStdioMcp: "local_stdio_mcp",
+  /**
+   * #3662: the hub may send `child_check` (a /mcp tools/call came from a
+   * subagent or spawned session) and the daemon answers `child_checked` with
+   * the parent its own harness records name. Sent only to a socket whose hello
+   * listed it, and listed in `hello_ok.caps`. Negotiated above the legacy
+   * 16-cap ceiling (#3242).
+   */
+  childCheck: "child_check",
 } as const;
 /** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
 export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";

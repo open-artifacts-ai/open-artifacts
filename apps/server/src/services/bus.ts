@@ -233,6 +233,11 @@ export type BusHubRpc = {
     ticket?: string,
   ): Promise<{ identity: AgentIdentity | null; reason: CodexLinkReason }>;
   codexCallVerdict(thread: string, reason: CodexLinkReason): Promise<void>;
+  childCallDecision(
+    kind: "antigravity" | "codex",
+    childRef: string,
+    claimedParent?: string,
+  ): Promise<{ identity: AgentIdentity | null; why?: UnlinkedWhy }>;
   /** #3593: records whether a call of credential `cred` linked; answers whether it is must-link. */
   linkVerdict(args: LinkVerdictArgs): Promise<{ mustLink: boolean }>;
   /** #3593: the credentials that linked and the recent proof-less write calls. */
@@ -1571,14 +1576,22 @@ type NativeSession = {
 type NativeSessionParse =
   | { status: "ok"; session: NativeSession }
   | { status: "none" }
-  | { status: "refused" };
+  | { status: "refused" }
+  | {
+      /** #3662: a subagent or spawned session; only a daemon can name its parent. */
+      status: "child";
+      kind: "antigravity" | "codex";
+      ref: string;
+      claimedParent?: string;
+    };
 
 /**
  * #3393: extracts the harness-set session identifier from a single `tools/call`
  * request's `_meta` (never a batch, never tool arguments). Returns `refused`
  * (fail closed, no challenge fallback) when more than one harness's metadata
- * keys appear, when a subagent/spawned session is indicated, or when Codex
- * turn metadata contradicts `threadId`; returns `none` when no usable native
+ * keys appear, when a guardian or memory thread is indicated, or when Codex
+ * turn metadata contradicts `threadId`; returns `child` for a subagent or
+ * spawned session; returns `none` when no usable native
  * metadata is present. Never logs any `_meta` value.
  */
 function nativeSessionOf(bodyText: string | undefined): NativeSessionParse {
@@ -1613,7 +1626,16 @@ function nativeSessionOf(bodyText: string | undefined): NativeSessionParse {
     );
     if (!conv.success) return { status: "none" };
     const root = meta["antigravity.google/root_conversation_id"];
-    if (root !== undefined && root !== conv.data) return { status: "refused" };
+    if (root !== undefined && root !== conv.data) {
+      const claimed = AgentRefSchema.safeParse(root);
+      if (!claimed.success) return { status: "refused" };
+      return {
+        status: "child",
+        kind: "antigravity",
+        ref: conv.data,
+        claimedParent: claimed.data,
+      };
+    }
     return { status: "ok", session: { kind: "antigravity", ref: conv.data } };
   }
 
@@ -1631,6 +1653,8 @@ function nativeSessionOf(bodyText: string | undefined): NativeSessionParse {
     const t = asRecord(turn);
     if (!t) return { status: "none" };
     if (t.thread_id !== thread.data) return { status: "refused" };
+    if (t.thread_source === "subagent")
+      return { status: "child", kind: "codex", ref: thread.data };
     if (
       typeof t.thread_source === "string" &&
       CODEX_SPAWNED_SOURCES.has(t.thread_source)
@@ -1857,6 +1881,43 @@ async function codexCallLink(
 }
 
 /**
+ * #3662: links a child session's call to its parent only on a daemon's word,
+ * from the harness's own records. Never logs any `_meta` value.
+ */
+async function childLink(
+  env: Env,
+  userId: string,
+  child: Extract<NativeSessionParse, { status: "child" }>,
+): Promise<{ identity?: AgentIdentity; why?: UnlinkedWhy }> {
+  const t0 = Date.now();
+  try {
+    const r = await within(
+      (async () => {
+        const hub = busHub(env, userId);
+        if (!hub || !(await hasConnectedMachine(env, userId)))
+          return { identity: null, why: "no_proof" as const };
+        return hub.childCallDecision(
+          child.kind,
+          child.ref,
+          child.claimedParent,
+        );
+      })(),
+      NATIVE_LOOKUP_MS,
+    );
+    if (!r?.identity) return { why: r?.why ?? "timeout" };
+    logInfo("bus_link_lookup_ok", {
+      via: "child",
+      harness: child.kind,
+      ms: Date.now() - t0,
+    });
+    return { identity: r.identity };
+  } catch (e) {
+    logError("bus_link_lookup_failed", e);
+    return { why: "error" };
+  }
+}
+
+/**
  * #3393: tries direct native-ID lookup first, falling back to the legacy
  * Codex per-call daemon challenge when no usable native metadata is present or
  * when the native lookup returns `unbound`. Refused metadata and closed/revoked/
@@ -1879,6 +1940,7 @@ async function linkWithoutProof(
   });
   const parsed = nativeSessionOf(bodyText);
   if (parsed.status === "refused") return { why: "no_proof" };
+  if (parsed.status === "child") return childLink(env, userId, parsed);
   if (parsed.status === "ok") {
     const native = await lookupNativeSession(env, userId, parsed.session);
     // #3593: "away" (only a row inside the away grace matches) takes the same

@@ -52,6 +52,7 @@ const METHODS = [
   "codexCallCheck",
   "codexCallVerdict",
   "codexCallDecision",
+  "childCallDecision",
   "proofMissReason",
   "identityOf",
   "ownedProfile",

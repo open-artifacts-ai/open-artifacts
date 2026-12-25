@@ -1690,6 +1690,50 @@ export function threadRow(home: string, thread: string): ThreadRow | undefined {
   }
 }
 
+/**
+ * #3662: the thread that spawned `thread`, as `state_5.sqlite` records it: its
+ * `source` and an open `thread_spawn_edges` row must name the same one. Null
+ * for a thread that is not a subagent; undefined when unknown or not provable.
+ */
+export function codexSpawnParent(
+  home: string,
+  thread: string,
+): string | null | undefined {
+  const row = threadRow(home, thread);
+  if (!row) return undefined;
+  if (!isSubagent(row.source)) return null;
+  try {
+    const source = record(
+      typeof row.source === "string" ? JSON.parse(row.source) : row.source,
+    );
+    const spawn = record(
+      record(source?.subagent ?? source?.subAgent)?.thread_spawn,
+    );
+    const parent = spawn?.parent_thread_id;
+    const sqlite = process.getBuiltinModule?.("node:sqlite") as
+      | typeof import("node:sqlite")
+      | undefined;
+    if (typeof parent !== "string" || !sqlite) return undefined;
+    const db = new sqlite.DatabaseSync(join(home, "state_5.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const edge = db
+        .prepare(
+          "SELECT parent_thread_id, status FROM thread_spawn_edges WHERE child_thread_id = ?",
+        )
+        .get(thread);
+      return edge?.parent_thread_id === parent && edge.status === "open"
+        ? parent
+        : undefined;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 /** `sessions/YYYY/MM/DD/rollout-*-<thread>.jsonl`, the newest when several. */
 export function globRollout(home: string, thread: string): string | undefined {
   const suffix = `-${thread}.jsonl`;
