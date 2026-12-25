@@ -13,6 +13,8 @@ export {
   agyAppDataDir,
   agyHello,
   agyMailboxHas,
+  agySplitBrain,
+  agySplitBrainText,
   agyStateDir,
   agyTitle,
   agyWatchLive,
