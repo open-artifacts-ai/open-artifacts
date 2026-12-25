@@ -60,6 +60,7 @@ describe("deriveKey", () => {
       "oa:oauth-refresh",
       "oa:viewer-presence",
       "oa:mcp-session",
+      "oa:support-impersonation",
       "oa:content-url",
       "oa:upload",
       "oa:pdf-export",

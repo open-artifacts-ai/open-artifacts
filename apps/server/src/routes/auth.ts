@@ -46,6 +46,7 @@ import {
   signSession,
 } from "../auth/session.js";
 import { authProvidersLive, signInMode } from "../auth/sign-in.js";
+import { clearSupportSessionCookie } from "../auth/support-impersonation.js";
 import { SignInRefused } from "../directory/signin.js";
 import { readCapped } from "../http/body.js";
 import { ApiError, toErrorResponse } from "../http/errors.js";
@@ -55,6 +56,7 @@ import { seedWelcomeAfter } from "../http/seed-welcome.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { checkDirectorySignIn } from "../services/directory.js";
 import { admit } from "../services/identity.js";
+import { endImpersonationSession } from "../services/support-access.js";
 import {
   getMismatchOwner,
   getUserWithEpoch,
@@ -476,6 +478,17 @@ export function mountAuth(app: AppType): void {
 
   // CSRF-guarded by csrf() in createApp.
   app.post(AUTH.logout, async (c) => {
+    if (c.var.impersonation) {
+      await endImpersonationSession(
+        c.env,
+        c.var.impersonation,
+        Date.now(),
+        execCtx(c),
+      );
+      const h = new Headers({ "cache-control": "no-store" });
+      h.append("set-cookie", clearSupportSessionCookie(c.env));
+      return new Response(null, { status: 204, headers: h });
+    }
     const revoked = await revokeSession(
       c.env,
       getCookie(c, sessionCookieName(c.env)),

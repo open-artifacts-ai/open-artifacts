@@ -61,6 +61,7 @@ const API = [
   "pageOpeningSql",
   "pageVectorSql",
   "stillReadable",
+  "readTelemetryPageMetrics",
   "tenantStores",
   "titleIsOwn",
   "transferDoSnapshot",

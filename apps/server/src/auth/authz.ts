@@ -188,6 +188,7 @@ export const isInteractiveAuthMethod = (method: string) =>
  * erase (#1204) require it.
  */
 export function interactiveSession(c: Context<AppEnv>): boolean {
+  if (c.get("impersonation")) return false;
   const m = c.get("authMethod");
   return (
     !!m &&

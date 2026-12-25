@@ -18,6 +18,10 @@ export const R = {
   /** DELETE -> SignInMethodRemoved (`{ signedOut }`) (#3087 slice 7): removes one linked identity for the caller (409 conflict `{ reason: "last_method" }` if no other way in remains; 404 for unknown/unlinked provider or non-interactive token). Audited auth.method_removed. */
   meSignInMethod: (provider: SignInMethodProvider) =>
     `/api/v1/me/sign-in-methods/${seg(provider)}`,
+  /** GET -> SupportAccessStatus; POST -> SupportAccessStatus (24h one-time grant); DELETE -> SupportAccessStatus (revoke unused grant or end live impersonation). Hosted only, gated on admin.support_access (cloud #1132). */
+  meSupportAccess: "/api/v1/me/support-access",
+  /** POST -> { ok: true }: ends an active read-only support impersonation session and clears its cookie (cloud #1132). */
+  supportAccessExit: "/api/v1/support-access/exit",
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
@@ -955,6 +959,8 @@ export const AUTH = {
   codeLink: "/auth/code/link",
   /** GET -> HTML sign-in form; POST -> sign-in for dedicated directory reviewer sandbox (#5661). 404 unless configured. */
   reviewerLogin: "/auth/reviewer",
+  /** GET ?code=... -> 302 /: consumes a 60s single-use support impersonation handoff code and sets the read-only support session cookie (hosted only, gated on admin.support_access; cloud #1132). */
+  supportAccessRedeem: "/auth/support-access/redeem",
 } as const;
 
 export const MCP_PATH = "/mcp";
