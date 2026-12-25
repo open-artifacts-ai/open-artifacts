@@ -584,7 +584,7 @@ function MeetingCaptureDialog({ me }: { me: Me }) {
                             type="button"
                             role="option"
                             aria-selected={active}
-                            className="oa-mc-folder-opt"
+                            className="oa-mc-folder-opt oa-touch-hit"
                             style={{
                               paddingLeft: choice.indent
                                 ? `${10 + choice.indent * 14}px`
