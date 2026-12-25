@@ -266,6 +266,7 @@ export const AuthMethodSchema = z.enum([
   "oauth",
   "dev",
   "test",
+  "reviewer",
 ]);
 export type AuthMethod = z.infer<typeof AuthMethodSchema>;
 

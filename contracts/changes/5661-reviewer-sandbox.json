@@ -1,0 +1,10 @@
+{
+  "compatibility": "additive",
+  "tests": "Reviewer sandbox tests (#5661) cover fail-closed 404 when unset/partial/malformed/owner-email, timing-safe PBKDF2-SHA256 auth, RL_ANON per-IP and per-email limits (503 unbound, 429 exceeded), CSRF/origin checks, member-only enforcement, full OAuth 2.1 PKCE /oauth/authorize -> /mcp flow without MFA/OTP, session revocation on env removal or role change, and idempotent workspace seeding matching plugin.json review cases.",
+  "changes": [
+    "add rateLimits reviewerLoginEmail",
+    "add rateLimits reviewerLoginIp",
+    "add routes GET /auth/reviewer",
+    "add routes POST /auth/reviewer"
+  ]
+}

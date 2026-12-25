@@ -39,6 +39,8 @@ export const RATE_PREFIX = {
   testHook: "test:",
   githubRead: "ghr:u:",
   githubWebhook: "gh-wh:",
+  reviewerLoginIp: "rev-login:ip:",
+  reviewerLoginEmail: "rev-login:u:",
 } as const;
 
 export type RateKeyId = keyof typeof RATE_PREFIX;
@@ -198,5 +200,7 @@ function rateLimitDefinitions() {
       "RL_GITHUB_WEBHOOK",
       { fallback: "RL_ANON_WRITES" },
     ),
+    reviewerLoginIp: bucket("ip", ["POST /auth/reviewer"]),
+    reviewerLoginEmail: bucket("user", ["POST /auth/reviewer"]),
   } satisfies Record<RateKeyId, ReturnType<typeof bucket>>;
 }

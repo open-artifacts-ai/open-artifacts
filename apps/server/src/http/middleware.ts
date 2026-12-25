@@ -25,6 +25,10 @@ import { verifyPat } from "../auth/pat.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import { isLinkOnlyProvider } from "../auth/provider-sessions.js";
 import {
+  isReviewerAccountEligible,
+  reviewerLoginConfig,
+} from "../auth/reviewer.js";
+import {
   isSessionRevoked,
   MAX_AGE_S,
   readSignedSession,
@@ -131,6 +135,7 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
   AUTH.callbackGithub,
   AUTH.loginApple,
   AUTH.callbackApple,
+  AUTH.reviewerLogin,
 ]);
 
 /**
@@ -144,6 +149,7 @@ export const NO_REFERRER: ReadonlySet<string> = new Set([
   AUTH.callbackMicrosoft,
   AUTH.callbackGithub,
   AUTH.callbackApple,
+  AUTH.reviewerLogin,
   "/auth/desktop/authorize", // #4270: carries code_challenge, state, redirect_uri
   // The silent sign-in ticket (#2026) can ride this URL: never a Referer.
   AUTH.loginGoogle,
@@ -347,6 +353,10 @@ export async function sessionStillValid(
     if (!authConfig(env)[s.p] || !(await sessionGenerationValid(env, s)))
       return false;
     if (!(await directoryTenantAllowsSession(env, s.uid))) return false;
+  }
+  if (s.p === "reviewer") {
+    const rev = reviewerLoginConfig(env);
+    return rev !== null && isReviewerAccountEligible(rev, row);
   }
   if (s.m === 1) return rowCodeStillOk(env, s, row.user);
   if (s.t === undefined) return true;

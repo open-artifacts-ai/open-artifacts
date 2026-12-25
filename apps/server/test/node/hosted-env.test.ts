@@ -271,4 +271,62 @@ describe("validateHostedEnv", () => {
       ]);
     });
   });
+
+  describe("REVIEWER_LOGIN_* (#5661 Deliverable 3)", () => {
+    const VALID_HASH =
+      "pbkdf2_sha256$100000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    it("accepts a valid reviewer email and PBKDF2 hash distinct from OWNER_EMAIL", () => {
+      const errs = validateHostedEnv(
+        validHostedEnv({
+          OWNER_EMAIL: "owner@example.com",
+          REVIEWER_LOGIN_EMAIL: "reviewer@sandbox.example",
+          REVIEWER_LOGIN_PASSWORD_HASH: VALID_HASH,
+        }),
+      );
+      expect(errs).toEqual([]);
+    });
+
+    it("rejects partial reviewer login configuration", () => {
+      expect(
+        validateHostedEnv(
+          validHostedEnv({
+            REVIEWER_LOGIN_EMAIL: "reviewer@sandbox.example",
+            REVIEWER_LOGIN_PASSWORD_HASH: undefined,
+          }),
+        ),
+      ).toContain("REVIEWER_LOGIN_EMAIL requires REVIEWER_LOGIN_PASSWORD_HASH");
+      expect(
+        validateHostedEnv(
+          validHostedEnv({
+            REVIEWER_LOGIN_EMAIL: undefined,
+            REVIEWER_LOGIN_PASSWORD_HASH: VALID_HASH,
+          }),
+        ),
+      ).toContain("REVIEWER_LOGIN_PASSWORD_HASH requires REVIEWER_LOGIN_EMAIL");
+    });
+
+    it("rejects REVIEWER_LOGIN_EMAIL matching OWNER_EMAIL or invalid hash format", () => {
+      expect(
+        validateHostedEnv(
+          validHostedEnv({
+            OWNER_EMAIL: "owner@example.com",
+            REVIEWER_LOGIN_EMAIL: "OWNER@example.com",
+            REVIEWER_LOGIN_PASSWORD_HASH: VALID_HASH,
+          }),
+        ),
+      ).toContain("REVIEWER_LOGIN_EMAIL must not equal OWNER_EMAIL");
+      expect(
+        validateHostedEnv(
+          validHostedEnv({
+            OWNER_EMAIL: "owner@example.com",
+            REVIEWER_LOGIN_EMAIL: "reviewer@sandbox.example",
+            REVIEWER_LOGIN_PASSWORD_HASH: "not-a-valid-hash",
+          }),
+        ),
+      ).toContain(
+        "REVIEWER_LOGIN_PASSWORD_HASH must be a valid pbkdf2_sha256$100000$<salt>$<key> hash",
+      );
+    });
+  });
 });
