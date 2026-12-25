@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.652.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.651.0...v0.652.0) (2026-12-25)
+
+
+### Features
+
+* **capture:** zero-bot meeting transcript capture behind capture.meetings ([#5723](https://github.com/open-artifacts-ai/open-artifacts/issues/5723)) ([#5854](https://github.com/open-artifacts-ai/open-artifacts/issues/5854)) ([b091dc9](https://github.com/open-artifacts-ai/open-artifacts/commit/b091dc92a891171d03d54a4dda4648427f3ca015))
+* **chrome-extension:** harden MV3 extension, official brand icons, CI pipeline & Chromium E2E ([#5861](https://github.com/open-artifacts-ai/open-artifacts/issues/5861)) ([c8f6ac0](https://github.com/open-artifacts-ai/open-artifacts/commit/c8f6ac086b83bb6df1722f4b9a11b2a91c6a8558))
+* **dashboard:** align [#5643](https://github.com/open-artifacts-ai/open-artifacts/issues/5643) memory import & review UI to DoR v16 ([#5871](https://github.com/open-artifacts-ai/open-artifacts/issues/5871)) ([6a78d43](https://github.com/open-artifacts-ai/open-artifacts/commit/6a78d43d7957cfe5f6536ed95d78e735438075f7))
+* **dashboard:** consolidate duplicate Roles tables on Agents &gt; Roles ([#5784](https://github.com/open-artifacts-ai/open-artifacts/issues/5784)) ([#5838](https://github.com/open-artifacts-ai/open-artifacts/issues/5838)) ([f7c1bf9](https://github.com/open-artifacts-ai/open-artifacts/commit/f7c1bf946d59438bb32744368578d056d109022c))
+* **desktop:** multi-instance switcher, Settings, dialogs & tray UI (Refs [#4283](https://github.com/open-artifacts-ai/open-artifacts/issues/4283)) ([#5855](https://github.com/open-artifacts-ai/open-artifacts/issues/5855)) ([109adb8](https://github.com/open-artifacts-ai/open-artifacts/commit/109adb82a6c89fa1678721cf52ddd4fac5441bd2))
+
+
+### Bug Fixes
+
+* **ai:** describe how to reach settings in the active tool catalog ([#5429](https://github.com/open-artifacts-ai/open-artifacts/issues/5429)) ([#5857](https://github.com/open-artifacts-ai/open-artifacts/issues/5857)) ([9c13c8b](https://github.com/open-artifacts-ai/open-artifacts/commit/9c13c8b56bdaac658e680bdea36570fefa033e77))
+* **connectors:** close [#5846](https://github.com/open-artifacts-ai/open-artifacts/issues/5846) audit gaps and ship Connectors Redesign ([#5868](https://github.com/open-artifacts-ai/open-artifacts/issues/5868)) ([8b4ca9d](https://github.com/open-artifacts-ai/open-artifacts/commit/8b4ca9df3377ba9944e4195b3a095401ccc1fcc3))
+* **mcp:** raise get_artifact slice limit to 5 MB with downloadUrl hint ([#5848](https://github.com/open-artifacts-ai/open-artifacts/issues/5848)) ([c1e17a8](https://github.com/open-artifacts-ai/open-artifacts/commit/c1e17a8756345bd1368caed9b3ae08f83bd96ef5))
+* **release:** align version files with latest released tag v0.651.0 ([#5873](https://github.com/open-artifacts-ai/open-artifacts/issues/5873)) ([c8cafd1](https://github.com/open-artifacts-ai/open-artifacts/commit/c8cafd1b31f1433ffdd4f76acc4cfc1dde16aa63))
+
 ## [0.651.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.2...v0.651.0) (2026-12-25)
 
 
