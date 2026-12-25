@@ -65,9 +65,13 @@
 }
 .vp-group > button:is(:hover, [aria-expanded="true"]) {
   outline: 2px solid var(--vp-link);
-  outline-offset: 1px;
+  outline-offset: 0;
 }
-.vp-group > button[data-editing] {
+.vp-group > button:focus-visible {
+  outline: 2px solid var(--vp-link);
+  outline-offset: 0;
+}
+.vp-group > button[data-editing] > :is(.vp-face, [data-avatar="agent"]) {
   box-shadow:
     0 0 0 1px var(--vp-paper),
     0 0 0 2px var(--vp-link);
