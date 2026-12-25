@@ -442,6 +442,7 @@ export {
   runLibraryBenchQuery,
 } from "./library-bench.js";
 export { indexLibrary } from "./library-index.js";
+export { runTestLibraryIndex } from "./test-library-index.js";
 export {
   pageOpeningSql,
   pageVectorSql,
