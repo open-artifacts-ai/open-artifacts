@@ -16,7 +16,7 @@ export const catalog: ConnectorCatalogItem[] = [
     "github",
     "GH",
     "GitHub",
-    "Repositories and pull requests",
+    "Repos and pull requests",
     "https://api.githubcopilot.com/mcp/",
   ],
   [
@@ -40,13 +40,7 @@ export const catalog: ConnectorCatalogItem[] = [
     "Errors and performance",
     "https://mcp.sentry.dev/mcp",
   ],
-  [
-    "figma",
-    "FG",
-    "Figma",
-    "Design files and components",
-    "https://mcp.figma.com/mcp",
-  ],
+  ["figma", "FG", "Figma", "Files and components", "https://mcp.figma.com/mcp"],
 ].map(([presetId, mark, name, description, serverUrl], i) => ({
   presetId,
   mark,
@@ -60,6 +54,15 @@ export const catalog: ConnectorCatalogItem[] = [
 
 export function catalogFor(env: Env): ConnectorCatalogItem[] {
   return catalog.map((item) => {
+    // Figma's remote MCP server currently rejects OAuth 2.1 Dynamic Client
+    // Registration with HTTP 403 for unallowlisted client_name values (#5846).
+    if (item.presetId === "figma") {
+      return {
+        ...item,
+        available: false,
+        unavailableReason: "Figma doesn't allow Open Artifacts to connect yet.",
+      };
+    }
     if (!isStaticOAuthConnectorPreset(item.presetId))
       return { ...item, available: true };
     const cfg = connectorOAuthConfig(env, item.presetId);

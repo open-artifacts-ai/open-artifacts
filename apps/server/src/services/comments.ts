@@ -45,6 +45,7 @@ import {
 import * as Y from "yjs";
 import type { Approval } from "../ai/assistant-agent.js";
 import { assistant } from "../ai/assistant-stub.js";
+import { refreshBrokerConnectorTokens } from "../ai/connector-broker.js";
 import { isEligibleForHostedAi } from "../ai/eligibility.js";
 import {
   hostedAiAgentAttr,
@@ -5030,19 +5031,32 @@ export async function answerAsk(
     const yes =
       personalPick(c, author) && askedByViewer(c, { ...viewer, agent });
     if (yes) {
-      const notice = await assistant(env, author)
-        .decide({
-          artifactId,
-          threadId,
-          approvalId: approval.approvalId,
-          connectorId: approval.connectorId,
-          yes,
-          optionId,
-        })
-        .catch(
-          () =>
-            "Could not confirm the write. Check the connector before retrying.",
+      const decision = {
+        artifactId,
+        threadId,
+        approvalId: approval.approvalId,
+        connectorId: approval.connectorId,
+        yes,
+        optionId,
+      };
+      const stub = assistant(env, author);
+      const notice = await (async () => {
+        const first = await stub.decideOrRefresh(decision);
+        if (!first.brokerRefresh) return first.notice;
+        const refreshed = await refreshBrokerConnectorTokens(
+          env,
+          author,
+          first.brokerRefresh.connectorId,
+          first.brokerRefresh.presetId,
         );
+        return stub.decide({
+          ...decision,
+          ...(refreshed ? {} : { brokerRefreshFailed: true }),
+        });
+      })().catch(
+        () =>
+          "Could not confirm the write. Check the connector before retrying.",
+      );
       // One-use outcomes are private and read in place. A follow-up comment
       // would disclose the decision to other readers of the thread.
       if (!approval.once) receipt = { agent, notice };

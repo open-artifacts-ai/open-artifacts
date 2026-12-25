@@ -705,7 +705,7 @@ describe("ConnectorHandoffModal (/settings/connectors?handoff=...)", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Add custom MCP" }),
+        screen.getByRole("button", { name: "+ Custom MCP" }),
       ).toBeInTheDocument();
     });
     expect(document.querySelector("[data-connector-handoff]")).toBeNull();

@@ -2,7 +2,13 @@
 // Design of record: artifact qa4kyjboqSssYV3C v1. Everything mounts only while
 // the flag is on; off, none of this renders and no key listener exists.
 
-import { type Me, PageSchema, R, SearchHitSchema } from "@oa/shared";
+import {
+  CAPTURE_MEETINGS_FLAG,
+  type Me,
+  PageSchema,
+  R,
+  SearchHitSchema,
+} from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -58,6 +64,7 @@ import {
 } from "./store";
 import "./commandPalette.css";
 import { canUseBus } from "../bus/access";
+import { openMeetingCapture } from "../capture/meetingCaptureStore";
 import { usePaletteEnabled } from "../layout/shortcuts";
 
 /** Typing waits this long before GET /api/v1/search (#4513). */
@@ -248,6 +255,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const guest = me.user.role === "guest";
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
+  const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
   const access: PaletteAccess = {
     guest,
     canUseBus: canUseBus(me),
@@ -258,6 +266,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     foldersEnabled: !guest,
     designEnabled,
     memoryEnabled,
+    meetingsCaptureEnabled,
   };
 
   useEffect(() => {
@@ -393,6 +402,12 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         newDesign: create.newDesign,
         newFolder: create.newFolder,
         upload: create.upload,
+        captureMeeting: meetingsCaptureEnabled
+          ? () => {
+              closePalette();
+              openMeetingCapture();
+            }
+          : undefined,
         toggleTheme,
       }),
     });

@@ -46,7 +46,10 @@ export function callbackFailure(e: unknown): CallbackError {
   return "authorization_failed";
 }
 
-const noDcr = /does not support dynamic client registration/i;
+const noDcr =
+  /does not support dynamic client registration|no registration_endpoint|registration endpoint/i;
+const noDiscovery =
+  /failed to discover|authorization server metadata|protected resource metadata|missing authorization_endpoint/i;
 
 /**
  * Turns whatever stopped an authorization from starting into an error a person
@@ -64,6 +67,11 @@ export function startFailure(e: unknown, name: string): ApiError {
     return new ApiError(
       "connector_oauth_unavailable",
       `${name} needs an app registered ahead of time and can't be connected yet.`,
+    );
+  if (e instanceof Error && noDiscovery.test(e.message))
+    return new ApiError(
+      "connector_oauth_unavailable",
+      `${name} doesn't advertise OAuth auto-discovery. Try connecting with a bearer token or API key.`,
     );
   if (e instanceof IssuerMismatchError || e instanceof OAuthError)
     return new ApiError(

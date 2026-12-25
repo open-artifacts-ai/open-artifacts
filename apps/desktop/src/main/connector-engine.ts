@@ -583,5 +583,131 @@ export function createConnectorEngine(deps: EngineOptions) {
     }
   }
 
-  return { list, connect, disconnect, reset: () => receipts.reset() };
+  async function syncGrants(
+    id: ConnectorId,
+    grantedOrigins: readonly string[],
+    revokedOrigins: readonly string[],
+  ): Promise<{ ok: boolean; error?: string }> {
+    const ctx = scope();
+    if (!ctx) {
+      return { ok: false, error: "Sign in to update AI app access." };
+    }
+    if (ctx.busy.has(id)) {
+      return {
+        ok: false,
+        error: "This app is currently updating. Try again in a moment.",
+      };
+    }
+    const { active, busy: activeBusy } = ctx;
+    const optionsForOrigin = (origin: string) => {
+      const desktopEntry = desktopProxyEntry(busHome, origin, platform);
+      const profile = {
+        home,
+        busHome,
+        busBin: [desktopEntry.command, desktopEntry.args[0] as string],
+      };
+      return {
+        env,
+        platform,
+        openCodeBin: ctx.openCode.bin,
+        openCodePlugin: checks.get("opencode")?.openCode?.plugin,
+        desktopEntry,
+        mcpUrl: `${origin}/mcp`,
+        primaryOrigin: bus?.primaryOrigin?.(),
+        applicationsDir: deps.applicationsDir,
+        harnessEntry: (cid: ConnectorId) => desktopBusServer(cid, profile),
+      };
+    };
+
+    const grantedSet = new Set(grantedOrigins);
+    activeBusy.add(id);
+    try {
+      for (const origin of revokedOrigins) {
+        if (grantedSet.has(origin)) continue;
+        const originOptions = optionsForOrigin(origin);
+        const item = detectConnectors(originOptions).find((r) => r.id === id);
+        if (!item) continue;
+        if (item.status === "unreadable" || item.status === "config_error") {
+          return {
+            ok: false,
+            error: "Check access to this app’s configuration file.",
+          };
+        }
+        if (item.status === "settings_added" || item.desktopManaged) {
+          const removed = await disconnectConnector(
+            id,
+            originOptions,
+            originOptions,
+          );
+          if (!removed.ok) {
+            return {
+              ok: false,
+              error: removed.error || "Could not update AI app access.",
+            };
+          }
+        }
+      }
+
+      for (const origin of grantedOrigins) {
+        const originOptions = optionsForOrigin(origin);
+        const item = detectConnectors(originOptions).find((r) => r.id === id);
+        if (
+          !item?.configPath ||
+          item.status === "unreadable" ||
+          item.status === "config_error"
+        ) {
+          return {
+            ok: false,
+            error: "Check access to this app’s configuration file.",
+          };
+        }
+        if (item.status === "settings_added" && item.exact) {
+          continue;
+        }
+        if (bus?.ensureEnrollment) {
+          try {
+            await Promise.all([
+              bus.ensureEnrollment(origin),
+              refreshLauncher(),
+            ]);
+          } catch (error) {
+            return { ok: false, error: setupDiagnostic(error) };
+          }
+        }
+        if (!active()) {
+          return { ok: false, error: "Session changed while updating access." };
+        }
+        const written = await connectConnector(id, {
+          ...originOptions,
+          workspace: originOptions,
+          expectedStamp: item.stamp,
+          entry: setupEntry(id, originOptions, randomUUID()),
+        });
+        if (!written.ok) {
+          return {
+            ok: false,
+            error: written.error || "Could not update AI app access.",
+          };
+        }
+      }
+
+      checks.delete(id);
+      reviews.delete(id);
+      receipts.reset();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: setupDiagnostic(error) };
+    } finally {
+      activeBusy.delete(id);
+      if (active()) deps.change();
+    }
+  }
+
+  return {
+    list,
+    connect,
+    disconnect,
+    syncGrants,
+    reset: () => receipts.reset(),
+  };
 }

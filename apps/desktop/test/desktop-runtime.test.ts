@@ -2338,7 +2338,9 @@ describe("Electron main-process DesktopRuntime orchestrator", {
       );
       expect(
         [...superseded.encryptedStore.values()].map((b) => b.toString("utf8")),
-      ).toEqual(["enc:tok_second"]);
+      ).toEqual([
+        `enc:${JSON.stringify({ origin: "https://artifacts.example.com", token: "tok_second" })}`,
+      ]);
     } finally {
       superseded.runtime.stop();
     }
@@ -2430,7 +2432,11 @@ describe("Electron main-process DesktopRuntime orchestrator", {
         await cancellation;
         expect(duringHome.clearedCookies).toEqual([instanceOrigin]);
         expect([...duringHome.encryptedStore.values()].map(String)).toEqual(
-          action === "replace" ? ["enc:second"] : [],
+          action === "replace"
+            ? [
+                `enc:${JSON.stringify({ origin: "https://open-artifacts.app", token: "second" })}`,
+              ]
+            : [],
         );
         expect(duringHome.getPersistedOrigin()).toBe(
           action === "replace" ? instanceOrigin : null,

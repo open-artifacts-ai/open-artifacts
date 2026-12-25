@@ -349,6 +349,39 @@ describe("OaApiClient (PAT mode -> /api/v1/*)", () => {
       fetchFn: async () => new Response(null, { status: 404 }),
     });
     expect(await disabledClient.listFolders()).toEqual([]);
+
+    // Paginates nextCursor cleanly and deduplicates
+    const pagedClient = new OaApiClient({
+      instanceUrl: "https://oa.example.com",
+      accessToken: "oa_pat_tok",
+      authMode: "pat",
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.includes("cursor=c2")) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                { id: "f1", name: "Work", parentId: null, kind: "normal" },
+                { id: "f3", name: "Archive", parentId: null, kind: "normal" },
+              ],
+              nextCursor: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "f1", name: "Work", parentId: null, kind: "normal" }],
+            nextCursor: "c2",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    expect(await pagedClient.listFolders()).toEqual([
+      { id: "f1", name: "Work", parentId: null, kind: "normal" },
+      { id: "f3", name: "Archive", parentId: null, kind: "normal" },
+    ]);
   });
 
   it("always sets credentials: 'omit' so browser cookies are never sent to OA", async () => {
@@ -367,6 +400,35 @@ describe("OaApiClient (PAT mode -> /api/v1/*)", () => {
     });
     await client.getMe();
     expect(credentialsSeen).toEqual(["omit"]);
+  });
+
+  it("binds default globalThis.fetch receiver to avoid Chromium Illegal invocation errors", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = function (this: unknown) {
+        if (this !== globalThis) {
+          throw new TypeError(
+            "Failed to execute 'fetch' on 'Window': Illegal invocation",
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ user: { id: "u1", email: null, name: "Ada" } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      } as typeof fetch;
+
+      const client = new OaApiClient({
+        instanceUrl: "https://oa.example.com",
+        accessToken: "oa_pat_tok",
+        authMode: "pat",
+      });
+      const me = await client.getMe();
+      expect(me.id).toBe("u1");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("maps 401, 403, 413, 429 (with Retry-After), and 5xx responses to typed OaApiError", async () => {
@@ -863,6 +925,89 @@ describe("OaApiClient (OAuth 2.1 mode -> POST /mcp JSON-RPC 2.0)", () => {
       fetchFn: fakeFetch,
     });
     expect(client.authMode).toBe("oauth");
+  });
+
+  it("deduplicates concurrent OAuth refreshes and maps 400 invalid_grant to 401 unauthorized", async () => {
+    const storage = createMemoryStorage();
+    const inst: InstanceConfig = await upsertInstance(
+      {
+        label: "Prod",
+        url: "https://oa.example.com",
+        auth: {
+          kind: "oauth",
+          accessToken: "expired_tok",
+          refreshToken: "ref_tok_single_use",
+          expiresAt: Date.now() - 5000,
+        },
+      },
+      storage,
+    );
+    await setOAuthClientRegistration(
+      "https://oa.example.com",
+      {
+        clientId: "cid_1",
+        redirectUri: "https://ext.chromiumapp.org/oauth-callback",
+        registeredAt: new Date().toISOString(),
+      },
+      storage,
+    );
+
+    let tokenCalls = 0;
+    const dedupFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return new Response(
+          JSON.stringify({
+            authorization_endpoint: "https://oa.example.com/oauth/authorize",
+            token_endpoint: "https://oa.example.com/oauth/token",
+            registration_endpoint: "https://oa.example.com/oauth/register",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/oauth/token")) {
+        tokenCalls += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: "fresh_dedup_tok",
+            refresh_token: "ref_tok_next",
+            expires_in: 3600,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const [c1, c2] = await Promise.all([
+      getValidAuthClient(inst, { storage, fetchFn: dedupFetch }),
+      getValidAuthClient(inst, { storage, fetchFn: dedupFetch }),
+    ]);
+    expect(c1.authMode).toBe("oauth");
+    expect(c2.authMode).toBe("oauth");
+    expect(tokenCalls).toBe(1);
+
+    // Revoked refresh token (HTTP 400 invalid_grant) surfaces as OaApiError 401 "Sign in again"
+    const revokedFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(
+        JSON.stringify({
+          error: "invalid_grant",
+          error_description: "Refresh token expired",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    await expect(
+      getValidAuthClient(inst, { storage, fetchFn: revokedFetch }),
+    ).rejects.toMatchObject({
+      name: "OaApiError",
+      status: 401,
+      kind: "unauthorized",
+    });
   });
 });
 

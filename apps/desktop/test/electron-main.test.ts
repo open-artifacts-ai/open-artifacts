@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { partitionForInstanceOrigin } from "@oa/desktop-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logBus } from "../src/main/desktop-logs.ts";
 import * as updaterModule from "../src/main/desktop-updater.ts";
@@ -1979,10 +1980,13 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       );
       if (state === "transient")
         get.mockRejectedValueOnce(new Error("jar busy"));
+      const expectedPartition = partitionForInstanceOrigin(instanceOrigin);
       mock.electron.session = {
         fromPartition: (partition) => {
           if (partition === "persist:oa-local-pages") return {};
-          expect(partition).toBe("persist:oa-servers");
+          expect([expectedPartition, "persist:oa-servers"]).toContain(
+            partition,
+          );
           return {
             cookies: {
               get,
@@ -2303,7 +2307,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(callOrder.some((c) => c.startsWith("loadURL:"))).toBe(false);
     shouldFailCookieSet = false;
 
-    // 3. Happy path: installs cookie into persist:oa-servers BEFORE navigating home.
+    // 3. Happy path: installs cookie into the instance's isolated partition BEFORE navigating home.
     await mock.ipcHandlers.get("auth:start-sign-in")?.(
       {
         sender: mock.webContentsObj,
@@ -2312,8 +2316,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       { instanceOrigin: "https://artifacts.example.com" },
     );
 
+    const artifactsPartition = partitionForInstanceOrigin(
+      "https://artifacts.example.com",
+    );
+    const defaultPartition = partitionForInstanceOrigin(
+      "https://open-artifacts.app",
+    );
     expect(setCookies).toHaveLength(1);
-    expect(setCookies[0]?.partition).toBe("persist:oa-servers");
+    expect(setCookies[0]?.partition).toBe(artifactsPartition);
     expect(setCookies[0]?.details).toEqual(
       expect.objectContaining({
         url: "https://artifacts.example.com/",
@@ -2329,21 +2339,21 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(typeof setCookies[0]?.details.expirationDate).toBe("number");
 
     const setIdx = callOrder.indexOf(
-      "cookie.set:persist:oa-servers:__Host-oa_session",
+      `cookie.set:${artifactsPartition}:__Host-oa_session`,
     );
     const loadIdx = callOrder.indexOf("loadURL:https://artifacts.example.com/");
     expect(setIdx).toBeGreaterThanOrEqual(0);
     expect(loadIdx).toBeGreaterThan(setIdx);
 
-    // Switching from default origin clears stale cookies on the previous origin.
+    // Switching from default origin clears stale cookies on the previous unauthenticated origin.
     expect(removedCookies).toEqual([
       {
-        partition: "persist:oa-servers",
+        partition: defaultPartition,
         url: "https://open-artifacts.app/",
         name: "__Host-oa_session",
       },
       {
-        partition: "persist:oa-servers",
+        partition: defaultPartition,
         url: "https://open-artifacts.app/",
         name: "oa_session",
       },
@@ -2375,16 +2385,18 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(
       callOrder.indexOf("fetch:https://artifacts.example.com/auth/logout"),
     ).toBeLessThan(
-      callOrder.indexOf("cookie.remove:persist:oa-servers:__Host-oa_session"),
+      callOrder.indexOf(
+        `cookie.remove:${artifactsPartition}:__Host-oa_session`,
+      ),
     );
     expect(removedCookies).toEqual([
       {
-        partition: "persist:oa-servers",
+        partition: artifactsPartition,
         url: "https://artifacts.example.com/",
         name: "__Host-oa_session",
       },
       {
-        partition: "persist:oa-servers",
+        partition: artifactsPartition,
         url: "https://artifacts.example.com/",
         name: "oa_session",
       },

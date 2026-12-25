@@ -6,6 +6,7 @@ import {
   AI_TOOL_SEARCH_FLAG,
   AI_WORKSPACE_READS_FLAG,
   CAPTURE_EMAIL_FLAG,
+  CAPTURE_MEETINGS_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -287,6 +288,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/capture/email/rotate": {
     user: "the caller",
     runtimeFlag: CAPTURE_EMAIL_FLAG,
+  },
+  // #5723: zero-bot meeting transcript capture into private Meeting artifacts. 404 while capture.meetings is off.
+  "POST /api/v1/capture/meeting": {
+    user: "the caller",
+    runtimeFlag: CAPTURE_MEETINGS_FLAG,
   },
   // #2512 S5: the caller's own browsers; 404 push_unavailable with no VAPID key; changes need a browser session (handler).
   "GET /api/v1/me/push/key": { user: "the caller" },
@@ -1308,6 +1314,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   "GET /api/v1/capture/email",
   "PUT /api/v1/capture/email",
   "POST /api/v1/capture/email/rotate",
+  "POST /api/v1/capture/meeting",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/xshare/home/confirm",
   "GET /api/v1/xshare/inbox",

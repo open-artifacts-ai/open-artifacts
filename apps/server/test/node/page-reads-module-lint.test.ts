@@ -296,6 +296,8 @@ const API = [
   "publicServableRaw",
   "publicServableSql",
   "publishCapturedAttachment",
+  "publishMeetingMarkdown",
+  "resolveMeetingFolder",
   "purgeFolders",
   "purgeSealed",
   "putFolderShare",

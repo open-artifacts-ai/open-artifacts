@@ -1,4 +1,4 @@
-/* #5643 Slice 3B: Memory import & review UI, ported from DoR zTVFhZNWF8QypnMd v13.
+/* #5643 Slice 3B: Memory import & review UI, ported from DoR zTVFhZNWF8QypnMd v16.
  * Uses --oa-* design tokens so light and dark themes match the app shell. */
 
 .oa-mi-shell {
@@ -221,6 +221,8 @@
 
 .oa-mi-btn:focus-visible,
 .oa-mi-full13:focus-visible,
+.oa-mi-long14 summary:focus-visible,
+.oa-mi-long14-body:focus-visible,
 .oa-mi-evidence13 summary:focus-visible,
 .oa-mi-ixrow button:focus-visible,
 .oa-mi-trace input:focus-visible,
@@ -372,6 +374,49 @@
   margin: 0;
 }
 
+/* ---- DoR v14: grouped multi-paragraph source reader & end marker ---- */
+
+.oa-mi-long14 summary {
+  cursor: pointer;
+  font-weight: 550;
+  margin-top: 8px;
+  white-space: normal;
+  color: var(--oa-text);
+  overflow-wrap: anywhere;
+}
+
+.oa-mi-long14-meta {
+  display: block;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  margin: 4px 0 0;
+}
+
+.oa-mi-long14-body,
+.oa-mi-evidence13 blockquote {
+  max-height: clamp(200px, 32vh, 400px);
+  overflow: auto;
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  padding: 10px 10px 10px 0;
+  margin: 10px 0;
+  border-block: 1px solid var(--oa-divider);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--oa-text);
+}
+
+.oa-mi-long14-status {
+  display: block;
+  color: var(--oa-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 0;
+}
+
 .oa-mi-phase {
   display: flex;
   align-items: center;
@@ -435,19 +480,19 @@
   display: inline-flex;
   align-items: center;
   min-height: 22px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 5px;
   border: 1px solid var(--oa-divider);
   background: var(--oa-surface-2);
   color: var(--oa-text-2);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
 .oa-mi-tag.is-always {
-  border-color: var(--oa-accent);
+  border-color: transparent;
   background: var(--oa-accent-soft);
   color: var(--oa-accent-fg);
 }
@@ -486,7 +531,7 @@
 .oa-mi-index13,
 .oa-mi-read13 {
   background: var(--oa-surface);
-  border: 1px solid var(--oa-border);
+  border: 1px solid var(--oa-divider);
   border-radius: 10px;
   min-width: 0;
 }
@@ -654,8 +699,8 @@
   margin-right: 0;
 }
 
-.oa-mi-read13 .oa-mi-footer.is-trailing {
-  justify-content: flex-end;
+.oa-mi-read13 .oa-mi-footer.is-edit > .oa-mi-btn:first-child:not(:only-child) {
+  margin-right: auto;
 }
 
 .oa-mi-read13 .oa-mi-textarea {

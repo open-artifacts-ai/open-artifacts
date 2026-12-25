@@ -8,6 +8,11 @@ import type {
   UpdateBannerState,
 } from "../types.ts";
 import { OaMark } from "./Icons.tsx";
+import {
+  InstanceGlyph,
+  InstanceMark,
+  type InstanceUiSummary,
+} from "./InstancesUi.tsx";
 import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
 import { WindowControls, type WindowControlsProps } from "./WindowControls.tsx";
 
@@ -52,6 +57,11 @@ export interface TitlebarProps extends WindowControlsProps {
   onCloseTab: (tabId: string) => void;
   onToggleUpdatePopover?: () => void;
   onOverflowOpenChange?: (open: boolean) => void;
+  instances?: readonly InstanceUiSummary[];
+  activeInstanceId?: string | null;
+  instanceMenuOpen?: boolean;
+  instanceTriggerRef?: RefObject<HTMLButtonElement | null>;
+  onToggleInstanceMenu?: () => void;
 }
 
 /**
@@ -80,6 +90,11 @@ export function Titlebar({
   onCloseTab,
   onToggleUpdatePopover,
   onOverflowOpenChange,
+  instances,
+  activeInstanceId,
+  instanceMenuOpen = false,
+  instanceTriggerRef,
+  onToggleInstanceMenu,
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
@@ -130,6 +145,17 @@ export function Titlebar({
   const homeActive =
     !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
+  const activeInstanceIndex =
+    instances && instances.length > 0
+      ? Math.max(
+          0,
+          instances.findIndex((inst) => inst.instanceId === activeInstanceId),
+        )
+      : -1;
+  const activeInstance =
+    instances && activeInstanceIndex >= 0
+      ? instances[activeInstanceIndex]
+      : instances?.[0];
   const current = homeActive ? snapshot.homeTab : activeTab;
   useDismissablePopover(
     overflowOpen && totalArtifactTabs > 0,
@@ -194,6 +220,27 @@ export function Titlebar({
             );
           })}
         </div>
+        {activeInstance && (
+          <button
+            id="oa-instance-switch"
+            ref={instanceTriggerRef}
+            type="button"
+            className="oa-inst-switch"
+            title={activeInstance.host}
+            aria-label={`Switch instance (${activeInstance.host})`}
+            aria-expanded={instanceMenuOpen}
+            aria-haspopup="dialog"
+            onClick={onToggleInstanceMenu}
+          >
+            <InstanceMark
+              label={activeInstance.label}
+              index={activeInstanceIndex}
+              compact
+            />
+            <span className="oa-inst-switch-label">{activeInstance.label}</span>
+            <InstanceGlyph kind="down" />
+          </button>
+        )}
         <nav className="oa-tab-strip" aria-label="Open tabs">
           <button
             type="button"

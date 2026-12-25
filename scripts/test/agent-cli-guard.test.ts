@@ -265,6 +265,8 @@ describe("agent CLI guard (#2168)", () => {
       "apps/server/vitest.xt.config.ts":
         "live staging, reads 0600 credential files",
       "apps/landing/vitest.browser.config.ts": "Playwright needs the real HOME",
+      "packages/chrome-extension/vitest.browser.config.ts":
+        "Playwright needs the real HOME",
       "packages/ui/vitest.browser.config.ts": "Playwright needs the real HOME",
     };
     expect(files.length).toBeGreaterThan(20);

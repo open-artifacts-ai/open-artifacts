@@ -127,8 +127,13 @@ export function createFileInstanceRegistryStore(
           typeof legacy.instanceOrigin === "string"
             ? legacy.instanceOrigin
             : null;
-        const connectedConnectorIds =
-          opts.readLegacyConnectedConnectors?.() ?? [];
+        let connectedConnectorIds: readonly string[] = [];
+        try {
+          connectedConnectorIds = opts.readLegacyConnectedConnectors?.() ?? [];
+        } catch {
+          // Best-effort connector grant migration must never abort legacy instance migration.
+          connectedConnectorIds = [];
+        }
         const migrated = migrateLegacySingleInstanceState(
           {
             instanceOrigin: legacyOrigin,
@@ -505,6 +510,7 @@ export function createMultiInstanceCoordinator(
       callbackOrigin: string;
       sessionToken: string;
       tokenId?: string;
+      machineId?: string;
       webSessionCookie?: DesktopWebSessionCookie;
     }) {
       return serialize(async () => {
@@ -545,6 +551,7 @@ export function createMultiInstanceCoordinator(
           origin: target.origin,
           token: input.sessionToken,
           ...(input.tokenId ? { tokenId: input.tokenId } : {}),
+          ...(input.machineId ? { machineId: input.machineId } : {}),
         });
         const encrypted = await opts.safeStorage.encryptString(serialized);
 
@@ -613,11 +620,27 @@ export function createMultiInstanceCoordinator(
      */
     async openInstanceWindow(instanceId: string) {
       const target = requireInstance(opts.registryStore.getState(), instanceId);
+      if (!opts.onOpenInstanceWindow) {
+        throw new Error("Opening a separate window is unavailable.");
+      }
       const partition = partitionForInstanceOrigin(target.origin, {
         allowDevHttp,
       });
       const windowKey = `win_${randomUUID().slice(0, 8)}`;
-      const result = await opts.onOpenInstanceWindow?.(target, partition);
+      const result = await opts.onOpenInstanceWindow(target, partition);
+      if (
+        result &&
+        typeof result === "object" &&
+        "ok" in result &&
+        (result as { ok?: unknown }).ok === false
+      ) {
+        const rawErr = (result as { error?: unknown }).error;
+        const message =
+          typeof rawErr === "string"
+            ? rawErr
+            : "Could not open instance in a new window.";
+        throw new Error(message);
+      }
       // Register pinned window only after spawning succeeds so failed opens never leak entries.
       pinnedWindowInstances.set(windowKey, target.instanceId);
       return {

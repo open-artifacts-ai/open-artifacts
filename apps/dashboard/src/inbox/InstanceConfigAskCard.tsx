@@ -285,6 +285,7 @@ export function InstanceConfigAskCard({
     return "ready";
   });
   const [detail, setDetail] = useState<string | undefined>(undefined);
+  const [oauthUrl, setOauthUrl] = useState<string | null>(null);
   const [canRetry, setCanRetry] = useState(false);
   const [pendingAction, setPendingAction] = useState<
     "approve" | "decline" | "check" | null
@@ -372,13 +373,29 @@ export function InstanceConfigAskCard({
         return;
       }
       setState("checking");
-      await submitSystemAskAnswer(systemAsk.id, {
+      const answer = await submitSystemAskAnswer(systemAsk.id, {
         optionId: approveOpt.id,
         assertion: res.assertion,
       });
       if (abortRef.current !== ac) return;
+      let nextOauthUrl: string | null = null;
+      if (
+        answer.result?.status === "awaiting_browser_oauth" &&
+        typeof answer.result.authorizeUrl === "string"
+      ) {
+        try {
+          const parsed = new URL(answer.result.authorizeUrl);
+          if (parsed.protocol === "https:") nextOauthUrl = parsed.href;
+        } catch {
+          nextOauthUrl = null;
+        }
+      }
+      setOauthUrl(nextOauthUrl);
       setState("done");
       refreshInbox();
+      if (nextOauthUrl) {
+        window.location.assign(nextOauthUrl);
+      }
     } catch (err) {
       if (abortRef.current !== ac) return;
       const reauthUrl = reauthUrlOf(err);
@@ -542,6 +559,18 @@ export function InstanceConfigAskCard({
       {msg && (
         <div role="status" className={`oa-ic-box${boxTone}`}>
           {msg}
+          {oauthUrl && (
+            <>
+              {" "}
+              <a
+                href={oauthUrl}
+                className="underline"
+                rel="noopener noreferrer"
+              >
+                Continue to sign in
+              </a>
+            </>
+          )}
         </div>
       )}
       {showActions && (

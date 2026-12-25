@@ -872,6 +872,9 @@ importers:
       happy-dom:
         specifier: ^20.14.6
         version: 20.14.6
+      playwright:
+        specifier: 1.64.1
+        version: 1.64.1
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
