@@ -29,7 +29,7 @@ export async function encodeShot(
       "-vf", "scale=out_color_matrix=bt709:out_range=tv,setsar=1",
       "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
       "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-      "-crf", "20", "-preset", "medium", "-g", String(fps * 2), "-threads", "3",
+      "-crf", "25", "-preset", "slow", "-g", String(fps * 2), "-threads", "3",
       `${index}.mp4`,
     ],
     { cwd: dir, stdio: ["pipe", "ignore", "pipe"] },
