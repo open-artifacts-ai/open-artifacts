@@ -19,6 +19,7 @@ import {
   diskIdentity,
   FOLDER_UNAVAILABLE,
   type FolderArtifact,
+  FolderPathOverlapError,
   type FolderSyncEngine,
   type FolderSyncEngineOptions,
   type FolderSyncSnapshot,
@@ -56,6 +57,7 @@ import {
   newDocument,
   startDesktopFeed,
 } from "./desktop-feed.ts";
+import type { MultiInstanceCoordinator } from "./instance-registry.ts";
 import type { SettingsAction } from "./ipc-router.ts";
 import {
   type EncryptedTokenStore,
@@ -279,6 +281,8 @@ export interface DesktopRuntimeOptions {
   >;
   /** Optional fetch implementation for runtime flag checks and HTTP sync client. */
   fetchFn?: typeof fetch;
+  /** Optional multi-instance coordinator (#4283). */
+  instanceCoordinator?: MultiInstanceCoordinator;
   /**
    * Interval in ms between periodic `desktop.local_sync` re-checks while signed in
    * (supports runtime kill-switch enforcement and offline-start recovery). Defaults
@@ -1564,6 +1568,9 @@ export function createDesktopRuntime(
         fileCount: f.syncedCount,
         paused: f.status === "paused",
       })),
+      ...(opts.instanceCoordinator
+        ? { instances: opts.instanceCoordinator.getTrayInstancesStatus() }
+        : {}),
       platform,
     };
     opts.trayHost.updateMenu(buildTrayMenuModel(state), state);
@@ -1752,12 +1759,26 @@ export function createDesktopRuntime(
 
     const folderId = `fld_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const displayName = basename(pickedPath) || "Synced Folder";
-    syncStore.addFolder({
-      folderId,
-      instanceOrigin: currentInstanceOrigin,
-      rootPath: pickedPath,
-      displayName,
-    });
+    try {
+      syncStore.addFolder({
+        folderId,
+        instanceOrigin: currentInstanceOrigin,
+        rootPath: pickedPath,
+        displayName,
+      });
+    } catch (err) {
+      if (err instanceof FolderPathOverlapError) {
+        return {
+          folderId: err.existingFolderId,
+          duplicate: true,
+          overlap: true,
+          existingOrigin: err.existingOrigin,
+          existingPath: err.existingPath,
+          error: err.message,
+        };
+      }
+      throw err;
+    }
 
     let scan: ReturnType<typeof scanSyncedFolder>;
     try {
@@ -2738,6 +2759,58 @@ export function createDesktopRuntime(
       listFolders: () => listCaptureFolders(),
       quickSave: (payload) => quickSave(payload),
     },
+    ...(opts.instanceCoordinator
+      ? {
+          instances: {
+            list: () => opts.instanceCoordinator?.list(),
+            add: (input) => opts.instanceCoordinator?.addInstance(input),
+            switch: (instanceId) =>
+              opts.instanceCoordinator?.switchInstance(instanceId),
+            openWindow: (instanceId) =>
+              opts.instanceCoordinator?.openInstanceWindow(instanceId),
+            signOut: (instanceId) =>
+              opts.instanceCoordinator?.signOutInstance(instanceId),
+            remove: (instanceId) =>
+              opts.instanceCoordinator?.removeInstance(instanceId),
+            getConnectorGrants: (connectorId) =>
+              opts.instanceCoordinator?.getConnectorGrants(
+                connectorId as ConnectorId,
+              ),
+            setConnectorGrants: (connectorId, instanceIds) =>
+              opts.instanceCoordinator?.setConnectorGrants(
+                connectorId as ConnectorId,
+                instanceIds,
+              ),
+            listFolders: (instanceId) =>
+              opts.instanceCoordinator?.listFolders(instanceId),
+            addPickedFolder: (instanceId, pickedPath) =>
+              opts.instanceCoordinator?.addFolderForInstance(
+                instanceId,
+                pickedPath,
+              ),
+            removeFolder: (instanceId, folderId) =>
+              opts.instanceCoordinator?.removeFolderForInstance(
+                instanceId,
+                folderId,
+              ),
+            pauseFolder: (instanceId, folderId) =>
+              opts.instanceCoordinator?.pauseFolderForInstance(
+                instanceId,
+                folderId,
+              ),
+            resumeFolder: (instanceId, folderId) =>
+              opts.instanceCoordinator?.resumeFolderForInstance(
+                instanceId,
+                folderId,
+              ),
+            retryFolder: (instanceId, folderId) =>
+              opts.instanceCoordinator?.retryFolderForInstance(
+                instanceId,
+                folderId,
+              ),
+          },
+        }
+      : {}),
   });
 
   async function openQuickCapture(): Promise<{

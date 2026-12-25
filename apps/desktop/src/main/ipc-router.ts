@@ -7,7 +7,11 @@ import {
   type DesktopAuthStatus,
   type DesktopIpcChannel,
   type DesktopLoadError,
+  DuplicateInstanceOriginError,
+  InstanceNotFoundError,
   IpcValidationError,
+  OAuthOriginMismatchError,
+  PendingChangesError,
   type QuickCapturePayload,
   validateIpcRequest,
   type WorkspaceAction,
@@ -138,6 +142,46 @@ export interface DesktopIpcHandlers {
     listFolders?(): Promise<unknown>;
     quickSave(payload: QuickCapturePayload): Promise<unknown>;
   };
+  readonly instances?: {
+    list(): Promise<unknown> | unknown;
+    add(input: {
+      origin: string;
+      label?: string;
+      setActive?: boolean;
+    }): Promise<unknown> | unknown;
+    switch(instanceId: string): Promise<unknown> | unknown;
+    openWindow(instanceId: string): Promise<unknown> | unknown;
+    signOut(instanceId: string): Promise<unknown> | unknown;
+    remove(instanceId: string): Promise<unknown> | unknown;
+    getConnectorGrants(
+      connectorId: ConnectorDocsId,
+    ): Promise<unknown> | unknown;
+    setConnectorGrants(
+      connectorId: ConnectorDocsId,
+      instanceIds: string[],
+    ): Promise<unknown> | unknown;
+    listFolders(instanceId: string): Promise<unknown> | unknown;
+    addPickedFolder(
+      instanceId: string,
+      pickedPath: string,
+    ): Promise<unknown> | unknown;
+    removeFolder(
+      instanceId: string,
+      folderId: string,
+    ): Promise<unknown> | unknown;
+    pauseFolder(
+      instanceId: string,
+      folderId: string,
+    ): Promise<unknown> | unknown;
+    resumeFolder(
+      instanceId: string,
+      folderId: string,
+    ): Promise<unknown> | unknown;
+    retryFolder(
+      instanceId: string,
+      folderId: string,
+    ): Promise<unknown> | unknown;
+  };
 }
 
 export interface RegisterDesktopIpcOptions extends DesktopIpcHandlers {
@@ -151,6 +195,47 @@ export interface RegisterDesktopIpcOptions extends DesktopIpcHandlers {
 }
 
 const DEFAULT_TOKEN_KEY = "session_token";
+
+function instanceErrorResult(error: unknown): unknown {
+  if (error instanceof PendingChangesError) {
+    return {
+      ok: false,
+      code: error.code,
+      instanceId: error.instanceId,
+      origin: error.origin,
+      pendingCount: error.pendingCount,
+      action: error.action,
+      error: error.message,
+    };
+  }
+  if (error instanceof DuplicateInstanceOriginError) {
+    return {
+      ok: false,
+      code: error.code,
+      origin: error.origin,
+      existingInstanceId: error.existingInstanceId,
+      error: error.message,
+    };
+  }
+  if (error instanceof InstanceNotFoundError) {
+    return {
+      ok: false,
+      code: error.code,
+      instanceId: error.instanceId,
+      error: error.message,
+    };
+  }
+  if (error instanceof OAuthOriginMismatchError) {
+    return {
+      ok: false,
+      code: error.code,
+      expectedOrigin: error.expectedOrigin,
+      actualOrigin: error.actualOrigin,
+      error: error.message,
+    };
+  }
+  throw error;
+}
 
 /**
  * Registers every channel in `DESKTOP_IPC_CHANNELS` on Electron's `ipcMain`, enforcing
@@ -374,6 +459,154 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       case "capture:quick-save":
         if (!opts.capture) throw new Error("Quick Capture unavailable");
         return opts.capture.quickSave(validated as QuickCapturePayload);
+      case "instances:list":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        return opts.instances.list();
+      case "instances:add":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        try {
+          return await opts.instances.add(
+            validated as {
+              origin: string;
+              label?: string;
+              setActive?: boolean;
+            },
+          );
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      case "instances:switch":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        try {
+          return await opts.instances.switch(
+            (validated as { instanceId: string }).instanceId,
+          );
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      case "instances:open-window":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        try {
+          return await opts.instances.openWindow(
+            (validated as { instanceId: string }).instanceId,
+          );
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      case "instances:sign-out":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        try {
+          return await opts.instances.signOut(
+            (validated as { instanceId: string }).instanceId,
+          );
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      case "instances:remove":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        try {
+          return await opts.instances.remove(
+            (validated as { instanceId: string }).instanceId,
+          );
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      case "instances:get-connector-grants":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        return opts.instances.getConnectorGrants(
+          (validated as { connectorId: ConnectorDocsId }).connectorId,
+        );
+      case "instances:set-connector-grants":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        try {
+          const { connectorId, instanceIds } = validated as {
+            connectorId: ConnectorDocsId;
+            instanceIds: string[];
+          };
+          return await opts.instances.setConnectorGrants(
+            connectorId,
+            instanceIds,
+          );
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      case "instances:list-folders":
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        try {
+          return await opts.instances.listFolders(
+            (validated as { instanceId: string }).instanceId,
+          );
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      case "instances:pick-and-add-folder": {
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        const { instanceId } = validated as { instanceId: string };
+        const picked = await opts.dialog.showOpenDialog({
+          title: "Choose a folder to sync with Open Artifacts",
+          properties: ["openDirectory", "createDirectory"],
+        });
+        if (picked.canceled || picked.filePaths.length === 0) {
+          return { canceled: true };
+        }
+        try {
+          const result = await opts.instances.addPickedFolder(
+            instanceId,
+            picked.filePaths[0] as string,
+          );
+          return { canceled: false, ...(result as Record<string, unknown>) };
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      }
+      case "instances:remove-folder": {
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        const { instanceId, folderId } = validated as {
+          instanceId: string;
+          folderId: string;
+        };
+        try {
+          return await opts.instances.removeFolder(instanceId, folderId);
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      }
+      case "instances:pause-folder": {
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        const { instanceId, folderId } = validated as {
+          instanceId: string;
+          folderId: string;
+        };
+        try {
+          return await opts.instances.pauseFolder(instanceId, folderId);
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      }
+      case "instances:resume-folder": {
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        const { instanceId, folderId } = validated as {
+          instanceId: string;
+          folderId: string;
+        };
+        try {
+          return await opts.instances.resumeFolder(instanceId, folderId);
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      }
+      case "instances:retry-folder": {
+        if (!opts.instances) throw new Error("Multi-instance unavailable");
+        const { instanceId, folderId } = validated as {
+          instanceId: string;
+          folderId: string;
+        };
+        try {
+          return await opts.instances.retryFolder(instanceId, folderId);
+        } catch (error) {
+          return instanceErrorResult(error);
+        }
+      }
       case "window:minimize":
         return opts.window.minimize();
       case "window:maximize":

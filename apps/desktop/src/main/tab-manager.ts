@@ -79,6 +79,8 @@ export type QuitGuardDecision =
 
 export interface TabManagerOptions {
   homeUrl: string;
+  /** When set, isolates this manager's server views to `persist:oa-<hash>` (#4283). */
+  instanceOrigin?: string;
   deferHomeLoad?: boolean;
   onTabsChanged?: () => void;
   openWorkspaceTab?: (url: string, documentOrigin: string) => boolean;
@@ -222,8 +224,14 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         out.push(normalized);
       }
     }
+    if (pinnedOrigin !== undefined) {
+      return seen.has(pinnedOrigin) ? [pinnedOrigin] : [];
+    }
     return out;
   };
+  const pinnedOrigin = opts.instanceOrigin
+    ? normalizeInstanceOrigin(opts.instanceOrigin, { allowDevHttp })
+    : undefined;
   // Validate initial origins eagerly at construction time.
   getNormalizedAllowed();
 
@@ -389,7 +397,12 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     // Defer Home creation as well as navigation. An empty native child
     // must not cover Sign In or hold up the first renderer.
     if (!tab.view) {
-      tab.view = opts.createView(webPreferencesForZone(tab.zone));
+      tab.view = opts.createView(
+        webPreferencesForZone(tab.zone, {
+          instanceOrigin: tab.zone === "server" ? pinnedOrigin : undefined,
+          allowDevHttp,
+        }),
+      );
       wireGuards(tab.view, tab);
       const source = tab.view;
       source.onLoadFailure?.((code) => {
