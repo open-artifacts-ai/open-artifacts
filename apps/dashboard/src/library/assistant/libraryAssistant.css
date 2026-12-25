@@ -157,10 +157,6 @@
     transform: translateX(50%);
   }
 }
-/* Still: the two-tone rim underneath, and nothing moves. */
-.oa-lib-open[data-rim-paused] .oa-lib-rim::before {
-  display: none;
-}
 @media (prefers-reduced-motion: reduce) {
   .oa-lib-open {
     transition: none;
@@ -271,14 +267,6 @@
 .oa-lib-quiet svg {
   width: 14px;
   height: 14px;
-}
-/* Pause border / Resume border, the quiet button with words. */
-.oa-lib-motion {
-  flex: none;
-  width: auto;
-  padding: 0 6px;
-  font-size: 12px;
-  white-space: nowrap;
 }
 
 .oa-lib-btn {
@@ -648,12 +636,6 @@ label.oa-lib-access {
     max-height: calc(100dvh - 20px);
   }
 }
-/* The narrowest phones drop the "Library" label to keep both actions whole. */
-@media (max-width: 359px) {
-  .oa-lib-panel header:has(.oa-lib-motion) small {
-    display: none;
-  }
-}
 @media (max-width: 640px) {
   .oa-lib-panel header {
     padding: 12px 14px;
@@ -667,9 +649,6 @@ label.oa-lib-access {
     content: "";
     position: absolute;
     inset: -9px 0;
-  }
-  .oa-lib-motion::after {
-    inset: -8px 0;
   }
   .oa-lib-btn {
     height: 28px;
