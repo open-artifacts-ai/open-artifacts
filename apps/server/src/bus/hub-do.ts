@@ -92,6 +92,8 @@ const METHODS = [
   "runVersionChanged",
   "observeRelease",
   "activeWaitingKeys",
+  "listLocalStdioConnectors",
+  "localStdioRequest",
 ] as const satisfies readonly (keyof RealBusHub & string)[];
 
 type _CheckMethods = AssertExactMethods<
