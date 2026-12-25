@@ -88,6 +88,10 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertTrue(saved.staticTexts["Studio \u{00B7} Q4 Board Memo"].exists)
     XCTAssertFalse(saved.staticTexts["Only me"].exists)
     XCTAssertFalse(saved.staticTexts["Saved to Captures"].exists)
+    XCTAssertEqual(saved.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(saved.buttons["share-open-page"].exists)
+    XCTAssertFalse(saved.buttons["Open page"].exists)
+    XCTAssertFalse(saved.buttons["share-open-app"].exists)
     capture(saved, "share-attach-saved")
   }
 
@@ -133,6 +137,8 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertFalse(retry.exists)
     XCTAssertFalse(app.buttons["share-save"].exists)
     XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(app.buttons["share-open-page"].exists)
+    XCTAssertFalse(app.buttons["Open page"].exists)
     capture(app, "share-note-recovered")
   }
 
@@ -146,6 +152,8 @@ final class ShareRecoveryTests: XCTestCase {
     save.tap()
     XCTAssertTrue(app.staticTexts["Saved to Captures"].waitForExistence(timeout: 5))
     XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(app.buttons["share-open-page"].exists)
+    XCTAssertFalse(app.buttons["Open page"].exists)
     capture(app, "share-saved")
   }
 
@@ -159,6 +167,9 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertTrue(retry.exists)
     retry.tap()
     XCTAssertTrue(app.staticTexts["Saved to Captures"].waitForExistence(timeout: 5))
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(app.buttons["share-open-page"].exists)
+    XCTAssertFalse(app.buttons["Open page"].exists)
     capture(app, "share-queued-uploaded")
   }
 
@@ -166,14 +177,18 @@ final class ShareRecoveryTests: XCTestCase {
     let signedOut = launch("share-signed-out")
     XCTAssertTrue(signedOut.staticTexts["Sign in to save"].waitForExistence(timeout: 15))
     XCTAssertTrue(signedOut.staticTexts["Open the app and sign in to a workspace, then share again."].exists)
-    XCTAssertTrue(signedOut.buttons["share-open-app"].exists)
+    XCTAssertTrue(signedOut.buttons["share-cancel"].exists)
+    XCTAssertFalse(signedOut.buttons["share-open-app"].exists)
+    XCTAssertFalse(signedOut.buttons["Open app"].exists)
     capture(signedOut, "share-signed-out")
     signedOut.terminate()
 
     let reauth = launch("share-reauth")
     XCTAssertTrue(reauth.staticTexts["Sign in again"].waitForExistence(timeout: 15))
     XCTAssertTrue(reauth.staticTexts["Open the app and sign in to Studio. Then share the item again."].exists)
-    XCTAssertTrue(reauth.buttons["share-open-app"].exists)
+    XCTAssertTrue(reauth.buttons["share-cancel"].exists)
+    XCTAssertFalse(reauth.buttons["share-open-app"].exists)
+    XCTAssertFalse(reauth.buttons["Open app"].exists)
     capture(reauth, "share-reauth")
   }
 }

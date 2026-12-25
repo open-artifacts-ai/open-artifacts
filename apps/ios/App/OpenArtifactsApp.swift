@@ -206,8 +206,7 @@ struct OpenArtifactsApp: App {
     #if DEBUG
     guard LaunchOptions.demoMode, demoDestination == nil, LaunchOptions.demoScreen.hasPrefix("share") else { return nil }
     return AnyView(ShareDemoScreen(model: .demo(
-      LaunchOptions.demoScreen, close: { demoDestination = "library" },
-      openInApp: { _ in demoDestination = "reader" }
+      LaunchOptions.demoScreen, close: { demoDestination = "library" }
     )))
     #else
     return nil

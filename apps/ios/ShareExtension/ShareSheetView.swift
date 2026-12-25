@@ -391,14 +391,14 @@ final class ShareModel {
   private var fixture: DemoFixture?
 
   static func demo(
-    _ screen: String, close: @escaping () -> Void, openInApp: @escaping (ShareOutcome) -> Void
+    _ screen: String, close: @escaping () -> Void, openInApp: ((ShareOutcome) -> Void)? = nil
   ) -> ShareModel {
     let m = ShareModel(close: close)
     let ws = Workspace(address: try! WorkspaceAddress(raw: "https://acme.open-artifacts.app"), displayName: "Studio")
     m.workspaces = [ws]
     let request = m.choices.begin(ws)
     m.openInApp = openInApp
-    m.openApp = { close() }
+    m.openApp = nil
 
     let captures = Folder(id: "f-captures", name: "Captures", createdAt: "", updatedAt: "", itemCount: 12)
     let research = Folder(id: "f-research", name: "Research notes", parentId: "f-captures", createdAt: "", updatedAt: "", itemCount: 3)
