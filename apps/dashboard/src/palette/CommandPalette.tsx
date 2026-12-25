@@ -4,6 +4,7 @@
 
 import {
   CAPTURE_MEETINGS_FLAG,
+  CAPTURE_URL_FLAG,
   type Me,
   PageSchema,
   R,
@@ -65,6 +66,7 @@ import {
 import "./commandPalette.css";
 import { canUseBus } from "../bus/access";
 import { openMeetingCapture } from "../capture/meetingCaptureStore";
+import { openUrlCapture } from "../capture/store";
 import { usePaletteEnabled } from "../layout/shortcuts";
 
 /** Typing waits this long before GET /api/v1/search (#4513). */
@@ -255,6 +257,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const guest = me.user.role === "guest";
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
+  const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
   const meetingsCaptureEnabled = useFlag(CAPTURE_MEETINGS_FLAG);
   const access: PaletteAccess = {
     guest,
@@ -266,6 +269,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     foldersEnabled: !guest,
     designEnabled,
     memoryEnabled,
+    captureUrlEnabled,
     meetingsCaptureEnabled,
   };
 
@@ -400,6 +404,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         newDoc: () => create.newDoc(),
         newSlides: create.newSlides,
         newDesign: create.newDesign,
+        captureUrl: captureUrlEnabled ? () => openUrlCapture() : undefined,
         newFolder: create.newFolder,
         upload: create.upload,
         captureMeeting: meetingsCaptureEnabled

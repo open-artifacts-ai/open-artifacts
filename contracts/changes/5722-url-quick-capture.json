@@ -1,0 +1,9 @@
+{
+  "compatibility": "additive",
+  "tests": "Older snapshots default capture.url to false; POST /api/v1/capture/url and /preview return 404 before auth when off. Server tests cover SSRF (incl. .. aliases, shared deadline), folder ACLs (uniform 404 on sealed/cross-user/trashed ancestor, refuse shared folders), non-refunded rate caps, HTML edge cases, PDF magic-byte capture, and preview. Dashboard tests cover flag-off hiding, 390px sheet hint, preview card, PDF copy, and SSRF errors.",
+  "changes": [
+    "add routes POST /api/v1/capture/url",
+    "add routes POST /api/v1/capture/url/preview",
+    "add runtimeFlags capture.url"
+  ]
+}
