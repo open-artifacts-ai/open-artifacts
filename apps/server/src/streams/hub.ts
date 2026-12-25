@@ -20,22 +20,21 @@ import {
   STREAM_MAX_FRAMES_PER_SEC,
   STREAM_MAX_VIEWERS,
   STREAM_RING_BUFFER_SIZE,
-  type StreamFrame,
-  type StreamHealth,
-} from "@oa/shared";
+} from "@oa/shared/stream-constants";
+import type { StreamFrame, StreamHealth } from "@oa/shared/streams";
 import { type Env, objectName } from "../env.js";
 import { logError } from "../log.js";
-import {
-  AUTHZ_AT_HEADER,
-  SOCKET_TTL_MS,
-  SOCKET_TTL_SLACK_MS,
-} from "../runtime/do.js";
 import {
   INDEX_REPORT_MS,
   presenceStub,
   STREAM_PRESENCE_PREFIX,
   socketIndexStub,
 } from "../runtime/presence.js";
+import {
+  AUTHZ_AT_HEADER,
+  SOCKET_TTL_MS,
+  SOCKET_TTL_SLACK_MS,
+} from "../runtime/socket-constants.js";
 
 /** Trusted internal headers from stream routes (never client-supplied). */
 export const STREAM_ROLE_HEADER = "X-OA-Stream-Role";

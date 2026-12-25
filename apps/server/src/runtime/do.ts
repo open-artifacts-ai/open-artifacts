@@ -197,6 +197,11 @@ import {
   socketIndexStub,
 } from "./presence.js";
 import {
+  AUTHZ_AT_HEADER,
+  SOCKET_TTL_MS,
+  SOCKET_TTL_SLACK_MS,
+} from "./socket-constants.js";
+import {
   flushWords,
   installWordTriggers,
   markLegacyOwnWordsMirrors,
@@ -210,6 +215,8 @@ import {
   VIEWER_TAG,
   ViewerPresence,
 } from "./viewer-presence.js";
+
+export { AUTHZ_AT_HEADER, SOCKET_TTL_MS, SOCKET_TTL_SLACK_MS };
 
 // Errors cross the RPC boundary as plain Error (subclass + fields are lost), so the
 // code rides in the message: "oa:<code>:<message>". B13 maps it back with toRuntimeApiError.
@@ -290,16 +297,12 @@ const MAX_ANON_EVENTS_SOCKETS = 100;
 const MAX_ANON_EVENTS_PER_ACTOR = 3;
 /** Sockets per actor (X-OA-Actor on the upgrade request); fetch returns 429 past it. */
 const MAX_SOCKETS_PER_ACTOR = 20;
-/** Max socket lifetime: a revocation the server missed can't outlive a signed URL. */
-export const SOCKET_TTL_MS = LIMITS.signedUrlTtlSec * 1000;
 /** #2851: the hold retry's first try, its target read per run, and its backoff (3 min doubling, at most 6 h). */
 const HELD_RETRY_FIRST_MS = 3 * 60_000;
 const HELD_RETRY_TARGETS = 200;
 const heldRetryBackoffMs = (attempts: number): number =>
   Math.min(HELD_RETRY_FIRST_MS * 2 ** attempts, 6 * 3_600_000);
 
-/** The alarm also closes sockets this close to their TTL, batching alarms (≤1/min). */
-export const SOCKET_TTL_SLACK_MS = 60_000;
 /**
  * Search indexing (C3) runs this long after scheduleIndex, from the alarm:
  * a burst of publishes indexes only the newest version, and the alarm runs
@@ -327,12 +330,6 @@ export const THUMB_RETRY_MS = 60_000;
 export const THUMB_LAUNCH_BACKOFF_MS = 3_600_000;
 /** Header carrying the subscriber's actor from the route to fetch. */
 export const ACTOR_HEADER = "X-OA-Actor";
-/**
- * Header carrying when the route's authorization ran (ms), required for
- * signed-in ("u:") actors: the accept path awaits UserPresence.touch with it,
- * and closes the socket 4403 when a revocation started at or after it.
- */
-export const AUTHZ_AT_HEADER = "X-OA-Authz-At";
 /**
  * where/orderBy queries scan and json-decode every doc in the collection, so they are
  * refused (query_too_large) once its tracked byte total (totals.cols[collection]) exceeds

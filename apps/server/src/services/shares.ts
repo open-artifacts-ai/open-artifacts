@@ -17,7 +17,6 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
-import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isCommenterRole } from "../auth/policy.js";
 import { isTeammateRow } from "../auth/teammates.js";
 import { requireTeamPlan } from "../billing/plan.js";
@@ -50,6 +49,7 @@ import {
   type AccessDecision,
   accessBatch,
   enqueueXShare,
+  holdsLiveGrantRaw,
   inheritedShares,
   listInheritedShares,
 } from "../page-reads/index.js";

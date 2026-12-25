@@ -1,8 +1,25 @@
 import { normalizeEmail } from "@oa/auth-core";
 import { z } from "zod";
 import type { Env } from "../env.js";
-import { b64urlDecode, b64urlEncode, sameKey } from "../util/crypto.js";
+import { b64urlEncode, sameKey } from "../util/crypto.js";
 import { utf8Encoder } from "../util/text.js";
+import {
+  type ParsedReviewerPasswordHash,
+  parseReviewerPasswordHash,
+  REVIEWER_KEY_BYTES,
+  REVIEWER_PBKDF2_ITERATIONS,
+  REVIEWER_SALT_MAX_BYTES,
+  REVIEWER_SALT_MIN_BYTES,
+} from "./reviewer-hash.js";
+
+export {
+  type ParsedReviewerPasswordHash,
+  parseReviewerPasswordHash,
+  REVIEWER_KEY_BYTES,
+  REVIEWER_PBKDF2_ITERATIONS,
+  REVIEWER_SALT_MAX_BYTES,
+  REVIEWER_SALT_MIN_BYTES,
+};
 
 /**
  * Dedicated store-reviewer sandbox sign-in (#5661 Deliverable 3).
@@ -13,65 +30,16 @@ import { utf8Encoder } from "../util/text.js";
  * non-member role. Ordinary installs leave both unset and answer 404.
  */
 
-export const REVIEWER_PBKDF2_ITERATIONS = 100_000;
-export const REVIEWER_SALT_MIN_BYTES = 16;
-export const REVIEWER_SALT_MAX_BYTES = 48;
-export const REVIEWER_KEY_BYTES = 32;
 /** Fixed 8-hour browser session for sandbox reviewers (no rolling renewal). */
 export const REVIEWER_SESSION_MAX_AGE_S = 8 * 3600;
 export const REVIEWER_PASSWORD_MAX_LEN = 256;
 
 const EmailSchema = z.string().email();
 
-export type ParsedReviewerPasswordHash = {
-  iterations: number;
-  salt: Uint8Array<ArrayBuffer>;
-  key: Uint8Array<ArrayBuffer>;
-};
-
 export type ReviewerLoginConfig = {
   email: string;
   hash: ParsedReviewerPasswordHash;
 };
-
-/**
- * Parses `pbkdf2_sha256$100000$<salt_b64url>$<key_b64url>`.
- * Enforces canonical base64url, 100,000 iterations (Cloudflare Workers Web Crypto
- * ceiling), 16..48-byte salt, and 32-byte derived key. Returns null on any defect.
- */
-export function parseReviewerPasswordHash(
-  raw: string | undefined,
-): ParsedReviewerPasswordHash | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  const parts = trimmed.split("$");
-  if (parts.length !== 4) return null;
-  const [alg, iterRaw, saltB64, keyB64] = parts as [
-    string,
-    string,
-    string,
-    string,
-  ];
-  if (alg !== "pbkdf2_sha256") return null;
-  if (!/^[1-9]\d*$/.test(iterRaw)) return null;
-  const iterations = Number(iterRaw);
-  if (iterations !== REVIEWER_PBKDF2_ITERATIONS) return null;
-  const salt = b64urlDecode(saltB64);
-  const key = b64urlDecode(keyB64);
-  if (
-    !salt ||
-    !key ||
-    salt.length < REVIEWER_SALT_MIN_BYTES ||
-    salt.length > REVIEWER_SALT_MAX_BYTES ||
-    key.length !== REVIEWER_KEY_BYTES
-  ) {
-    return null;
-  }
-  if (b64urlEncode(salt) !== saltB64 || b64urlEncode(key) !== keyB64) {
-    return null;
-  }
-  return { iterations, salt, key };
-}
 
 async function derivePbkdf2(
   password: string,
