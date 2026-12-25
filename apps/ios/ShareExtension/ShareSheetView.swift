@@ -1,4 +1,6 @@
+import ImageIO
 import SwiftUI
+import UIKit
 import OpenArtifactsCore
 
 @MainActor
@@ -7,9 +9,11 @@ final class ShareModel {
   enum Phase: Equatable {
     case loading
     case signedOut
+    case reauth(String)
     case nothing
     case ready
     case saving
+    case queued(QueuedShare)
     case saved(ShareOutcome)
     case failed(String)
     /// The item itself can't be saved (too large, unreadable).
@@ -19,7 +23,14 @@ final class ShareModel {
   enum Mode: Hashable { case newArtifact, attach }
 
   var phase: Phase = .loading
-  var item: SharedItem?
+  var item: SharedItem? {
+    didSet {
+      cachedThumbnail = Self.makeThumbnail(for: item)
+    }
+  }
+  /// Downsampled preview thumbnail (~200px) generated once via ImageIO so
+  /// SwiftUI never decodes full-resolution images during view body renders.
+  private(set) var cachedThumbnail: UIImage?
   var workspaces: [Workspace] = []
   var choices = ShareDestinations()
   var workspace: Workspace? { choices.workspace }
@@ -27,25 +38,91 @@ final class ShareModel {
   var target: ArtifactSummary? { choices.target }
   var mode: Mode = .newArtifact
   var note = ""
+  var moreOptionsExpanded = false
+  var queuedCount = 0
+  var queueStatusMessage: String?
   /// The app the item was shared from ("Mail"), when it is really known.
   /// iOS has no public way for a share extension to learn its host app, so
-  /// the extension leaves this nil and the row shows two segments.
+  /// the extension leaves this nil.
   var sourceApp: String?
-  /// Opens the saved page in the app. The saved state draws "Open in app"
+  /// Opens the saved page in the app. The saved state draws "Open page"
   /// only when this is set; the extension does not set it yet (launching
-  /// the app from a share extension has no supported API).
+  /// the app from a share extension has no supported public API).
   var openInApp: ((ShareOutcome) -> Void)?
+  /// Opens the main app for sign-in recovery when provided by the host.
+  var openApp: (() -> Void)?
 
   let close: () -> Void
   private let credentials = AppGroup.credentialStore()
   private let store: WorkspaceStore
-  private var destinationTask: Task<([Folder]?, [ArtifactSummary]?), Never>?
+  private let queue: OfflineShareQueue
+  private var destinationTask: Task<([Folder]?, [ArtifactSummary]?, String?), Never>?
+  private var ownerKeysByOrigin: [String: String] = [:]
   private(set) var postingNote = false
   private(set) var noteRetried = false
+  private(set) var retryingQueue = false
 
-  init(close: @escaping () -> Void) {
+  init(close: @escaping () -> Void, queue: OfflineShareQueue = .shared) {
     self.close = close
+    self.queue = queue
     store = WorkspaceStore(credentialStore: credentials, persistence: UserDefaultsWorkspaceListPersistence())
+  }
+
+  static func displayName(for workspace: Workspace) -> String {
+    if let name = workspace.displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+      return name
+    }
+    return workspace.address.host
+  }
+
+  var workspaceDisplayName: String {
+    guard let workspace else { return "your workspace" }
+    return Self.displayName(for: workspace)
+  }
+
+  var destinationFolderLabel: String {
+    if choices.foldersFailed { return ShareDestinations.unfiledLabel }
+    return choices.selectedFolderLabel
+  }
+
+  var targetPageLabel: String {
+    target?.title ?? "Selected page"
+  }
+
+  var destinationSubtitle: String {
+    if mode == .attach {
+      return "\(workspaceDisplayName) \u{00B7} \(targetPageLabel)"
+    }
+    return "\(workspaceDisplayName) \u{00B7} \(destinationFolderLabel)"
+  }
+
+  var savedHeading: String {
+    if mode == .attach {
+      return target.map { "Attached to \($0.title)" } ?? "Attached to page"
+    }
+    return "Saved to \(destinationFolderLabel)"
+  }
+
+  /// Downsample image bytes once via ImageIO (~200px max dimension) to keep
+  /// Share Extension memory usage low and avoid decoding inside SwiftUI `body`.
+  private static func makeThumbnail(for item: SharedItem?) -> UIImage? {
+    guard case .file(let data, let name, _) = item,
+          ShareComposer.kindLabel(filename: name) == "Image",
+          !data.isEmpty else { return nil }
+    let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+    guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+      return nil
+    }
+    let thumbnailOptions: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: 200,
+    ]
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
+      return nil
+    }
+    return UIImage(cgImage: cgImage)
   }
 
   /// `load` reads the shared item (the extension passes SharedItemLoader).
@@ -58,14 +135,25 @@ final class ShareModel {
     }
     await store.load()
     var signedIn: [Workspace] = []
+    var expiredWorkspaceName: String?
     for ws in await store.all {
-      guard let credential = try? await credentials.load(for: ws.address.origin),
-            credential.webSession?.isValid(for: ws.address) == true else { continue }
-      signedIn.append(ws)
+      guard let credential = try? await credentials.load(for: ws.address.origin) else { continue }
+      if credential.webSession?.isValid(for: ws.address) == true {
+        signedIn.append(ws)
+      } else if expiredWorkspaceName == nil {
+        expiredWorkspaceName = Self.displayName(for: ws)
+      }
     }
     workspaces = signedIn
     guard item != nil else { phase = .nothing; return }
-    guard !signedIn.isEmpty else { phase = .signedOut; return }
+    if signedIn.isEmpty {
+      if let expiredWorkspaceName {
+        phase = .reauth(expiredWorkspaceName)
+      } else {
+        phase = .signedOut
+      }
+      return
+    }
     let active = await store.active
     await pick(signedIn.first { $0.id == active?.id } ?? signedIn[0])
     phase = .ready
@@ -74,12 +162,14 @@ final class ShareModel {
   func pick(_ ws: Workspace) async {
     guard phase != .saving, workspaces.contains(ws) else { return }
     if case .saved = phase { return }
+    if case .queued = phase { return }
+    if case .failed = phase { phase = .ready }
     destinationTask?.cancel()
+    queueStatusMessage = nil
     let request = choices.begin(ws)
     #if DEBUG
     if let fixture {
-      choices.finish(request, folders: [fixture.folder], pages: [fixture.page])
-      choices.select(folder: fixture.folder, revision: request)
+      choices.finish(request, folders: fixture.folders, pages: fixture.pages)
       return
     }
     #endif
@@ -87,9 +177,11 @@ final class ShareModel {
     let task = Task {
       async let folders = try? api.folders(cursor: nil).items
       async let pages = try? api.artifacts(cursor: nil, limit: 25).items
-      return await (folders, pages)
+      async let userId = try? api.me().user.id
+      return await (folders, pages, userId)
     }
     destinationTask = task
+    let queued = await queue.count(forOrigin: ws.address.origin)
     let result = await withTaskCancellationHandler {
       await task.value
     } onCancel: {
@@ -98,6 +190,10 @@ final class ShareModel {
     guard request == choices.revision else { return }
     destinationTask = nil
     guard !task.isCancelled else { return }
+    if let userId = result.2, !userId.isEmpty {
+      ownerKeysByOrigin[ws.address.origin] = OfflineShareQueue.ownerKey(origin: ws.address.origin, userId: userId)
+    }
+    queuedCount = queued
     choices.finish(request, folders: result.0, pages: result.1)
   }
 
@@ -125,7 +221,11 @@ final class ShareModel {
   }
 
   var saveTitle: String {
-    if mode == .attach { return target.map { "Attach to \($0.title)" } ?? "Attach" }
+    mode == .attach ? "Attach" : "Save"
+  }
+
+  var saveAccessibilityLabel: String {
+    if mode == .attach { return target.map { "Attach to \($0.title)" } ?? "Attach to page" }
     if choices.foldersFailed { return "Save to Unfiled" }
     return "Save to Open Artifacts"
   }
@@ -133,19 +233,99 @@ final class ShareModel {
   func save() async {
     guard let item, let ws = workspace, canSave, let destination else { return }
     #if DEBUG
-    if fixture != nil {
+    if let fixture {
+      if fixture.simulateOffline {
+        let entry = QueuedShare(
+          workspaceOrigin: ws.address.origin,
+          workspaceHost: ws.address.host,
+          kind: .file,
+          displayName: item.displayName,
+          detailLabel: item.detail,
+          byteCount: 245_760,
+          folderId: mode == .attach ? nil : folder?.id,
+          folderName: mode == .attach ? targetPageLabel : destinationFolderLabel,
+          attachToArtifactId: mode == .attach ? target?.id : nil,
+          note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note,
+          fingerprint: "demo-\(item.displayName)"
+        )
+        phase = .queued(entry)
+        return
+      }
       phase = .saved(ShareOutcome(artifactId: "a-contract", title: item.displayName, url: ""))
       return
     }
     #endif
     phase = .saving
+    queueStatusMessage = nil
     do {
       let outcome = try await ShareService.save(item, to: destination, note: note, using: client(for: ws))
       phase = .saved(outcome)
+    } catch APIError.unauthorized {
+      phase = .reauth(workspaceDisplayName)
+    } catch let error where ShareNetwork.isOffline(error) {
+      await enqueueOffline(item: item, workspace: ws, destination: destination)
     } catch let error as ShareError {
       phase = .failed(error.errorDescription ?? "Couldn't save this.")
     } catch {
       phase = .failed("Couldn't save to \(ws.address.host). Check your connection and try again.")
+    }
+  }
+
+  private func enqueueOffline(item: SharedItem, workspace ws: Workspace, destination: ShareDestination) async {
+    do {
+      let entry = try await queue.enqueue(
+        item,
+        workspace: ws.address,
+        destination: destination,
+        folderName: mode == .attach ? targetPageLabel : destinationFolderLabel,
+        note: note,
+        ownerKey: ownerKeysByOrigin[ws.address.origin]
+      )
+      queuedCount = await queue.count(forOrigin: ws.address.origin)
+      phase = .queued(entry)
+    } catch let error as OfflineShareQueueError {
+      phase = .failed(error.errorDescription ?? "You're offline. Your draft is here. Reconnect and try again.")
+    } catch {
+      phase = .failed("You're offline. Your draft is here. Reconnect and try again.")
+    }
+  }
+
+  func retryQueued() async {
+    guard case .queued(let entry) = phase, let ws = workspace, !retryingQueue else { return }
+    #if DEBUG
+    if fixture != nil {
+      phase = .saved(ShareOutcome(artifactId: "a-contract", title: entry.displayName, url: ""))
+      return
+    }
+    #endif
+    retryingQueue = true
+    queueStatusMessage = nil
+    defer { retryingQueue = false }
+    let api = client(for: ws)
+    let ownerKey: String?
+    if let cached = ownerKeysByOrigin[ws.address.origin] {
+      ownerKey = cached
+    } else if let me = try? await api.me(), !me.user.id.isEmpty {
+      let key = OfflineShareQueue.ownerKey(origin: ws.address.origin, userId: me.user.id)
+      ownerKeysByOrigin[ws.address.origin] = key
+      ownerKey = key
+    } else {
+      ownerKey = nil
+    }
+    let report = await queue.drain(for: ws.address, using: api, ownerKey: ownerKey, includeFailed: true)
+    queuedCount = report.remaining
+    if report.uploaded.contains(entry.id), let outcome = report.outcomes[entry.id] {
+      phase = .saved(outcome)
+    } else if report.skippedUnauthorized.contains(entry.id) {
+      phase = .reauth(workspaceDisplayName)
+    } else if report.removedMismatchedOwner.contains(entry.id) {
+      phase = .reauth(workspaceDisplayName)
+    } else if let errorMessage = report.failedErrors[entry.id] {
+      queueStatusMessage = errorMessage
+    } else if report.offlineIds.contains(entry.id) {
+      queueStatusMessage = "Still offline. Your capture stays queued on this device."
+    } else {
+      queueStatusMessage = "Your capture is still queued on this device. Open Open Artifacts to finish uploading."
     }
   }
 
@@ -181,43 +361,144 @@ final class ShareModel {
   }
 
   #if DEBUG
+  /// Small valid PNG bytes for simulator screenshots so the screenshot preview
+  /// renders a real image thumbnail instead of a zero-filled buffer.
+  private static func sampleScreenshotPNG() -> Data {
+    let size = CGSize(width: 112, height: 96)
+    let renderer = UIGraphicsImageRenderer(size: size)
+    return renderer.pngData { ctx in
+      UIColor(hex: 0xE7EDFC).setFill()
+      ctx.fill(CGRect(origin: .zero, size: size))
+      UIColor(hex: 0xFFFFFF).setFill()
+      let card = UIBezierPath(roundedRect: CGRect(x: 10, y: 14, width: 92, height: 68), cornerRadius: 8)
+      card.fill()
+      UIColor(hex: 0x2350D0).setFill()
+      UIBezierPath(roundedRect: CGRect(x: 18, y: 24, width: 42, height: 8), cornerRadius: 4).fill()
+      UIColor(hex: 0xCBD1DA).setFill()
+      UIBezierPath(roundedRect: CGRect(x: 18, y: 40, width: 72, height: 6), cornerRadius: 3).fill()
+      UIBezierPath(roundedRect: CGRect(x: 18, y: 52, width: 58, height: 6), cornerRadius: 3).fill()
+      UIBezierPath(roundedRect: CGRect(x: 18, y: 64, width: 44, height: 6), cornerRadius: 3).fill()
+    }
+  }
+
   /// The DoR's share states, for simulator screenshots (the extension itself
   /// can't be driven from a script).
-  private var fixture: (folder: Folder, page: ArtifactSummary)?
+  private struct DemoFixture {
+    let folders: [Folder]?
+    let pages: [ArtifactSummary]?
+    let simulateOffline: Bool
+  }
+  private var fixture: DemoFixture?
 
   static func demo(
-    _ screen: String, close: @escaping () -> Void, openInApp: @escaping (ShareOutcome) -> Void
+    _ screen: String, close: @escaping () -> Void, openInApp: ((ShareOutcome) -> Void)? = nil
   ) -> ShareModel {
     let m = ShareModel(close: close)
-    let ws = Workspace(address: try! WorkspaceAddress(raw: "https://acme.open-artifacts.app"))
+    let ws = Workspace(address: try! WorkspaceAddress(raw: "https://acme.open-artifacts.app"), displayName: "Studio")
     m.workspaces = [ws]
     let request = m.choices.begin(ws)
-    m.item = .file(data: Data(count: 1_468_006), filename: "Q4-Vendor-Contract.pdf", contentType: "application/pdf")
     m.openInApp = openInApp
+    m.openApp = nil
+
+    let captures = Folder(id: "f-captures", name: "Captures", createdAt: "", updatedAt: "", itemCount: 12)
+    let research = Folder(id: "f-research", name: "Research notes", parentId: "f-captures", createdAt: "", updatedAt: "", itemCount: 3)
     let board = Folder(id: "f-q4", name: "Q4 Board", createdAt: "", updatedAt: "", itemCount: 6)
     let memo = ArtifactSummary(
       id: "a-q4-memo", title: "Q4 Board Memo", format: "doc", owner: ArtifactOwner(id: "u-leo", name: "Leo"),
       currentVersion: 4, createdAt: "", updatedAt: ""
     )
-    m.fixture = (board, memo)
+
+    switch screen {
+    case "share-screenshot":
+      m.item = .file(data: sampleScreenshotPNG(), filename: "Launch-board.png", contentType: "image/png")
+    case "share-pdf", "share-dest-error", "share-note-error", "share-save-error", "share-saved", "share-queued",
+         "share-attach", "share-attach-saving", "share-attach-saved", "share-attach-queued":
+      m.item = .file(data: Data(count: 245_760), filename: "Launch brief.pdf", contentType: "application/pdf")
+    case "share-selection":
+      m.item = .url(
+        URL(string: "https://example.org/field-notes")!,
+        title: "A quieter way to launch",
+        excerpt: "Invite a smaller group first and review feedback every Friday."
+      )
+    default:
+      m.item = .url(URL(string: "https://example.org/field-notes")!, title: "A quieter way to launch")
+    }
+
     let failed = screen == "share-dest-error"
-    m.choices.finish(request, folders: failed ? nil : [board], pages: failed ? nil : [memo])
-    m.choices.select(folder: board, revision: request)
+    let offlineSave = screen == "share-offline-save"
+    m.fixture = DemoFixture(
+      folders: [captures, research, board],
+      pages: [memo],
+      simulateOffline: offlineSave
+    )
+    m.choices.finish(request, folders: failed ? nil : [captures, research, board], pages: failed ? nil : [memo])
+
     switch screen {
     case "share-attach":
       m.mode = .attach
+      m.moreOptionsExpanded = true
       m.choices.select(page: memo, revision: request)
+      m.phase = .ready
+    case "share-attach-saving":
+      m.mode = .attach
+      m.moreOptionsExpanded = true
+      m.choices.select(page: memo, revision: request)
+      m.phase = .saving
+    case "share-attach-saved":
+      m.mode = .attach
+      m.moreOptionsExpanded = true
+      m.choices.select(page: memo, revision: request)
+      m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Launch brief.pdf", url: ""))
+    case "share-attach-queued":
+      m.mode = .attach
+      m.moreOptionsExpanded = true
+      m.choices.select(page: memo, revision: request)
+      let entry = QueuedShare(
+        workspaceOrigin: ws.address.origin,
+        workspaceHost: ws.address.host,
+        kind: .file,
+        displayName: "Launch brief.pdf",
+        detailLabel: "PDF Document · 240 KB",
+        byteCount: 245_760,
+        folderId: nil,
+        folderName: memo.title,
+        attachToArtifactId: memo.id,
+        fingerprint: "demo-attach-queued"
+      )
+      m.phase = .queued(entry)
+    case "share-nested-folder":
+      m.choices.select(folder: research, revision: request)
       m.phase = .ready
     case "share-note-error":
       m.note = "@Product summarize key renewal terms"
+      m.moreOptionsExpanded = true
       m.phase = .saved(ShareOutcome(
-        artifactId: "a-contract", title: "Q4-Vendor-Contract.pdf", url: "",
+        artifactId: "a-contract", title: "Launch brief.pdf", url: "",
         pendingNote: .init(targetId: "a-contract", text: m.note)
       ))
     case "share-save-error":
       m.phase = .failed("Couldn't save to acme.open-artifacts.app. Check your connection and try again.")
     case "share-saved":
-      m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Q4-Vendor-Contract.pdf", url: ""))
+      m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Launch brief.pdf", url: ""))
+    case "share-queued":
+      let entry = QueuedShare(
+        workspaceOrigin: ws.address.origin,
+        workspaceHost: ws.address.host,
+        kind: .file,
+        displayName: "Launch brief.pdf",
+        detailLabel: "PDF Document · 240 KB",
+        byteCount: 245_760,
+        folderId: captures.id,
+        folderName: captures.name,
+        fingerprint: "demo-queued"
+      )
+      m.phase = .queued(entry)
+    case "share-signed-out":
+      m.workspaces = []
+      m.phase = .signedOut
+    case "share-reauth":
+      m.workspaces = []
+      m.phase = .reauth("Studio")
     default:
       m.phase = .ready
     }
@@ -226,136 +507,238 @@ final class ShareModel {
   #endif
 }
 
-/// DoR Share Extension sheet: native NavigationStack, toolbar chrome (Liquid
-/// Glass on iOS 26+, system bars on iOS 17/18), semantic grouped surfaces, and
-/// shared App Group appearance parity (#4657 / #5493).
+/// Share Extension sheet matching the approved Capture DoR (W8eHSutmuhEdyLae#ios):
+/// native grabber, Cancel / Open Artifacts / Save header, shared item preview card,
+/// Workspace + Folder destination card defaulting to `Captures` with `Only me` private
+/// badge, offline queue state, auth-missing recovery, and shared App Group appearance parity.
 struct ShareSheetView: View {
   @Bindable var model: ShareModel
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-  private var isCompletedCleanly: Bool {
-    if case .saved(let outcome) = model.phase {
-      return outcome.pendingNote == nil
-    }
-    return false
-  }
+  private var borderColor: Color { OA.dividerColor(for: contrast) }
+  private var borderWidth: CGFloat { OA.dividerWidth(for: contrast) }
+  private var sheetBackground: Color { reduceTransparency ? OA.surface : OA.bg }
+  private var cardBackground: Color { OA.surface }
 
   var body: some View {
-    NavigationStack {
+    VStack(spacing: 0) {
+      grabber
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           content
         }
         .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.top, 4)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .scrollBounceBehavior(.basedOnSize)
-      .background(sheetBackground.ignoresSafeArea())
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .principal) {
-          HStack(spacing: 7) {
-            OAMark(size: 16)
-            Text("Open Artifacts")
-              .font(.headline)
-              .foregroundStyle(OA.text)
-          }
-          .accessibilityElement(children: .combine)
-          .accessibilityAddTraits(.isHeader)
-        }
-        ToolbarItem(placement: isCompletedCleanly ? .confirmationAction : .cancellationAction) {
-          Button(isCompletedCleanly ? "Done" : "Cancel", action: model.close)
-            .disabled(model.phase == .saving || model.postingNote)
-        }
-      }
-      .oaAnimation(.snappy(duration: 0.2), value: model.phase)
     }
+    .background(sheetBackground.ignoresSafeArea())
+    .oaAnimation(.snappy(duration: 0.2), value: model.phase)
   }
 
-  private var sheetBackground: Color {
-    reduceTransparency ? OA.surface : OA.bg
+  private var grabber: some View {
+    Capsule()
+      .fill(OA.muted.opacity(0.4))
+      .frame(width: 36, height: 5)
+      .padding(.top, 8)
+      .padding(.bottom, 4)
+      .accessibilityHidden(true)
   }
 
   @ViewBuilder private var content: some View {
     switch model.phase {
     case .loading:
+      header(title: "Open Artifacts", trailing: .cancel)
       ProgressView("Loading shared item\u{2026}")
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
     case .signedOut:
-      StateMessage(
-        systemImage: "person.crop.circle.badge.questionmark", title: "Sign in first",
-        message: "Open the Open Artifacts app and sign in to a workspace, then share again.",
-        tint: OA.muted, tintSoft: OA.fill, topPadding: 18
+      authRecovery(
+        title: "Sign in to save",
+        message: "Open the app and sign in to a workspace, then share again."
       )
-      .padding(.bottom, 12)
+    case .reauth(let workspaceName):
+      authRecovery(
+        title: "Sign in again",
+        message: "Open the app and sign in to \(workspaceName). Then share the item again."
+      )
     case .nothing:
+      header(title: "Open Artifacts", trailing: .cancel)
       StateMessage(
-        systemImage: "questionmark.square.dashed", title: "Nothing to save",
+        systemImage: "questionmark.square.dashed",
+        title: "Nothing to save",
         message: "Share a link, text, a photo, a PDF, or a Markdown or HTML file.",
-        tint: OA.muted, tintSoft: OA.fill, topPadding: 18
+        tint: OA.muted,
+        tintSoft: OA.fill,
+        topPadding: 18
       )
       .padding(.bottom, 12)
     case .refused(let message):
+      header(title: "Can't save this", trailing: .cancel)
       StateMessage(
-        systemImage: "exclamationmark.triangle", title: "Can't save this", message: message,
-        tint: OA.danger, tintSoft: OA.dangerSoft, topPadding: 18
+        systemImage: "exclamationmark.triangle",
+        title: "Can't save this",
+        message: message,
+        tint: OA.danger,
+        tintSoft: OA.dangerSoft,
+        topPadding: 18
       )
       .padding(.bottom, 12)
+    case .saving:
+      savingView
+    case .queued(let entry):
+      queuedView(entry)
     case .saved(let outcome):
       if outcome.pendingNote != nil || model.noteRetried {
         noteRecovery(outcome)
       } else {
-        saved(outcome)
+        savedView(outcome)
       }
-    case .ready, .saving, .failed:
-      form.disabled(model.phase == .saving)
+    case .ready, .failed:
+      form
     }
   }
 
+  // MARK: - Header
+
+  private enum HeaderTrailing {
+    case cancel
+    case done
+    case save
+  }
+
+  @ViewBuilder
+  private func header(title: String, icon: String? = nil, trailing: HeaderTrailing) -> some View {
+    HStack(spacing: 10) {
+      if trailing == .save {
+        Button("Cancel", action: model.close)
+          .font(.oa(15, .medium))
+          .foregroundStyle(OA.muted)
+          .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+          .contentShape(Rectangle())
+          .disabled(model.phase == .saving || model.postingNote)
+          .accessibilityIdentifier("share-cancel")
+        Spacer(minLength: 4)
+        Text(title)
+          .font(.oa(15.5, .bold))
+          .foregroundStyle(OA.text)
+          .lineLimit(1)
+          .accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 4)
+        Button {
+          Task { await model.save() }
+        } label: {
+          Text(model.saveTitle)
+            .font(.oa(14, .semibold))
+            .foregroundStyle(OA.appleFg)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 32)
+            .background(OA.appleBg, in: Capsule())
+            .opacity(model.canSave ? 1 : 0.45)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .disabled(!model.canSave)
+        .accessibilityLabel(model.saveAccessibilityLabel)
+        .accessibilityIdentifier("share-save")
+      } else {
+        if let icon {
+          Image(systemName: icon)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(OA.accentFg)
+            .frame(width: 34, height: 34)
+            .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .circular))
+            .accessibilityHidden(true)
+        }
+        Text(title)
+          .font(.oa(17, .bold))
+          .foregroundStyle(OA.text)
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 8)
+        let label = trailing == .done ? "Done" : "Cancel"
+        Button(label, action: model.close)
+          .font(.oa(15, .medium))
+          .foregroundStyle(OA.muted)
+          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+          .contentShape(Rectangle())
+          .disabled(model.phase == .saving || model.postingNote)
+          .accessibilityIdentifier(trailing == .done ? "share-done" : "share-cancel")
+      }
+    }
+    .frame(minHeight: 44)
+  }
+
+  // MARK: - Form (Ready / Failed)
+
   @ViewBuilder private var form: some View {
     let revision = model.choices.revision
-    let border = OA.dividerColor(for: contrast)
-    let borderWidth = OA.dividerWidth(for: contrast)
 
-    if let item = model.item { ItemRow(item: item, source: model.sourceApp) }
+    header(title: "Open Artifacts", trailing: .save)
 
-    Picker("Destination mode", selection: $model.mode) {
-      Text("New artifact").tag(ShareModel.Mode.newArtifact)
-      Text("Attach to page").tag(ShareModel.Mode.attach)
+    if let item = model.item {
+      ItemCard(item: item, thumbnail: model.cachedThumbnail, source: model.sourceApp)
     }
-    .pickerStyle(.segmented)
-    .labelsHidden()
 
-    VStack(spacing: 0) {
+    if model.queuedCount > 0 {
+      HStack(spacing: 6) {
+        Image(systemName: "arrow.triangle.2.circlepath")
+          .font(.caption.weight(.semibold))
+          .accessibilityHidden(true)
+        Text("\(model.queuedCount) \(model.queuedCount == 1 ? "capture" : "captures") queued on this device")
+          .font(.caption.weight(.medium))
+      }
+      .foregroundStyle(OA.accentFg)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 6)
+      .background(OA.accentSoft, in: Capsule())
+      .accessibilityIdentifier("share-queue-badge")
+    }
+
+    VStack(alignment: .leading, spacing: 0) {
       ShareRow(label: "Workspace") {
         Menu {
           ForEach(model.workspaces) { ws in
             Button {
               Task { await model.pick(ws) }
             } label: {
+              let name = ShareModel.displayName(for: ws)
               if ws.id == model.workspace?.id {
-                Label(ws.displayName ?? ws.address.host, systemImage: "checkmark")
+                Label(name, systemImage: "checkmark")
               } else {
-                Text(ws.displayName ?? ws.address.host)
+                Text(name)
               }
             }
           }
         } label: {
-          RowValue(text: model.workspace?.address.host ?? "Choose")
+          RowValue(text: model.workspaceDisplayName)
         }
+        .accessibilityIdentifier("share-workspace-picker")
       }
+
       OAHairline()
-        .padding(.leading, 14)
+        .padding(.horizontal, 14)
+
       if model.mode == .attach {
-        ShareRow(label: "Target page") {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack {
+            Text("Target page")
+              .font(.oa(14, .semibold))
+              .foregroundStyle(OA.text)
+            Spacer()
+            if model.target != nil {
+              AccessBadge(text: "Inherits page access", privateOnly: false)
+            }
+          }
           if model.choices.pagesFailed || model.choices.pages.isEmpty {
             Text("Choose a page")
               .font(.subheadline.weight(.medium))
               .foregroundStyle(OA.muted)
+              .frame(minHeight: 36, alignment: .leading)
           } else {
             Menu {
               ForEach(model.choices.pages) { page in
@@ -370,51 +753,124 @@ struct ShareSheetView: View {
                 }
               }
             } label: {
-              RowValue(text: model.target?.title ?? "Choose a page", accent: true)
+              HStack {
+                Text(model.target?.title ?? "Choose a page")
+                  .font(.oa(16, .regular))
+                  .foregroundStyle(OA.accentFg)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(OA.muted)
+                  .accessibilityHidden(true)
+              }
+              .frame(minHeight: 40)
+              .contentShape(Rectangle())
             }
             .accessibilityIdentifier("share-target-page")
           }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
       } else {
-        ShareRow(label: "Folder") {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 8) {
+            Text("Folder")
+              .font(.oa(14, .semibold))
+              .foregroundStyle(OA.text)
+            Spacer()
+            AccessBadge(text: "Only me", privateOnly: true)
+          }
+
           if model.choices.foldersFailed {
             Text("Unfiled (folders unavailable)")
-              .font(.subheadline.weight(.medium))
+              .font(.oa(15, .medium))
               .foregroundStyle(OA.muted)
               .lineLimit(1)
               .truncationMode(.tail)
+              .frame(minHeight: 36, alignment: .leading)
           } else {
             Menu {
               Button {
                 model.choices.select(folder: nil, revision: revision)
               } label: {
                 if model.folder == nil {
-                  Label("Unfiled", systemImage: "checkmark")
+                  Label(ShareDestinations.unfiledLabel, systemImage: "checkmark")
                 } else {
-                  Text("Unfiled")
+                  Text(ShareDestinations.unfiledLabel)
                 }
               }
-              ForEach(model.choices.folders) { f in
+              Divider()
+              ForEach(model.choices.folderOptions) { option in
                 Button {
-                  model.choices.select(folder: f, revision: revision)
+                  model.choices.select(folder: option.folder, revision: revision)
                 } label: {
-                  if f.id == model.folder?.id {
-                    Label(f.name, systemImage: "checkmark")
+                  let prefix = String(repeating: "  ", count: min(option.depth, 4))
+                  let labelText = option.depth > 0 ? "\(prefix)\(option.folder.name)" : option.folder.name
+                  if option.folder.id == model.folder?.id {
+                    Label(labelText, systemImage: "checkmark")
                   } else {
-                    Text(f.name)
+                    Text(labelText)
                   }
                 }
               }
             } label: {
-              RowValue(text: model.folder?.name ?? "Unfiled")
+              HStack {
+                Text(model.choices.selectedFolderLabel)
+                  .font(.oa(16, .regular))
+                  .foregroundStyle(OA.text)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(OA.muted)
+                  .accessibilityHidden(true)
+              }
+              .frame(minHeight: 40)
+              .contentShape(Rectangle())
             }
             .disabled(!model.choices.loaded)
+            .accessibilityLabel(model.choices.selectedFolderLabel)
+            .accessibilityIdentifier("share-folder-picker")
+
+            if let pathLabel = model.choices.selectedFolderPathLabel,
+               pathLabel != model.choices.selectedFolderLabel {
+              Text(pathLabel)
+                .font(.caption)
+                .foregroundStyle(OA.muted)
+                .lineLimit(2)
+                .accessibilityIdentifier("share-folder-trail")
+            }
+          }
+
+          if !model.choices.foldersFailed {
+            HStack {
+              Text(model.choices.isDefaultFolderSelected ? "Default folder" : "This capture only")
+                .font(.caption)
+                .foregroundStyle(OA.muted)
+              Spacer()
+              if !model.choices.isDefaultFolderSelected, let def = model.choices.defaultFolder {
+                Button("Reset to \(def.name)") {
+                  model.choices.select(folder: def, revision: revision)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(OA.accentFg)
+              }
+            }
+            .padding(.top, 2)
           }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
       }
     }
-    .background(OA.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(border, lineWidth: borderWidth))
+    .background(cardBackground, in: RoundedRectangle(cornerRadius: 15, style: .circular))
+    .overlay(
+      RoundedRectangle(cornerRadius: 15, style: .circular)
+        .strokeBorder(borderColor, lineWidth: borderWidth)
+    )
 
     if model.destinationFailed, let workspace = model.workspace {
       HStack(spacing: 10) {
@@ -433,43 +889,11 @@ struct ShareSheetView: View {
       }
       .padding(.vertical, 10)
       .padding(.horizontal, 12)
-      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .circular))
       .overlay(
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: 12, style: .circular)
           .strokeBorder(OA.danger.opacity(contrast == .increased ? 0.6 : 0.25), lineWidth: borderWidth)
       )
-    }
-
-    let prompt = "Optional note (e.g. @Product summarize terms)"
-    TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
-      .lineLimit(1...4)
-      .font(.subheadline)
-      .foregroundStyle(OA.text)
-      .tint(OA.accent)
-      .padding(.horizontal, 14)
-      .padding(.vertical, 11)
-      .frame(minHeight: 44)
-      .background(OA.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(border, lineWidth: borderWidth))
-
-    if model.mode == .newArtifact || model.target != nil {
-      HStack(alignment: .top, spacing: 6) {
-        Image(systemName: "lock")
-          .font(.caption)
-          .padding(.top, 2)
-          .accessibilityHidden(true)
-        if model.mode == .attach, let target = model.target {
-          Text("Inherits access from \(target.title).")
-            .font(.caption)
-            .fixedSize(horizontal: false, vertical: true)
-        } else {
-          Text("Saved privately (Only me). Share anytime in Open Artifacts.")
-            .font(.caption)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .foregroundStyle(OA.muted)
-      .padding(.horizontal, 4)
     }
 
     if case .failed(let message) = model.phase {
@@ -488,59 +912,277 @@ struct ShareSheetView: View {
       .padding(.vertical, 10)
       .padding(.horizontal, 12)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .circular))
       .overlay(
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: 12, style: .circular)
           .strokeBorder(OA.danger.opacity(contrast == .increased ? 0.6 : 0.25), lineWidth: borderWidth)
       )
+      .accessibilityIdentifier("share-error-banner")
     }
 
-    Button {
-      Task { await model.save() }
-    } label: {
-      if model.phase == .saving {
-        ProgressView().tint(OA.accentText)
-      } else {
-        Text(model.saveTitle).lineLimit(1).truncationMode(.tail)
+    DisclosureGroup(isExpanded: $model.moreOptionsExpanded) {
+      VStack(alignment: .leading, spacing: 10) {
+        Picker("Destination mode", selection: $model.mode) {
+          Text("New artifact").tag(ShareModel.Mode.newArtifact)
+          Text("Attach to page").tag(ShareModel.Mode.attach)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+
+        let prompt = "Optional note (e.g. @Product summarize terms)"
+        TextField(prompt, text: $model.note, prompt: OA.prompt(prompt), axis: .vertical)
+          .lineLimit(1...4)
+          .font(.subheadline)
+          .foregroundStyle(OA.text)
+          .tint(OA.accent)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 10)
+          .frame(minHeight: 44)
+          .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .circular))
+          .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .circular)
+              .strokeBorder(borderColor, lineWidth: borderWidth)
+          )
       }
+      .padding(.top, 8)
+    } label: {
+      Text("More options")
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(OA.muted)
     }
-    .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-    .disabled(!model.canSave)
+    .tint(OA.muted)
+    .padding(.horizontal, 4)
+    .accessibilityIdentifier("share-more-options")
+
+    privacyFooter
   }
 
-  @ViewBuilder private func savedActions(_ outcome: ShareOutcome) -> some View {
-    if let openInApp = model.openInApp {
-      Button("Open in app") { openInApp(outcome) }
-        .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
-    }
-  }
-
-  private func noteRecovery(_ outcome: ShareOutcome) -> some View {
-    let border = OA.dividerColor(for: contrast)
-    let borderWidth = OA.dividerWidth(for: contrast)
-    return VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 10) {
-        Image(systemName: "checkmark")
-          .font(.system(size: 16, weight: .bold))
-          .foregroundStyle(OA.success)
-          .frame(width: 36, height: 36)
-          .background(OA.successSoft, in: Circle())
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 2) {
-          let destination = model.mode == .attach ? model.target?.title : model.folder?.name
-          Text("File saved to \(destination ?? "Unfiled")")
-            .font(.headline)
-            .foregroundStyle(OA.text)
+  private var privacyFooter: some View {
+    HStack(alignment: .top, spacing: 6) {
+      Image(systemName: model.mode == .attach ? "person.2" : "lock")
+        .font(.caption)
+        .padding(.top, 1)
+        .accessibilityHidden(true)
+      if model.mode == .attach {
+        if let target = model.target {
+          Text("Inherits access from \(target.title). No AI credits used.")
+            .font(.caption)
             .fixedSize(horizontal: false, vertical: true)
-          let name = Text(model.item?.displayName ?? outcome.title).font(.oaMono(12))
-          Text("\(name) uploaded safely.")
-            .font(.footnote)
-            .foregroundStyle(OA.text2)
+        } else {
+          Text("Inherits page access. No AI credits used.")
+            .font(.caption)
             .fixedSize(horizontal: false, vertical: true)
         }
+      } else {
+        Text("Private in \(model.workspaceDisplayName). No AI credits used.")
+          .font(.caption)
+          .fixedSize(horizontal: false, vertical: true)
       }
+    }
+    .foregroundStyle(OA.muted)
+    .padding(.horizontal, 4)
+    .padding(.top, 2)
+    .accessibilityIdentifier("share-privacy-footer")
+  }
+
+  // MARK: - Saving State
+
+  private var savingView: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      if model.mode == .attach {
+        header(title: "Attaching\u{2026}", icon: "paperclip", trailing: .cancel)
+      } else {
+        header(title: "Saving privately\u{2026}", icon: "arrow.up.circle", trailing: .cancel)
+      }
+      VStack(alignment: .leading, spacing: 10) {
+        ProgressView()
+          .progressViewStyle(.linear)
+          .tint(OA.accent)
+          .accessibilityLabel("Working")
+        if model.mode == .attach {
+          Text("\(model.workspaceDisplayName) \u{00B7} \(model.targetPageLabel)")
+            .font(.subheadline)
+            .foregroundStyle(OA.text2)
+          AccessBadge(text: "Inherits page access", privateOnly: false)
+        } else {
+          Text("\(model.destinationFolderLabel) \u{00B7} Only me")
+            .font(.subheadline)
+            .foregroundStyle(OA.muted)
+        }
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(cardBackground, in: RoundedRectangle(cornerRadius: 15, style: .circular))
+      .overlay(
+        RoundedRectangle(cornerRadius: 15, style: .circular)
+          .strokeBorder(borderColor, lineWidth: borderWidth)
+      )
+    }
+  }
+
+  // MARK: - Queued Offline State
+
+  private func queuedView(_ entry: QueuedShare) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      header(title: "Queued on this device", icon: "iphone", trailing: .done)
+
+      HStack(spacing: 12) {
+        previewBadge(forKind: entry.kind, filename: entry.filename, thumbnail: model.cachedThumbnail)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(entry.displayName)
+            .font(.oa(15, .semibold))
+            .foregroundStyle(OA.text)
+            .lineLimit(2)
+          Text("\(model.workspaceDisplayName) \u{00B7} \(entry.folderName)")
+            .font(.caption)
+            .foregroundStyle(OA.muted)
+            .lineLimit(1)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(12)
+      .background(cardBackground, in: RoundedRectangle(cornerRadius: 15, style: .circular))
+      .overlay(
+        RoundedRectangle(cornerRadius: 15, style: .circular)
+          .strokeBorder(borderColor, lineWidth: borderWidth)
+      )
+
+      if entry.isAttachment {
+        AccessBadge(text: "Inherits page access", privateOnly: false)
+          .padding(.horizontal, 2)
+      } else {
+        AccessBadge(text: "Only me", privateOnly: true)
+          .padding(.horizontal, 2)
+      }
+
+      Text(model.queueStatusMessage ?? "You can close this sheet. Upload resumes when you reconnect.")
+        .font(.footnote)
+        .foregroundStyle(OA.muted)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 2)
+
+      HStack {
+        Spacer()
+        Button {
+          Task { await model.retryQueued() }
+        } label: {
+          if model.retryingQueue {
+            ProgressView()
+              .tint(OA.appleFg)
+              .padding(.horizontal, 20)
+              .frame(minHeight: 40)
+          } else {
+            Text("Retry upload")
+              .font(.oa(14, .semibold))
+              .foregroundStyle(OA.appleFg)
+              .padding(.horizontal, 18)
+              .frame(minHeight: 40)
+          }
+        }
+        .background(OA.appleBg, in: Capsule())
+        .disabled(model.retryingQueue)
+        .accessibilityIdentifier("share-retry-queued")
+      }
+      .padding(.top, 4)
+    }
+  }
+
+  // MARK: - Saved State
+
+  private func savedView(_ outcome: ShareOutcome) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      header(title: model.savedHeading, icon: "checkmark.circle", trailing: .done)
+
+      VStack(alignment: .leading, spacing: 6) {
+        if model.mode == .attach {
+          let label = model.target.map { "Inherits access from \($0.title)" } ?? "Inherits page access"
+          AccessBadge(text: label, privateOnly: false)
+        } else {
+          AccessBadge(text: "Only me", privateOnly: true)
+        }
+        Text(model.destinationSubtitle)
+          .font(.subheadline)
+          .foregroundStyle(OA.text2)
+        Text("No AI credits used.")
+          .font(.footnote)
+          .foregroundStyle(OA.muted)
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(cardBackground, in: RoundedRectangle(cornerRadius: 15, style: .circular))
+      .overlay(
+        RoundedRectangle(cornerRadius: 15, style: .circular)
+          .strokeBorder(borderColor, lineWidth: borderWidth)
+      )
+
+      if let openInApp = model.openInApp {
+        HStack {
+          Spacer()
+          Button {
+            openInApp(outcome)
+          } label: {
+            Text("Open page")
+              .font(.oa(14, .semibold))
+              .foregroundStyle(OA.appleFg)
+              .padding(.horizontal, 18)
+              .frame(minHeight: 40)
+              .background(OA.appleBg, in: Capsule())
+          }
+          .accessibilityIdentifier("share-open-page")
+        }
+        .padding(.top, 2)
+      }
+    }
+  }
+
+  // MARK: - Auth Recovery State
+
+  private func authRecovery(title: String, message: String) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      header(title: title, icon: "iphone", trailing: .cancel)
+
+      Text(message)
+        .font(.subheadline)
+        .foregroundStyle(OA.text2)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 2)
+
+      if let openApp = model.openApp {
+        HStack {
+          Spacer()
+          Button(action: openApp) {
+            Text("Open app")
+              .font(.oa(14, .semibold))
+              .foregroundStyle(OA.appleFg)
+              .padding(.horizontal, 18)
+              .frame(minHeight: 40)
+              .background(OA.appleBg, in: Capsule())
+          }
+          .accessibilityIdentifier("share-open-app")
+        }
+        .padding(.top, 4)
+      }
+    }
+  }
+
+  // MARK: - Note Recovery State (file already uploaded safely)
+
+  private func noteRecovery(_ outcome: ShareOutcome) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      header(
+        title: "File saved to \(model.mode == .attach ? model.targetPageLabel : model.destinationFolderLabel)",
+        icon: "checkmark.circle",
+        trailing: outcome.pendingNote == nil ? .done : .cancel
+      )
+
+      let name = Text(model.item?.displayName ?? outcome.title).font(.oaMono(12))
+      Text("\(name) uploaded safely.")
+        .font(.footnote)
+        .foregroundStyle(OA.text2)
+        .fixedSize(horizontal: false, vertical: true)
+
       if let pending = outcome.pendingNote {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .circular)
         VStack(alignment: .leading, spacing: 8) {
           Text("Your note wasn't posted")
             .font(.subheadline.weight(.bold))
@@ -556,8 +1198,11 @@ struct ShareSheetView: View {
             .padding(.vertical, 10)
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(OA.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(border, lineWidth: borderWidth))
+            .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .circular))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .circular)
+                .strokeBorder(borderColor, lineWidth: borderWidth)
+            )
           HStack(spacing: 8) {
             Button("Retry note") { Task { await model.retryNote() } }
               .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true, minimumHitSize: 44))
@@ -578,105 +1223,186 @@ struct ShareSheetView: View {
           .padding(.vertical, 11)
           .padding(.horizontal, 12)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background(OA.successSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        savedActions(outcome)
+          .background(OA.successSoft, in: RoundedRectangle(cornerRadius: 12, style: .circular))
+        if let openInApp = model.openInApp {
+          HStack {
+            Spacer()
+            Button("Open page") { openInApp(outcome) }
+              .buttonStyle(OAButtonStyle(kind: .apple, size: .regular, minimumHitSize: 44))
+          }
+        }
       }
     }
-    .padding(.top, 6)
   }
 
-  private func saved(_ outcome: ShareOutcome) -> some View {
-    VStack(spacing: 12) {
-      Image(systemName: "checkmark")
-        .font(.system(size: 22, weight: .bold))
-        .foregroundStyle(OA.success)
-        .frame(width: 52, height: 52)
-        .background(OA.successSoft, in: Circle())
-        .accessibilityHidden(true)
-      Text("Saved to Open Artifacts")
-        .font(.headline)
-        .foregroundStyle(OA.text)
-      Text(savedLine(outcome))
-        .font(.subheadline)
-        .foregroundStyle(OA.text2)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-      savedActions(outcome)
-        .padding(.top, 6)
+  @ViewBuilder
+  private func previewBadge(forKind kind: QueuedShare.PayloadKind, filename: String?, thumbnail: UIImage?) -> some View {
+    switch kind {
+    case .url:
+      ItemThumbnailTile(style: .link)
+    case .text:
+      ItemThumbnailTile(style: .text)
+    case .file:
+      if let filename {
+        switch ShareComposer.kindLabel(filename: filename) {
+        case "PDF Document":
+          ItemThumbnailTile(style: .pdf)
+        case "Image":
+          if let thumbnail {
+            ItemThumbnailTile(style: .image(thumbnail))
+          } else {
+            ItemThumbnailTile(style: .photoPlaceholder)
+          }
+        default:
+          ItemThumbnailTile(style: .file)
+        }
+      } else {
+        ItemThumbnailTile(style: .file)
+      }
     }
-    .frame(maxWidth: .infinity)
-    .padding(EdgeInsets(top: 24, leading: 8, bottom: 16, trailing: 8))
-  }
-
-  /// Built from runs, so `*` or backticks in names are shown as typed.
-  private func savedLine(_ outcome: ShareOutcome) -> AttributedString {
-    func code(_ s: String) -> AttributedString {
-      var a = AttributedString(s)
-      a.font = .system(size: 12.5, design: .monospaced)
-      return a
-    }
-    func bold(_ s: String) -> AttributedString {
-      var a = AttributedString(s)
-      a.font = .oa(13, .semibold)
-      return a
-    }
-    var line = code(model.item?.displayName ?? outcome.title)
-    if model.mode == .attach, let target = model.target {
-      line += AttributedString(" is attached to ") + bold(target.title)
-    } else {
-      line += AttributedString(" is now in ") + bold(model.folder?.name ?? "Unfiled")
-    }
-    line += AttributedString(" on ") + code(model.workspace?.address.host ?? "") + AttributedString(".")
-    return line
   }
 }
 
-private struct ItemRow: View {
+private struct AccessBadge: View {
+  let text: String
+  let privateOnly: Bool
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Image(systemName: privateOnly ? "lock" : "person.2")
+        .font(.system(size: 11, weight: .semibold))
+        .accessibilityHidden(true)
+      Text(text)
+        .font(.oa(12, .medium))
+    }
+    .foregroundStyle(privateOnly ? OA.success : OA.muted)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isStaticText)
+    .accessibilityIdentifier(privateOnly ? "share-only-me-badge" : "share-inherited-access-badge")
+  }
+}
+
+private struct ItemCard: View {
   let item: SharedItem
+  let thumbnail: UIImage?
   var source: String? = nil
   @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     HStack(spacing: 12) {
-      Image(systemName: icon)
-        .font(.system(size: 17, weight: .semibold))
-        .foregroundStyle(OA.accentFg)
-        .frame(width: 38, height: 38)
-        .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
+      ItemThumbnailTile(style: thumbnailStyle)
+      VStack(alignment: .leading, spacing: 3) {
         Text(item.displayName)
-          .font(.subheadline.weight(.semibold))
+          .font(.oa(15, .semibold))
           .foregroundStyle(OA.text)
           .lineLimit(2)
           .truncationMode(.middle)
         Text(item.detail(source: source))
           .font(.caption)
           .foregroundStyle(OA.muted)
-          .lineLimit(1)
+          .lineLimit(2)
       }
       Spacer(minLength: 0)
     }
-    .padding(.horizontal, 14)
+    .padding(.horizontal, 12)
     .padding(.vertical, 12)
-    .background(OA.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .background(OA.surface, in: RoundedRectangle(cornerRadius: 15, style: .circular))
     .overlay(
-      RoundedRectangle(cornerRadius: 14, style: .continuous)
+      RoundedRectangle(cornerRadius: 15, style: .circular)
         .strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast))
     )
   }
 
-  private var icon: String {
+  private var thumbnailStyle: ItemThumbnailTile.Style {
     switch item {
-    case .url: "link"
-    case .text: "text.alignleft"
+    case .url:
+      return .link
+    case .text:
+      return .text
     case .file(_, let name, _):
       switch ShareComposer.kindLabel(filename: name) {
-      case "Image": "photo"
-      case "PDF Document": "doc.richtext"
-      default: "doc.text"
+      case "PDF Document":
+        return .pdf
+      case "Image":
+        if let thumbnail {
+          return .image(thumbnail)
+        }
+        return .photoPlaceholder
+      default:
+        return .file
       }
     }
+  }
+}
+
+private struct ItemThumbnailTile: View {
+  enum Style {
+    case link
+    case text
+    case pdf
+    case image(UIImage)
+    case photoPlaceholder
+    case file
+  }
+
+  let style: Style
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  var body: some View {
+    Group {
+      switch style {
+      case .image(let uiImage):
+        Image(uiImage: uiImage)
+          .resizable()
+          .scaledToFill()
+      case .pdf:
+        VStack(spacing: 5) {
+          Text("PDF")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(OA.danger)
+          VStack(spacing: 2.5) {
+            ForEach(0..<4, id: \.self) { _ in
+              Capsule()
+                .fill(OA.muted.opacity(0.45))
+                .frame(width: 28, height: 2)
+            }
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(OA.surface2)
+      case .link:
+        Image(systemName: "arrow.up.right")
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(OA.accentFg)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(OA.accentSoft)
+      case .text:
+        Image(systemName: "text.alignleft")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(OA.accentFg)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(OA.accentSoft)
+      case .photoPlaceholder:
+        Image(systemName: "photo")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(OA.accentFg)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(OA.accentSoft)
+      case .file:
+        Image(systemName: "doc.text")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(OA.accentFg)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(OA.accentSoft)
+      }
+    }
+    .frame(width: 56, height: 48)
+    .clipShape(RoundedRectangle(cornerRadius: 10, style: .circular))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .circular)
+        .strokeBorder(OA.dividerColor(for: contrast), lineWidth: OA.dividerWidth(for: contrast))
+    )
+    .accessibilityHidden(true)
   }
 }
 
@@ -687,13 +1413,13 @@ private struct ShareRow<Value: View>: View {
   var body: some View {
     HStack(spacing: 10) {
       Text(label)
-        .font(.subheadline)
+        .font(.oa(14, .regular))
         .foregroundStyle(OA.text2)
       Spacer(minLength: 8)
       value
     }
     .padding(.horizontal, 14)
-    .frame(minHeight: 44)
+    .frame(minHeight: 46)
   }
 }
 
@@ -704,11 +1430,12 @@ private struct RowValue: View {
   var body: some View {
     HStack(spacing: 5) {
       Text(text)
-        .font(.subheadline.weight(.semibold))
+        .font(.oa(15, .medium))
         .lineLimit(1)
         .truncationMode(.middle)
-      Image(systemName: "chevron.up.chevron.down")
-        .font(.caption2.weight(.semibold))
+      Image(systemName: "chevron.down")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(OA.muted)
         .accessibilityHidden(true)
     }
     .foregroundStyle(accent ? OA.accentFg : OA.text)

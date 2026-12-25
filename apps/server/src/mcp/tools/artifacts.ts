@@ -84,6 +84,7 @@ import {
   checkSliceArgs,
   INLINE_TEXT_BYTES,
   notSliceable,
+  SLICE_TEXT_BYTES,
   sliceText,
   wantsSlice,
 } from "../../services/text-window.js";
@@ -542,13 +543,14 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       const attachments = await attachmentsFor(env, caller, input.id);
       const out: GetArtifactResult = { artifact, version };
       const assistantRead = t.credential?.kind === "assistant_read";
+      const textLimit = slicing ? SLICE_TEXT_BYTES : INLINE_TEXT_BYTES;
       if (
         virtualLiveDocJson ||
         (file &&
           !(assistantRead && version.format === "image") &&
           input.includeContent &&
           isTextType(file.contentType) &&
-          file.size <= INLINE_TEXT_BYTES)
+          file.size <= textLimit)
       ) {
         let raw = file
           ? await (
@@ -621,7 +623,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         slicing &&
         !(assistantRead && out.version.format === "image")
       ) {
-        throw notSliceable();
+        throw notSliceable(!assistantRead);
       } else if (!assistantRead) {
         out.downloadUrl = await downloadUrl(
           env,

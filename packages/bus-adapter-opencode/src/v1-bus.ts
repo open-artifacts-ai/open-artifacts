@@ -599,11 +599,10 @@ export class V1Bus {
           id: info.id,
           directory: info.directory || this.deps.defaultDirectory,
           ...(title ? { proposedName: title } : {}),
-          // OpenCode's --title is present at creation. Its generated
-          // first-turn title arrives later, in session.updated.
-          ...(this.deps.kind === "opencode" &&
-          title &&
-          !isFallbackName(title, "opencode")
+          // The --title is present at creation. The generated first-turn
+          // title arrives later, in session.updated. CyberStrike is an
+          // OpenCode fork with the same events (#3652).
+          ...(title && !isFallbackName(title, this.deps.kind ?? "opencode")
             ? { nameChosen: true }
             : {}),
         });
@@ -620,9 +619,11 @@ export class V1Bus {
       if (info.directory) b.root.directory = info.directory;
       if (title && title !== b.root.proposedName) {
         // OpenCode generates a title only for a placeholder. A subsequent
-        // change to an already titled session is an explicit rename.
-        if (this.deps.kind === "opencode" && b.root.proposedName)
-          b.root.nameChosen = !isFallbackName(title, "opencode") || undefined;
+        // change to an already titled session is an explicit rename. This
+        // holds for CyberStrike too (#3652).
+        if (b.root.proposedName)
+          b.root.nameChosen =
+            !isFallbackName(title, this.deps.kind ?? "opencode") || undefined;
         b.root.proposedName = title;
         this.syncTitle(b);
       }

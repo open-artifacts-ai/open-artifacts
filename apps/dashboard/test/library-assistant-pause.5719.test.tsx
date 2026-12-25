@@ -1,21 +1,18 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { HOSTED_AI_FLAG } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks/fixtures";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
 import { LibraryAssistant } from "../src/library/assistant/LibraryAssistant";
 import { installHarness, lastClient, wrapper } from "./harness";
 
-// #5719: "Pause border" in the panel header stills the pill's rim.
+// #5803: "Pause border" was removed from the panel header while keeping OS
+// prefers-reduced-motion support on the pill's animated rim (#5719).
 installHarness();
-const KEY = "oa.library.rim-paused";
+const STALE_KEY = "oa.library.rim-paused";
 
 const me = {
   ...fixtures.me,
@@ -42,91 +39,52 @@ function mount() {
   render(<Harness />, { wrapper });
   lastClient.setQueryData(qk.me, me);
 }
+
 const pill = () => screen.getByRole("button", { name: "Open Assistant" });
 const openPanel = () => fireEvent.click(pill());
-const close = () =>
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-const control = (name: "Pause border" | "Resume border") =>
-  screen.queryByRole("button", { name });
+const close = () => screen.getByRole("button", { name: "Close" });
 
-/** The system's reduced-motion setting, changeable while mounted. */
-function motionSetting(reduce: boolean) {
-  const real = window.matchMedia;
-  const listeners = new Set<() => void>();
-  let reduced = reduce;
-  vi.spyOn(window, "matchMedia").mockImplementation((query) => {
-    const list = real(query);
-    if (!query.includes("prefers-reduced-motion")) return list;
-    return {
-      ...list,
-      get matches() {
-        return reduced;
-      },
-      addEventListener: (_: string, f: () => void) => listeners.add(f),
-      removeEventListener: (_: string, f: () => void) => listeners.delete(f),
-    } as unknown as MediaQueryList;
-  });
-  return (next: boolean) => {
-    reduced = next;
-    for (const f of listeners) f();
-  };
-}
+afterEach(() => {
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
 
-afterEach(() => vi.restoreAllMocks());
-
-describe("the pill's border pause (#5719)", () => {
-  it("sits just before Close and leaves the closed pill alone", () => {
+describe("the pill rim without a Pause border control (#5803)", () => {
+  it("never renders Pause border or Resume border in the panel header", () => {
     mount();
-    expect(control("Pause border")).toBeNull();
     openPanel();
-    expect(control("Pause border")?.nextElementSibling).toBe(
-      screen.getByRole("button", { name: "Close" }),
-    );
+    expect(screen.queryByRole("button", { name: /border$/i })).toBeNull();
+    expect(close().classList.contains("oa-lib-push")).toBe(true);
+    expect(close().previousElementSibling?.tagName).toBe("SMALL");
   });
 
-  it("pauses, resumes and keeps the choice on this device", () => {
+  it("ignores stale rim-paused storage and keeps the rim element", () => {
+    localStorage.setItem(STALE_KEY, "1");
     mount();
-    openPanel();
-    fireEvent.click(control("Pause border") as HTMLElement);
-    expect(localStorage.getItem(KEY)).toBe("1");
-    close();
-    expect(pill().hasAttribute("data-rim-paused")).toBe(true);
-
-    // A fresh page reads it back.
-    cleanup();
-    mount();
-    expect(pill().hasAttribute("data-rim-paused")).toBe(true);
-    openPanel();
-    fireEvent.click(control("Resume border") as HTMLElement);
-    expect(localStorage.getItem(KEY)).toBeNull();
-    expect(control("Pause border")).not.toBeNull();
-    close();
     expect(pill().hasAttribute("data-rim-paused")).toBe(false);
+    expect(pill().querySelector(".oa-lib-rim")).not.toBeNull();
+    openPanel();
+    expect(screen.queryByRole("button", { name: /border$/i })).toBeNull();
+    fireEvent.click(close());
+    expect(pill().hasAttribute("data-rim-paused")).toBe(false);
+    expect(pill().querySelector(".oa-lib-rim")).not.toBeNull();
   });
 
-  it("is omitted under reduced motion, keeping the choice", () => {
-    localStorage.setItem(KEY, "1");
-    const setReduced = motionSetting(true);
-    mount();
-    openPanel();
-    expect(control("Resume border")).toBeNull();
-    expect(control("Pause border")).toBeNull();
-    expect(localStorage.getItem(KEY)).toBe("1");
-    // The setting goes off: the member's own pause still holds.
-    act(() => setReduced(false));
-    expect(control("Resume border")).not.toBeNull();
-  });
-
-  it("still pauses when storage is blocked", () => {
-    const blocked = () => {
-      throw new Error("blocked");
-    };
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(blocked);
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked);
-    mount();
-    openPanel();
-    fireEvent.click(control("Pause border") as HTMLElement);
-    close();
-    expect(pill().hasAttribute("data-rim-paused")).toBe(true);
+  it("still honors prefers-reduced-motion in the stylesheet", () => {
+    const css = readFileSync(
+      resolve(
+        import.meta.dirname,
+        "../src/library/assistant/libraryAssistant.css",
+      ),
+      "utf8",
+    );
+    expect(css).not.toContain("data-rim-paused");
+    expect(css).not.toContain("oa-lib-motion");
+    expect(css).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.oa-lib-open\s*\{[^}]*transition:\s*none;/,
+    );
+    expect(css).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.oa-lib-rim::before\s*\{[^}]*display:\s*none;/,
+    );
   });
 });

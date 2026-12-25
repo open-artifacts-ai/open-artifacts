@@ -174,6 +174,57 @@ for (const scheme of ["light", "dark"] as const) {
         await page.keyboard.press("ArrowLeft");
         await expect(figure(page)).toHaveAttribute("data-width", "wide");
       });
+
+      test("dragging smaller than fit persists custom px width without bouncing back (#5785)", async ({
+        page,
+      }, info) => {
+        await open(page, info, { flag: ON });
+        await selectImage(page);
+        const fig = figure(page);
+        const box = await page.locator(".oa-doc-img-box").boundingBox();
+        const right = page.locator('.oa-doc-img-handle[data-side="right"]');
+        const hb = await right.boundingBox();
+        expect(box).not.toBeNull();
+        expect(hb).not.toBeNull();
+
+        // Drag the right handle inward enough to shrink well below "fit".
+        const shrinkBy = vw <= 390 ? 80 : 160;
+        const startX = hb!.x + hb!.width / 2;
+        const startY = hb!.y + hb!.height / 2;
+        await page.mouse.move(startX, startY);
+        await page.mouse.down();
+        await page.mouse.move(startX - shrinkBy, startY, { steps: 6 });
+        await page.mouse.up();
+
+        await expect(fig).toHaveAttribute("data-width", /^\d+px$/);
+        const persisted = await fig.getAttribute("data-width");
+        const px = Number.parseInt(persisted ?? "", 10);
+        expect(px).toBeGreaterThanOrEqual(80);
+        expect(px).toBeLessThan(Math.round(box!.width) - 40);
+
+        // Rendered width holds the custom size instead of bouncing back to fit.
+        await expect
+          .poll(async () =>
+            Math.round(
+              (await page.locator(".oa-doc-img-box").boundingBox())?.width ?? 0,
+            ),
+          )
+          .toBeLessThanOrEqual(px + 2);
+
+        // Toolbar remains wide, single-row, and usable above a narrow image.
+        const tbBox = await toolbar(page).boundingBox();
+        expect(tbBox).not.toBeNull();
+        expect(tbBox!.width).toBeGreaterThanOrEqual(240);
+        if (vw > 520) expect(tbBox!.height).toBeLessThanOrEqual(40);
+        await shot(page, `selected-small-custom-${tag}`);
+
+        // Preset buttons are unpressed for custom width; clicking Fit restores it.
+        await expect(
+          toolbar(page).getByRole("button", { name: "Fit" }),
+        ).toHaveAttribute("aria-pressed", "false");
+        await toolbar(page).getByRole("button", { name: "Fit" }).click();
+        await expect(fig).toHaveAttribute("data-width", "fit");
+      });
     });
   }
 }

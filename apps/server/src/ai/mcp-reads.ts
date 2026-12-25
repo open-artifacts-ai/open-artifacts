@@ -157,7 +157,7 @@ const readErrors: Record<string, string> = {
   stale_cursor:
     "The page changed, or the call differs from the one that returned this cursor. Read again without cursor.",
   bad_request:
-    "Check the range. Use startLine or offset, not both and not past the end. find and cursor take neither. Only text files up to 1 MB have ranges.",
+    "Check the range. Use startLine or offset, not both and not past the end. find and cursor take neither. Only text files up to 5 MB have ranges.",
 };
 
 /** Page metadata, with as many bundle files as fit beside a window of text. */

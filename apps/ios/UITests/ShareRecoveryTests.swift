@@ -1,7 +1,8 @@
 import XCTest
 
-/// Exercise the same sheet the extension uses, with deterministic failures
-/// supplied by the Debug host. Network behavior is covered in ShareTests.
+/// Exercise the same sheet the extension uses across the approved Capture DoR
+/// states (W8eHSutmuhEdyLae#ios), including attach audience parity, offline
+/// queueing, auth recovery, destination errors, and light/dark appearances.
 @MainActor
 final class ShareRecoveryTests: XCTestCase {
   private func launch(_ screen: String) -> XCUIApplication {
@@ -20,23 +21,106 @@ final class ShareRecoveryTests: XCTestCase {
     add(shot)
   }
 
+  func testDefaultShareSheetShowsCapturesAndOnlyMe() {
+    let app = launch("share")
+    let save = app.buttons["share-save"]
+    XCTAssertTrue(save.waitForExistence(timeout: 15))
+    XCTAssertTrue(save.isEnabled)
+    let picker = app.buttons["share-folder-picker"]
+    XCTAssertTrue(picker.waitForExistence(timeout: 5))
+    XCTAssertEqual(picker.label, "Captures")
+    XCTAssertTrue(app.staticTexts["Only me"].exists)
+    XCTAssertTrue(app.staticTexts["Default folder"].exists)
+    XCTAssertTrue(app.staticTexts["Private in Studio. No AI credits used."].exists)
+    capture(app, "share-url-default")
+  }
+
+  func testSharePayloadsRenderScreenshotPDFSelectionAndNestedTrail() {
+    for screen in ["share-screenshot", "share-pdf", "share-selection"] {
+      let app = launch(screen)
+      XCTAssertTrue(app.buttons["share-save"].waitForExistence(timeout: 15), screen)
+      let picker = app.buttons["share-folder-picker"]
+      XCTAssertTrue(picker.waitForExistence(timeout: 5), screen)
+      XCTAssertEqual(picker.label, "Captures", screen)
+      XCTAssertTrue(app.staticTexts["Only me"].exists, screen)
+      capture(app, screen)
+      app.terminate()
+    }
+
+    let nested = launch("share-nested-folder")
+    let picker = nested.buttons["share-folder-picker"]
+    XCTAssertTrue(picker.waitForExistence(timeout: 15))
+    XCTAssertEqual(picker.label, "Research notes")
+    XCTAssertTrue(nested.staticTexts["Captures / Research notes"].exists)
+    XCTAssertTrue(nested.staticTexts["This capture only"].exists)
+    capture(nested, "share-nested-folder")
+  }
+
+  func testAttachToPageUsesInheritedAccessAcrossSavingQueuedAndSavedStates() {
+    let ready = launch("share-attach")
+    XCTAssertTrue(ready.buttons["share-save"].waitForExistence(timeout: 15))
+    XCTAssertEqual(ready.buttons["share-save"].label, "Attach to Q4 Board Memo")
+    XCTAssertTrue(ready.staticTexts["Inherits page access"].exists)
+    XCTAssertFalse(ready.staticTexts["Only me"].exists)
+    capture(ready, "share-attach-ready")
+    ready.terminate()
+
+    let saving = launch("share-attach-saving")
+    XCTAssertTrue(saving.staticTexts["Attaching\u{2026}"].waitForExistence(timeout: 15))
+    XCTAssertTrue(saving.staticTexts["Inherits page access"].exists)
+    XCTAssertFalse(saving.staticTexts["Saving privately\u{2026}"].exists)
+    XCTAssertFalse(saving.staticTexts["Only me"].exists)
+    capture(saving, "share-attach-saving")
+    saving.terminate()
+
+    let queued = launch("share-attach-queued")
+    XCTAssertTrue(queued.staticTexts["Queued on this device"].waitForExistence(timeout: 15))
+    XCTAssertTrue(queued.staticTexts["Inherits page access"].exists)
+    XCTAssertTrue(queued.staticTexts["Studio \u{00B7} Q4 Board Memo"].exists)
+    XCTAssertFalse(queued.staticTexts["Only me"].exists)
+    XCTAssertFalse(queued.staticTexts["Studio \u{00B7} Captures"].exists)
+    capture(queued, "share-attach-queued")
+    queued.terminate()
+
+    let saved = launch("share-attach-saved")
+    XCTAssertTrue(saved.staticTexts["Attached to Q4 Board Memo"].waitForExistence(timeout: 15))
+    XCTAssertTrue(saved.staticTexts["Inherits access from Q4 Board Memo"].exists)
+    XCTAssertTrue(saved.staticTexts["Studio \u{00B7} Q4 Board Memo"].exists)
+    XCTAssertFalse(saved.staticTexts["Only me"].exists)
+    XCTAssertFalse(saved.staticTexts["Saved to Captures"].exists)
+    XCTAssertEqual(saved.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(saved.buttons["share-open-page"].exists)
+    XCTAssertFalse(saved.buttons["Open page"].exists)
+    XCTAssertFalse(saved.buttons["share-open-app"].exists)
+    capture(saved, "share-attach-saved")
+  }
+
   func testUnavailableDestinationsAllowOnlyUnfiledUntilRetry() {
     let app = launch("share-dest-error")
-    let fallback = app.buttons["Save to Unfiled"]
+    let fallback = app.buttons["share-save"]
     XCTAssertTrue(fallback.waitForExistence(timeout: 15))
     XCTAssertTrue(fallback.isEnabled)
+    XCTAssertEqual(fallback.label, "Save to Unfiled")
     XCTAssertFalse(app.buttons["Only me"].exists)
     capture(app, "share-dest-error")
+
+    let more = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS[c] %@", "share-more-options", "More options")).firstMatch
+    XCTAssertTrue(more.waitForExistence(timeout: 5))
+    more.tap()
     app.buttons["Attach to page"].tap()
-    let attach = app.buttons["Attach"]
+    let attach = app.buttons["share-save"]
     XCTAssertTrue(attach.waitForExistence(timeout: 5))
     XCTAssertFalse(attach.isEnabled)
     capture(app, "share-attach-error")
+
     app.buttons["Retry"].tap()
     XCTAssertTrue(app.buttons["share-target-page"].waitForExistence(timeout: 5))
     XCTAssertFalse(attach.isEnabled)
     app.buttons["New artifact"].tap()
-    XCTAssertTrue(app.buttons["Save to Open Artifacts"].waitForExistence(timeout: 5))
+    XCTAssertEqual(app.buttons["share-save"].label, "Save to Open Artifacts")
+    let picker = app.buttons["share-folder-picker"]
+    XCTAssertTrue(picker.waitForExistence(timeout: 5))
+    XCTAssertEqual(picker.label, "Captures")
     capture(app, "share-ready")
   }
 
@@ -46,26 +130,65 @@ final class ShareRecoveryTests: XCTestCase {
     XCTAssertTrue(retry.waitForExistence(timeout: 15))
     XCTAssertTrue(app.staticTexts["@Product summarize key renewal terms"].exists)
     XCTAssertTrue(app.buttons["Skip & Done"].exists)
-    XCTAssertFalse(app.buttons["Save to Open Artifacts"].exists)
+    XCTAssertFalse(app.buttons["share-save"].exists)
     capture(app, "share-note-error")
     retry.tap()
     XCTAssertTrue(app.staticTexts["Note posted to the new page."].waitForExistence(timeout: 5))
     XCTAssertFalse(retry.exists)
-    XCTAssertFalse(app.buttons["Save to Open Artifacts"].exists)
+    XCTAssertFalse(app.buttons["share-save"].exists)
     XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(app.buttons["share-open-page"].exists)
+    XCTAssertFalse(app.buttons["Open page"].exists)
     capture(app, "share-note-recovered")
   }
 
   func testSaveFailureShowsErrorBannerAndAllowsRetry() {
     let app = launch("share-save-error")
-    let save = app.buttons["Save to Open Artifacts"]
+    let save = app.buttons["share-save"]
     XCTAssertTrue(save.waitForExistence(timeout: 15))
     XCTAssertTrue(save.isEnabled)
     XCTAssertTrue(app.staticTexts["Couldn't save to acme.open-artifacts.app. Check your connection and try again."].exists)
     capture(app, "share-save-error")
     save.tap()
-    XCTAssertTrue(app.staticTexts["Saved to Open Artifacts"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Saved to Captures"].waitForExistence(timeout: 5))
     XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(app.buttons["share-open-page"].exists)
+    XCTAssertFalse(app.buttons["Open page"].exists)
     capture(app, "share-saved")
+  }
+
+  func testQueuedOfflineCaptureShowsDoneAndRetry() {
+    let app = launch("share-queued")
+    XCTAssertTrue(app.staticTexts["Queued on this device"].waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["Only me"].exists)
+    XCTAssertTrue(app.staticTexts["You can close this sheet. Upload resumes when you reconnect."].exists)
+    capture(app, "share-queued")
+    let retry = app.buttons["share-retry-queued"]
+    XCTAssertTrue(retry.exists)
+    retry.tap()
+    XCTAssertTrue(app.staticTexts["Saved to Captures"].waitForExistence(timeout: 5))
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Done")).count, 1)
+    XCTAssertFalse(app.buttons["share-open-page"].exists)
+    XCTAssertFalse(app.buttons["Open page"].exists)
+    capture(app, "share-queued-uploaded")
+  }
+
+  func testAuthMissingAndReauthRecoveryStates() {
+    let signedOut = launch("share-signed-out")
+    XCTAssertTrue(signedOut.staticTexts["Sign in to save"].waitForExistence(timeout: 15))
+    XCTAssertTrue(signedOut.staticTexts["Open the app and sign in to a workspace, then share again."].exists)
+    XCTAssertTrue(signedOut.buttons["share-cancel"].exists)
+    XCTAssertFalse(signedOut.buttons["share-open-app"].exists)
+    XCTAssertFalse(signedOut.buttons["Open app"].exists)
+    capture(signedOut, "share-signed-out")
+    signedOut.terminate()
+
+    let reauth = launch("share-reauth")
+    XCTAssertTrue(reauth.staticTexts["Sign in again"].waitForExistence(timeout: 15))
+    XCTAssertTrue(reauth.staticTexts["Open the app and sign in to Studio. Then share the item again."].exists)
+    XCTAssertTrue(reauth.buttons["share-cancel"].exists)
+    XCTAssertFalse(reauth.buttons["share-open-app"].exists)
+    XCTAssertFalse(reauth.buttons["Open app"].exists)
+    capture(reauth, "share-reauth")
   }
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   FIND_PAGE_CHARS,
+  notSliceable,
+  SLICE_TEXT_BYTES,
   type SliceArgs,
   sliceText,
   TEXT_FIND_PAGE_CHARS,
@@ -242,5 +244,44 @@ describe("paginated find (#5664)", () => {
       TEXT_FIND_PAGE_CHARS,
     );
     expect(res.nextCursor).toBeTruthy();
+  });
+
+  it("handles a 2.5 MB UTF-8 HTML file and dense matches without buffering offsets (#5841)", async () => {
+    expect(SLICE_TEXT_BYTES).toBe(5 * 1024 * 1024);
+    expect(notSliceable().message).toContain("5 MB");
+    expect(notSliceable().message).toContain("downloadUrl");
+    expect(notSliceable().message).toContain(
+      "without find, startLine, maxLines, offset, or cursor",
+    );
+
+    const row = `<div class="block"><span>Café</span>${"p".repeat(200)}</div>\n`;
+    const big = `<html>\n${row.repeat(11_000)}<p id="needle-end">Done</p>\n</html>\n`;
+    expect(new TextEncoder().encode(big).byteLength).toBeGreaterThan(
+      2.4 * 1024 * 1024,
+    );
+
+    const found = await read(big, { find: "needle-end" });
+    expect(found.matches).toBe(1);
+    const hit = found.search?.hits[0];
+    expect(hit?.line).toBe(11_002);
+    expect(hit?.content).toBe(big.slice(hit?.startOffset, hit?.endOffset));
+
+    const slice = await read(big, { startLine: 11_002, maxLines: 1 });
+    expect(slice.content).toBe('<p id="needle-end">Done</p>\n');
+
+    // Dense single-character matches stay exact and within budget without a huge offsets array.
+    const dense = "a".repeat(200_000);
+    const p1 = await read(dense, { find: "a" });
+    expect(p1.matches).toBe(200_000);
+    expect(p1.returnedMatches).toBeGreaterThan(0);
+    expect(p1.nextCursor).toBeTruthy();
+    const totalLen = (p1.search?.hits ?? []).reduce(
+      (n, h) => n + h.content.length,
+      0,
+    );
+    expect(totalLen).toBeLessThanOrEqual(FIND_PAGE_CHARS);
+    const p2 = await read(dense, { find: "a", cursor: p1.nextCursor });
+    expect(p2.matches).toBe(200_000);
+    expect(p2.search?.hits[0]?.matchIndex).toBe(p1.returnedMatches);
   });
 });

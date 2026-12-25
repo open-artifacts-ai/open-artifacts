@@ -1,4 +1,4 @@
-import { DASHBOARD_AUTO_RELOAD_FLAG, STALE_TAB_RELOAD_FLAG } from "@oa/shared";
+import { DASHBOARD_AUTO_RELOAD_FLAG } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RouterHistory } from "@tanstack/react-router";
 import { RotateCcw, X } from "lucide-react";
@@ -20,7 +20,6 @@ import {
 import "./staleTabNotice.css";
 
 export function StaleTabNotice({ history }: { history?: RouterHistory } = {}) {
-  const enabled = useFlag(STALE_TAB_RELOAD_FLAG);
   const autoReload = useFlag(DASHBOARD_AUTO_RELOAD_FLAG);
   const client = useQueryClient();
   const viewerId = useMePassiveQuery().data?.user.id ?? "";
@@ -42,13 +41,10 @@ export function StaleTabNotice({ history }: { history?: RouterHistory } = {}) {
       onFallback: setFallbackBuild,
     });
   }, [autoReload, build, client, history, fallbackBuild]);
-  if (!build) return null;
-  if (autoReload) {
-    return shouldSuppressStaleNotice(build, fallbackBuild) ? null : (
-      <Notice build={build} />
-    );
-  }
-  return enabled ? <Notice build={build} /> : null;
+  if (!build || !autoReload) return null;
+  return shouldSuppressStaleNotice(build, fallbackBuild) ? null : (
+    <Notice build={build} />
+  );
 }
 
 function Notice({ build }: { build: string }) {

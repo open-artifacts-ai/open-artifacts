@@ -607,6 +607,90 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
     expect(busRef?.box("ses_1")).toBeUndefined();
   });
 
+  describe.each(["opencode", "cyberstrike"] as const)(
+    "%s session names carry their provenance (#3652)",
+    (kind) => {
+      const open = async (title: string | undefined) => {
+        const fake = makeFakeClient();
+        const { sdk } = makeFakeSdk();
+        let busRef: V1Bus | undefined;
+        const plugin = createOaBusPlugin({
+          kind,
+          connect: async () => fake.client,
+          busDeps: { reconnectMs: 0 },
+          onBus: (b) => {
+            busRef = b;
+          },
+        });
+        const hooks = await plugin({ client: sdk, directory: "/repo" });
+        await hooks.event({
+          event: {
+            type: "session.created",
+            properties: {
+              info: {
+                id: "ses_1",
+                directory: "/repo",
+                ...(title === undefined ? {} : { title }),
+              },
+            },
+          },
+        });
+        await vi.waitFor(() =>
+          expect(busRef?.box("ses_1")?.client).toBeDefined(),
+        );
+        const update = (next: string) =>
+          hooks.event({
+            event: {
+              type: "session.updated",
+              properties: {
+                info: { id: "ses_1", directory: "/repo", title: next },
+              },
+            },
+          });
+        return { fake, busRef: busRef as V1Bus, update };
+      };
+
+      it("a title set at creation is a chosen name", async () => {
+        const { busRef } = await open("OA Security");
+        expect(busRef.box("ses_1")?.root).toMatchObject({
+          proposedName: "OA Security",
+          nameChosen: true,
+        });
+        busRef.closeAll();
+      });
+
+      it("a harness default or placeholder title is not a chosen name", async () => {
+        for (const title of [
+          "New session - 2026-12-01",
+          kind,
+          `${kind}-2`,
+          "opencode-3",
+        ]) {
+          const { busRef } = await open(title);
+          expect(busRef.box("ses_1")?.root.nameChosen).toBeUndefined();
+          busRef.closeAll();
+        }
+      });
+
+      it("a generated first title is not chosen; a later rename is", async () => {
+        const { fake, busRef, update } = await open(undefined);
+        await update("Fix flaky login test");
+        expect(fake.renamed).toEqual([
+          { name: "Fix flaky login test", chosen: undefined },
+        ]);
+        await update("OA Security");
+        expect(fake.renamed[1]).toEqual({ name: "OA Security", chosen: true });
+        // A rename back to a harness default stops counting as chosen.
+        await update("opencode-2");
+        expect(fake.renamed[2]).toEqual({
+          name: "opencode-2",
+          chosen: undefined,
+        });
+        busRef.closeAll();
+      });
+    },
+  );
+
   it("injects bus habits on real chat turns (with sessionID) and skips title-gen calls (without sessionID)", async () => {
     const fake = makeFakeClient({ habits: "BUS HABIT RULE" });
     const { sdk } = makeFakeSdk({

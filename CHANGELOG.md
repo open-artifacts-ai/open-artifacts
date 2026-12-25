@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.651.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.2...v0.651.0) (2026-12-25)
+
+
+### Features
+
+* **ios,capture:** align Share Sheet extension with v6 DoR and add offline queue ([#5724](https://github.com/open-artifacts-ai/open-artifacts/issues/5724)) ([#5810](https://github.com/open-artifacts-ai/open-artifacts/issues/5810)) ([078e28e](https://github.com/open-artifacts-ai/open-artifacts/commit/078e28e8fbd7dd0fca6167c34f8f196eda690ae9))
+
+
+### Bug Fixes
+
+* **bus,agents:** user-named CyberStrike, Pi and Codex sessions read as named ([#3652](https://github.com/open-artifacts-ai/open-artifacts/issues/3652)) ([#5859](https://github.com/open-artifacts-ai/open-artifacts/issues/5859)) ([b817573](https://github.com/open-artifacts-ai/open-artifacts/commit/b817573a79f91a4a89dc9904bd40c8a4e3f7d1b6))
+* **connectors:** make 1-click OAuth presets connect or say why they can't ([#5839](https://github.com/open-artifacts-ai/open-artifacts/issues/5839)) ([#5852](https://github.com/open-artifacts-ai/open-artifacts/issues/5852)) ([c882389](https://github.com/open-artifacts-ai/open-artifacts/commit/c88238945d4a8e1b0ec993a3404470f3664cf631))
+* **dashboard:** clarify ambiguous 'Cancel' copy on Agent Actions Delivered pill ([#5850](https://github.com/open-artifacts-ai/open-artifacts/issues/5850)) ([ecb7732](https://github.com/open-artifacts-ai/open-artifacts/commit/ecb77324f8134b7597056f899acb401e7d0548c1))
+* **doc:** persist custom image widths when dragged smaller than fit ([#5785](https://github.com/open-artifacts-ai/open-artifacts/issues/5785)) ([#5849](https://github.com/open-artifacts-ai/open-artifacts/issues/5849)) ([f9bdd59](https://github.com/open-artifacts-ai/open-artifacts/commit/f9bdd590cdcc9fc11055486d0fdf9548c9fcdd1e))
+* **flags:** retire superseded app.stale_tab_reload flag ([#5833](https://github.com/open-artifacts-ai/open-artifacts/issues/5833)) ([#5834](https://github.com/open-artifacts-ai/open-artifacts/issues/5834)) ([517307d](https://github.com/open-artifacts-ai/open-artifacts/commit/517307dc075f2e802f7b2bb9027e2a63f2ec5c59))
+* **library:** remove 'Pause border' button from @Assistant panel header ([#5836](https://github.com/open-artifacts-ai/open-artifacts/issues/5836)) ([121e671](https://github.com/open-artifacts-ai/open-artifacts/commit/121e671c9cab2550016ac66910ac61afa925f263))
+* **viewer:** the phone Comments scrim can no longer outlive its sheet ([#3053](https://github.com/open-artifacts-ai/open-artifacts/issues/3053)) ([#5858](https://github.com/open-artifacts-ai/open-artifacts/issues/5858)) ([1b85a86](https://github.com/open-artifacts-ai/open-artifacts/commit/1b85a867953b243b77ac73b90203042875a1a8d1))
+
+## [0.650.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.1...v0.650.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **dashboard,mobile:** match owner and live agent face sizes and fix highlight ring clipping in header ([#5847](https://github.com/open-artifacts-ai/open-artifacts/issues/5847)) ([9e5a418](https://github.com/open-artifacts-ai/open-artifacts/commit/9e5a418f6babe614925a9ef5163b05e6e5c06aa8))
+
+## [0.650.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.0...v0.650.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **db:** drop unused bus_send_keys table ([#5795](https://github.com/open-artifacts-ai/open-artifacts/issues/5795)) ([#5843](https://github.com/open-artifacts-ai/open-artifacts/issues/5843)) ([7f8cfcc](https://github.com/open-artifacts-ai/open-artifacts/commit/7f8cfccbdba2034cfd36a03455b04be3137f5b7e))
+
 ## [0.650.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.649.0...v0.650.0) (2026-12-25)
 
 
