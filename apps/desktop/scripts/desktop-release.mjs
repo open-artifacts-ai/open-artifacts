@@ -185,64 +185,107 @@ export async function publishRelease(
   version,
   sha,
   run = gh,
-  pause = (ms) => delay(ms),
+  _pause = (ms) => delay(ms),
   signing = { mac: "signed", win: "signed" },
 ) {
   const notes = releaseNotes(sha, signing);
   const files = await releaseFiles(dir, version, signing);
-  const api = "repos/{owner}/{repo}/releases/";
-  const idFor = (name) =>
-    JSON.parse(run("release", "view", name, "--json", "databaseId")).databaseId;
-  const notFound = (error) =>
-    /release not found/i.test(error.stderr?.toString() ?? error.message ?? "");
+  const api = "repos/{owner}/{repo}/releases";
 
   // Pick a fresh immutable vX.Y.Z-desktop[.N] tag. Existing v* tags are never
   // updated, renamed, or deleted.
   const releaseTag = resolveReleaseTag(version, run);
 
-  // Create as a draft so no git tag is created until every asset and digest
-  // verifies. A failed upload leaves existing releases untouched.
-  run(
-    "release",
-    "create",
-    releaseTag,
-    ...files.map((f) => f.path),
-    "--draft",
-    "--target",
-    sha,
-    "--title",
-    `Open Artifacts Desktop ${version}`,
-    "--notes",
-    notes,
+  // Create the draft directly via REST so we capture the exact numeric draft ID
+  // (never resolving ambiguously by tag name across stranded drafts). No git
+  // tag ref exists while draft=true.
+  const created = JSON.parse(
+    run(
+      "api",
+      "--method",
+      "POST",
+      api,
+      "-f",
+      `tag_name=${releaseTag}`,
+      "-f",
+      `target_commitish=${sha}`,
+      "-f",
+      `name=Open Artifacts Desktop ${version}`,
+      "-f",
+      `body=${notes}`,
+      "-F",
+      "draft=true",
+      "-F",
+      "prerelease=false",
+      "-f",
+      "make_latest=false",
+    ),
   );
-  // gh release create prints a URL, and draft tag lookup can lag uploads.
-  let id;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      id = idFor(releaseTag);
-      break;
-    } catch (error) {
-      if (attempt >= 4 || !notFound(error)) throw error;
-      await pause(250 * 2 ** attempt);
-    }
-  }
-  const draft = JSON.parse(run("api", api + id));
+  const id = created?.id;
+  const uploadBase =
+    typeof created?.upload_url === "string"
+      ? created.upload_url.replace(/\{.*$/, "")
+      : "";
+  const uploadPattern = new RegExp(
+    `^https://uploads\\.github\\.com/repos/[^/]+/[^/]+/releases/${id}/assets$`,
+  );
   if (
-    !draft.draft ||
-    draft.tag_name !== releaseTag ||
-    draft.assets.length !== files.length ||
-    !isDeepStrictEqual(parseDesktopSigning(draft.body), signing) ||
-    files.some(
-      (file) =>
-        !draft.assets.some(
-          (asset) =>
-            asset.name === file.name &&
-            asset.state === "uploaded" &&
-            asset.digest === `sha256:${file.digest}`,
-        ),
-    )
-  )
-    throw new Error("Incomplete desktop draft");
+    !Number.isSafeInteger(id) ||
+    id <= 0 ||
+    created.draft !== true ||
+    created.tag_name !== releaseTag ||
+    !uploadPattern.test(uploadBase)
+  ) {
+    throw new Error("Failed to create verified desktop draft release");
+  }
+
+  try {
+    for (const file of files) {
+      run(
+        "api",
+        "--method",
+        "POST",
+        `${uploadBase}?name=${encodeURIComponent(file.name)}`,
+        "-H",
+        "Content-Type: application/octet-stream",
+        "--input",
+        file.path,
+      );
+    }
+
+    const draft = JSON.parse(run("api", `${api}/${id}`));
+    if (
+      !draft.draft ||
+      draft.tag_name !== releaseTag ||
+      draft.target_commitish !== sha ||
+      draft.assets.length !== files.length ||
+      !isDeepStrictEqual(parseDesktopSigning(draft.body), signing) ||
+      files.some(
+        (file) =>
+          !draft.assets.some(
+            (asset) =>
+              asset.name === file.name &&
+              asset.state === "uploaded" &&
+              asset.digest === `sha256:${file.digest}`,
+          ),
+      )
+    ) {
+      throw new Error("Incomplete desktop draft");
+    }
+  } catch (error) {
+    // Delete the unpublished draft so it cannot strand or collide with a retry.
+    // Deleting a draft never touches any git tag ref.
+    try {
+      run("api", "--method", "DELETE", `${api}/${id}`);
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "Desktop draft failed and cleanup was incomplete",
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 
   // Publish the verified draft in one request, creating the immutable v* tag
   // at `sha` while keeping make_latest=false so server releases remain latest.
@@ -250,7 +293,7 @@ export async function publishRelease(
     "api",
     "--method",
     "PATCH",
-    api + id,
+    `${api}/${id}`,
     "-F",
     "draft=false",
     "-F",
@@ -258,7 +301,7 @@ export async function publishRelease(
     "-f",
     "make_latest=false",
   );
-  const live = JSON.parse(run("api", `${api}tags/${releaseTag}`));
+  const live = JSON.parse(run("api", `${api}/tags/${releaseTag}`));
   if (
     live.id !== id ||
     live.draft !== false ||

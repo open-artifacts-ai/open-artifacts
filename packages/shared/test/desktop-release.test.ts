@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   compareDesktopTags,
   desktopRelease,
+  desktopReleaseResult,
   desktopSigningMarker,
   desktopTagAttempt,
   desktopTagVersion,
@@ -267,6 +268,44 @@ describe("desktopRelease", () => {
         assets: [asset("mac-arm64.dmg", "1.2.3", "v1.2.4-desktop")],
       }),
     ).toBeNull();
+  });
+
+  it("pins manifest API asset URLs to this repository and distinguishes empty 200 from failures", async () => {
+    const manifestName = "latest-mac.yml";
+    const ownAssetUrl =
+      "https://api.github.com/repos/open-artifacts-ai/open-artifacts/releases/assets/123";
+    const foreignAssetUrl =
+      "https://api.github.com/repos/evil/other/releases/assets/456";
+    const makeManifestAsset = (url: string) => ({
+      name: manifestName,
+      url,
+      state: "uploaded",
+      size: 120,
+      digest: `sha256:${"b".repeat(64)}`,
+      browser_download_url: `${releases}/download/${DEFAULT_TAG}/${manifestName}`,
+    });
+    expect(
+      parseDesktopRelease({
+        ...baseRelease,
+        assets: [arm, intel, windows, makeManifestAsset(ownAssetUrl)],
+      })?.updateManifests.mac?.url,
+    ).toBe(ownAssetUrl);
+    expect(
+      parseDesktopRelease({
+        ...baseRelease,
+        assets: [arm, intel, windows, makeManifestAsset(foreignAssetUrl)],
+      })?.updateManifests.mac?.url,
+    ).toBeNull();
+
+    const empty = vi.fn<typeof fetch>().mockResolvedValue(Response.json([]));
+    expect(await desktopReleaseResult(empty)).toEqual({
+      ok: true,
+      release: null,
+    });
+    const failed = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("boom", { status: 503 }));
+    expect(await desktopReleaseResult(failed)).toEqual({ ok: false });
   });
 });
 

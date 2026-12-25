@@ -400,7 +400,7 @@ describe("Landing build-time release memoization and token", () => {
     });
   });
 
-  it("evicts null results so transient failures can retry", async () => {
+  it("caches clean empty 200 responses while evicting transient failures so retries work", async () => {
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("transient 503", { status: 503 }))
@@ -414,6 +414,15 @@ describe("Landing build-time release memoization and token", () => {
     // Subsequent call after recovery stays memoized.
     expect((await landingRelease(request))?.version).toBe("1.2.3");
     expect(request).toHaveBeenCalledTimes(2);
+
+    // Clean 200 with no v*-desktop release stays cached across pages.
+    resetLandingReleaseCache();
+    const emptyReq = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => Response.json([]));
+    expect(await landingRelease(emptyReq)).toBeNull();
+    expect(await landingRelease(emptyReq)).toBeNull();
+    expect(emptyReq).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -529,5 +538,118 @@ describe("Static desktop auto-updater feed generation", () => {
         }),
       ),
     ).toEqual(["latest-mac.yml"]);
+  });
+
+  it("fails closed on omitted/legacy signing, duplicate file entries, and oversized streams", async () => {
+    const macBody = makeManifest("Open-Artifacts-1.2.3-mac-arm64.zip");
+    const winBody = makeManifest("Open-Artifacts-1.2.3-win-x64-setup.exe");
+    const baseAssets = [
+      arm,
+      intel,
+      windows,
+      asset("mac-arm64.zip"),
+      asset("mac-x64.zip"),
+      manifestAsset("latest-mac.yml", macBody),
+      manifestAsset("latest.yml", winBody),
+    ];
+    const serveBoth = vi.fn<typeof fetch>(async (url) =>
+      String(url).endsWith("/latest-mac.yml")
+        ? new Response(macBody)
+        : new Response(winBody),
+    );
+
+    // Legacy release with no signing marker omits both manifests.
+    const legacy = parseDesktopRelease({ ...release, assets: baseAssets });
+    expect(
+      await buildDesktopUpdateFeeds(legacy, {
+        request: serveBoth,
+        signedWindowsSha256: windows.digest.slice(7),
+      }),
+    ).toEqual({});
+
+    // Partial marker: only mac=signed -> emits only latest-mac.yml.
+    const partialMac = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed"),
+      assets: baseAssets,
+    });
+    expect(
+      Object.keys(
+        await buildDesktopUpdateFeeds(partialMac, {
+          request: serveBoth,
+          signedWindowsSha256: windows.digest.slice(7),
+        }),
+      ),
+    ).toEqual(["latest-mac.yml"]);
+
+    // Partial marker: only win=signed -> emits only latest.yml.
+    const partialWin = parseDesktopRelease({
+      ...release,
+      body: marker("win=signed"),
+      assets: baseAssets,
+    });
+    expect(
+      Object.keys(
+        await buildDesktopUpdateFeeds(partialWin, {
+          request: serveBoth,
+          signedWindowsSha256: windows.digest.slice(7),
+        }),
+      ),
+    ).toEqual(["latest.yml"]);
+
+    // Duplicate entry.url in files is rejected.
+    const dupBody = JSON.stringify({
+      version: "1.2.3",
+      files: [
+        { url: "Open-Artifacts-1.2.3-mac-arm64.zip", size: 12345, sha512 },
+        { url: "Open-Artifacts-1.2.3-mac-arm64.zip", size: 12345, sha512 },
+      ],
+      path: "Open-Artifacts-1.2.3-mac-arm64.zip",
+      sha512,
+    });
+    const withDup = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=unsigned"),
+      assets: [
+        arm,
+        intel,
+        windows,
+        asset("mac-arm64.zip"),
+        manifestAsset("latest-mac.yml", dupBody),
+      ],
+    });
+    expect(
+      await buildDesktopUpdateFeeds(withDup, {
+        request: async () => new Response(dupBody),
+      }),
+    ).toEqual({});
+
+    // Stream exceeding 64 KiB is cancelled and rejected without buffering.
+    const signed = parseDesktopRelease({
+      ...release,
+      body: marker("mac=signed win=unsigned"),
+      assets: [
+        arm,
+        intel,
+        windows,
+        asset("mac-arm64.zip"),
+        manifestAsset("latest-mac.yml", macBody),
+      ],
+    });
+    let cancelled = false;
+    const hugeStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(70 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    expect(
+      await buildDesktopUpdateFeeds(signed, {
+        request: async () => new Response(hugeStream),
+      }),
+    ).toEqual({});
+    expect(cancelled).toBe(true);
   });
 });

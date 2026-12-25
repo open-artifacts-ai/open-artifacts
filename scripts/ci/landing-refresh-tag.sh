@@ -13,8 +13,10 @@
 set -euo pipefail
 
 if [[ "${1:-}" == "--supports-signing" ]]; then
-  # No -q: read all input so an upstream gh never dies of SIGPIPE under pipefail.
-  grep 'oa-desktop-signing' >/dev/null
+  # Read all input so an upstream gh never dies of SIGPIPE under pipefail.
+  src=$(cat)
+  grep 'oa-desktop-signing' <<<"$src" >/dev/null &&
+    grep 'DESKTOP_RELEASE_TAG_RE' <<<"$src" >/dev/null
   exit
 fi
 

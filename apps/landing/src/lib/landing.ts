@@ -1,5 +1,6 @@
 import {
   desktopRelease,
+  desktopReleaseResult,
   type InstallerId,
   installers,
 } from "./desktop-release";
@@ -81,12 +82,15 @@ function buildGithubToken(): string | undefined {
   return token || undefined;
 }
 
+const SHARED_RELEASE_SLOT = Symbol.for("oa.landing.desktopRelease");
+
 let cachedRelease:
   | { request: typeof fetch; promise: Promise<DesktopRelease> }
   | undefined;
 
 export function resetLandingReleaseCache() {
   cachedRelease = undefined;
+  delete (globalThis as Record<symbol, unknown>)[SHARED_RELEASE_SLOT];
 }
 
 export function fetchLandingDesktopRelease(
@@ -94,14 +98,22 @@ export function fetchLandingDesktopRelease(
 ): Promise<DesktopRelease> {
   if (cachedRelease && cachedRelease.request === request)
     return cachedRelease.promise;
-  const promise = desktopRelease(request, { token: buildGithubToken() }).then(
-    (release) => {
-      if (!release && cachedRelease?.promise === promise)
-        cachedRelease = undefined;
-      return release;
-    },
-  );
+  const promise = desktopReleaseResult(request, {
+    token: buildGithubToken(),
+  }).then((result) => {
+    if (!result.ok && cachedRelease?.promise === promise) {
+      cachedRelease = undefined;
+      if (request === fetch) {
+        delete (globalThis as Record<symbol, unknown>)[SHARED_RELEASE_SLOT];
+      }
+      return null;
+    }
+    return result.ok ? result.release : null;
+  });
   cachedRelease = { request, promise };
+  if (request === fetch) {
+    (globalThis as Record<symbol, unknown>)[SHARED_RELEASE_SLOT] = promise;
+  }
   return promise;
 }
 

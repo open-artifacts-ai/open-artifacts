@@ -260,7 +260,7 @@ export function parseDesktopRelease(data: unknown): DesktopReleaseInfo | null {
         name,
         url:
           typeof rawAsset.url === "string" &&
-          rawAsset.url.startsWith("https://api.github.com/")
+          rawAsset.url.startsWith(`${releasesApi}/assets/`)
             ? rawAsset.url
             : null,
         browserDownloadUrl: rawAsset.browser_download_url,
@@ -340,10 +340,14 @@ function compareParsedReleases(
   );
 }
 
-export async function desktopRelease(
+export type DesktopReleaseResult =
+  | { ok: true; release: DesktopReleaseInfo | null }
+  | { ok: false };
+
+export async function desktopReleaseResult(
   request: typeof fetch = fetch,
   options?: DesktopReleaseOptions,
-): Promise<DesktopReleaseInfo | null> {
+): Promise<DesktopReleaseResult> {
   let token = options?.token?.trim() || undefined;
   const init = (authToken?: string): RequestInit => ({
     redirect: "error",
@@ -359,20 +363,29 @@ export async function desktopRelease(
         token = undefined;
         response = await request(url, init());
       }
-      if (!response.ok) return null;
+      if (!response.ok) return { ok: false };
       const list: unknown = await response.json();
-      if (!Array.isArray(list)) return null;
+      if (!Array.isArray(list)) return { ok: false };
       const candidates = list
         .map((item) => parseDesktopRelease(item))
         .filter((item): item is DesktopReleaseInfo => item !== null);
       if (candidates.length > 0) {
         candidates.sort(compareParsedReleases);
-        return candidates[0] ?? null;
+        return { ok: true, release: candidates[0] ?? null };
       }
-      if (list.length < RELEASES_PER_PAGE) return null;
+      if (list.length < RELEASES_PER_PAGE) return { ok: true, release: null };
     }
+    return { ok: true, release: null };
   } catch {
     // An offline build must still produce a usable page without dead links.
+    return { ok: false };
   }
-  return null;
+}
+
+export async function desktopRelease(
+  request: typeof fetch = fetch,
+  options?: DesktopReleaseOptions,
+): Promise<DesktopReleaseInfo | null> {
+  const result = await desktopReleaseResult(request, options);
+  return result.ok ? result.release : null;
 }

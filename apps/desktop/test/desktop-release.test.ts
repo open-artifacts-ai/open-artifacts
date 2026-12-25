@@ -1364,34 +1364,45 @@ describe("immutable v*-desktop release publishing", () => {
       browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
     }));
     const signedBody = marker("signed", "signed");
-    let createdTag = "";
-    let lag = true;
     const pause = vi.fn(async () => {});
+    const uploadBase =
+      "https://uploads.github.com/repos/open-artifacts-ai/open-artifacts/releases/42/assets";
     const run = vi.fn((...args: string[]) => {
       if (args[0] === "api" && String(args[2]).includes("matching-refs/tags/"))
         return "";
-      if (args[1] === "create") {
-        createdTag = args[2];
-        return "https://github.com/open-artifacts-ai/open-artifacts/releases/tag/draft";
-      }
-      if (args[1] === "view" && args[2] === createdTag && lag) {
-        lag = false;
-        throw new Error("release not found");
-      }
-      if (args[1] === "view") return JSON.stringify({ databaseId: 42 });
+      if (
+        args[0] === "api" &&
+        args[2] === "POST" &&
+        args[3] === "repos/{owner}/{repo}/releases"
+      )
+        return JSON.stringify({
+          id: 42,
+          draft: true,
+          tag_name: "v1.2.3-desktop",
+          target_commitish: "sha",
+          upload_url: `${uploadBase}{?name,label}`,
+        });
+      if (
+        args[0] === "api" &&
+        args[2] === "POST" &&
+        args[3].startsWith(uploadBase)
+      )
+        return JSON.stringify({ id: 100 });
       if (args[1] === "repos/{owner}/{repo}/releases/42")
         return JSON.stringify({
+          id: 42,
           draft: true,
-          tag_name: createdTag,
+          tag_name: "v1.2.3-desktop",
+          target_commitish: "sha",
           assets,
           body: signedBody,
         });
       if (args.includes("PATCH")) return "";
-      if (args[1] === `repos/{owner}/{repo}/releases/tags/${createdTag}`)
+      if (args[1] === "repos/{owner}/{repo}/releases/tags/v1.2.3-desktop")
         return JSON.stringify({
           ...release,
           id: 42,
-          tag_name: createdTag,
+          tag_name: "v1.2.3-desktop",
           assets,
           body: signedBody,
         });
@@ -1399,16 +1410,34 @@ describe("immutable v*-desktop release publishing", () => {
     });
     const publishedTag = await publishRelease(dir, "1.2.3", "sha", run, pause);
     expect(publishedTag).toBe("v1.2.3-desktop");
-    expect(pause).toHaveBeenCalledOnce();
-    expect(run.mock.calls.find((c) => c[1] === "create")).toEqual(
-      expect.arrayContaining([
-        "v1.2.3-desktop",
-        "--draft",
-        "--target",
-        "sha",
-        ...files.map((f) => f.path),
-      ]),
-    );
+    expect(pause).not.toHaveBeenCalled();
+    expect(
+      run.mock.calls.find((c) => c[3] === "repos/{owner}/{repo}/releases"),
+    ).toEqual([
+      "api",
+      "--method",
+      "POST",
+      "repos/{owner}/{repo}/releases",
+      "-f",
+      "tag_name=v1.2.3-desktop",
+      "-f",
+      "target_commitish=sha",
+      "-f",
+      "name=Open Artifacts Desktop 1.2.3",
+      "-f",
+      expect.stringContaining("body="),
+      "-F",
+      "draft=true",
+      "-F",
+      "prerelease=false",
+      "-f",
+      "make_latest=false",
+    ]);
+    expect(
+      run.mock.calls.filter(
+        (c) => c[2] === "POST" && String(c[3]).startsWith(uploadBase),
+      ),
+    ).toHaveLength(files.length);
     const patches = run.mock.calls.filter((c) => c.includes("PATCH"));
     expect(patches).toHaveLength(1);
     expect(patches[0]).toEqual([
@@ -1423,12 +1452,77 @@ describe("immutable v*-desktop release publishing", () => {
       "-f",
       "make_latest=false",
     ]);
-    // Never renames any tag or deletes any release.
+    // Never uses ambiguous gh release view, renames any tag, or deletes a published release.
     expect(
       run.mock.calls.some((c) =>
-        c.some((arg) => arg.startsWith("tag_name=") || arg === "delete"),
+        c.some(
+          (arg) =>
+            arg === "view" ||
+            arg.startsWith("tag_name=desktop-") ||
+            arg === "DELETE",
+        ),
       ),
     ).toBe(false);
+  });
+
+  it("cleans up the unpublished draft on target_commitish mismatch or upload failure", async () => {
+    const { dir, release } = fixture();
+    const files = await releaseFiles(dir, "1.2.3");
+    const assets = files.map(({ name, digest }) => ({
+      ...release.assets[0],
+      name,
+      digest: `sha256:${digest}`,
+      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
+    }));
+    const uploadBase =
+      "https://uploads.github.com/repos/open-artifacts-ai/open-artifacts/releases/77/assets";
+    const deleted: string[] = [];
+    let failUpload = false;
+    let wrongSha = true;
+    const run = vi.fn((...args: string[]) => {
+      if (args[0] === "api" && String(args[2]).includes("matching-refs/tags/"))
+        return "";
+      if (args[2] === "POST" && args[3] === "repos/{owner}/{repo}/releases")
+        return JSON.stringify({
+          id: 77,
+          draft: true,
+          tag_name: "v1.2.3-desktop",
+          target_commitish: "sha",
+          upload_url: `${uploadBase}{?name,label}`,
+        });
+      if (args[2] === "POST" && String(args[3]).startsWith(uploadBase)) {
+        if (failUpload) throw new Error("upload failed");
+        return JSON.stringify({ id: 100 });
+      }
+      if (args[1] === "repos/{owner}/{repo}/releases/77")
+        return JSON.stringify({
+          id: 77,
+          draft: true,
+          tag_name: "v1.2.3-desktop",
+          target_commitish: wrongSha ? "other-sha" : "sha",
+          assets,
+          body: marker("signed", "signed"),
+        });
+      if (args[2] === "DELETE") {
+        deleted.push(args[3]);
+        return "";
+      }
+      throw new Error(`Unexpected gh call: ${args.join(" ")}`);
+    });
+
+    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
+      /Incomplete desktop draft/,
+    );
+    expect(deleted).toEqual(["repos/{owner}/{repo}/releases/77"]);
+    expect(run.mock.calls.some((c) => c.includes("PATCH"))).toBe(false);
+
+    deleted.length = 0;
+    wrongSha = false;
+    failUpload = true;
+    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
+      /upload failed/,
+    );
+    expect(deleted).toEqual(["repos/{owner}/{repo}/releases/77"]);
   });
 
   it("increments to v1.2.3-desktop.N when earlier immutable tags exist", async () => {
@@ -1442,15 +1536,27 @@ describe("immutable v*-desktop release publishing", () => {
       browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/${tag}/${name}`,
     }));
     const signedBody = marker("signed", "signed");
+    const uploadBase =
+      "https://uploads.github.com/repos/open-artifacts-ai/open-artifacts/releases/99/assets";
     const run = vi.fn((...args: string[]) => {
       if (args[0] === "api" && String(args[2]).includes("matching-refs/tags/"))
         return "refs/tags/v1.2.3-desktop\nrefs/tags/v1.2.3-desktop.1\n";
-      if (args[1] === "create") return "ok";
-      if (args[1] === "view") return JSON.stringify({ databaseId: 99 });
-      if (args[1] === "repos/{owner}/{repo}/releases/99")
+      if (args[2] === "POST" && args[3] === "repos/{owner}/{repo}/releases")
         return JSON.stringify({
+          id: 99,
           draft: true,
           tag_name: tag,
+          target_commitish: "sha",
+          upload_url: `${uploadBase}{?name,label}`,
+        });
+      if (args[2] === "POST" && String(args[3]).startsWith(uploadBase))
+        return JSON.stringify({ id: 100 });
+      if (args[1] === "repos/{owner}/{repo}/releases/99")
+        return JSON.stringify({
+          id: 99,
+          draft: true,
+          tag_name: tag,
+          target_commitish: "sha",
           assets,
           body: signedBody,
         });
@@ -1500,19 +1606,31 @@ describe("immutable v*-desktop release publishing", () => {
       browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/${tag}/${name}`,
     }));
     const body = marker(declared.mac, declared.win);
+    const uploadBase =
+      "https://uploads.github.com/repos/open-artifacts-ai/open-artifacts/releases/2/assets";
     const run = vi.fn((...args: string[]) => {
       if (args[0] === "api" && String(args[2]).includes("matching-refs/tags/"))
         return "";
-      if (args[1] === "view") return JSON.stringify({ databaseId: 2 });
-      if (args[1] === "create") return "ok";
-      if (args[1] === "repos/{owner}/{repo}/releases/2")
+      if (args[2] === "POST" && args[3] === "repos/{owner}/{repo}/releases")
         return JSON.stringify({
+          id: 2,
           draft: true,
           tag_name: tag,
+          target_commitish: "sha",
+          upload_url: `${uploadBase}{?name,label}`,
+        });
+      if (args[2] === "POST" && String(args[3]).startsWith(uploadBase))
+        return JSON.stringify({ id: 100 });
+      if (args[1] === "repos/{owner}/{repo}/releases/2")
+        return JSON.stringify({
+          id: 2,
+          draft: true,
+          tag_name: tag,
+          target_commitish: "sha",
           assets,
           body: bodies.draft ?? body,
         });
-      if (args.includes("PATCH")) return "";
+      if (args.includes("PATCH") || args[2] === "DELETE") return "";
       return JSON.stringify({
         ...release,
         id: 2,
@@ -1522,8 +1640,12 @@ describe("immutable v*-desktop release publishing", () => {
       });
     });
     const notes = () => {
-      const create = run.mock.calls.find((c) => c[1] === "create") ?? [];
-      return create[create.indexOf("--notes") + 1] as string;
+      const create =
+        run.mock.calls.find(
+          (c) => c[2] === "POST" && c[3] === "repos/{owner}/{repo}/releases",
+        ) ?? [];
+      return (create.find((arg) => arg.startsWith("body="))?.slice(5) ??
+        "") as string;
     };
     const patches = () => run.mock.calls.filter((c) => c.includes("PATCH"));
     const publish = () =>
@@ -1793,20 +1915,22 @@ describe("landing refresh honesty guard", () => {
     }).status;
 
   it.skipIf(process.platform === "win32")(
-    "accepts a tag whose shared source declares per-platform signing",
+    "accepts a tag whose shared source declares per-platform signing and immutable v*-desktop tags",
     () => {
       expect(
         supports(
-          "export const x = 1;\nconst m = /<!-- oa-desktop-signing:/;\n",
+          "export const DESKTOP_RELEASE_TAG_RE = /^v/;\nconst m = /<!-- oa-desktop-signing:/;\n",
         ),
       ).toBe(0);
     },
   );
 
   it.skipIf(process.platform === "win32")(
-    "refuses a tag that predates the signing declaration, and empty or missing input",
+    "refuses a tag that predates either the signing declaration or immutable v*-desktop tags, and empty input",
     () => {
       expect(supports("export const installers = [];\n")).toBe(1);
+      expect(supports("const m = /<!-- oa-desktop-signing:/;\n")).toBe(1);
+      expect(supports("export const DESKTOP_RELEASE_TAG_RE = /^v/;\n")).toBe(1);
       expect(supports("")).toBe(1);
     },
   );
