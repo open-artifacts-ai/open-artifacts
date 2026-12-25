@@ -400,10 +400,10 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages.
 
 ## Connect
 
-- \`${T("origin")}/mcp\`: OAuth or PAT (\`/settings/connections\`). Members only. See Secrets.<!--if:memory-->
+- \`${T("origin")}/mcp\`: OAuth or PAT (\`/settings/connections\`). Members only. See Secrets.
 - To save or recall preferences, connect \`${T("origin")}/memory/mcp\` as \`open-artifacts-memory\`.
 - ${MEMORY_RECALL} Only confirm a save after \`save_memory\` succeeds.<!--if:contextBootstrap-->
-- New here, or asked to bring past work: follow "Bootstrap from this computer" in \`/skill/import.md\`.<!--/if:contextBootstrap--><!--/if:memory-->
+- New here, or asked to bring past work: follow "Bootstrap from this computer" in \`/skill/import.md\`.<!--/if:contextBootstrap-->
 
 ## Publishing
 
@@ -455,7 +455,7 @@ ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply.
 
 ## More
 
-<!--if:!memory-->${skillLinks(T("origin"))}<!--/if:!memory--><!--if:memory-->${skillLinks("")}<!--/if:memory-->
+${skillLinks("")}
 `;
 }
 

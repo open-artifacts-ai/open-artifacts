@@ -548,8 +548,7 @@ export function TitleBar({
   const canCreate =
     authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const can = useCan(artifact);
-  const memoryEnabled = useFlag("memory.enabled");
-  const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const isMemoryLocked = Boolean(artifact.folderSealed);
   const canShare =
     authed && !outsider && (can.share || can.setVisibility || isMemoryLocked);
   const canDelete = authed && can.delete;

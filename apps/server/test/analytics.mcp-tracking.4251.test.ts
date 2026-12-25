@@ -16,7 +16,6 @@ import {
   ANALYTICS_MCP_TRACKING_FLAG,
   DEFAULT_RUNTIME_FLAGS,
   MCP_PATH,
-  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   newId,
 } from "@oa/shared";
@@ -65,7 +64,7 @@ const hostedEnv = (over: Partial<Env> = {}) =>
 
 const trackedEnv = (over: Partial<Env> = {}) =>
   hostedEnv({
-    FLAG_OVERRIDES: `${MEMORY_FLAG}=1,${ANALYTICS_MCP_TRACKING_FLAG}=1`,
+    FLAG_OVERRIDES: `${ANALYTICS_MCP_TRACKING_FLAG}=1`,
     ...over,
   });
 
@@ -753,7 +752,7 @@ describe("MCP PostHog tracking end-to-end across /mcp and /memory/mcp (#4251)", 
   it("Flag OFF (default): emits ZERO PostHog MCP calls on /mcp and /memory/mcp initialize & tools/call", async () => {
     const u = await login(`mcp-off-${tag}@x.com`);
     const pat = (await createPat(env, u.userId, "pat-flag-off")).token;
-    const e = hostedEnv({ FLAG_OVERRIDES: `${MEMORY_FLAG}=1` });
+    const e = hostedEnv();
     // Pre-mark one-time activation steps so we can assert zero PostHog calls total.
     for (const step of ["agent_connected", "memory_connected"]) {
       await env.DB.prepare(
@@ -1551,7 +1550,7 @@ describe("MCP PostHog tracking end-to-end across /mcp and /memory/mcp (#4251)", 
 
     // Flag OFF emits zero PostHog calls for pre-dispatch 403 / 400 rejections.
     fetchSpy.mockClear();
-    const offEnv = hostedEnv({ FLAG_OVERRIDES: `${MEMORY_FLAG}=1` });
+    const offEnv = hostedEnv();
     const off403 = await callMcpRpc(
       rpcReq(MCP_URL, roPat, {
         method: "tools/call",

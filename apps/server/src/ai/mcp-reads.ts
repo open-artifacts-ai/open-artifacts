@@ -112,7 +112,7 @@ function available(
     name === "memory_search" ||
     name === "memory_read"
   )
-    return flags["memory.enabled"];
+    return true;
   if (core.has(name)) return true;
   if (!flags[AI_WORKSPACE_READS_FLAG]) return false;
   if (graphReads.has(name)) return flags[KNOWLEDGE_GRAPH_FLAG];

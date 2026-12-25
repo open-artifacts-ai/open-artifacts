@@ -514,11 +514,7 @@ describe("Assistant workspace reads", () => {
           ).first(),
         ).toBeNull();
       }
-      for (const off of [
-        "memory.enabled",
-        "ai.tool_search",
-        "agents.hosted_ai",
-      ]) {
+      for (const off of ["ai.tool_search", "agents.hosted_ai"]) {
         const disabled = context(
           user,
           flags.replace(`${off}=true`, `${off}=false`),
@@ -552,7 +548,6 @@ describe("Assistant workspace reads", () => {
       const gates = [
         "agents.hosted_ai",
         "ai.tool_search",
-        "memory.enabled",
         "onboarding.context_bootstrap",
       ];
       const flags = gates.map((k) => `${k}=true`).join(",");
@@ -840,15 +835,6 @@ describe("Assistant workspace reads", () => {
       args,
     );
     expect(JSON.stringify(strangerRead)).not.toContain("amber macaw");
-    expect(
-      (
-        await executeMcpRead(
-          context(member, `${on},ai.tool_search=true,memory.enabled=false`),
-          "load_memory",
-          {},
-        )
-      ).ok,
-    ).toBe(false);
   });
   it.each([false, true])(
     "reads only visible graph rows and excludes sealed Memory even with a stale index, hosted=%s (#5718)",

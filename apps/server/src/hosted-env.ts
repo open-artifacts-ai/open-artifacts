@@ -1,7 +1,7 @@
 import { normalizeEmail, parseDomains } from "@oa/auth-core";
-import { isEd25519Pkcs8 } from "./auth/config.js";
+import { isEd25519Pkcs8 } from "./auth/ed25519-pkcs8.js";
 import { MIN_DIRECTORY_KEY_LENGTH } from "./auth/keys.js";
-import { parseReviewerPasswordHash } from "./auth/reviewer.js";
+import { parseReviewerPasswordHash } from "./auth/reviewer-hash.js";
 import type { Env } from "./env.js";
 import {
   hostedOptoutOn,

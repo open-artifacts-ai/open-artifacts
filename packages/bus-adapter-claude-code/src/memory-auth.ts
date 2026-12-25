@@ -414,7 +414,7 @@ export async function discoverMemoryOAuth(
   });
   if (!prmRes.ok) {
     throw new Error(
-      `Shared memory OAuth metadata unavailable (HTTP ${prmRes.status}). Check that memory.enabled is on for ${resourceUrl.origin}.`,
+      `Shared memory OAuth metadata unavailable (HTTP ${prmRes.status}) for ${resourceUrl.origin}.`,
     );
   }
   const prm = (await prmRes.json()) as {

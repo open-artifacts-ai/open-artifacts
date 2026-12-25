@@ -618,8 +618,8 @@ pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
                         .fill(t.surface)
                         .border(1.0, t.border)
                         .on_edit(|s: &mut AppState| &mut s.signin_input)
-                        .on_submit(|s: &mut AppState, _| {
-                            let _ = s.submit_signin_workspace();
+                        .on_submit(|s: &mut AppState, tx: &mut Tx| {
+                            let _ = crate::desktop::start_loopback_browser_signin(s, tx);
                         }),
                 ),
         );
@@ -644,14 +644,25 @@ pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
                 .w_full()
                 .px(10.0)
                 .py(8.0)
+                .gap(8.0)
+                .items_center()
                 .radius(RADIUS_MD)
                 .fill(t.accent_soft)
                 .child(
                     text(format!("Waiting for browser sign-in at {waiting}…"))
                         .font(fonts::XS)
                         .color(t.accent_fg)
+                        .grow(1.0)
                         .wrap(),
-                ),
+                )
+                .child(studio_button(
+                    "signin-cancel-waiting",
+                    "Cancel",
+                    ButtonVariant::Default,
+                    false,
+                    t,
+                    |s, _| s.cancel_pending_signin(),
+                )),
         );
     }
 
@@ -665,8 +676,8 @@ pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
                 ButtonVariant::Primary,
                 false,
                 t,
-                |s, _| {
-                    let _ = s.submit_signin_workspace();
+                |s, tx| {
+                    let _ = crate::desktop::start_loopback_browser_signin(s, tx);
                 },
             ))
             .child(spacer())

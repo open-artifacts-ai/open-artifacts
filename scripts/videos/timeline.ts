@@ -1,22 +1,16 @@
 import type { Film } from "./storyboards.ts";
 
 export const fps = 60;
-export const viewport = { width: 1280, height: 720 };
-export const scale = 1.5;
-
-// Half a second of eased motion. Quantize cumulative time so the clock
-// advances exactly 500 ms despite Playwright's integer millisecond ticks.
-const tick = (n: number) => Math.floor((n * 1000) / fps);
-export const motion = Array.from({ length: fps / 2 }, (_, n) => {
-  const t = (n + 1) / (fps / 2);
-  return { progress: t * t * (3 - 2 * t), ms: tick(n + 1) - tick(n) };
-});
+/** Every cut is 1080p. Takes are captured larger, so a push in stays sharp. */
+export const output = { width: 1920, height: 1080 };
+export const captureScale = 2.5;
 
 export function timeline(film: Film) {
   let start = 0;
-  return film.shots.map(([key, seconds, direction, voice]) => {
+  return film.shots.map(({ key, seconds, direction, voice, title }) => {
     const end = start + seconds;
-    const shot = { key, start, end, frames: seconds * fps, direction, voice };
+    const frames = seconds * fps;
+    const shot = { key, start, end, frames, direction, voice, title };
     start = end;
     return shot;
   });
@@ -40,22 +34,6 @@ function wrap(text: string) {
   return `${text.slice(0, cut)}\n${text.slice(cut + 1)}`;
 }
 
-// Keep captions clear of bottom controls and the mobile Ask options.
-const captionAtTop = new Set([
-  "create",
-  "handoff",
-  "connect",
-  "ready",
-  "deck",
-  "present",
-  "presenter",
-  "global",
-  "phone",
-  "sheet",
-  "choice",
-  "receipt",
-]);
-
 function stamp(ms: number) {
   const fraction = String(ms % 1000).padStart(3, "0");
   return `00:${timecode(Math.floor(ms / 1000))}.${fraction}`;
@@ -63,13 +41,12 @@ function stamp(ms: number) {
 
 export function captions(film: Film) {
   return `WEBVTT\n\n${timeline(film)
-    .map(({ start, end, voice, key }, i, shots) => {
+    .map(({ start, end, voice }, i, shots) => {
       // Chromium can show both cues when paused exactly at a shared boundary.
       const endMs =
         Math.round(end * 1000) - (end === shots[i + 1]?.start ? 1 : 0);
-      const position = captionAtTop.has(key) ? " line:6%" : "";
       const text = wrap(voice).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-      return `${stamp(Math.round(start * 1000))} --> ${stamp(endMs)}${position}\n${text}`;
+      return `${stamp(Math.round(start * 1000))} --> ${stamp(endMs)}\n${text}`;
     })
     .join("\n\n")}\n`;
 }

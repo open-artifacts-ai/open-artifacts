@@ -139,7 +139,7 @@ describe("#4331 MemoryAlwaysOnAskCard: embedded in a comment thread", () => {
   });
 
   it("the real comment thread owns one header: the author's own jellyfish, no nested 'asks you' row", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const meTarget = {
       kind: "user" as const,
       id: fixtures.me.user.id,

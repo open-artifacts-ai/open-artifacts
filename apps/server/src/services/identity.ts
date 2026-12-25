@@ -21,7 +21,6 @@ import {
   codesAvailable,
   type IdentityProvider,
 } from "../auth/config.js";
-import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import {
   isLinkOnlyProvider,
@@ -34,6 +33,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
+import { holdsLiveGrantRaw } from "../page-reads/index.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
 import { directoryAllowsLinkedSignIn } from "./directory.js";

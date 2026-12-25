@@ -237,9 +237,9 @@ function FolderRoute() {
   return <FolderView key={folderId} folderId={folderId} />;
 }
 
-/** #4384: /memory route, gated behind memory.enabled (fail closed when off). */
+/** #4384: /memory route (fail closed for signed-out / embed viewers). */
 function MemoryRoute() {
-  const on = useFlagState("memory.enabled");
+  const on = useKnownViewerState();
   const topQ = useTopFolders(undefined, { enabled: on === true });
   if (on === null) return null;
   if (!on) return <NotFound />;
@@ -264,22 +264,20 @@ function MemoryRoute() {
 }
 const memory = route("/memory", MemoryRoute);
 
-/** #5643 Slice 3B: /memory/import, strictly gated behind memory.enabled + onboarding.context_bootstrap. */
+/** #5643 Slice 3B: /memory/import, strictly gated behind onboarding.context_bootstrap. */
 function MemoryImportRoute() {
-  const memOn = useFlagState("memory.enabled");
   const bootstrapOn = useFlagState(CONTEXT_BOOTSTRAP_FLAG);
-  if (memOn === null || bootstrapOn === null) return null;
-  if (!memOn || !bootstrapOn) return <NotFound />;
+  if (bootstrapOn === null) return null;
+  if (!bootstrapOn) return <NotFound />;
   return <MemoryImportFlow />;
 }
 const memoryImport = route("/memory/import", MemoryImportRoute);
 
-/** #5643 Slice 3B: /memory/review, strictly gated behind memory.enabled + onboarding.context_bootstrap. */
+/** #5643 Slice 3B: /memory/review, strictly gated behind onboarding.context_bootstrap. */
 function MemoryReviewRoute() {
-  const memOn = useFlagState("memory.enabled");
   const bootstrapOn = useFlagState(CONTEXT_BOOTSTRAP_FLAG);
-  if (memOn === null || bootstrapOn === null) return null;
-  if (!memOn || !bootstrapOn) return <NotFound />;
+  if (bootstrapOn === null) return null;
+  if (!bootstrapOn) return <NotFound />;
   return <MemoryProposalReview />;
 }
 const memoryReview = route("/memory/review", MemoryReviewRoute);

@@ -322,8 +322,7 @@ export function TopNavV2({
     authed && (!!artifact.space || artifact.access !== "owner")
       ? ownAccessLabel(artifact)
       : null;
-  const memoryEnabled = useFlag("memory.enabled");
-  const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const isMemoryLocked = Boolean(artifact.folderSealed);
   const canManageShare =
     authed && !outsider && (can.share || can.setVisibility || isMemoryLocked);
   const requestCount =

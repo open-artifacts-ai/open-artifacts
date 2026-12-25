@@ -6,9 +6,6 @@ import { withPins } from "../services/pins.js";
 import { search, searchOwners } from "../services/search.js";
 import type { AppType } from "./index.js";
 
-// Module-scope warm-up: zod builds the parser on first parse (see artifacts.ts).
-SearchQuerySchema.safeParse({ q: "a" });
-
 export function mountSearch(app: AppType): void {
   app.get(R.searchOwners, async (c) => {
     const who = caller(c);

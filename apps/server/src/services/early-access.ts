@@ -26,7 +26,6 @@ import {
 } from "../flags/labs.js";
 import {
   alwaysOnOverrideWrite,
-  overrideAllowed,
   readAlwaysOnOverride,
   rememberAlwaysOnOverride,
   resolveMemoryAlwaysOnLimit,
@@ -77,9 +76,8 @@ function viewOf(r: ResolvedFlags, prefs: LabsPrefs): EarlyAccessView {
 }
 
 /**
- * #4336: the Always-on limit panel, only while `memory.enabled` is on here
- * (undefined otherwise: the panel fails closed). Usage is the caller's own
- * live per-session Always-on usage: Global plus the largest project (#4446).
+ * #4336: the Always-on limit panel. Usage is the caller's own live per-session
+ * Always-on usage: Global plus the largest project (#4446).
  */
 async function memoryAlwaysOnView(
   env: Env,
@@ -87,8 +85,7 @@ async function memoryAlwaysOnView(
   resolved: ResolvedFlags,
   ctx?: Ctx,
   fresh = false,
-): Promise<MemoryAlwaysOnLimitView | undefined> {
-  if (!overrideAllowed(resolved.flags)) return undefined;
+): Promise<MemoryAlwaysOnLimitView> {
   const [limit, usage] = await Promise.all([
     resolveMemoryAlwaysOnLimit(env, user, ctx, {
       flags: resolved.flags,
@@ -128,7 +125,7 @@ export async function earlyAccessView(
   );
   return {
     ...viewOf(resolved, prefs),
-    ...(memoryAlwaysOn ? { memoryAlwaysOn } : {}),
+    memoryAlwaysOn,
   };
 }
 
@@ -233,20 +230,14 @@ function toggledEvents(before: LabsPrefs, after: LabsPrefs): LabsFlagToggled[] {
 
 /**
  * #4336: the stored override a `memoryAlwaysOnLimit` patch asks for, validated
- * against the safe bounds (400 outside `[min, ceiling]`, or while
- * `memory.enabled` is off). `null` resets to the install default; so does
- * a value equal to the default, so the workspace follows future changes of it.
+ * against the safe bounds (400 outside `[min, ceiling]`). `null` resets to the
+ * install default; so does a value equal to the default, so the workspace
+ * follows future changes of it.
  */
 export function applyMemoryLimitPatch(
   value: number | null,
   ceiling: number,
-  allowed: boolean,
 ): number | null {
-  if (!allowed)
-    throw bad(
-      "Shared memory is not enabled on this workspace",
-      "memoryAlwaysOnLimit",
-    );
   if (value === null || value === ceiling) return null;
   const { min } = MEMORY_ALWAYS_ON_LIMIT_BOUNDS;
   const fmt = (n: number) => n.toLocaleString("en-US");
@@ -279,18 +270,14 @@ export async function patchEarlyAccess(
   // #4336: validate the Always-on limit before writing anything.
   let limitChange: { from: number | null; to: number | null } | null = null;
   if (patch.memoryAlwaysOnLimit !== undefined) {
-    const allowed = overrideAllowed(resolved.flags);
-    const current = allowed
-      ? await resolveMemoryAlwaysOnLimit(env, user, ctx, {
-          flags: resolved.flags,
-          allowStale: false,
-          fresh: true,
-        })
-      : null;
+    const current = await resolveMemoryAlwaysOnLimit(env, user, ctx, {
+      flags: resolved.flags,
+      allowStale: false,
+      fresh: true,
+    });
     const to = applyMemoryLimitPatch(
       patch.memoryAlwaysOnLimit,
-      current?.ceiling ?? 0,
-      allowed,
+      current.ceiling,
     );
     const from = await readAlwaysOnOverride(env, { fresh: true });
     if (to !== from) limitChange = { from, to };

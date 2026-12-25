@@ -1,6 +1,7 @@
 import {
   type NormalizeOriginOptions,
   normalizeInstanceOrigin,
+  validateCanonicalInstanceOrigin,
 } from "./origins.ts";
 
 export type WorkspaceLink =
@@ -41,6 +42,65 @@ function workspacePath(path: string): boolean {
       return parts.length >= 2;
     default:
       return /^@[^@]+$/.test(route) && parts.length >= 2;
+  }
+}
+
+const HANDOFF_CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
+
+export interface DesktopHandoffLink {
+  readonly origin: string;
+  readonly code: string;
+}
+
+/**
+ * Strictly validates a Web -> Desktop single-use handoff deep link (#5851):
+ * `open-artifacts://handoff?origin=<https-origin>&code=<single-use-code>`.
+ * Rejects control characters, unexpected parameters, invalid origins, and malformed codes.
+ */
+export function parseDesktopHandoffLink(
+  link: string,
+  options: NormalizeOriginOptions = {},
+): DesktopHandoffLink | null {
+  if (controls.test(link) || link.includes("#")) return null;
+  const envelope = /^open-artifacts:\/\/handoff\/?\?([^#]+)$/i.exec(link);
+  if (!envelope) return null;
+  try {
+    const params = new URLSearchParams(envelope[1]);
+    let count = 0;
+    for (const key of params.keys()) {
+      if (key !== "origin" && key !== "code") return null;
+      count++;
+    }
+    if (count !== 2) return null;
+    const rawOrigin = params.get("origin");
+    const code = params.get("code");
+    if (
+      !rawOrigin ||
+      !code ||
+      controls.test(rawOrigin) ||
+      rawOrigin.trim() !== rawOrigin ||
+      rawOrigin.includes("\\") ||
+      !HANDOFF_CODE_RE.test(code)
+    ) {
+      return null;
+    }
+    const parsedOrigin = new URL(rawOrigin);
+    if (
+      parsedOrigin.username ||
+      parsedOrigin.password ||
+      parsedOrigin.search ||
+      parsedOrigin.hash ||
+      (parsedOrigin.pathname !== "/" && parsedOrigin.pathname !== "")
+    ) {
+      return null;
+    }
+    const origin = validateCanonicalInstanceOrigin(rawOrigin, {
+      ...options,
+      allowBareHost: false,
+    });
+    return { origin, code };
+  } catch {
+    return null;
   }
 }
 

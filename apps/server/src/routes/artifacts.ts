@@ -70,7 +70,6 @@ import {
   requestCaller,
   restSearchCredential,
 } from "../http/middleware.js";
-import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
   applyInlineEdit,
   applyInlineEditSource,
@@ -152,11 +151,6 @@ const VERSIONS = `${ARTIFACT}/versions`;
 const VERSION_FILE = `${VERSIONS}/:v/files/*`;
 const MAX_PATCH = 64 * 1024;
 const VERSION_NUM = /^[1-9]\d{0,8}$/;
-
-// Module-scope warm-up (startup limit, not a request's CPU): zod builds a
-// schema's parser on its first parse, ~1 ms of a cold isolate's first request.
-ListQuerySchema.safeParse({ limit: "25" });
-PublishInputSchema.safeParse({ title: "t", format: "html", content: "" });
 
 /** Parses PublishInput; schema failures re-run planFiles for a precise {path, reason}. */
 async function publishInput(
@@ -528,8 +522,6 @@ export function mountArtifacts(app: AppType): void {
         "human_session_required",
         "Changing Always-on requires an interactive browser session.",
       );
-    if (!(await isMemoryEnabled(c.env, execCtx(c), user)))
-      throw new ApiError("not_found", "Not found");
     const id = idParam(c);
     const { alwaysOn } = await cappedJson(
       c,

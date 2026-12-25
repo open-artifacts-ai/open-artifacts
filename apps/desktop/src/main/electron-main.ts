@@ -388,10 +388,12 @@ export interface ElectronModuleLike {
       filters: { name: string; extensions: string[] }[];
     }): Promise<{ canceled: boolean; filePath?: string }>;
     showMessageBox(opts: {
-      type: "info";
+      type: "info" | "question";
       message: string;
       detail: string;
       buttons: string[];
+      defaultId?: number;
+      cancelId?: number;
     }): Promise<unknown>;
     showOpenDialog(
       parent: InstanceType<ElectronModuleLike["BrowserWindow"]>,
@@ -1858,20 +1860,47 @@ export async function bootElectronDesktop(
       showLinkNotice: (reason) => {
         if (showingNotice) return;
         showingNotice = true;
+        const message =
+          reason === "handoff_blocked"
+            ? "Already signed in to another workspace."
+            : reason === "handoff_failed"
+              ? "Couldn’t finish signing in from your browser."
+              : "This link couldn’t be opened.";
+        const detail =
+          reason === "mismatch"
+            ? "This link belongs to another workspace. Sign in to that workspace and try the link again."
+            : reason === "handoff_blocked"
+              ? "Sign out or switch workspaces in Open Artifacts Desktop before connecting a different workspace."
+              : reason === "handoff_failed"
+                ? "The link may have expired. Click Open in Desktop again or sign in directly in Desktop."
+                : "Open a link to a workspace page, or ask the sender for a new link.";
         void dialog
           .showMessageBox({
             type: "info",
-            message: "This link couldn’t be opened.",
-            detail:
-              reason === "mismatch"
-                ? "This link belongs to another workspace. Sign in to that workspace and try the link again."
-                : "Open a link to a workspace page, or ask the sender for a new link.",
+            message,
+            detail,
             buttons: ["OK"],
           })
           .catch(() => {})
           .finally(() => {
             showingNotice = false;
           });
+      },
+      confirmHandoffOrigin: async (origin) => {
+        const result = await dialog.showMessageBox({
+          type: "question",
+          message: `Sign in to ${origin}?`,
+          detail: `Open Artifacts Desktop was asked to sign in to ${origin} and connect this computer. Only continue if you clicked Open in Desktop from your own workspace.`,
+          buttons: ["Cancel", "Sign in"],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        return (
+          typeof result === "object" &&
+          result !== null &&
+          "response" in result &&
+          (result as { response?: unknown }).response === 1
+        );
       },
       getContentBounds: () => mainWindow.getContentBounds(),
       sendToChrome: (channel, payload) => {

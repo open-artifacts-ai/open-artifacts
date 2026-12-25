@@ -2425,7 +2425,7 @@ export const SURFACES: readonly Surface[] = [
       (o) => !o.isError || /^not_found\b/.test(o.text),
     ),
   ),
-  // #1218: workspace L2 memory retrieval on main /mcp (gated behind memory.enabled).
+  // #1218: workspace L2 memory retrieval on main /mcp.
   mcp(
     "memory_search",
     "reach",
@@ -2433,7 +2433,7 @@ export const SURFACES: readonly Surface[] = [
   ),
   mcp(
     "memory_read",
-    "reach",
+    "view",
     tool("memory_read", (id) => ({ kind: "artifact", id })),
   ),
   // #3998: live telemetry stream health (gated behind Quonfig artifacts.streams).
@@ -2800,6 +2800,10 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/desktop/connections": {
     refuse: invalid(),
     real: { req: () => ({ path: "", body: { start: {} } }), allow: badRequest },
+  },
+  "POST /api/v1/desktop/handoff": {
+    refuse: { req: async () => ({ path: "" }), allow: ok(200) },
+    real: { req: () => ({ path: "" }), allow: ok(200) },
   },
   "POST /api/v1/me/inbox/read": {
     refuse: invalid(),
@@ -3442,7 +3446,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
-  // #5643: 404 to everyone here, as memory.enabled is off (MEMORY_OFF_ROUTES).
+  // #5643: 404 to everyone here, as onboarding.context_bootstrap is off (CONTEXT_BOOTSTRAP_OFF_ROUTES).
   "POST /api/v1/memory/proposals": {
     refuse: invalid(),
     real: {
@@ -4047,24 +4051,15 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
-  // #4478: the owner's Always-on toggle on a memory row. The matrix world runs
-  // with memory.enabled off (MEMORY_OFF), where this route answers 404 to
-  // every caller, so every cell must read "deny"; the owner-only rule is
-  // covered with memory on by test/memory-always-on-toggle.4478.test.ts.
+  // #4478: the owner's Always-on toggle on a memory row (interactive non-guest
+  // browser session; owner-only memory checks covered by memory-always-on-toggle.4478.test.ts).
   "POST /api/v1/artifacts/:id/memory-always-on": {
-    refuse: {
-      req: async () => ({
-        path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
-        body: { alwaysOn: false },
-      }),
-      allow: badRequest,
-    },
     real: {
       req: () => ({
         path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
-        body: { alwaysOn: false },
+        body: {},
       }),
-      allow: ok(200),
+      allow: code("bad_request"),
     },
   },
   "POST /api/v1/artifacts/:id/folder": {
@@ -4373,6 +4368,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/desktop/feed", U, [200]],
   ["POST /api/v1/desktop/connections", U],
   ["POST /api/v1/desktop/enroll-machine", U],
+  ["POST /api/v1/desktop/handoff", org("onboarding.own"), [200]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],

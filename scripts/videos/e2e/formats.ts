@@ -4,144 +4,144 @@ import {
   APP,
   artifactFrame,
 } from "../../../apps/dashboard/e2e/real/fixtures.ts";
-import { pack, publish, read } from "./checklist.ts";
-import { palette, picnic } from "./picnic.ts";
+import * as bakery from "./bakery.ts";
+import { arrived, publish, read, sell, total } from "./board.ts";
+import { views } from "./camera.ts";
 import { call, type Scene, setup } from "./workspace.ts";
 
-async function documentEdit({ agent, page, take }: Scene, editor: Page) {
+async function documentEdit({ agent, page, film }: Scene, editor: Page) {
   const { id } = await call(agent, "publish_artifact", {
-    title: "Picnic brief",
+    title: "Opening day plan",
     format: "doc",
-    content:
-      "# Saturday picnic\n\nSix places at the table. Everyone brings a cup.\n\n## Meet up\n\nSaturday",
+    content: bakery.plan,
   });
   const url = `${APP}/a/${id}`;
-  await setup(editor, "editor");
+  const email = await setup(editor, "editor");
   await expect(
     await page.request.put(APP + R.shares(String(id)), {
       headers: { "X-OA-Request": "1" },
-      data: { email: "editor@example.test", role: "editor" },
+      data: { email, role: "editor" },
     }),
   ).toBeOK();
   await Promise.all([page.goto(url), editor.goto(url)]);
   const doc = page.locator(".ProseMirror");
   const remote = editor.locator(".ProseMirror");
-  await expect(remote).toContainText("Saturday picnic");
-  await take("doc", doc.getByText("Saturday picnic"));
-  await doc.click();
-  await page.keyboard.press("Control+End");
-  await take("edit", doc.getByText("Saturday", { exact: true }), {
-    type: " at noon",
+  await expect(remote).toContainText("Doors open");
+  const line = doc.locator("p").last();
+  await film.shot("doc", "split", async (s) => {
+    await s.show(page, { zoom: 1.05 });
+    s.hold(0.6);
+    await s.look({ on: doc.getByText("Before we open"), zoom: 1.2 }, 140);
   });
-  await expect(remote).toContainText("Saturday at noon");
-  const line = doc.getByText(
-    "Saturday at noon on the west lawn in River Park.",
-  );
-  await take("coedit", doc, {
-    update: async () => {
-      await remote.click();
-      await editor.keyboard.press("Control+End");
-      await editor.keyboard.insertText(" on the west lawn in River Park.");
-      await expect(line).toBeVisible();
-    },
+  await film.shot("coedit", "split", async (s) => {
+    await doc.click();
+    await page.keyboard.press("Control+End");
+    await s.show(page, { on: line, zoom: 1.35 });
+    s.hold(0.5);
+    await s.type(" Erin takes the orders", 4);
+    s.hold(0.4);
+    await expect(remote).toContainText("Erin takes the orders");
+    await remote.click();
+    await editor.keyboard.press("Control+End");
+    // Every letter typed by the other person arrives over the live Doc.
+    let text = "Sam runs the oven. Erin takes the orders";
+    for (const word of " and hands out the first warm buns.".split(/(?= )/)) {
+      await editor.keyboard.insertText(word);
+      text += word;
+      await s.change(() => expect(line).toContainText(text));
+      s.hold(0.3);
+    }
   });
-  await page.reload();
-  await take("saved", line, "hold");
+  await film.shot("saved", "split", async (s) => {
+    await page.reload();
+    await expect(line).toContainText("first warm buns.");
+    await s.show(page, { on: line, zoom: 1.2 });
+    s.hold(0.7);
+    await s.ring(line);
+  });
 }
 
-async function slides({ agent, page, take }: Scene) {
-  const slides = [
-    {
-      id: "cover",
-      title: "Saturday picnic",
-      text: "River Park · West lawn",
-      alt: [],
-    },
-    {
-      id: "menu",
-      title: "Lunch for six",
-      text: "Sandwiches from the café · Fresh fruit · Lemonade",
-      alt: [],
-    },
-  ];
-  const entry = `<!doctype html><meta charset="utf-8"><style>${palette}
-    .os-page {padding: 20vh 10vw; height:60vh; background:radial-gradient(circle at 88% 98%,#45815f 20%,transparent 20.1%),radial-gradient(circle at 70% 103%,#9fbf7f 26%,transparent 26.1%),radial-gradient(circle at 80% 64%,#ffc169 8%,transparent 8.1%)}
-    h1 {font-size:8vw}p {font-size:2.5vw}small {font-size:1.6vw}
-  </style><div class="os-stage"><div class="os-frame" id="os-frame" data-osd-canvas>
-  ${slides.map(({ id, title, text }, i) => `<div class="os-page" data-idx="${i}" ${i ? "hidden" : ""}><main data-slide-id="${id}"><small>Field notes / 0${i + 1}</small><h1>${title}</h1><p>${text}</p></main></div>`).join("")}
-  </div></div><span id="os-cur" hidden>1</span><script>
-    window.addEventListener("keydown", ({key}) => {
-      if (key !== "ArrowRight" && key !== "ArrowLeft") return;
-      const index = Number(key === "ArrowRight");
-      document.querySelectorAll(".os-page").forEach((el, i) => el.hidden = i !== index);
-      document.querySelector("#os-cur").textContent = String(index + 1);
-    });
-  </script>`;
-  const notes = "Remind everyone to bring a cup.";
+async function slides({ agent, page, film }: Scene) {
   const { id } = await call(agent, "publish_artifact", {
-    title: "Picnic plan",
+    title: "Spring menu",
     format: "slides",
     entry: "index.html",
-    files: {
-      "index.html": entry,
-      "slides.json": JSON.stringify({ schemaVersion: 1, assets: [], slides }),
-    },
-    presenterNotes: { cover: notes },
+    files: bakery.deck.files,
+    presenterNotes: { cover: bakery.deck.notes },
   });
   await page.goto(`${APP}/a/${id}`);
   const present = page.getByRole("button", { name: "Present", exact: true });
-  await expect(artifactFrame(page).getByText("Saturday picnic")).toBeVisible();
-  await take("deck", present);
+  await expect(
+    artifactFrame(page).getByText("Our first spring menu"),
+  ).toBeVisible();
+  await expect(page.getByText("Loading…")).toHaveCount(0);
+  await film.shot("deck", "split", async (s) => {
+    await s.show(page);
+    s.hold(1.5);
+    await s.point(present);
+  });
   await present.click();
-  const open = page.getByRole("button", { name: "Presenter view" });
-  await take("present", open);
   const [presenter] = await Promise.all([
     page.context().waitForEvent("page"),
-    open.click(),
+    page.getByRole("button", { name: "Presenter view" }).click(),
   ]);
-  await expect(
-    presenter
-      .frameLocator('iframe[title="Next slide preview"]')
-      .getByText("Lunch for six"),
-  ).toBeVisible();
-  await expect(
-    presenter
-      .frameLocator('iframe[title="Current slide preview"]')
-      .getByText("Saturday picnic"),
-  ).toBeVisible();
-  await take("presenter", presenter.getByText(notes));
-  await presenter.getByRole("button", { name: "Next", exact: true }).click();
-  await take("next", artifactFrame(page).getByText("Lunch for six"), "hold");
+  await presenter.setViewportSize(views.split);
+  for (const [title, text] of [
+    ["Next slide preview", "Start with the buns"],
+    ["Current slide preview", "Our first spring menu"],
+  ])
+    await expect(
+      presenter.frameLocator(`iframe[title="${title}"]`).getByText(text),
+    ).toBeVisible();
+  const advance = presenter.getByRole("button", { name: "Next", exact: true });
+  await film.shot("presenter", "split", async (s) => {
+    const notes = presenter.getByText(bakery.deck.notes);
+    await s.show(presenter);
+    s.hold(1.4);
+    await s.ring(notes);
+    s.hold(2.2);
+    await s.ring(null);
+    await s.point(advance);
+  });
+  await advance.click();
+  const second = artifactFrame(page).getByText("Start with the buns");
+  await film.shot("next", "wide", async (s) => {
+    await page.setViewportSize(views.wide);
+    await expect(second).toBeVisible();
+    await page.mouse.move(0, 0);
+    await s.show(page);
+  });
   await presenter.close();
+  await page.setViewportSize(views.split);
 }
 
 export async function formats(scene: Scene, editor: Page) {
-  const { page, take, agent } = scene;
+  const { page, film, agent } = scene;
+  film.card("intro");
+  await page.setViewportSize(views.split);
   await documentEdit(scene, editor);
   await slides(scene);
   const id = await publish(scene);
   await read(page, id);
-  await take("dashboard", artifactFrame(page).locator("output"));
-  await pack(scene);
-  const other = await page.context().newPage();
-  await read(other, id);
-  const frame = artifactFrame(other);
-  await take("reopen", frame.getByText("1 of 2 packed"));
-  await take("upgrade", frame.locator("output"), {
-    update: async () => {
+  await film.shot("page", "split", async (s) => {
+    await s.show(page, { on: total(page), zoom: 1.45 });
+    s.hold(0.8);
+    await s.look({ zoom: 1 }, 170);
+  });
+  await sell(scene, id);
+  await film.shot("keep", "split", async (s) => {
+    await s.show(page, { zoom: 1 });
+    s.hold(1.8);
+    await s.change(async () => {
       await call(agent, "publish_artifact", {
         id,
         format: "html",
-        content: picnic({ title: "Park picnic" }),
+        content: bakery.orders({ trays: true }),
       });
-      await expect(
-        other.getByRole("status").filter({ hasText: "Updated to version 2" }),
-      ).toBeVisible();
-      await expect(other.locator("iframe.oa-vframe")).toHaveCount(1);
-      await expect(
-        frame.getByRole("checkbox", { name: "Pack Blanket" }),
-      ).toBeChecked();
-      await expect(frame.getByText("Park picnic")).toBeVisible();
-    },
+      await arrived(page, "trays");
+      await expect(total(page)).toHaveText("140");
+    });
+    s.hold(1.4);
+    await s.ring(artifactFrame(page).locator(".stat.main"));
   });
 }

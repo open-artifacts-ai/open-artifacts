@@ -1,7 +1,7 @@
 // #4189: Playwright regression tests proving direct navigation to /f/:folderId
 // never flashes "Page not found" while /api/v1/me is still in-flight, and flag-gated
-// routes (/memory) still fail closed to "Page not found" once /api/v1/me resolves false.
-import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
+// routes (/memory/review) still fail closed to "Page not found" once /api/v1/me resolves false.
+import { CONTEXT_BOOTSTRAP_FLAG, DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { expect, type Page, test } from "@playwright/test";
 import { getResponse } from "msw";
@@ -34,10 +34,13 @@ async function installNotFoundObserver(page: Page) {
   });
 }
 
-async function mockApiWithDeferredMe(page: Page, memoryEnabled: boolean) {
+async function mockApiWithDeferredMe(page: Page, contextBootstrap: boolean) {
   const handlers = createHandlers({
     seedFolders: true,
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "memory.enabled": memoryEnabled },
+    flags: {
+      ...DEFAULT_RUNTIME_FLAGS,
+      [CONTEXT_BOOTSTRAP_FLAG]: contextBootstrap,
+    },
   });
   let markMeRequested!: () => void;
   const meRequested = new Promise<void>((resolve) => {
@@ -122,14 +125,14 @@ test("/f/:folderId never flashes Page not found while /api/v1/me is pending", as
   ).toBe(false);
 });
 
-test("/memory fails closed to Page not found once /api/v1/me resolves with memory.enabled: false", async ({
+test("/memory/review fails closed to Page not found once /api/v1/me resolves with onboarding.context_bootstrap: false", async ({
   page,
 }) => {
   await installNotFoundObserver(page);
   const { meRequested, releaseMe, folderRequests } =
     await mockApiWithDeferredMe(page, false);
 
-  await page.goto("/memory?mock=off", {
+  await page.goto("/memory/review?mock=off", {
     waitUntil: "domcontentloaded",
   });
   await meRequested;
@@ -149,7 +152,7 @@ test("/memory fails closed to Page not found once /api/v1/me resolves with memor
   await expect(
     page.getByRole("heading", {
       level: 1,
-      name: "Teach your agents how you like to work",
+      name: /Review memory/i,
     }),
   ).toHaveCount(0);
 });

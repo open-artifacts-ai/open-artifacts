@@ -738,13 +738,13 @@ describe("MCP auth: OAuth", () => {
     expect(page.body).toContain(
       "<small>Delete artifacts and share them, including with anyone with the link.</small>",
     );
-    expect(page.body).not.toContain("Search and read your private Memory");
+    expect(page.body).toContain("Search and read your private Memory");
     expect(page.body).not.toContain("{{desktop_memory}}");
     expect(page.body).not.toContain("\u2014");
   });
 
   it.each([false, true])(
-    "standard /mcp OAuth consent discloses private Memory search/read when memory.enabled is on and omits it when off (hosted=%s)",
+    "standard /mcp OAuth consent discloses private Memory search/read (hosted=%s)",
     async (hosted) => {
       const base = hosted
         ? { HOSTED: "1", OAUTH_STORE: "d1", OAUTH_KV: undefined }
@@ -756,17 +756,16 @@ describe("MCP auth: OAuth", () => {
             .run();
         });
       }
-      const memOnEnv = E({ ...base, FLAG_OVERRIDES: "memory.enabled=1" });
-      const memOffEnv = E({ ...base, FLAG_OVERRIDES: "memory.enabled=0" });
+      const testEnv = E(base);
       const m = await login(
         `oauth-mem-disc-${hosted ? "h" : "s"}-${tag}@x.com`,
       );
-      const clientId = await register("Memory Recall Agent", memOnEnv);
+      const clientId = await register("Memory Recall Agent", testEnv);
 
       const onPage = await consentPage(
         authorizeUrl(clientId, (await pkce()).challenge),
         m.cookie,
-        memOnEnv,
+        testEnv,
       );
       expect(onPage.r.status).toBe(200);
       expect(onPage.body).toContain(
@@ -779,18 +778,6 @@ describe("MCP auth: OAuth", () => {
       expect(onPage.body).not.toContain("{{desktop_memory}}");
       expect(onPage.body).not.toContain("\u2014");
       expect(onPage.body.match(/<li>/g)).toHaveLength(4);
-
-      const offPage = await consentPage(
-        authorizeUrl(clientId, (await pkce()).challenge),
-        m.cookie,
-        memOffEnv,
-      );
-      expect(offPage.r.status).toBe(200);
-      expect(offPage.body).not.toContain("Search and read your private Memory");
-      expect(offPage.body).not.toContain("Read and change your private Memory");
-      expect(offPage.body).not.toContain("{{desktop_memory}}");
-      expect(offPage.body).not.toContain("\u2014");
-      expect(offPage.body.match(/<li>/g)).toHaveLength(3);
     },
   );
 
@@ -1098,11 +1085,8 @@ describe("MCP auth: fix round 1", () => {
     expect(clientNameOf("​‏", "fallback-id")).toBe("fallback-id");
   });
 
-  it("the authorization server is cached per install and memory-flag state, and each endpoint has its own resource server", () => {
+  it("the authorization server is cached per install, and each endpoint has its own resource server", () => {
     expect(authServer(env)).toBe(authServer(env));
-    expect(authServer(env, false)).toBe(authServer(env));
-    expect(authServer(env, true)).toBe(authServer(env, true));
-    expect(authServer(env, false)).not.toBe(authServer(env, true));
     expect(authServer(env)).not.toBe(
       authServer(E({ APP_HOST: "other.localhost" }) as typeof env),
     );

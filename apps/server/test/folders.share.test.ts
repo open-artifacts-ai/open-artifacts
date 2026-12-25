@@ -538,38 +538,25 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     expect(ownerAttempt.status).toBe(403);
     expect((await errOf(ownerAttempt)).code).toBe("sealed_folder");
 
-    // When memory.enabled is OFF (default in ON), share reads hide sealed folders with 404.
-    const listOff = await api(
+    // Owner share reads get 403 sealed_folder on sealed Memory folders.
+    const listAttempt = await api(
       app,
       R.folderShares(sealed.id),
       ownerCookie,
       {},
       ON,
     );
-    expect(listOff.status).toBe(404);
-    const inheritedOff = await api(
+    expect(listAttempt.status).toBe(403);
+    expect((await errOf(listAttempt)).code).toBe("sealed_folder");
+    const inheritedAttempt = await api(
       app,
       `${R.folderShares(sealed.id)}?inherited=1`,
       ownerCookie,
       {},
       ON,
     );
-    expect(inheritedOff.status).toBe(404);
-
-    // When memory.enabled is ON, owner share reads get 403 sealed_folder.
-    const ON_MEMORY = {
-      ...ON,
-      FLAG_OVERRIDES: "folders.enabled=true,memory.enabled=true",
-    } as Env;
-    const listAttempt = await api(
-      app,
-      R.folderShares(sealed.id),
-      ownerCookie,
-      {},
-      ON_MEMORY,
-    );
-    expect(listAttempt.status).toBe(403);
-    expect((await errOf(listAttempt)).code).toBe("sealed_folder");
+    expect(inheritedAttempt.status).toBe(403);
+    expect((await errOf(inheritedAttempt)).code).toBe("sealed_folder");
 
     const outsiderAttempt = await api(
       app,

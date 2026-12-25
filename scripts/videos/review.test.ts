@@ -33,7 +33,9 @@ it("publishes all six scripts and offers playback only for matching cuts", () =>
     const scripts = review();
     expect(manifest()).toEqual({});
     for (const id of filmIds) expect(scripts).toContain(`<section id="${id}"`);
-    expect(scripts.match(/<li data-end=/g)).toHaveLength(80);
+    expect(scripts.match(/<li data-end=/g)).toHaveLength(
+      filmIds.reduce((n, id) => n + films[id].shots.length, 0),
+    );
     expect(scripts).not.toContain("<video");
     expect(scripts).toMatch(/:root\s*\{[^}]*--bg:[^}]*--ink:/);
     expect(scripts).toMatch(

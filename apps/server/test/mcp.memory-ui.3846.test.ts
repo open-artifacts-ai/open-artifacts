@@ -129,23 +129,7 @@ describe("Shared Memory UI server (#3846): consent template and helper", () => {
 });
 
 describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
-  it("fails closed with invalid_target when memory.enabled=false", async () => {
-    const m = await login(`m3846-off-${tag}@x.com`);
-    const clientId = await register("Claude Code", E());
-    const { challenge } = await pkce();
-    const url = authorizeUrl(clientId, challenge).replace(
-      encodeURIComponent(MCP_URL),
-      encodeURIComponent(MEMORY_URL),
-    );
-    const page = await consentPage(url, m.cookie, E());
-    expect(page.r.status).toBe(302);
-    const loc = new URL(page.r.headers.get("location") ?? "");
-    expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
-    expect(loc.searchParams.get("error")).toBe("invalid_target");
-    expect(page.body).not.toContain("wants to read and change");
-  });
-
-  it("renders empty and populated live 'What it reaches' counts, escapes client name, and completes full OAuth flow when memory.enabled=true", async () => {
+  it("renders empty and populated live 'What it reaches' counts, escapes client name, and completes full OAuth flow", async () => {
     const m = await login(`m3846-on-${tag}@x.com`);
     const member = await getUser(env, m.userId);
     expect(member).toBeTruthy();
@@ -288,7 +272,7 @@ describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
     expect((await callRpc(MCP_URL)).status).toBe(401);
   });
 
-  it("denying memory consent redirects with access_denied; flipping memory.enabled off before POST fails closed", async () => {
+  it("denying memory consent redirects with access_denied", async () => {
     const m = await login(`m3846-deny-${tag}@x.com`);
     const clientId = await register("Deny Agent", memEnv());
     const url = authorizeUrl(clientId, (await pkce()).challenge).replace(
@@ -339,58 +323,17 @@ describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
     expect(
       new URL(denied.headers.get("location") ?? "").searchParams.get("error"),
     ).toBe("access_denied");
-
-    // Start consent with flag ON, then submit approve after flag flips OFF -> fails closed
-    const p2 = await consentPage(url, m.cookie, memEnv());
-    expect(p2.r.status).toBe(200);
-    const approveForm = new URLSearchParams({
-      csrf: p2.csrf,
-      request: p2.request,
-      decision: "approve",
-    }).toString();
-    const closed = await callWorker(
-      new Request(`${APP}/oauth/authorize`, {
-        method: "POST",
-        headers: {
-          cookie: [m.cookie, ...p2.cookies].join("; "),
-          "content-type": "application/x-www-form-urlencoded",
-          "content-length": String(approveForm.length),
-        },
-        body: approveForm,
-      }),
-      E(),
-    );
-    expect(closed.status).toBe(302);
-    expect(
-      new URL(closed.headers.get("location") ?? "").searchParams.get("error"),
-    ).toBe("invalid_target");
   });
 });
 
 describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder memory metadata", () => {
-  it("OAuth clients list filters out /memory/mcp grants when memory.enabled=false and refuses githubReads on memory grants", async () => {
+  it("OAuth clients list returns resource for /mcp and /memory/mcp grants and refuses githubReads on memory grants", async () => {
     const email = `m3846-grants-${tag}@x.com`;
     const main = await oauthToken(email, "Claude Main");
     const mem = await memoryToken(email, "Claude Memory", main.member);
     const mainGrantId = main.accessToken.split(":")[1];
     const memGrantId = mem.accessToken.split(":")[1];
 
-    // Flag OFF: /memory/mcp grant is filtered out completely (never shown as a workspace connection)
-    const offRes = await app.fetch(
-      new Request(`http://app.localhost${R.oauthClients}`, {
-        headers: { cookie: main.member.cookie },
-      }),
-      E(),
-    );
-    expect(offRes.status).toBe(200);
-    const offList = (await offRes.json()) as OAuthClient[];
-    expect(offList.find((c) => c.grantId === mainGrantId)).toBeDefined();
-    expect(offList.find((c) => c.grantId === memGrantId)).toBeUndefined();
-    for (const c of offList) {
-      expect(c.resource).toBeUndefined();
-    }
-
-    // Flag ON: both grants returned and resource distinguishes /mcp vs /memory/mcp
     const onRes = await app.fetch(
       new Request(`http://app.localhost${R.oauthClients}`, {
         headers: { cookie: main.member.cookie },
@@ -417,7 +360,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     expect(patchRes.status).toBe(400);
   });
 
-  it("GET /api/v1/folders/:id attaches live memory metadata on sealed Memory folders only when memory.enabled=true", async () => {
+  it("GET /api/v1/folders/:id attaches live memory metadata on sealed Memory folders and refuses share reads with 403 sealed_folder", async () => {
     const m = await login(`m3846-folder-${tag}@x.com`);
     const member = await getUser(env, m.userId);
     expect(member).toBeTruthy();
@@ -459,66 +402,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     const root = top.items.find((f) => f.kind === "sealed");
     expect(root).toBeTruthy();
 
-    // memory.enabled=false -> sealed memory folders are omitted from GET /api/v1/folders
-    // AND direct GET /api/v1/folders/:id + /children return 404 even for interactive sessions
-    const offTopRes = await app.fetch(
-      new Request(`http://app.localhost${R.folders}`, {
-        headers: { cookie: m.cookie },
-      }),
-      foldersOnlyEnv(),
-    );
-    expect(offTopRes.status).toBe(200);
-    const offTop = (await offTopRes.json()) as {
-      items: { id: string; name: string; kind: string }[];
-    };
-    expect(offTop.items.find((f) => f.kind === "sealed")).toBeUndefined();
-
-    const offDetailRes = await app.fetch(
-      new Request(`http://app.localhost${R.folder(root?.id ?? "")}`, {
-        headers: { cookie: m.cookie },
-      }),
-      foldersOnlyEnv(),
-    );
-    expect(offDetailRes.status).toBe(404);
-
-    const offChildrenRes = await app.fetch(
-      new Request(`http://app.localhost${R.folderChildren(root?.id ?? "")}`, {
-        headers: { cookie: m.cookie },
-      }),
-      foldersOnlyEnv(),
-    );
-    expect(offChildrenRes.status).toBe(404);
-
-    // Direct and inherited folder-share reads ALSO return 404 (not 403 sealed_folder) when memory.enabled=false
-    const offDirectSharesRes = await app.fetch(
-      new Request(`http://app.localhost${R.folderShares(root?.id ?? "")}`, {
-        headers: { cookie: m.cookie },
-      }),
-      foldersOnlyEnv(),
-    );
-    expect(offDirectSharesRes.status).toBe(404);
-    expect(
-      ((await offDirectSharesRes.json()) as { error?: { code?: string } }).error
-        ?.code,
-    ).toBe("not_found");
-
-    const offInheritedSharesRes = await app.fetch(
-      new Request(
-        `http://app.localhost${R.folderShares(root?.id ?? "")}?inherited=1`,
-        { headers: { cookie: m.cookie } },
-      ),
-      foldersOnlyEnv(),
-    );
-    expect(offInheritedSharesRes.status).toBe(404);
-    expect(
-      (
-        (await offInheritedSharesRes.json()) as {
-          error?: { code?: string };
-        }
-      ).error?.code,
-    ).toBe("not_found");
-
-    // memory.enabled=true -> direct & inherited share reads refuse sealed folder with 403 sealed_folder
+    // Direct & inherited share reads refuse sealed folder with 403 sealed_folder
     const onDirectSharesRes = await app.fetch(
       new Request(`http://app.localhost${R.folderShares(root?.id ?? "")}`, {
         headers: { cookie: m.cookie },
@@ -578,32 +462,6 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     expect(projStats.itemCount).toBe(1);
     expect(projStats.bytes).toBeGreaterThan(0);
 
-    // Project subfolder detail and share reads return 404 when memory.enabled=false
-    const offProjRes = await app.fetch(
-      new Request(`http://app.localhost${R.folder(projFolderId)}`, {
-        headers: { cookie: m.cookie },
-      }),
-      foldersOnlyEnv(),
-    );
-    expect(offProjRes.status).toBe(404);
-
-    const offProjSharesRes = await app.fetch(
-      new Request(`http://app.localhost${R.folderShares(projFolderId)}`, {
-        headers: { cookie: m.cookie },
-      }),
-      foldersOnlyEnv(),
-    );
-    expect(offProjSharesRes.status).toBe(404);
-
-    const offProjInheritedRes = await app.fetch(
-      new Request(
-        `http://app.localhost${R.folderShares(projFolderId)}?inherited=1`,
-        { headers: { cookie: m.cookie } },
-      ),
-      foldersOnlyEnv(),
-    );
-    expect(offProjInheritedRes.status).toBe(404);
-
     const projRes = await app.fetch(
       new Request(`http://app.localhost${R.folder(projFolderId)}`, {
         headers: { cookie: m.cookie },
@@ -619,7 +477,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     expect(projDetail.memory?.itemCount).toBe(1);
   });
 
-  it("GET /api/v1/folders/:id/shares?inherited=1 with a malformed cursor returns 404 (not 400) on a hidden sealed memory folder when memory.enabled=false", async () => {
+  it("GET /api/v1/folders/:id/shares?inherited=1 with a malformed cursor returns 403 sealed_folder on a sealed memory folder", async () => {
     const m = await login(`m3846-inhcur-${tag}@x.com`);
     const member = await getUser(env, m.userId);
     expect(member).toBeTruthy();
@@ -630,7 +488,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
       {
         title: "Cursor ordering",
         summary: "Auth before cursor parse",
-        body: "Malformed cursor must not leak hidden sealed folders.",
+        body: "Malformed cursor must not leak sealed folders.",
         confirmNew: true,
       },
       null,
@@ -649,18 +507,18 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     const root = top.items.find((f) => f.kind === "sealed");
     expect(root).toBeTruthy();
 
-    const offMalformedRes = await app.fetch(
+    const sealedMalformedRes = await app.fetch(
       new Request(
         `http://app.localhost${R.folderShares(root?.id ?? "")}?inherited=1&cursor=not-valid-base64!!!`,
         { headers: { cookie: m.cookie } },
       ),
       foldersOnlyEnv(),
     );
-    expect(offMalformedRes.status).toBe(404);
+    expect(sealedMalformedRes.status).toBe(403);
     expect(
-      ((await offMalformedRes.json()) as { error?: { code?: string } }).error
+      ((await sealedMalformedRes.json()) as { error?: { code?: string } }).error
         ?.code,
-    ).toBe("not_found");
+    ).toBe("sealed_folder");
 
     // Control: on an accessible normal folder, malformed cursor still returns 400 bad_request
     const createNormalRes = await api(

@@ -252,7 +252,7 @@ describe("mobile text-field zoom guard (#3438, #3448)", () => {
     {
       name: "Settings /connections",
       path: "/settings/connections",
-      ready: () => screen.findByLabelText("MCP server URL"),
+      ready: () => screen.findByLabelText("Main MCP URL"),
     },
   ])(
     "covers every focusable text field rendered on $name",

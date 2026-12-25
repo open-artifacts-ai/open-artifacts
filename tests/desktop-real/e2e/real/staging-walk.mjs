@@ -22,8 +22,8 @@
 //
 // Before running: `pnpm --filter "@oa/desktop..." run build` and
 // `pnpm --filter @oa/desktop run ensure:electron`. The install needs the
-// flags the walk's surfaces sit behind: desktop.app, memory.enabled,
-// artifacts.inline_edit, and Docs, Slides and Design.
+// flags the walk's surfaces sit behind: desktop.app,
+// and Docs, Slides and Design.
 //
 // The app runs with a throwaway profile and home folder, the mock keychain and
 // no bus; it never reads the real profile. What it publishes on the install

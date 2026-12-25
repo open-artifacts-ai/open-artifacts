@@ -61,7 +61,7 @@ function serveFolders(
 describe("#4374: Folder tree polish", () => {
   it("sealed Memory folder is filtered out of the folder tree", async () => {
     const proj = normalFolder("FldProj001", "Design Specs");
-    serveFolders([proj, sealedFolder()], { "memory.enabled": true });
+    serveFolders([proj, sealedFolder()], {});
     mount("/");
     await waitFor(() => {
       expect(
@@ -192,8 +192,8 @@ describe("#4374: Folder tree polish", () => {
 // ─── #4384: Memory in Primary Nav ─────────────────────────────────────────
 
 describe("#4384: Memory in Primary Nav", () => {
-  it("memory.enabled=true: shows Memory link in primary nav with purple Sparkles icon", async () => {
-    setFlags({ "memory.enabled": true });
+  it("shows Memory link in primary nav with purple Sparkles icon", async () => {
+    setFlags({});
     mount("/");
     const link = await screen.findByRole("link", { name: "Memory" });
     expect(link).toBeInTheDocument();
@@ -202,15 +202,8 @@ describe("#4384: Memory in Primary Nav", () => {
     expect(icon).not.toBeNull();
   });
 
-  it("memory.enabled=false: Memory link is hidden (fail closed)", async () => {
-    setFlags({ "memory.enabled": false });
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    expect(screen.queryByRole("link", { name: "Memory" })).toBeNull();
-  });
-
   it("Memory nav has standard neutral active pill when on /memory (no purple background)", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     server.use(
       http.get("*/api/v1/folders", () =>
         HttpResponse.json({ items: [], nextCursor: null }),
@@ -222,17 +215,11 @@ describe("#4384: Memory in Primary Nav", () => {
   });
 });
 
-// ─── #4384: /memory route gating ──────────────────────────────────────────
+// ─── #4384: /memory route ─────────────────────────────────────────────────
 
 describe("#4384: /memory route", () => {
-  it("memory.enabled=false: /memory returns Not Found", async () => {
-    setFlags({ "memory.enabled": false });
-    mount("/memory");
-    await screen.findByText(/not found/i);
-  });
-
-  it("memory.enabled=true + sealed folder exists: renders FolderView for Memory", async () => {
-    setFlags({ "memory.enabled": true });
+  it("sealed folder exists: renders FolderView for Memory", async () => {
+    setFlags({});
     const sealed = sealedFolder();
     server.use(
       http.get("*/api/v1/folders", () =>
@@ -277,7 +264,7 @@ describe("#4384: /memory route", () => {
 
   it("Desktop keeps the original starter, URL and Connections deep link", async () => {
     vi.stubGlobal("oaDesktop", { isDesktop: true });
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     server.use(
       http.get("*/api/v1/folders", () =>
         HttpResponse.json({ items: [], nextCursor: null }),

@@ -35,7 +35,6 @@ describe("runtime flag registry (#3947)", () => {
       "inbox.slide_over_tray",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
-      "memory.enabled",
       "memory.semantic_recall",
       "analytics.mcp_tracking",
       "desktop.app",
@@ -70,6 +69,7 @@ describe("runtime flag registry (#3947)", () => {
       "ai.byok",
       "mcp.instance_config",
       "onboarding.context_bootstrap",
+      "onboarding.desktop_first",
       "search.semantic_library",
       "capture.email",
       "capture.url",
@@ -198,13 +198,6 @@ describe("runtime flag registry (#3947)", () => {
     });
   });
 
-  it("RuntimeFlagsSchema defaults memory.enabled to false when omitted (deploy skew)", () => {
-    const { "memory.enabled": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
-      DEFAULT_RUNTIME_FLAGS,
-    );
-  });
   it("RuntimeFlagsSchema defaults slides.manual_edit to false when omitted (deploy skew)", () => {
     const { "slides.manual_edit": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
@@ -287,10 +280,10 @@ describe("parseFlagOverrides", () => {
 
   it("drops unknown keys but keeps the known ones, and trims", () => {
     expect(
-      parseFlagOverrides(" design.enabled = true , junk , memory.enabled "),
+      parseFlagOverrides(" design.enabled = true , junk , artifacts.streams "),
     ).toEqual({
       "design.enabled": true,
-      "memory.enabled": true,
+      "artifacts.streams": true,
     });
   });
 
@@ -333,7 +326,6 @@ describe("Early Access catalog (#4308)", () => {
       "artifacts.streams",
       "artifacts.slug_urls",
       "artifacts.esigning",
-      "memory.enabled",
     ]);
   });
 

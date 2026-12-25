@@ -1,10 +1,20 @@
 import { defineConfig } from "@playwright/test";
-import { scale, viewport } from "./timeline.ts";
+import { captureScale } from "./timeline.ts";
 
+// The fixture waits for wrangler's plain "Ready" line. A color terminal splits it.
+process.env.FORCE_COLOR = "0";
 // Only the disposable dashboard e2e Worker reads these values.
 process.env.OA_E2E_PORT ??= "8953";
-process.env.OA_E2E_FLAG_OVERRIDES =
-  "memory.enabled=true,artifacts.esigning=true";
+process.env.OA_E2E_HOSTED = "1";
+process.env.OA_E2E_FEATURES = "bus";
+process.env.OA_E2E_FLAG_OVERRIDES = [
+  "artifacts.esigning",
+  "desktop.app",
+  "onboarding.context_bootstrap",
+  "agents.consolidated_view",
+]
+  .map((flag) => `${flag}=true`)
+  .join(",");
 
 export default defineConfig({
   testDir: "./e2e",
@@ -16,8 +26,8 @@ export default defineConfig({
   use: {
     browserName: "chromium",
     actionTimeout: 20_000,
-    viewport,
-    deviceScaleFactor: scale,
+    viewport: { width: 1000, height: 803 },
+    deviceScaleFactor: captureScale,
     reducedMotion: "reduce",
     locale: "en-US",
     timezoneId: "UTC",

@@ -1,11 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { MCP_PATH, MemorySearchScopeSchema, PAT_SCOPES } from "@oa/shared";
 import { offlineFlags } from "../../flags/index.js";
-import { ApiError } from "../../http/errors.js";
 import { memoryRead, memorySearch } from "../../services/memory.js";
 import { spacesOn } from "../../services/spaces.js";
 import { emitMemoryRecallTelemetry } from "../analytics.js";
-import { isMemoryEnabled } from "../oauth-api.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
 
@@ -14,9 +12,8 @@ const [, READ_PAGES] = PAT_SCOPES;
 
 /**
  * #1218: Workspace L2 memory tools (`memory_search`, `memory_read`) on main `/mcp`.
- * Gated fail-closed on Quonfig `memory.enabled` (`allowStale: false`). Unlike
- * `/memory/mcp` (which strictly isolates to the private Memory folder), main
- * `/mcp` callers have approved workspace access so `allowWorkspace: true`
+ * Unlike `/memory/mcp` (which strictly isolates to the private Memory folder),
+ * main `/mcp` callers have approved workspace access so `allowWorkspace: true`
  * permits L2 retrieval across readable decisions, threads, and artifact versions
  * in addition to the caller's own sealed memory notes.
  */
@@ -32,12 +29,6 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
     toolConfig("memory_search", sp),
     (input, extra) =>
       guard(async () => {
-        if (!(await isMemoryEnabled(t.env, t.exec, t.user))) {
-          throw new ApiError(
-            "not_found",
-            "Shared memory is not enabled on this instance.",
-          );
-        }
         const started = Date.now();
         const requestedScopes = input.scopes ?? DEFAULT_WORKSPACE_SCOPES;
         try {
@@ -89,12 +80,6 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("memory_read", toolConfig("memory_read", sp), (input) =>
     guard(async () => {
-      if (!(await isMemoryEnabled(t.env, t.exec, t.user))) {
-        throw new ApiError(
-          "not_found",
-          "Shared memory is not enabled on this instance.",
-        );
-      }
       const res = await memoryRead(t.env, t.caller, input, t.exec, {
         agent: t.agentNow(),
         credential: t.credential,

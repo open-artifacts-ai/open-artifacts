@@ -19,7 +19,7 @@ import { api, errOf, login } from "./helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
-const FLAGS = "memory.enabled=true,folders.enabled=true";
+const FLAGS = "";
 const envFor = (hosted: boolean, flags: string) =>
   ({
     ...(env as object),
@@ -90,9 +90,8 @@ describe.each([false, true])("flag and access (hosted=%s)", (hosted) => {
   const on = envFor(hosted, `${FLAGS},onboarding.context_bootstrap=true`);
 
   it.each([
-    ["the bootstrap flag", `${FLAGS},onboarding.context_bootstrap=false`],
-    ["no override (the default)", FLAGS],
-    ["memory", "memory.enabled=false,onboarding.context_bootstrap=true"],
+    ["the bootstrap flag", "onboarding.context_bootstrap=false"],
+    ["no override (the default)", ""],
   ])("answers 404 on every route with %s off", async (_, flags) => {
     const { cookie } = await person();
     const off = envFor(hosted, flags);

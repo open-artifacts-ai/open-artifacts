@@ -23,6 +23,7 @@ export const RATE_PREFIX = {
   desktopConsent: "desktop:consent:u:",
   desktopToken: "desktop:token:ip:",
   desktopEnroll: "desktop:enroll:u:",
+  desktopHandoff: "desktop:handoff:u:",
   subscribe: "sub:ip:",
   events: "ev:ip:",
   doc: "doc:ip:",
@@ -142,6 +143,7 @@ function rateLimitDefinitions() {
     desktopConsent: bucket("user", ["GET /auth/desktop/authorize"]),
     desktopToken: bucket("ip", ["POST /auth/desktop/token"]),
     desktopEnroll: bucket("user", ["POST /api/v1/desktop/enroll-machine"]),
+    desktopHandoff: bucket("user", ["POST /api/v1/desktop/handoff"]),
     subscribe: bucket(
       "ip",
       [`GET ${artifact}/data-subscribe`],

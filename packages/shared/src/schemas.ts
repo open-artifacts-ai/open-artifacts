@@ -1091,7 +1091,7 @@ export const FolderDetailSchema = FolderSchema.extend({
   breadcrumb: z.array(FolderSummarySchema),
   /** Explicit action permissions computed from server authority rules. */
   can: FolderCanSchema.optional(),
-  /** #3846: present on sealed Memory folders when memory.enabled is on. */
+  /** #3846: present on sealed Memory folders. */
   memory: FolderMemoryMetaSchema.optional(),
 });
 export type FolderDetail = z.infer<typeof FolderDetailSchema>;
@@ -2065,7 +2065,7 @@ export const OAuthClientSchema = z.object({
   versionsPublished: z.number().int().nonnegative().optional(),
   /** Whether shared GitHub repo reads are enabled on this grant (#2619; default off). */
   githubReads: z.boolean().optional(),
-  /** #3846: MCP endpoint resource this grant is bound to ("/mcp" or "/memory/mcp"); present when memory.enabled is on. */
+  /** #3846: MCP endpoint resource this grant is bound to ("/mcp" or "/memory/mcp"). */
   resource: z.string().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
@@ -2278,6 +2278,10 @@ export const OnboardingSchema = z.object({
   listensAsked: z.boolean().optional(),
   /** #2632: who added the caller (their name; null when none or unreadable); null when nobody did. */
   invitedBy: z.object({ name: z.string().nullable() }).nullable().optional(),
+  /** #5851 (present only when `onboarding.desktop_first` is on): true when the caller has ever connected Open Artifacts Desktop. */
+  desktopConnected: z.boolean().optional(),
+  /** #5851 (present only when `onboarding.desktop_first` is on): true when the caller permanently dismissed the returning-user Desktop line. */
+  desktopNudgeDismissed: z.boolean().optional(),
 });
 export type Onboarding = z.infer<typeof OnboardingSchema>;
 
@@ -2299,8 +2303,20 @@ export const OnboardingPatchSchema = z.strictObject({
   completed: z.literal(true).optional(),
   /** #2287: the first open of the Welcome happened; a no-op for anyone but its user. */
   welcomeOpened: z.literal(true).optional(),
+  /** #5851: permanently dismiss the returning-user Desktop line (gated behind `onboarding.desktop_first`). */
+  desktopNudgeDismissed: z.literal(true).optional(),
 });
 export type OnboardingPatch = z.infer<typeof OnboardingPatchSchema>;
+
+/** POST R.desktopHandoff (#5851): short-lived single-use code to open Desktop already signed in. */
+export const DesktopHandoffResponseSchema = z.object({
+  code: z.string().min(32).max(128),
+  origin: z.string().url(),
+  expiresAt: z.string(),
+});
+export type DesktopHandoffResponse = z.infer<
+  typeof DesktopHandoffResponseSchema
+>;
 
 export const SettingsPatchSchema = SettingsSchema.partial().strict();
 export type SettingsPatch = z.infer<typeof SettingsPatchSchema>;

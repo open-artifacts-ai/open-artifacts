@@ -1506,7 +1506,6 @@ export function AskBlock({
   const takeBack = useTakeBackAsk(artifactId);
   const readOnly = useMePassiveQuery().data?.auth?.readOnly;
   const connectorsOn = useFlag("ai.connectors");
-  const memoryEnabled = useFlag("memory.enabled");
   const instanceConfigOn = useFlag(MCP_INSTANCE_CONFIG_FLAG);
   // #2864: regular comment-thread asks stay plain when mcp.instance_config is off.
   // When mcp.instance_config is on, SystemAsks with confirm === "passkey" execute
@@ -1578,8 +1577,7 @@ export function AskBlock({
   const memoryLive = useLiveAlwaysOnBudget(
     artifactId,
     Boolean(
-      memoryEnabled &&
-        ask?.memoryProposal &&
+      ask?.memoryProposal &&
         isAlwaysOnMemoryAsk(ask) &&
         !ask.closed &&
         !ask.withdrawn &&
@@ -1680,7 +1678,7 @@ export function AskBlock({
         <RetiredSignoffRows ask={ask} />
       </section>
     );
-  if (memoryEnabled && isAlwaysOnMemoryAsk(ask) && ask.memoryProposal) {
+  if (isAlwaysOnMemoryAsk(ask) && ask.memoryProposal) {
     const proposal = ask.memoryProposal;
     const optIds = resolveAlwaysOnProposalOptionIds(ask);
     const unavailableChoices = ALWAYS_ON_CHOICES.filter(

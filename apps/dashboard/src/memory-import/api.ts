@@ -150,7 +150,7 @@ export const MEMORY_PACKET_MAX_SIGNALS = MEMORY_PROPOSAL_LIMITS.packetSignals;
 
 export function canReadMemoryProposals(me: Me | null | undefined): boolean {
   if (!me || isEmbed()) return false;
-  if (!me.flags["memory.enabled"] || !me.flags[CONTEXT_BOOTSTRAP_FLAG]) {
+  if (!me.flags[CONTEXT_BOOTSTRAP_FLAG]) {
     return false;
   }
   if (me.canConnect === false) return false;

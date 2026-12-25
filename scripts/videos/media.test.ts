@@ -20,14 +20,14 @@ const sample: Film = {
   destinations: [],
   poster: "desktop",
   shots: [
-    ["desktop", 1, "Move", "Desktop."],
-    ["phone", 1, "Hold", "Phone."],
+    { key: "desktop", seconds: 1, direction: "Move", voice: "Desktop." },
+    { key: "phone", seconds: 1, direction: "Hold", voice: "Phone." },
   ],
 };
 
 it.skipIf(!available)(
-  "retains motion, holds and the phone cut at exact 60 Hz timestamps",
-  () => {
+  "keeps each picture for exactly one 60 Hz slot, across the splice",
+  async () => {
     const cwd = mkdtempSync(join(tmpdir(), "oa-video-"));
     const file = (name: string) => join(cwd, name);
     try {
@@ -52,11 +52,21 @@ it.skipIf(!available)(
         );
       png("0-0000.png", "red", "1920x1080");
       png("0-0001.png", "blue", "1920x1080");
-      png("1-0000.png", "white", "586x1266");
+      png("1-0000.png", "white", "1920x1080");
+      png("small.png", "white", "586x1266");
       copyFileSync(file("0-0000.png"), file("poster.png"));
-      encodeShot(cwd, 0, 60, "light");
-      encodeShot(cwd, 1, 60, "dark");
-      assemble(cwd, sample);
+      const still = (name: string, count: number) =>
+        Array<Buffer>(count).fill(readFileSync(file(name)));
+      await encodeShot(cwd, 0, [
+        ...still("0-0000.png", 1),
+        ...still("0-0001.png", 59),
+      ]);
+      await encodeShot(cwd, 1, still("1-0000.png", 60));
+      assemble(cwd, sample, file("out"));
+      for (const name of ["video.mp4", "captions.en.vtt", "poster.png"])
+        expect(readFileSync(file(`out/${name}`))).toEqual(
+          readFileSync(file(name)),
+        );
       const { stream, shots } = JSON.parse(
         readFileSync(file("timeline.json"), "utf8"),
       );
@@ -123,16 +133,25 @@ it.skipIf(!available)(
       expect(rgb(1, 4)[2]).toBeGreaterThan(240);
       expect(rgb(59, 4)[2]).toBeGreaterThan(240);
       expect(Math.min(...rgb(60, 4))).toBeGreaterThan(240);
-      expect(Math.max(...rgb(119, 0))).toBeLessThan(40);
+      expect(Math.min(...rgb(119, 0))).toBeGreaterThan(240);
 
       expect(() =>
-        assemble(cwd, {
-          ...sample,
-          shots: [sample.shots[0], ["long", 2, "Hold", "Longer."]],
-        }),
+        assemble(
+          cwd,
+          {
+            ...sample,
+            shots: [sample.shots[0], { ...sample.shots[1], seconds: 2 }],
+          },
+          file("out"),
+        ),
       ).toThrow(/Expected 180 frames/);
-      copyFileSync(file("1-0000.png"), file("poster.png"));
-      expect(() => assemble(cwd, sample)).toThrow(/full-size poster/);
+      copyFileSync(file("small.png"), file("poster.png"));
+      expect(() => assemble(cwd, sample, file("out"))).toThrow(
+        /full-size poster/,
+      );
+      await expect(
+        encodeShot(cwd, 2, [Buffer.from("not a picture")]),
+      ).rejects.toThrow(/Shot 2 did not encode/);
     } finally {
       rmSync(cwd, { force: true, recursive: true });
     }

@@ -379,7 +379,7 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
 
 describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a reload", () => {
   it("reads the live Memory root budget, refetches it after A commits 'always', and B crosses the cap while A stays decided", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     let liveChars = 80_000;
     let rootFetches = 0;
     const answered: string[] = [];
@@ -499,7 +499,7 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
   });
 
   it("#4446: a project proposal measures against its project's budget, not the stale Global snapshot", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     // The card was made while Global held 90,000 (its snapshot); the project holds 20,000.
     const thread = proposalThread(ART_A, 90_000, 15_000);
     const comment = thread.comments[0] as (typeof thread.comments)[number];
@@ -551,7 +551,7 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
   });
 
   it("an edit of the memory page (a new version) refetches the live budget", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     let liveChars = 10_000;
     let version = 1;
     let rootFetches = 0;
@@ -588,7 +588,7 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
   });
 
   it("stays off (no folder or artifact reads) when disabled, so decided or closed cards keep their snapshot", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     let reads = 0;
     server.use(
       http.get(`*${R.folder(ROOT_ID)}`, () => {
@@ -615,7 +615,7 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
 
 describe("Memory folder header has no Share button; regular folders keep Share", () => {
   it("a regular folder still offers Share… in its folder menu", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     mount("/f/FldDesignSpecs02");
     await screen.findByRole("heading", { level: 1, name: "Design Specs" });
     fireEvent.pointerDown(screen.getByRole("button", { name: "Folder menu" }), {
@@ -628,7 +628,7 @@ describe("Memory folder header has no Share button; regular folders keep Share",
   });
 
   it("the sealed Memory folder (global and project) draws no Share control at all", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const project: FolderDetail = {
       ...memoryRoot(memoryMeta(0, { scope: "project", subfolders: undefined })),
       id: PROJ_ID,

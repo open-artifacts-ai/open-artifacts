@@ -16,13 +16,11 @@ import type { Env } from "../env.js";
 import { signingInviteDecision } from "../esigning/confirm.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
-import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
   bulkMoveSchema,
   cancelFolderMoveConfirm,
   commitBulkFolderMove,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
-  MEMORY_ALWAYS_ON_REJECT_PREFIX,
   type MemoryAlwaysOnProposalRow,
 } from "../page-reads/index.js";
 import {
@@ -201,16 +199,6 @@ const pageEffects = {
     schema: memorySchema,
     cardRef,
     alternateCancel: (row) => MEMORY_ALWAYS_ON_DISCARD_PREFIX + row.id,
-    check: async (env, c, pick) => {
-      if (
-        !pick.startsWith(MEMORY_ALWAYS_ON_REJECT_PREFIX) &&
-        !(await isMemoryEnabled(env, c.ctx, c.user))
-      )
-        throw new ApiError(
-          "not_found",
-          "Shared memory is not enabled on this instance.",
-        );
-    },
     // A discard is not complete until its guarded trash/revert batch
     // has finalized. A concurrent identical answer can then finish the DO write.
     recover: async (env, c, e, pick) => {

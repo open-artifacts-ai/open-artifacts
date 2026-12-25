@@ -109,17 +109,7 @@ describe("GET /llms.txt", () => {
         },
       },
     );
-    // labs.early_access is retired (always on), so memory.enabled (beta) reads
-    // workspace Early Access prefs from D1 unless settled by override/Quonfig.
-    expect(
-      (
-        await get(
-          `${APP}/llms.txt`,
-          {},
-          E({ DB, FLAG_OVERRIDES: "memory.enabled=false" }),
-        )
-      ).status,
-    ).toBe(200);
+    expect((await get(`${APP}/llms.txt`, {}, E({ DB }))).status).toBe(200);
     expect(touched).toBe(0);
   });
 
@@ -171,6 +161,7 @@ describe("GET /llms.txt", () => {
       CHAT_APPS_TITLE,
       CODING_AGENTS_TITLE,
       "Connect",
+      "Private Memory",
       "Restart",
       "Verify",
       "Troubleshoot",
@@ -206,6 +197,7 @@ describe("GET /llms.txt", () => {
       CODING_AGENTS_TITLE,
       "Setup steps",
       "Connect",
+      "Private Memory",
       "Restart",
       "Troubleshoot",
     ]);

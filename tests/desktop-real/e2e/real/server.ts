@@ -40,8 +40,6 @@ const FLAGS = [
   "desktop.app=true",
   "app.command_palette=true",
   "desktop.local_sync=true",
-  "memory.enabled=true",
-  "artifacts.inline_edit=true",
 ];
 
 /** The child env: never the dashboard's mock build. */
@@ -51,7 +49,7 @@ function devEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function walkConfig(memory: boolean): Record<string, unknown> {
+function walkConfig(): Record<string, unknown> {
   process.env.OA_E2E_FLAG_OVERRIDES = [
     process.env.OA_E2E_FLAG_OVERRIDES ?? "",
     ...FLAGS,
@@ -59,11 +57,6 @@ function walkConfig(memory: boolean): Record<string, unknown> {
     .filter(Boolean)
     .join(",");
   const cfg = devConfig() as { vars: Record<string, string> };
-  if (!memory)
-    cfg.vars.FLAG_OVERRIDES = cfg.vars.FLAG_OVERRIDES.replaceAll(
-      "memory.enabled=true",
-      "memory.enabled=false",
-    );
   cfg.vars = {
     ...cfg.vars,
     // Docs: a paid plan and the creation switch (services/docs-available.ts).
@@ -94,7 +87,6 @@ export function removeServerDir(dir: string) {
 /** Builds, migrates and starts the server; resolves to its teardown once /healthz answers. */
 export async function startRealServer(
   port = PORT,
-  { memory = true } = {},
 ): Promise<() => Promise<void>> {
   if (await portBusy(port)) throw inUse(port);
   if (port === PORT && !process.env.OA_E2E_SKIP_BUILD) {
@@ -183,7 +175,7 @@ export async function startRealServer(
   try {
     writeFileSync(
       config,
-      JSON.stringify(walkConfig(memory), null, 2).replaceAll(
+      JSON.stringify(walkConfig(), null, 2).replaceAll(
         `localhost:${PORT}`,
         `localhost:${port}`,
       ),

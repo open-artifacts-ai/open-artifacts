@@ -35,7 +35,7 @@ import { FakeAuthenticator } from "./passkey-helper.js";
 
 const app = createApp();
 const flags =
-  "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,memory.enabled=true,asks.system=true";
+  "agents.hosted_ai=true,ai.tool_search=true,ai.guarded_authoring=true,asks.system=true";
 async function fixture(hosted = false) {
   const e = {
     ...env,
