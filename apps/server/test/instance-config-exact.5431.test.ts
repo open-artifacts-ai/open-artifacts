@@ -2,6 +2,7 @@
 // passkey signs that one proposal, and nothing applies once it is out of date.
 import { env } from "cloudflare:workers";
 import {
+  type AnchorInput,
   type ConnectorSummary,
   HOSTED_AI_DEFAULT_MODEL,
   type InstanceConfigDiff,
@@ -847,6 +848,125 @@ describe("Assistant turns", () => {
       },
       null,
     );
+
+  it.each([false, true])(
+    "holds personal changes for quoted anchor content, not coordinates (discovery=%s)",
+    async (discovery) => {
+      const { user } = await person("member");
+      const caller = mintRequestCaller(callerOf(user));
+      const flags = `${FLAGS},ai.tool_search=${discovery},comments.freehand_drawings=true`;
+      const ask = async (id: string, anchor: AnchorInput, name: string) => {
+        const change = rename(name);
+        const { e, steps } = scripted(
+          [
+            discovery
+              ? {
+                  name: "call_tool",
+                  arguments: {
+                    source: "oa",
+                    name: change.name,
+                    args: change.arguments,
+                  },
+                }
+              : change,
+          ],
+          flags,
+        );
+        await runHostedAiAsk({
+          env: e,
+          user,
+          caller,
+          proof: await authorizePage(e, caller, id, "comments.write"),
+          input: { prompt: "Update my name", anchor },
+          interactive: true,
+          meter,
+        });
+        return {
+          context: JSON.stringify(steps[0].messages),
+          response: steps.at(-1)?.messages.at(-1)?.content,
+        };
+      };
+      const name = async () =>
+        (await getProfile(env as Env, user.id)).displayName;
+      const pdf = await publish(
+        env as Env,
+        user,
+        {
+          title: "Diagram",
+          format: "pdf",
+          content: "%PDF-1.4\n% diagram\n",
+          visibility: "private",
+        },
+        null,
+      );
+      const drawing: AnchorInput = {
+        kind: "drawing",
+        page: 1,
+        strokes: [
+          {
+            points: [
+              [0, 0],
+              [1, 1],
+            ],
+            color: "red",
+            width: "thin",
+          },
+        ],
+      };
+      await ask(pdf.id, { kind: "pin", page: 1, x: 0.5, y: 0.3 }, "Pin");
+      expect(await name()).toBe("Pin");
+      await ask(pdf.id, drawing, "Coordinates");
+      expect(await name()).toBe("Coordinates");
+      const result = await ask(
+        pdf.id,
+        { ...drawing, quote: "Chart heading" },
+        "Quoted",
+      );
+      expect(result.context).toContain("Chart heading");
+      expect(result.response).toContain("confirmation_required");
+      expect(await name()).toBe("Coordinates");
+
+      const deck = await publish(
+        env as Env,
+        user,
+        {
+          title: "Presentation",
+          format: "slides",
+          entry: "deck.html",
+          files: {
+            "deck.html":
+              "<!doctype html><html><body><section>Title</section></body></html>",
+            "slides.json": JSON.stringify({
+              schemaVersion: 1,
+              assets: [],
+              slides: [{ id: "cover", title: "Title", text: "", alt: [] }],
+            }),
+          },
+          visibility: "private",
+        },
+        null,
+      );
+      const edit = await ask(
+        deck.id,
+        {
+          kind: "note",
+          suggestionId: "s",
+          slideId: "cover",
+          elementId: "heading",
+          slideEdit: {
+            op: "text",
+            label: "Heading",
+            before: "Title",
+            after: "Updated heading",
+          },
+        },
+        "Tracked",
+      );
+      expect(edit.context).toContain("Updated heading");
+      expect(edit.response).toContain("confirmation_required");
+      expect(await name()).toBe("Coordinates");
+    },
+  );
 
   it("holds a personal change on a page someone else could have titled", async () => {
     const me = await person("member");
