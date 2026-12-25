@@ -26,6 +26,7 @@ import {
   systemTool,
   winProcessInfo,
 } from "@oa/bus-ipc";
+import { ProcStartUnknownError } from "@oa/bus-ipc/process-start";
 import { procStartOf } from "./session.ts";
 import {
   AGY_META_CONVERSATION,
@@ -188,6 +189,57 @@ export type AgyConversation = {
   /** #3386: true when `name` came from a person's `/rename`, never an auto summary. */
   nameChosen?: true;
 };
+
+/**
+ * #3520: a second live agy process opened a conversation another one holds
+ * (agy's Remote Control can do this, google-antigravity/antigravity-cli#1792).
+ */
+export type AgySplitBrain = {
+  caller: number;
+  owner: number;
+  conversationId: string;
+};
+
+/**
+ * The split brain `caller` is in for one of `ids`, else undefined. The owner
+ * is the process the daemon's `antigravity-agents.json` binds the conversation
+ * to, for as long as it runs with the start time recorded there.
+ */
+export async function agySplitBrain(
+  busHome: string,
+  caller: number,
+  ids: unknown[],
+  procStart: (pid: number) => string | null | Promise<string | null>,
+): Promise<AgySplitBrain | undefined> {
+  const doc = readOwnJson(
+    join(busHome, "antigravity-agents.json"),
+    4_194_304,
+  ) as { agents?: unknown } | undefined;
+  if (!Array.isArray(doc?.agents)) return undefined;
+  for (const id of new Set(ids)) {
+    for (const raw of doc.agents) {
+      const row = (raw ?? {}) as Record<string, unknown>;
+      if (row.ref !== id || typeof id !== "string") continue;
+      const { pid } = row;
+      if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0)
+        continue;
+      if (pid === caller) continue;
+      let gone = false;
+      try {
+        gone = (await procStart(pid)) !== row.procStart;
+      } catch (e) {
+        // As in the daemon: a start time `ps` could not give is not "gone".
+        if (!(e instanceof ProcStartUnknownError)) throw e;
+      }
+      if (!gone) return { caller, owner: pid, conversationId: id };
+    }
+  }
+  return undefined;
+}
+
+/** What the copy is told. Fixed text of ours, two pids and a checked id. */
+export const agySplitBrainText = (s: AgySplitBrain, tool?: string) =>
+  `Split-brain protection: agy process ${s.caller} (this one) opened conversation ${s.conversationId}, which agy process ${s.owner} already holds and is still running. ${tool === undefined ? "Writes from this process are blocked." : `${tool} was not run.`} Do not retry or work around it: stop, and tell your user to close one of the two agy processes. Once ${s.owner} exits, this one takes over on its next turn.`;
 
 /** `<bus home>/antigravity/<agy pid>.json`: written by the hook, read by the MCP server. */
 export const agyStateDir = (busHome: string) => join(busHome, "antigravity");
@@ -838,7 +890,7 @@ export function antigravityServer(deps: AntigravityDeps): Server {
   );
   registerBusTools(
     server,
-    async (meta) => {
+    async (meta, name) => {
       const env = (deps.env ?? (() => process.env))();
       const t3 = detectT3CodeThread(env);
 
@@ -863,6 +915,13 @@ export function antigravityServer(deps: AntigravityDeps): Server {
         // A named conversation of the wrong type or shape is never guessed at.
         if (named !== undefined && !isAgyConversationId(named))
           return AGY_UNATTRIBUTED;
+        const split = await agySplitBrain(
+          deps.busHome(),
+          agy,
+          [named, meta?.[AGY_META_ROOT_CONVERSATION]],
+          deps.procStart,
+        );
+        if (split) return agySplitBrainText(split, name);
         // Named: that conversation's own record. Not named: the one current
         // record there is; none is not joined, several can't be told apart
         // (the shown-last one may be a subagent's), so fail closed.

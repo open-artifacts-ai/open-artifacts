@@ -5605,6 +5605,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             prev.pid = pid;
           }
         }
+        // #3520: the copy of a split-brain agy conversation takes it over at
+        // its first hello after the owner is gone, without waiting for a sweep.
+        if (
+          prev?.live &&
+          prev.kind === "antigravity" &&
+          hello.kind === "antigravity" &&
+          prev.pid !== pid &&
+          prev.procStart !== undefined &&
+          (!agRunning(prev.pid) ||
+            (agStart(prev.pid) ?? prev.procStart) !== prev.procStart)
+        ) {
+          // Mail held for the old process's watcher ends as at its close.
+          agyT.closed(prev.ref);
+          agyMissedLock.delete(prev.ref);
+          prev.pid = pid;
+          prev.procStart = hello.attest.proc_start;
+          closeAgyStarting(prev);
+        }
         if (prev?.live) {
           if (
             prev.kind !== hello.kind ||
