@@ -3031,10 +3031,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "comments.reaction_cards": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "dashboard.auto_reload": {
       "defaultEnabled": false,
       "tier": "internal"

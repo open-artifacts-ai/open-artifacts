@@ -24,7 +24,6 @@ describe("runtime flag registry (#3947)", () => {
       "slides.manual_edit",
       "slides.live_present",
       "comments.permalinks",
-      "comments.reaction_cards",
       "comments.freehand_drawings",
       "agents.consolidated_view",
       "auth.readonly_tokens",
@@ -141,6 +140,7 @@ describe("runtime flag registry (#3947)", () => {
   it("isRuntimeFlagKey accepts only runtime flag keys", () => {
     expect(isRuntimeFlagKey("design.enabled")).toBe(true);
     expect(isRuntimeFlagKey("folders.enabled")).toBe(false);
+    expect(isRuntimeFlagKey("comments.reaction_cards")).toBe(false);
     expect(isRuntimeFlagKey("inbox.search_v2")).toBe(false);
     expect(isRuntimeFlagKey("usage_off")).toBe(false);
     expect(isRuntimeFlagKey("")).toBe(false);
