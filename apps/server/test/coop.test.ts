@@ -50,6 +50,7 @@ describe("Cross-Origin-Opener-Policy", () => {
       "/auth/login/github",
       "/auth/login/google",
       "/auth/login/microsoft",
+      "/auth/reviewer",
       "/oauth/authorize",
       "/sign-in",
     ]);
@@ -59,6 +60,7 @@ describe("Cross-Origin-Opener-Policy", () => {
       ["/auth/login?next=%2F", "GET"],
       ["/auth/callback?code=x&state=y", "GET"],
       ["/auth/dev-login", "GET"],
+      ["/auth/reviewer", "GET"],
     ] as const) {
       const r = await appCall(p, { method });
       expect(

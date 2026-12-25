@@ -467,6 +467,19 @@ export interface Env {
   GITHUB_APP_PRIVATE_KEY_NEXT?: string;
   /** Optional edge rate limiter for shared GitHub reads (#2619 Step 2). */
   RL_GITHUB_READ?: RateLimit;
+  /**
+   * Dedicated connector-directory reviewer sandbox email (#5661 Deliverable 3).
+   * Strictly opt-in on an isolated review workspace only; must be paired with
+   * REVIEWER_LOGIN_PASSWORD_HASH and must never equal OWNER_EMAIL. Unset on
+   * ordinary installs (routes return 404).
+   */
+  REVIEWER_LOGIN_EMAIL?: string;
+  /**
+   * PBKDF2-SHA256 password hash (`pbkdf2_sha256$100000$<salt>$<key>`) for the
+   * single pre-provisioned directory reviewer account (#5661 Deliverable 3).
+   * Never logged, returned, or stored in plaintext. Unset on ordinary installs.
+   */
+  REVIEWER_LOGIN_PASSWORD_HASH?: string;
 }
 
 // Present only on the private env of a workspace-prefixed Durable Object.

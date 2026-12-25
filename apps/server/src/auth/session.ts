@@ -41,6 +41,7 @@ const PROVIDERS: readonly SessionProvider[] = [
   "code",
   "dev",
   "test",
+  "reviewer",
 ];
 
 export async function signSession(
