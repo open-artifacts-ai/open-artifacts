@@ -18,6 +18,7 @@ it.each([
   ["release-please", "cloud-pin-bump", "release-app"],
   ["release-please", "deploy-demo", "staging"],
   ["release-cadence", "cadence", "release-app"],
+  ["desktop-release", "publish-release", "release-app"],
   ["demo-publish", "publish", "staging"],
   ["demo-reset", "reset", "staging"],
   ["deploy-staging", "deploy", "staging"],

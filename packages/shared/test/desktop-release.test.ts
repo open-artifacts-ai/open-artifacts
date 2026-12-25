@@ -1,21 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  compareDesktopTags,
   desktopRelease,
   desktopSigningMarker,
+  desktopTagAttempt,
+  desktopTagVersion,
+  isDesktopReleaseTag,
+  nextDesktopReleaseTag,
   parseDesktopRelease,
   parseDesktopSigning,
 } from "../src/desktop-release.js";
 import { REPO_URL } from "../src/meta.js";
 
 const releases = `${REPO_URL}/releases`;
-const asset = (suffix: string, version = "1.2.3") => {
+const DEFAULT_TAG = "v1.2.3-desktop";
+const asset = (suffix: string, version = "1.2.3", tag = DEFAULT_TAG) => {
   const name = `Open-Artifacts-${version}-${suffix}`;
   return {
     name,
     state: "uploaded",
     size: 12345,
     digest: `sha256:${"a".repeat(64)}`,
-    browser_download_url: `${releases}/download/desktop-stable/${name}`,
+    browser_download_url: `${releases}/download/${tag}/${name}`,
   };
 };
 
@@ -26,7 +32,8 @@ const windows = asset("win-x64-setup.exe");
 const baseRelease = {
   draft: false,
   prerelease: false,
-  tag_name: "desktop-stable",
+  tag_name: DEFAULT_TAG,
+  published_at: "2026-12-25T00:00:00Z",
   assets: [arm, intel, windows],
 };
 
@@ -36,6 +43,58 @@ function getEnv(): Record<string, string | undefined> {
       .process?.env ?? {}
   );
 }
+
+describe("immutable v*-desktop tags", () => {
+  it("validates, parses, compares, and increments immutable v*-desktop tags", () => {
+    expect(isDesktopReleaseTag("v0.648.0-desktop")).toBe(true);
+    expect(isDesktopReleaseTag("v0.648.0-desktop.1")).toBe(true);
+    expect(isDesktopReleaseTag("v1.2.3-desktop.12")).toBe(true);
+    for (const bad of [
+      "desktop-stable",
+      "desktop-canary",
+      "v0.648.0",
+      "v0.648.0-rc.1",
+      "v0.648.0-desktop.0",
+      "v0.648.0-desktop.01",
+      "v01.2.3-desktop",
+      "0.648.0-desktop",
+      "",
+      null,
+    ]) {
+      expect(isDesktopReleaseTag(bad), String(bad)).toBe(false);
+    }
+    expect(desktopTagVersion("v1.2.3-desktop")).toBe("1.2.3");
+    expect(desktopTagVersion("v1.2.3-desktop.4")).toBe("1.2.3");
+    expect(desktopTagAttempt("v1.2.3-desktop")).toBe(0);
+    expect(desktopTagAttempt("v1.2.3-desktop.4")).toBe(4);
+    expect(
+      compareDesktopTags("v1.2.3-desktop.2", "v1.2.3-desktop.1"),
+    ).toBeGreaterThan(0);
+    expect(
+      compareDesktopTags("v1.2.3-desktop.1", "v1.2.3-desktop"),
+    ).toBeGreaterThan(0);
+    expect(
+      compareDesktopTags("v1.2.4-desktop", "v1.2.3-desktop.9"),
+    ).toBeGreaterThan(0);
+    expect(nextDesktopReleaseTag("1.2.3", [])).toBe("v1.2.3-desktop");
+    expect(
+      nextDesktopReleaseTag("1.2.3", [
+        "refs/tags/v1.2.3",
+        "refs/tags/v1.2.4-desktop",
+      ]),
+    ).toBe("v1.2.3-desktop");
+    expect(nextDesktopReleaseTag("1.2.3", ["refs/tags/v1.2.3-desktop"])).toBe(
+      "v1.2.3-desktop.1",
+    );
+    expect(
+      nextDesktopReleaseTag("1.2.3", [
+        "refs/tags/v1.2.3-desktop",
+        "refs/tags/v1.2.3-desktop.2",
+        "refs/tags/v1.2.3-desktop.1",
+      ]),
+    ).toBe("v1.2.3-desktop.3");
+  });
+});
 
 describe("desktopRelease", () => {
   it("sends Authorization Bearer header only when an explicit token is passed", async () => {
@@ -48,17 +107,17 @@ describe("desktopRelease", () => {
       // Ambient env tokens must never be sent implicitly from @oa/shared.
       const unauthReq = vi
         .fn<typeof fetch>()
-        .mockResolvedValue(Response.json(baseRelease));
+        .mockResolvedValue(Response.json([baseRelease]));
       await desktopRelease(unauthReq);
       expect(unauthReq.mock.calls[0]?.[1]?.headers).toBeUndefined();
 
       // Explicit token is sent as Bearer authorization.
       const authReq = vi
         .fn<typeof fetch>()
-        .mockResolvedValue(Response.json(baseRelease));
+        .mockResolvedValue(Response.json([baseRelease]));
       await desktopRelease(authReq, { token: "ghs_explicit_token" });
       expect(authReq).toHaveBeenCalledWith(
-        expect.stringContaining("/releases/tags/desktop-stable"),
+        expect.stringContaining("/releases?per_page=100&page=1"),
         expect.objectContaining({
           headers: { Authorization: "Bearer ghs_explicit_token" },
         }),
@@ -67,7 +126,7 @@ describe("desktopRelease", () => {
       // Blank/whitespace token is ignored.
       const blankReq = vi
         .fn<typeof fetch>()
-        .mockResolvedValue(Response.json(baseRelease));
+        .mockResolvedValue(Response.json([baseRelease]));
       await desktopRelease(blankReq, { token: "   " });
       expect(blankReq.mock.calls[0]?.[1]?.headers).toBeUndefined();
     } finally {
@@ -78,11 +137,53 @@ describe("desktopRelease", () => {
     }
   });
 
+  it("paginates past server releases and picks the newest valid v*-desktop release", async () => {
+    const serverReleases = Array.from({ length: 100 }, (_, i) => ({
+      draft: false,
+      prerelease: false,
+      tag_name: `v0.${700 - i}.0`,
+      published_at: "2026-12-25T00:00:00Z",
+      assets: [],
+    }));
+    const oldTag = "v1.2.3-desktop";
+    const newTag = "v1.2.3-desktop.1";
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(serverReleases))
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            ...baseRelease,
+            tag_name: oldTag,
+            assets: [
+              asset("mac-arm64.dmg", "1.2.3", oldTag),
+              asset("mac-x64.dmg", "1.2.3", oldTag),
+            ],
+          },
+          {
+            ...baseRelease,
+            tag_name: newTag,
+            assets: [
+              asset("mac-arm64.dmg", "1.2.3", newTag),
+              asset("mac-x64.dmg", "1.2.3", newTag),
+              asset("win-x64-setup.exe", "1.2.3", newTag),
+            ],
+          },
+        ]),
+      );
+
+    const result = await desktopRelease(request);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(result?.tag).toBe(newTag);
+    expect(result?.version).toBe("1.2.3");
+    expect(result?.notes).toBe(`${releases}/tag/${newTag}`);
+  });
+
   it("falls back to an unauthenticated retry when an authenticated request returns 401", async () => {
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("Bad credentials", { status: 401 }))
-      .mockResolvedValueOnce(Response.json(baseRelease));
+      .mockResolvedValueOnce(Response.json([baseRelease]));
 
     const result = await desktopRelease(request, { token: "ghs_expired" });
 
@@ -104,12 +205,15 @@ describe("desktopRelease", () => {
     const fresh = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
-      .mockResolvedValueOnce(Response.json(baseRelease))
+      .mockResolvedValueOnce(Response.json([baseRelease]))
       .mockResolvedValueOnce(
-        Response.json({
-          ...baseRelease,
-          assets: [asset("mac-arm64.dmg", "2.0.0")],
-        }),
+        Response.json([
+          {
+            ...baseRelease,
+            tag_name: "v2.0.0-desktop",
+            assets: [asset("mac-arm64.dmg", "2.0.0", "v2.0.0-desktop")],
+          },
+        ]),
       );
     expect(await desktopRelease(fresh)).toBeNull();
     expect((await desktopRelease(fresh))?.version).toBe("1.2.3");
@@ -124,6 +228,7 @@ describe("desktopRelease", () => {
     });
     expect(macOnly).not.toBeNull();
     expect(macOnly?.version).toBe("1.2.3");
+    expect(macOnly?.tag).toBe(DEFAULT_TAG);
     expect(macOnly?.downloads.get("mac-arm64")).toEqual({
       url: arm.browser_download_url,
       sha256: arm.digest.slice(7),
@@ -142,7 +247,7 @@ describe("desktopRelease", () => {
     expect(armOnly?.downloads.has("mac-arm64")).toBe(true);
   });
 
-  it("still rejects releases with no verified installers or pre-release installer names", () => {
+  it("still rejects releases with no verified installers, mismatched versions, or pre-release installer names", () => {
     expect(
       parseDesktopRelease({
         ...baseRelease,
@@ -153,6 +258,13 @@ describe("desktopRelease", () => {
       parseDesktopRelease({
         ...baseRelease,
         assets: [arm, intel, asset("win-x64-setup.exe", "1.2.3-rc.1")],
+      }),
+    ).toBeNull();
+    expect(
+      parseDesktopRelease({
+        ...baseRelease,
+        tag_name: "v1.2.4-desktop",
+        assets: [asset("mac-arm64.dmg", "1.2.3", "v1.2.4-desktop")],
       }),
     ).toBeNull();
   });

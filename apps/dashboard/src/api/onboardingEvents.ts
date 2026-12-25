@@ -1,6 +1,8 @@
 import {
   ANALYTICS_ONBOARDING_FLAG,
+  desktopTagVersion,
   installers,
+  isDesktopReleaseTag,
   type OnboardingEvent,
   OnboardingEventSchema,
   type OnboardingStep,
@@ -76,7 +78,7 @@ export function useChecklistEvents(current?: SetupStep) {
   return useOnboardingEvents(current && stages[current]);
 }
 
-const release = `${REPO_URL}/releases/download/desktop-stable/Open-Artifacts-`;
+const releasesDownload = `${REPO_URL}/releases/download/`;
 const site = "https://open-artifacts.com/download";
 
 /** Only signed-in dashboard CTAs. The public download page belongs to the site. */
@@ -86,7 +88,7 @@ export function useDesktopDownloadClick() {
   return ({ target }: MouseEvent) => {
     if (!(target instanceof Element) || window.oaDesktop?.isDesktop) return;
     const link = target.closest<HTMLAnchorElement>(
-      `a[href="${site}"],a[href="${site}/"],a[href^="${release}"]`,
+      `a[href="${site}"],a[href="${site}/"],a[href^="${releasesDownload}"]`,
     );
     if (!link) return;
     if (link.href === site || link.href === `${site}/`) {
@@ -94,10 +96,22 @@ export function useDesktopDownloadClick() {
       track({ event: "onboarding_desktop_download_clicked", os: "other" });
       return;
     }
-    const asset = /^\d+\.\d+\.\d+-(.+)$/.exec(
-      link.href.slice(release.length),
-    )?.[1];
-    const id = installers.find((item) => item.suffix === asset)?.id;
+    const rest = link.href.slice(releasesDownload.length);
+    const slash = rest.indexOf("/");
+    if (slash <= 0 || rest.indexOf("/", slash + 1) !== -1) return;
+    const tag = rest.slice(0, slash);
+    const filename = rest.slice(slash + 1);
+    const match =
+      /^Open-Artifacts-((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(.+)$/.exec(
+        filename,
+      );
+    if (
+      !match ||
+      !isDesktopReleaseTag(tag) ||
+      desktopTagVersion(tag) !== match[1]
+    )
+      return;
+    const id = installers.find((item) => item.suffix === match[2])?.id;
     if (!id) return;
     track({
       event: "onboarding_desktop_download_clicked",

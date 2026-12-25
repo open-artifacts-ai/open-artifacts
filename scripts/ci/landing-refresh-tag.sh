@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prints the newest published stable server release tag (vX.Y.Z), or nothing.
-# The static landing site reads desktop-stable only at build time, so the
-# desktop release workflow re-runs the landing deploy for this tag.
+# The static landing site reads the newest immutable v*-desktop release only at
+# build time, so the desktop release workflow re-runs the landing deploy for
+# this tag.
 #
 #   landing-refresh-tag.sh     list releases with gh (needs GH_TOKEN, GH_REPO)
 #   landing-refresh-tag.sh -   read `gh release list --json ...` output from stdin

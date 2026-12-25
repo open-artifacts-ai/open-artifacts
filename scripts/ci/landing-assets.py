@@ -6,7 +6,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-ASSET = re.compile(r"(?:[\w-]+/)*(?:[\w.-]+\.(?:html|css|js|mjs|md|txt|png|svg|webp|woff2|ico|jpg|gif|mp4)|_headers|_redirects)", re.ASCII)
+ASSET = re.compile(r"(?:(?:[\w-]+/)*(?:[\w.-]+\.(?:html|css|js|mjs|md|txt|png|svg|webp|woff2|ico|jpg|gif|mp4)|_headers|_redirects)|desktop/latest(?:-mac)?\.yml)", re.ASCII)
 
 
 def check(name, size, mode):

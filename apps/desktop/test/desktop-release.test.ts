@@ -73,15 +73,12 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
   it("locks prepare, signing, and publish jobs to main and the production environment", () => {
     expect(permissions).toEqual({ contents: "read" });
     expect(prepare.if).toBe("github.ref == 'refs/heads/main'");
-    for (const job of [
-      prepare,
-      signMac,
-      signWindowsApp,
-      signWindows,
-      publishReleaseJob,
-    ]) {
+    for (const job of [prepare, signMac, signWindowsApp, signWindows]) {
       expect(job.environment).toBe("production");
     }
+    expect(publishReleaseJob.environment).toBe("release-app");
+    expect(publishReleaseJob.if).toContain("github.ref == 'refs/heads/main'");
+    expect(publishReleaseJob.permissions).toEqual({ contents: "read" });
     for (const job of [
       buildMacArm64,
       buildMacX64,
@@ -367,16 +364,33 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
   });
 
   it("declares the achieved signing to the publisher and keeps strict publishing the default", () => {
+    const app = publishReleaseJob.steps.find(
+      (s: { id?: string }) => s.id === "app",
+    );
+    expect(app?.uses).toMatch(
+      /^actions\/create-github-app-token@[0-9a-f]{40}$/,
+    );
+    expect(app?.with).toEqual({
+      "app-id": secret("RELEASE_APP_ID"),
+      "private-key": secret("RELEASE_APP_PRIVATE_KEY"),
+      owner: "${{ github.repository_owner }}",
+      repositories: "${{ github.event.repository.name }}",
+      "permission-contents": "write",
+    });
     const step = publishReleaseJob.steps.find((s: { env?: object }) =>
       JSON.stringify(s.env ?? {}).includes("SOURCE_SHA"),
     );
     expect(step.env).toMatchObject({
+      GH_TOKEN: "${{ steps.app.outputs.token }}",
       MAC_SIGNED: "${{ needs.prepare.outputs.mac }}",
       WIN_SIGNED: "${{ needs.prepare.outputs.win_mode != 'none' }}",
       ALLOW_UNSIGNED: "${{ inputs.allow_unsigned }}",
     });
     expect(step.run).toBe(
       "node apps/desktop/scripts/desktop-release.mjs --publish",
+    );
+    expect(publishReleaseJob.steps.indexOf(app)).toBeLessThan(
+      publishReleaseJob.steps.indexOf(step),
     );
   });
 
@@ -597,6 +611,7 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
     // Minimal recursive-descent evaluator for GitHub Actions job `if` syntax.
     type EvalCtx = {
       cancelled: boolean;
+      github: { ref: string };
       inputs: { publish: boolean };
       needs: Record<
         string,
@@ -707,6 +722,7 @@ describe("Desktop release workflow signing & OIDC boundaries", () => {
       };
       const ctx: EvalCtx = {
         cancelled: opts.cancelled ?? false,
+        github: { ref: "refs/heads/main" },
         inputs: { publish: opts.publish },
         needs: Object.fromEntries(
           Object.entries(results).map(([k, result]) => [
@@ -1132,7 +1148,7 @@ describe("desktop signing", () => {
 const marker = (mac: string, win: string) =>
   `<!-- oa-desktop-signing: mac=${mac} win=${win} -->`;
 
-describe("desktop-stable promotion", () => {
+describe("immutable v*-desktop release publishing", () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0))
@@ -1144,6 +1160,7 @@ describe("desktop-stable promotion", () => {
       mac: "signed",
       win: "signed",
     },
+    tag = "v1.2.3-desktop",
   ) {
     const dir = mkdtempSync(join(tmpdir(), "oa-release-"));
     dirs.push(dir);
@@ -1162,7 +1179,7 @@ describe("desktop-stable promotion", () => {
       return checkInstaller(root, id, "1.2.3");
     });
     const release = {
-      tag_name: "desktop-stable",
+      tag_name: tag,
       draft: false,
       prerelease: false,
       assets: files.map(({ name, digest }) => ({
@@ -1170,10 +1187,10 @@ describe("desktop-stable promotion", () => {
         digest: `sha256:${digest}`,
         size: 10,
         state: "uploaded",
-        browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/${name}`,
+        browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/${tag}/${name}`,
       })),
     };
-    return { dir, files, release };
+    return { dir, files, release, tag };
   }
 
   it("writes the exact release sidecar from the final signed bytes", () => {
@@ -1280,7 +1297,7 @@ describe("desktop-stable promotion", () => {
       ),
     ).toBe(false);
     const parsed = parseDesktopRelease({
-      tag_name: "desktop-stable",
+      tag_name: "v1.2.3-desktop",
       draft: false,
       prerelease: false,
       body: releaseNotes("sha", { mac: "unsigned", win: "unsigned" }),
@@ -1289,10 +1306,11 @@ describe("desktop-stable promotion", () => {
         digest: `sha256:${digest}`,
         size: 10,
         state: "uploaded",
-        browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/${name}`,
+        browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
       })),
     });
     expect(parsed?.version).toBe("1.2.3");
+    expect(parsed?.tag).toBe("v1.2.3-desktop");
     expect(parsed?.signing).toEqual({ mac: "unsigned", win: "unsigned" });
     expect([...(parsed?.downloads.keys() ?? [])]).toEqual([
       "mac-arm64",
@@ -1336,105 +1354,120 @@ describe("desktop-stable promotion", () => {
     expect(existsSync(join(winOnly.dir, "latest.yml"))).toBe(true);
   });
 
-  it("verifies the draft before switching stable and restores the previous release on failure", async () => {
+  it("publishes a brand-new immutable v*-desktop tag without mutating or deleting any tag", async () => {
     const { dir, release } = fixture();
     const files = await releaseFiles(dir, "1.2.3");
     const assets = files.map(({ name, digest }) => ({
       ...release.assets[0],
       name,
       digest: `sha256:${digest}`,
-      browser_download_url:
-        "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/" +
-        name,
+      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/${name}`,
     }));
     const signedBody = marker("signed", "signed");
-    let candidate = "",
-      fail = false,
-      first = false,
-      failRevert = false,
-      lag = true;
+    let createdTag = "";
+    let lag = true;
     const pause = vi.fn(async () => {});
     const run = vi.fn((...args: string[]) => {
-      if (args[1] === "view" && args[2] === "desktop-stable" && first)
-        throw new Error("release not found");
-      if (args[1] === "view" && args[2] === candidate && lag) {
+      if (args[0] === "api" && String(args[2]).includes("matching-refs/tags/"))
+        return "";
+      if (args[1] === "create") {
+        createdTag = args[2];
+        return "https://github.com/open-artifacts-ai/open-artifacts/releases/tag/draft";
+      }
+      if (args[1] === "view" && args[2] === createdTag && lag) {
         lag = false;
         throw new Error("release not found");
       }
-      if (failRevert && args[5] === `tag_name=${candidate}`)
-        throw new Error("retraction failed");
-      if (args[1] === "view")
-        return JSON.stringify({
-          databaseId: args[2] === "desktop-stable" ? 1 : 2,
-        });
-      if (args[1] === "create") candidate = args[2];
-      if (args[1].endsWith("/2"))
+      if (args[1] === "view") return JSON.stringify({ databaseId: 42 });
+      if (args[1] === "repos/{owner}/{repo}/releases/42")
         return JSON.stringify({
           draft: true,
-          tag_name: candidate,
+          tag_name: createdTag,
           assets,
           body: signedBody,
         });
-      if (args[1].endsWith("/desktop-stable") && fail)
-        throw new Error("failed check");
-      return JSON.stringify({ ...release, id: 2, assets, body: signedBody });
+      if (args.includes("PATCH")) return "";
+      if (args[1] === `repos/{owner}/{repo}/releases/tags/${createdTag}`)
+        return JSON.stringify({
+          ...release,
+          id: 42,
+          tag_name: createdTag,
+          assets,
+          body: signedBody,
+        });
+      throw new Error(`Unexpected gh call: ${args.join(" ")}`);
     });
-    await publishRelease(dir, "1.2.3", "sha", run, pause);
+    const publishedTag = await publishRelease(dir, "1.2.3", "sha", run, pause);
+    expect(publishedTag).toBe("v1.2.3-desktop");
     expect(pause).toHaveBeenCalledOnce();
-    expect(run.mock.calls[1]).toEqual(
+    expect(run.mock.calls.find((c) => c[1] === "create")).toEqual(
       expect.arrayContaining([
+        "v1.2.3-desktop",
         "--draft",
         "--target",
         "sha",
         ...files.map((f) => f.path),
       ]),
     );
+    const patches = run.mock.calls.filter((c) => c.includes("PATCH"));
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).toEqual([
+      "api",
+      "--method",
+      "PATCH",
+      "repos/{owner}/{repo}/releases/42",
+      "-F",
+      "draft=false",
+      "-F",
+      "prerelease=false",
+      "-f",
+      "make_latest=false",
+    ]);
+    // Never renames any tag or deletes any release.
     expect(
-      run.mock.calls.filter((c) => c.includes("PATCH")).map((c) => c[5]),
-    ).toEqual(["tag_name=desktop-previous-1", "tag_name=desktop-stable"]);
-    fail = true;
-    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
-      "failed check",
-    );
-    expect(run.mock.calls.at(-1)).toEqual(
-      expect.arrayContaining([
-        "repos/{owner}/{repo}/releases/1",
-        "tag_name=desktop-stable",
-        "make_latest=false",
-      ]),
-    );
-    run.mockClear();
-    first = true;
-    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
-      "failed check",
-    );
-    expect(
-      run.mock.calls.filter((c) => c.includes("PATCH")).map((c) => c[5]),
-    ).toEqual(["tag_name=desktop-stable", `tag_name=${candidate}`]);
-    expect(run.mock.calls.at(-1)).toContain("draft=true");
-    first = false;
-    failRevert = true;
-    await expect(
-      publishRelease(dir, "1.2.3", "sha", run),
-    ).rejects.toMatchObject({
-      errors: [
-        expect.objectContaining({ message: "failed check" }),
-        expect.objectContaining({ message: "retraction failed" }),
-      ],
+      run.mock.calls.some((c) =>
+        c.some((arg) => arg.startsWith("tag_name=") || arg === "delete"),
+      ),
+    ).toBe(false);
+  });
+
+  it("increments to v1.2.3-desktop.N when earlier immutable tags exist", async () => {
+    const tag = "v1.2.3-desktop.2";
+    const { dir, release } = fixture({ mac: "signed", win: "signed" }, tag);
+    const files = await releaseFiles(dir, "1.2.3");
+    const assets = files.map(({ name, digest }) => ({
+      ...release.assets[0],
+      name,
+      digest: `sha256:${digest}`,
+      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/${tag}/${name}`,
+    }));
+    const signedBody = marker("signed", "signed");
+    const run = vi.fn((...args: string[]) => {
+      if (args[0] === "api" && String(args[2]).includes("matching-refs/tags/"))
+        return "refs/tags/v1.2.3-desktop\nrefs/tags/v1.2.3-desktop.1\n";
+      if (args[1] === "create") return "ok";
+      if (args[1] === "view") return JSON.stringify({ databaseId: 99 });
+      if (args[1] === "repos/{owner}/{repo}/releases/99")
+        return JSON.stringify({
+          draft: true,
+          tag_name: tag,
+          assets,
+          body: signedBody,
+        });
+      if (args.includes("PATCH")) return "";
+      if (args[1] === `repos/{owner}/{repo}/releases/tags/${tag}`)
+        return JSON.stringify({
+          ...release,
+          id: 99,
+          tag_name: tag,
+          assets,
+          body: signedBody,
+        });
+      throw new Error(`Unexpected gh call: ${args.join(" ")}`);
     });
-    expect(run.mock.calls.at(-1)).toEqual(
-      expect.arrayContaining([
-        "repos/{owner}/{repo}/releases/1",
-        "tag_name=desktop-stable",
-        "draft=false",
-      ]),
+    expect(await publishRelease(dir, "1.2.3", "sha", run, async () => {})).toBe(
+      tag,
     );
-    run.mockClear();
-    assets.pop();
-    await expect(publishRelease(dir, "1.2.3", "sha", run)).rejects.toThrow(
-      "Incomplete",
-    );
-    expect(run.mock.calls.some((c) => c.includes("PATCH"))).toBe(false);
   });
 
   it("refuses a ZIP-only release, altered digests and incorrect download URLs", () => {
@@ -1457,32 +1490,33 @@ describe("desktop-stable promotion", () => {
     signing?: { mac: "signed" | "unsigned"; win: "signed" | "unsigned" },
   ) {
     const declared = signing ?? { mac: "signed", win: "signed" };
-    const { dir, release } = fixture(declared);
+    const tag = "v1.2.3-desktop";
+    const { dir, release } = fixture(declared, tag);
     const files = await releaseFiles(dir, "1.2.3", declared);
     const assets = files.map(({ name, digest }) => ({
       ...release.assets[0],
       name,
       digest: `sha256:${digest}`,
-      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/${name}`,
+      browser_download_url: `https://github.com/open-artifacts-ai/open-artifacts/releases/download/${tag}/${name}`,
     }));
     const body = marker(declared.mac, declared.win);
-    let candidate = "";
     const run = vi.fn((...args: string[]) => {
-      if (args[1] === "view")
-        return JSON.stringify({
-          databaseId: args[2] === "desktop-stable" ? 1 : 2,
-        });
-      if (args[1] === "create") candidate = args[2];
-      if (args[1].endsWith("/2"))
+      if (args[0] === "api" && String(args[2]).includes("matching-refs/tags/"))
+        return "";
+      if (args[1] === "view") return JSON.stringify({ databaseId: 2 });
+      if (args[1] === "create") return "ok";
+      if (args[1] === "repos/{owner}/{repo}/releases/2")
         return JSON.stringify({
           draft: true,
-          tag_name: candidate,
+          tag_name: tag,
           assets,
           body: bodies.draft ?? body,
         });
+      if (args.includes("PATCH")) return "";
       return JSON.stringify({
         ...release,
         id: 2,
+        tag_name: tag,
         assets,
         body: bodies.live ?? body,
       });
@@ -1491,8 +1525,7 @@ describe("desktop-stable promotion", () => {
       const create = run.mock.calls.find((c) => c[1] === "create") ?? [];
       return create[create.indexOf("--notes") + 1] as string;
     };
-    const patches = () =>
-      run.mock.calls.filter((c) => c.includes("PATCH")).map((c) => c[5]);
+    const patches = () => run.mock.calls.filter((c) => c.includes("PATCH"));
     const publish = () =>
       signing
         ? publishRelease(dir, "1.2.3", "sha", run, async () => {}, signing)
@@ -1510,10 +1543,8 @@ describe("desktop-stable promotion", () => {
         marker("signed", "signed"),
       ].join("\n\n"),
     );
-    expect(patches()).toEqual([
-      "tag_name=desktop-previous-1",
-      "tag_name=desktop-stable",
-    ]);
+    expect(patches()).toHaveLength(1);
+    expect(patches()[0]).toContain("make_latest=false");
   });
 
   it.each([
@@ -1539,43 +1570,32 @@ describe("desktop-stable promotion", () => {
         `Desktop build from sha.\n\n${line}\n\n${marker(signing.mac, signing.win)}`,
       );
       expect(text).not.toMatch(/[\u2013\u2014]/);
-      expect(patches()).toEqual([
-        "tag_name=desktop-previous-1",
-        "tag_name=desktop-stable",
-      ]);
+      expect(patches()).toHaveLength(1);
     },
   );
 
-  it("rolls back when the live release declares a different signing status", async () => {
+  it("fails without mutating tags when the live release declares a different signing status", async () => {
     for (const live of [
       marker("signed", "unsigned"),
       marker("unsigned", "signed"),
       "Desktop build from sha.",
       `${marker("signed", "signed")}\n${marker("signed", "signed")}`,
     ]) {
-      const { publish, patches, run } = await promotion({ live });
+      const { publish, patches } = await promotion({ live });
       await expect(publish()).rejects.toThrow(
         /verified installers|download check/,
       );
-      expect(patches()).toEqual([
-        "tag_name=desktop-previous-1",
-        "tag_name=desktop-stable",
-        expect.stringMatching(/^tag_name=desktop-candidate-/),
-        "tag_name=desktop-stable",
-      ]);
-      expect(run.mock.calls.at(-1)).toContain(
-        "repos/{owner}/{repo}/releases/1",
-      );
+      expect(patches()).toHaveLength(1);
     }
     const { publish, patches } = await promotion(
       { live: marker("signed", "signed") },
       { mac: "signed", win: "unsigned" },
     );
     await expect(publish()).rejects.toThrow(/verified installers/);
-    expect(patches()).toHaveLength(4);
+    expect(patches()).toHaveLength(1);
   });
 
-  it("refuses a draft whose notes lack the declared signing before touching stable", async () => {
+  it("refuses a draft whose notes lack the declared signing before publishing", async () => {
     const { publish, patches } = await promotion({
       draft: "Desktop build from sha.",
     });
@@ -1726,6 +1746,8 @@ describe("landing refresh tag selection", () => {
           rel("v2.0.0", "2026-06-01T00:00:00Z", { isDraft: true }),
           rel("v2.0.1", "2026-06-02T00:00:00Z", { isPrerelease: true }),
           rel("v2.0.2-rc.1", "2026-06-03T00:00:00Z"),
+          rel("v1.0.0-desktop", "2026-07-01T00:00:00Z"),
+          rel("v1.0.0-desktop.1", "2026-07-02T00:00:00Z"),
           rel("desktop-stable", "2026-07-01T00:00:00Z"),
           rel("desktop-candidate-1.2.3-9-1", "2026-07-02T00:00:00Z"),
           rel("desktop-previous-1", "2026-07-03T00:00:00Z"),
@@ -1744,6 +1766,7 @@ describe("landing refresh tag selection", () => {
       expect(pick([])).toEqual({ status: 0, out: "" });
       expect(
         pick([
+          rel("v1.0.0-desktop", "2026-07-01T00:00:00Z"),
           rel("desktop-stable", "2026-07-01T00:00:00Z"),
           rel("v1.0.0", "2026-07-01T00:00:00Z", { isDraft: true }),
         ]),

@@ -1,11 +1,12 @@
 // Preload for `astro build` in browser tests (NODE_OPTIONS=--import <this>).
 // It answers the build's GitHub release lookup with a deterministic
-// desktop-stable release, so signed, unsigned and mixed states can be built
-// without network access. LANDING_TEST_RELEASE is a comma list such as
+// immutable v*-desktop release, so signed, unsigned and mixed states can be
+// built without network access. LANDING_TEST_RELEASE is a comma list such as
 // "mac=unsigned,win=signed". Values: signed, unsigned, legacy (no declaration)
 // or absent (no installer). Unset leaves fetch untouched.
 const spec = process.env.LANDING_TEST_RELEASE;
 const repo = "https://github.com/open-artifacts-ai/open-artifacts";
+const tag = "v1.2.3-desktop";
 const digest = "f".repeat(64);
 
 if (spec) {
@@ -17,7 +18,7 @@ if (spec) {
       state: "uploaded",
       size: 12345,
       digest: `sha256:${digest}`,
-      browser_download_url: `${repo}/releases/download/desktop-stable/${name}`,
+      browser_download_url: `${repo}/releases/download/${tag}/${name}`,
     };
   };
   const assets = [
@@ -35,13 +36,14 @@ if (spec) {
   const release = {
     draft: false,
     prerelease: false,
-    tag_name: "desktop-stable",
+    tag_name: tag,
+    published_at: "2026-12-25T00:00:00Z",
     body,
     assets,
   };
   const real = globalThis.fetch;
   globalThis.fetch = (input, init) =>
-    String(input).includes("/releases/tags/desktop-stable")
-      ? Promise.resolve(Response.json(release))
+    String(input).includes("/releases?per_page=100")
+      ? Promise.resolve(Response.json([release]))
       : real(input, init);
 }

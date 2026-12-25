@@ -9,7 +9,7 @@ on:
         default: main
         required: true
       publish:
-        description: "Publish verified installers to desktop-stable"
+        description: "Publish verified installers to an immutable v*-desktop release"
         type: boolean
         default: false
       require_mac_signing:
@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-stable-${{ inputs.publish && 'publish' || github.run_id }}
+  group: desktop-release-${{ inputs.publish && 'publish' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -819,17 +819,18 @@ jobs:
     needs: [prepare, sign-mac, verify-mac, sign-windows, verify-windows]
     if: >-
       always() && !cancelled() &&
+      github.ref == 'refs/heads/main' &&
       inputs.publish == true &&
       needs.prepare.result == 'success' &&
       needs.sign-mac.result == 'success' &&
       needs.verify-mac.result == 'success' &&
       needs.sign-windows.result == 'success' &&
       needs.verify-windows.result == 'success'
-    environment: production
+    environment: release-app
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -855,11 +856,21 @@ jobs:
         with:
           name: win-x64
           path: apps/desktop/release/win-x64
+      # Mint the release App token only for the tag/release write (bypasses
+      # tag-creation ruleset 25784054 while keeping v* tags strictly immutable).
+      - id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
       # Generate latest-mac.yml, latest.yml and the NSIS .blockmap only
       # from the verified, timestamped bytes, outside signing runners.
-      - name: Verify, publish and check desktop-stable with gh release
+      - name: Verify and publish immutable v*-desktop release with gh release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
           MAC_SIGNED: ${{ needs.prepare.outputs.mac }}
@@ -867,10 +878,11 @@ jobs:
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
         run: node apps/desktop/scripts/desktop-release.mjs --publish
 
-  # The landing site is static and reads desktop-stable at build time. Re-run
-  # the existing landing deploy for the newest stable release so the download
-  # page shows the new installers. No secrets and no environment here: this job
-  # only asks release-please.yml to run, and that workflow verifies the tag.
+  # The landing site is static and reads the newest immutable v*-desktop release
+  # at build time. Re-run the existing landing deploy for the newest stable
+  # server release so the download page and update feed show the new installers.
+  # No secrets and no environment here: this job only asks release-please.yml to
+  # run, and that workflow verifies the tag.
   refresh-landing:
     needs: [publish-release]
     if: >-

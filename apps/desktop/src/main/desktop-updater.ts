@@ -2,11 +2,31 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { REPO_URL } from "@oa/shared";
+import {
+  DESKTOP_UPDATE_FEED_URL,
+  desktopTagVersion,
+  isDesktopReleaseTag,
+  REPO_URL,
+} from "@oa/shared";
 import type { AppUpdater } from "electron-updater";
 
 const run = promisify(execFile);
-const feed = `${REPO_URL}/releases/download/desktop-stable/`;
+const feed = DESKTOP_UPDATE_FEED_URL;
+const releasesDownload = `${REPO_URL}/releases/download/`;
+
+function isAllowedUpdateAssetUrl(url: string, version: string): boolean {
+  if (!url.startsWith(releasesDownload)) return false;
+  const rest = url.slice(releasesDownload.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0 || rest.indexOf("/", slash + 1) !== -1) return false;
+  const tag = rest.slice(0, slash);
+  const filename = rest.slice(slash + 1);
+  if (!isDesktopReleaseTag(tag) || desktopTagVersion(tag) !== version)
+    return false;
+  return ["mac-arm64.zip", "mac-x64.zip", "win-x64-setup.exe"].some(
+    (suffix) => filename === `Open-Artifacts-${version}-${suffix}`,
+  );
+}
 type Updater = Pick<
   AppUpdater,
   | "on"
@@ -184,9 +204,9 @@ export function desktopUpdater(
         !files.length ||
         files.some(
           (f) =>
-            !["mac-arm64.zip", "mac-x64.zip", "win-x64-setup.exe"].some(
-              (s) => f.url === `Open-Artifacts-${version}-${s}`,
-            ) || !/^[A-Za-z0-9+/]{86}==$/.test(f.sha512),
+            typeof f?.url !== "string" ||
+            !isAllowedUpdateAssetUrl(f.url, version) ||
+            !/^[A-Za-z0-9+/]{86}==$/.test(f.sha512),
         )
       )
         throw new Error("Invalid stable update");

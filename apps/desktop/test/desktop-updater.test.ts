@@ -8,7 +8,7 @@ import {
 
 function fixture(mac = false) {
   const file = {
-    url: "Open-Artifacts-1.2.3-mac-arm64.zip",
+    url: "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
     sha512: Buffer.alloc(64).toString("base64"),
   };
   const native = Object.assign(new EventEmitter(), {
@@ -48,7 +48,7 @@ it("downloads once and installs only on explicit restart", async () => {
   expect(updater.autoInstallOnAppQuit).toBe(false);
   expect(updater.setFeedURL).toHaveBeenCalledWith(
     expect.objectContaining({
-      url: "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/",
+      url: "https://open-artifacts.com/desktop/",
     }),
   );
   expect(controller.install()).toBe(false);
@@ -164,6 +164,28 @@ it("rejects foreign payloads and recovers at the next scheduled check", async ()
   stop();
   expect(vi.getTimerCount()).toBe(0);
 });
+it("accepts .N immutable v*-desktop release URLs and rejects relative, mutable, or mismatched URLs", async () => {
+  const { controller, updater, file } = fixture();
+  file.url =
+    "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.3-desktop.2/Open-Artifacts-1.2.3-mac-arm64.zip";
+  await controller.check();
+  expect(controller.state().status).toBe("ready");
+
+  for (const badUrl of [
+    "Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://github.com/open-artifacts-ai/open-artifacts/releases/download/desktop-stable/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://github.com/open-artifacts-ai/open-artifacts/releases/download/v1.2.4-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+    "https://github.com/other/repo/releases/download/v1.2.3-desktop/Open-Artifacts-1.2.3-mac-arm64.zip",
+  ]) {
+    const next = fixture();
+    next.file.url = badUrl;
+    await next.controller.check();
+    expect(next.controller.state().status, badUrl).toBe("error");
+    expect(next.updater.downloadUpdate, badUrl).not.toHaveBeenCalled();
+  }
+  expect(updater.downloadUpdate).toHaveBeenCalledOnce();
+});
+
 it("leaves dev and unsigned packages on manual checks", async () => {
   for (const packaged of [true, false]) {
     const native = await signedUpdater(packaged, "darwin", "missing-resources");
