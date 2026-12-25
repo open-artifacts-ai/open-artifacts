@@ -1,6 +1,5 @@
 import {
   brokerConnectorRedeemRequest,
-  brokerConnectorRefreshRequest,
   isStaticOAuthConnectorPreset,
 } from "@oa/auth-core";
 import {
@@ -20,6 +19,10 @@ import {
   catalogWithAvailability,
   unavailablePresets,
 } from "../ai/connector-availability.js";
+import {
+  parseOAuthTokens,
+  refreshBrokerConnectorTokens,
+} from "../ai/connector-broker.js";
 import type { OAuthTokens } from "../ai/remote.js";
 import { interactiveSession } from "../auth/authz.js";
 import { brokerFetch } from "../auth/broker-transport.js";
@@ -50,24 +53,6 @@ async function run(c: Ctx, action: ConnectorAction) {
   const res = await assistant(c.env, user.id).manage(action);
   if (res.error) throw new ApiError(res.error.code, res.error.message);
   return res.data;
-}
-function parseOAuthTokens(raw: unknown): OAuthTokens | null {
-  if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
-  if (typeof o.access_token !== "string" || !o.access_token) return null;
-  const out: OAuthTokens = {
-    access_token: o.access_token,
-    token_type:
-      typeof o.token_type === "string" && o.token_type
-        ? o.token_type
-        : "bearer",
-  };
-  if (typeof o.expires_in === "number" && Number.isFinite(o.expires_in))
-    out.expires_in = o.expires_in;
-  if (typeof o.refresh_token === "string" && o.refresh_token)
-    out.refresh_token = o.refresh_token;
-  if (typeof o.scope === "string" && o.scope) out.scope = o.scope;
-  return out;
 }
 export function mountConnectors(app: AppType) {
   app.get(R.aiConnectors, async (c) => {
@@ -219,36 +204,16 @@ export function mountConnectors(app: AppType) {
       "connector" in result &&
       result.connector &&
       result.connector.status === "needs_reconnect" &&
-      isStaticOAuthConnectorPreset(result.connector.presetId)
+      isStaticOAuthConnectorPreset(result.connector.presetId) &&
+      c.var.user &&
+      (await refreshBrokerConnectorTokens(
+        c.env,
+        c.var.user.id,
+        id,
+        result.connector.presetId,
+      ))
     ) {
-      const cfg = connectorOAuthConfig(c.env, result.connector.presetId);
-      if (cfg.kind === "broker") {
-        const stored = await run(c, { op: "broker_refresh_token", id });
-        const rt =
-          stored && "token" in stored ? stored.token?.refreshToken : null;
-        if (rt) {
-          try {
-            const req = await brokerConnectorRefreshRequest(
-              cfg,
-              result.connector.presetId,
-              { refreshToken: rt },
-            );
-            const res = await brokerFetch(c.env, "auth", req);
-            let tokens: OAuthTokens | null = null;
-            if (res.ok) {
-              tokens = parseOAuthTokens(await res.json().catch(() => null));
-            } else {
-              await res.body?.cancel();
-            }
-            if (tokens) {
-              await run(c, { op: "save_broker_tokens", id, tokens });
-              result = await run(c, { op: "refresh", id });
-            }
-          } catch {
-            // Fall through with original needs_reconnect result.
-          }
-        }
-      }
+      result = await run(c, { op: "refresh", id });
     }
     return c.json(result);
   });

@@ -1,3 +1,4 @@
+import { isStaticOAuthConnectorPreset } from "@oa/auth-core";
 import {
   ADMIN_CONFIG_SCOPE,
   AI_CONNECTORS_FLAG,
@@ -16,6 +17,10 @@ import {
   SECRET_FIELD_NAMES_LOWER,
 } from "@oa/shared";
 import { assistant } from "../ai/assistant-stub.js";
+import {
+  catalogWithAvailability,
+  unavailablePresets,
+} from "../ai/connector-availability.js";
 import { isReservedHeader } from "../ai/connector-headers.js";
 import { getAiCreditsView } from "../ai/credits.js";
 import { connectorUrl } from "../ai/ssrf.js";
@@ -263,11 +268,13 @@ export async function inspectInstanceConfig(
           note: "Connectors are not enabled on this instance.",
         };
       }
-      const res = await assistant(env, user.id).manage({ op: "list" });
+      const [res, liveCatalog] = await Promise.all([
+        assistant(env, user.id).manage({ op: "list" }),
+        catalogWithAvailability(env),
+      ]);
       if (res.error) throw new ApiError(res.error.code, res.error.message);
       const data = (res.data ?? {}) as {
         connectors?: Record<string, unknown>[];
-        catalog?: Record<string, unknown>[];
       };
       const connectors = (data.connectors ?? [])
         .filter(
@@ -281,12 +288,16 @@ export async function inspectInstanceConfig(
               .includes(filter),
         )
         .map(sanitizeConnector);
-      const catalog = (data.catalog ?? []).map((item) => ({
+      const catalog = liveCatalog.map((item) => ({
         presetId: item.presetId,
         name: item.name,
         description: wrapStr("catalog_desc", String(item.description ?? "")),
         serverUrl: item.serverUrl,
         authType: item.authType,
+        available: item.available ?? true,
+        ...(item.unavailableReason
+          ? { unavailableReason: item.unavailableReason }
+          : {}),
       }));
       return {
         section: "connectors",
@@ -551,21 +562,27 @@ export async function manageConnectors(
       if (!env.ASSISTANT_AGENT) {
         return { available: false, connectors: [], catalog: [] };
       }
-      const res = await assistant(env, user.id).manage({ op: "list" });
+      const [res, liveCatalog] = await Promise.all([
+        assistant(env, user.id).manage({ op: "list" }),
+        catalogWithAvailability(env),
+      ]);
       if (res.error) throw new ApiError(res.error.code, res.error.message);
       const data = (res.data ?? {}) as {
         connectors?: Record<string, unknown>[];
-        catalog?: Record<string, unknown>[];
       };
       return {
         available: true,
         connectors: (data.connectors ?? []).map(sanitizeConnector),
-        catalog: (data.catalog ?? []).map((item) => ({
+        catalog: liveCatalog.map((item) => ({
           presetId: item.presetId,
           name: item.name,
           description: wrapStr("catalog_desc", String(item.description ?? "")),
           serverUrl: item.serverUrl,
           authType: item.authType,
+          available: item.available ?? true,
+          ...(item.unavailableReason
+            ? { unavailableReason: item.unavailableReason }
+            : {}),
         })),
       };
     }
@@ -595,6 +612,11 @@ export async function manageConnectors(
           "Connectors are currently unavailable.",
         );
       }
+      const unavailable = await unavailablePresets(env);
+      const reason = isStaticOAuthConnectorPreset(input.presetId)
+        ? unavailable[input.presetId]
+        : undefined;
+      if (reason) throw new ApiError("connector_oauth_unavailable", reason);
       const res = await assistant(env, user.id).manage({
         op: "start",
         input: {
@@ -604,6 +626,7 @@ export async function manageConnectors(
           ...(input.name ? { name: input.name } : {}),
           ...(input.returnTo ? { returnTo: input.returnTo } : {}),
         },
+        unavailable,
       });
       if (res.error) throw new ApiError(res.error.code, res.error.message);
       const flow = (res.data ?? {}) as { authorizeUrl?: string };
@@ -635,7 +658,7 @@ export async function manageConnectors(
       // Strict SSRF validation before staging any handoff.
       const safeUrl = connectorUrl(input.serverUrl, false).href;
       const writePolicy =
-        input.authType !== "bearer"
+        input.authType === "none"
           ? "read_only"
           : (input.writePolicy ?? "ask_to_write");
       const attachToAssistants = [
@@ -983,8 +1006,11 @@ export async function completeConnectorHandoff(
   if (!claimed.meta.changes) {
     throw new ApiError("conflict", "This handoff link has already been used.");
   }
+  const effectiveAuthType = row.header_name
+    ? ("header" as const)
+    : row.auth_type;
   const writePolicy =
-    row.auth_type === "none"
+    effectiveAuthType === "none"
       ? "read_only"
       : (input.writePolicy ?? row.write_policy);
   const attachToAssistants =
@@ -995,8 +1021,10 @@ export async function completeConnectorHandoff(
     input: {
       name: row.name,
       serverUrl: safeUrl,
-      authType: row.auth_type,
-      ...(row.auth_type === "bearer" ? { bearerToken: input.bearerToken } : {}),
+      authType: effectiveAuthType,
+      ...(effectiveAuthType === "bearer"
+        ? { bearerToken: input.bearerToken }
+        : {}),
       ...(input.customHeaders ? { customHeaders: input.customHeaders } : {}),
       writePolicy,
       attachToAssistants,

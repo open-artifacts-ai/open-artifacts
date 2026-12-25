@@ -53,6 +53,7 @@ import {
   unwrapByokError,
 } from "./byok-endpoint.js";
 import { resolveRequestedMention } from "./comment-mentions.js";
+import { refreshBrokerConnectorTokens } from "./connector-broker.js";
 import { CALL, connectorTools, LIST, turnMeter } from "./connector-tools.js";
 import {
   createHostedAiMeter as createD1CreditsMeter,
@@ -1462,13 +1463,13 @@ export async function runHostedAiTurn(
             content = "Invalid connector arguments.";
           } else {
             const { connector, tool, args } = parsed.data;
-            const result = await agent.invoke(
-              connector,
+            const invokeArgs = (allowBrokerRefresh: boolean) =>
               action.name === CALL
                 ? {
                     tool: tool ?? "",
                     args: args ?? {},
                     afterRead,
+                    allowBrokerRefresh,
                     ...(library ? { readOnly: true } : {}),
                     ...(route?.kind === "external"
                       ? { revision: route.revision }
@@ -1478,9 +1479,34 @@ export async function runHostedAiTurn(
                         ? { artifactId, threadId }
                         : undefined,
                   }
-                : undefined,
+                : undefined;
+            let result = await agent.invoke(
+              connector,
+              invokeArgs(true),
               scratch?.lend(),
             );
+            if (result.brokerRefresh) {
+              const { connectorId, presetId } = result.brokerRefresh;
+              if (
+                await refreshBrokerConnectorTokens(
+                  env,
+                  user.id,
+                  connectorId,
+                  presetId,
+                )
+              ) {
+                result = await agent.invoke(
+                  connector,
+                  invokeArgs(false),
+                  scratch?.lend(),
+                );
+              } else {
+                await agent.manage({
+                  op: "mark_needs_reconnect",
+                  id: connectorId,
+                });
+              }
+            }
             if (result.approval) {
               await postConnectorApproval(ctx, result.approval);
               finalReply = "Waiting for your decision.";

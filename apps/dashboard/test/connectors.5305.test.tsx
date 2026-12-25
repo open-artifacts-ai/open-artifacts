@@ -133,26 +133,35 @@ it.each(["policy", "tool", "assistant"])(
     ]);
     await screen.findByRole("link", { name: "Connectors" });
     if (kind === "tool")
-      fireEvent.click(await screen.findByText("Inspect tools"));
+      fireEvent.click(await screen.findByText(/Inspect tools/));
+    if (kind === "policy") {
+      const select = (await screen.findByLabelText(
+        "Write policy for Linear",
+      )) as HTMLSelectElement;
+      expect(select.value).toBe("ask_to_write");
+      fireEvent.change(select, { target: { value: "read_only" } });
+      await waitFor(() => expect(select.value).toBe("read_only"));
+      release();
+      await waitFor(() => expect(select.value).toBe("ask_to_write"));
+      expect(recorded[0].body).toEqual({ writePolicy: "read_only" });
+      await screen.findByText("Couldn't update connector. Try again.");
+      cleanCopy();
+      return;
+    }
     const target =
       kind === "tool"
         ? await screen.findByRole("switch", { name: "search" })
         : await screen.findByRole("button", {
-            name: assistant ? /Linear.*ask/ : "Read only",
+            name: /Linear.*ask/,
           });
     const attr = kind === "tool" ? "aria-checked" : "aria-pressed";
-    const before = kind === "policy" ? "false" : "true";
-    expect(target.getAttribute(attr)).toBe(before);
+    expect(target.getAttribute(attr)).toBe("true");
     fireEvent.click(target);
-    await waitFor(() => expect(target.getAttribute(attr)).not.toBe(before));
+    await waitFor(() => expect(target.getAttribute(attr)).toBe("false"));
     release();
-    await waitFor(() => expect(target.getAttribute(attr)).toBe(before));
+    await waitFor(() => expect(target.getAttribute(attr)).toBe("true"));
     expect(recorded[0].body).toEqual(
-      assistant
-        ? { enabled: false }
-        : kind === "tool"
-          ? { toolOverrides: { search: false } }
-          : { writePolicy: "read_only" },
+      assistant ? { enabled: false } : { toolOverrides: { search: false } },
     );
     await screen.findByText("Couldn't update connector. Try again.");
     cleanCopy();
@@ -167,12 +176,11 @@ it("uses the returned server policy even if different from the requested value",
       }),
     ),
   ]);
-  fireEvent.click(await screen.findByText("Read only"));
-  await waitFor(() =>
-    expect(screen.getByText("Allow writes").getAttribute("aria-pressed")).toBe(
-      "true",
-    ),
-  );
+  const select = (await screen.findByLabelText(
+    "Write policy for Linear",
+  )) as HTMLSelectElement;
+  fireEvent.change(select, { target: { value: "read_only" } });
+  await waitFor(() => expect(select.value).toBe("allow_writes"));
 });
 
 it("shows empty presets and starts authorization without claiming success", async () => {
@@ -183,8 +191,7 @@ it("shows empty presets and starts authorization without claiming success", asyn
     [http.post(`*${R.aiConnectorsOAuthStart}`, () => HttpResponse.error())],
     [],
   );
-  await screen.findByText("Add custom MCP");
-  fireEvent.click(screen.getByText("Connect Slack"));
+  fireEvent.click(await screen.findByLabelText("Connect Slack"));
   await screen.findByText("Couldn't start authorization. Try again.");
   expect(
     requests.find((c) => c.path === R.aiConnectorsOAuthStart)?.body,
@@ -225,15 +232,14 @@ it("validates before discovery and invalidates the preview when credentials chan
       }),
     ),
   ]);
-  fireEvent.click(await screen.findByText("Add connector"));
   await screen.findByLabelText("Connect Slack");
   cleanCopy();
-  fireEvent.click(screen.getByText("Custom MCP"));
+  fireEvent.click(screen.getByText("+ Custom MCP"));
   const fill = (label: string, value: string) =>
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   fill("Name", "Test");
   fill("Server URL (HTTPS)", "https://127.0.0.1");
-  fireEvent.click(screen.getByText("Test & discover tools"));
+  fireEvent.click(screen.getByText("Test connection"));
   expect(
     screen.getByLabelText("Server URL (HTTPS)").getAttribute("aria-invalid"),
   ).toBe("true");
@@ -241,12 +247,15 @@ it("validates before discovery and invalidates the preview when credentials chan
   fill("Server URL (HTTPS)", "https://mcp.example.com");
   fill("Authentication", "bearer");
   fill("Bearer token (stored encrypted)", "test");
-  fireEvent.click(screen.getByText("Test & discover tools"));
+  fireEvent.click(screen.getByText("Test connection"));
   await screen.findByText("create_issue");
   expect(screen.getByText("find_issue")).toBeTruthy();
-  expect(screen.getByText("Save connector")).toBeTruthy();
+  const submitBtn = screen
+    .getByRole("dialog")
+    .querySelector('button[type="submit"]');
+  expect(submitBtn?.textContent).toBe("Connect");
   fill("Bearer token (stored encrypted)", "new");
-  expect(screen.queryByText("Save connector")).toBeNull();
+  expect(submitBtn?.textContent).toBe("Test connection");
   cleanCopy();
 });
 it.each([
@@ -520,10 +529,14 @@ it("retries a failed list, refreshes health, and requires confirmation to discon
   await screen.findByText("Connected");
   fireEvent.click(screen.getByLabelText("More options for Linear"));
   fireEvent.click(screen.getByText("Disconnect"));
-  await screen.findByText("Disconnect connector?");
+  await screen.findByText("Disconnect Linear?");
   expect(deletes).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
-  await screen.findByText("Add custom MCP");
+  fireEvent.click(
+    screen.getByRole("dialog").querySelector("button.conn-primary")!,
+  );
+  await waitFor(() =>
+    expect(screen.queryByText("Personal connections")).toBeNull(),
+  );
   expect(deletes).toHaveLength(1);
 });
 
@@ -577,7 +590,8 @@ it("keeps discovery failures safe and saves public servers as read only", async 
     ],
     [],
   );
-  fireEvent.click(await screen.findByText("Add custom MCP"));
+  await screen.findByText("All connectors");
+  fireEvent.click(screen.getByText("+ Custom MCP"));
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: "Public" },
   });
@@ -587,12 +601,14 @@ it("keeps discovery failures safe and saves public servers as read only", async 
   fireEvent.change(screen.getByLabelText("Authentication"), {
     target: { value: "none" },
   });
-  fireEvent.click(screen.getByText("Test & discover tools"));
+  fireEvent.click(screen.getByText("Test connection"));
   await screen.findByText("This server is blocked. Use a public HTTPS URL.");
   expect(document.body.textContent).not.toContain("private diagnostics");
-  fireEvent.click(screen.getByText("Test & discover tools"));
+  fireEvent.click(screen.getByText("Test connection"));
   await screen.findByText("Write (0): None");
-  fireEvent.click(await screen.findByText("Save connector"));
+  fireEvent.click(
+    screen.getByRole("dialog").querySelector('button[type="submit"]')!,
+  );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(posts.find((p) => p.path === R.aiConnectors)?.body).toEqual({
     authType: "none",

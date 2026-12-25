@@ -433,7 +433,7 @@ describe.each([false, true])("exact approvals (hosted %s)", (hosted) => {
       headerName: "X-API-Key",
       writePolicy: "allow_writes",
     });
-    expect(staged.writePolicy).toBe("read_only");
+    expect(staged.writePolicy).toBe("allow_writes");
     const token =
       new URL(String(staged.handoffUrl)).searchParams.get("handoff") ?? "";
     const view = await api(
@@ -446,7 +446,7 @@ describe.each([false, true])("exact approvals (hosted %s)", (hosted) => {
     expect(await view.json()).toMatchObject({
       authType: "header",
       headerName: "X-API-Key",
-      writePolicy: "read_only",
+      writePolicy: "allow_writes",
     });
     const complete = (customHeaders?: Record<string, string>) =>
       post(f.e, R.aiConnectorHandoffComplete(token), me.cookie, {
@@ -467,9 +467,9 @@ describe.each([false, true])("exact approvals (hosted %s)", (hosted) => {
       {
         op: "create",
         input: {
-          authType: "none",
+          authType: "header",
           customHeaders: { "X-API-Key": "sample-key" },
-          writePolicy: "read_only",
+          writePolicy: "allow_writes",
         },
       },
     ]);

@@ -1,3 +1,4 @@
+import { isStaticOAuthConnectorPreset } from "@oa/auth-core";
 import {
   AI_CONNECTORS_FLAG,
   type Member,
@@ -5,6 +6,7 @@ import {
 } from "@oa/shared";
 import type { z } from "zod";
 import { assistant } from "../ai/assistant-stub.js";
+import { unavailablePresets } from "../ai/connector-availability.js";
 import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { type SystemRow, systemRef, systemRows } from "../db/system-asks.js";
@@ -219,6 +221,11 @@ const configChange: Handler<
     }
     const stub = assistant(env, c.user.id);
     if (op.action === "start_oauth") {
+      const unavailable = await unavailablePresets(env);
+      const reason = isStaticOAuthConnectorPreset(op.presetId)
+        ? unavailable[op.presetId]
+        : undefined;
+      if (reason) throw new ApiError("connector_oauth_unavailable", reason);
       const res = await stub.manage({
         op: "start",
         input: {
@@ -228,6 +235,7 @@ const configChange: Handler<
           ...(op.name ? { name: op.name } : {}),
           ...(op.returnTo ? { returnTo: op.returnTo } : {}),
         },
+        unavailable,
       });
       if (res.error) throw new ApiError(res.error.code, res.error.message);
       const flow = (res.data ?? {}) as { authorizeUrl?: string };

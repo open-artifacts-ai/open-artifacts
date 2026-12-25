@@ -110,6 +110,7 @@ export type ConnectorAction =
     }
   | { op: "broker_refresh_token"; id: string }
   | { op: "save_broker_tokens"; id: string; tokens: OAuthTokens }
+  | { op: "mark_needs_reconnect"; id: string }
   | { op: "patch"; id: string; input: ConnectorPatch }
   | { op: "attach"; id: string; key: string; enabled: boolean }
   | { op: "refresh" | "delete"; id: string };
@@ -162,6 +163,8 @@ export type Decision = Thread & {
   approvalId: string;
   optionId: string;
   yes: boolean;
+  /** True when the Worker already attempted and failed a broker token refresh. */
+  brokerRefreshFailed?: boolean;
 };
 // RPC requires concrete cloneable types. Preserve every argument as JSON.
 export type Approval = Omit<ConnectorWriteApprovalMeta, "argsSummary"> & {
@@ -173,6 +176,11 @@ export type ToolReply = {
   approval?: Approval;
   trace?: ConnectorTrace[number];
   prompt?: ConnectorPrompt;
+  /** Signals the Worker caller to refresh a brokered token and retry once (#5846). */
+  brokerRefresh?: {
+    connectorId: string;
+    presetId: StaticOAuthConnectorPreset;
+  };
 };
 export const MAX_CONNECTORS = 25;
 
@@ -233,6 +241,7 @@ function summary(c: Stored): ConnectorSummary {
     name,
     scope,
     authType,
+    headerName,
     serverUrl,
     accountLabel,
     status,
@@ -258,6 +267,7 @@ function summary(c: Stored): ConnectorSummary {
     name,
     scope,
     authType,
+    headerName: headerName ?? null,
     serverUrl,
     accountLabel,
     status,
@@ -863,12 +873,20 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           await this.#remote.saveBrokerTokens(c, a.tokens, true);
           return { saved: true };
         });
+      case "mark_needs_reconnect":
+        return await this.#exclusive(a.id, async () => {
+          const c = this.#load(a.id);
+          c.revision = newId();
+          c.status = "needs_reconnect";
+          c.statusMessage = "Reconnect this account.";
+          return { connector: this.#save(c) };
+        });
       default:
         return await this.#exclusive(a.id, async () => {
           const c = this.#load(a.id);
           switch (a.op) {
             case "delete": {
-              await this.#remote.clear(c);
+              await this.#remote.revokeAndClear(c);
               this.#kv.delete(key(c.id));
               for (const [k] of this.#kv.list({
                 prefix: `pending:${c.id}:`,
@@ -913,6 +931,22 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
                   bearerToken: p.bearerToken,
                 });
               }
+              if (p.customHeaders) {
+                const prev = await this.#remote.credentials(c);
+                const legacyHeaderRow =
+                  c.authType === "none" &&
+                  !!prev.customHeaders &&
+                  Object.keys(prev.customHeaders).length > 0;
+                if (c.authType !== "header" && !legacyHeaderRow)
+                  throw invalid();
+                if (legacyHeaderRow) c.authType = "header";
+                c.secret = await this.#remote.seal(c.id, {
+                  ...prev,
+                  customHeaders: p.customHeaders,
+                });
+                c.headerName =
+                  Object.keys(p.customHeaders)[0] ?? c.headerName ?? null;
+              }
               break;
             }
           }
@@ -927,14 +961,22 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
     returnTo?: string,
   ) {
     const serverUrl = connectorUrl(input.serverUrl).href;
-    const slug = presetId ?? slugOf(input.name);
-    return await this.#exclusive(`create:${slug}`, async () => {
+    const baseSlug = presetId ?? slugOf(input.name);
+    return await this.#exclusive(`create:${baseSlug}`, async () => {
       const existing = this.#all();
-      if (existing.some((c) => c.slug === slug))
-        throw new ApiError(
-          "connector_exists",
-          "This connector already exists.",
-        );
+      let slug = baseSlug;
+      if (existing.some((c) => c.slug === slug)) {
+        if (!presetId) {
+          throw new ApiError(
+            "connector_exists",
+            "This connector already exists.",
+          );
+        }
+        // Directory supports connecting additional accounts for an already-connected preset (#5846).
+        let n = 2;
+        while (existing.some((c) => c.slug === `${baseSlug}-${n}`)) n++;
+        slug = `${baseSlug}-${n}`;
+      }
       // Each pending creation (including ours) reserves a slot before any I/O.
       const creating = [...this.#busy].filter((key) =>
         key.startsWith("create:"),
@@ -961,6 +1003,10 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         name: input.name,
         scope: "personal",
         authType: input.authType,
+        headerName:
+          input.authType === "header"
+            ? (Object.keys(input.customHeaders ?? {})[0] ?? null)
+            : null,
         serverUrl,
         accountLabel: null,
         status: "pending_oauth",
@@ -1175,6 +1221,8 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       revision?: string;
       /** #5425: a Library turn never writes, whatever the connector allows. */
       readOnly?: boolean;
+      /** #5846: let Worker caller refresh an expired brokered token and retry once. */
+      allowBrokerRefresh?: boolean;
     },
     /** The turn that can hold a result too large for its prompt (#5664). */
     scratch?: ScratchOwner,
@@ -1261,7 +1309,13 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         };
       }
     }
-    return this.#execute(c, call, undefined, scratch);
+    return this.#execute(
+      c,
+      call,
+      undefined,
+      scratch,
+      request.allowBrokerRefresh === true,
+    );
   }
   // One lookup per comments page. Only the user's personal object holds
   // the input and definitive result. Status reads never contact a connector.
@@ -1303,6 +1357,29 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
   }
 
   async decide(d: Decision): Promise<string> {
+    return (await this.#decide(d, false)).notice;
+  }
+
+  async decideOrRefresh(d: Decision): Promise<{
+    notice: string;
+    brokerRefresh?: {
+      connectorId: string;
+      presetId: StaticOAuthConnectorPreset;
+    };
+  }> {
+    return this.#decide(d, true);
+  }
+
+  async #decide(
+    d: Decision,
+    allowBrokerRefresh: boolean,
+  ): Promise<{
+    notice: string;
+    brokerRefresh?: {
+      connectorId: string;
+      presetId: StaticOAuthConnectorPreset;
+    };
+  }> {
     const k = `pending:${d.connectorId}:${d.approvalId}`;
     const pending = this.#kv.get<Pending>(k);
     if (
@@ -1314,9 +1391,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       pending.threadId !== d.threadId ||
       !d.yes
     )
-      return "Approval unavailable.";
+      return { notice: "Approval unavailable." };
     if (!["approve_once", "approve_and_allow", "cancel"].includes(d.optionId))
-      return "Approval unavailable.";
+      return { notice: "Approval unavailable." };
     // Consume before external I/O. A retry must never repeat an external write.
     const record = (state: ConnectorReview["state"], text: string) => {
       // Never recreate an erased connector's receipt after remote I/O.
@@ -1324,7 +1401,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         pending.once.state = state;
         this.#kv.put(k, pending);
       }
-      return text;
+      return { notice: text };
     };
     if (!pending.once) this.#kv.delete(k);
     if (d.optionId === "cancel") return record("cancelled", "Write cancelled.");
@@ -1346,18 +1423,47 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         pending.expires <= Date.now() ? "expired" : "changed",
         "Approval expired. Request the write again.",
       );
+    if (d.brokerRefreshFailed) {
+      await this.#exclusive(c.id, async () => {
+        const current = this.#load(c.id);
+        current.revision = newId();
+        current.status = "needs_reconnect";
+        current.statusMessage = "Reconnect this account.";
+        this.#save(current);
+      });
+      return record("failed", "Reconnect this account.");
+    }
     if (pending.once) {
       pending.once.started = Date.now();
       record("applying", "");
     }
     let dispatched = false;
-    const result = await this.#execute(c, pending.call, {
-      beforeCall: () => {
-        dispatched = true;
+    const result = await this.#execute(
+      c,
+      pending.call,
+      {
+        beforeCall: () => {
+          dispatched = true;
+        },
+        expires: pending.expires,
+        allowFuture: d.optionId === "approve_and_allow",
       },
-      expires: pending.expires,
-      allowFuture: d.optionId === "approve_and_allow",
-    });
+      undefined,
+      allowBrokerRefresh,
+    );
+    if (!dispatched && result.brokerRefresh) {
+      // Restore untouched proposal so the Worker can refresh the broker token
+      // and retry this exact decision once.
+      if (pending.once) {
+        pending.once.state = "proposal";
+        pending.once.started = undefined;
+      }
+      this.#kv.put(k, pending);
+      return {
+        notice: result.error ?? "Reconnect this account.",
+        brokerRefresh: result.brokerRefresh,
+      };
+    }
     // A lost response cannot establish whether a connector completed its write.
     return record(
       !result.error
@@ -1379,6 +1485,7 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
       beforeCall: () => void;
     },
     scratch?: ScratchOwner,
+    allowBrokerRefresh = false,
   ): Promise<ToolReply> {
     try {
       return await this.#exclusive(c.id, async () => {
@@ -1399,11 +1506,13 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
           (approval && approval.expires <= Date.now())
         )
           return { error: "Connector changed. Search again." };
+        let dispatched = false;
         try {
           const { output } = await this.#remote.request(current, call, {
             tool,
             expires: approval?.expires,
             beforeCall: () => {
+              dispatched = true;
               approval?.beforeCall();
               if (!approval?.allowFuture) return;
               current.writePolicy = "allow_writes";
@@ -1428,6 +1537,28 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         } catch (e) {
           // Save authentication changes under the same lock as the call.
           if (e instanceof ApiError && e.code === "unauthorized") {
+            if (
+              !dispatched &&
+              allowBrokerRefresh &&
+              isStaticOAuthConnectorPreset(current.presetId) &&
+              connectorOAuthConfig(this.env, current.presetId).kind ===
+                "broker" &&
+              (await this.#remote.readBrokerRefreshToken(current))
+            ) {
+              return {
+                error: "Reconnect this account.",
+                brokerRefresh: {
+                  connectorId: current.id,
+                  presetId: current.presetId,
+                },
+                prompt: {
+                  kind: "expired" as const,
+                  connectorId: current.id,
+                  connectorName: current.name,
+                  presetId: current.presetId,
+                },
+              };
+            }
             current.revision = newId();
             current.status = "needs_reconnect";
             current.statusMessage = "Reconnect this account.";
