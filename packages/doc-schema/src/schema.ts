@@ -184,8 +184,34 @@ const AUTHOR_ID_RE = /^[\x21-\x7e]{1,128}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
-const DOC_IMAGE_WIDTH_VALUES = ["fit", "wide", "full"];
+export const DOC_IMAGE_WIDTH_PRESETS = ["fit", "wide", "full"] as const;
+export type DocImageWidthPreset = (typeof DOC_IMAGE_WIDTH_PRESETS)[number];
+export type DocImageWidth = DocImageWidthPreset | `${number}px`;
+export const MIN_DOC_IMAGE_WIDTH_PX = 80;
+export const MAX_DOC_IMAGE_WIDTH_PX = 2000;
+
+const DOC_IMAGE_WIDTH_PX_RE = /^([1-9]\d{1,3})px$/;
 const DOC_IMAGE_ID_RE = /^[\w-]{1,64}$/;
+
+/** Parse a validated custom pixel width like `"240px"` into `240`, else null. */
+export function parseDocImageWidthPx(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const m = DOC_IMAGE_WIDTH_PX_RE.exec(value);
+  if (!m) return null;
+  const px = Number(m[1]);
+  return px >= MIN_DOC_IMAGE_WIDTH_PX && px <= MAX_DOC_IMAGE_WIDTH_PX
+    ? px
+    : null;
+}
+
+/** Whether a docImage `width` attribute is a valid preset or custom pixel width. */
+export function isAllowedDocImageWidth(value: unknown): value is DocImageWidth {
+  return (
+    (typeof value === "string" &&
+      (DOC_IMAGE_WIDTH_PRESETS as readonly string[]).includes(value)) ||
+    parseDocImageWidthPx(value) !== null
+  );
+}
 
 function validateDocImageSrc(value: unknown): void {
   if (value !== null && (typeof value !== "string" || value.length > 2048))
@@ -203,7 +229,7 @@ function validateDocImageText(value: unknown): void {
 }
 
 function validateDocImageWidth(value: unknown): void {
-  if (!DOC_IMAGE_WIDTH_VALUES.includes(value as string))
+  if (!isAllowedDocImageWidth(value))
     throw new RangeError("Invalid docImage width");
 }
 

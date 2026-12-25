@@ -74,6 +74,31 @@ describe("doc render images (#4400)", () => {
     expect(out).toContain("@media print");
   });
 
+  it("renders custom pixel widths clamped to 100% max-width (#5785)", () => {
+    const out = docToHtml(
+      doc({
+        imageId: "img_small",
+        alt: "Small chart",
+        width: "220px",
+      }),
+      "T",
+      "art_1",
+    );
+    expect(out).toContain(
+      '<figure data-width="220px" style="width:220px;max-width:100%"><img src="/api/v1/artifacts/art_1/doc/images/img_small" alt="Small chart"></figure>',
+    );
+    expect(
+      docToHtml(doc({ imageId: "img_small", width: "40px" }), "T", "art_1"),
+    ).toContain('<figure data-width="fit">');
+    expect(
+      docToHtml(
+        doc({ imageId: "img_small", width: "220px;color:red" }),
+        "T",
+        "art_1",
+      ),
+    ).toContain('<figure data-width="fit">');
+  });
+
   it("omits the figcaption without a caption and drops a bad id or unknown artifact", () => {
     expect(
       docToHtml(doc({ imageId: "a", width: "x" }), "T", "art_1"),
