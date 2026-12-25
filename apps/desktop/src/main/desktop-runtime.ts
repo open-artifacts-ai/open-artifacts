@@ -57,7 +57,11 @@ import {
   newDocument,
   startDesktopFeed,
 } from "./desktop-feed.ts";
-import type { MultiInstanceCoordinator } from "./instance-registry.ts";
+import {
+  createMultiInstanceCoordinator,
+  type InstanceRegistryStore,
+  type MultiInstanceCoordinator,
+} from "./instance-registry.ts";
 import type { SettingsAction } from "./ipc-router.ts";
 import {
   type EncryptedTokenStore,
@@ -283,6 +287,18 @@ export interface DesktopRuntimeOptions {
   fetchFn?: typeof fetch;
   /** Optional multi-instance coordinator (#4283). */
   instanceCoordinator?: MultiInstanceCoordinator;
+  /** Optional registry store used to create a coordinator sharing this runtime's syncStore (#4283). */
+  instanceRegistryStore?: InstanceRegistryStore;
+  /** Optional partition-cleanup hook invoked when an instance is removed (#4283). */
+  onClearInstancePartitionData?: (
+    origin: string,
+    partition: `persist:oa-${string}`,
+  ) => Promise<void> | void;
+  /** Optional cookie-cleanup hook invoked when an instance signs out (#4283). */
+  onClearInstanceCookies?: (
+    origin: string,
+    partition: `persist:oa-${string}`,
+  ) => Promise<void> | void;
   /**
    * Interval in ms between periodic `desktop.local_sync` re-checks while signed in
    * (supports runtime kill-switch enforcement and offline-start recovery). Defaults
@@ -450,10 +466,36 @@ export function createDesktopRuntime(
   };
   let pendingHome: PendingHome | undefined;
 
+  let coordinatorReady = false;
+  const instanceCoordinator =
+    opts.instanceCoordinator ??
+    (opts.instanceRegistryStore
+      ? createMultiInstanceCoordinator({
+          registryStore: opts.instanceRegistryStore,
+          tokenStore: opts.tokenStore,
+          safeStorage: opts.safeStorage,
+          syncStore,
+          allowDevHttp: opts.allowDevHttp,
+          legacyTokenKey: tokenKey,
+          onClearPartitionData: opts.onClearInstancePartitionData,
+          onClearSessionCookies: opts.onClearInstanceCookies,
+          onStateChanged: () => {
+            if (!coordinatorReady || stopped) return;
+            refreshTrayMenu();
+            opts.windowHost.sendToChrome("app:state-changed", {});
+          },
+        })
+      : undefined);
+
   const getAllowedInstanceOrigins = (): readonly string[] => {
     const set = new Set<string>(opts.allowedInstanceOrigins);
     set.add(currentInstanceOrigin);
     if (pendingHome) set.add(pendingHome.origin);
+    if (instanceCoordinator) {
+      for (const inst of instanceCoordinator.list().instances) {
+        set.add(inst.origin);
+      }
+    }
     return [...set];
   };
 
@@ -737,11 +779,23 @@ export function createDesktopRuntime(
   const flagPollIntervalMs =
     opts.flagPollIntervalMs ?? DEFAULT_FLAG_POLL_INTERVAL_MS;
 
+  const readTokenBlob = (): Buffer | null => {
+    const direct = opts.tokenStore.get(tokenKey);
+    if (direct) return direct;
+    if (instanceCoordinator) {
+      const inst = instanceCoordinator.getInstanceByOrigin(
+        currentInstanceOrigin,
+      );
+      if (inst) return instanceCoordinator.getTokenBlob(inst.instanceId);
+    }
+    return null;
+  };
+
   // Bind offline access to this saved sign-in, even across a cold launch.
   // Never send a token, local path or Yjs binary to the renderer.
   const cacheSession = () => {
     if (!signedIn || stopped || opts.localSyncEnabled === false) return null;
-    const encrypted = opts.tokenStore.get(tokenKey);
+    const encrypted = readTokenBlob();
     return encrypted
       ? createHash("sha256").update(encrypted).digest("hex")
       : null;
@@ -749,7 +803,7 @@ export function createDesktopRuntime(
 
   const storedSession = async (origin: string) => {
     try {
-      const encrypted = opts.tokenStore.get(tokenKey);
+      const encrypted = readTokenBlob();
       if (!encrypted) return null;
       if (!(await opts.safeStorage.isEncryptionAvailable())) return null;
       const plain = (await opts.safeStorage.decryptString(encrypted)).trim();
@@ -1114,7 +1168,7 @@ export function createDesktopRuntime(
   function persistTabs() {
     const origin = signedInOrigin();
     if (!opts.tabSession || !origin || restoringTabs) return;
-    const token = opts.tokenStore.get(tokenKey);
+    const token = readTokenBlob();
     if (token)
       opts.tabSession.save(
         origin,
@@ -1568,8 +1622,8 @@ export function createDesktopRuntime(
         fileCount: f.syncedCount,
         paused: f.status === "paused",
       })),
-      ...(opts.instanceCoordinator
-        ? { instances: opts.instanceCoordinator.getTrayInstancesStatus() }
+      ...(instanceCoordinator
+        ? { instances: instanceCoordinator.getTrayInstancesStatus() }
         : {}),
       platform,
     };
@@ -1585,7 +1639,7 @@ export function createDesktopRuntime(
   let restore: Promise<void> | undefined;
   const restoreSession = async (generation: number): Promise<void> => {
     if (stopped) return;
-    if (!opts.tokenStore.get(tokenKey)) return;
+    if (!readTokenBlob()) return;
     if (opts.hasWebSession) {
       if (!opts.instanceConfigStore?.getInstanceOrigin()) return;
       if (!(await opts.hasWebSession(currentInstanceOrigin))) return;
@@ -1600,7 +1654,7 @@ export function createDesktopRuntime(
       return;
     }
     authIssue = undefined;
-    const encrypted = opts.tokenStore.get(tokenKey);
+    const encrypted = readTokenBlob();
     const saved = encrypted
       ? opts.tabSession?.read(currentInstanceOrigin, encrypted)
       : undefined;
@@ -2759,59 +2813,45 @@ export function createDesktopRuntime(
       listFolders: () => listCaptureFolders(),
       quickSave: (payload) => quickSave(payload),
     },
-    ...(opts.instanceCoordinator
+    ...(instanceCoordinator
       ? {
           instances: {
-            list: () => opts.instanceCoordinator?.list(),
-            add: (input) => opts.instanceCoordinator?.addInstance(input),
+            list: () => instanceCoordinator.list(),
+            add: (input) => instanceCoordinator.addInstance(input),
             switch: (instanceId) =>
-              opts.instanceCoordinator?.switchInstance(instanceId),
+              instanceCoordinator.switchInstance(instanceId),
             openWindow: (instanceId) =>
-              opts.instanceCoordinator?.openInstanceWindow(instanceId),
+              instanceCoordinator.openInstanceWindow(instanceId),
             signOut: (instanceId) =>
-              opts.instanceCoordinator?.signOutInstance(instanceId),
+              instanceCoordinator.signOutInstance(instanceId),
             remove: (instanceId) =>
-              opts.instanceCoordinator?.removeInstance(instanceId),
+              instanceCoordinator.removeInstance(instanceId),
             getConnectorGrants: (connectorId) =>
-              opts.instanceCoordinator?.getConnectorGrants(
+              instanceCoordinator.getConnectorGrants(
                 connectorId as ConnectorId,
               ),
             setConnectorGrants: (connectorId, instanceIds) =>
-              opts.instanceCoordinator?.setConnectorGrants(
+              instanceCoordinator.setConnectorGrants(
                 connectorId as ConnectorId,
                 instanceIds,
               ),
             listFolders: (instanceId) =>
-              opts.instanceCoordinator?.listFolders(instanceId),
+              instanceCoordinator.listFolders(instanceId),
             addPickedFolder: (instanceId, pickedPath) =>
-              opts.instanceCoordinator?.addFolderForInstance(
-                instanceId,
-                pickedPath,
-              ),
+              instanceCoordinator.addFolderForInstance(instanceId, pickedPath),
             removeFolder: (instanceId, folderId) =>
-              opts.instanceCoordinator?.removeFolderForInstance(
-                instanceId,
-                folderId,
-              ),
+              instanceCoordinator.removeFolderForInstance(instanceId, folderId),
             pauseFolder: (instanceId, folderId) =>
-              opts.instanceCoordinator?.pauseFolderForInstance(
-                instanceId,
-                folderId,
-              ),
+              instanceCoordinator.pauseFolderForInstance(instanceId, folderId),
             resumeFolder: (instanceId, folderId) =>
-              opts.instanceCoordinator?.resumeFolderForInstance(
-                instanceId,
-                folderId,
-              ),
+              instanceCoordinator.resumeFolderForInstance(instanceId, folderId),
             retryFolder: (instanceId, folderId) =>
-              opts.instanceCoordinator?.retryFolderForInstance(
-                instanceId,
-                folderId,
-              ),
+              instanceCoordinator.retryFolderForInstance(instanceId, folderId),
           },
         }
       : {}),
   });
+  coordinatorReady = true;
 
   async function openQuickCapture(): Promise<{
     ok: boolean;
@@ -2925,6 +2965,15 @@ export function createDesktopRuntime(
     if (stopped) return;
     if (itemId === "quit") {
       await handleCloseAttempt();
+      return;
+    }
+    if (itemId.startsWith("instance:") && instanceCoordinator) {
+      const instanceId = itemId.slice("instance:".length);
+      if (instanceCoordinator.getInstance(instanceId)) {
+        instanceCoordinator.switchInstance(instanceId);
+        opts.windowHost.focus();
+        show("workspace");
+      }
       return;
     }
     const origin = signedInOrigin();

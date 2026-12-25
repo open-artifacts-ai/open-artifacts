@@ -1,4 +1,5 @@
 import {
+  type ConnectorDocsId,
   type ConnectorId,
   type DesktopAuthIssue,
   type DesktopLoadError,
@@ -20,6 +21,16 @@ import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { signInFailure, signInFailureOrigin } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
+import {
+  type ConnectorGrantOption,
+  InstanceDialog,
+  type InstanceDialogMode,
+  InstanceSwitcherPopover,
+  InstancesSettingsSection,
+  type InstanceUiFolder,
+  type InstanceUiStatus,
+  type InstanceUiSummary,
+} from "./components/InstancesUi.tsx";
 import {
   type QuickCaptureFolderOption,
   QuickCaptureModal,
@@ -516,6 +527,135 @@ function parseAppStatus(raw: unknown): {
   };
 }
 
+function parseMultiInstanceSnapshot(raw: unknown): {
+  activeInstanceId: string | null;
+  instances: InstanceUiSummary[];
+  connectorGrants: Record<string, readonly string[]>;
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.instances)) return null;
+  const instances: InstanceUiSummary[] = [];
+  for (const item of obj.instances) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.instanceId !== "string" ||
+      typeof rec.origin !== "string" ||
+      typeof rec.label !== "string"
+    ) {
+      continue;
+    }
+    const status: InstanceUiStatus =
+      rec.status === "connected" ||
+      rec.status === "paused" ||
+      rec.status === "needs_signin"
+        ? rec.status
+        : "needs_signin";
+    const host =
+      typeof rec.host === "string" && rec.host
+        ? rec.host
+        : (() => {
+            try {
+              return new URL(rec.origin).host;
+            } catch {
+              return rec.origin;
+            }
+          })();
+    instances.push({
+      instanceId: rec.instanceId,
+      origin: rec.origin,
+      host,
+      label: rec.label,
+      status,
+      isActive: rec.isActive === true,
+      folderCount:
+        typeof rec.folderCount === "number" && Number.isFinite(rec.folderCount)
+          ? Math.max(0, Math.floor(rec.folderCount))
+          : 0,
+      pendingChangesCount:
+        typeof rec.pendingChangesCount === "number" &&
+        Number.isFinite(rec.pendingChangesCount)
+          ? Math.max(0, Math.floor(rec.pendingChangesCount))
+          : 0,
+      connectorIds: Array.isArray(rec.connectorIds)
+        ? rec.connectorIds.filter(
+            (id): id is ConnectorId => typeof id === "string",
+          )
+        : [],
+      duplicateLabel: rec.duplicateLabel === true,
+    });
+  }
+  const connectorGrants: Record<string, readonly string[]> = {};
+  if (obj.connectorGrants && typeof obj.connectorGrants === "object") {
+    for (const [k, v] of Object.entries(
+      obj.connectorGrants as Record<string, unknown>,
+    )) {
+      if (Array.isArray(v)) {
+        connectorGrants[k] = v.filter(
+          (id): id is string => typeof id === "string",
+        );
+      }
+    }
+  }
+  return {
+    activeInstanceId:
+      typeof obj.activeInstanceId === "string" ? obj.activeInstanceId : null,
+    instances,
+    connectorGrants,
+  };
+}
+
+function parseInstanceFolders(raw: unknown): InstanceUiFolder[] {
+  if (!Array.isArray(raw)) return [];
+  const out: InstanceUiFolder[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.folderId !== "string" ||
+      typeof rec.instanceOrigin !== "string" ||
+      typeof rec.rootPath !== "string" ||
+      typeof rec.displayName !== "string"
+    ) {
+      continue;
+    }
+    let instanceHost = rec.instanceOrigin;
+    try {
+      instanceHost = new URL(rec.instanceOrigin).host;
+    } catch {
+      // Keep origin string if URL parsing fails.
+    }
+    const status =
+      rec.status === "synced" ||
+      rec.status === "paused" ||
+      rec.status === "pending" ||
+      rec.status === "error"
+        ? rec.status
+        : rec.paused === true
+          ? "paused"
+          : "synced";
+    out.push({
+      folderId: rec.folderId,
+      instanceId: typeof rec.instanceId === "string" ? rec.instanceId : null,
+      instanceOrigin: rec.instanceOrigin,
+      instanceHost,
+      remoteFolderId:
+        typeof rec.remoteFolderId === "string" ? rec.remoteFolderId : null,
+      rootPath: rec.rootPath,
+      displayName: rec.displayName,
+      paused: rec.paused === true,
+      status,
+      pendingCount:
+        typeof rec.pendingCount === "number" &&
+        Number.isFinite(rec.pendingCount)
+          ? Math.max(0, Math.floor(rec.pendingCount))
+          : 0,
+    });
+  }
+  return out;
+}
+
 export interface DesktopAppProps {
   bridge?: ChromeDesktopApi;
 }
@@ -627,6 +767,25 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [selectedFolderId, setSelectedFolderId] = useState<string>();
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
   const folderRefresh = useRef(0);
+  const [multiInstances, setMultiInstances] = useState<InstanceUiSummary[]>([]);
+  const [activeInstanceId, setActiveInstanceId] = useState<string | null>(null);
+  const [connectorGrants, setConnectorGrants] = useState<
+    Record<string, readonly string[]>
+  >({});
+  const [multiFolders, setMultiFolders] = useState<InstanceUiFolder[]>([]);
+  const [instanceMenuOpen, setInstanceMenuOpen] = useState(false);
+  const instanceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [instanceDialogMode, setInstanceDialogMode] =
+    useState<InstanceDialogMode | null>(null);
+  const [instanceDialogTargetId, setInstanceDialogTargetId] = useState<
+    string | null
+  >(null);
+  const [instanceDialogConnector, setInstanceDialogConnector] =
+    useState<ConnectorGrantOption | null>(null);
+  const [instanceBusy, setInstanceBusy] = useState(false);
+  const [instanceNotice, setInstanceNotice] = useState("");
+  const [instanceError, setInstanceError] = useState("");
+  const [folderError, setFolderError] = useState("");
   const [updateDetail, setUpdateDetail] = useState<string>();
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
@@ -717,13 +876,35 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (signInAttemptRef.current && targetAfterSignIn === "workspace")
           return;
 
-        const [tabsRaw, connectorsRaw, foldersRaw, appStatus] =
+        const [tabsRaw, connectorsRaw, foldersRaw, appStatus, instancesRaw] =
           await Promise.all([
             bridge.tabs.list().catch(() => null),
             bridge.connectors.detect().catch(() => null),
             bridge.folders.list().catch(() => null),
             appStatusPromise,
+            bridge.instances?.list().catch(() => null) ?? Promise.resolve(null),
           ]);
+
+        const parsedInstances = parseMultiInstanceSnapshot(instancesRaw);
+        if (parsedInstances) {
+          setMultiInstances(parsedInstances.instances);
+          setActiveInstanceId(parsedInstances.activeInstanceId);
+          setConnectorGrants(parsedInstances.connectorGrants);
+          const instancesApi = bridge.instances;
+          if (instancesApi && parsedInstances.instances.length > 0) {
+            const folderLists = await Promise.all(
+              parsedInstances.instances.map((inst) =>
+                instancesApi
+                  .listFolders(inst.instanceId)
+                  .then(parseInstanceFolders)
+                  .catch(() => [] as InstanceUiFolder[]),
+              ),
+            );
+            setMultiFolders(folderLists.flat());
+          } else {
+            setMultiFolders([]);
+          }
+        }
 
         const parsedTabs = parseTabBarSnapshot(tabsRaw);
         if (parsedTabs) {
@@ -988,59 +1169,62 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     }
   })();
 
-  const handleStartSignIn = (origin: string) => {
-    const attemptId = Symbol();
-    signInAttemptRef.current = attemptId;
-    signInWaitingAttemptRef.current = attemptId;
-    setSignInServerError(null);
-    setSignInWaitingOrigin(origin);
-    setSignInMode("waiting");
-    if (!bridge) return;
-    void bridge.auth
-      .startSignIn(origin)
-      .then((result) => {
-        if (signInWaitingAttemptRef.current === attemptId)
-          signInWaitingAttemptRef.current = null;
-        if (signInAttemptRef.current !== attemptId) return;
-        const failure = signInFailure(result);
-        if (failure) {
-          const knownOrigin = signInFailureOrigin(result);
-          if (knownOrigin) {
-            setSignInWaitingOrigin(knownOrigin);
-            const formatted = formatSavedWorkspaceInput(knownOrigin);
-            if (formatted) {
-              hasEditedWorkspaceInputRef.current = true;
-              setSignInWorkspaceInput(formatted);
+  const handleStartSignIn = useCallback(
+    (origin: string) => {
+      const attemptId = Symbol();
+      signInAttemptRef.current = attemptId;
+      signInWaitingAttemptRef.current = attemptId;
+      setSignInServerError(null);
+      setSignInWaitingOrigin(origin);
+      setSignInMode("waiting");
+      if (!bridge) return;
+      void bridge.auth
+        .startSignIn(origin)
+        .then((result) => {
+          if (signInWaitingAttemptRef.current === attemptId)
+            signInWaitingAttemptRef.current = null;
+          if (signInAttemptRef.current !== attemptId) return;
+          const failure = signInFailure(result);
+          if (failure) {
+            const knownOrigin = signInFailureOrigin(result);
+            if (knownOrigin) {
+              setSignInWaitingOrigin(knownOrigin);
+              const formatted = formatSavedWorkspaceInput(knownOrigin);
+              if (formatted) {
+                hasEditedWorkspaceInputRef.current = true;
+                setSignInWorkspaceInput(formatted);
+              }
+              if (origin === SIGNUP_ORIGIN && failure === "error") {
+                setSignInServerError(
+                  "Your workspace was created, but we couldn’t finish signing in. Try again to connect.",
+                );
+              }
             }
-            if (origin === SIGNUP_ORIGIN && failure === "error") {
-              setSignInServerError(
-                "Your workspace was created, but we couldn’t finish signing in. Try again to connect.",
-              );
-            }
+            setSignInMode(failure);
+            return;
           }
-          setSignInMode(failure);
-          return;
-        }
-        setConnectorOutcomes({});
-        setSelectedFolderId(undefined);
-        setSignInWaitingOrigin(null);
-        setSignInMode("opening");
-        return refreshState("onboarding").finally(() => {
-          if (signInAttemptRef.current === attemptId) setSignInMode("input");
+          setConnectorOutcomes({});
+          setSelectedFolderId(undefined);
+          setSignInWaitingOrigin(null);
+          setSignInMode("opening");
+          return refreshState("onboarding").finally(() => {
+            if (signInAttemptRef.current === attemptId) setSignInMode("input");
+          });
+        })
+        .catch(() => {
+          if (signInWaitingAttemptRef.current === attemptId)
+            signInWaitingAttemptRef.current = null;
+          if (signInAttemptRef.current === attemptId) setSignInMode("error");
+        })
+        .finally(() => {
+          if (signInWaitingAttemptRef.current === attemptId)
+            signInWaitingAttemptRef.current = null;
+          if (signInAttemptRef.current === attemptId)
+            signInAttemptRef.current = null;
         });
-      })
-      .catch(() => {
-        if (signInWaitingAttemptRef.current === attemptId)
-          signInWaitingAttemptRef.current = null;
-        if (signInAttemptRef.current === attemptId) setSignInMode("error");
-      })
-      .finally(() => {
-        if (signInWaitingAttemptRef.current === attemptId)
-          signInWaitingAttemptRef.current = null;
-        if (signInAttemptRef.current === attemptId)
-          signInAttemptRef.current = null;
-      });
-  };
+    },
+    [bridge, refreshState],
+  );
 
   const handleReopenBrowser = (origin: string) => {
     const waitingAttempt = signInWaitingAttemptRef.current;
@@ -1149,12 +1333,422 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       .catch(() => undefined);
   }, [workspaceOrigin, tabSnapshot, handleActivateTab, bridge, refreshState]);
 
+  const closeInstanceDialog = useCallback(() => {
+    setInstanceDialogMode(null);
+    setInstanceDialogTargetId(null);
+    setInstanceDialogConnector(null);
+    setInstanceError("");
+  }, []);
+
+  const applyInstanceSnapshot = useCallback((raw: unknown) => {
+    const parsed = parseMultiInstanceSnapshot(raw);
+    if (!parsed) return null;
+    setMultiInstances(parsed.instances);
+    setActiveInstanceId(parsed.activeInstanceId);
+    setConnectorGrants(parsed.connectorGrants);
+    return parsed;
+  }, []);
+
+  const handleSwitchInstance = useCallback(
+    async (instanceId: string) => {
+      const target = multiInstances.find((i) => i.instanceId === instanceId);
+      if (!target) return;
+      if (target.status !== "connected") {
+        setInstanceDialogTargetId(instanceId);
+        setInstanceError("");
+        setInstanceDialogMode("manage");
+        return;
+      }
+      const prevActiveId = activeInstanceId;
+      const prevOrigin = workspaceOrigin;
+      // Optimistic switch with clean rollback on IPC refusal or error.
+      setActiveInstanceId(instanceId);
+      setWorkspaceOrigin(target.origin);
+      setInstanceError("");
+      setInstanceNotice("");
+      if (!bridge?.instances) return;
+      try {
+        const res = await bridge.instances.switch(instanceId);
+        if (
+          res &&
+          typeof res === "object" &&
+          "ok" in res &&
+          (res as { ok?: unknown }).ok === false
+        ) {
+          setActiveInstanceId(prevActiveId);
+          setWorkspaceOrigin(prevOrigin);
+          setInstanceError(
+            (res as { error?: string }).error ?? "Could not switch instance.",
+          );
+          return;
+        }
+        applyInstanceSnapshot(res);
+        setScreen("workspace");
+        await refreshState("workspace");
+      } catch {
+        setActiveInstanceId(prevActiveId);
+        setWorkspaceOrigin(prevOrigin);
+        setInstanceError("Could not switch instance. Try again.");
+      }
+    },
+    [
+      multiInstances,
+      activeInstanceId,
+      workspaceOrigin,
+      bridge,
+      applyInstanceSnapshot,
+      refreshState,
+    ],
+  );
+
+  const handleOpenInstanceWindow = useCallback(
+    async (instanceId: string) => {
+      if (!bridge?.instances) return;
+      setInstanceError("");
+      try {
+        const res = await bridge.instances.openWindow(instanceId);
+        if (
+          res &&
+          typeof res === "object" &&
+          "ok" in res &&
+          (res as { ok?: unknown }).ok === false
+        ) {
+          setInstanceError(
+            (res as { error?: string }).error ??
+              "Could not open instance in a new window.",
+          );
+          return;
+        }
+        const target = multiInstances.find((i) => i.instanceId === instanceId);
+        if (target) {
+          setInstanceNotice(`Opened ${target.host} in a new window.`);
+        }
+        closeInstanceDialog();
+      } catch {
+        setInstanceError("Could not open instance in a new window.");
+      }
+    },
+    [bridge, multiInstances, closeInstanceDialog],
+  );
+
+  const handleAddInstance = useCallback(
+    async (origin: string, label?: string) => {
+      if (!bridge?.instances) return;
+      setInstanceBusy(true);
+      setInstanceError("");
+      try {
+        const res = (await bridge.instances.add({
+          origin,
+          label,
+          setActive: true,
+        })) as
+          | {
+              ok?: boolean;
+              code?: string;
+              error?: string;
+              snapshot?: unknown;
+              instance?: { origin?: string; host?: string };
+            }
+          | undefined;
+        if (res?.ok === false) {
+          setInstanceError(
+            res.code === "DUPLICATE_ORIGIN"
+              ? "Already added. Select this instance in the switcher."
+              : (res.error ?? "Enter an HTTPS host without a path."),
+          );
+          return;
+        }
+        if (res?.snapshot) {
+          applyInstanceSnapshot(res.snapshot);
+        }
+        closeInstanceDialog();
+        setInstanceNotice(
+          `Added ${new URL(origin).host}. Review AI apps and synced folders separately.`,
+        );
+        handleStartSignIn(origin);
+      } catch {
+        setInstanceError("Could not add this instance. Try again.");
+      } finally {
+        setInstanceBusy(false);
+      }
+    },
+    [bridge, applyInstanceSnapshot, closeInstanceDialog, handleStartSignIn],
+  );
+
+  const handleSignOutInstance = useCallback(
+    async (instanceId: string) => {
+      if (!bridge?.instances) return;
+      setInstanceBusy(true);
+      setInstanceError("");
+      try {
+        const res = (await bridge.instances.signOut(instanceId)) as
+          | {
+              ok?: boolean;
+              error?: string;
+              origin?: string;
+              snapshot?: unknown;
+            }
+          | undefined;
+        if (res?.ok === false) {
+          setInstanceError(res.error ?? "Could not sign out of this instance.");
+          return;
+        }
+        if (res?.snapshot) {
+          applyInstanceSnapshot(res.snapshot);
+        }
+        const host =
+          multiInstances.find((i) => i.instanceId === instanceId)?.host ??
+          "instance";
+        closeInstanceDialog();
+        setInstanceNotice(
+          `${host} signed out. Other instances stay connected.`,
+        );
+        await refreshState();
+      } catch {
+        setInstanceError("Could not sign out of this instance.");
+      } finally {
+        setInstanceBusy(false);
+      }
+    },
+    [
+      bridge,
+      multiInstances,
+      applyInstanceSnapshot,
+      closeInstanceDialog,
+      refreshState,
+    ],
+  );
+
+  const handleRemoveInstance = useCallback(
+    async (instanceId: string) => {
+      if (!bridge?.instances) return;
+      setInstanceBusy(true);
+      setInstanceError("");
+      try {
+        const res = (await bridge.instances.remove(instanceId)) as
+          | {
+              ok?: boolean;
+              error?: string;
+              requiresSignIn?: boolean;
+              snapshot?: unknown;
+            }
+          | undefined;
+        if (res?.ok === false) {
+          setInstanceError(res.error ?? "Could not remove this instance.");
+          return;
+        }
+        const host =
+          multiInstances.find((i) => i.instanceId === instanceId)?.host ??
+          "instance";
+        if (res?.snapshot) {
+          applyInstanceSnapshot(res.snapshot);
+        }
+        closeInstanceDialog();
+        if (res?.requiresSignIn) {
+          setScreen("signin");
+          return;
+        }
+        setInstanceNotice(
+          `${host} removed. Local files and remote content stay intact.`,
+        );
+        await refreshState();
+      } catch {
+        setInstanceError("Could not remove this instance.");
+      } finally {
+        setInstanceBusy(false);
+      }
+    },
+    [
+      bridge,
+      multiInstances,
+      applyInstanceSnapshot,
+      closeInstanceDialog,
+      refreshState,
+    ],
+  );
+
+  const handleReconnectInstance = useCallback(
+    (instanceId: string) => {
+      const target = multiInstances.find((i) => i.instanceId === instanceId);
+      if (!target) return;
+      closeInstanceDialog();
+      setInstanceNotice(`Reconnecting to ${target.host}.`);
+      handleStartSignIn(target.origin);
+    },
+    [multiInstances, closeInstanceDialog, handleStartSignIn],
+  );
+
+  const handlePickFolderForInstance = useCallback(
+    async (instanceId: string) => {
+      if (!bridge?.instances) return;
+      setInstanceBusy(true);
+      setInstanceError("");
+      setFolderError("");
+      try {
+        const res = (await bridge.instances.pickAndAddFolder(instanceId)) as
+          | {
+              canceled?: boolean;
+              ok?: boolean;
+              code?: string;
+              error?: string;
+              existingOrigin?: string;
+            }
+          | undefined;
+        if (res?.canceled) {
+          closeInstanceDialog();
+          return;
+        }
+        if (res?.ok === false) {
+          const overlapHost = (() => {
+            if (!res.existingOrigin) return "";
+            try {
+              return new URL(res.existingOrigin).host;
+            } catch {
+              return res.existingOrigin;
+            }
+          })();
+          const msg =
+            res.code === "FOLDER_PATH_OVERLAP" && overlapHost
+              ? `Already synced to ${overlapHost}. Choose another local path.`
+              : (res.error ?? "Could not sync this folder.");
+          setInstanceError(msg);
+          setFolderError(msg);
+          return;
+        }
+        closeInstanceDialog();
+        await refreshState();
+      } catch {
+        setInstanceError("Could not sync this folder. Try again.");
+      } finally {
+        setInstanceBusy(false);
+      }
+    },
+    [bridge, closeInstanceDialog, refreshState],
+  );
+
+  const handleRetryMultiFolder = useCallback(
+    async (instanceId: string, folderId: string) => {
+      if (!bridge?.instances) return;
+      setFolderError("");
+      try {
+        const res = (await bridge.instances.retryFolder(
+          instanceId,
+          folderId,
+        )) as { ok?: boolean; error?: string } | undefined;
+        if (res?.ok === false) {
+          setFolderError(res.error ?? "Could not retry sync.");
+          return;
+        }
+        await refreshState();
+      } catch {
+        setFolderError("Could not retry sync. Try again.");
+      }
+    },
+    [bridge, refreshState],
+  );
+
+  const handleSaveConnectorGrants = useCallback(
+    async (connectorId: ConnectorDocsId, instanceIds: string[]) => {
+      if (!bridge?.instances) return;
+      const previous = connectorGrants[connectorId] ?? [];
+      setInstanceBusy(true);
+      setInstanceError("");
+      // Optimistic update, reconciled from confirmed connector result or rolled back cleanly.
+      setConnectorGrants((curr) => ({ ...curr, [connectorId]: instanceIds }));
+      try {
+        const res = (await bridge.instances.setConnectorGrants(
+          connectorId,
+          instanceIds,
+        )) as
+          | {
+              ok?: boolean;
+              error?: string;
+              grants?: readonly string[];
+              snapshot?: unknown;
+            }
+          | undefined;
+        if (!res || res.ok === false) {
+          setConnectorGrants((curr) => ({
+            ...curr,
+            [connectorId]: res?.grants ?? previous,
+          }));
+          setInstanceError(
+            res?.error ??
+              "Could not update AI app access. Previous grants were kept.",
+          );
+          return;
+        }
+        if (res.snapshot) {
+          applyInstanceSnapshot(res.snapshot);
+        } else if (res.grants) {
+          setConnectorGrants((curr) => ({
+            ...curr,
+            [connectorId]: res.grants ?? [],
+          }));
+        }
+        closeInstanceDialog();
+        setInstanceNotice("Access updated.");
+      } catch {
+        setConnectorGrants((curr) => ({ ...curr, [connectorId]: previous }));
+        setInstanceError(
+          "Could not update AI app access. Previous grants were kept.",
+        );
+      } finally {
+        setInstanceBusy(false);
+      }
+    },
+    [bridge, connectorGrants, applyInstanceSnapshot, closeInstanceDialog],
+  );
+
   const quickOpenItems = useMemo<QuickOpenItem[]>(() => {
     const allTabs = [
       tabSnapshot.homeTab,
       ...tabSnapshot.visibleTabs,
       ...tabSnapshot.overflowTabs,
     ];
+    const instanceItems: QuickOpenItem[] =
+      multiInstances.length > 0
+        ? [
+            ...multiInstances.map(
+              (inst): QuickOpenItem => ({
+                id: `inst:switch:${inst.instanceId}`,
+                title: `Switch to ${inst.label}`,
+                // Always display full hostname so matching labels stay distinct.
+                subtitle: inst.host,
+                kind: "instance",
+                badge:
+                  inst.instanceId === activeInstanceId
+                    ? "Current"
+                    : inst.status === "connected"
+                      ? "Connected"
+                      : inst.status === "paused"
+                        ? "Offline"
+                        : "Sign in",
+              }),
+            ),
+            ...multiInstances.map(
+              (inst): QuickOpenItem => ({
+                id: `inst:window:${inst.instanceId}`,
+                title: `Open ${inst.host} in new window`,
+                subtitle: inst.label,
+                kind: "instance",
+                badge: "Window",
+              }),
+            ),
+            {
+              id: "inst:add",
+              title: "Add instance",
+              subtitle: "Connect another Open Artifacts address",
+              kind: "instance",
+            },
+            {
+              id: "inst:manage",
+              title: "Manage instances",
+              subtitle: "Switch, reconnect, or remove instances",
+              kind: "instance",
+            },
+          ]
+        : [];
     const tabItems: QuickOpenItem[] = allTabs.map((tab) => ({
       id: `tab:${tab.id}`,
       title: tab.title,
@@ -1233,11 +1827,30 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         badge: "PDF",
       });
     }
-    return [...tabItems, ...navItems];
-  }, [tabSnapshot, folders]);
+    return [...instanceItems, ...tabItems, ...navItems];
+  }, [tabSnapshot, folders, multiInstances, activeInstanceId]);
 
   const handleSelectQuickOpen = useCallback(
     (id: string) => {
+      if (id.startsWith("inst:switch:")) {
+        void handleSwitchInstance(id.slice("inst:switch:".length));
+        return;
+      }
+      if (id.startsWith("inst:window:")) {
+        void handleOpenInstanceWindow(id.slice("inst:window:".length));
+        return;
+      }
+      if (id === "inst:add") {
+        setInstanceError("");
+        setInstanceDialogTargetId(null);
+        setInstanceDialogMode("add");
+        return;
+      }
+      if (id === "inst:manage") {
+        setRequestedSection("instances");
+        setScreen("settings");
+        return;
+      }
       if (id === "cmd:import" || id === "cmd:export") {
         void bridge?.app
           .workspace?.({ action: id === "cmd:import" ? "import" : "export" })
@@ -1284,7 +1897,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       handleActivateTab(id);
     },
-    [handleActivateTab, handlePickFolder, bridge],
+    [
+      handleActivateTab,
+      handlePickFolder,
+      handleSwitchInstance,
+      handleOpenInstanceWindow,
+      bridge,
+    ],
   );
 
   // Opens Sign In with the saved workspace address in the field.
@@ -1389,6 +2008,64 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   );
   const showQuickCapture =
     quickCaptureOpen && Boolean(bridge?.capture) && !quitGuardDirtyTabs.length;
+  const allowDevHttp =
+    workspaceOrigin.startsWith("http://127.0.0.1") ||
+    workspaceOrigin.startsWith("http://localhost");
+  const instanceDialogTarget =
+    multiInstances.find((i) => i.instanceId === instanceDialogTargetId) ?? null;
+  const connectorAccessRows =
+    multiInstances.length > 0 && bridge?.instances
+      ? shownConnectors.filter((c) => c.detected && c.id !== "gemini")
+      : [];
+  const connectorAccessSection =
+    connectorAccessRows.length > 0 ? (
+      <div style={{ marginBottom: 18 }}>
+        <h3>Instance access</h3>
+        <div className="sub">
+          Choose which instances each app can reach through the Desktop helper.
+        </div>
+        <div className="oa-inst-box">
+          {connectorAccessRows.map((item) => {
+            const grantedIds = connectorGrants[item.id] ?? [];
+            const summary =
+              multiInstances
+                .filter((inst) => grantedIds.includes(inst.instanceId))
+                .map((inst) =>
+                  inst.status === "connected"
+                    ? inst.host
+                    : `${inst.host} (paused)`,
+                )
+                .join(" · ") || "No instances connected";
+            return (
+              <div key={item.id} className="oa-inst-row">
+                <div className="oa-inst-row-meta">
+                  <div className="oa-inst-row-title">
+                    <strong>{item.displayName}</strong>
+                  </div>
+                  <span className="oa-inst-host">{summary}</span>
+                </div>
+                <div className="oa-inst-row-actions">
+                  <button
+                    type="button"
+                    className="oa-inst-btn"
+                    onClick={() => {
+                      setInstanceError("");
+                      setInstanceDialogConnector({
+                        id: item.id as ConnectorDocsId,
+                        displayName: item.displayName,
+                      });
+                      setInstanceDialogMode("apps");
+                    }}
+                  >
+                    Configure
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    ) : undefined;
   const loadQuickCaptureFolders = useCallback(() => {
     const listFolders = bridge?.capture?.listFolders;
     if (!listFolders) return;
@@ -1466,7 +2143,39 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const shell = (
     <DesktopShell
       dockedSettings={portal !== null}
-      overlayOpen={!!importState || dialogOpen || showQuickCapture}
+      overlayOpen={
+        !!importState ||
+        dialogOpen ||
+        showQuickCapture ||
+        instanceDialogMode !== null
+      }
+      instances={multiInstances.length > 0 ? multiInstances : undefined}
+      activeInstanceId={activeInstanceId}
+      instanceMenuOpen={instanceMenuOpen}
+      instanceTriggerRef={instanceTriggerRef}
+      onToggleInstanceMenu={() => setInstanceMenuOpen((open) => !open)}
+      instanceSwitcher={
+        multiInstances.length > 0 ? (
+          <InstanceSwitcherPopover
+            open={instanceMenuOpen}
+            instances={multiInstances}
+            activeInstanceId={activeInstanceId}
+            triggerRef={instanceTriggerRef}
+            onSwitch={(id) => void handleSwitchInstance(id)}
+            onOpenWindow={(id) => void handleOpenInstanceWindow(id)}
+            onAdd={() => {
+              setInstanceError("");
+              setInstanceDialogTargetId(null);
+              setInstanceDialogMode("add");
+            }}
+            onManage={() => {
+              setRequestedSection("instances");
+              setScreen("settings");
+            }}
+            onClose={() => setInstanceMenuOpen(false)}
+          />
+        ) : undefined
+      }
       search={search}
       closingTab={closingTab}
       os={os}
@@ -1528,6 +2237,43 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             onStart={handleStartSignIn}
             onExit={exitSettings}
             onSignOut={handleSwitchWorkspace}
+            instancesSection={
+              multiInstances.length > 0 && bridge.instances ? (
+                <InstancesSettingsSection
+                  instances={multiInstances}
+                  activeInstanceId={activeInstanceId}
+                  notice={instanceNotice}
+                  error={instanceError}
+                  onSwitch={(id) => void handleSwitchInstance(id)}
+                  onReconnect={handleReconnectInstance}
+                  onManage={(id) => {
+                    setInstanceError("");
+                    setInstanceDialogTargetId(id);
+                    setInstanceDialogMode("manage");
+                  }}
+                  onAdd={() => {
+                    setInstanceError("");
+                    setInstanceDialogTargetId(null);
+                    setInstanceDialogMode("add");
+                  }}
+                />
+              ) : undefined
+            }
+            multiFolders={
+              multiInstances.length > 0 && bridge.instances
+                ? multiFolders
+                : undefined
+            }
+            folderError={folderError}
+            onPickMultiFolder={() => {
+              setInstanceError("");
+              setFolderError("");
+              setInstanceDialogMode("folder");
+            }}
+            onRetryMultiFolder={(instId, fldId) =>
+              void handleRetryMultiFolder(instId, fldId)
+            }
+            connectorAccessSection={connectorAccessSection}
             onWindowMinimize={() => void bridge.window?.minimize()}
             onWindowMaximize={() => void bridge.window?.maximize()}
             onWindowClose={() => void bridge.window?.close()}
@@ -1897,6 +2643,48 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               setScreen("signin");
             }}
             onClose={handleCloseQuickCapture}
+          />
+        )}
+        {instanceDialogMode && (
+          <InstanceDialog
+            mode={instanceDialogMode}
+            target={instanceDialogTarget}
+            instances={multiInstances}
+            activeInstanceId={activeInstanceId}
+            connector={instanceDialogConnector}
+            connectorGrants={
+              instanceDialogConnector
+                ? (connectorGrants[instanceDialogConnector.id] ?? [])
+                : []
+            }
+            allowDevHttp={allowDevHttp}
+            busy={instanceBusy}
+            error={instanceError}
+            onClose={closeInstanceDialog}
+            onAddSubmit={(origin, label) =>
+              void handleAddInstance(origin, label)
+            }
+            onOpenWindow={(id) => void handleOpenInstanceWindow(id)}
+            onOpenSignOut={(id) => {
+              setInstanceError("");
+              setInstanceDialogTargetId(id);
+              setInstanceDialogMode("out");
+            }}
+            onOpenRemove={(id) => {
+              setInstanceError("");
+              setInstanceDialogTargetId(id);
+              setInstanceDialogMode("remove");
+            }}
+            onSignIn={handleReconnectInstance}
+            onConfirmSignOut={(id) => void handleSignOutInstance(id)}
+            onConfirmRemove={(id) => void handleRemoveInstance(id)}
+            onReconnect={handleReconnectInstance}
+            onPickFolderForInstance={(id) =>
+              void handlePickFolderForInstance(id)
+            }
+            onSaveConnectorGrants={(cid, ids) =>
+              void handleSaveConnectorGrants(cid, ids)
+            }
           />
         )}
         {dialogOpen && (

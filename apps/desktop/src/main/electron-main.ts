@@ -52,6 +52,7 @@ import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
 import { desktopUpdater, signedUpdater } from "./desktop-updater.ts";
 import { createFindBar } from "./find-bar.ts";
 import { guidedApps } from "./guided-apps.ts";
+import { createFileInstanceRegistryStore } from "./instance-registry.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import { type NativeFailure, notifyNative } from "./native-notification.ts";
@@ -1547,6 +1548,25 @@ export async function bootElectronDesktop(
     ipcMain,
     expectedSender: mainWindow.webContents,
     instanceConfigStore,
+    instanceRegistryStore: createFileInstanceRegistryStore({
+      registryPath: join(userDataDir, "instances.json"),
+      legacyConfigPath: join(userDataDir, "instance-origin.json"),
+      allowDevHttp,
+    }),
+    onClearInstancePartitionData: async (origin) => {
+      await clearInstancePartitionData(electron, origin, { allowDevHttp });
+    },
+    onClearInstanceCookies: async (origin) => {
+      const { session } = partitionSessionForOrigin(electron, origin, {
+        allowDevHttp,
+      });
+      if (session?.cookies?.get && session.cookies.remove) {
+        const list = await session.cookies.get({ url: origin });
+        for (const cookie of list) {
+          await session.cookies.remove(origin, cookie.name).catch(() => {});
+        }
+      }
+    },
     windowHost: {
       setTheme: (preference) => themeController.set(preference),
       settingsSlot(sender, rect) {
