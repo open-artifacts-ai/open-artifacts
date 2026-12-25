@@ -2966,14 +2966,13 @@ export function createDesktopRuntime(
       opts.busSupervisor?.start(nextOrigin, machine, machine?.machine_id);
       startRoster(result.sessionToken);
       ensureFlagPollTimer();
-      // This push precedes the IPC reply. DesktopApp keeps interactive
-      // sign-in on the waiting card until that reply starts setup.
-      notifyStateChanged();
-      const flagsSync = startOrRefreshLiveSync(result.sessionToken, true);
       if (options.awaitFlags) {
-        await flagsSync.catch(() => {});
+        await startOrRefreshLiveSync(result.sessionToken, true).catch(() => {});
       } else {
-        void flagsSync;
+        // This push precedes the IPC reply. DesktopApp keeps interactive
+        // sign-in on the waiting card until that reply starts setup.
+        notifyStateChanged();
+        void startOrRefreshLiveSync(result.sessionToken, true);
       }
       await Promise.allSettled(cleanup);
       return { ok: true, instanceOrigin: currentInstanceOrigin };

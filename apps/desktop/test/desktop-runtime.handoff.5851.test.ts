@@ -35,6 +35,10 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
     const busStart = vi.fn();
     const busStop = vi.fn(async () => {});
     const fetchCalls: string[] = [];
+    const ipcHandlers = new Map<
+      string,
+      (event: unknown, payload: unknown) => Promise<unknown> | unknown
+    >();
 
     const createView = (): HostWebContentsViewAdapter => ({
       setBounds: vi.fn(),
@@ -84,6 +88,7 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
       return new Response("{}", { status: 404 });
     });
 
+    const expectedSender = { id: 1 };
     let savedOrigin: string | null = null;
     const runtime = createDesktopRuntime({
       homeUrl: "https://hq.open-artifacts.app/",
@@ -101,9 +106,11 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
       })),
       fetchFn: (overrides.fetchFn ?? defaultFetch) as typeof fetch,
       ipcMain: {
-        handle: vi.fn(),
+        handle: vi.fn((channel, handler) => {
+          ipcHandlers.set(channel, handler);
+        }),
       },
-      expectedSender: { id: 1 },
+      expectedSender,
       safeStorage: {
         isEncryptionAvailable: () => true,
         encryptString: (s: string) => Buffer.from(s, "utf8"),
@@ -175,6 +182,8 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
       notices,
       busStart,
       fetchCalls,
+      ipcHandlers,
+      expectedSender,
       setSavedOrigin: (o: string | null) => {
         savedOrigin = o;
       },
@@ -279,5 +288,34 @@ describe("DesktopRuntime open-artifacts://handoff security & routing (#5851)", (
     );
     await vi.waitFor(() => expect(h.notices).toContain("handoff_failed"));
     expect(h.busStart).not.toHaveBeenCalled();
+  });
+
+  it("holds a cold-launch workspace link until interactive sign-in and opens directly on the requested page (P37)", async () => {
+    const h = makeHarness();
+    const target = "https://hq.open-artifacts.app/inbox?filter=mine#first";
+    h.runtime.handleWorkspaceLink(
+      `open-artifacts://open?url=${encodeURIComponent(target)}`,
+    );
+    expect(h.runtime.tabManager.listTabs().some((t) => t.url === target)).toBe(
+      false,
+    );
+
+    const startSignIn = h.ipcHandlers.get("auth:start-sign-in");
+    expect(startSignIn).toBeDefined();
+    await startSignIn?.(
+      {
+        sender: h.expectedSender,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      { instanceOrigin: "https://hq.open-artifacts.app" },
+    );
+
+    expect(h.runtime.tabManager.listTabs().some((t) => t.url === target)).toBe(
+      true,
+    );
+    expect(h.sentToChrome).toContainEqual({
+      channel: "app:state-changed",
+      payload: { screen: "workspace" },
+    });
   });
 });

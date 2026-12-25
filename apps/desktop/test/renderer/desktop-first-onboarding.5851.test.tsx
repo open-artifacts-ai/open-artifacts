@@ -302,4 +302,110 @@ describe("OnboardingConnectView Desktop-first flow (#5851)", () => {
       screen.getByRole("heading", { name: "Connect your AI apps" }),
     ).toBeVisible();
   });
+
+  it("keeps P37 cold-launch pending workspace link on workspace instead of overwriting with onboarding after interactive sign-in", async () => {
+    let signedIn = false;
+    let stateListener: ((payload: unknown) => void) | undefined;
+    const bridge: ChromeDesktopApi = {
+      app: {
+        status: vi.fn(async () => ({
+          localSyncEnabled: false,
+          desktopFirstOnboarding: false,
+          contextBootstrapEnabled: false,
+          busStatus: { state: "running" },
+          offline: false,
+          liveAgentCount: 0,
+          liveAgents: [],
+        })),
+        checkUpdates: vi.fn(async () => ({})),
+        restartToUpdate: vi.fn(async () => ({})),
+        setViewVisible: vi.fn(async () => ({})),
+      },
+      auth: {
+        status: vi.fn(async () => ({
+          signedIn,
+          instanceOrigin: "https://workspace.test",
+          userEmail: signedIn ? "ada@example.com" : undefined,
+        })),
+        startSignIn: vi.fn(async () => {
+          signedIn = true;
+          // Simulate completeSignIn() opening a cold-launch pending workspace deep link
+          // before startSignIn resolves (P37).
+          stateListener?.({ screen: "workspace" });
+          return { ok: true, instanceOrigin: "https://workspace.test" };
+        }),
+        signOut: vi.fn(async () => ({ ok: true })),
+      },
+      connectors: {
+        detect: vi.fn(async () => ({
+          connectors: sampleConnectors,
+          mcpUrl: "https://workspace.test/mcp",
+        })),
+        connect: vi.fn(async () => ({ ok: true })),
+        updateAll: vi.fn(async () => ({ ok: true })),
+      },
+      tabs: {
+        list: vi.fn(async () => ({
+          homeTab: {
+            id: "home",
+            url: "https://workspace.test/",
+            title: "Home",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          visibleTabs: [
+            {
+              id: "t1",
+              url: "https://workspace.test/inbox?filter=mine#first",
+              title: "Inbox",
+              zone: "server",
+              pinned: false,
+              dirty: false,
+            },
+          ],
+          overflowTabs: [],
+          activeTabId: "t1",
+          dirtyTabIds: [],
+        })),
+        open: vi.fn(async () => ({ ok: true })),
+        close: vi.fn(async () => ({ ok: true })),
+        activate: vi.fn(async () => ({ ok: true })),
+      },
+      folders: {
+        list: vi.fn(async () => []),
+        pickAndAdd: vi.fn(async () => null),
+        remove: vi.fn(async () => ({})),
+      },
+      events: {
+        onQuitGuard: () => () => {},
+        onStateChanged: (listener) => {
+          stateListener = listener;
+          return () => {
+            stateListener = undefined;
+          };
+        },
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(stateListener).toBeDefined());
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Continue in browser" }),
+      ).toBeEnabled(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+
+    await waitFor(() =>
+      expect(document.querySelector(".oa-tab-home")).not.toBeNull(),
+    );
+    expect(document.querySelector(".oa-onboard-box")).toBeNull();
+    expect(
+      document.querySelector("[data-desktop-first-onboarding]"),
+    ).toBeNull();
+  });
 });

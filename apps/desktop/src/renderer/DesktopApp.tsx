@@ -982,7 +982,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
 
         setScreen((prev) =>
-          prev === "signin" || targetAfterSignIn === "onboarding"
+          prev === "signin" ||
+          (prev === "switch" && targetAfterSignIn === "onboarding")
             ? targetAfterSignIn
             : prev,
         );
