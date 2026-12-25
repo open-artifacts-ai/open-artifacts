@@ -248,7 +248,6 @@ function makeFakeCommentsApi(
     loading: false,
     error: null,
     retry: vi.fn(),
-    reactionCards: false,
     live: {
       arrived: [],
       seen: vi.fn(),

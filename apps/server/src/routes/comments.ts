@@ -634,7 +634,8 @@ export function mountComments(app: AppType): void {
       if (!c.var.user) {
         const flags = await runtimeFlags(c.env, flagUserOf(cw), execCtx(c));
         if (flags["comments.permalinks"]) list.permalinks = true;
-        if (flags["comments.reaction_cards"]) list.reactionCards = true;
+        // Wire-compat for older signed-out tabs after comments.reaction_cards retirement (#5109).
+        list.reactionCards = true;
         if (flags[COMMENTS_FREEHAND_DRAWINGS_FLAG])
           list.freehandDrawings = true;
       }

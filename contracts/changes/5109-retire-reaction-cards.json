@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "comments.reaction_cards has been globally ON in Quonfig production since 2026-12-18 (7-day soak cleared 2026-12-25T17:49Z); retiring keeps reaction cards always ON and preserves /api/v1/me wire compatibility via LEGACY_GA_WIRE_FLAGS. Covered by shared, server (flags, comments.routes, json-shapes.snapshot, node lint), and dashboard (comment-reactions, hosted-ai-ux.5213, mobile-notify-menu.5650) tests.",
+  "changes": ["remove runtimeFlags comments.reaction_cards"]
+}

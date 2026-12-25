@@ -22,7 +22,6 @@ import {
   QUICK_REACTION_EMOJIS,
   ReactionPills,
   ReactionQuickBar,
-  reactionTooltip,
 } from "../src/viewer/comments/CommentReactions";
 import { installHarness, server } from "./harness";
 
@@ -45,7 +44,7 @@ function baseComment(reactions?: CommentReaction[]): Comment {
   };
 }
 
-function Harness({ canReact, cards }: { canReact: boolean; cards?: boolean }) {
+function Harness({ canReact }: { canReact: boolean }) {
   const { data } = useThreads(ARTIFACT_ID, true, !canReact);
   const toggle = useToggleReaction(ARTIFACT_ID, !canReact);
   const thread = data?.threads[0];
@@ -63,7 +62,6 @@ function Harness({ canReact, cards }: { canReact: boolean; cards?: boolean }) {
       )}
       <p>{comment.body}</p>
       <ReactionPills
-        cards={cards}
         viewerId="u1"
         reactions={comment.reactions}
         canReact={canReact}
@@ -160,7 +158,7 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     fireEvent.click(screen.getByRole("button", { name: "React with 👍" }));
     await waitFor(() => {
       const pill = screen.getByRole("button", {
-        name: /👍 1, reacted by/,
+        name: /^👍, 1,/,
       });
       expect(pill.textContent).toContain("1");
       expect(pill.getAttribute("aria-pressed")).toBe("true");
@@ -170,7 +168,7 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     // Clicking the pill toggles it back off and removes the pills container.
     fireEvent.click(
       screen.getByRole("button", {
-        name: /👍 1, reacted by/,
+        name: /^👍, 1,/,
       }),
     );
     await waitFor(() => {
@@ -179,7 +177,7 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     await waitFor(() => expect(posted).toEqual(["👍", "👍"]));
   });
 
-  it("shows accessible tooltip names including overflow count", () => {
+  it("shows accessible reaction card names including overflow count", () => {
     const r: CommentReaction = {
       emoji: "🎉",
       count: 4,
@@ -189,21 +187,20 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
         { id: "u:2", name: "Bob" },
       ],
     };
-    expect(reactionTooltip(r)).toBe("Alice, Bob and 2 others");
 
     const onToggle = vi.fn();
     render(
       <ReactionPills reactions={[r]} canReact={true} onToggle={onToggle} />,
     );
     const btn = screen.getByRole("button", {
-      name: "🎉 4, reacted by Alice, Bob and 2 others",
+      name: "🎉, 4, Alice, Bob, and 2 others",
     });
-    expect(btn.getAttribute("title")).toBe("Alice, Bob and 2 others");
+    expect(btn).not.toHaveAttribute("title");
     fireEvent.click(btn);
     expect(onToggle).toHaveBeenCalledWith("🎉");
   });
 
-  it("hides toggle buttons for anonymous/read-only viewers while displaying existing counts", () => {
+  it("disables toggling for anonymous/read-only viewers while displaying existing counts and inspection card", () => {
     const reactions: CommentReaction[] = [
       {
         emoji: "👀",
@@ -225,12 +222,13 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
       />,
     );
 
-    // No button role when read-only/anonymous
-    expect(screen.queryByRole("button")).toBeNull();
-    const pill = screen.getByLabelText("👀 3, reacted by Alice, Bob, Carol");
-    expect(pill.tagName).toBe("SPAN");
+    const pill = screen.getByRole("button", {
+      name: "👀, 3, Alice, Bob, and Carol",
+    });
+    expect(pill).not.toHaveAttribute("aria-pressed");
     expect(pill.textContent).toContain("3");
-    expect(pill.getAttribute("title")).toBe("Alice, Bob, Carol");
+    fireEvent.click(pill);
+    expect(onToggle).not.toHaveBeenCalled();
   });
 
   it("omits ReactionPills container completely when reactions is empty", () => {
@@ -306,7 +304,7 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     await waitFor(() => expect(postCount).toBe(1));
     resolvePost();
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /👍 1/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^👍, 1,/ })).toBeTruthy();
     });
     expect(postCount).toBe(1);
   });
@@ -388,19 +386,19 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     const eyesBtn = screen.getByRole("button", { name: "React with 👀" });
     fireEvent.click(thumbsBtn);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /👍 1/ })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: /^👍, 1,/ })).toBeTruthy(),
     );
     fireEvent.click(eyesBtn);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /👀 1/ })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: /^👀, 1,/ })).toBeTruthy(),
     );
 
     // Fail 👍 while 👀 is still in flight: 👍 rolls back, 👀 stays!
     failThumbs();
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: /👍 1/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^👍, 1,/ })).toBeNull();
     });
-    expect(screen.getByRole("button", { name: /👀 1/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^👀, 1,/ })).toBeTruthy();
 
     resolveEyes();
     resolveRefetch?.();
@@ -476,14 +474,14 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     render(wrap(qc, <Harness canReact={true} />));
 
     const pill = await screen.findByRole("button", {
-      name: "👍 2, reacted by Alice, Alice",
+      name: "👍, 2, You and Alice",
     });
     fireEvent.click(pill);
 
     // Optimistic update removes only u1, preserving u2 ("Alice")!
     await waitFor(() => {
       const updated = screen.getByRole("button", {
-        name: "👍 1, reacted by Alice",
+        name: "👍, 1, Alice",
       });
       expect(updated.getAttribute("aria-pressed")).toBe("false");
     });
@@ -575,8 +573,8 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     resolveFirstThumbs();
     resolveEyes();
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /👍 1/ })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /👀 1/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^👍, 1,/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^👀, 1,/ })).toBeTruthy();
     });
 
     // Both requests have settled, so a new 👍 must go through.
@@ -610,7 +608,6 @@ describe("Who reacted (#4994)", () => {
 
   it("uses only permitted names, prioritizes a verified viewer, and updates in place", () => {
     const props = {
-      cards: true,
       canReact: true,
       viewerId: "u1",
       onToggle: vi.fn(),
@@ -655,7 +652,7 @@ describe("Who reacted (#4994)", () => {
     const key = vi.fn();
     render(
       <div role="dialog" aria-label="Comments" onKeyDown={key}>
-        <ReactionPills cards canReact reactions={[eyes]} onToggle={onToggle} />
+        <ReactionPills canReact reactions={[eyes]} onToggle={onToggle} />
       </div>,
     );
     const pill = button();
@@ -690,9 +687,7 @@ describe("Who reacted (#4994)", () => {
   it("holds for 400ms, consumes only that click, and leaves tap and keyboard activation intact", () => {
     vi.useFakeTimers();
     const onToggle = vi.fn();
-    render(
-      <ReactionPills cards canReact reactions={[eyes]} onToggle={onToggle} />,
-    );
+    render(<ReactionPills canReact reactions={[eyes]} onToggle={onToggle} />);
     const pill = button();
     fireEvent.pointerDown(pill, touch);
     act(() => vi.advanceTimersByTime(399));
@@ -722,9 +717,7 @@ describe("Who reacted (#4994)", () => {
   it("cancels inspection and suppresses stray clicks on scroll, cancellation or motion past 8px", () => {
     vi.useFakeTimers();
     const onToggle = vi.fn();
-    render(
-      <ReactionPills cards canReact reactions={[eyes]} onToggle={onToggle} />,
-    );
+    render(<ReactionPills canReact reactions={[eyes]} onToggle={onToggle} />);
     const pill = button();
     for (const cancel of [
       () => fireEvent.scroll(document.body),
@@ -753,7 +746,6 @@ describe("Who reacted (#4994)", () => {
     };
     render(
       <ReactionPills
-        cards
         canReact={false}
         reactions={[masked]}
         onToggle={onToggle}
@@ -771,12 +763,7 @@ describe("Who reacted (#4994)", () => {
     const row = (reactions: CommentReaction[]) => (
       <div data-comment={COMMENT_ID}>
         <button type="button" aria-label="Comment actions" />
-        <ReactionPills
-          cards
-          canReact
-          reactions={reactions}
-          onToggle={vi.fn()}
-        />
+        <ReactionPills canReact reactions={reactions} onToggle={vi.fn()} />
       </div>
     );
     const thumbs = { ...eyes, emoji: "👍" as const };
@@ -797,7 +784,7 @@ describe("Who reacted (#4994)", () => {
   it("clamps to the rail, flips above, tracks scroll, and closes when the pill scrolls away", () => {
     const { container } = render(
       <div style={{ overflowY: "auto" }}>
-        <ReactionPills cards canReact reactions={[eyes]} onToggle={vi.fn()} />
+        <ReactionPills canReact reactions={[eyes]} onToggle={vi.fn()} />
       </div>,
     );
     const rail = container.firstElementChild as HTMLElement;
@@ -865,7 +852,7 @@ describe("Who reacted (#4994)", () => {
           }),
       ),
     );
-    render(wrap(qc, <Harness canReact cards />));
+    render(wrap(qc, <Harness canReact />));
     await screen.findByRole("button", { name: /^👀,/ });
     const pill = button();
     fireEvent.pointerEnter(pill, mouse);

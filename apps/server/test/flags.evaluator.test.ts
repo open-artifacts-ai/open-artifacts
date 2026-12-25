@@ -65,7 +65,6 @@ describe("evaluateSnapshot (#3947)", () => {
       "slides.manual_edit": false,
       "slides.live_present": false,
       "comments.permalinks": false,
-      "comments.reaction_cards": false,
       "comments.freehand_drawings": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,

@@ -551,20 +551,15 @@ describe("who can", () => {
 
   it("only exposes enabled comment features to signed-out readers who can read the thread", async () => {
     const id = await pub({ visibility: "public", comments: "signed-in" });
-    const on = { ...env, FLAG_OVERRIDES: "comments.reaction_cards" };
+    const on = { ...env, FLAG_OVERRIDES: "comments.permalinks" };
     const read = (page: string, e = env) =>
       api(app, R.comments(page), null, {}, e);
     const off = await (await read(id)).json();
     expect(off).not.toHaveProperty("permalinks");
-    expect(off).not.toHaveProperty("reactionCards");
-    const cards = await (await read(id, on)).json();
-    expect(cards).toMatchObject({ reactionCards: true });
-    expect(cards).not.toHaveProperty("permalinks");
-    const both = {
-      ...env,
-      FLAG_OVERRIDES: "comments.permalinks,comments.reaction_cards",
-    };
-    expect(await (await read(id, both)).json()).toMatchObject({
+    // Wire-compat for older signed-out clients after comments.reaction_cards retirement (#5109).
+    expect(off).toMatchObject({ reactionCards: true });
+    const links = await (await read(id, on)).json();
+    expect(links).toMatchObject({
       permalinks: true,
       reactionCards: true,
     });
