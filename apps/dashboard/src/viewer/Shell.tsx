@@ -96,6 +96,7 @@ import {
   CommentsColumn,
   CommentsDialog,
   SelectionBar,
+  ShownLayerContext,
   useCanPinBeside,
   useSurface,
 } from "./comments/surfaces";
@@ -1916,6 +1917,15 @@ function Viewer({
   useEffect(() => {
     if (cmt.mode === "pin") setDialogOpen(false);
   }, [cmt.mode]);
+  // #3053: the dialog's open flag outlives the dialog. Rotating or resizing out
+  // of the phone layout unmounts it with the flag still set, so the next
+  // rotation back raised the sheet and its dimmed backdrop again, unasked.
+  useEffect(() => {
+    if (surface !== "dialog") {
+      setDialogOpen(false);
+      setDialogOpener(null);
+    }
+  }, [surface]);
   const cmtRef = useRef(cmt);
   cmtRef.current = cmt;
   // #2590: the guest's own comments, once loaded, for the after-first-comment offer.
@@ -5035,72 +5045,74 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
               inert={!shown}
               aria-hidden={shown ? undefined : true}
             >
-              <Viewer
-                agentHost={agentHost}
-                embedded={embedded && { ...embedded, panel, setPanel }}
-                artifact={data}
-                version={n}
-                explicitVersion={v !== undefined}
-                presentation={shown ? presentation : undefined}
-                newest={live.latest}
-                chromeless={chromeless}
-                colState={colState}
-                designState={designState}
-                designCameras={designCameras}
-                designCommitState={designCommitState}
-                designSelection={designSelection}
-                activeState={activeState}
-                viewState={viewState}
-                authed={authed}
-                anonymous={me.status === "anonymous"}
-                readOnly={authed && me.me.auth?.readOnly === true}
-                role={authed ? me.me.user.role : undefined}
-                hosted={authed && me.me.instance.hosted === true}
-                plan={authed ? me.me.instance.plan : undefined}
-                org={authed ? me.me.instance.name : ""}
-                viewer={
-                  authed
-                    ? { email: me.me.user.email, name: me.me.user.name }
-                    : null
-                }
-                meId={authed ? me.me.user.id : null}
-                shown={shown}
-                slot={shown ? slot : undefined}
-                swapped={shown ? live.swapped : null}
-                onClearSwapped={live.clearSwapped}
-                presence={
-                  shown && !live.gone && live.presence && presenceFor ? (
-                    <ViewerPresence
-                      artifactId={id}
-                      store={live.presence}
-                      audience={presenceFor}
-                    />
-                  ) : null
-                }
-                newer={shown && newer}
-                onLatest={live.held ? live.view : live.jumpToLatest}
-                gone={live.gone}
-                onFrame={(s) => frames.current.set(n, s)}
-                onReady={() => live.ready(n)}
-                onFrameHello={() => live.hello(n)}
-                onDirty={shown ? live.markDirty : undefined}
-                onScroll={
-                  shown
-                    ? (p) => {
-                        lastScroll.current = p;
-                      }
-                    : undefined
-                }
-                restoreScroll={
-                  n === preload ? () => lastScroll.current : undefined
-                }
-                onAccessLost={live.check}
-                onUndelete={live.undelete}
-                onInlineSaveStart={beginInlineSave}
-                onInlineEditBusy={shown ? setInlineEditBusy : undefined}
-                onInlineSavedVersion={live.recordInlineVersion}
-                onInlineReloadLatest={live.jumpToLatest}
-              />
+              <ShownLayerContext.Provider value={shown}>
+                <Viewer
+                  agentHost={agentHost}
+                  embedded={embedded && { ...embedded, panel, setPanel }}
+                  artifact={data}
+                  version={n}
+                  explicitVersion={v !== undefined}
+                  presentation={shown ? presentation : undefined}
+                  newest={live.latest}
+                  chromeless={chromeless}
+                  colState={colState}
+                  designState={designState}
+                  designCameras={designCameras}
+                  designCommitState={designCommitState}
+                  designSelection={designSelection}
+                  activeState={activeState}
+                  viewState={viewState}
+                  authed={authed}
+                  anonymous={me.status === "anonymous"}
+                  readOnly={authed && me.me.auth?.readOnly === true}
+                  role={authed ? me.me.user.role : undefined}
+                  hosted={authed && me.me.instance.hosted === true}
+                  plan={authed ? me.me.instance.plan : undefined}
+                  org={authed ? me.me.instance.name : ""}
+                  viewer={
+                    authed
+                      ? { email: me.me.user.email, name: me.me.user.name }
+                      : null
+                  }
+                  meId={authed ? me.me.user.id : null}
+                  shown={shown}
+                  slot={shown ? slot : undefined}
+                  swapped={shown ? live.swapped : null}
+                  onClearSwapped={live.clearSwapped}
+                  presence={
+                    shown && !live.gone && live.presence && presenceFor ? (
+                      <ViewerPresence
+                        artifactId={id}
+                        store={live.presence}
+                        audience={presenceFor}
+                      />
+                    ) : null
+                  }
+                  newer={shown && newer}
+                  onLatest={live.held ? live.view : live.jumpToLatest}
+                  gone={live.gone}
+                  onFrame={(s) => frames.current.set(n, s)}
+                  onReady={() => live.ready(n)}
+                  onFrameHello={() => live.hello(n)}
+                  onDirty={shown ? live.markDirty : undefined}
+                  onScroll={
+                    shown
+                      ? (p) => {
+                          lastScroll.current = p;
+                        }
+                      : undefined
+                  }
+                  restoreScroll={
+                    n === preload ? () => lastScroll.current : undefined
+                  }
+                  onAccessLost={live.check}
+                  onUndelete={live.undelete}
+                  onInlineSaveStart={beginInlineSave}
+                  onInlineEditBusy={shown ? setInlineEditBusy : undefined}
+                  onInlineSavedVersion={live.recordInlineVersion}
+                  onInlineReloadLatest={live.jumpToLatest}
+                />
+              </ShownLayerContext.Provider>
             </div>
           );
         })}
