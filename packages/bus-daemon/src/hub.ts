@@ -89,6 +89,7 @@ export const HUB_EXTRA_CAPS = [
   BUS_CAPS.sessionName,
   BUS_CAPS.selfRole,
   BUS_CAPS.localStdioMcp,
+  BUS_CAPS.childCheck,
   BUS_CAPS.nativeCheck,
 ] as const;
 

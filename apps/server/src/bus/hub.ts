@@ -12,6 +12,7 @@ import {
   BUS_MAX_CAPS_HEADER,
   type BusCap,
   BusNameSchema,
+  ChildKindSchema,
   type ClientFrame,
   CODEX_VERDICT_HEADER,
   CodexDirectCallIdSchema,
@@ -553,6 +554,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.sessionName,
   BUS_CAPS.selfRole,
   BUS_CAPS.localStdioMcp,
+  BUS_CAPS.childCheck,
   BUS_CAPS.nativeCheck,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
@@ -614,6 +616,12 @@ const PROOF_WAITERS_MAX = 64;
 const codexCheckGated = (ws: WebSocket): boolean => {
   const caps = attachmentOf(ws)?.caps;
   return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.codexCheck);
+};
+
+/** #3662: `child_check` goes to, and `child_checked` comes from, only a socket whose hello listed BUS_CAPS.childCheck. */
+const childCheckGated = (ws: WebSocket): boolean => {
+  const caps = attachmentOf(ws)?.caps;
+  return Array.isArray(caps) && hasCap({ caps }, BUS_CAPS.childCheck);
 };
 
 /** #5309: `local_stdio_request` goes to, and `local_stdio_response` comes from, only a socket whose hello listed BUS_CAPS.localStdioMcp. */
@@ -5162,6 +5170,8 @@ export class BusHub extends DurableObject<Env> {
     this.#namedKnown = false;
     this.#rateClosed = new WeakSet();
     this.#noticeFlush = new WeakMap();
+    this.#closeChildSocket();
+    this.#childStarts = [];
     this.#codexStarts = [];
     this.#codexAdmitted.clear();
     this.#codexFlight.clear();
@@ -7584,6 +7594,145 @@ export class BusHub extends DurableObject<Env> {
     }
   }
 
+  #childPending = new Map<
+    string,
+    { ws: WebSocket; done: (parent: string | null) => void }
+  >();
+  #childStarts: number[] = [];
+
+  /**
+   * #3662: the parent of a subagent or spawned session, vouched for by one of
+   * this member's own daemons from the harness's records. The client names only
+   * the child. A daemon's answer resolves to this hub's live row of that kind
+   * on that daemon's own machine, and to nothing else. Nothing is kept: a late
+   * answer finds no question. Worker only.
+   */
+  async childCallDecision(
+    kind: "antigravity" | "codex",
+    childRef: string,
+    claimedParent?: string,
+  ): Promise<{
+    identity: AgentIdentity | null;
+    why?: "no_proof" | "refused" | "timeout" | "rate_limited";
+  }> {
+    const child = AgentRefSchema.safeParse(childRef);
+    if (!child.success || !ChildKindSchema.safeParse(kind).success)
+      return { identity: null, why: "no_proof" };
+    const sockets = this.ctx
+      .getWebSockets(DAEMON_TAG)
+      .filter(
+        (ws) =>
+          ws.readyState === OPEN &&
+          !isReplaced(ws) &&
+          !isRevokedSocket(ws) &&
+          childCheckGated(ws),
+      );
+    // No daemon can answer (none, or all older): unlinked, as before #3662.
+    if (sockets.length === 0) return { identity: null, why: "no_proof" };
+    const now = this.#now();
+    this.#childStarts = this.#childStarts.filter(
+      (t) => t > now - CODEX_CHECK_WINDOW_MS,
+    );
+    if (this.#childStarts.length >= CODEX_CHECKS_PER_WINDOW)
+      return { identity: null, why: "rate_limited" };
+    this.#childStarts.push(now);
+    const asked: string[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"timeout">((r) => {
+      timer = setTimeout(() => r("timeout"), PROOF_LOOKUP_MS);
+    });
+    try {
+      const answers: Promise<{ ws: WebSocket; parent: string } | null>[] = [];
+      for (const ws of sockets) {
+        const id = frameId();
+        const answered = new Promise<{ ws: WebSocket; parent: string } | null>(
+          (resolve) => {
+            this.#childPending.set(id, {
+              ws,
+              done: (parent) =>
+                resolve(parent === null ? null : { ws, parent }),
+            });
+          },
+        );
+        if (
+          !trySendFrame(ws, {
+            v: 1,
+            id,
+            type: "child_check",
+            kind,
+            child_ref: child.data,
+          })
+        ) {
+          this.#childPending.delete(id);
+          continue;
+        }
+        asked.push(id);
+        answers.push(answered);
+      }
+      // The first parent named wins; every null must arrive to give up early.
+      const first = new Promise<{ ws: WebSocket; parent: string } | null>(
+        (resolve) => {
+          let left = answers.length;
+          if (left === 0) resolve(null);
+          for (const a of answers)
+            void a.then((hit) => {
+              if (hit) resolve(hit);
+              else if (--left === 0) resolve(null);
+            });
+        },
+      );
+      const hit = await Promise.race([first, late]);
+      if (hit === "timeout") return { identity: null, why: "timeout" };
+      if (!hit || (claimedParent !== undefined && claimedParent !== hit.parent))
+        return { identity: null, why: "refused" };
+      const identity = this.#childParent(hit.ws, kind, hit.parent);
+      return identity ? { identity } : { identity: null, why: "refused" };
+    } finally {
+      clearTimeout(timer);
+      for (const id of asked) this.#childPending.delete(id);
+    }
+  }
+
+  /**
+   * The live agent of `kind` with `ref` on the answering daemon's own machine.
+   * Null when another of the member's machines holds the same one live (synced
+   * or cloned harness homes), as the direct native lookup refuses.
+   */
+  #childParent(ws: WebSocket, kind: string, ref: string): AgentIdentity | null {
+    const machineId = attachmentOf(ws)?.machineId;
+    if (!machineId || isReplaced(ws) || isRevokedSocket(ws)) return null;
+    const sql = this.ctx.storage.sql;
+    const rows = all<
+      Omit<SessionIdentityRow, "identityId"> & {
+        id: string;
+        machineId: string;
+        identityId: string | null;
+      }
+    >(
+      sql,
+      `select a.id, a.machine_id as machineId, a.identity_id as identityId,
+              a.namespace, a.name, a.kind,
+              (select label from machines where id = a.machine_id) as label
+         from agents a
+        where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 1
+          and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      ref,
+    );
+    const row = rows[0];
+    if (rows.length !== 1 || !row || row.machineId !== machineId) return null;
+    const identityId = row.identityId ?? randomHex(32);
+    if (row.identityId === null)
+      sql.exec(
+        "update agents set identity_id = ? where id = ?",
+        identityId,
+        row.id,
+      );
+    return sessionIdentity({ ...row, identityId });
+  }
+
   #machineLabel(machineId: string): string {
     const row = this.ctx.storage.sql
       .exec<{ label: string }>(
@@ -9200,6 +9349,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeChildSocket(ws);
       this.#closeNativeSocket(ws);
       closeSocket(ws, closeCode, "access changed");
       n++;
@@ -9265,6 +9415,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeChildSocket(ws);
       this.#closeNativeSocket(ws);
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
@@ -9390,6 +9541,7 @@ export class BusHub extends DurableObject<Env> {
         // Already closed.
       }
       this.#closeCodexSocket(old);
+      this.#closeChildSocket(old);
       this.#closeNativeSocket(old);
       closeSocket(old, 1000, "replaced");
     }
@@ -9709,6 +9861,12 @@ export class BusHub extends DurableObject<Env> {
 
     // #3108: as unknown as it is to an older hub without the cap.
     if (f.type === "codex_call_checked" && !codexCheckGated(ws)) {
+      reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
+      return;
+    }
+
+    // #3662: as unknown as it is to an older hub without the cap.
+    if (f.type === "child_checked" && !childCheckGated(ws)) {
       reject(ws, machineId, f.id, "bad_frame", "Unreadable frame");
       return;
     }
@@ -10135,6 +10293,15 @@ export class BusHub extends DurableObject<Env> {
         if (w && w.ws === ws) {
           this.#codexPending.delete(f.re);
           return w.done(f.ok);
+        }
+        return;
+      }
+      case "child_checked": {
+        // #3662: counts only from the very socket that was asked.
+        const w = this.#childPending.get(f.re);
+        if (w && w.ws === ws) {
+          this.#childPending.delete(f.re);
+          w.done(f.parent_ref);
         }
         return;
       }
@@ -11416,6 +11583,15 @@ export class BusHub extends DurableObject<Env> {
     }
   }
 
+  /** #3662: settles the pending child questions sent to `ws` (all of them without one) as not vouched for. */
+  #closeChildSocket(ws?: WebSocket): void {
+    for (const [id, w] of this.#childPending) {
+      if (ws && w.ws !== ws) continue;
+      this.#childPending.delete(id);
+      w.done(null);
+    }
+  }
+
   /** #3661: ends the confirms asked of `ws`, or of every socket. */
   #closeNativeSocket(ws?: WebSocket): void {
     for (const [id, entry] of this.#nativePending) {
@@ -11435,6 +11611,7 @@ export class BusHub extends DurableObject<Env> {
 
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
+    this.#closeChildSocket(ws);
     this.#closeLocalStdioSocket(ws);
     this.#closeNativeSocket(ws);
     if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();

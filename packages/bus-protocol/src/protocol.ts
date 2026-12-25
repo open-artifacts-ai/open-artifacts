@@ -473,6 +473,31 @@ const CodexCallVerdict = z.strictObject({
   reason: CodexLinkReasonSchema,
 });
 
+/** #3662: the harness kinds whose records name a child session's parent. */
+export const ChildKindSchema = z.enum(["antigravity", "codex"]);
+
+/**
+ * #3662 (`BUS_CAPS.childCheck`): a `/mcp` tools/call came from a subagent or
+ * spawned session. The hub asks this member's own daemons which session their
+ * harness records name as its parent. Carries the child's ref only, never a
+ * parent the client claimed. Answered by `child_checked` with `re` set to this
+ * frame's id.
+ */
+const ChildCheck = z.strictObject({
+  ...base,
+  type: z.literal("child_check"),
+  kind: ChildKindSchema,
+  child_ref: AgentRefSchema,
+});
+
+/** The daemon's answer: the verified, live parent's ref, or null. */
+const ChildChecked = z.strictObject({
+  ...base,
+  type: z.literal("child_checked"),
+  re: FrameIdSchema,
+  parent_ref: AgentRefSchema.nullable(),
+});
+
 /**
  * #3661 (`BUS_CAPS.nativeCheck`): the hub holds an away row for this native
  * session on this machine and asks whether it is still live. Answered by
@@ -960,6 +985,7 @@ export const CLIENT_FRAMES = [
   "guest_down",
   "codex_call_checked",
   "local_stdio_response",
+  "child_checked",
   "native_checked",
 ] as const;
 export const SERVER_FRAMES = [
@@ -987,6 +1013,7 @@ export const SERVER_FRAMES = [
   "codex_call_check",
   "codex_call_verdict",
   "local_stdio_request",
+  "child_check",
   "native_check",
 ] as const;
 
@@ -1014,6 +1041,7 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
   GuestDown,
   CodexCallChecked,
   LocalStdioResponse,
+  ChildChecked,
   NativeChecked,
 ]);
 export const ServerFrameSchema = z.discriminatedUnion("type", [
@@ -1041,6 +1069,7 @@ export const ServerFrameSchema = z.discriminatedUnion("type", [
   CodexCallCheck,
   CodexCallVerdict,
   LocalStdioRequest,
+  ChildCheck,
   NativeCheck,
 ]);
 export const FrameSchema = z.discriminatedUnion("type", [
@@ -1067,6 +1096,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   GuestDown,
   CodexCallChecked,
   LocalStdioResponse,
+  ChildChecked,
   HelloOk,
   AgentOk,
   ReceiptFrame,
@@ -1091,6 +1121,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   CodexCallCheck,
   CodexCallVerdict,
   LocalStdioRequest,
+  ChildCheck,
   NativeChecked,
   NativeCheck,
 ]);

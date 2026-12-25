@@ -643,6 +643,7 @@ describe("RPC surface", () => {
       "assistantStatus",
       "awaitProofLink",
       "busyOf",
+      "childCallDecision",
       "clearedRolesAcknowledged",
       "closeAll",
       "codexCallCheck",

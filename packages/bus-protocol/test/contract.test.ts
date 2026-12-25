@@ -61,6 +61,7 @@ describe("contract is pinned", () => {
       "guest_down",
       "codex_call_checked",
       "local_stdio_response",
+      "child_checked",
       "native_checked",
     ]);
     expect(SERVER_FRAMES).toEqual([
@@ -88,6 +89,7 @@ describe("contract is pinned", () => {
       "codex_call_check",
       "codex_call_verdict",
       "local_stdio_request",
+      "child_check",
       "native_check",
     ]);
   });

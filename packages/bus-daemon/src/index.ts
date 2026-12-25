@@ -121,6 +121,7 @@ import {
   runsUnderT3Code,
   t3codeRefusalKey,
 } from "./attest.ts";
+import { agyRootOf, codexRootOf } from "./child-binding.ts";
 import {
   CLAUDE_GUESTS_MAX,
   CLAUDE_STASH_MAX,
@@ -3204,6 +3205,32 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       ...reply,
     });
   };
+  /** #3662: name a child session's parent from the harness's records, only while that parent is live here. */
+  const onChildCheck = (
+    lane: Lane,
+    frame: Extract<ServerFrame, { type: "child_check" }>,
+  ): void => {
+    if (lane.revoked) return;
+    const root =
+      frame.kind === "codex"
+        ? codexRootOf(cxHome, frame.child_ref)
+        : agyRootOf(agyCliDir, frame.child_ref);
+    const rec = root === undefined ? undefined : agents.byRef(root);
+    sendOn(lane, {
+      v: 1,
+      id: frameId(),
+      type: "child_checked",
+      re: frame.id,
+      parent_ref:
+        rec !== undefined &&
+        rec.live &&
+        !rec.starting &&
+        rec.kind === frame.kind &&
+        laneOfRef(rec.ref) === lane
+          ? rec.ref
+          : null,
+    });
+  };
   /** #3108: the last time each entry's link was logged; one line an hour at most. */
   const linkedLogged = new Map<string, number>();
   const onCodexCheck = async (
@@ -3321,6 +3348,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           void onCodexCheck(lane, frame).catch((e) =>
             log(`codex_call_check from ${lane.name}: ${errText(e)}`),
           );
+        return true;
+      case "child_check":
+        // Only a hub that listed the cap; anything else is ignored.
+        if (lane.childCheck) onChildCheck(lane, frame);
         return true;
       case "native_check":
         // Only a hub that listed the cap; anything else is ignored.

@@ -199,6 +199,14 @@ export const BUS_CAPS = {
    */
   localStdioMcp: "local_stdio_mcp",
   /**
+   * #3662: the hub may send `child_check` (a /mcp tools/call came from a
+   * subagent or spawned session) and the daemon answers `child_checked` with
+   * the parent its own harness records name. Sent only to a socket whose hello
+   * listed it, and listed in `hello_ok.caps`. Negotiated above the legacy
+   * 16-cap ceiling (#3242).
+   */
+  childCheck: "child_check",
+  /**
    * #3661: the hub may send `native_check` (is this native session of this
    * kind live on your machine?) and the daemon answers `native_checked`.
    * Negotiated above the legacy 16-cap ceiling (#3242), so older hubs and

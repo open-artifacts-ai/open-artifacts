@@ -30,6 +30,8 @@ export type AgyConversationMeta = {
   notFullyIdle: boolean;
   /** True when `conversation_parents` contains a row for this conversation. */
   hasParentLink: boolean;
+  /** The parent that `conversation_parents` row names. */
+  linkedParentId?: string;
 };
 
 /** Fixed refusal text when an Antigravity conversation has ended/been killed. */
@@ -93,16 +95,22 @@ export function readAgyConversationMeta(
       for (let i = 0; i < unique.length; i += SQLITE_BATCH_SIZE) {
         const batch = unique.slice(i, i + SQLITE_BATCH_SIZE);
         const placeholders = batch.map(() => "?").join(",");
-        const parentSet = new Set<string>();
+        const parentSet = new Map<string, string | undefined>();
         try {
           const parents = db
             .prepare(
-              `SELECT conversation_id FROM conversation_parents WHERE conversation_id IN (${placeholders})`,
+              `SELECT * FROM conversation_parents WHERE conversation_id IN (${placeholders})`,
             )
-            .all(...batch) as { conversation_id?: unknown }[];
+            .all(...batch) as {
+            conversation_id?: unknown;
+            parent_id?: unknown;
+          }[];
           for (const p of parents) {
             if (typeof p.conversation_id === "string")
-              parentSet.add(p.conversation_id);
+              parentSet.set(
+                p.conversation_id,
+                typeof p.parent_id === "string" ? p.parent_id : undefined,
+              );
           }
         } catch {
           // Older schemas may not have `conversation_parents`; rely on summary columns.
@@ -146,6 +154,7 @@ export function readAgyConversationMeta(
             status: typeof r.status === "string" ? r.status : "",
             notFullyIdle: r.not_fully_idle === 1 || r.not_fully_idle === true,
             hasParentLink: parentSet.has(r.conversation_id),
+            linkedParentId: parentSet.get(r.conversation_id),
           });
         }
       }
