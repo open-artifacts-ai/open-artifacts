@@ -821,6 +821,7 @@ export async function runHostedAiTurn(
 
   const settle = async (reason: HostedAiStoppedReason): Promise<void> => {
     if (!meter || !reservationId) return;
+    const feature = entryPoint === "memory_distill" ? "memory" : "assistant";
     settlement = await meter.settleTurn({
       reservationId,
       userId: user.id,
@@ -829,9 +830,11 @@ export async function runHostedAiTurn(
       usage: oaLedger.reported,
       steps,
       stoppedReason: reason,
-      ...(fellBackFromByok
-        ? {
-            metadata: {
+      metadata: {
+        feature,
+        entryPoint,
+        ...(fellBackFromByok
+          ? {
               payer: "oa_fallback",
               byokProvider: fellBackFromByok.provider,
               byokRevision: fellBackFromByok.revision,
@@ -839,9 +842,9 @@ export async function runHostedAiTurn(
               ...(fellBackFromByok.status !== undefined
                 ? { byokStatus: fellBackFromByok.status }
                 : {}),
-            },
-          }
-        : {}),
+            }
+          : {}),
+      },
     });
     settled = true;
     if (settlement.shortfallMicroUsd > 0)

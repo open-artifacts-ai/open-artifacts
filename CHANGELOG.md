@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.662.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.662.0...v0.662.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **comments:** revert PR [#5892](https://github.com/open-artifacts-ai/open-artifacts/issues/5892) (asks.human_create, Closes [#2666](https://github.com/open-artifacts-ai/open-artifacts/issues/2666)) ([#5925](https://github.com/open-artifacts-ai/open-artifacts/issues/5925)) ([542cfbe](https://github.com/open-artifacts-ai/open-artifacts/commit/542cfbea2d2560e3ea0636b73cb0fa830e626447))
+
 ## [0.662.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.661.1...v0.662.0) (2026-12-25)
 
 

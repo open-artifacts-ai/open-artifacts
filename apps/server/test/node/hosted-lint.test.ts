@@ -77,7 +77,7 @@ const READS: Record<string, string> = {
   "cron.ts: run":
     "no access change: hosted's nightly call doesn't mark the day for RECOVERY_CRON, which a hosted install never gets (O1)",
   "cron.ts: daily":
-    "tightens: the daily cron skips the GitHub release check (review item 39)",
+    "tightens: the daily cron skips the GitHub release check (review item 39) and prunes hosted-only api_error_counts telemetry buckets (cloud #1132)",
   "auth/config.ts: build":
     "reports: no bot-check problem on hosted, where codes already require Turnstile (A4)",
   "services/spaces.ts: directoryMode":
@@ -135,7 +135,9 @@ const READS: Record<string, string> = {
   "routes/support-access.ts: (anonymous)":
     "fail closed (cloud #1132): customer support-access grant and impersonation exit routes 404 on self-hosted installs",
   "services/admin-telemetry.ts: collectAdminTelemetry":
-    "reports and fails closed (cloud #1132): reports hosted mode/tier and only lists support-access grant metadata on hosted installs",
+    "reports and fails closed (cloud #1132): reports hosted mode/tier and only lists support-access grant/member metadata on hosted installs",
+  "services/admin-telemetry.ts: recordApiErrorCount":
+    "reports (cloud #1132): records allowlisted error-code counters only on hosted installs where internal platform telemetry is served",
   "services/support-access.ts: isSupportAccessEnabled":
     "fail closed (cloud #1132): support-access grants and impersonation are disabled (404) on self-hosted installs",
 };

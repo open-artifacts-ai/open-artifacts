@@ -6,10 +6,9 @@ import type { Env } from "../../src/env.js";
 import { migrate } from "../../src/multitenant/database.js";
 import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
 import migrations from "../../src/multitenant/migrations.gen.json";
-import { getPrefs, putPrefs } from "../../src/services/notification-prefs.js";
 import { tenant } from "./fixture.js";
 
-const target = "0142_backfill_notification_interrupt.sql";
+const target = "0142_telemetry_errors.sql";
 const bindings = env as unknown as SharedEnv & {
   DEDICATED: D1Database;
   TEST_MIGRATIONS: D1Migration[];
@@ -31,7 +30,7 @@ async function previousInstall(hosted: boolean) {
         ),
     };
   }
-  const config = tenant("i3687upgrade");
+  const config = tenant("i1132err0142");
   const db = bindings.WORKSPACE_DB.getByName(config.installId);
   await runInDurableObject(db, async (_, { storage }) => {
     await storage.deleteAll();
@@ -53,57 +52,33 @@ async function previousInstall(hosted: boolean) {
 }
 
 it.each([false, true])(
-  "backfills the notification level on upgrade (hosted=%s)",
+  "adds api_error_counts cleanly on upgrade (hosted=%s)",
   async (hosted) => {
     const { e, upgrade } = await previousInstall(hosted);
     const db = e.DB;
-    for (const [id, old] of [
-      ["off3687", 0],
-      ["on3687", 1],
-    ] as const) {
-      await db
-        .prepare(
-          "insert into users(id,email,name,role,created_at) values(?1,?2,'U','member',1)",
-        )
-        .bind(id, `${id}@example.org`)
-        .run();
-      await db
-        .prepare(
-          "insert into notification_prefs(user_id,needs_you_browser,updated_at) values(?1,?2,1)",
-        )
-        .bind(id, old)
-        .run();
-    }
 
     await upgrade();
 
-    const { results } = await db
+    const upsert =
+      "INSERT INTO api_error_counts (bucket_hour, error_code, count, last_seen_at) VALUES (?1, ?2, 1, ?3) ON CONFLICT(bucket_hour, error_code) DO UPDATE SET count = count + 1, last_seen_at = max(api_error_counts.last_seen_at, excluded.last_seen_at)";
+    await db
+      .prepare(upsert)
+      .bind(490000, "validation_error", 1_764_000_100_000)
+      .run();
+    await db
+      .prepare(upsert)
+      .bind(490000, "validation_error", 1_764_000_250_000)
+      .run();
+    const row = await db
       .prepare(
-        "select user_id, interrupt from notification_prefs order by user_id",
+        "select bucket_hour, error_code, count, last_seen_at from api_error_counts where bucket_hour = 490000 and error_code = 'validation_error'",
       )
-      .all();
-    expect(results).toEqual([
-      { user_id: "off3687", interrupt: "none" },
-      { user_id: "on3687", interrupt: "mentions" },
-    ]);
-
-    // The upgraded install reads and saves without the old switch.
-    expect((await getPrefs(e, "off3687")).interrupt).toBe("none");
-    const off = await getPrefs(e, "off3687");
-    await expect(
-      putPrefs(e, "off3687", { ...off, timeZone: "Nowhere/Nope" }),
-    ).rejects.toThrow(/Unknown time zone/);
-    await putPrefs(e, "off3687", {
-      ...off,
-      interrupt: "everything",
-      needsYou: { inApp: true, browser: true },
+      .first();
+    expect(row).toEqual({
+      bucket_hour: 490000,
+      error_code: "validation_error",
+      count: 2,
+      last_seen_at: 1_764_000_250_000,
     });
-    expect(
-      await db
-        .prepare(
-          "select needs_you_browser, interrupt from notification_prefs where user_id = 'off3687'",
-        )
-        .first(),
-    ).toEqual({ needs_you_browser: 0, interrupt: "everything" });
   },
 );

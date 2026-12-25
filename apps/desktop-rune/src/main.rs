@@ -49,6 +49,14 @@ const SCENES: &[SceneEntry] = &[
     }),
     ("onboarding-step-2", |s| s.apply_scene("onboarding-step-2")),
     ("onboarding-step-3", |s| s.apply_scene("onboarding-step-3")),
+    ("memory-start", |s| s.apply_scene("memory-start")),
+    ("memory-start-dark", |s| s.apply_scene("memory-start-dark")),
+    ("memory-preview", |s| s.apply_scene("memory-preview")),
+    ("memory-preview-dark", |s| {
+        s.apply_scene("memory-preview-dark")
+    }),
+    ("memory-scanning", |s| s.apply_scene("memory-scanning")),
+    ("memory-ready", |s| s.apply_scene("memory-ready")),
     ("settings-appearance", |s| {
         s.apply_scene("settings-appearance")
     }),
