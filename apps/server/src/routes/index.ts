@@ -21,6 +21,7 @@ import { mountAudit } from "./audit.js";
 import { mountAuth } from "./auth.js";
 import { mountBilling } from "./billing.js";
 import { mountCaptureEmail } from "./capture-email.js";
+import { mountCaptureUrl } from "./capture-url.js";
 import { mountCodes } from "./codes.js";
 import { mountCommentPictures } from "./comment-pictures.js";
 import { mountCommentUnsub } from "./comment-unsub.js";
@@ -75,6 +76,7 @@ export function mountRoutes(app: AppType): void {
   mountMembers(app);
   mountSettings(app);
   mountCaptureEmail(app);
+  mountCaptureUrl(app);
   mountSites(app);
   mountOnboarding(app);
   mountSpaces(app);

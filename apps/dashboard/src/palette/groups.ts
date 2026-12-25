@@ -69,6 +69,7 @@ export type PaletteAccess = {
   foldersEnabled: boolean;
   designEnabled: boolean;
   memoryEnabled: boolean;
+  captureUrlEnabled?: boolean;
 };
 
 const FMT_ICON: Partial<Record<Format, IconName>> = {
@@ -160,6 +161,8 @@ export type QuickActionHandlers = {
   newFolder?: () => void;
   /** Present only where the Library shell can open its file picker. */
   upload?: () => void;
+  /** #5722: open the URL Quick Capture dialog when `capture.url` is on. */
+  captureUrl?: () => void;
   toggleTheme: () => void;
 };
 
@@ -204,6 +207,14 @@ export function quickActionItems(
       "New Design",
       "Open an HTML artboard canvas",
       h.newDesign,
+    );
+  if (a.canCreateArtifacts && a.captureUrlEnabled && h.captureUrl)
+    row(
+      "qa-capture-url",
+      "link",
+      "Save from URL",
+      "Save a public web page privately",
+      h.captureUrl,
     );
   if (a.foldersEnabled && a.canCreateFolder && h.newFolder)
     row(

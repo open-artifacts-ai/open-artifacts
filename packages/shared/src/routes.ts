@@ -60,6 +60,8 @@ export const R = {
   captureEmail: "/api/v1/capture/email",
   /** #5725 (404 while `capture.email` is off). POST -> EmailCaptureConfig: atomically rotates the personal capture token, immediately invalidating the previous address. Interactive browser member session only. */
   captureEmailRotate: "/api/v1/capture/email/rotate",
+  /** #5722 (404 while `capture.url` is off). POST UrlCaptureInput -> UrlCaptureResult: fetches a public http/https URL safely, converts it to clean reader-mode Markdown with frontmatter, and saves it privately. Interactive browser member session only. */
+  captureUrl: "/api/v1/capture/url",
   /** GET -> Teammates (#2577): the other team members, id, name and initials only (never an email). Members only; a guest gets 403. */
   meTeammates: "/api/v1/me/teammates",
   /** POST -> Onboarding (#2577): the caller was asked about "listens to" (once; idempotent). A person in a browser only. */

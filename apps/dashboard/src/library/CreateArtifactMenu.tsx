@@ -4,6 +4,7 @@
 // - Thread S8cHEBtsNa6jTysa: upload_and_folder -> Upload files + New folder below hairline divider
 import {
   type AccessChangePreview,
+  CAPTURE_URL_FLAG,
   PublishResultSchema,
   R,
   SLIDES_MANIFEST_PATH,
@@ -21,7 +22,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Palette } from "lucide-react";
+import { Link2, Palette } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -41,6 +42,7 @@ import {
 } from "../api/folders";
 import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
+import { openUrlCapture } from "../capture/store";
 import {
   AccessPreviewBox,
   folderPreviewError,
@@ -434,8 +436,15 @@ const FolderSvg = () => (
 );
 
 type MenuItemDef = {
-  id: "doc" | "slides" | "design" | "upload" | "folder" | "browse-examples";
-  group: "primary" | "secondary" | "tertiary";
+  id:
+    | "doc"
+    | "slides"
+    | "design"
+    | "capture-url"
+    | "upload"
+    | "folder"
+    | "browse-examples";
+  group: "primary" | "capture" | "secondary" | "tertiary";
   iconClass: "doc" | "slides" | "design" | "util";
   icon: ReactNode;
   name: string;
@@ -721,6 +730,7 @@ function useCreateArtifactItems(
 ) {
   const docsEnabled = useDocsCreationAllowed();
   const designEnabled = useOptionalFlag("design.enabled");
+  const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
   const [docsGateOpen, setDocsGateOpen] = useState(false);
   const { createDoc, busy: docBusy } = useCreateDoc(props, () =>
     setDocsGateOpen(true),
@@ -792,6 +802,30 @@ function useCreateArtifactItems(
     onSelectClose,
     props.docs,
   ]);
+
+  const captureItems = useMemo<MenuItemDef[]>(() => {
+    if (!canCreateArtifacts || !captureUrlEnabled) return [];
+    return [
+      {
+        id: "capture-url",
+        group: "capture",
+        iconClass: "doc",
+        icon: (
+          <Link2
+            className="size-[15px]"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        ),
+        name: "From URL",
+        hint: "Save a public web page",
+        onSelect: () => {
+          onSelectClose();
+          openUrlCapture();
+        },
+      },
+    ];
+  }, [canCreateArtifacts, captureUrlEnabled, onSelectClose]);
 
   const secondaryItems = useMemo<MenuItemDef[]>(() => {
     const list: MenuItemDef[] = [];
@@ -875,6 +909,7 @@ function useCreateArtifactItems(
 
   return {
     primaryItems,
+    captureItems,
     secondaryItems,
     tertiaryItems,
     busy,
@@ -888,6 +923,7 @@ function useCreateArtifactItems(
 
 function CreateArtifactMenuList({
   primaryItems,
+  captureItems,
   secondaryItems,
   tertiaryItems,
   folderName,
@@ -897,6 +933,7 @@ function CreateArtifactMenuList({
   menuRef,
 }: {
   primaryItems: readonly MenuItemDef[];
+  captureItems: readonly MenuItemDef[];
   secondaryItems: readonly MenuItemDef[];
   tertiaryItems: readonly MenuItemDef[];
   folderName?: string;
@@ -1004,14 +1041,20 @@ function CreateArtifactMenuList({
           Create Artifact
         </SheetTitle>
       )}
-      {primaryItems.length > 0 && secondaryItems.length > 0 && (
-        <hr className="oa-cm-sep" />
+      {captureItems.length > 0 && (
+        <>
+          {primaryItems.length > 0 && <hr className="oa-cm-sep" />}
+          <div className="oa-cm-section-lbl">Capture</div>
+          {captureItems.map(renderItem)}
+        </>
       )}
+      {(primaryItems.length > 0 || captureItems.length > 0) &&
+        secondaryItems.length > 0 && <hr className="oa-cm-sep" />}
       {secondaryItems.map(renderItem)}
       {tertiaryItems.length > 0 &&
-        (secondaryItems.length > 0 || primaryItems.length > 0) && (
-          <hr className="oa-cm-sep" />
-        )}
+        (secondaryItems.length > 0 ||
+          captureItems.length > 0 ||
+          primaryItems.length > 0) && <hr className="oa-cm-sep" />}
       {tertiaryItems.map(renderItem)}
       {folderName && (
         <div className="oa-cm-folder-foot" data-create-folder-context="">
@@ -1263,6 +1306,7 @@ export function CreateArtifactSheet({
   }, [onEscapeReturnFocus, onOpenChange]);
   const {
     primaryItems,
+    captureItems,
     secondaryItems,
     tertiaryItems,
     busy,
@@ -1286,6 +1330,7 @@ export function CreateArtifactSheet({
 
   if (
     primaryItems.length === 0 &&
+    captureItems.length === 0 &&
     secondaryItems.length === 0 &&
     !docsGateOpen &&
     !pendingFolderConfirm
@@ -1318,6 +1363,7 @@ export function CreateArtifactSheet({
           <div className="oa-create-sheet">
             <CreateArtifactMenuList
               primaryItems={primaryItems}
+              captureItems={captureItems}
               secondaryItems={secondaryItems}
               tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}
@@ -1375,6 +1421,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
 
   const {
     primaryItems,
+    captureItems,
     secondaryItems,
     tertiaryItems,
     busy,
@@ -1399,6 +1446,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
 
   if (
     primaryItems.length === 0 &&
+    captureItems.length === 0 &&
     secondaryItems.length === 0 &&
     !docsGateOpen &&
     !pendingFolderConfirm
@@ -1503,6 +1551,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
             <div className="oa-create-sheet">
               <CreateArtifactMenuList
                 primaryItems={primaryItems}
+                captureItems={captureItems}
                 secondaryItems={secondaryItems}
                 tertiaryItems={tertiaryItems}
                 folderName={sharedProps.folderName}
@@ -1563,6 +1612,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
           <div className="oa-create-menu">
             <CreateArtifactMenuList
               primaryItems={primaryItems}
+              captureItems={captureItems}
               secondaryItems={secondaryItems}
               tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}

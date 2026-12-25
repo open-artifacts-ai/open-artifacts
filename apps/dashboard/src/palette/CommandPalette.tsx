@@ -2,7 +2,13 @@
 // Design of record: artifact qa4kyjboqSssYV3C v1. Everything mounts only while
 // the flag is on; off, none of this renders and no key listener exists.
 
-import { type Me, PageSchema, R, SearchHitSchema } from "@oa/shared";
+import {
+  CAPTURE_URL_FLAG,
+  type Me,
+  PageSchema,
+  R,
+  SearchHitSchema,
+} from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -58,6 +64,7 @@ import {
 } from "./store";
 import "./commandPalette.css";
 import { canUseBus } from "../bus/access";
+import { openUrlCapture } from "../capture/store";
 import { usePaletteEnabled } from "../layout/shortcuts";
 
 /** Typing waits this long before GET /api/v1/search (#4513). */
@@ -248,6 +255,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const guest = me.user.role === "guest";
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
+  const captureUrlEnabled = useOptionalFlag(CAPTURE_URL_FLAG);
   const access: PaletteAccess = {
     guest,
     canUseBus: canUseBus(me),
@@ -258,6 +266,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     foldersEnabled: !guest,
     designEnabled,
     memoryEnabled,
+    captureUrlEnabled,
   };
 
   useEffect(() => {
@@ -391,6 +400,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         newDoc: () => create.newDoc(),
         newSlides: create.newSlides,
         newDesign: create.newDesign,
+        captureUrl: captureUrlEnabled ? () => openUrlCapture() : undefined,
         newFolder: create.newFolder,
         upload: create.upload,
         toggleTheme,

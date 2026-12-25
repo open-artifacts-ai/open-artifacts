@@ -72,6 +72,7 @@ describe("runtime flag registry (#3947)", () => {
       "onboarding.context_bootstrap",
       "search.semantic_library",
       "capture.email",
+      "capture.url",
       "knowledge.graph",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
@@ -298,6 +299,7 @@ describe("Early Access catalog (#4308)", () => {
       "memory.semantic_recall",
       "search.semantic_library",
       "capture.email",
+      "capture.url",
       "analytics.mcp_tracking",
       "analytics.onboarding",
       "design.html_artboards",

@@ -1,0 +1,8 @@
+{
+  "compatibility": "additive",
+  "tests": "Older snapshots default capture.url to false; POST /api/v1/capture/url returns 404 before auth when off. url-capture.5722 server tests cover SSRF blocking (localhost, private/IPv6/numeric IPs, redirects, schemes, credentials), content-type/byte caps, HTML stripping, Markdown/frontmatter, Captures auto-creation, Library root, and guest denial. Dashboard tests cover flag-off hiding (+ New, Cmd+K, 0 API calls), flag-on validation, save success, and SSRF errors.",
+  "changes": [
+    "add routes POST /api/v1/capture/url",
+    "add runtimeFlags capture.url"
+  ]
+}

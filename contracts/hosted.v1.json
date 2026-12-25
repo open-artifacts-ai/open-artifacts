@@ -2237,6 +2237,13 @@
         "capture.email"
       ]
     },
+    "POST /api/v1/capture/url": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "capture.url"
+      ]
+    },
     "POST /api/v1/design": {
       "action": "artifact.create",
       "auth": "org"
@@ -2924,6 +2931,10 @@
       "tier": "internal"
     },
     "capture.email": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "capture.url": {
       "defaultEnabled": false,
       "tier": "internal"
     },

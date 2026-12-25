@@ -64,5 +64,6 @@ export * from "./sniff.js";
 export * from "./streams.js";
 export * from "./text-anchor.js";
 export * from "./tunables.js";
+export * from "./url-capture.js";
 export * from "./viewer-presence.js";
 export * from "./welcome-page.js";
