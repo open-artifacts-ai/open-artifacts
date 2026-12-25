@@ -2,6 +2,7 @@ import {
   MCP_PATH,
   MEMORY_MCP_PATH,
   type Member,
+  type PatScope,
   type TokenScope,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
@@ -68,7 +69,13 @@ export type MemoryCredential =
       /** Present only for a grant issued with a Desktop sign-in. */
       desktopTokenId?: string;
     }
-  | { kind: "pat"; tokenId: string; scope: TokenScope }
+  | {
+      kind: "pat";
+      tokenId: string;
+      scope: TokenScope;
+      /** #5782: fine-grained scopes when authenticated by a scoped PAT (null/undefined = legacy). */
+      scopes?: readonly PatScope[] | null;
+    }
   | { kind: "machine"; machineId: string }
   /** The MCP gateway's hosted sign-in (cloud #849 Slice 3): a grant id from the gateway, never a token. */
   | { kind: "gateway_grant"; grantId: string };
@@ -263,12 +270,22 @@ function buildCredentialGuardSql(
     };
   }
   if (cred.kind === "pat") {
-    if (!readOnlyOperation && cred.scope === "read") {
-      return { sql: "0", params: [] };
+    if (!readOnlyOperation) {
+      if (cred.scopes != null) {
+        if (!cred.scopes.includes("memory:write")) {
+          return { sql: "0", params: [] };
+        }
+      } else if (cred.scope === "read") {
+        return { sql: "0", params: [] };
+      }
     }
-    const scopeClause = readOnlyOperation ? "" : " and tok.scope <> 'read'";
+    const scopeClause = readOnlyOperation
+      ? ""
+      : cred.scopes != null
+        ? " and json_valid(tok.scopes) and exists (select 1 from json_each(tok.scopes) where value = 'memory:write')"
+        : " and tok.scopes is null and tok.scope <> 'read'";
     return {
-      sql: `exists (select 1 from tokens tok where tok.id = ? and tok.user_id = ? and tok.revoked_at is null${scopeClause})`,
+      sql: `exists (select 1 from tokens tok where tok.id = ? and tok.user_id = ? and tok.revoked_at is null and (tok.expires_at is null or tok.expires_at > cast(unixepoch('subsec') * 1000 as integer))${scopeClause})`,
       params: [cred.tokenId, userId],
     };
   }
@@ -480,16 +497,30 @@ async function verifyMemoryCredential(
   }
 
   // cred.kind === "pat"
-  if (!readOnlyOperation && cred.scope === "read") {
-    throw new ApiError(
-      "insufficient_scope",
-      "This API key is read-only and does not allow changing memory.",
-    );
+  if (!readOnlyOperation) {
+    if (cred.scopes != null) {
+      if (!cred.scopes.includes("memory:write")) {
+        throw new ApiError(
+          "insufficient_scope",
+          "This token does not have permission to change memory.",
+        );
+      }
+    } else if (cred.scope === "read") {
+      throw new ApiError(
+        "insufficient_scope",
+        "This API key is read-only and does not allow changing memory.",
+      );
+    }
   }
-  const scopeClause = readOnlyOperation ? "" : " and scope <> 'read'";
+  const scopeClause = readOnlyOperation
+    ? ""
+    : cred.scopes != null
+      ? " and json_valid(scopes) and exists (select 1 from json_each(scopes) where value = 'memory:write')"
+      : " and scopes is null and scope <> 'read'";
   const live = await env.DB.prepare(
     `select 1 as ok from tokens
-      where id = ?1 and user_id = ?2 and revoked_at is null${scopeClause}`,
+      where id = ?1 and user_id = ?2 and revoked_at is null
+        and (expires_at is null or expires_at > cast(unixepoch('subsec') * 1000 as integer))${scopeClause}`,
   )
     .bind(cred.tokenId, userId)
     .first<{ ok: number }>();

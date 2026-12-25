@@ -1,6 +1,7 @@
 import {
   isMemoryResource,
   R,
+  SCOPED_PATS_FLAG,
   STREAM_NAME_RE,
   STREAMS_FLAG,
   type TokenCreated,
@@ -48,6 +49,7 @@ import { EmailCaptureCard } from "./EmailCaptureCard";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
 import { McpSetup, MEMORY_MCP_ANCHOR, SnippetTabs } from "./McpSetup";
 import { MemoryHint } from "./MemoryHint";
+import { ScopedTokensCard } from "./ScopedTokens";
 import { StreamsCard } from "./Streams";
 import { saveTokenCommand } from "./snippets";
 import { Switch } from "./spaces/Switch";
@@ -736,6 +738,7 @@ function Tokens({ onCreate }: { onCreate: () => void }) {
 
 /** The tokens card and the streams card (#3998) share one create dialog. */
 function TokensAndStreams() {
+  const scopedPatsOn = useFlag(SCOPED_PATS_FLAG);
   const [creating, setCreating] = useState(false);
   // A stream's "New key" opens the dialog on that stream's name.
   const [newStream, setNewStream] = useState<string | undefined>();
@@ -745,7 +748,7 @@ function TokensAndStreams() {
   };
   return (
     <>
-      <Tokens onCreate={() => open()} />
+      {scopedPatsOn ? <ScopedTokensCard /> : <Tokens onCreate={() => open()} />}
       <StreamsCard onCreate={open} />
       {creating && (
         <CreateDialog

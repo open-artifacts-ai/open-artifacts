@@ -15,6 +15,7 @@ import {
 } from "@oa/shared";
 import { authorize, capOfCaller } from "../../auth/authz.js";
 import { authConfig } from "../../auth/config.js";
+import { scopedPatArtifactWriteError } from "../../auth/pat-scopes.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -440,6 +441,12 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("publish_artifact", sp, docsCreationOpenFor(env, t.flags ?? {})),
     (input) =>
       guard(async () => {
+        const scopeErr = scopedPatArtifactWriteError(
+          t.tokenScopes,
+          input,
+          input.id !== undefined ? "update" : "create",
+        );
+        if (scopeErr) throw new ApiError("insufficient_scope", scopeErr);
         // An id with neither content nor files: settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);

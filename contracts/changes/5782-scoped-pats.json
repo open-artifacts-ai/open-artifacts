@@ -1,0 +1,8 @@
+{
+  "compatibility": "compatible",
+  "tests": "Fine-grained scoped PAT tests (#5782) cover auth.scoped_pats off (404 on scoped creation, existing UI untouched), allowlist invariants, scope boundaries (allowed vs 403 insufficient_scope), escalation prevention, expiry (401), flag-off persistence, legacy scopes=NULL compat, migration 0139_scoped_pats.sql, and dashboard Create/Show-once/Details/Recreate/Revoke flows.",
+  "changes": [
+    "add migrations 0139_scoped_pats.sql",
+    "add runtimeFlags auth.scoped_pats"
+  ]
+}

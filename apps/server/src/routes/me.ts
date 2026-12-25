@@ -163,7 +163,8 @@ async function toMe(
     }
   }
   const exp = c.var.sessionExp;
-  const isReadOnlyToken = c.var.tokenScope === "read";
+  const isReadOnlyToken =
+    c.var.tokenScope === "read" || c.var.tokenScopes !== null;
   // Neither client should send telemetry to an unconfigured workspace or
   // from a session that can't post to the onboarding endpoint.
   if (!analyticsOn(c.env) || isGuestRole(user.role) || cap || isReadOnlyToken)

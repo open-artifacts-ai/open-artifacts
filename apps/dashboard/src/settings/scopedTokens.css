@@ -1,0 +1,512 @@
+/* #5782: Fine-grained personal access tokens UI (DoR KJxMx8CuUbu3Aywd v1).
+ * Ported onto Studio design tokens so light and dark themes follow tokens.css.
+ */
+
+.oa-pats-live {
+  margin: 0;
+}
+
+.oa-pats-live .oa-pats-note {
+  margin: 0;
+}
+
+.oa-pats-card {
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 10px;
+  padding: 16px 20px 4px;
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+  box-shadow: 0 1px 3px rgba(16, 18, 37, 0.03);
+}
+
+.oa-pats-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.oa-pats-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--oa-text);
+}
+
+.oa-pats-sub {
+  margin: 6px 0 15px;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+  line-height: 1.48;
+}
+
+.oa-pats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 16px 0;
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-pats-row-main {
+  flex: 1;
+  min-width: min(100%, 240px);
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.oa-pats-row-body {
+  min-width: 0;
+}
+
+.oa-pats-row-body p {
+  margin: 4px 0;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+  line-height: 1.48;
+}
+
+.oa-pats-row-body small {
+  display: block;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  line-height: 1.75;
+}
+
+.oa-pats-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  display: grid;
+  place-items: center;
+}
+
+.oa-pats-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oa-pats-line b {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--oa-text);
+}
+
+.oa-pats-tag {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 1.3;
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+.oa-pats-tag.dim {
+  color: var(--oa-text-muted);
+  background: var(--oa-bg);
+}
+
+.oa-pats-btn,
+.oa-pats-select {
+  font: inherit;
+  color: var(--oa-text);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 6px;
+  max-width: 100%;
+  min-width: 0;
+  cursor: pointer;
+  height: 28px;
+  font-size: 13px;
+  padding: 0 9px;
+  font-weight: 500;
+  position: relative;
+  white-space: nowrap;
+}
+
+.oa-pats-btn:hover:not(:disabled),
+.oa-pats-select:hover:not(:disabled) {
+  background: var(--oa-bg);
+  border-color: var(--oa-text-muted);
+}
+
+.oa-pats-btn:focus-visible,
+.oa-pats-select:focus-visible,
+.oa-pats-input:focus-visible,
+.oa-pats-check input:focus-visible {
+  outline: 2px solid var(--oa-accent-fg);
+  outline-offset: 2px;
+}
+
+.oa-pats-btn.main {
+  background: var(--oa-accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+.oa-pats-btn.main:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.oa-pats-btn.danger {
+  color: var(--oa-danger);
+}
+
+.oa-pats-btn.destroy {
+  background: var(--oa-danger);
+  border-color: transparent;
+  color: #fff;
+}
+
+.oa-pats-btn.destroy:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.oa-pats-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.oa-pats-input {
+  font: inherit;
+  color: var(--oa-text);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 6px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.oa-pats-empty {
+  padding: 26px 8px;
+  text-align: center;
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-pats-empty .oa-pats-mark {
+  margin: 0 auto 10px;
+}
+
+.oa-pats-empty b {
+  display: block;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--oa-text);
+}
+
+.oa-pats-empty p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-note {
+  font-size: 13px;
+  padding: 10px 12px;
+  color: var(--oa-accent-fg);
+  background: var(--oa-accent-soft);
+  border-radius: 6px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+  line-height: 1.48;
+}
+
+.oa-pats-note.warn {
+  color: var(--oa-warning);
+  background: var(--oa-warning-soft);
+}
+
+.oa-pats-err {
+  color: var(--oa-danger);
+  font-size: 13px;
+  margin: 8px 0;
+  line-height: 1.45;
+}
+
+.oa-pats-panel {
+  background: var(--oa-bg);
+  padding: 12px;
+  border-radius: 7px;
+  margin: 12px 0;
+}
+
+.oa-pats-panel small {
+  display: block;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-secret {
+  display: block;
+  user-select: all;
+  overflow-wrap: anywhere;
+  font-family: var(--oa-font-mono);
+  font-size: 14px;
+  color: var(--oa-text);
+  margin: 4px 0 12px;
+}
+
+.oa-pats-code {
+  font-family: var(--oa-font-mono);
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(7, 14, 32, 0.3);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.oa-pats-dialog {
+  width: min(528px, 100%);
+  max-height: 92dvh;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 10px;
+  box-shadow: 0 18px 66px rgba(3, 7, 31, 0.21);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+}
+
+.oa-pats-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: 91dvh;
+  min-height: 0;
+}
+
+.oa-pats-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--oa-divider);
+}
+
+.oa-pats-dialog-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.oa-pats-close {
+  border: 0;
+  background: transparent;
+  color: var(--oa-text);
+  font-size: 18px;
+  line-height: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.oa-pats-close:hover:not(:disabled) {
+  background: var(--oa-bg);
+}
+
+.oa-pats-dialog-body {
+  padding: 16px 20px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.48;
+}
+
+.oa-pats-dialog-body p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-dialog-body p + p {
+  margin-top: 8px;
+}
+
+.oa-pats-dialog-body b {
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.oa-pats-dialog-body small {
+  display: block;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 550;
+  margin-bottom: 14px;
+  color: var(--oa-text);
+}
+
+.oa-pats-check {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 39px;
+  font-size: 13px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--oa-divider);
+  color: var(--oa-text);
+}
+
+.oa-pats-check input[type="checkbox"] {
+  accent-color: var(--oa-accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.oa-pats-recipient {
+  margin: 6px 0 10px;
+}
+
+.oa-pats-recipient .oa-pats-select,
+.oa-pats-expiry .oa-pats-select {
+  width: 100%;
+  font-weight: 400;
+  margin-top: 6px;
+}
+
+.oa-pats-expiry {
+  margin-top: 14px;
+}
+
+.oa-pats-expiry .oa-pats-input {
+  margin-top: 8px;
+}
+
+.oa-pats-expiry small {
+  margin-top: 6px;
+}
+
+.oa-pats-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-pats-dialog-foot small {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-gh-row {
+  flex-basis: 100%;
+  padding-top: 4px;
+  display: grid;
+  gap: 2px;
+}
+
+.oa-pats-gh-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.oa-pats-gh-line label {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--oa-text);
+  user-select: none;
+}
+
+.oa-pats-gh-help {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+.oa-pats-copy-msg {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  margin-left: 8px;
+}
+
+@media (max-width: 600px) {
+  .oa-pats-card {
+    padding: 14px 12px 2px;
+  }
+  .oa-pats-header h2 {
+    font-size: 15px;
+  }
+  .oa-pats-header .oa-pats-btn {
+    flex: none;
+  }
+  .oa-pats-row > .oa-pats-line {
+    margin: 4px 0 0 39px;
+  }
+  .oa-pats-dialog-head,
+  .oa-pats-dialog-foot,
+  .oa-pats-dialog-body {
+    padding: 12px 14px;
+  }
+  .oa-pats-dialog-foot {
+    padding-block: 13px;
+  }
+  .oa-pats-field .oa-pats-input,
+  .oa-pats-dialog-body .oa-pats-select,
+  .oa-pats-expiry .oa-pats-input {
+    font-size: 16px;
+  }
+  .oa-pats-check {
+    padding-block: 12px;
+  }
+  .oa-pats-dialog-body .oa-pats-select {
+    margin-block: 5px;
+  }
+  .oa-pats-btn::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+  .oa-pats-btn:disabled::after {
+    pointer-events: none;
+  }
+  .oa-pats-dialog-foot small {
+    font-size: 11px;
+  }
+  .oa-pats-check .oa-pats-code {
+    font-size: 11px;
+  }
+}
