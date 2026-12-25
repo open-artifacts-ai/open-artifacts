@@ -588,12 +588,17 @@ async function loadFoldersForInstance(
 
   if (!instance.auth?.accessToken) return;
 
+  const savedDefaultId = await getLastFolderId(instance.url);
+  if (gen !== refreshGen) return;
+  if (savedDefaultId === ROOT_VALUE) {
+    defaultFolderValue = ROOT_VALUE;
+    selectedFolderValue = ROOT_VALUE;
+    renderFolderButton();
+  }
+
   try {
     const client = await getValidAuthClient(instance);
-    const [folders, savedDefaultId] = await Promise.all([
-      client.listFolders(),
-      getLastFolderId(instance.url),
-    ]);
+    const folders = await client.listFolders();
     if (gen !== refreshGen) return;
 
     folderChoices = buildFolderChoices(folders);
@@ -671,6 +676,11 @@ async function refreshUI(): Promise<void> {
 
   setView("form");
   renderMode();
+  if (currentMode === "selection" && selectionStatus === "idle") {
+    void readSelectionPreview();
+  } else if (currentMode === "screenshot" && screenshotStatus === "idle") {
+    void readScreenshotPreview();
+  }
   await Promise.all([
     loadFoldersForInstance(active, gen),
     refreshVersionState(active, gen),

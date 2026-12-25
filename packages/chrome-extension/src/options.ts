@@ -211,6 +211,7 @@ async function renderInstances(): Promise<void> {
     empty.textContent =
       "No instances saved yet. Add your Open Artifacts instance above.";
     listContainer.appendChild(empty);
+    await renderCaptureDefaults();
     return;
   }
 
@@ -244,7 +245,7 @@ async function renderCaptureDefaults(): Promise<void> {
   rootOpt.textContent = "None (Library root)";
   defaultFolderSelect.appendChild(rootOpt);
 
-  let savedDefaultId: string | null = null;
+  const savedDefaultId = await getLastFolderId(active.url);
   let folders: Array<{
     id: string;
     name: string;
@@ -253,10 +254,7 @@ async function renderCaptureDefaults(): Promise<void> {
   }> = [];
   try {
     const client = await getValidAuthClient(active);
-    [folders, savedDefaultId] = await Promise.all([
-      client.listFolders(),
-      getLastFolderId(active.url),
-    ]);
+    folders = await client.listFolders();
   } catch {
     // Keep Captures and Library root selectable if offline.
   }
@@ -321,7 +319,7 @@ addForm.addEventListener("submit", (event) => {
       showFeedback(
         granted
           ? `Saved instance "${saved.label}" (${saved.url}).`
-          : `Saved instance "${saved.label}" (${saved.url}). Note: host permission was not granted yet — click Sign in or Verify to grant access.`,
+          : `Saved instance "${saved.label}" (${saved.url}). Note: host permission was not granted yet. Click Sign in or Verify to grant access.`,
         granted ? "success" : "info",
       );
       await renderInstances();

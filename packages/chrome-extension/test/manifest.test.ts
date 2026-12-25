@@ -49,5 +49,41 @@ describe("manifest.json (MV3 minimal permissions)", () => {
     expect((manifest.options_ui as Record<string, unknown>).page).toBe(
       "options.html",
     );
+    expect(manifest.minimum_chrome_version).toBe("120");
+  });
+
+  it("declares a non-conflicting MV3 _execute_action keyboard shortcut (Alt+Shift+O)", () => {
+    const commands = manifest.commands as Record<
+      string,
+      { suggested_key?: Record<string, string>; description?: string }
+    >;
+    expect(commands?._execute_action).toBeDefined();
+    expect(commands._execute_action.suggested_key?.default).toBe("Alt+Shift+O");
+    expect(commands._execute_action.suggested_key?.mac).toBe("Alt+Shift+O");
+    // Must not collide with Chrome's reserved Bookmark Manager shortcut
+    expect(JSON.stringify(commands)).not.toContain("Ctrl+Shift+O");
+    expect(JSON.stringify(commands)).not.toContain("Command+Shift+O");
+    expect(commands._execute_action.description).toBeTruthy();
+  });
+
+  it("declares all required PNG brand icon sizes and keeps HTML copy free of em dashes", () => {
+    const icons = manifest.icons as Record<string, string>;
+    expect(icons).toEqual({
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png",
+    });
+    for (const htmlFile of [
+      "popup.html",
+      "options.html",
+      "folder-picker.html",
+    ]) {
+      const content = readFileSync(
+        join(import.meta.dirname, "..", "public", htmlFile),
+        "utf8",
+      );
+      expect(content).not.toContain("\u2014");
+    }
   });
 });
