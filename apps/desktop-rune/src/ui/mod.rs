@@ -1,5 +1,6 @@
 //! Root view composition for Open Artifacts Desktop (Rune).
 
+pub mod folders_ui;
 pub mod instances_ui;
 pub mod memory_ui;
 pub mod overlays;
@@ -62,6 +63,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         if let Some(dialog_mode) = &s.instance_dialog {
             root = root.child(instances_ui::instance_dialog_modal(s, dialog_mode, &t));
         }
+    }
+
+    if !is_secondary
+        && s.screen == DesktopScreen::Settings
+        && let Some(dialog) = folders_ui::stop_syncing_dialog(s, &t)
+    {
+        root = root.child(dialog);
     }
 
     if let Some((kind, ref dirty)) = s.quit_prompt {

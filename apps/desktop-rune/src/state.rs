@@ -193,8 +193,10 @@ pub struct AppState {
     pub folder_sync: FolderSyncEngine,
     pub folder_uploader: Arc<dyn FolderUploader>,
     pub folder_error: Option<String>,
-    /// Folder whose removal is waiting for a second press because it has pending changes.
-    pub folder_remove_confirm: Option<String>,
+    /// Folder whose Details panel is open.
+    pub folder_details: Option<String>,
+    /// Folder named by the open "Stop syncing" dialog.
+    pub folder_stop_confirm: Option<String>,
 
     /// Set by the `workspace-ready` bridge message; cleared on every document change.
     pub workspace_ready: bool,
@@ -492,7 +494,8 @@ impl AppState {
             folder_sync: FolderSyncEngine::in_memory(),
             folder_uploader: Arc::new(UnavailableUploader),
             folder_error: None,
-            folder_remove_confirm: None,
+            folder_details: None,
+            folder_stop_confirm: None,
             workspace_ready: false,
             presenter_queued: false,
             presenter: None,
@@ -766,6 +769,7 @@ impl AppState {
         self.dialog_error = None;
         self.quit_prompt = None;
         self.pending_handoff = None;
+        self.folder_stop_confirm = None;
     }
 
     pub fn pending_changes_for_instance(&self, instance_id: &str) -> usize {
@@ -864,10 +868,12 @@ impl AppState {
             &mut self.webview
         };
 
-        let document_changed = slot.active_url != active_url;
+        let previous_url = slot.active_url.clone();
         slot.bind_tab(&inst.origin, &active_url, allow_dev_http);
+        let document_changed = slot.active_url != previous_url;
         if document_changed && !Self::is_secondary_window(window_key) {
             self.workspace_ready = false;
+            self.presenter_queued = false;
             self.presenter = None;
         }
         let (slot, host) = if Self::is_secondary_window(window_key) {
@@ -929,6 +935,7 @@ impl AppState {
                 if let Ok(tm) = InstanceTabManager::new(&inst.origin, self.allow_dev_http, None) {
                     self.tab_managers.insert(inst.instance_id.clone(), tm);
                 }
+                self.reset_workspace_local_state();
                 self.instance_dialog = None;
                 self.dialog_error = None;
                 self.settings_notice = Some(format!(
@@ -1749,7 +1756,8 @@ impl AppState {
         self.workspace_ready = false;
         self.presenter_queued = false;
         self.presenter = None;
-        self.folder_remove_confirm = None;
+        self.folder_details = None;
+        self.folder_stop_confirm = None;
         if self.screen == DesktopScreen::MemoryImport {
             self.screen = DesktopScreen::Workspace;
         }
@@ -1908,21 +1916,7 @@ impl AppState {
                 }
                 self.overflow_open = true;
             }
-            "synced-folders-light" | "synced-folders-dark" => {
-                self.theme_override = Some(scene.ends_with("-dark"));
-                self.dismiss_all_overlays();
-                self.screen = DesktopScreen::Settings;
-                self.settings_section = SettingsSection::SyncedFolders;
-                if let Some(notes) = self.folders.get_mut(1) {
-                    notes.conflict_count = 1;
-                }
-                let mut paused = self.folders[0].clone();
-                paused.folder_id = "fld_decks".into();
-                paused.display_name = "Decks".into();
-                paused.root_path = "~/Documents/OpenArtifacts/Decks".into();
-                paused.paused = true;
-                self.folders.push(paused);
-            }
+            _ if scene.starts_with("synced-folders") => self.apply_folder_scene(scene),
             "quit-guard" => {
                 self.theme_override = Some(false);
                 self.screen = DesktopScreen::Workspace;

@@ -83,33 +83,38 @@ pub fn titlebar_view(s: &AppState, cx: &Cx<AppState>, t: &StudioTheme) -> El {
     let can_back = active_tab.is_some_and(|tab| tab.can_go_back());
     let can_fwd = active_tab.is_some_and(|tab| tab.can_go_forward());
 
-    // Back / Forward history controls
-    left = left.child(
-        row()
-            .key("history-controls")
-            .items_center()
-            .gap(2.0)
-            .child(history_btn(
-                "nav-back",
-                "Back",
-                "←",
-                can_back,
-                t,
-                |s, tx| {
-                    s.navigate_history(tx.window_key(), false);
-                },
-            ))
-            .child(history_btn(
-                "nav-forward",
-                "Forward",
-                "→",
-                can_fwd,
-                t,
-                |s, tx| {
-                    s.navigate_history(tx.window_key(), true);
-                },
-            )),
-    );
+    // At narrow widths Settings has no history to walk, and the buttons would push the
+    // tab overflow trigger under the status pill.
+    let narrow_settings = compact_width && s.screen == DesktopScreen::Settings && !is_secondary;
+    if !narrow_settings {
+        // Back / Forward history controls
+        left = left.child(
+            row()
+                .key("history-controls")
+                .items_center()
+                .gap(2.0)
+                .child(history_btn(
+                    "nav-back",
+                    "Back",
+                    "←",
+                    can_back,
+                    t,
+                    |s, tx| {
+                        s.navigate_history(tx.window_key(), false);
+                    },
+                ))
+                .child(history_btn(
+                    "nav-forward",
+                    "Forward",
+                    "→",
+                    can_fwd,
+                    t,
+                    |s, tx| {
+                        s.navigate_history(tx.window_key(), true);
+                    },
+                )),
+        );
+    }
 
     // Multi-instance switcher trigger (`#oa-instance-switch`)
     if !is_secondary && !s.registry.instances.is_empty() {

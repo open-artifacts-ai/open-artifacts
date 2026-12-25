@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::folder_sync::{
-    ChangeSet, FolderRecord, FolderSyncEngine, FolderUploader, REGISTRY_FILE_NAME, ScanLimits,
-    SkipReason, SyncState, UPLOAD_UNAVAILABLE, UnavailableUploader, classify_path,
-    is_conflict_copy, scan_folder,
+    ChangeSet, FOLDER_UNAVAILABLE, FolderRecord, FolderSyncEngine, FolderUploader,
+    REGISTRY_FILE_NAME, ScanLimits, SkipReason, SyncState, UPLOAD_UNAVAILABLE, UnavailableUploader,
+    classify_path, is_conflict_copy, read_bounded, scan_folder,
 };
 use rune::{Env, Runtime, Tx};
 
-use crate::state::{AppState, QuitPromptKind};
+use crate::state::{AppState, DesktopScreen, QuitPromptKind, SettingsSection};
 use crate::webview::{
     PresenterWindowSpec, WorkspaceBridgeRequest, handle_workspace_bridge_message,
 };
@@ -73,6 +73,10 @@ fn path_rules_match_electron_safety() {
     }
     for (path, reason) in [
         ("../a.md", SkipReason::PathTraversal),
+        ("..\\secret.md", SkipReason::PathTraversal),
+        ("\\a.md", SkipReason::PathTraversal),
+        ("node_modules\\a.md", SkipReason::PathTraversal),
+        ("sub\\.env.md", SkipReason::PathTraversal),
         ("/a.md", SkipReason::PathTraversal),
         (".git/a.md", SkipReason::HiddenDir),
         ("x/node_modules/a.md", SkipReason::HiddenDir),
@@ -175,7 +179,7 @@ fn sha256_diff_detects_adds_edits_deletes_and_conflicts() {
     write(&root, "keep (conflict 2026-12-10 18-30).md", "other");
     fs::remove_file(root.join("gone.md")).unwrap();
     let changes = engine.rescan(&id).unwrap();
-    assert_eq!(changes.added, ["new.md"]);
+    assert!(changes.added.is_empty(), "conflict-marked files stay local");
     assert_eq!(changes.modified, ["keep.md"]);
     assert_eq!(changes.deleted, ["gone.md"]);
     assert_eq!(engine.status(&id).unwrap().conflict_count, 2);
@@ -282,15 +286,58 @@ fn pending_folder_changes_block_sign_out_and_removal() {
 }
 
 #[test]
-fn removing_a_folder_with_pending_changes_asks_twice() {
+fn stop_syncing_asks_in_a_dialog_and_keeps_files() {
     let tmp = TempDir::new();
     let (mut s, id, root) = app_with_folder(&tmp);
-    s.remove_folder(&id);
-    assert_eq!(s.folders.len(), 1);
-    s.remove_folder(&id);
-    assert!(s.folders.is_empty());
-    assert!(!s.folder_sync.contains(&id));
+    s.screen = DesktopScreen::Settings;
+    s.settings_section = SettingsSection::SyncedFolders;
+    s.folder_details = Some(id.clone());
+    s.folder_stop_confirm = Some(id.clone());
+    let mut rt = Runtime::new(s, crate::ui::view, (390.0, 844.0), Env::new(false, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("folder-stop-dialog").is_some());
+    rt.update(|s: &mut AppState, _: &mut Tx| s.remove_folder(&id));
+    assert!(rt.state.folders.is_empty());
+    assert!(!rt.state.folder_sync.contains(&id));
     assert!(root.join("a.md").exists());
+}
+
+#[test]
+fn a_moved_folder_can_be_located_again() {
+    let tmp = TempDir::new();
+    let (data, root) = (tmp.sub("data"), tmp.sub("root"));
+    write(&root, "a.md", "a");
+    let mut engine = FolderSyncEngine::open(&data);
+    let id = engine.add_folder(&root, HQ, "root").unwrap();
+    engine.sync_now(&id, &Accepting, 1).unwrap();
+    let moved = tmp.0.join("moved");
+    fs::rename(&root, &moved).unwrap();
+    engine.rescan(&id);
+    assert_eq!(
+        engine.status(&id).unwrap().state,
+        SyncState::Error(FOLDER_UNAVAILABLE.into())
+    );
+    engine.relocate(&id, &moved).unwrap();
+    let status = engine.status(&id).unwrap();
+    assert_eq!((status.state, status.pending_changes), (SyncState::Idle, 0));
+}
+
+#[cfg(unix)]
+#[test]
+fn reads_refuse_swapped_parents_symlinks_and_hard_links() {
+    use std::os::unix::fs::symlink;
+    let tmp = TempDir::new();
+    let (root, outside) = (tmp.sub("root"), tmp.sub("outside"));
+    write(&outside, "a.md", "secret");
+    symlink(&outside, root.join("sub")).unwrap();
+    symlink(outside.join("a.md"), root.join("link.md")).unwrap();
+    for path in [root.join("sub/a.md"), root.join("link.md")] {
+        let meta = fs::metadata(&path).unwrap();
+        assert!(read_bounded(Some(&root), &path, &meta, 100).is_none());
+    }
+    fs::hard_link(outside.join("a.md"), root.join("hard.md")).unwrap();
+    let meta = fs::metadata(root.join("hard.md")).unwrap();
+    assert!(read_bounded(Some(&root), &root.join("hard.md"), &meta, 100).is_none());
 }
 
 #[test]
@@ -321,6 +368,7 @@ fn presenter_spec_is_pinned_to_the_active_deck() {
         format!("{HQ}/a/deck1/v/0/presenter#session={SESSION}"),
         format!("{HQ}/a/deck1/v/2/present#session={SESSION}"),
         format!("{HQ}/a/deck1/v/2/presenter?x=1#session={SESSION}"),
+        format!("{HQ}/a/deck1/v/2/presenter?#session={SESSION}"),
         format!("{HQ}/a/deck1/v/2/presenter#session=short"),
         format!("{HQ}/a/deck1/v/2/presenter"),
     ] {
@@ -329,7 +377,15 @@ fn presenter_spec_is_pinned_to_the_active_deck() {
             "{bad}"
         );
     }
-    assert!(PresenterWindowSpec::new(&format!("{HQ}/library"), &good, HQ, false).is_err());
+    for source in [
+        format!("{HQ}/library"),
+        format!("{HQ}/a/deck1/v/02"),
+        "https://u:p@hq.open-artifacts.app/a/deck1".into(),
+    ] {
+        assert!(PresenterWindowSpec::new(&source, &good, HQ, false).is_err());
+    }
+    let foreign = r#"{"action":"open-presenter","url":"https://evil.example/a/d/v/1/presenter"}"#;
+    assert!(bridge(foreign).is_err());
 
     let local = "http://localhost:8787";
     let source = format!("{local}/a/d/full");
@@ -410,6 +466,23 @@ fn presenter_command_waits_for_workspace_ready() {
         s.presenter.as_ref().map(PresenterWindowSpec::url),
         Some(url.as_str())
     );
+
+    // Queued, then the document changes before it is ready: dropped.
+    s.workspace_ready = false;
+    s.request_presenter();
+    s.activate_tab(None, "tab_home");
+    assert!(!presented(&s));
+    s.activate_tab(
+        None,
+        &s.tab_managers[&id].snapshot().visible_tabs[0].id.clone(),
+    );
+    // Ready while Settings is open: abandoned, not dispatched.
+    s.request_presenter();
+    s.screen = DesktopScreen::Settings;
+    s.mark_workspace_ready();
+    assert!(!presented(&s));
+    s.screen = DesktopScreen::Workspace;
+    s.open_presenter(&url).unwrap();
 
     // A new document is not ready and drops the old presenter.
     s.activate_tab(None, "tab_home");

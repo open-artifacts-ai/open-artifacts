@@ -12,12 +12,11 @@ use rune::{
 };
 
 use crate::instances::{InstanceConnectionStatus, InstanceRecord};
-use crate::state::{
-    AppState, DesktopScreen, InstanceDialogMode, SettingsSection, SyncedFolderInfo,
-};
+use crate::state::{AppState, DesktopScreen, InstanceDialogMode, SettingsSection};
 use crate::theme::{
     RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, StudioTheme, ThemePreference, fonts,
 };
+use crate::ui::folders_ui::folders_section;
 use crate::ui::titlebar::instance_mark;
 
 fn status_badge(status: InstanceConnectionStatus, t: &StudioTheme) -> El {
@@ -237,7 +236,7 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     ];
 
     let mut nav = if narrow {
-        row().w_full().flex_wrap().padding(8.0)
+        row().w_full().padding(8.0).scroll_x()
     } else {
         col().w(196.0).h_full().padding(14.0)
     }
@@ -290,23 +289,22 @@ pub fn settings_view(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
     }
 
     if !narrow {
-        nav = nav.child(spacer());
+        nav = nav.child(spacer()).child(studio_button(
+            "settings-back-workspace",
+            "← Back to Workspace",
+            ButtonVariant::Default,
+            false,
+            t,
+            |s, _| {
+                s.screen = DesktopScreen::Workspace;
+            },
+        ));
     }
-    nav = nav.child(studio_button(
-        "settings-back-workspace",
-        "← Back to Workspace",
-        ButtonVariant::Default,
-        false,
-        t,
-        |s, _| {
-            s.screen = DesktopScreen::Workspace;
-        },
-    ));
 
     let content = match s.settings_section {
         SettingsSection::Instances => settings_instances_section(s, t),
         SettingsSection::AiApps => settings_ai_apps_section(s, t),
-        SettingsSection::SyncedFolders => settings_folders_section(s, narrow, t),
+        SettingsSection::SyncedFolders => folders_section(s, narrow, t),
         SettingsSection::StartupAndTray => settings_startup_section(s, t),
     };
 
@@ -546,182 +544,6 @@ fn settings_ai_apps_section(s: &AppState, t: &StudioTheme) -> El {
     }
 
     section.child(card)
-}
-
-fn settings_folders_section(s: &AppState, narrow: bool, t: &StudioTheme) -> El {
-    let mut section = col()
-        .key("settings-folders-section")
-        .w_full()
-        .gap(12.0)
-        .child(text("Synced folders").font(fonts::XL_SEMI).color(t.text))
-        .child(
-            text("Each local folder syncs to one destination.")
-                .font(fonts::SM)
-                .color(t.text_muted)
-                .wrap(),
-        );
-
-    if let Some(error) = &s.folder_error {
-        section = section.child(
-            text(error.as_str())
-                .key("folder-error")
-                .role("alert")
-                .font(fonts::SM)
-                .color(t.warning)
-                .wrap(),
-        );
-    }
-
-    let mut card = col()
-        .w_full()
-        .radius(9.0)
-        .fill(t.surface)
-        .border(1.0, t.divider);
-
-    if s.folders.is_empty() {
-        card = card.child(
-            col()
-                .w_full()
-                .px(15.0)
-                .py(12.0)
-                .gap(2.0)
-                .child(text("No synced folders").font(fonts::SM_SEMI).color(t.text))
-                .child(
-                    text("Choose a folder to keep its files up to date here.")
-                        .font(fonts::XS_MEDIUM)
-                        .color(t.text_muted)
-                        .wrap(),
-                ),
-        );
-    }
-
-    for (idx, fld) in s.folders.iter().enumerate() {
-        if idx > 0 {
-            card = card.child(el().w_full().h(1.0).fill(t.divider).a11y_hidden());
-        }
-        card = card.child(synced_folder_row(s, fld, narrow, t));
-    }
-
-    section.child(card).child(row().child(studio_button(
-        "folders-choose",
-        "Choose folder",
-        ButtonVariant::Default,
-        false,
-        t,
-        |s, tx| s.pick_synced_folder(tx),
-    )))
-}
-
-fn synced_folder_row(s: &AppState, fld: &SyncedFolderInfo, narrow: bool, t: &StudioTheme) -> El {
-    let status = if fld.paused {
-        "Paused"
-    } else if fld.error.is_some() {
-        "Error"
-    } else if fld.pending_changes > 0 {
-        "Pending"
-    } else {
-        "Synced"
-    };
-    let mut detail = format!("{status} · {} files", fld.file_count);
-    if fld.pending_changes > 0 {
-        detail.push_str(&format!(" · {} pending", fld.pending_changes));
-    }
-    if fld.conflict_count > 0 {
-        let noun = if fld.conflict_count == 1 {
-            "conflict"
-        } else {
-            "conflicts"
-        };
-        detail.push_str(&format!(" · {} {noun}", fld.conflict_count));
-    }
-    let attention =
-        fld.paused || fld.error.is_some() || fld.pending_changes > 0 || fld.conflict_count > 0;
-
-    let mut info = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text(format!("{} / {}", fld.instance_host, fld.display_name))
-                .font(fonts::SM_SEMI)
-                .color(t.text)
-                .wrap(),
-        )
-        .child(
-            text(fld.root_path.as_str())
-                .font(fonts::MONO_XS)
-                .color(t.text_muted)
-                .wrap(),
-        )
-        .child(
-            text(detail)
-                .font(fonts::XS_MEDIUM)
-                .color(if attention { t.warning } else { t.success_fg })
-                .wrap(),
-        );
-    if let Some(error) = &fld.error {
-        info = info.child(
-            text(error.as_str())
-                .font(fonts::XS_MEDIUM)
-                .color(t.text_muted)
-                .wrap(),
-        );
-    }
-    let confirming = s.folder_remove_confirm.as_deref() == Some(fld.folder_id.as_str());
-    if confirming {
-        info = info.child(
-            text("Pending changes will not be uploaded. Files stay on this computer.")
-                .font(fonts::XS_MEDIUM)
-                .color(t.warning)
-                .wrap(),
-        );
-    }
-
-    let id = fld.folder_id.clone();
-    let paused = fld.paused;
-    let mut actions = row().gap(8.0).child(studio_button(
-        format!("folder-pause-{id}"),
-        if paused { "Resume" } else { "Pause" },
-        ButtonVariant::Default,
-        false,
-        t,
-        {
-            let id = id.clone();
-            move |s, _| s.set_folder_paused(&id, !paused)
-        },
-    ));
-    if !paused {
-        actions = actions.child(studio_button(
-            format!("folder-sync-{id}"),
-            "Sync now",
-            ButtonVariant::Default,
-            false,
-            t,
-            {
-                let id = id.clone();
-                move |s, _| s.sync_folder_now(&id)
-            },
-        ));
-    }
-    actions = actions.child(studio_button(
-        format!("folder-remove-{id}"),
-        if confirming {
-            "Confirm remove"
-        } else {
-            "Remove"
-        },
-        ButtonVariant::Danger,
-        false,
-        t,
-        move |s, _| s.remove_folder(&id),
-    ));
-
-    let body = if narrow {
-        col().gap(10.0).child(info).child(actions)
-    } else {
-        row().gap(12.0).items_center().child(info).child(actions)
-    };
-    body.w_full().px(15.0).py(12.0)
 }
 
 static ICON_APPEARANCE_SYSTEM: Icon = Icon {

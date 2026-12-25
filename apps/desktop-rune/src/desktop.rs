@@ -64,8 +64,10 @@ pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
             "mod+,",
         ),
         with_shortcut(
-            MenuItem::new("Presenter View", |s: &mut AppState, _tx: &mut Tx| {
-                s.request_presenter();
+            MenuItem::new("Presenter View", |s: &mut AppState, tx: &mut Tx| {
+                if !AppState::is_secondary_window(tx.window_key()) {
+                    s.request_presenter();
+                }
             })
             .id("presenter")
             .menu("Presentation"),
@@ -107,6 +109,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 || s.overflow_open
                 || s.helper_open
                 || s.quit_prompt.is_some()
+                || s.folder_stop_confirm.is_some()
                 || s.pending_handoff.is_some()
             {
                 s.dismiss_all_overlays();
@@ -114,7 +117,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             false
         }
-        Key::Command('p' | 'P') if ev.mods.shift => {
+        Key::Command('p' | 'P') if ev.mods.shift && !AppState::is_secondary_window(wk) => {
             s.request_presenter();
             true
         }

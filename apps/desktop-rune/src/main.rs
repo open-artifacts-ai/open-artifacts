@@ -49,6 +49,42 @@ const SCENES: &[SceneEntry] = &[
     ("synced-folders-dark", |s| {
         s.apply_scene("synced-folders-dark")
     }),
+    ("synced-folders-details-light", |s| {
+        s.apply_scene("synced-folders-details-light")
+    }),
+    ("synced-folders-details-dark", |s| {
+        s.apply_scene("synced-folders-details-dark")
+    }),
+    ("synced-folders-empty-light", |s| {
+        s.apply_scene("synced-folders-empty-light")
+    }),
+    ("synced-folders-empty-dark", |s| {
+        s.apply_scene("synced-folders-empty-dark")
+    }),
+    ("synced-folders-moved-light", |s| {
+        s.apply_scene("synced-folders-moved-light")
+    }),
+    ("synced-folders-moved-dark", |s| {
+        s.apply_scene("synced-folders-moved-dark")
+    }),
+    ("synced-folders-stop-light", |s| {
+        s.apply_scene("synced-folders-stop-light")
+    }),
+    ("synced-folders-stop-dark", |s| {
+        s.apply_scene("synced-folders-stop-dark")
+    }),
+    ("synced-folders-message-light", |s| {
+        s.apply_scene("synced-folders-message-light")
+    }),
+    ("synced-folders-message-dark", |s| {
+        s.apply_scene("synced-folders-message-dark")
+    }),
+    ("synced-folders-quit-light", |s| {
+        s.apply_scene("synced-folders-quit-light")
+    }),
+    ("synced-folders-quit-dark", |s| {
+        s.apply_scene("synced-folders-quit-dark")
+    }),
     ("signin", |s| s.apply_scene("signin")),
     ("onboarding-handoff", |s| {
         s.apply_scene("onboarding-handoff")

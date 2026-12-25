@@ -507,7 +507,8 @@ pub fn quit_guard_modal(
         .role("dialog")
         .label(heading)
         .modal_tx(true, |s: &mut AppState, _| s.quit_prompt = None)
-        .w(430.0)
+        .w_full()
+        .max_w(430.0)
         .padding(20.0)
         .gap(12.0)
         .radius(RADIUS_MODAL)
@@ -598,6 +599,7 @@ pub fn quit_guard_modal(
     el().key("quit-guard-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(t.scrim)
+        .padding(16.0)
         .center()
         .child(modal)
 }

@@ -325,9 +325,10 @@ impl PresenterWindowSpec {
         // `normalize_instance_origin` admits http only for dev loopback.
         if !pinned(&from)
             || !pinned(&to)
-            || !to.username().is_empty()
-            || to.password().is_some()
-            || to.query().is_some_and(|q| !q.is_empty())
+            || [&from, &to]
+                .iter()
+                .any(|u| !u.username().is_empty() || u.password().is_some())
+            || to.query().is_some()
         {
             return Err(REFUSED);
         }
@@ -344,7 +345,7 @@ impl PresenterWindowSpec {
         let to_parts: Vec<&str> = to_path.iter().map(String::as_str).collect();
         let deck = match from_parts.as_slice() {
             ["", "a", id] | ["", "a", id, "full"] => *id,
-            ["", "a", id, "v", v] if v.parse::<u64>().is_ok_and(|n| n > 0) => *id,
+            ["", "a", id, "v", v] if version_ok(v) => *id,
             _ => return Err(REFUSED),
         };
         let session_ok = to
@@ -495,6 +496,7 @@ pub fn handle_workspace_bridge_message(
                 || !parsed.username().is_empty()
                 || parsed.password().is_some()
                 || !parsed.origin().is_tuple()
+                || parsed.origin().ascii_serialization() != expected_workspace_origin
             {
                 return Err("Presenter URL must be a valid HTTP(S) URL without credentials".into());
             }

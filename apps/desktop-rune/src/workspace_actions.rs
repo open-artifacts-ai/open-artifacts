@@ -4,9 +4,9 @@ use std::path::Path;
 
 use rune::{FileDialogOptions, FileDialogResult, Tx};
 
-use crate::folder_sync::{FolderSyncEngine, SyncState};
+use crate::folder_sync::{FOLDER_UNAVAILABLE, FolderSyncEngine, SyncState, UPLOAD_UNAVAILABLE};
 use crate::instances::{InstanceConnectionStatus, now_millis};
-use crate::state::{AppState, DesktopScreen, SyncedFolderInfo};
+use crate::state::{AppState, DesktopScreen, QuitPromptKind, SettingsSection, SyncedFolderInfo};
 use crate::webview::{PresenterWindowSpec, https_url};
 
 /// What the workspace page listens for to start presenting (`page-commands.ts`).
@@ -31,7 +31,7 @@ impl AppState {
 
     /// Mirrors engine records into the view list. Folders of unknown instances stay on disk
     /// but are not listed.
-    fn refresh_folder_views(&mut self) {
+    pub(crate) fn refresh_folder_views(&mut self) {
         let views: Vec<SyncedFolderInfo> = self
             .folder_sync
             .records()
@@ -139,25 +139,15 @@ impl AppState {
         }
         if self.pending_folder_changes() > 0 {
             self.screen = DesktopScreen::Settings;
-            self.settings_section = crate::state::SettingsSection::SyncedFolders;
+            self.settings_section = SettingsSection::SyncedFolders;
             self.status_line = "Some folder changes are still pending".into();
         }
     }
 
-    /// Stops syncing a folder, asking once more if edits are still pending.
+    /// Stops syncing a folder. The dialog has already confirmed it; files are never touched.
     pub fn remove_folder(&mut self, folder_id: &str) {
         self.folder_error = None;
-        self.folder_sync.rescan(folder_id);
-        self.refresh_folder_views();
-        let pending = self
-            .folders
-            .iter()
-            .any(|f| f.folder_id == folder_id && f.pending_changes > 0);
-        if pending && self.folder_remove_confirm.as_deref() != Some(folder_id) {
-            self.folder_remove_confirm = Some(folder_id.to_owned());
-            return;
-        }
-        self.folder_remove_confirm = None;
+        self.folder_stop_confirm = None;
         if self.folder_sync.contains(folder_id)
             && let Err(error) = self.folder_sync.remove(folder_id)
         {
@@ -165,6 +155,69 @@ impl AppState {
             return;
         }
         self.folders.retain(|f| f.folder_id != folder_id);
+    }
+
+    pub fn locate_folder(&mut self, folder_id: &str, tx: &mut Tx) {
+        let id = folder_id.to_owned();
+        tx.open_folder(
+            FileDialogOptions::default(),
+            move |s: &mut AppState, picked: FileDialogResult, _| {
+                if let Ok(Some(path)) = picked {
+                    s.folder_error = s.folder_sync.relocate(&id, &path).err();
+                    s.refresh_folder_views();
+                }
+            },
+        );
+    }
+
+    /// Demo data for the `synced-folders-*` snapshot scenes.
+    pub(crate) fn apply_folder_scene(&mut self, scene: &str) {
+        self.theme_override = Some(scene.ends_with("-dark"));
+        self.dismiss_all_overlays();
+        self.screen = DesktopScreen::Settings;
+        self.settings_section = SettingsSection::SyncedFolders;
+        let Some(mut base) = self.folders.first().cloned() else {
+            return;
+        };
+        base.display_name = "Architecture Specs".into();
+        let mut notes = base.clone();
+        notes.folder_id = "fld_notes".into();
+        notes.display_name = "Research Notes".into();
+        notes.root_path = "~/Documents/OpenArtifacts/Notes".into();
+        notes.pending_changes = 2;
+        notes.conflict_count = 1;
+        let mut decks = base.clone();
+        decks.folder_id = "fld_decks".into();
+        decks.display_name = "Decks".into();
+        decks.root_path = "~/Documents/OpenArtifacts/Decks".into();
+        decks.paused = true;
+        self.folders = vec![base.clone(), notes.clone(), decks];
+        let variant = scene
+            .trim_start_matches("synced-folders-")
+            .trim_end_matches("-light")
+            .trim_end_matches("-dark");
+        match variant {
+            "details" => self.folder_details = Some(notes.folder_id),
+            "empty" => self.folders.clear(),
+            "moved" => {
+                self.folders[0].error = Some(FOLDER_UNAVAILABLE.into());
+                self.folder_details = Some(base.folder_id);
+            }
+            "stop" => {
+                self.folder_details = Some(notes.folder_id.clone());
+                self.folder_stop_confirm = Some(notes.folder_id);
+            }
+            "message" => {
+                self.folders[1].error = Some(UPLOAD_UNAVAILABLE.into());
+                self.folder_error = Some(UPLOAD_UNAVAILABLE.into());
+                self.folder_details = Some(notes.folder_id);
+            }
+            "quit" => {
+                self.screen = DesktopScreen::Workspace;
+                self.quit_prompt = Some((QuitPromptKind::QuitApp, self.all_dirty_tabs()));
+            }
+            _ => {}
+        }
     }
 
     /// Registers a folder for the active, signed-in instance.
@@ -219,9 +272,12 @@ impl AppState {
     }
 
     fn flush_presenter_command(&mut self) {
-        if self.workspace_ready
-            && self.presenter_queued
-            && self
+        if !self.workspace_ready || !self.presenter_queued {
+            return;
+        }
+        // Leaving the workspace abandons the command; it must not fire later.
+        if self.screen != DesktopScreen::Workspace
+            || self
                 .webview_host
                 .backend_mut()
                 .evaluate_script(OPEN_PRESENTER_JS)

@@ -115,7 +115,7 @@ pub fn classify_path(rel_path: &str) -> Result<FileKind, SkipReason> {
     if rel_path.is_empty()
         || rel_path.bytes().any(|b| b <= 0x1f || b == 0x7f)
         || rel_path.starts_with('/')
-        || (cfg!(not(windows)) && rel_path.contains('\\'))
+        || rel_path.contains('\\')
     {
         return Err(SkipReason::PathTraversal);
     }
@@ -236,7 +236,7 @@ fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 
 #[cfg(not(unix))]
 fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.len() == b.len()
+    a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
 #[cfg(unix)]
@@ -250,13 +250,33 @@ fn is_hard_linked(_: &fs::Metadata) -> bool {
     false
 }
 
-/// Reads a regular file of at most `limit` bytes without following a symlink swapped in
-/// between the `lstat` and the open.
-fn read_bounded(path: &Path, expected: &fs::Metadata, limit: u64) -> Option<Vec<u8>> {
-    let file = fs::File::open(path).ok()?;
+/// Reads a regular, singly linked file of at most `limit` bytes. The open refuses a symlink
+/// and never blocks on a FIFO. With `root`, the path must still resolve to itself inside it,
+/// so a parent directory swapped for a symlink reads nothing.
+pub(crate) fn read_bounded(
+    root: Option<&Path>,
+    path: &Path,
+    expected: &fs::Metadata,
+    limit: u64,
+) -> Option<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || !same_file(expected, &meta) || meta.len() > limit {
+    if !meta.is_file() || !same_file(expected, &meta) || is_hard_linked(&meta) || meta.len() > limit
+    {
         return None;
+    }
+    if let Some(root) = root {
+        let real = fs::canonicalize(path).ok()?;
+        if real != path || !real.starts_with(root) || real == root {
+            return None;
+        }
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
@@ -321,7 +341,7 @@ pub fn scan_folder(root: &Path, limits: &ScanLimits) -> Result<FolderScan, Strin
             } else if !meta.is_file() {
                 scan.skip(rel, SkipReason::NonRegularFile, limits);
             } else {
-                scan_file(&mut scan, rel, &path, &meta, limits);
+                scan_file(&mut scan, &real, rel, &path, &meta, limits);
             }
         }
     }
@@ -330,6 +350,7 @@ pub fn scan_folder(root: &Path, limits: &ScanLimits) -> Result<FolderScan, Strin
 
 fn scan_file(
     scan: &mut FolderScan,
+    root: &Path,
     rel: String,
     path: &Path,
     meta: &fs::Metadata,
@@ -359,14 +380,16 @@ fn scan_file(
         scan.truncated = true;
         return;
     }
-    let Some(bytes) = read_bounded(path, meta, limit) else {
+    let Some(bytes) = read_bounded(Some(root), path, meta, limit) else {
         scan.truncated = true;
         return;
     };
     if matches!(kind, FileKind::Doc | FileKind::Text | FileKind::Html)
         && has_conflict_markers(&bytes)
     {
-        scan.conflicts.insert(rel.clone());
+        // Unresolved markers: keep the file local until the user fixes it.
+        scan.conflicts.insert(rel);
+        return;
     }
     scan.files.insert(rel, hex(&Sha256::digest(&bytes)));
 }
@@ -399,7 +422,7 @@ impl ChangeSet {
             }
         }
         for path in baseline.keys() {
-            if scan.files.contains_key(path) {
+            if scan.files.contains_key(path) || scan.conflicts.contains(path) {
                 continue;
             }
             if scan.skipped_paths.contains(path) {
@@ -573,20 +596,10 @@ impl FolderSyncEngine {
         instance_origin: &str,
         display_name: &str,
     ) -> Result<String, String> {
-        let real = fs::canonicalize(root).map_err(|_| FOLDER_UNAVAILABLE.to_owned())?;
-        if !real.is_dir() || real.parent().is_none() {
-            return Err("Choose a folder, not a file or a whole disk".into());
-        }
         if self.folders.len() >= MAX_FOLDERS {
             return Err("Too many synced folders".into());
         }
-        if self
-            .folders
-            .iter()
-            .any(|f| f.record.root_path.starts_with(&real) || real.starts_with(&f.record.root_path))
-        {
-            return Err("This folder overlaps a folder that already syncs".into());
-        }
+        let real = self.validate_root(root, None)?;
         let mut raw = [0u8; 16];
         rune_rand::fill_os_random(&mut raw).map_err(|e| format!("{e:?}"))?;
         let folder_id = format!("fld_{}", hex(&raw));
@@ -645,8 +658,39 @@ impl FolderSyncEngine {
     }
 
     pub fn remove_for_origin(&mut self, origin: &str) -> Result<(), String> {
-        self.folders.retain(|f| f.record.instance_origin != origin);
-        self.save()
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.folders)
+            .into_iter()
+            .partition(|f| f.record.instance_origin == origin);
+        self.folders = kept;
+        self.save().inspect_err(|_| self.folders.extend(removed))
+    }
+
+    /// Points a folder that moved at its new location, keeping the baseline.
+    pub fn relocate(&mut self, folder_id: &str, root: &Path) -> Result<(), String> {
+        let index = self.index(folder_id)?;
+        let real = self.validate_root(root, Some(folder_id))?;
+        let previous = std::mem::replace(&mut self.folders[index].record.root_path, real);
+        if let Err(error) = self.save() {
+            self.folders[index].record.root_path = previous;
+            return Err(error);
+        }
+        let limits = self.limits;
+        self.folders[index].rescan(&limits);
+        Ok(())
+    }
+
+    fn validate_root(&self, root: &Path, except: Option<&str>) -> Result<PathBuf, String> {
+        let real = fs::canonicalize(root).map_err(|_| FOLDER_UNAVAILABLE.to_owned())?;
+        if !real.is_dir() || real.parent().is_none() {
+            return Err("Choose a folder, not a file or a whole disk".into());
+        }
+        if self.folders.iter().any(|f| {
+            Some(f.record.folder_id.as_str()) != except
+                && (f.record.root_path.starts_with(&real) || real.starts_with(&f.record.root_path))
+        }) {
+            return Err("This folder overlaps a folder that already syncs".into());
+        }
+        Ok(real)
     }
 
     /// Re-scans and hands the changes to `uploader`; the baseline moves only on success.
@@ -677,7 +721,13 @@ impl FolderSyncEngine {
                 folder.error = Some(error.clone());
                 return Err(error);
             }
-            folder.record.baseline = folder.scan.files.clone();
+            let mut baseline = folder.scan.files.clone();
+            for path in &folder.scan.conflicts {
+                if let Some(old) = folder.record.baseline.get(path) {
+                    baseline.insert(path.clone(), old.clone());
+                }
+            }
+            folder.record.baseline = baseline;
             folder.pending = 0;
         }
         folder.record.last_synced_at = Some(now_ms);
@@ -716,7 +766,7 @@ fn load_registry(path: &Path) -> Result<Vec<FolderRecord>, String> {
     if !meta.is_file() {
         return Err(UNREADABLE.into());
     }
-    let bytes = read_bounded(path, &meta, MAX_REGISTRY_BYTES).ok_or(UNREADABLE)?;
+    let bytes = read_bounded(None, path, &meta, MAX_REGISTRY_BYTES).ok_or(UNREADABLE)?;
     let file: RegistryFile = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
     if file.version != 1
         || file.folders.len() > MAX_FOLDERS
