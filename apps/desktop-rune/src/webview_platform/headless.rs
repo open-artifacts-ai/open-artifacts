@@ -9,14 +9,17 @@ use rune::NativeView;
 
 use crate::auth::DesktopWebSessionCookie;
 use crate::origins::{NavigationDecision, WindowOpenDisposition};
+use crate::theme::ThemePreference;
 use crate::webview::{
     ContentPermission, PartitionStorageSpec, PlatformWebViewDriver, WorkspaceBridgeRequest,
 };
 
 use super::{
-    BRIDGE_CHANNEL_NAME, FindInPageResult, NativeWebViewBackend, PlatformWebViewCapabilities,
-    WebViewAttachConfig, WebViewAttachment, WebViewPlatformError, WebViewPolicyEngine,
-    WebViewPolicySnapshot, workspace_bridge_bootstrap_js,
+    BRIDGE_CHANNEL_NAME, FindInPageResult, NativeWebViewBackend, NavigationDelegateOutcome,
+    NewWindowDelegateOutcome, PlatformWebViewCapabilities, ResponseCspObservation,
+    ScriptMessageEvent, WebViewAttachConfig, WebViewAttachment, WebViewLifecycleEvent,
+    WebViewPlatformError, WebViewPolicyEngine, WebViewPolicySnapshot, theme_sync_eval_js,
+    workspace_bridge_bootstrap_js,
 };
 
 #[derive(Default)]
@@ -32,6 +35,9 @@ pub struct HeadlessWebViewBackend {
     cleared_partitions: Vec<String>,
     mock_document_text: String,
     find_state: FindInPageResult,
+    synced_theme: Option<ThemePreference>,
+    evaluated_scripts: Vec<String>,
+    lifecycle: Vec<WebViewLifecycleEvent>,
 }
 
 impl HeadlessWebViewBackend {
@@ -81,6 +87,10 @@ impl HeadlessWebViewBackend {
     pub fn set_mock_document_text(&mut self, text: impl Into<String>) {
         self.mock_document_text = text.into();
     }
+
+    pub fn evaluated_scripts(&self) -> &[String] {
+        &self.evaluated_scripts
+    }
 }
 
 impl NativeWebViewBackend for HeadlessWebViewBackend {
@@ -116,6 +126,11 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
         self.visible = true;
         self.bridge_bootstrap_script = Some(bootstrap);
         self.navigation_log.push(config.initial_url.clone());
+        self.lifecycle.push(WebViewLifecycleEvent::Attached {
+            driver: PlatformWebViewDriver::Headless,
+            partition_id: config.storage.partition_id.clone(),
+            native_surface_bound: false,
+        });
 
         Ok(WebViewAttachment {
             driver: PlatformWebViewDriver::Headless,
@@ -132,10 +147,13 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
         self.storage = None;
         self.policy = None;
         self.visible = false;
+        self.lifecycle.push(WebViewLifecycleEvent::Detached);
     }
 
     fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+        self.lifecycle
+            .push(WebViewLifecycleEvent::VisibilityChanged { visible });
     }
 
     fn is_visible(&self) -> bool {
@@ -285,6 +303,98 @@ impl NativeWebViewBackend for HeadlessWebViewBackend {
 
     fn clear_find(&mut self) {
         self.find_state = FindInPageResult::default();
+    }
+
+    fn apply_theme_preference(
+        &mut self,
+        preference: ThemePreference,
+    ) -> Result<String, WebViewPlatformError> {
+        if self.policy.is_none() {
+            return Err(WebViewPlatformError::NotAttached);
+        }
+        let js = theme_sync_eval_js(preference);
+        self.synced_theme = Some(preference);
+        self.evaluated_scripts.push(js.clone());
+        self.lifecycle
+            .push(WebViewLifecycleEvent::ThemeSynced { preference });
+        Ok(js)
+    }
+
+    fn synced_theme_preference(&self) -> Option<ThemePreference> {
+        self.synced_theme
+    }
+
+    fn on_navigation_action(
+        &mut self,
+        target_url: &str,
+        is_main_frame: bool,
+        is_redirect: bool,
+    ) -> NavigationDelegateOutcome {
+        let outcome = match self.policy.as_mut() {
+            Some(policy) => {
+                policy.evaluate_navigation_delegate(target_url, is_main_frame, is_redirect)
+            }
+            None => NavigationDelegateOutcome::CancelBlocked {
+                reason: "webview_not_attached".into(),
+            },
+        };
+        if let NavigationDelegateOutcome::Allow { url } = &outcome
+            && is_main_frame
+        {
+            self.navigation_log.push(url.clone());
+        }
+        self.lifecycle
+            .push(WebViewLifecycleEvent::NavigationEvaluated {
+                outcome: outcome.clone(),
+            });
+        outcome
+    }
+
+    fn on_new_window_action(
+        &mut self,
+        target_url: &str,
+        disposition: Option<WindowOpenDisposition>,
+    ) -> NewWindowDelegateOutcome {
+        let outcome = match self.policy.as_mut() {
+            Some(policy) => policy.evaluate_new_window_delegate(target_url, disposition),
+            None => NewWindowDelegateOutcome::CancelBlocked {
+                reason: "webview_not_attached".into(),
+            },
+        };
+        self.lifecycle
+            .push(WebViewLifecycleEvent::NewWindowEvaluated {
+                outcome: outcome.clone(),
+            });
+        outcome
+    }
+
+    fn on_response_headers(&mut self, observation: &ResponseCspObservation) -> bool {
+        let Some(policy) = self.policy.as_mut() else {
+            return false;
+        };
+        let applied = policy.observe_response_headers(observation);
+        if applied {
+            self.lifecycle.push(WebViewLifecycleEvent::CspObserved {
+                sandbox_origin: policy.snapshot().sandbox_iframe_origin,
+            });
+        }
+        applied
+    }
+
+    fn on_script_message(
+        &mut self,
+        event: &ScriptMessageEvent,
+    ) -> Result<WorkspaceBridgeRequest, String> {
+        let Some(policy) = self.policy.as_mut() else {
+            return Err("Native webview backend is not attached".into());
+        };
+        let req = policy.dispatch_script_message_event(event)?;
+        self.bridge_requests.push(req.clone());
+        Ok(req)
+    }
+
+    fn lifecycle_events(&self) -> &[WebViewLifecycleEvent] {
+        &self.lifecycle
     }
 
     fn policy_snapshot(&self) -> Option<WebViewPolicySnapshot> {

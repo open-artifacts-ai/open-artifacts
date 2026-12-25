@@ -28,6 +28,7 @@ use crate::origins::{
     content_origins_from_csp, decide_navigation, normalize_instance_origin,
     partition_for_instance_origin, storage_uuid_for_origin,
 };
+use crate::theme::ThemePreference;
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +177,34 @@ pub enum WorkspaceThemePreference {
     Dark,
 }
 
+impl From<WorkspaceThemePreference> for ThemePreference {
+    fn from(value: WorkspaceThemePreference) -> Self {
+        match value {
+            WorkspaceThemePreference::System => Self::System,
+            WorkspaceThemePreference::Light => Self::Light,
+            WorkspaceThemePreference::Dark => Self::Dark,
+        }
+    }
+}
+
+impl From<ThemePreference> for WorkspaceThemePreference {
+    fn from(value: ThemePreference) -> Self {
+        match value {
+            ThemePreference::System => Self::System,
+            ThemePreference::Light => Self::Light,
+            ThemePreference::Dark => Self::Dark,
+        }
+    }
+}
+
+/// Outbound two-way theme sync state pushed from native Rune chrome into the embedded workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceThemeSyncState {
+    pub theme_preference: WorkspaceThemePreference,
+    pub resolved_dark: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WorkspaceHistoryDirection {
@@ -208,8 +237,10 @@ pub enum WorkspaceBridgeRequest {
     },
     Pick,
     Theme {
+        #[serde(alias = "themePreference")]
         preference: WorkspaceThemePreference,
     },
+    ThemePreference,
     History {
         direction: WorkspaceHistoryDirection,
         source: Option<WorkspaceHistorySource>,
@@ -283,9 +314,18 @@ pub fn handle_workspace_bridge_message(
         | "notification-test"
         | "agents"
         | "settings"
-        | "pick" => &["action"],
+        | "pick"
+        | "theme-preference" => &["action"],
         "folders" => &["action", "folderId"],
-        "theme" => &["action", "preference"],
+        "theme" => {
+            if obj.contains_key("preference") && obj.contains_key("themePreference") {
+                return Err(
+                    "Bridge theme action must specify either 'preference' or 'themePreference', not both"
+                        .into(),
+                );
+            }
+            &["action", "preference", "themePreference"]
+        }
         "history" => &["action", "direction", "source"],
         "tab" => &["action", "url", "title"],
         "presenter" => &["action", "url"],

@@ -7,6 +7,7 @@
 //! - Native OS WebView slot (`El::native_view`) & workspace bridge allowlist (`webview`)
 //! - Platform native WebView adapter architecture (`webview_platform`: Headless, macOS, Windows, Linux)
 //! - Contained `oa-bus` & local-sync sidecar supervisor + Unix/Windows IPC probe (`bus_bridge`)
+//! - Single-instance lock & authenticated deep-link IPC forwarding (`single_instance`)
 //! - `rune-update` (`ElectronYamlFeed`) verified auto-updater controller (`updater`)
 //! - Native Studio chrome, multi-instance UI, overlays, and desktop hooks (`theme`, `state`, `desktop`, `ui`)
 
@@ -18,6 +19,7 @@ pub mod credentials;
 pub mod desktop;
 pub mod instances;
 pub mod origins;
+pub mod single_instance;
 pub mod state;
 pub mod tabs;
 pub mod theme;
