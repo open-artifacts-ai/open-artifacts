@@ -1,7 +1,7 @@
 // #4951: same production bundle and real Worker fixtures in both modes.
 // Simulate a rolling release by changing just the response header. The
 // /me override lets CI exercise both rollout states on the same install.
-import { R, type RuntimeFlags, STALE_TAB_RELOAD_FLAG } from "@oa/shared";
+import { DASHBOARD_AUTO_RELOAD_FLAG, R, type RuntimeFlags } from "@oa/shared";
 import type { Page } from "@playwright/test";
 import { FIELD_NOTES_HTML, FIELD_NOTES_MANIFEST } from "../fieldNotesDeck";
 import { expect, publishViaApi, signInAsPerson, test } from "./fixtures";
@@ -16,12 +16,33 @@ const dismiss = (page: Page) =>
 const failChunk = (page: Page) =>
   page.evaluate(() => window.dispatchEvent(new Event("vite:preloadError")));
 
+const AUTO_RELOAD_ATTEMPTED = "oa:reload:autoAttempted";
+const seedFallback = (page: Page, build: string) =>
+  page.evaluate(
+    ({ key, value }) => {
+      try {
+        sessionStorage.setItem(key, value);
+      } catch {}
+    },
+    { key: AUTO_RELOAD_ATTEMPTED, value: build },
+  );
+
 async function rollout(
   page: Page,
   on = true,
   flags: Partial<RuntimeFlags> = {},
 ) {
   let version: string | null = "999.1.0";
+  if (on) {
+    await page.addInitScript(
+      ({ key, value }) => {
+        try {
+          if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, value);
+        } catch {}
+      },
+      { key: AUTO_RELOAD_ATTEMPTED, value: version },
+    );
+  }
   await page.route(`**${R.me}`, async (route) => {
     // Saving a profile replaces the cached /me with the PATCH response.
     // Keep the simulated rollout consistent across both reads and saves.
@@ -30,7 +51,7 @@ async function rollout(
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
     const me = await response.json();
-    Object.assign(me.flags, flags, { [STALE_TAB_RELOAD_FLAG]: on });
+    Object.assign(me.flags, flags, { [DASHBOARD_AUTO_RELOAD_FLAG]: on });
     await route.fulfill({
       response,
       json: me,
@@ -49,7 +70,7 @@ test.beforeEach(async ({ page, member }) => {
   const me = await response.json();
   expect(me.user.email).toBe(member.email);
   expect(me.instance.hosted).toBe(hosted);
-  if (me.flags[STALE_TAB_RELOAD_FLAG]) {
+  if (me.flags[DASHBOARD_AUTO_RELOAD_FLAG]) {
     expect(response.headers()["x-oa-build"]).toMatch(
       /^\d+\.\d+\.\d+(?:\+\d+)?$/,
     );
@@ -296,6 +317,7 @@ test("dismissal follows only this tab and build, Reload navigates once to the cu
   }
   await page.bringToFront();
   setVersion("999.2.0");
+  await seedFallback(page, "999.2.0");
   await page.goto("/settings/profile?from=test#appearance");
   await expect(reload(page)).toBeEnabled();
   const url = page.url();
@@ -406,6 +428,7 @@ for (const width of [1280, 390]) {
           });
         },
       );
+      await seedFallback(page, "999.3.0");
       await page.evaluate(() =>
         window.dispatchEvent(new Event("visibilitychange")),
       );

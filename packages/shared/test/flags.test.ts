@@ -52,7 +52,6 @@ describe("runtime flag registry (#3947)", () => {
       "mobile.native_actions",
       "viewer.permission_requests",
       "app.command_palette",
-      "app.stale_tab_reload",
       "dashboard.auto_reload",
       "billing.referral_invites",
       "billing.grandfathered_pricing",

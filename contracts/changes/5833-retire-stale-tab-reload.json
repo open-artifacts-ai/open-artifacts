@@ -1,0 +1,5 @@
+{
+  "compatibility": "compatible",
+  "tests": "Removed superseded app.stale_tab_reload runtime flag and legacy banner-only branch (replaced by dashboard.auto_reload, already globally ON in prod). Disabled across Quonfig production on 2026-12-25 (120cbd5d1) per Leo pick 3sig78PgLBoMr3gw on 9sjRjcLewkcsCsnD. Verified via shared, server, dashboard unit tests, hosted-contract, typecheck, biome, and check-no-sleeps.",
+  "changes": ["remove runtimeFlags app.stale_tab_reload"]
+}
