@@ -329,7 +329,8 @@
     "0135_capture_email.sql": "additive-reviewed",
     "0136_memory_distill_receipts.sql": "additive-reviewed",
     "0137_knowledge_graph.sql": "additive-reviewed",
-    "0138_drop_bus_send_keys.sql": "non-additive"
+    "0138_drop_bus_send_keys.sql": "non-additive",
+    "0139_drop_artifacts_chat_columns.sql": "non-additive"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
