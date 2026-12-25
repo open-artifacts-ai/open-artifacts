@@ -60,7 +60,7 @@ export function isSiteHost(env: Env, hostname: string): boolean {
   return siteHosts(env).includes(host);
 }
 
-// Resolved plain module cache (never caches a Promise — safe under
+// Resolved plain module cache (never caches a Promise; safe under
 // handle_cross_request_promise_resolution and no-promise-cache-lint).
 let serveMod: typeof import("./serve.js") | undefined;
 

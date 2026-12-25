@@ -80,7 +80,7 @@ export class DocRoom extends DurableObject<Env> {
     ws: WebSocket,
     message: string | ArrayBuffer,
   ): Promise<void> {
-    (await this[GET_IMPL]()).webSocketMessage(ws, message);
+    return (await this[GET_IMPL]()).webSocketMessage(ws, message);
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
