@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.650.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.1...v0.650.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **dashboard,mobile:** match owner and live agent face sizes and fix highlight ring clipping in header ([#5847](https://github.com/open-artifacts-ai/open-artifacts/issues/5847)) ([9e5a418](https://github.com/open-artifacts-ai/open-artifacts/commit/9e5a418f6babe614925a9ef5163b05e6e5c06aa8))
+
 ## [0.650.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.650.0...v0.650.1) (2026-12-25)
 
 
