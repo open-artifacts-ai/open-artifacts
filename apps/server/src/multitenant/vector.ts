@@ -58,12 +58,18 @@ export async function processedMutations(index: Vectorize) {
   const info = await (scopes.get(index)?.base ?? index).describe();
   const stamp: unknown = info.processedUpToDatetime;
   const time = typeof stamp === "number" ? stamp : Date.parse(String(stamp));
+  const done = (receipt: string, accepted: number | null) =>
+    String(info.processedUpToMutation) === receipt ||
+    (accepted !== null && Number.isFinite(time) && time > accepted);
   return {
     // Record after acceptance, even when Vectorize is ahead of this Worker.
     settleAfter: () =>
       Math.max(Date.now(), Number.isFinite(time) ? time : 0) + 60_000,
-    done: (receipt: string, accepted: number | null) =>
-      String(info.processedUpToMutation) === receipt ||
-      (accepted !== null && Number.isFinite(time) && time > accepted),
+    done,
+    // A receipt whose settlement margin has passed without the index watermark
+    // advancing can stall forever on an idle index when a later mutation
+    // overwrote processedUpToMutation within the 60s window.
+    stalled: (receipt: string, accepted: number | null, now = Date.now()) =>
+      accepted !== null && now > accepted && !done(receipt, accepted),
   };
 }

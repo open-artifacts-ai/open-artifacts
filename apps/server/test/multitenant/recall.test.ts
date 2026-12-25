@@ -825,3 +825,251 @@ it("handles async settlement and mid-batch getByIds failure across >1,000 vector
     await DB.prepare("select count(*) as n from recall_vectors").first("n"),
   ).toBe(0);
 });
+
+it("breaks write_mutation deadlock on an idle index after 60s without weakening settlement proof or spamming barriers", async () => {
+  const t0 = Date.UTC(2027, 1, 1);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(t0);
+  const { base, index } = bindings();
+  const a = await workspace(base, "iwdead00000a", "saffron");
+  const b = await workspace(base, "iwdead00000b", "launch");
+  const installA = a.config.installId;
+  const { DB } = a.e;
+
+  // Two upserts land within 60s: tenant A at t0, tenant B at t0 + 1s.
+  // Tenant B's receipt overwrites processedUpToMutation while
+  // processedUpToDatetime stays frozen at t0 + 1_001 (never calling settleWrites).
+  await embedMemoryPages(a.e);
+  clock.mockReturnValue(t0 + 1_000);
+  await embedMemoryPages(b.e);
+
+  const frozen = await index.describe();
+  const describe = index.describe.bind(index);
+  expect(Date.parse(String(frozen.processedUpToDatetime))).toBe(t0 + 1_001);
+  expect(index.store.has(`${installA}:m:note`)).toBe(true);
+  expect(index.store.has(`${b.config.installId}:m:note`)).toBe(true);
+
+  // Before the 60s settlement margin elapses, no delete or barrier is sent.
+  clock.mockReturnValue(t0 + 30_000);
+  expect(await purgeTenantRecall(base, installA)).toBe(false);
+  expect(index.deletes).toEqual([]);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(1);
+
+  // Advance wall clock past t0 + 61s while simulating an async Vectorize index
+  // that has not yet processed the barrier mutation.
+  clock.mockReturnValue(t0 + 65_000);
+  const lagDescribe = vi.spyOn(index, "describe").mockResolvedValue(frozen);
+
+  // A transient barrier error must release the cooldown so the next retry runs.
+  index.failWrites = new Error("transient barrier error");
+  expect(await purgeTenantRecall(base, installA)).toBe(false);
+  index.failWrites = null;
+  expect(index.deletes).toEqual([]);
+
+  // First post-margin call emits exactly one tenant-scoped barrier delete, but
+  // does NOT delete the real vector or drop the row while describe() is frozen.
+  expect(await purgeTenantRecall(base, installA)).toBe(false);
+  expect(index.deletes).toEqual([[`${installA}:b:settle`]]);
+  expect(index.store.has(`${installA}:m:note`)).toBe(true);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(1);
+
+  // Repeated polls inside the 60s cooldown window do not spam extra barriers.
+  clock.mockReturnValue(t0 + 66_000);
+  expect(await purgeTenantRecall(base, installA)).toBe(false);
+  clock.mockReturnValue(t0 + 67_000);
+  expect(await purgeTenantRecall(base, installA)).toBe(false);
+  expect(index.deletes).toEqual([[`${installA}:b:settle`]]);
+  expect(index.store.has(`${installA}:m:note`)).toBe(true);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(1);
+
+  // Once Vectorize confirms processing the barrier, processedUpToDatetime is
+  // t0 + 65_001 > write_at (t0 + 60_000), so purge completes cleanly.
+  lagDescribe.mockImplementation(describe);
+  clock.mockReturnValue(t0 + 68_000);
+  expect(await purgeTenantRecall(base, installA)).toBe(true);
+  expect(index.deletes).toEqual([
+    [`${installA}:b:settle`],
+    [`${installA}:m:note`],
+  ]);
+  expect(index.store.has(`${installA}:m:note`)).toBe(false);
+  expect(index.store.has(`${b.config.installId}:m:note`)).toBe(true);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
+  expect(
+    await DB.prepare(
+      "select count(*) as n from user_word_vector_deletes",
+    ).first("n"),
+  ).toBe(0);
+});
+
+it("breaks delete_mutation deadlock across multi-batch purges after 60s while preserving absence verification", async () => {
+  const t0 = Date.UTC(2027, 1, 2);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(t0);
+  const { base, index } = bindings();
+  const a = await workspace(base, "iddead00000a", "saffron");
+  const install = a.config.installId;
+  const { DB } = a.e;
+
+  const foreign = "iddead00000b:m:keep";
+  await index.upsert([{ id: foreign, values: [0] }]);
+
+  // Seed 600 vectors (two DELETE_BATCH=500 delete passes: 500 + 100).
+  const total = 600;
+  const logicalIds = Array.from({ length: total }, (_, i) => `m:d${i}`);
+  await index.upsert(
+    logicalIds.map((id) => ({ id: `${install}:${id}`, values: [0] })),
+  );
+  await DB.prepare(
+    `insert into recall_vectors(vector_id, physical_id, artifact_id, user_id)
+     select value, ?1 || value, 'note', 'u' from json_each(?2)`,
+  )
+    .bind(`${install}:`, JSON.stringify(logicalIds))
+    .run();
+
+  // Simulate async Vectorize: track accepted receipts separately from what
+  // describe() reports as processed.
+  let processedMutation = "init";
+  let processedTime = t0 - 1_000;
+  const origDescribe = index.describe.bind(index);
+  vi.spyOn(index, "describe").mockImplementation(async () => ({
+    ...(await origDescribe()),
+    processedUpToMutation: processedMutation,
+    processedUpToDatetime: new Date(processedTime).toISOString(),
+  }));
+  const origDelete = index.deleteByIds.bind(index);
+  const acceptedReceipts: { mutationId: string; at: number }[] = [];
+  vi.spyOn(index, "deleteByIds").mockImplementation(async (ids) => {
+    const res = await origDelete(ids);
+    acceptedReceipts.push({ mutationId: res.mutationId, at: Date.now() });
+    return res;
+  });
+
+  // Pass 1 (t0): deletes first 500 vectors (d1).
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  // Pass 2 (t0 + 1s): deletes remaining 100 vectors (d2).
+  clock.mockReturnValue(t0 + 1_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(acceptedReceipts).toHaveLength(2);
+
+  // Vectorize finishes both d1 and d2 at t0 + 1s, then goes idle.
+  // processedUpToMutation is d2; processedUpToDatetime stays frozen at t0 + 1s.
+  processedMutation = acceptedReceipts[1].mutationId;
+  processedTime = t0 + 1_000;
+
+  // Pass 3 (t0 + 2s): visits d1's 500 rows (oldest checked_at) -> not settled.
+  clock.mockReturnValue(t0 + 2_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  // Pass 4 (t0 + 3s): visits d2's 100 rows -> exact receipt match retires them.
+  clock.mockReturnValue(t0 + 3_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(500);
+
+  // Before t0 + 60s, d1's 500 rows wait without sending a barrier.
+  clock.mockReturnValue(t0 + 30_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(index.deletes).toHaveLength(2);
+
+  // Simulate one vector from d1 surviving in the index to verify we still
+  // require independent getByIds absence proof after the barrier settles.
+  const survivor = `${install}:m:d0`;
+  index.store.set(survivor, { values: [0], metadata: {}, visible: true });
+
+  // Advance wall clock past t0 + 61s while the barrier is still unprocessed.
+  clock.mockReturnValue(t0 + 65_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(index.deletes).toHaveLength(3);
+  expect(index.deletes[2]).toEqual([`${install}:b:settle`]);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(500);
+
+  // Cooldown prevents spamming another barrier while still unprocessed.
+  clock.mockReturnValue(t0 + 66_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(index.deletes).toHaveLength(3);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(500);
+
+  // Vectorize processes the barrier at t0 + 65s (> d1's delete_at of t0 + 60s).
+  processedMutation = acceptedReceipts[2].mutationId;
+  processedTime = t0 + 65_000;
+
+  // Next pass verifies all 500 rows: retires 499 absent rows and retains the
+  // 1 surviving row with delete_mutation cleared for re-deletion.
+  clock.mockReturnValue(t0 + 67_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(
+    await DB.prepare(
+      "select vector_id, delete_mutation from recall_vectors",
+    ).all(),
+  ).toMatchObject({
+    results: [{ vector_id: "m:d0", delete_mutation: null }],
+  });
+
+  // Next pass re-deletes the surviving vector and confirms absence once settled.
+  clock.mockReturnValue(t0 + 68_000);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(acceptedReceipts).toHaveLength(4);
+  expect(index.deletes[3]).toEqual([survivor]);
+  processedMutation = acceptedReceipts[3].mutationId;
+  processedTime = t0 + 68_000;
+  clock.mockReturnValue(t0 + 69_000);
+  expect(await purgeTenantRecall(base, install)).toBe(true);
+
+  expect([...index.store.keys()]).toEqual([foreign]);
+  expect(
+    await DB.prepare("select count(*) as n from recall_vectors").first("n"),
+  ).toBe(0);
+  expect(
+    await DB.prepare(
+      "select count(*) as n from user_word_vector_deletes",
+    ).first("n"),
+  ).toBe(0);
+});
+
+it("drains stalled writes in bounded calls on the default fakeVectorize without settleWrites()", async () => {
+  const t0 = Date.UTC(2027, 1, 3);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(t0);
+  const { base, index } = bindings();
+  const a = await workspace(base, "ibound00000a", "saffron");
+  const b = await workspace(base, "ibound00000b", "launch");
+
+  // Two upserts within 1s: tenant A's note and decision, then tenant B's note.
+  await embedMemoryPages(a.e);
+  await embedUserWords(a.e);
+  clock.mockReturnValue(t0 + 1_000);
+  await embedMemoryPages(b.e);
+
+  await a.e.DB.prepare("delete from artifacts").run();
+
+  // At t0 + 1s, neither write is settled.
+  expect(await drainRecallDeletes(a.e, clock(), "workspace")).toBe(false);
+  expect(index.deletes).toEqual([]);
+
+  // Wall clock advances past t0 + 61s; without calling settleWrites(),
+  // drainRecallDeletes resolves all stalled rows in bounded calls.
+  clock.mockReturnValue(t0 + 62_000);
+  let calls = 0;
+  let finished = false;
+  while (!finished && calls < 5) {
+    calls++;
+    finished = await drainRecallDeletes(a.e, clock(), "workspace");
+  }
+  expect(finished).toBe(true);
+  expect(calls).toBeLessThanOrEqual(2);
+  expect(
+    [...index.store.keys()].filter((k) =>
+      k.startsWith(`${a.config.installId}:`),
+    ),
+  ).toEqual([]);
+  expect(index.store.has(`${b.config.installId}:m:note`)).toBe(true);
+});

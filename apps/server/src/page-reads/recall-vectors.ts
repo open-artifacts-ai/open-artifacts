@@ -30,6 +30,11 @@ const CRON_BATCH = 20; // Bounded untargeted background cron pass.
 // Cloudflare Workflows' 1,024-step limit.
 export const DELETE_BATCH = 500;
 const GET_BATCH = 20; // Vectorize getByIds limit.
+// Tenant-scoped sentinel ID outside real logical prefixes (m:, w:, l:). Deleting
+// it is a no-op on stored vectors while advancing Vectorize's watermark on an
+// idle index whose processedUpToMutation was overwritten within the 60s window.
+const RECALL_BARRIER_ID = "b:settle";
+const RECALL_BARRIER_KEY = "recall:barrier_until";
 export const UNFENCED =
   "not exists (select 1 from settings where key='recall:purge')";
 export const OWNER_LIVE = "u.erased_at is null and u.erase_claimed_at is null";
@@ -198,6 +203,37 @@ const STILL_CURRENT = `select r.vector_id from recall_vectors r
     and a.deleted_at is null and ${OWNER_LIVE}
     and (mm.expires_at is null or mm.expires_at>?2)`;
 
+// Emit at most one tenant-scoped no-op delete per settlement window so an idle
+// Vectorize index advances processedUpToDatetime past expired write_at or
+// delete_at thresholds without relaxing settlement proof or touching real IDs.
+async function advanceStalledIndex(
+  DB: D1Database,
+  index: Vectorize,
+  now: number,
+  until: number,
+): Promise<boolean> {
+  const claimed = await DB.prepare(
+    `insert into settings(key,value) values(?1,?2)
+     on conflict(key) do update set value=excluded.value
+     where cast(settings.value as integer)<=?3
+     returning value`,
+  )
+    .bind(RECALL_BARRIER_KEY, String(until), now)
+    .first<{ value: string }>();
+  if (!claimed) return false;
+  try {
+    const { mutationId } = await index.deleteByIds([RECALL_BARRIER_ID]);
+    if (!mutationId) throw new Error("Missing barrier receipt");
+    return true;
+  } catch (e) {
+    await DB.prepare("delete from settings where key=?1 and value=?2")
+      .bind(RECALL_BARRIER_KEY, String(until))
+      .run()
+      .catch(() => undefined);
+    throw e;
+  }
+}
+
 // A failed or killed invocation leaves the durable queue intact. Token checks
 // fence a late cleanup from acknowledging a different invocation's receipt.
 async function removeBatch(
@@ -205,6 +241,7 @@ async function removeBatch(
   index: Vectorize,
   token: string,
   rows: Pending[],
+  allowBarrier = true,
 ) {
   if (!rows.length) return;
   for (const row of rows) {
@@ -214,7 +251,7 @@ async function removeBatch(
     )
       throw new Error("Recall index scope changed");
   }
-  const { done, settleAfter } = await processedMutations(index);
+  const { done, settleAfter, stalled } = await processedMutations(index);
   const ready = rows.filter(
     (r) => !r.write_mutation || done(r.write_mutation, r.write_at),
   );
@@ -222,6 +259,23 @@ async function removeBatch(
   const check = ready.filter(
     (r) => r.delete_mutation && done(r.delete_mutation, r.delete_at),
   );
+  if (!send.length && !check.length) {
+    if (!allowBarrier) return;
+    const now = Date.now();
+    const hasStalled = rows.some(
+      (r) =>
+        (r.write_mutation !== null &&
+          stalled(r.write_mutation, r.write_at, now)) ||
+        (r.delete_mutation !== null &&
+          stalled(r.delete_mutation, r.delete_at, now)),
+    );
+    if (
+      hasStalled &&
+      (await advanceStalledIndex(DB, index, now, settleAfter()))
+    )
+      await removeBatch(DB, index, token, rows, false);
+    return;
+  }
   for (let i = 0; i < send.length; i += DELETE_BATCH) {
     const chunk = send.slice(i, i + DELETE_BATCH);
     const ids = chunk.map((r) => r.vector_id);
