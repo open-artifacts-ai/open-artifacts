@@ -1125,6 +1125,10 @@ fn all_named_visual_scenes_layout_without_panics_at_desktop_and_compact_widths()
         "tab-overflow",
         "quit-guard",
         "signin",
+        "onboarding-handoff",
+        "handoff-confirm",
+        "settings-appearance",
+        "settings-appearance-dark",
         "tray",
         "tab-failed",
         "update-ready",
@@ -2778,4 +2782,896 @@ fn security_r2_sidecar_stderr_bounds_oversized_line_without_oom() {
     }
     sup.stop();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Phase 3: Handoff Onboarding (#5851/#5898), Two-Way Theme Sync (#4657/#5888),
+//     Single-Instance Authenticated IPC, Tray Model, Native WebView Delegates & Packaging
+// ---------------------------------------------------------------------------
+
+#[test]
+fn phase3_handoff_deep_link_parser_origin_validation_and_token_exchange() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use crate::auth::{
+        AuthError, CookieSameSite, DesktopHandoffLink, DesktopWebSessionCookie,
+        TokenExchangeResult, exchange_desktop_handoff_code, loopback_http_client,
+        parse_desktop_handoff_link,
+    };
+    use crate::credentials::SessionSecret;
+    use crate::state::{
+        HandoffOutcome, OnboardingStep, parse_open_artifacts_deep_link_with_options,
+    };
+
+    let valid_code = "a".repeat(43);
+    let link = format!(
+        "open-artifacts://handoff?origin=https%3A%2F%2FTEAM.example%3A443&code={valid_code}"
+    );
+    let parsed = parse_desktop_handoff_link(&link, false).unwrap();
+    assert_eq!(parsed.origin, "https://team.example");
+    assert_eq!(parsed.code, valid_code);
+    let dbg = format!("{parsed:?}");
+    assert!(
+        !dbg.contains(&valid_code),
+        "handoff code must be redacted in Debug"
+    );
+    assert!(dbg.contains("<redacted>"));
+
+    // Loopback HTTP allowed ONLY when allow_dev_http is true.
+    let dev_link =
+        format!("open-artifacts://handoff?origin=http%3A%2F%2F127.0.0.1%3A8787&code={valid_code}");
+    assert_eq!(
+        parse_desktop_handoff_link(&dev_link, false),
+        Err(AuthError::InvalidHandoff)
+    );
+    assert_eq!(
+        parse_desktop_handoff_link(&dev_link, true).unwrap().origin,
+        "http://127.0.0.1:8787"
+    );
+
+    // Reject malformed, non-HTTPS, credentialed, extra-param, fragment, or hijacked links.
+    let bad_links = [
+        "open-artifacts://handoff?origin=https://team.example&code=short".to_owned(),
+        format!("open-artifacts://handoff?origin=https://team.example&code={valid_code}&extra=1"),
+        format!(
+            "open-artifacts://handoff?origin=https://team.example&origin=https://evil.example&code={valid_code}"
+        ),
+        format!("open-artifacts://handoff?origin=http://team.example&code={valid_code}"),
+        format!("open-artifacts://handoff?origin=https://user@team.example&code={valid_code}"),
+        format!("open-artifacts://handoff?origin=https://team.example/path&code={valid_code}"),
+        format!("open-artifacts://handoff?origin=https://team.example&code={valid_code}#frag"),
+        format!("open-artifacts://handoff?origin=https://team.example\n&code={valid_code}"),
+        format!("open-artifacts://handoff?origin=https://intranet&code={valid_code}"),
+        format!("open-artifacts://handoff?origin=https://2130706433&code={valid_code}"),
+        format!("open-artifacts://handoff?origin=https://0x7f000001&code={valid_code}"),
+        format!("open-artifacts://handoff?origin=https://bad..example&code={valid_code}"),
+        "open-artifacts://open?url=https://team.example/".to_owned(),
+    ];
+    for bad in &bad_links {
+        assert_eq!(
+            parse_desktop_handoff_link(bad, false),
+            Err(AuthError::InvalidHandoff),
+            "expected InvalidHandoff for {bad}"
+        );
+    }
+
+    // Active signed-in workspace blocks foreign-origin handoff (zero hijack!) and focuses same-origin.
+    let mut active_state = AppState::default_demo();
+    let foreign_link = DesktopHandoffLink {
+        origin: "https://evil-tenant.example".into(),
+        code: "b".repeat(43),
+    };
+    assert_eq!(
+        active_state.handle_onboarding_handoff(foreign_link),
+        HandoffOutcome::Rejected(AuthError::HandoffBlocked)
+    );
+    assert_eq!(
+        active_state.active_instance().unwrap().origin,
+        "https://hq.open-artifacts.app"
+    );
+
+    let same_link = DesktopHandoffLink {
+        origin: "https://hq.open-artifacts.app".into(),
+        code: "c".repeat(43),
+    };
+    active_state.screen = DesktopScreen::Settings;
+    assert_eq!(
+        active_state.handle_onboarding_handoff(same_link),
+        HandoffOutcome::OpenedExistingWorkspace
+    );
+    assert_eq!(active_state.screen, DesktopScreen::Workspace);
+
+    // Fresh/unauthenticated shell requires explicit confirmation for untrusted origins.
+    let mut fresh = AppState::default_demo();
+    fresh.registry = crate::instances::InstanceRegistryState::empty();
+    fresh.tab_managers.clear();
+    fresh.screen = DesktopScreen::SignIn;
+
+    let untrusted_url = format!(
+        "open-artifacts://handoff?origin=https%3A%2F%2Facme.open-artifacts.app&code={valid_code}"
+    );
+    assert!(matches!(
+        parse_open_artifacts_deep_link_with_options(&untrusted_url, false),
+        Some(DeepLinkTarget::Handoff(_))
+    ));
+    assert!(fresh.handle_deep_link(&untrusted_url));
+    assert_eq!(fresh.screen, DesktopScreen::SignIn);
+    let pending = fresh
+        .pending_handoff
+        .as_ref()
+        .expect("confirmation required");
+    assert_eq!(pending.link.origin, "https://acme.open-artifacts.app");
+    assert!(!pending.trusted);
+
+    // Cancelling leaves code unconsumed; re-triggering asks again; confirming consumes once.
+    fresh.reject_pending_handoff();
+    assert!(fresh.pending_handoff.is_none());
+    assert!(fresh.handle_deep_link(&untrusted_url));
+    let confirmed = fresh.confirm_pending_handoff().unwrap();
+    assert_eq!(confirmed.origin, "https://acme.open-artifacts.app");
+
+    // Replaying the same code fails closed with Replayed.
+    assert_eq!(
+        fresh.handle_onboarding_handoff(confirmed),
+        HandoffOutcome::Rejected(AuthError::Replayed)
+    );
+
+    // Finishing handoff stores token in OS keychain and lands cleanly on Onboarding step 1.
+    let exchange = TokenExchangeResult {
+        instance_origin: "https://acme.open-artifacts.app".into(),
+        session_token: SessionSecret::new("oa_handoff_token_secret_123").unwrap(),
+        token_id: Some("123456789ABCDEFG".into()),
+        web_session_cookie: Some(DesktopWebSessionCookie {
+            name: "__Host-oa_session".into(),
+            value: "sess_handoff_123".into(),
+            path: "/".into(),
+            http_only: true,
+            secure: true,
+            same_site: CookieSameSite::Lax,
+            max_age_seconds: Some(3600),
+        }),
+    };
+    let inst_id = fresh.finish_handoff_exchange(exchange).unwrap();
+    assert_eq!(fresh.screen, DesktopScreen::Onboarding);
+    assert_eq!(fresh.onboarding_step, OnboardingStep::ConnectAiApps);
+    assert_eq!(
+        fresh.onboarding_origin.as_deref(),
+        Some("https://acme.open-artifacts.app")
+    );
+    assert_eq!(
+        fresh
+            .credentials
+            .read_session_token(&inst_id)
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "oa_handoff_token_secret_123"
+    );
+
+    // Live mock HTTP exchange verifying `grant_type=handoff_code` and 302 redirect refusal.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_server = thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+
+        fn read_http_req(stream: &mut std::net::TcpStream) -> String {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut full = String::new();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+                let done = line == "\r\n" || line == "\n";
+                full.push_str(&line);
+                if done {
+                    break;
+                }
+            }
+            if content_len > 0 {
+                let mut body = vec![0u8; content_len];
+                reader.read_exact(&mut body).unwrap();
+                full.push_str(&String::from_utf8_lossy(&body));
+            }
+            full
+        }
+
+        // Request 1: valid 200 exchange
+        if let Ok((mut stream, _)) = listener.accept() {
+            let req_text = read_http_req(&mut stream);
+            assert!(req_text.contains("POST /auth/desktop/token HTTP/1.1"));
+            assert!(req_text.contains("grant_type=handoff_code"));
+            let body = r#"{"session_token":"oa_live_handoff_tok","token_id":"ABCDEFGHJKLMNPQR"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: oa_session=live_cookie; Path=/; HttpOnly; SameSite=Lax\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        // Request 2: 302 redirect must be refused
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = read_http_req(&mut stream);
+            let resp = "HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let client = loopback_http_client();
+    let live_link = DesktopHandoffLink {
+        origin: format!("http://127.0.0.1:{}", addr.port()),
+        code: "d".repeat(43),
+    };
+    let res = exchange_desktop_handoff_code(&client, &live_link, true).unwrap();
+    assert_eq!(res.session_token.expose(), "oa_live_handoff_tok");
+    assert_eq!(res.token_id.as_deref(), Some("ABCDEFGHJKLMNPQR"));
+    assert_eq!(
+        res.web_session_cookie.as_ref().unwrap().value,
+        "live_cookie"
+    );
+
+    let redirect_err = exchange_desktop_handoff_code(&client, &live_link, true).unwrap_err();
+    assert!(matches!(redirect_err, AuthError::ExchangeFailed(_)));
+    mock_server.join().unwrap();
+}
+
+#[test]
+fn phase3_two_way_theme_preference_sync_persistence_and_rollback() {
+    use crate::theme::{ThemePreference, ThemePreferenceStore, ThemeSyncController};
+    use crate::webview_platform::WebViewAttachConfig;
+    use crate::webview_platform::headless::HeadlessWebViewBackend;
+
+    let ws_origin = "https://hq.open-artifacts.app";
+
+    // Bridge accepts both `preference` and `themePreference`, rejects both-at-once, and supports `theme-preference` query.
+    assert_eq!(
+        handle_workspace_bridge_message(
+            r#"{"action":"theme","themePreference":"light"}"#,
+            "https://hq.open-artifacts.app/settings",
+            true,
+            ws_origin,
+        )
+        .unwrap(),
+        WorkspaceBridgeRequest::Theme {
+            preference: WorkspaceThemePreference::Light,
+        }
+    );
+    assert!(
+        handle_workspace_bridge_message(
+            r#"{"action":"theme","preference":"dark","themePreference":"light"}"#,
+            "https://hq.open-artifacts.app/settings",
+            true,
+            ws_origin,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        handle_workspace_bridge_message(
+            r#"{"action":"theme-preference"}"#,
+            "https://hq.open-artifacts.app/settings",
+            true,
+            ws_origin,
+        )
+        .unwrap(),
+        WorkspaceBridgeRequest::ThemePreference
+    );
+
+    // Safe atomic per-profile persistence + symlink/directory write refusal + strict rollback.
+    let dir = std::env::temp_dir().join(format!("oa-rune-theme-p3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let store = ThemePreferenceStore::for_profile_dir(&dir);
+    assert_eq!(store.load(), ThemePreference::System);
+    store.save(ThemePreference::Dark).unwrap();
+    assert_eq!(store.load(), ThemePreference::Dark);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "theme-preference file must be 0600");
+    }
+
+    // Pointing store at an existing directory forces strict write-first failure and clean rollback.
+    let failing_path = dir.join("unwritable-dir");
+    std::fs::create_dir_all(&failing_path).unwrap();
+    let mut failing_ctrl = ThemeSyncController::with_store(ThemePreferenceStore::new(failing_path));
+    assert_eq!(failing_ctrl.preference(), ThemePreference::System);
+    assert!(
+        failing_ctrl
+            .set_from_desktop_ui(ThemePreference::Dark)
+            .is_err()
+    );
+    assert_eq!(
+        failing_ctrl.preference(),
+        ThemePreference::System,
+        "failed save must keep previous preference active"
+    );
+    assert!(failing_ctrl.save_error().is_some());
+    assert_eq!(
+        failing_ctrl.failed_preference(),
+        Some(ThemePreference::Dark)
+    );
+
+    // Full two-way sync across AppState, primary & secondary WebViews, and profile persistence.
+    let mut state = AppState::default_demo();
+    state.theme_sync = ThemeSyncController::with_store(store.clone());
+    state.webview_host = crate::webview_platform::WebViewHostCoordinator::new(Box::new(
+        HeadlessWebViewBackend::new(),
+    ));
+    state.secondary_webview_host = crate::webview_platform::WebViewHostCoordinator::new(Box::new(
+        HeadlessWebViewBackend::new(),
+    ));
+
+    let hq_storage = PartitionStorageSpec::for_instance(
+        &dir.join("partitions"),
+        "https://hq.open-artifacts.app",
+        false,
+    )
+    .unwrap();
+    let hq_cfg =
+        WebViewAttachConfig::validated(hq_storage, "https://hq.open-artifacts.app/", false)
+            .unwrap();
+    state
+        .webview_host
+        .attach(&mut state.webview, &hq_cfg)
+        .unwrap();
+
+    let personal_storage = PartitionStorageSpec::for_instance(
+        &dir.join("partitions"),
+        "https://artifacts.leourbina.com",
+        false,
+    )
+    .unwrap();
+    let personal_cfg =
+        WebViewAttachConfig::validated(personal_storage, "https://artifacts.leourbina.com/", false)
+            .unwrap();
+    state
+        .secondary_webview_host
+        .attach(&mut state.secondary_webview, &personal_cfg)
+        .unwrap();
+
+    // Desktop UI -> Embedded WebViews
+    state
+        .set_theme_preference_from_ui(ThemePreference::Light, None)
+        .unwrap();
+    assert_eq!(state.theme_preference(), ThemePreference::Light);
+    assert!(!state.is_dark(true));
+    assert_eq!(store.load(), ThemePreference::Light);
+    assert_eq!(
+        state.webview_host.backend().synced_theme_preference(),
+        Some(ThemePreference::Light)
+    );
+    assert_eq!(
+        state
+            .secondary_webview_host
+            .backend()
+            .synced_theme_preference(),
+        Some(ThemePreference::Light)
+    );
+
+    // Embedded WebView -> Native Rune Chrome + Sibling WebView (without bouncing back to primary)
+    let sync_state = state
+        .apply_workspace_bridge_request(
+            WorkspaceBridgeRequest::Theme {
+                preference: WorkspaceThemePreference::Dark,
+            },
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(sync_state.theme_preference, WorkspaceThemePreference::Dark);
+    assert!(sync_state.resolved_dark);
+    assert!(state.is_dark(false));
+    assert_eq!(store.load(), ThemePreference::Dark);
+    assert_eq!(
+        state
+            .secondary_webview_host
+            .backend()
+            .synced_theme_preference(),
+        Some(ThemePreference::Dark)
+    );
+    // Echo suppression: primary webview already holds Dark so no redundant push needed.
+    assert!(state.theme_sync.take_webview_push_if_needed().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase3_single_instance_authenticated_ipc_and_tray_model() {
+    use std::io::{Cursor, Read, Write};
+    use std::time::Duration;
+
+    use crate::auth::ConsumedStateRegistry;
+    use crate::desktop::{TrayMenuEntry, TrayMenuModel};
+    use crate::single_instance::{
+        MAX_IPC_FRAME_BYTES, SingleInstanceError, SingleInstanceMessage, compute_ipc_mac,
+        encode_authenticated_request, ensure_ipc_secret, exchange_ipc_request_over_stream,
+        extract_deep_link_from_args, handle_ipc_stream, parse_and_authenticate_ipc_line,
+        validate_forwardable_deep_link, windows_single_instance_pipe_path,
+    };
+
+    let dir = std::env::temp_dir().join(format!("oa-rune-ipc-p3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let secret = ensure_ipc_secret(&dir).unwrap();
+    assert_eq!(secret.len(), 64);
+
+    // Deterministic Windows named-pipe derivation matches bus_bridge pattern.
+    let pipe =
+        windows_single_instance_pipe_path(Path::new(r"C:\Users\Leo\AppData\Local\OA"), &secret);
+    assert!(pipe.starts_with(r"\\.\pipe\oa-desktop-"));
+    assert_eq!(pipe.len(), r"\\.\pipe\oa-desktop-".len() + 24);
+
+    // URL allowlist strictly admits only valid open-artifacts:// links.
+    let valid_handoff = format!(
+        "open-artifacts://handoff?origin=https%3A%2F%2Fhq.open-artifacts.app&code={}",
+        "e".repeat(43)
+    );
+    assert!(validate_forwardable_deep_link(&valid_handoff, false).is_ok());
+    assert!(validate_forwardable_deep_link("open-artifacts://a/abc123", false).is_ok());
+    for evil in [
+        "file:///etc/passwd",
+        "https://evil.example/a/1",
+        "javascript:alert(1)",
+        "sh -c id",
+        "open-artifacts://handoff?origin=http://evil.example&code=short",
+    ] {
+        assert!(
+            validate_forwardable_deep_link(evil, false).is_err(),
+            "IPC must reject {evil}"
+        );
+    }
+
+    assert_eq!(
+        extract_deep_link_from_args(
+            [
+                "open-artifacts-desktop",
+                "--flag",
+                "https://evil.example",
+                &valid_handoff
+            ],
+            false
+        )
+        .as_deref(),
+        Some(valid_handoff.as_str())
+    );
+
+    // Stream protocol: valid frame succeeds, forged MAC fails WITHOUT poisoning replay cache,
+    // replayed nonce fails, oversized frame fails, and disallowed URL fails.
+    let nonce1 = "0123456789abcdef0123456789abcdef";
+    let msg = SingleInstanceMessage::OpenDeepLink(valid_handoff.clone());
+    let valid_line = encode_authenticated_request(&msg, &secret, nonce1, false).unwrap();
+
+    let mut replay_cache = ConsumedStateRegistry::new();
+    let forged = format!(
+        "{{\"v\":1,\"kind\":\"open-url\",\"url\":\"{valid_handoff}\",\"nonce\":\"{nonce1}\",\"mac\":\"{}\"}}\n",
+        "0".repeat(64)
+    );
+    assert_eq!(
+        parse_and_authenticate_ipc_line(&forged, &secret, false, &mut replay_cache),
+        Err(SingleInstanceError::Unauthorized)
+    );
+    assert!(
+        !replay_cache.contains(nonce1),
+        "forged frame must never poison the replay registry"
+    );
+
+    // Now the legitimate frame with nonce1 succeeds once and fails on replay.
+    assert_eq!(
+        parse_and_authenticate_ipc_line(&valid_line, &secret, false, &mut replay_cache).unwrap(),
+        msg
+    );
+    assert_eq!(
+        parse_and_authenticate_ipc_line(&valid_line, &secret, false, &mut replay_cache),
+        Err(SingleInstanceError::ReplayDetected)
+    );
+
+    // Authenticated frame carrying a disallowed command/URL is still rejected server-side.
+    let nonce2 = "fedcba9876543210fedcba9876543210";
+    let bad_mac = compute_ipc_mac(&secret, "open-url", Some("file:///etc/passwd"), nonce2);
+    let evil_line = format!(
+        "{{\"v\":1,\"kind\":\"open-url\",\"url\":\"file:///etc/passwd\",\"nonce\":\"{nonce2}\",\"mac\":\"{bad_mac}\"}}\n"
+    );
+    assert!(matches!(
+        parse_and_authenticate_ipc_line(&evil_line, &secret, false, &mut replay_cache),
+        Err(SingleInstanceError::InvalidDeepLink(_))
+    ));
+
+    // Oversized frame rejected before JSON parse.
+    let huge = format!("{}\n", "x".repeat(MAX_IPC_FRAME_BYTES + 16));
+    assert_eq!(
+        parse_and_authenticate_ipc_line(&huge, &secret, false, &mut replay_cache),
+        Err(SingleInstanceError::FrameTooLarge)
+    );
+
+    // Cross-platform duplex stream round-trip (covers Windows named-pipe framing identically).
+    struct MockDuplex {
+        incoming: Cursor<Vec<u8>>,
+        outgoing: Vec<u8>,
+    }
+    impl Read for MockDuplex {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.incoming.read(buf)
+        }
+    }
+    impl Write for MockDuplex {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.outgoing.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let nonce3 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let activate_req =
+        encode_authenticated_request(&SingleInstanceMessage::Activate, &secret, nonce3, false)
+            .unwrap();
+    let mut server_stream = MockDuplex {
+        incoming: Cursor::new(activate_req.into_bytes()),
+        outgoing: Vec::new(),
+    };
+    let decoded = handle_ipc_stream(&mut server_stream, &secret, false, &mut replay_cache).unwrap();
+    assert_eq!(decoded, SingleInstanceMessage::Activate);
+
+    let mut client_stream = MockDuplex {
+        incoming: Cursor::new(server_stream.outgoing),
+        outgoing: Vec::new(),
+    };
+    let reply = exchange_ipc_request_over_stream(
+        &mut client_stream,
+        &SingleInstanceMessage::Activate,
+        &secret,
+        nonce3,
+        false,
+    )
+    .unwrap();
+    assert!(reply.ok);
+
+    // Live Unix domain socket forwarding test (0o600 socket, single-instance lock, zero sleeps).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+
+        use crate::single_instance::{SingleInstanceIpcServer, try_forward_to_primary};
+
+        let (tx, rx) = mpsc::channel();
+        let server = SingleInstanceIpcServer::start(&dir, false, move |msg| {
+            let _ = tx.send(msg);
+        })
+        .unwrap();
+
+        let sock_mode = std::fs::metadata(server.endpoint_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(sock_mode, 0o600, "single-instance Unix socket must be 0600");
+
+        // Second server on same dir detects live primary and returns AlreadyRunning.
+        assert!(matches!(
+            SingleInstanceIpcServer::start(&dir, false, |_| {}),
+            Err(SingleInstanceError::AlreadyRunning)
+        ));
+
+        let fwd_reply = try_forward_to_primary(
+            &dir,
+            &SingleInstanceMessage::OpenDeepLink(valid_handoff.clone()),
+            false,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(fwd_reply.ok);
+        let received = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(received, SingleInstanceMessage::OpenDeepLink(valid_handoff));
+
+        let sock_path = server.endpoint_path().to_path_buf();
+        server.stop();
+        assert!(
+            !sock_path.exists(),
+            "stop() must remove Unix socket cleanly"
+        );
+    }
+
+    // TrayMenuModel projection from AppState.
+    let mut state = AppState::default_demo();
+    let model = TrayMenuModel::from_state(&state);
+    assert!(model.tooltip.contains("3 live"));
+    assert!(model.entries.iter().any(|e| matches!(
+        e,
+        TrayMenuEntry::Action { id, label } if id.starts_with("switch:") && label.contains("(Current)")
+    )));
+    assert!(model.entries.iter().any(|e| matches!(
+        e,
+        TrayMenuEntry::Action { label, .. } if label.contains("2 items need your answer")
+    )));
+    assert!(!model.to_tray_items().is_empty());
+
+    state.offline = true;
+    assert_eq!(
+        TrayMenuModel::from_state(&state).tooltip,
+        "Open Artifacts Desktop (Offline)"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase3_native_webview_feature_gated_delegates_and_theme_sync() {
+    use crate::theme::ThemePreference;
+    use crate::webview_platform::headless::HeadlessWebViewBackend;
+    use crate::webview_platform::linux::{LinuxDisplayServer, LinuxWebKitAdapter};
+    use crate::webview_platform::macos::MacosWkWebViewAdapter;
+    use crate::webview_platform::windows::{DcompVisualBinding, WindowsWebView2Adapter};
+    use crate::webview_platform::{
+        BRIDGE_CHANNEL_NAME, NativeWebViewBackend, NavigationDelegateOutcome,
+        NewWindowDelegateOutcome, ResponseCspObservation, ScriptMessageEvent, WebViewAttachConfig,
+        WebViewLifecycleEvent, workspace_bridge_bootstrap_js,
+    };
+
+    let bootstrap = workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME).unwrap();
+    assert!(bootstrap.contains("if(window!==window.top)return;"));
+    assert!(bootstrap.contains("themePreference"));
+    assert!(bootstrap.contains("reportThemePreference"));
+    assert!(bootstrap.contains("oa-desktop-theme"));
+
+    let storage = PartitionStorageSpec::for_instance(
+        Path::new("/tmp/oa-p3-webview"),
+        "https://hq.open-artifacts.app",
+        false,
+    )
+    .unwrap();
+    let cfg =
+        WebViewAttachConfig::validated(storage, "https://hq.open-artifacts.app/library", false)
+            .unwrap();
+
+    // Prepare all 4 backends and verify identical fail-closed delegate & theme-sync contracts.
+    let mut headless = HeadlessWebViewBackend::new();
+    let slot = rune::NativeView::new();
+    headless.attach(&slot, &cfg).unwrap();
+
+    let mut mac = MacosWkWebViewAdapter::new();
+    mac.prepare_plan(&cfg).unwrap();
+
+    let mut win = WindowsWebView2Adapter::new();
+    win.prepare_plan(
+        &cfg,
+        DcompVisualBinding {
+            has_visual: true,
+            has_device: true,
+            generation: 1,
+        },
+    )
+    .unwrap();
+
+    let mut linux = LinuxWebKitAdapter::new();
+    linux.prepare_plan(&cfg, LinuxDisplayServer::X11).unwrap();
+
+    let backends: Vec<&mut dyn NativeWebViewBackend> =
+        vec![&mut headless, &mut mac, &mut win, &mut linux];
+
+    for backend in backends {
+        // Subframe CSP header or foreign origin response MUST be ignored (fail-closed).
+        assert!(!backend.on_response_headers(&ResponseCspObservation {
+            url: "https://hq.open-artifacts.app/library".into(),
+            is_main_frame: false,
+            content_security_policy: Some(
+                "frame-src https://evil.page; connect-src https://evil.page".into()
+            ),
+        }));
+        assert!(!backend.on_response_headers(&ResponseCspObservation {
+            url: "https://evil.example/library".into(),
+            is_main_frame: true,
+            content_security_policy: Some(
+                "frame-src https://evil.page; connect-src https://evil.page".into()
+            ),
+        }));
+        assert!(
+            backend
+                .policy_snapshot()
+                .unwrap()
+                .sandbox_iframe_origin
+                .is_none()
+        );
+
+        // Main-frame response matching instance origin installs exact sandbox content host.
+        assert!(backend.on_response_headers(&ResponseCspObservation {
+            url: "https://hq.open-artifacts.app/a/doc1".into(),
+            is_main_frame: true,
+            content_security_policy: Some(
+                "default-src 'self'; frame-src https://hq.open-artifacts.page; connect-src 'self' https://hq.open-artifacts.page".into()
+            ),
+        }));
+        assert_eq!(
+            backend
+                .policy_snapshot()
+                .unwrap()
+                .sandbox_iframe_origin
+                .as_deref(),
+            Some("https://hq.open-artifacts.page")
+        );
+
+        // Navigation delegate allows workspace main-frame & CSP subframe, opens external for link, blocks redirects/javascript.
+        assert!(matches!(
+            backend.on_navigation_action("https://hq.open-artifacts.page/a/doc1", false, false),
+            NavigationDelegateOutcome::Allow { .. }
+        ));
+        assert!(matches!(
+            backend.on_navigation_action("https://docs.open-artifacts.com/", true, false),
+            NavigationDelegateOutcome::CancelAndOpenExternal { .. }
+        ));
+        assert!(matches!(
+            backend.on_navigation_action("javascript:alert(1)", false, false),
+            NavigationDelegateOutcome::CancelBlocked { .. }
+        ));
+
+        // New-window delegate NEVER spawns popups; opens external only for explicit disposition.
+        assert!(matches!(
+            backend.on_new_window_action(
+                "https://docs.open-artifacts.com/",
+                Some(WindowOpenDisposition::Default),
+            ),
+            NewWindowDelegateOutcome::CancelBlocked { .. }
+        ));
+        assert!(matches!(
+            backend.on_new_window_action(
+                "https://docs.open-artifacts.com/",
+                Some(WindowOpenDisposition::ForegroundTab),
+            ),
+            NewWindowDelegateOutcome::CancelAndOpenExternal { .. }
+        ));
+
+        // Script-message delegate rejects wrong channel & subframes; accepts top-frame theme sync.
+        assert!(
+            backend
+                .on_script_message(&ScriptMessageEvent {
+                    channel: "wrongChannel".into(),
+                    body_json: r#"{"action":"theme","themePreference":"dark"}"#.into(),
+                    sender_url: "https://hq.open-artifacts.app/settings".into(),
+                    sender_is_main_frame: true,
+                })
+                .is_err()
+        );
+        assert!(
+            backend
+                .on_script_message(&ScriptMessageEvent {
+                    channel: BRIDGE_CHANNEL_NAME.into(),
+                    body_json: r#"{"action":"theme","themePreference":"dark"}"#.into(),
+                    sender_url: "https://hq.open-artifacts.page/a/doc1".into(),
+                    sender_is_main_frame: false,
+                })
+                .is_err()
+        );
+        assert_eq!(
+            backend
+                .on_script_message(&ScriptMessageEvent {
+                    channel: BRIDGE_CHANNEL_NAME.into(),
+                    body_json: r#"{"action":"theme","themePreference":"dark"}"#.into(),
+                    sender_url: "https://hq.open-artifacts.app/settings".into(),
+                    sender_is_main_frame: true,
+                })
+                .unwrap(),
+            WorkspaceBridgeRequest::Theme {
+                preference: WorkspaceThemePreference::Dark,
+            }
+        );
+
+        // Theme push generates focus-preserving oa-desktop-theme JS and records lifecycle event.
+        let js = backend
+            .apply_theme_preference(ThemePreference::Dark)
+            .unwrap();
+        assert!(js.contains("__applyTheme('dark')"));
+        assert_eq!(
+            backend.synced_theme_preference(),
+            Some(ThemePreference::Dark)
+        );
+        assert!(backend.lifecycle_events().iter().any(|ev| matches!(
+            ev,
+            WebViewLifecycleEvent::ThemeSynced {
+                preference: ThemePreference::Dark
+            }
+        )));
+    }
+}
+
+#[test]
+fn phase3_headless_runtime_new_scenes_and_packaging_dry_run() {
+    use crate::state::OnboardingStep;
+    use crate::theme::ThemePreference;
+
+    // 1. Onboarding handoff 3-step flow interactions + copy hygiene.
+    let mut state = AppState::default_demo();
+    state.apply_scene("onboarding-handoff");
+    let mut rt = Runtime::new(state, view, (1040.0, 720.0), env_light());
+    rt.frame(0.0);
+    let onboarding_tree = rt.accessibility_json().to_string();
+    assert!(onboarding_tree.contains("Connect your AI apps"));
+    assert!(!onboarding_tree.contains('—'));
+    assert!(!onboarding_tree.contains("PKCE"));
+    rt.click("onboard-continue-apps");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.onboarding_step, OnboardingStep::ImportMemories);
+    rt.click("onboard-skip-memories");
+    rt.frame(2.0 / 60.0);
+    assert_eq!(rt.state.onboarding_step, OnboardingStep::FirstPage);
+    rt.click("onboard-open-workspace");
+    rt.frame(3.0 / 60.0);
+    assert_eq!(rt.state.screen, DesktopScreen::Workspace);
+
+    // 2. Untrusted handoff confirmation modal displays exact origin and defaults cleanly to Cancel.
+    let mut confirm_state = AppState::default_demo();
+    confirm_state.apply_scene("handoff-confirm");
+    let mut confirm_rt = Runtime::new(confirm_state, view, (960.0, 680.0), env_light());
+    confirm_rt.frame(0.0);
+    let confirm_tree = confirm_rt.accessibility_json().to_string();
+    assert!(confirm_tree.contains("Confirm workspace sign-in"));
+    assert!(confirm_tree.contains("https://acme-team.open-artifacts.app"));
+    assert!(!confirm_tree.contains('—'));
+    confirm_rt.click("handoff-confirm-cancel");
+    confirm_rt.frame(1.0 / 60.0);
+    assert!(confirm_rt.state.pending_handoff.is_none());
+
+    // 3. Settings > General 3-way Appearance picker switches System -> Dark -> Light cleanly.
+    let mut pref_state = AppState::default_demo();
+    pref_state.apply_scene("settings-appearance");
+    let mut pref_rt = Runtime::new(pref_state, view, (1280.0, 800.0), env_light());
+    pref_rt.frame(0.0);
+    let pref_tree = pref_rt.accessibility_json().to_string();
+    assert!(pref_tree.contains("Only on this computer."));
+    assert!(!pref_tree.contains('—'));
+    assert_eq!(pref_rt.state.theme_preference(), ThemePreference::System);
+    pref_rt.click("theme-dark");
+    pref_rt.frame(1.0 / 60.0);
+    assert_eq!(pref_rt.state.theme_preference(), ThemePreference::Dark);
+    assert!(pref_rt.state.is_dark(false));
+    pref_rt.click("theme-light");
+    pref_rt.frame(2.0 / 60.0);
+    assert_eq!(pref_rt.state.theme_preference(), ThemePreference::Light);
+    assert!(!pref_rt.state.is_dark(true));
+
+    // 4. Packaging script dry-run validation.
+    #[cfg(unix)]
+    {
+        let out_dir = std::env::temp_dir().join(format!("oa-rune-pkg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts")
+            .join("package-mac.sh");
+        let status = std::process::Command::new("bash")
+            .arg(&script)
+            .args([
+                "--arch",
+                "arm64",
+                "--version",
+                "0.661.0",
+                "--dry-run",
+                "--out-dir",
+            ])
+            .arg(&out_dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "package-mac.sh --dry-run must exit 0");
+        let plist = std::fs::read_to_string(
+            out_dir
+                .join("Open Artifacts.app")
+                .join("Contents")
+                .join("Info.plist"),
+        )
+        .unwrap();
+        assert!(plist.contains("com.openartifacts.desktop"));
+        assert!(plist.contains("<string>open-artifacts</string>"));
+        assert!(plist.contains("<string>0.661.0</string>"));
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
 }

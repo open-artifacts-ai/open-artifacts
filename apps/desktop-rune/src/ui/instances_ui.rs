@@ -10,7 +10,9 @@ use rune::{Align, Color, El, ScrollSpec, Side, Tx, col, el, row, spacer, text, t
 
 use crate::instances::{InstanceConnectionStatus, InstanceRecord};
 use crate::state::{AppState, DesktopScreen, InstanceDialogMode, SettingsSection};
-use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, StudioTheme, fonts};
+use crate::theme::{
+    RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, StudioTheme, ThemePreference, fonts,
+};
 use crate::ui::titlebar::instance_mark;
 
 fn status_badge(status: InstanceConnectionStatus, t: &StudioTheme) -> El {
@@ -587,99 +589,155 @@ fn settings_folders_section(s: &AppState, t: &StudioTheme) -> El {
 }
 
 fn settings_general_section(s: &AppState, t: &StudioTheme) -> El {
+    let active_pref = s.theme_preference();
+    let mut appearance_picker = row()
+        .key("appearance-segmented-picker")
+        .role("radiogroup")
+        .label("Appearance")
+        .padding(3.0)
+        .gap(3.0)
+        .radius(RADIUS_MD)
+        .fill(t.sunken)
+        .border(1.0, t.divider);
+
+    for choice in ThemePreference::ALL {
+        let selected = active_pref == choice;
+        let btn_key = format!("theme-{}", choice.as_str());
+        appearance_picker = appearance_picker.child(
+            row()
+                .key(btn_key)
+                .role("radio")
+                .label(choice.label())
+                .checked(selected)
+                .focusable(true)
+                .h(26.0)
+                .px(11.0)
+                .center()
+                .radius(RADIUS_MD)
+                .fill(if selected {
+                    t.surface
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if selected {
+                        t.border
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(if selected { t.surface } else { t.surface_2 })
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    let _ = s.set_theme_preference_from_ui(choice, Some(tx));
+                })
+                .child(
+                    text(choice.label())
+                        .font(if selected {
+                            fonts::XS_SEMI
+                        } else {
+                            fonts::XS_MEDIUM
+                        })
+                        .color(if selected { t.text } else { t.text_2 }),
+                ),
+        );
+    }
+
+    let mut card = col()
+        .w_full()
+        .radius(9.0)
+        .fill(t.surface)
+        .border(1.0, t.divider)
+        .padding(16.0)
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text("Appearance").font(fonts::SM_SEMI).color(t.text))
+                        .child(
+                            text("Only on this computer. Syncs with embedded workspace settings.")
+                                .font(fonts::XS)
+                                .color(t.text_muted),
+                        ),
+                )
+                .child(appearance_picker),
+        );
+
+    if let Some(err) = s.theme_sync.save_error() {
+        let retry_pref = s
+            .theme_sync
+            .failed_preference()
+            .unwrap_or(ThemePreference::System);
+        card = card.child(
+            row()
+                .key("appearance-save-error")
+                .role("alert")
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(8.0)
+                .items_center()
+                .radius(RADIUS_MD)
+                .fill(t.danger_soft)
+                .child(
+                    text(err)
+                        .font(fonts::XS_MEDIUM)
+                        .color(t.danger)
+                        .grow(1.0)
+                        .wrap(),
+                )
+                .child(studio_button(
+                    "appearance-retry",
+                    "Retry",
+                    ButtonVariant::Default,
+                    false,
+                    t,
+                    move |s, tx| {
+                        let _ = s.set_theme_preference_from_ui(retry_pref, Some(tx));
+                    },
+                )),
+        );
+    }
+
+    card = card
+        .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text("Desktop alerts").font(fonts::SM_SEMI).color(t.text))
+                        .child(
+                            text("Show system notifications for pending asks and sync updates.")
+                                .font(fonts::XS)
+                                .color(t.text_muted),
+                        ),
+                )
+                .child(studio_button(
+                    "btn-test-notification",
+                    "Send test",
+                    ButtonVariant::Default,
+                    false,
+                    t,
+                    |s, _| crate::desktop::post_test_notification(s),
+                )),
+        );
+
     col()
         .key("settings-general-section")
         .w_full()
         .gap(12.0)
         .child(text("General").font(fonts::XL_SEMI).color(t.text))
-        .child(
-            col()
-                .w_full()
-                .radius(9.0)
-                .fill(t.surface)
-                .border(1.0, t.divider)
-                .padding(16.0)
-                .gap(12.0)
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .gap(2.0)
-                                .child(text("Appearance").font(fonts::SM_SEMI).color(t.text))
-                                .child(
-                                    text("Switch Studio chrome between Light, Dark, and System.")
-                                        .font(fonts::XS)
-                                        .color(t.text_muted),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .child(studio_button(
-                                    "theme-light",
-                                    "Light",
-                                    if s.theme_override == Some(false) {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Default
-                                    },
-                                    false,
-                                    t,
-                                    |s, tx| {
-                                        s.theme_override = Some(false);
-                                        tx.set_color_scheme(rune::ColorScheme::Light);
-                                    },
-                                ))
-                                .child(studio_button(
-                                    "theme-dark",
-                                    "Dark",
-                                    if s.theme_override == Some(true) {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Default
-                                    },
-                                    false,
-                                    t,
-                                    |s, tx| {
-                                        s.theme_override = Some(true);
-                                        tx.set_color_scheme(rune::ColorScheme::Dark);
-                                    },
-                                )),
-                        ),
-                )
-                .child(el().w_full().h(1.0).fill(t.divider).a11y_hidden())
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .gap(2.0)
-                                .child(
-                                    text("Desktop alerts")
-                                        .font(fonts::SM_SEMI)
-                                        .color(t.text),
-                                )
-                                .child(
-                                    text("Show system notifications for pending asks and sync updates.")
-                                        .font(fonts::XS)
-                                        .color(t.text_muted),
-                                ),
-                        )
-                        .child(studio_button(
-                            "btn-test-notification",
-                            "Send test",
-                            ButtonVariant::Default,
-                            false,
-                            t,
-                            |s, _| crate::desktop::post_test_notification(s),
-                        )),
-                ),
-        )
+        .child(card)
 }
 
 /// Modal dialogs (`Add`, `Manage`, `Sign out`, `Remove`, `AI app access`).

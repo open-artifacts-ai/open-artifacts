@@ -12,8 +12,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use open_artifacts_desktop_rune::origins::DEEP_LINK_SCHEME;
+use open_artifacts_desktop_rune::single_instance::{
+    SingleInstanceIpcServer, SingleInstanceMessage, default_single_instance_dir,
+    extract_deep_link_from_args, try_forward_to_primary,
+};
 use open_artifacts_desktop_rune::state::{APP_ID, AppState, SECONDARY_WINDOW_KEY};
 use open_artifacts_desktop_rune::theme::TITLEBAR_HEIGHT;
 use open_artifacts_desktop_rune::{desktop, ui};
@@ -39,6 +44,16 @@ const SCENES: &[SceneEntry] = &[
     ("tab-overflow", |s| s.apply_scene("tab-overflow")),
     ("quit-guard", |s| s.apply_scene("quit-guard")),
     ("signin", |s| s.apply_scene("signin")),
+    ("onboarding-handoff", |s| {
+        s.apply_scene("onboarding-handoff")
+    }),
+    ("handoff-confirm", |s| s.apply_scene("handoff-confirm")),
+    ("settings-appearance", |s| {
+        s.apply_scene("settings-appearance")
+    }),
+    ("settings-appearance-dark", |s| {
+        s.apply_scene("settings-appearance-dark")
+    }),
     ("tray", |s| s.apply_scene("tray")),
     ("tab-failed", |s| s.apply_scene("tab-failed")),
     ("update-ready", |s| s.apply_scene("update-ready")),
@@ -55,6 +70,14 @@ fn main() {
     if !headless {
         rune::prewarm_gpu();
         if !rune::single_instance(APP_ID) {
+            if let Some(ipc_dir) = default_single_instance_dir() {
+                let message = match extract_deep_link_from_args(std::env::args(), false) {
+                    Some(url) => SingleInstanceMessage::OpenDeepLink(url),
+                    None => SingleInstanceMessage::Activate,
+                };
+                let _ =
+                    try_forward_to_primary(&ipc_dir, &message, false, Duration::from_millis(1200));
+            }
             return;
         }
         desktop::register_notifications();
@@ -100,12 +123,14 @@ fn main() {
     let app_handle = app.handle();
 
     let tray_slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
+    let ipc_slot: Arc<Mutex<Option<SingleInstanceIpcServer>>> = Arc::new(Mutex::new(None));
     let ready_once = Arc::new(AtomicBool::new(false));
 
     let init_handle = app_handle.clone();
     let init_secondary = secondary_handle.clone();
     let ready_handle = app_handle.clone();
     let ready_tray = Arc::clone(&tray_slot);
+    let ready_ipc = Arc::clone(&ipc_slot);
 
     app.init(move || {
         let mut s = AppState::default_demo();
@@ -117,7 +142,14 @@ fn main() {
     .on_ready(move |_: &WindowHandle| {
         rune::handoff::signal_ready();
         if !headless && !ready_once.swap(true, Ordering::AcqRel) {
-            desktop::install_tray(ready_handle.clone(), Arc::clone(&ready_tray));
+            let initial_tray_model = desktop::TrayMenuModel::from_state(&AppState::default_demo());
+            desktop::install_tray(
+                ready_handle.clone(),
+                Arc::clone(&ready_tray),
+                &initial_tray_model,
+            );
+            *ready_ipc.lock().unwrap_or_else(|e| e.into_inner()) =
+                desktop::start_single_instance_ipc(ready_handle.clone(), false);
             ready_handle.update(|s: &mut AppState, _| {
                 desktop::spawn_bus_probe(s);
             });
@@ -125,5 +157,6 @@ fn main() {
     })
     .run();
 
+    drop(ipc_slot.lock().unwrap_or_else(|e| e.into_inner()).take());
     drop(tray_slot.lock().unwrap_or_else(|e| e.into_inner()).take());
 }

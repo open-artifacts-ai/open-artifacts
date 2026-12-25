@@ -11,7 +11,11 @@ use rune::{Align, Color, Cx, El, Side, Tx, col, el, row, spacer, text, text_inpu
 
 use crate::bus_bridge::BusRuntimeState;
 use crate::instances::InstanceConnectionStatus;
-use crate::state::{AppState, DesktopScreen, QuickOpenKind, QuitPromptKind};
+use crate::origins::host_of_origin;
+use crate::state::{
+    AppState, DesktopScreen, OnboardingStep, PendingHandoffConfirmation, QuickOpenKind,
+    QuitPromptKind,
+};
 use crate::tabs::DesktopTab;
 use crate::theme::{
     RADIUS_LG, RADIUS_MD, RADIUS_MODAL, RADIUS_POPOVER, RADIUS_SM, StudioTheme, fonts,
@@ -695,6 +699,425 @@ pub fn signin_screen(s: &AppState, t: &StudioTheme) -> El {
 
     col()
         .key("signin-screen")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .center()
+        .child(card)
+}
+
+/// Explicit origin confirmation modal for untrusted `open-artifacts://handoff` deep links
+/// (`#5851` / `#5898`). Displays the exact canonical origin prominently and defaults to Cancel.
+pub fn handoff_confirm_modal(pending: &PendingHandoffConfirmation, t: &StudioTheme) -> El {
+    let origin = pending.link.origin.clone();
+    let host = host_of_origin(&origin);
+    let modal = col()
+        .key("handoff-confirm-modal")
+        .role("dialog")
+        .label("Confirm workspace sign-in")
+        .modal_tx(true, |s: &mut AppState, _| s.reject_pending_handoff())
+        .w(440.0)
+        .padding(22.0)
+        .gap(12.0)
+        .radius(RADIUS_MODAL)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(10.0, 28.0, t.shadow_color)
+        .child(
+            text("Confirm workspace sign-in")
+                .font(fonts::LG_SEMI)
+                .color(t.text),
+        )
+        .child(
+            text("A browser link asked Open Artifacts Desktop to connect to a workspace that is not saved on this computer yet.")
+                .font(fonts::SM)
+                .color(t.text_muted)
+                .wrap(),
+        )
+        .child(
+            col()
+                .w_full()
+                .padding(12.0)
+                .gap(4.0)
+                .radius(RADIUS_LG)
+                .fill(t.surface_2)
+                .border(1.0, t.divider)
+                .child(
+                    text("WORKSPACE ADDRESS")
+                        .font(fonts::MONO_XS)
+                        .color(t.text_muted),
+                )
+                .child(text(origin).font(fonts::MONO_SM).color(t.text).wrap())
+                .child(
+                    text(format!("Only continue if you opened this link from {host}."))
+                        .font(fonts::XS)
+                        .color(t.text_muted)
+                        .wrap(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .pt(4.0)
+                .child(spacer())
+                .child(studio_button(
+                    "handoff-confirm-cancel",
+                    "Cancel",
+                    ButtonVariant::Default,
+                    false,
+                    t,
+                    |s, _| s.reject_pending_handoff(),
+                ))
+                .child(studio_button(
+                    "handoff-confirm-accept",
+                    "Connect workspace",
+                    ButtonVariant::Primary,
+                    false,
+                    t,
+                    |s, _| {
+                        if let Ok(link) = s.confirm_pending_handoff() {
+                            crate::desktop::spawn_handoff_redemption(s, link);
+                        }
+                    },
+                )),
+        );
+
+    el().key("handoff-confirm-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(t.scrim)
+        .center()
+        .child(modal)
+}
+
+const DESKTOP_STARTER_PROMPT: &str = "Publish a private starter page in Open Artifacts with a short summary of what we can work on together.";
+
+/// 3-step Desktop-first onboarding screen reached after a verified `open-artifacts://handoff`
+/// (`#5851` / `#5898`, matching `OnboardingConnectView.tsx`).
+pub fn onboarding_screen(s: &AppState, t: &StudioTheme) -> El {
+    let origin = s
+        .onboarding_origin
+        .as_deref()
+        .or_else(|| s.active_instance().map(|i| i.origin.as_str()))
+        .unwrap_or("https://hq.open-artifacts.app");
+    let host = host_of_origin(origin);
+
+    let steps = [
+        (OnboardingStep::ConnectAiApps, "1 Connect AI apps"),
+        (OnboardingStep::ImportMemories, "2 Import memories"),
+        (OnboardingStep::FirstPage, "3 First page"),
+    ];
+    let mut step_bar = row().key("onboarding-steps").w_full().gap(6.0);
+    for (step, label) in steps {
+        let active = s.onboarding_step == step;
+        step_bar = step_bar.child(
+            row()
+                .key(format!("onboarding-step-{}", label.replace(' ', "-")))
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .grow(1.0)
+                .h(28.0)
+                .px(8.0)
+                .center()
+                .radius(RADIUS_MD)
+                .fill(if active { t.accent_soft } else { t.surface_2 })
+                .border(1.0, if active { t.accent } else { t.divider })
+                .on_press(move |s: &mut AppState| {
+                    s.onboarding_step = step;
+                })
+                .child(
+                    text(label)
+                        .font(if active {
+                            fonts::XS_SEMI
+                        } else {
+                            fonts::XS_MEDIUM
+                        })
+                        .color(if active { t.accent_fg } else { t.text_muted })
+                        .truncate(),
+                ),
+        );
+    }
+
+    let step_content = match s.onboarding_step {
+        OnboardingStep::ConnectAiApps => {
+            let mut list = col()
+                .w_full()
+                .radius(RADIUS_LG)
+                .fill(t.surface_2)
+                .border(1.0, t.divider);
+            let detected: Vec<_> = s.connectors.iter().filter(|c| c.detected).take(4).collect();
+            for (idx, conn) in detected.iter().enumerate() {
+                if idx > 0 {
+                    list = list.child(el().w_full().h(1.0).fill(t.divider).a11y_hidden());
+                }
+                let connected = s
+                    .active_instance()
+                    .is_some_and(|inst| s.registry.has_connector_grant(&conn.id, &inst.instance_id));
+                let cid = conn.id.clone();
+                let inst_id = s
+                    .active_instance()
+                    .map(|inst| inst.instance_id.clone())
+                    .unwrap_or_default();
+                list = list.child(
+                    row()
+                        .w_full()
+                        .px(12.0)
+                        .py(10.0)
+                        .gap(10.0)
+                        .items_center()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .gap(2.0)
+                                .child(
+                                    text(conn.display_name.as_str())
+                                        .font(fonts::SM_SEMI)
+                                        .color(t.text),
+                                )
+                                .child(
+                                    text(if connected { "Connected" } else { "Found" })
+                                        .font(fonts::XS)
+                                        .color(if connected {
+                                            t.success_fg
+                                        } else {
+                                            t.text_muted
+                                        }),
+                                ),
+                        )
+                        .child(studio_button(
+                            format!("onboard-connect-{}", conn.id),
+                            if connected { "Connected" } else { "Connect" },
+                            if connected {
+                                ButtonVariant::Default
+                            } else {
+                                ButtonVariant::Primary
+                            },
+                            connected,
+                            t,
+                            move |s, _| {
+                                if !inst_id.is_empty() {
+                                    s.toggle_connector_grant(&cid, &inst_id);
+                                }
+                            },
+                        )),
+                );
+            }
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(
+                    text("Connect your AI apps")
+                        .font(fonts::XL_SEMI)
+                        .color(t.text),
+                )
+                .child(
+                    text("We found these on this computer.")
+                        .font(fonts::SM)
+                        .color(t.text_muted),
+                )
+                .child(list)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .pt(4.0)
+                        .child(studio_button(
+                            "onboard-skip-apps",
+                            "Skip",
+                            ButtonVariant::Default,
+                            false,
+                            t,
+                            |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                        ))
+                        .child(spacer())
+                        .child(studio_button(
+                            "onboard-continue-apps",
+                            "Continue",
+                            ButtonVariant::Primary,
+                            false,
+                            t,
+                            |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                        )),
+                )
+        }
+        OnboardingStep::ImportMemories => col()
+            .w_full()
+            .gap(10.0)
+            .child(
+                text("Bring what your agents should know")
+                    .font(fonts::XL_SEMI)
+                    .color(t.text),
+            )
+            .child(
+                text("Optional. Nothing is sent until you review it.")
+                    .font(fonts::SM)
+                    .color(t.text_muted),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .padding(12.0)
+                    .gap(10.0)
+                    .items_center()
+                    .radius(RADIUS_LG)
+                    .fill(t.surface_2)
+                    .border(1.0, t.divider)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .gap(2.0)
+                            .child(
+                                text("Import memories from conversations")
+                                    .font(fonts::SM_SEMI)
+                                    .color(t.text),
+                            )
+                            .child(
+                                text("Choose apps, preview what leaves this computer, then approve each one.")
+                                    .font(fonts::XS)
+                                    .color(t.text_muted)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(studio_button(
+                        "onboard-scan-memories",
+                        "Scan",
+                        ButtonVariant::Default,
+                        false,
+                        t,
+                        |s, _| {
+                            s.status_line = "Opened local memory scan".into();
+                        },
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .pt(4.0)
+                    .child(studio_button(
+                        "onboard-back-memories",
+                        "Back",
+                        ButtonVariant::Default,
+                        false,
+                        t,
+                        |s, _| s.onboarding_step = OnboardingStep::ConnectAiApps,
+                    ))
+                    .child(spacer())
+                    .child(studio_button(
+                        "onboard-skip-memories",
+                        "Skip for now",
+                        ButtonVariant::Primary,
+                        false,
+                        t,
+                        |s, _| s.onboarding_step = OnboardingStep::FirstPage,
+                    )),
+            ),
+        OnboardingStep::FirstPage => col()
+            .w_full()
+            .gap(10.0)
+            .child(
+                text("Make your first page")
+                    .font(fonts::XL_SEMI)
+                    .color(t.text),
+            )
+            .child(
+                text("Your connected agent publishes a private starter page.")
+                    .font(fonts::SM)
+                    .color(t.text_muted),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .padding(12.0)
+                    .gap(10.0)
+                    .items_center()
+                    .radius(RADIUS_LG)
+                    .fill(t.surface_2)
+                    .border(1.0, t.divider)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .gap(2.0)
+                            .child(text("Starter page").font(fonts::SM_SEMI).color(t.text))
+                            .child(
+                                text(if s.onboarding_starter_copied {
+                                    "Prompt copied"
+                                } else {
+                                    "Waiting for your agent..."
+                                })
+                                .font(fonts::XS)
+                                .color(if s.onboarding_starter_copied {
+                                    t.success_fg
+                                } else {
+                                    t.text_muted
+                                }),
+                            ),
+                    )
+                    .child(studio_button(
+                        "onboard-copy-prompt",
+                        "Copy prompt",
+                        ButtonVariant::Default,
+                        false,
+                        t,
+                        |s, tx| {
+                            tx.copy(DESKTOP_STARTER_PROMPT);
+                            s.onboarding_starter_copied = true;
+                        },
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .pt(4.0)
+                    .child(studio_button(
+                        "onboard-back-first-page",
+                        "Back",
+                        ButtonVariant::Default,
+                        false,
+                        t,
+                        |s, _| s.onboarding_step = OnboardingStep::ImportMemories,
+                    ))
+                    .child(spacer())
+                    .child(studio_button(
+                        "onboard-open-workspace",
+                        "Open workspace",
+                        ButtonVariant::Primary,
+                        false,
+                        t,
+                        |s, _| {
+                            s.screen = DesktopScreen::Workspace;
+                            s.sync_active_webview(None);
+                        },
+                    )),
+            ),
+    };
+
+    let card = col()
+        .key("onboarding-card")
+        .w(540.0)
+        .padding(24.0)
+        .gap(14.0)
+        .radius(RADIUS_MODAL)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .shadow(10.0, 28.0, t.shadow_color)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(oa_brand_mark(18.0, t))
+                .child(text("Open Artifacts").font(fonts::SM_SEMI).color(t.text))
+                .child(spacer())
+                .child(text(host).font(fonts::MONO_XS).color(t.text_muted)),
+        )
+        .child(step_bar)
+        .child(step_content);
+
+    col()
+        .key("onboarding-screen")
         .w_full()
         .h_full()
         .fill(t.bg)
