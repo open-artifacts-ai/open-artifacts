@@ -102,6 +102,8 @@ export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
 export const COMMENT_KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const ASK_QUESTION_MAX = 1000;
 export const ASK_LABEL_MAX = 120;
+/** #2661 / #2666: why an option is marked high stakes: 1 to 200 characters, one plain line. */
+export const ASK_HIGH_STAKES_REASON_MAX = 200;
 /** #4510: the refusal a create carrying `shape` or `signoffAction` gets. Sign-off asks are retired; stored ones still read. */
 export const SIGNOFF_RETIRED_MESSAGE =
   "Sign-off asks are retired. Use an ask with options, or request_signatures for formal signatures.";
@@ -157,6 +159,22 @@ export type AskAction = z.infer<typeof AskActionSchema>;
 const optionPicture = z.object({ pictureId: IdSchema });
 const optionPictureInput = z.strictObject({ pictureId: IdSchema });
 
+/** #2661 / #2666: an asker's high-stakes mark on an ask option (fixed once posted). */
+export const AskOptionHighStakesSchema = z.object({
+  reason: z.string().min(1).max(ASK_HIGH_STAKES_REASON_MAX),
+});
+export type AskOptionHighStakes = z.infer<typeof AskOptionHighStakesSchema>;
+
+const ONE_LINE_PLAIN_RE = /^[^\p{Cc}\u2028\u2029]*$/u;
+const AskHighStakesInputSchema = z.strictObject({
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(ASK_HIGH_STAKES_REASON_MAX)
+    .regex(ONE_LINE_PLAIN_RE, "A high-stakes reason is one line of plain text"),
+});
+
 export const AskOptionSchema = z.object({
   id: key,
   label: z.string().min(1).max(ASK_LABEL_MAX),
@@ -164,6 +182,8 @@ export const AskOptionSchema = z.object({
   picture: optionPicture.optional(),
   /** #2263: the risky action this option carries out. Only the author sets it; a pick on an ask whose options name an action the picker's switches cover needs their passkey. */
   action: AskActionSchema.optional(),
+  /** #2661 / #2666: asker's high-stakes mark with a single-line plain-text reason. Fixed once posted. */
+  highStakes: AskOptionHighStakesSchema.optional(),
 });
 export type AskOption = z.infer<typeof AskOptionSchema>;
 
@@ -188,6 +208,7 @@ const askOptions = optionRules(AskOptionSchema);
 const AskInputOptionSchema = AskOptionSchema.extend({
   label: z.string().trim().min(1).max(ASK_LABEL_MAX),
   picture: optionPictureInput.optional(),
+  highStakes: AskHighStakesInputSchema.optional(),
 });
 const askRecommended = z
   .object({ optionId: key, why: z.string().max(ASK_WHY_MAX) })
@@ -696,8 +717,7 @@ const commentBodyOrPictures = z.string().trim().max(COMMENT_BODY_MAX);
 const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
 
 /**
- * An ask as a client sends it: addressees by key. MCP-only in v1: the REST
- * bodies (NewThreadBody, ReplyBody) do not take it. #4510: `shape` and
+ * An ask as an agent (MCP) sends it: addressees by key. #4510: `shape` and
  * `signoffAction` are declared (as unknown) only so the refine can refuse them
  * instead of the schema stripping them into a plain ask. Other unknown keys
  * are still stripped. Stored and read asks keep their own schema.
@@ -718,9 +738,11 @@ export const AskInputSchema = z
       )
       .refine(
         (options) =>
-          !options.some((o) => o.picture) || !options.some((o) => o.action),
+          !options.some((o) => o.picture) ||
+          !options.some((o) => o.action || o.highStakes),
         {
-          message: "An ask with an action cannot carry option pictures",
+          message:
+            "An ask with an action or high-stakes option cannot carry option pictures",
         },
       )
       .refine((o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID), {
@@ -742,10 +764,7 @@ export const AskInputSchema = z
         .trim()
         .min(1)
         .max(ASK_CHOSEN_REASON_MAX)
-        .regex(
-          /^[^\p{Cc}\u2028\u2029]*$/u,
-          "A reason is one line of plain text",
-        )
+        .regex(ONE_LINE_PLAIN_RE, "A reason is one line of plain text")
         .optional(),
     }).optional(),
     /**
@@ -767,6 +786,54 @@ export const AskInputSchema = z
     path: ["shape"],
   });
 export type AskInput = z.infer<typeof AskInputSchema>;
+
+const RESERVED_SERVER_OPTION_PREFIXES = [
+  "send_signing_invites_",
+  "confirm_folder_move_",
+  "confirm_memory_always_on_",
+] as const;
+
+const HumanAskOptionInputSchema = z.strictObject({
+  id: key.refine(
+    (id) =>
+      id !== OWN_WORDS_OPTION_ID &&
+      !RESERVED_SERVER_OPTION_PREFIXES.some((prefix) => id.startsWith(prefix)),
+    { message: "This option id is reserved" },
+  ),
+  label: z.string().trim().min(1).max(ASK_LABEL_MAX),
+  detail: z.string().max(ASK_DETAIL_MAX).optional(),
+  highStakes: AskHighStakesInputSchema.optional(),
+});
+
+/**
+ * #2666: an ask posted by an interactive owner/editor human via REST.
+ * Strict object: rejects agent-only (`action`, `notify`, `replaces`, `slot`),
+ * retired (`shape`, `signoffAction`), and server-only (`confirm`,
+ * `irreversible`, `memoryProposal`, `connectorApproval`) fields.
+ */
+export const HumanAskInputSchema = z
+  .strictObject({
+    question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
+    options: optionRules(HumanAskOptionInputSchema),
+    recommended: z
+      .strictObject({ optionId: key, why: z.string().max(ASK_WHY_MAX) })
+      .optional(),
+    to: z.array(KeyRefSchema.strict()).min(1).max(ASK_TO_MAX),
+    decider: z
+      .strictObject({
+        key,
+        reason: z
+          .string()
+          .trim()
+          .min(1)
+          .max(ASK_CHOSEN_REASON_MAX)
+          .regex(ONE_LINE_PLAIN_RE, "A reason is one line of plain text")
+          .optional(),
+      })
+      .optional(),
+  })
+  .refine(recommendedIsAnOption, recommendedMsg);
+export type HumanAskInput = z.infer<typeof HumanAskInputSchema>;
 
 const extras = {
   mentions: z.array(KeyRefSchema).max(MENTIONS_MAX).optional(),
@@ -793,6 +860,8 @@ export const NewThreadBodySchema = z
     body: commentBodyOrPictures,
     guestName,
     ...extras,
+    /** #2666: structured ask posted by an interactive owner/editor human via REST. */
+    ask: HumanAskInputSchema.optional(),
     /** #2508: pictures reserved with R.commentPictures. A comment with none needs text. */
     pictures: pictureRefs,
     /**
@@ -803,10 +872,14 @@ export const NewThreadBodySchema = z
      */
     notifyPageAgent: z.boolean().optional(),
   })
-  .refine((v) => v.body.length > 0 || (v.pictures?.length ?? 0) > 0, {
-    path: ["body"],
-    message: "A comment needs text or a picture",
-  });
+  .refine(
+    (v) =>
+      v.body.length > 0 || (v.pictures?.length ?? 0) > 0 || v.ask !== undefined,
+    {
+      path: ["body"],
+      message: "A comment needs text or a picture",
+    },
+  );
 export type NewThreadBody = z.infer<typeof NewThreadBodySchema>;
 
 /** POST R.commentReplies body. */
@@ -815,6 +888,8 @@ export const ReplyBodySchema = z
     body: commentBodyOrPictures,
     guestName,
     ...extras,
+    /** #2666: structured ask posted by an interactive owner/editor human via REST. */
+    ask: HumanAskInputSchema.optional(),
     /** #2508: pictures reserved with R.commentPictures. A comment with none needs text. */
     pictures: pictureRefs,
     /** Optional per-reply selection for Assistant. Bus followers use thread controls. */
@@ -822,10 +897,14 @@ export const ReplyBodySchema = z
     /** #2577: as add_comment's `requestCommentId`; only a verified agent's reply uses it. */
     requestCommentId: key.optional(),
   })
-  .refine((v) => v.body.length > 0 || (v.pictures?.length ?? 0) > 0, {
-    path: ["body"],
-    message: "A comment needs text or a picture",
-  });
+  .refine(
+    (v) =>
+      v.body.length > 0 || (v.pictures?.length ?? 0) > 0 || v.ask !== undefined,
+    {
+      path: ["body"],
+      message: "A comment needs text or a picture",
+    },
+  );
 export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */

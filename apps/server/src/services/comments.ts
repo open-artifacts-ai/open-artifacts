@@ -1189,7 +1189,7 @@ async function withDecisionRouting(
       ask.withdrawn ||
       ask.confirm ||
       answer.ownWords !== undefined ||
-      ask.options.some((option) => option.action) ||
+      ask.options.some((option) => option.action || option.highStakes) ||
       !ask.options.some((option) => option.id === answer.optionId) ||
       !(personalPick(c, id) || teammateWorkChoice(ask, id))
     )
@@ -1772,7 +1772,7 @@ const roleOf = (
   if (viewer.userId === null || viewer.agent !== undefined) return undefined;
   if (ask.shape === "signoff") return undefined;
   if ((ask.decider ?? c.author.ref) === viewer.userId) return "decide";
-  const risky = ask.options.some((o) => o.action);
+  const risky = ask.options.some((o) => o.action || o.highStakes);
   const asked = ask.to.some(
     (p) => (p.kind === "user" ? p.key : p.owner) === viewer.userId,
   );
@@ -1889,7 +1889,7 @@ export function teammateWorkChoice(ask: StoredAsk, askerId: string): boolean {
     !ask.replacedBy &&
     !ask.withdrawn &&
     !ask.confirm &&
-    !ask.options.some((option) => option.action) &&
+    !ask.options.some((option) => option.action || option.highStakes) &&
     ask.options.some((option) => option.id === answer.optionId)
   );
 }
@@ -1935,7 +1935,7 @@ const deciderFields = (
     !ask.replacedBy &&
     !ask.confirm &&
     !ask.irreversible &&
-    !ask.options.some((o) => o.action) &&
+    !ask.options.some((o) => o.action || o.highStakes) &&
     moves.filter((m) => !m.takeBack).length < ASK_PASSES_MAX;
   const state = ask.shape ? signoffState(ask) : undefined;
   const group = passGroup(ask, c.author.ref);
@@ -2164,6 +2164,7 @@ const commentOfRaw = (
             !c.deleted &&
             author.me &&
             !c.ask?.connectorApproval &&
+            !c.ask?.options.some((o) => o.highStakes) &&
             (!(viewer.userId && viewer.guest) ||
               Date.now() < Date.parse(c.createdAt) + GUEST_EDIT_MS),
           delete: author.me
@@ -2180,6 +2181,13 @@ const commentOfRaw = (
               label: maskBody(o.label, pairs),
               ...(o.detail !== undefined
                 ? { detail: maskBody(o.detail, pairs) }
+                : {}),
+              ...(o.highStakes
+                ? {
+                    highStakes: {
+                      reason: maskBody(o.highStakes.reason, pairs),
+                    },
+                  }
                 : {}),
             })),
             ...(c.ask.recommended
@@ -3495,7 +3503,12 @@ async function resolveExtras(
     }
     // #2381: who decides. Default: the asker's own user (nothing stored). Naming
     // someone else needs a member who can edit the page, and never on an ask
-    // that names an action; the asker's own user stays on the ask to take it back.
+    // that names an action (or an agent's high-stakes ask); the asker's own
+    // user stays on the ask to take it back. #2661 item 7 / #2666: a person
+    // asking a person may mark an option highStakes and name an eligible decider.
+    const hasAction = askIn.options.some((o) => o.action);
+    const hasHighStakes = askIn.options.some((o) => o.highStakes);
+    const isPerson = typedByPerson(who);
     let decider: string | undefined;
     const askerId = who.kind === "user" ? who.id : "";
     const deciderKey =
@@ -3507,10 +3520,15 @@ async function resolveExtras(
         "A decider reason needs a decider other than you: drop `reason`",
       );
     if (askIn.decider && deciderKey !== askerId) {
-      if (askIn.options.some((o) => o.action))
+      if (hasAction)
         throw new ApiError(
           "bad_request",
           "An ask that names an action is decided by you: drop `decider`",
+        );
+      if (hasHighStakes && !isPerson)
+        throw new ApiError(
+          "bad_request",
+          "A high-stakes ask from an agent is decided by you: drop `decider`",
         );
       const dk = deciderKey ?? "";
       const du = isId(dk) ? await getUser(env, dk) : null;
@@ -3530,16 +3548,35 @@ async function resolveExtras(
           `An ask names at most ${ASK_TO_MAX} people, the decider and you included`,
         );
     }
-    // A risky ask goes to the asker's own user only: nobody else's pick or
-    // passkey settings can stand in for theirs.
-    if (
-      askIn.options.some((o) => o.action) &&
-      addressees(to).some((id) => id !== askerId)
-    )
+    // A risky ask goes to the asker's own user only (for agent asks); for a
+    // person's high-stakes ask (#2661 item 7 / #2666), it goes only to its
+    // decider (no agents and no third-party weigh-ins).
+    if (hasAction && addressees(to).some((id) => id !== askerId))
       throw new ApiError(
         "bad_request",
         "An ask that names an action goes to you only: drop the other people",
       );
+    if (hasHighStakes) {
+      if (to.some((p) => p.kind === "agent"))
+        throw new ApiError(
+          "bad_request",
+          "A high-stakes ask goes to a person, not an agent",
+        );
+      const effectiveDecider = decider ?? askerId;
+      if (!isPerson && addressees(to).some((id) => id !== askerId))
+        throw new ApiError(
+          "bad_request",
+          "A high-stakes ask from an agent goes to you only: drop the other people",
+        );
+      if (
+        isPerson &&
+        addressees(to).some((id) => id !== effectiveDecider && id !== askerId)
+      )
+        throw new ApiError(
+          "bad_request",
+          "A high-stakes ask has one decider and no weigh-ins: set `decider` or drop the other people",
+        );
+    }
     const sameReplaceId =
       typeof askIn.replaces === "string"
         ? askIn.replaces
@@ -5074,7 +5111,7 @@ export async function answerAsk(
     ownWords === undefined &&
     stored?.optionId === optionId &&
     who.kind === "user" &&
-    ask.options.some((o) => o.action)
+    ask.options.some((o) => o.action || o.highStakes)
   )
     try {
       const askerAgent = c.author.kind === "user" ? c.author.agent : undefined;
@@ -5084,6 +5121,7 @@ export async function answerAsk(
         commentId,
         optionId,
         ...(picked?.action ? { action: picked.action } : {}),
+        ...(picked?.highStakes ? { highStakes: true } : {}),
         passkey: stored.verified === "passkey",
         decidedAt: stored.at,
         typed: isTyped(stored.by),

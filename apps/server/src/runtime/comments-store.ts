@@ -286,7 +286,7 @@ export function notificationOption(ask: StoredAsk): string | undefined {
     ask.irreversible ||
     ask.memoryProposal ||
     ask.options.length !== 2 ||
-    ask.options.some((o) => o.action || o.picture || o.detail)
+    ask.options.some((o) => o.action || o.highStakes || o.picture || o.detail)
   )
     return;
   const approve = ask.options.filter(
@@ -2337,7 +2337,8 @@ export function mayExtendAnswer(ask: StoredAsk): boolean {
     answer.by.typed === true &&
     !answer.by.agent &&
     (answer.ownWords !== undefined ||
-      (!ask.confirm && !ask.options.some((option) => option.action)))
+      (!ask.confirm &&
+        !ask.options.some((option) => option.action || option.highStakes)))
   );
 }
 

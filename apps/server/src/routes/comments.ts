@@ -3,11 +3,13 @@ import {
   ANON_ID_HEADER,
   AnswerBodySchema,
   ASK_SLOT_HOMES_MAX,
+  type AskInput,
   type AskSlot,
   COMMENT_KEY_RE,
   COMMENT_STATUS_CHANGED_HEADER,
   type CommentThread,
   HOSTED_AI_AGENT_KEY,
+  type HumanAskInput,
   isId,
   LIVE_ASK_SEEN_MAX,
   MENTIONS_MAX,
@@ -322,15 +324,49 @@ const StatusQuery = z.object({
   compact: z.enum(["true", "false"]).optional(),
 });
 const StatusPatch = z.strictObject({ status: z.enum(["open", "resolved"]) });
-/** #2381: asks are agent-only. A browser body that carries one is refused, never silently dropped. */
-function noPersonAsk(raw: unknown): void {
+/** #2666: the retired `personAsk` shape is still refused, never silently dropped. */
+function noLegacyPersonAsk(raw: unknown): void {
   if (typeof raw !== "object" || raw === null) return;
-  const key = (["ask", "personAsk"] as const).find((k) => k in raw);
-  if (!key) return;
-  throw new ApiError(
-    "bad_request",
-    "Only an agent can create an ask; ask your agent to create this ask card",
-  );
+  if ("personAsk" in raw)
+    throw new ApiError(
+      "bad_request",
+      "personAsk is no longer supported; send ask instead",
+    );
+}
+
+/**
+ * #2666: REST ask creation is restricted to authenticated, interactive
+ * (browser session) inside owner/editor members — never guests, outside
+ * members, viewers, commenters, read-only tokens, or non-interactive tokens.
+ */
+function humanAskExtras(
+  c: Context<AppEnv>,
+  cw: ReturnType<typeof requestCaller>,
+  data: { ask?: HumanAskInput; sharePeople?: string },
+  moderator: boolean,
+): { ask?: AskInput } {
+  const ask = data.ask;
+  if (!ask) return {};
+  const user = c.var.user;
+  if (
+    !interactiveSession(c) ||
+    !user ||
+    isGuestUser(user) ||
+    isOutsideUser(c.env, user) ||
+    capsReads(capOfCaller(cw))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only a team member using the web app can post an ask",
+    );
+  if (!moderator)
+    throw new ApiError(
+      "forbidden",
+      "Only the owner and editors can ask. Drop it, or post a plain comment.",
+    );
+  if (data.sharePeople)
+    throw new ApiError("bad_request", "Choose people who already have access");
+  return { ask };
 }
 const EditBody = z.strictObject({ body: z.string() });
 const ChallengeBodySchema = z.strictObject({
@@ -842,17 +878,21 @@ export function mountComments(app: AppType): void {
       proof,
     } = await open(c, "comments.write");
     const bodyJson = await jsonOf(c);
-    noPersonAsk(bodyJson);
+    noLegacyPersonAsk(bodyJson);
     const raw = NewThreadBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
     const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
+    const humanAsk = humanAskExtras(c, cw, raw.data, moderator);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
     const mobile = await mobileRequest(c, raw.data);
-    if (mobile && (raw.data.pictures?.length || raw.data.sharePeople))
+    if (
+      mobile &&
+      (raw.data.pictures?.length || raw.data.sharePeople || humanAsk.ask)
+    )
       throw new ApiError("bad_request", "Only text comments can be retried.");
     const shared = await shareMentionedPeople(
       c,
@@ -866,6 +906,10 @@ export function mountComments(app: AppType): void {
       who.kind === "guest" && named !== undefined
         ? { ...who, name: named }
         : who;
+    const body =
+      humanAsk.ask && raw.data.body === ""
+        ? humanAsk.ask.question
+        : raw.data.body;
     const user = c.var.user;
     const eligibleForHostedAi =
       !c.var.tokenId && isEligibleForHostedAi(c.env, user);
@@ -873,10 +917,11 @@ export function mountComments(app: AppType): void {
       isHostedAiAgentKey(m.key),
     );
     const bodyHostedMention =
+      !humanAsk.ask &&
       !explicitHostedMention &&
       eligibleForHostedAi &&
       raw.data.notifyPageAgent !== false &&
-      bodyMentionsHostedAi(raw.data.body);
+      bodyMentionsHostedAi(body);
     const hostedAiOn =
       eligibleForHostedAi &&
       (explicitHostedMention || bodyHostedMention) &&
@@ -885,16 +930,22 @@ export function mountComments(app: AppType): void {
     const canAppendHostedMention =
       (raw.data.mentions?.length ?? 0) + (raw.data.people?.length ?? 0) <
       MENTIONS_MAX;
-    const threadBody =
-      hostedAiOn && bodyHostedMention && canAppendHostedMention
+    const threadBody = {
+      ...raw.data,
+      body,
+      ...humanAsk,
+      ...(humanAsk.ask && raw.data.notifyPageAgent === undefined
+        ? { notifyPageAgent: false }
+        : {}),
+      ...(hostedAiOn && bodyHostedMention && canAppendHostedMention
         ? {
-            ...raw.data,
             mentions: [
               ...(raw.data.mentions ?? []),
               { key: HOSTED_AI_AGENT_KEY },
             ],
           }
-        : raw.data;
+        : {}),
+    };
     let written = false;
     let pageAgentHosted = false;
     const t = await addThread(
@@ -934,7 +985,7 @@ export function mountComments(app: AppType): void {
         artifactId: id,
         threadId: t.id,
         commentId: t.comments[0]?.id,
-        prompt: raw.data.body,
+        prompt: body,
         exec: execCtx(c),
       });
     }
@@ -951,17 +1002,21 @@ export function mountComments(app: AppType): void {
     } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const bodyJson = await jsonOf(c);
-    noPersonAsk(bodyJson);
+    noLegacyPersonAsk(bodyJson);
     const raw = ReplyBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
     const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
+    const humanAsk = humanAskExtras(c, cw, raw.data, moderator);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
     const mobile = await mobileRequest(c, raw.data);
-    if (mobile && (raw.data.pictures?.length || raw.data.sharePeople))
+    if (
+      mobile &&
+      (raw.data.pictures?.length || raw.data.sharePeople || humanAsk.ask)
+    )
       throw new ApiError("bad_request", "Only text comments can be retried.");
     const shared = await shareMentionedPeople(
       c,
@@ -974,6 +1029,10 @@ export function mountComments(app: AppType): void {
       who.kind === "guest" && raw.data.guestName !== undefined
         ? { ...who, name: raw.data.guestName }
         : who;
+    const body =
+      humanAsk.ask && raw.data.body === ""
+        ? humanAsk.ask.question
+        : raw.data.body;
     const { people, requestCommentId, notify } = raw.data;
     // An unchecked Assistant must stay off even if its name remains in the text.
     const selected =
@@ -988,16 +1047,18 @@ export function mountComments(app: AppType): void {
       isHostedAiAgentKey(m.key),
     );
     const bodyHostedMention =
+      !humanAsk.ask &&
       !explicitHostedMention &&
       eligibleForHostedAi &&
-      bodyMentionsHostedAi(raw.data.body);
+      bodyMentionsHostedAi(body);
     const hostedAiOn =
       eligibleForHostedAi &&
       user !== null &&
       (await isHostedAiEnabled(c.env, user, execCtx(c))) &&
       (explicitHostedMention ||
         bodyHostedMention ||
-        (await assistantFollowsThread(c.env, proof, threadId, user.id)));
+        (!humanAsk.ask &&
+          (await assistantFollowsThread(c.env, proof, threadId, user.id))));
     const canAppendHostedMention =
       (rawMentions?.length ?? 0) + (people?.length ?? 0) < MENTIONS_MAX;
     const mentions =
@@ -1012,12 +1073,13 @@ export function mountComments(app: AppType): void {
       threadId,
       w,
       viewer,
-      raw.data.body,
+      body,
       {
         mentions,
         people,
         pictures: raw.data.pictures,
         requestCommentId,
+        ...humanAsk,
       },
       {
         moderator,
@@ -1044,8 +1106,7 @@ export function mountComments(app: AppType): void {
         artifactId: id,
         threadId,
         commentId: out.id,
-        prompt:
-          raw.data.body || "Review the pictures attached to this thread reply.",
+        prompt: body || "Review the pictures attached to this thread reply.",
         exec: execCtx(c),
       });
     }

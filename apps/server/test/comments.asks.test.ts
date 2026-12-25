@@ -580,7 +580,7 @@ describe("asks", () => {
     await rejects({}, []);
   });
 
-  it("an ask needs a logged-in asker; the REST bodies refuse an ask field", async () => {
+  it("an ask needs a logged-in owner/editor asker; REST allows interactive owners and blocks viewers", async () => {
     const s = await setup({ visibility: "public" });
     const guest: CommentWho = {
       kind: "guest",
@@ -601,11 +601,15 @@ describe("asks", () => {
         { moderator: true },
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
-    // A browser/cookie session cannot create an ask card: the REST body's ask is refused.
-    const r = await post(s.id, owner, {
+    // A viewer cannot post an ask over REST (403); an interactive owner can (201, #2666).
+    const denied = await post(s.id, viewer, {
       ask: { question: "q", options: OPTS, to: [{ key: viewer.userId }] },
     });
-    expect(r.status).toBe(400);
+    expect(denied.status).toBe(403);
+    const ok = await post(s.id, owner, {
+      ask: { question: "q", options: OPTS, to: [{ key: viewer.userId }] },
+    });
+    expect(ok.status).toBe(201);
   });
 
   it("keeps the ask on edit, and deleting the comment deletes its ask and targets", async () => {
@@ -3008,22 +3012,31 @@ describe("people ask (#2381 S7)", () => {
     expect(found).not.toHaveProperty("recordedAt");
   });
 
-  it("refuses a browser ask on POST /comments and /commentReplies, while the agent path still creates one", async () => {
+  it("refuses retired personAsk on POST /comments and /commentReplies, while structured human ask and agent path both work (#2666)", async () => {
     const s = await setup();
-    // The old browser `personAsk` shape and the raw `ask` shape are both refused, never silently dropped.
-    for (const extra of [
-      { personAsk: { options: ["First", "Second"], decider: "me" } },
-      {
-        ask: {
-          question: "Which?",
-          options: OPTS,
-          to: [{ key: viewer.userId }],
-        },
+    // The retired `personAsk` shape is still refused, never silently dropped.
+    expect(
+      (
+        await post(s.id, owner, {
+          personAsk: { options: ["First", "Second"], decider: "me" },
+        })
+      ).status,
+    ).toBe(400);
+    // An interactive owner can now post a structured `ask` via REST.
+    const humanAskRes = await post(s.id, owner, {
+      ask: {
+        question: "Which?",
+        options: OPTS,
+        to: [{ key: viewer.userId }],
       },
-    ]) {
-      expect((await post(s.id, owner, extra)).status).toBe(400);
-    }
-    // A reply can't carry one either.
+    });
+    expect(humanAskRes.status).toBe(201);
+    const humanAskThread = (await humanAskRes.json()) as Thread;
+    expect((humanAskThread.comments[0] as Comment).ask?.question).toBe(
+      "Which?",
+    );
+    expect((humanAskThread.comments[0] as Comment).typed).toBe(true);
+    // A reply still refuses retired `personAsk`.
     const plain = (await (await post(s.id, owner, {})).json()) as Thread;
     const reply = await api(
       app,
