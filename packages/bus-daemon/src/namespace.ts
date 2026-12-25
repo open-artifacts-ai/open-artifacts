@@ -22,6 +22,7 @@ import {
   configIssue,
   configPaths,
 } from "./config-issues.ts";
+import { registeredWorktree } from "./folders.ts";
 import { globalFile, isGlobalDir, readGlobalDirs, sameDir } from "./global.ts";
 import {
   isApproved,
@@ -77,7 +78,9 @@ const once = (deps: NamespaceDeps, key: string, msg: string) => {
 
 /**
  * The namespace: every `.oa-bus.json` from the real cwd up (nearest wins per
- * key); else the shared fallback chain. Global comes only from the user's
+ * key); else the shared fallback chain. A registered git worktree with no
+ * namespace of its own takes the main checkout's, and the approval given
+ * there counts for it (#3239). Global comes only from the user's
  * allowlist; a `global` in `.oa-bus.json` is ignored. Throws if cwd does not
  * resolve, unless allowMissing.
  */
@@ -98,7 +101,31 @@ export function resolveNamespace(
       deps.log?.(`${cwd} does not resolve; using it as given`);
     }
   }
-  const { cfg, asked, nsFile } = readConfigs(cwd, deps);
+  const own = readConfigs(cwd, deps);
+  const { asked } = own;
+  let { cfg, nsFile } = own;
+  const wt = missing
+    ? undefined
+    : registeredWorktree(cwd, {
+        ...(deps.uid !== undefined ? { uid: deps.uid } : {}),
+        ...(deps.group ? { group: deps.group } : {}),
+      });
+  if (wt && !cfg.namespace) {
+    const main = readConfigs(
+      join(wt.primary, relative(wt.checkout, cwd)),
+      deps,
+    );
+    if (main.cfg.namespace) {
+      cfg = { ...cfg, namespace: main.cfg.namespace };
+      nsFile = main.nsFile;
+    }
+  }
+  /** Approved for this file's folder, or for the same folder of the main checkout. */
+  const nsApproved = (file: string, namespace: string) =>
+    approved(file, namespace, deps) ||
+    (wt !== undefined &&
+      contains(wt.checkout, file) &&
+      approved(join(wt.primary, relative(wt.checkout, file)), namespace, deps));
   const global = !missing && allowlisted(cwd, deps);
   // A repo anyone can write to must not widen what its agents see.
   if (!global)
@@ -133,7 +160,7 @@ export function resolveNamespace(
     const cfgWins =
       Boolean(cfg.namespace && nsFile) &&
       cfg.namespace !== derived &&
-      approved(nsFile as string, cfg.namespace as string, deps);
+      nsApproved(nsFile as string, cfg.namespace as string);
     derived = pinRemote(root, cwd, derived, deps, cfgWins);
   }
   const fallback: Namespace = { namespace: derived, global, source };
@@ -143,7 +170,7 @@ export function resolveNamespace(
     deps.issues?.setPending(nsFile, deps.uid ?? process.getuid?.(), undefined);
     return fallback;
   }
-  if (approved(nsFile, cfg.namespace, deps))
+  if (nsApproved(nsFile, cfg.namespace))
     return { namespace: cfg.namespace, global, source: "config" };
   // A repo's own file must not move its agents into another namespace.
   const dir = dirname(nsFile);
