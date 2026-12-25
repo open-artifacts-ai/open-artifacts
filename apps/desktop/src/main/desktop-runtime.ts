@@ -132,6 +132,12 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
       frame: WorkspaceContents["mainFrame"],
     ) => Promise<unknown>,
   ): Promise<void>;
+  ensureWorkspaceReady?(
+    dispatch: (
+      payload: unknown,
+      frame: WorkspaceContents["mainFrame"],
+    ) => Promise<unknown>,
+  ): Promise<void>;
   invalidate?(): void;
   captureBackdrop?(): Promise<string | undefined>;
   onReady?(handler: () => void): void;
@@ -2705,6 +2711,12 @@ export function createDesktopRuntime(
       show("workspace");
       viewVisible = true;
       syncBoundsAndVisibility();
+    }
+    if (action === "presenter" && view.ensureWorkspaceReady) {
+      const contents = view.workspaceContents;
+      await view.ensureWorkspaceReady((payload, frame) =>
+        dispatchWorkspace({ sender: contents, senderFrame: frame }, payload),
+      );
     }
     try {
       await view.command?.(action);
