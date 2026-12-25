@@ -18,12 +18,14 @@ import {
   type Member,
   mcpBodyLimit,
   mcpTooLargeMessage,
+  type PatScope,
   QUOTA_MESSAGE,
   type RuntimeFlags,
   type TokenScope,
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
 import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
+import { patMcpToolAllowed } from "../auth/pat-scopes.js";
 import { enforce, enforceMcpTool, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
 import { offlineFlags } from "../flags/index.js";
@@ -157,6 +159,8 @@ export type McpContext = {
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** #5782: fine-grained scopes when authenticated by a scoped PAT (null/undefined = legacy). */
+  tokenScopes?: readonly PatScope[] | null;
   /** Optional OAuth scopes granted to an external /mcp OAuth client (#5431). */
   oauthScopes?: readonly string[];
   /** Single-use source page for the private role proposal. */
@@ -350,7 +354,7 @@ export function createServer(ctx: McpContext): McpServer {
     },
   };
   enforceToolPolicy(server, t);
-  enforceReadOnlyToolScope(server, ctx.tokenScope);
+  enforceReadOnlyToolScope(server, ctx.tokenScope, ctx.tokenScopes);
   registerArtifactTools(server, t);
   registerAttachmentTools(server, t);
   registerEsigningTools(server, t);
@@ -362,8 +366,18 @@ export function createServer(ctx: McpContext): McpServer {
   registerStreamTools(server, t);
   registerInstanceConfigTools(server, t);
   registerKnowledgeGraphTools(server, t);
+  // #5782: omit non-allowlisted tools from tools/list for fine-grained scoped PATs.
   // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
-  if (ctx.tokenScope === "read") {
+  if (ctx.tokenScopes != null) {
+    const registered = (
+      server as unknown as {
+        _registeredTools: Record<string, { disable: () => void }>;
+      }
+    )._registeredTools;
+    for (const [name, tool] of Object.entries(registered)) {
+      if (!patMcpToolAllowed(ctx.tokenScopes, name, "main")) tool.disable();
+    }
+  } else if (ctx.tokenScope === "read") {
     const registered = (
       server as unknown as {
         _registeredTools: Record<string, { disable: () => void }>;
@@ -586,6 +600,49 @@ export const MEMORY_READONLY_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * #5782: refuses any MCP `tools/call` outside a scoped PAT's granted tool
+ * allowlist with HTTP 403 `insufficient_scope` before the MCP SDK runs.
+ */
+export async function refuseScopedMcpCall(
+  req: Request,
+  endpoint: McpEndpoint,
+  scopes: readonly PatScope[],
+): Promise<Response | null> {
+  if (req.method !== "POST") return null;
+  let parsed: unknown;
+  try {
+    parsed = await req.clone().json();
+  } catch {
+    return null;
+  }
+  const kind = endpoint === MEMORY_MCP_PATH ? "memory" : "main";
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  for (const msg of messages) {
+    if (
+      msg &&
+      typeof msg === "object" &&
+      (msg as { method?: unknown }).method === "tools/call"
+    ) {
+      const params = (msg as { params?: unknown }).params;
+      const toolName =
+        params &&
+        typeof params === "object" &&
+        typeof (params as { name?: unknown }).name === "string"
+          ? (params as { name: string }).name
+          : "";
+      if (!patMcpToolAllowed(scopes, toolName, kind)) {
+        return errorJson(
+          403,
+          "insufficient_scope",
+          "This token does not have permission for this tool",
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * #3997: refuses any MCP `tools/call` for a tool outside the endpoint's
  * read-only allowlist with HTTP 403 `insufficient_scope` before the MCP SDK
  * runs. Fails closed on unknown, missing, or newly added tool names.
@@ -787,27 +844,34 @@ const ownReservation = async (
     .bind(id, userId)
     .first()) !== null;
 /**
- * #3997: defense-in-depth dispatch check for read-only PATs. Wraps
- * executeToolHandler outside enforceToolPolicy so a read-only token is refused
- * with insufficient_scope before any policy or DB work runs.
+ * #3997 / #5782: defense-in-depth dispatch check for read-only and scoped PATs.
+ * Wraps executeToolHandler outside enforceToolPolicy so a restricted token is
+ * refused with insufficient_scope before any policy or DB work runs.
  */
 function enforceReadOnlyToolScope(
   server: McpServer,
   tokenScope: TokenScope | undefined,
+  tokenScopes: readonly PatScope[] | null | undefined,
 ): void {
-  if (tokenScope !== "read") return;
+  if (tokenScopes == null && tokenScope !== "read") return;
   const d = server as unknown as Dispatch;
   const next = d.executeToolHandler.bind(server);
   d.executeToolHandler = (tool, args, ctx) => {
     const name = Object.entries(d._registeredTools).find(
       ([, v]) => v === tool,
     )?.[0];
-    if (!name || !READONLY_TOKEN_TOOLS.has(name)) {
+    const allowed =
+      tokenScopes != null
+        ? !!name && patMcpToolAllowed(tokenScopes, name, "main")
+        : !!name && READONLY_TOKEN_TOOLS.has(name);
+    if (!allowed) {
       return guard(() =>
         Promise.reject(
           new ApiError(
             "insufficient_scope",
-            "This API key is read-only and does not allow this tool",
+            tokenScopes != null
+              ? "This token does not have permission for this tool"
+              : "This API key is read-only and does not allow this tool",
           ),
         ),
       );

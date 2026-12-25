@@ -27,6 +27,7 @@ describe("runtime flag registry (#3947)", () => {
       "comments.reaction_cards",
       "agents.consolidated_view",
       "auth.readonly_tokens",
+      "auth.scoped_pats",
       "artifacts.streams",
       "artifacts.slug_urls",
       "artifacts.esigning",
@@ -305,6 +306,7 @@ describe("Early Access catalog (#4308)", () => {
       "design.html_artboards",
       "agents.consolidated_view",
       "auth.readonly_tokens",
+      "auth.scoped_pats",
       "artifacts.agent_actions",
       "artifacts.viewer_presence",
     ] as const)

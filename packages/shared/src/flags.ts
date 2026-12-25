@@ -24,6 +24,7 @@ import { z } from "zod";
  * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
+ * `auth.scoped_pats`: fine-grained scoped personal access tokens (#5782). Off, creating tokens with scopes, busRecipient, or expiresAt 404s and Settings > Connections > Tokens renders the existing UI (fail closed).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
@@ -198,6 +199,8 @@ export const SEMANTIC_LIBRARY_FLAG = "search.semantic_library" as const;
 export const CAPTURE_EMAIL_FLAG = "capture.email" as const;
 /** Runtime flag key for URL Quick Capture into clean reader-mode Markdown (#5722). */
 export const CAPTURE_URL_FLAG = "capture.url" as const;
+/** Runtime flag key for fine-grained scoped personal access tokens (#5782). */
+export const SCOPED_PATS_FLAG = "auth.scoped_pats" as const;
 /** Runtime flag key for zero-bot meeting transcript capture (#5723). */
 export const CAPTURE_MEETINGS_FLAG = "capture.meetings" as const;
 /** Runtime flag key for Knowledge Graph: backlinks, decision lineage, entities & timelines (#5718). */
@@ -213,6 +216,7 @@ export const RUNTIME_FLAGS = [
   "comments.reaction_cards",
   "agents.consolidated_view",
   "auth.readonly_tokens",
+  SCOPED_PATS_FLAG,
   "artifacts.streams",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
@@ -290,6 +294,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.reaction_cards": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
+  [SCOPED_PATS_FLAG]: false,
   "artifacts.streams": false,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
@@ -355,6 +360,7 @@ export const RuntimeFlagsSchema = z.object({
   "comments.reaction_cards": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
+  [SCOPED_PATS_FLAG]: z.boolean().default(false),
   "artifacts.streams": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
@@ -496,6 +502,7 @@ export const RUNTIME_FLAG_CATALOG: {
   "comments.reaction_cards": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
+  [SCOPED_PATS_FLAG]: { tier: "internal" },
   "artifacts.streams": {
     tier: "beta",
     title: "Live streams",

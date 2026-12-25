@@ -5,6 +5,7 @@ import {
   type AuthMethod,
   type BreakGlassRequiredDetails,
   type Member,
+  type PatScope,
   R,
   SIGN_IN_PAGE,
   type TokenScope,
@@ -73,6 +74,10 @@ export type AppVariables = {
   tokenId: string | null;
   /** PAT scope ("full" or "read") when authenticated by Bearer PAT, else null (#3997). */
   tokenScope: TokenScope | null;
+  /** #5782: fine-grained scopes when authenticated by a scoped PAT, else null. */
+  tokenScopes: PatScope[] | null;
+  /** #5782: pinned recipient for `bus:send` scoped PATs, else null. */
+  tokenBusRecipient: string | null;
   /** The one stream a "stream" PAT may produce (#3998), else null. */
   tokenStream: string | null;
   /** True when authenticated via active customer_mismatch break-glass recovery (T18). */
@@ -437,6 +442,8 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   c.set("tokenLabel", null);
   c.set("tokenId", null);
   c.set("tokenScope", null);
+  c.set("tokenScopes", null);
+  c.set("tokenBusRecipient", null);
   c.set("tokenStream", null);
   c.set("authMethod", null);
   c.set("sessionExp", null);
@@ -480,6 +487,8 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       c.set("tokenLabel", pat.label);
       c.set("tokenId", pat.tokenId);
       c.set("tokenScope", pat.scope);
+      c.set("tokenScopes", pat.scopes);
+      c.set("tokenBusRecipient", pat.busRecipient);
       c.set("tokenStream", pat.streamName);
       c.set("authMethod", "pat");
       setCred({ kind: "pat", id: pat.tokenId });

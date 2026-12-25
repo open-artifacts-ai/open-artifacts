@@ -310,7 +310,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      "TOOL_GUIDES [3792ae502cc6] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
+      "TOOL_GUIDES [3bff881ab71a] const TOOL_GUIDES: Readonly<Partial<Record<ToolName, ...": 16,
       "guideFor [ba1469a7deeb] let text = TOOL_GUIDES[name];": 1,
       "guideFor [91facd1cf242] if (text === undefined) return descriptionFor(name, s...": 1,
       "guideFor [e90fdfedb30a] text = text.replace(r.from, r.to);": 2,

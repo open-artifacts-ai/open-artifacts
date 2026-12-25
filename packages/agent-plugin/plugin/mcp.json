@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "open-artifacts": {
+      "type": "streamable-http",
+      "url": "https://mcp.open-artifacts.app/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://mcp.open-artifacts.app/oauth/authorize",
+            "tokenUrl": "https://mcp.open-artifacts.app/oauth/token",
+            "registrationUrl": "https://mcp.open-artifacts.app/oauth/register",
+            "client": {
+              "mode": "dcr"
+            }
+          }
+        }
+      }
+    }
+  }
+}

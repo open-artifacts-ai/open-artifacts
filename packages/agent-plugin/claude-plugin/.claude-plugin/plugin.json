@@ -1,0 +1,23 @@
+{
+  "name": "open-artifacts-mcp",
+  "version": "1.0.0",
+  "description": "Connect Claude to Open Artifacts over OAuth 2.1 Streamable HTTP MCP to publish, search, read, organize, and review workspace artifacts.",
+  "author": {
+    "name": "Open Artifacts",
+    "email": "hello@open-artifacts.com",
+    "url": "https://open-artifacts.com"
+  },
+  "homepage": "https://open-artifacts.com",
+  "repository": "https://github.com/open-artifacts-ai/open-artifacts",
+  "privacyPolicyUrl": "https://open-artifacts.com/privacy/",
+  "icon": "./.claude-plugin/icon.png",
+  "license": "MIT",
+  "keywords": [
+    "open-artifacts",
+    "artifacts",
+    "documents",
+    "collaboration",
+    "publishing",
+    "mcp"
+  ]
+}

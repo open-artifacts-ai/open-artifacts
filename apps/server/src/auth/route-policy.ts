@@ -47,6 +47,7 @@ import {
   suspendedMember,
   withAccessCache,
 } from "./authz.js";
+import { patRouteAllowed } from "./pat-scopes.js";
 import { isGuestRole, orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
@@ -363,6 +364,17 @@ export const enforcePolicy = (
     // existing read-only token never escalates to full access.
     if (
       !("public" in p || "signed" in p) &&
+      c.var.tokenScopes !== null &&
+      !patRouteAllowed(c.var.tokenScopes, route)
+    ) {
+      throw new ApiError(
+        "insufficient_scope",
+        "This token does not have permission for this operation",
+      );
+    }
+    if (
+      !("public" in p || "signed" in p) &&
+      c.var.tokenScopes === null &&
       c.var.tokenScope === "read" &&
       !READONLY_TOKEN_ROUTES.has(route)
     ) {
