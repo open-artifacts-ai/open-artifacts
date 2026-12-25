@@ -443,12 +443,108 @@ describe.each(installs)(
   },
 );
 
-it("returns records when the March SDK omits the version header (#3521)", async () => {
-  const r = await rawToolCall(patToken, "list_versions", { id: pageId });
-  expect(parseContentPayload(r).payload).toMatchObject({
-    items: [{ version: 2 }, { version: 1 }],
-  });
-});
+/**
+ * `initialize` on one request, as SDK 1.12.1 does, returning the headers its
+ * default transport sends afterwards: the session id if one was issued, and
+ * never MCP-Protocol-Version.
+ */
+async function negotiate(protocolVersion: string, e: unknown) {
+  const res = await callWorker(
+    new Request(MCP_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${patToken}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {
+          protocolVersion,
+          capabilities: {},
+          clientInfo: { name: "march-client", version: "1.0.0" },
+        },
+      }),
+    }),
+    e,
+  );
+  expect(res.status).toBe(200);
+  expect(await res.text()).toContain(`"protocolVersion":"${protocolVersion}"`);
+  const session = res.headers.get("mcp-session-id");
+  const headers: Record<string, string> = session
+    ? { "mcp-session-id": session }
+    : {};
+  return headers;
+}
+
+describe.each(installs)(
+  "negotiated protocol on $mode (#3521)",
+  ({ bindings }) => {
+    // Presence on makes the server issue the session id a client echoes back.
+    const e = () =>
+      E({ ...bindings, FLAG_OVERRIDES: "artifacts.viewer_presence=1" });
+
+    it("returns records to a March client that omits the version header", async () => {
+      const headers = await negotiate("2025-03-26", e());
+      expect(headers["mcp-session-id"]).toBeDefined();
+      const opts = { env: e(), headers };
+
+      const listed = await rawToolCall(
+        patToken,
+        "list_versions",
+        { id: pageId },
+        opts,
+      );
+      expect(parseContentPayload(listed).payload).toMatchObject({
+        items: [{ version: 2 }, { version: 1 }],
+      });
+
+      const added = await rawToolCall(
+        patToken,
+        "add_comment",
+        { artifactId: pageId, body: `march ${uuid()}` },
+        opts,
+      );
+      const text = added.content[0]?.text ?? "";
+      expect(text).toContain(JSON.stringify(added.structuredContent));
+    });
+
+    it("returns records when the March client sends the version header", async () => {
+      const headers = await negotiate("2025-03-26", e());
+      const r = await rawToolCall(
+        patToken,
+        "list_versions",
+        { id: pageId },
+        {
+          env: e(),
+          headers: { ...headers, "mcp-protocol-version": "2025-03-26" },
+        },
+      );
+      expect(parseContentPayload(r).payload).toMatchObject({
+        items: [{ version: 2 }, { version: 1 }],
+      });
+    });
+
+    it("keeps a 2025-06-18 client on summary plus structuredContent", async () => {
+      const headers = await negotiate("2025-06-18", e());
+      const r = await rawToolCall(
+        patToken,
+        "list_versions",
+        { id: pageId },
+        {
+          env: e(),
+          headers: { ...headers, "mcp-protocol-version": "2025-06-18" },
+        },
+      );
+      expect(expectLeanText(r)).not.toContain('"items"');
+      expect(r.structuredContent).toMatchObject({
+        items: [{ version: 2 }, { version: 1 }],
+      });
+    });
+  },
+);
 
 it.each(["cursor", "opencode"])("keeps modern %s reads lean", async (name) => {
   const c = await connect(patToken, {
