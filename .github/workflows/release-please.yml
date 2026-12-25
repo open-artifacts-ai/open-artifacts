@@ -211,6 +211,10 @@ jobs:
           # An empty key keeps analytics off. Never use a personal API key.
           PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
           PUBLIC_POSTHOG_HOST: https://eu.i.posthog.com
+          # Optional launch video manifest + same-origin R2 prefix (e.g. /videos/v1).
+          # Unset keeps the video player omitted without breaking deploys.
+          LANDING_VIDEO_MANIFEST: ${{ vars.LANDING_VIDEO_MANIFEST }}
+          LANDING_VIDEO_BASE_URL: ${{ vars.LANDING_VIDEO_BASE_URL }}
         run: pnpm --filter @oa/landing build
       # The release is already created by release-please above, so
       # failing here does not undo the release; it only blocks a not-ready landing.

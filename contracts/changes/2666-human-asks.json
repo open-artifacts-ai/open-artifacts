@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Shared flag registry tests, server flag/snapshot tests, and human-ask REST tests (#2666) cover asks.human_create default-off fail-closed 404 with zero DB writes and flag-on interactive owner/editor creation with strict authz and validation.",
+  "changes": ["add runtimeFlags asks.human_create"]
+}

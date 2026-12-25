@@ -3,7 +3,9 @@ import type { Scene } from "./workspace.ts";
 
 export async function desktop({ page, take }: Scene) {
   const guide = await page.context().newPage();
-  await guide.goto("https://guide.test/docs/get-started/");
+  await guide.goto(
+    "https://guide.test/getting-started/what-is-open-artifacts/",
+  );
   await take(
     "download",
     guide.getByRole("link", { name: "Download Open Artifacts Desktop" }),
@@ -31,6 +33,7 @@ export async function desktop({ page, take }: Scene) {
               }),
             );
             signedIn = true;
+            return { ok: true };
           },
         },
         app: {

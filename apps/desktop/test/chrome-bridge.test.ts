@@ -22,6 +22,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     expect(Object.isFrozen(bridge.window)).toBe(true);
     expect(Object.isFrozen(bridge.capture)).toBe(true);
     expect(Object.isFrozen(bridge.instances)).toBe(true);
+    expect(Object.isFrozen(bridge.memoryScan)).toBe(true);
     expect(Object.isFrozen(bridge.events)).toBe(true);
 
     expect("invoke" in bridge).toBe(false);
@@ -126,6 +127,21 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.instances.pauseFolder("inst_1", "fld_1");
     await bridge.instances.resumeFolder("inst_1", "fld_1");
     await bridge.instances.retryFolder("inst_1", "fld_1");
+    await bridge.memoryScan.detect(90);
+    await bridge.memoryScan.run({
+      harnesses: ["claude-code"],
+      sinceDays: 90,
+      transcriptsOnly: true,
+    });
+    await bridge.memoryScan.cancel();
+    await bridge.memoryScan.submit({
+      scanId: "scan_1",
+      keptSignalIndices: [0],
+      receiptId: "rec_12345678",
+    });
+    await bridge.memoryScan.checkReceipt("rec_12345678");
+    await bridge.memoryScan.getReceipt();
+    await bridge.memoryScan.clearReceipt();
 
     const invokedChannels = new Set(calls.map((c) => c.channel));
     expect(invokedChannels.has("app:drop")).toBe(false);

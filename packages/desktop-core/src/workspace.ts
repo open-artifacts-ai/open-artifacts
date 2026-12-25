@@ -25,6 +25,8 @@ export interface SettingsSlot {
 export type ThemePreference = "system" | "light" | "dark";
 
 export interface WorkspaceBridge {
+  /** Current per-computer Desktop Appearance preference, when exposed by Desktop. */
+  readonly themePreference?: ThemePreference;
   /** Reports the Appearance preference. Absent on older Desktop builds. */
   reportThemePreference?(preference: ThemePreference): Promise<void>;
   /** Empty space reserved by the dashboard. No local settings cross this bridge. */

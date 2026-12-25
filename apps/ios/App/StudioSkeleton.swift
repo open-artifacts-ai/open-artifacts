@@ -20,13 +20,14 @@ struct SkeletonBar: View {
 }
 
 struct StudioSkeleton: View {
-  enum Surface { case inbox, library }
+  enum Surface { case inbox, library, agents }
   let surface: Surface
 
   var body: some View {
-    VStack(spacing: surface == .inbox ? 11 : 10) {
+    VStack(spacing: surface == .library ? 10 : 11) {
       ForEach(0..<3, id: \.self) { _ in
-        if surface == .inbox {
+        switch surface {
+        case .inbox:
           VStack(alignment: .leading, spacing: 10) {
             SkeletonBar(0.44, 17)
             SkeletonBar(0.65, 19)
@@ -34,8 +35,10 @@ struct StudioSkeleton: View {
             SkeletonBar(0.70)
             SkeletonBar(1, 38)
           }.actionCard()
-        } else {
+        case .library:
           HStack(spacing: 10) { card; card }
+        case .agents:
+          agentCard
         }
       }
     }
@@ -44,7 +47,36 @@ struct StudioSkeleton: View {
     .onAppear { UIAccessibility.post(notification: .announcement, argument: label) }
   }
 
-  private var label: String { surface == .inbox ? "Loading Inbox" : "Loading Library" }
+  private var label: String {
+    switch surface {
+    case .inbox: "Loading Inbox"
+    case .library: "Loading Library"
+    case .agents: "Loading Agents"
+    }
+  }
+
+  private var agentCard: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .fill(OA.fill)
+          .frame(width: 36, height: 36)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 6) {
+          SkeletonBar(0.58, 15)
+          SkeletonBar(0.82, 12)
+        }
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(OA.fill)
+          .frame(width: 48, height: 12)
+          .accessibilityHidden(true)
+      }
+      SkeletonBar(0.84, 13)
+      OAHairline()
+      SkeletonBar(0.55, 13)
+    }
+    .actionCard()
+  }
 
   private var card: some View {
     VStack(alignment: .leading, spacing: 0) {

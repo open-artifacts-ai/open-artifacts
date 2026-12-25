@@ -426,7 +426,7 @@
     border-radius: 9px;
   }
   & [data-thread]:has([data-needs-you]) {
-    border-color: var(--oa-warning);
+    border-color: var(--oa-warning-border);
   }
   & [data-compact] {
     min-height: 100%;

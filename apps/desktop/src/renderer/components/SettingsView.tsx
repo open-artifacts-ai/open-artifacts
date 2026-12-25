@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import type { ThemePreference } from "@oa/desktop-core";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChromeDesktopApi } from "../../preload/chrome-bridge.ts";
 import { displayConfigPath } from "../connector-outcomes.ts";
@@ -126,9 +127,45 @@ function Row({
   );
 }
 
+const THEME_CHOICES = ["system", "light", "dark"] as const;
+const THEME_LABELS: Record<ThemePreference, string> = {
+  system: "System",
+  light: "Light",
+  dark: "Dark",
+};
+
+function AppearanceIcon({ choice }: { choice: ThemePreference }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {choice === "system" ? (
+        <>
+          <rect x="3" y="4" width="18" height="13" rx="2" />
+          <path d="M12 17v4M8 21h8" />
+        </>
+      ) : choice === "light" ? (
+        <>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41m12.73-12.73-1.41 1.41" />
+        </>
+      ) : (
+        <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+      )}
+    </svg>
+  );
+}
+
 interface Preferences {
   tray: boolean | null;
   login: boolean | null;
+  themePreference?: ThemePreference;
   bin: string;
   packaged: boolean;
   system: string;
@@ -139,6 +176,7 @@ export interface SettingsProps
     SoloShellProps,
     "os" | "theme" | "onWindowClose" | "onWindowMinimize" | "onWindowMaximize"
   > {
+  themePreference?: ThemePreference;
   updateDetail?: string;
   portal?: HTMLElement;
   origin: string;
@@ -166,8 +204,11 @@ export interface SettingsProps
   onPickMultiFolder?: () => void;
   onRetryMultiFolder?: (instanceId: string, folderId: string) => void;
   connectorAccessSection?: React.ReactNode;
+  contextBootstrapEnabled?: boolean;
+  onImportMemories?: () => void;
 }
 export function SettingsView({
+  themePreference,
   updateDetail,
   portal,
   origin,
@@ -195,6 +236,8 @@ export function SettingsView({
   onPickMultiFolder,
   onRetryMultiFolder,
   connectorAccessSection,
+  contextBootstrapEnabled = false,
+  onImportMemories,
   ...shell
 }: SettingsProps) {
   const current = section ?? lastSection();
@@ -212,16 +255,42 @@ export function SettingsView({
   }, [active, switching]);
   const [address, setAddress] = useState("");
   const [prefs, setPrefs] = useState<Preferences>();
+  const [appearance, setAppearance] = useState<ThemePreference>(
+    themePreference ?? "system",
+  );
+  const [appearanceFailed, setAppearanceFailed] =
+    useState<ThemePreference | null>(null);
+  const [appearanceBusy, setAppearanceBusy] = useState(false);
+  const appearanceGroup = useRef<HTMLDivElement>(null);
+  const appearanceTouched = useRef(false);
+  const appearanceSaving = useRef(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const host = new URL(origin).host;
   const resolved = resolveWorkspaceAddress(address);
   const settings = bridge.app.settings;
   useEffect(() => {
+    if (themePreference) {
+      appearanceTouched.current = true;
+      setAppearance(themePreference);
+      setAppearanceFailed(null);
+    }
+  }, [themePreference]);
+  useEffect(() => {
     let alive = true;
     void settings?.("read")
       .then((data) => {
-        if (alive) setPrefs(data as Preferences);
+        if (!alive) return;
+        const next = data as Preferences;
+        setPrefs(next);
+        if (
+          !appearanceTouched.current &&
+          (next?.themePreference === "system" ||
+            next?.themePreference === "light" ||
+            next?.themePreference === "dark")
+        ) {
+          setAppearance(next.themePreference);
+        }
       })
       .catch(() => {
         if (alive) setNote("Could not load preferences.");
@@ -230,6 +299,50 @@ export function SettingsView({
       alive = false;
     };
   }, [settings]);
+  async function chooseAppearance(next: ThemePreference) {
+    if (appearanceSaving.current) return;
+    const focusOption = (target: ThemePreference) => {
+      appearanceGroup.current
+        ?.querySelectorAll<HTMLButtonElement>('button[role="radio"]')
+        [THEME_CHOICES.indexOf(target)]?.focus({ preventScroll: true });
+    };
+    if (next === appearance && !appearanceFailed) {
+      focusOption(next);
+      return;
+    }
+    appearanceTouched.current = true;
+    appearanceSaving.current = true;
+    const previous = appearance;
+    setAppearance(next);
+    setAppearanceFailed(null);
+    setAppearanceBusy(true);
+    setNote("");
+    focusOption(next);
+    try {
+      if (!settings) throw new Error("Settings unavailable");
+      const updated = (await settings(`theme-${next}`)) as
+        | Preferences
+        | undefined;
+      if (updated) {
+        setPrefs(updated);
+        const confirmed =
+          updated.themePreference === "system" ||
+          updated.themePreference === "light" ||
+          updated.themePreference === "dark"
+            ? updated.themePreference
+            : next;
+        setAppearance(confirmed);
+        if (confirmed !== next) focusOption(confirmed);
+      }
+    } catch {
+      setAppearance(previous);
+      setAppearanceFailed(next);
+      focusOption(previous);
+    } finally {
+      appearanceSaving.current = false;
+      setAppearanceBusy(false);
+    }
+  }
   const navigate = useCallback(
     async (action: "profile" | "members" | "return") => {
       try {
@@ -361,6 +474,16 @@ export function SettingsView({
           <>
             {connectorAccessSection}
             {apps}
+            {contextBootstrapEnabled && onImportMemories && (
+              <div className="box" data-memory-bootstrap-settings-entry="">
+                <Row
+                  title="Import memories from conversations"
+                  description="Scan local AI sessions on this computer and review excerpts before sending."
+                >
+                  {action("Import memories", onImportMemories)}
+                </Row>
+              </div>
+            )}
           </>
         ) : active === "folders" ? (
           <>
@@ -509,6 +632,80 @@ export function SettingsView({
             <h3>Startup &amp; tray</h3>
             <div className="sub">These settings apply to this computer.</div>
             <div className="box">
+              <div className="chunk appearance-row">
+                <div className="grow">
+                  <strong>Appearance</strong>
+                  <div className="sub">
+                    {appearance === "system"
+                      ? "Follows your system."
+                      : "Overrides your system."}{" "}
+                    Only on this computer.
+                  </div>
+                </div>
+                <div
+                  className="nativePick"
+                  role="radiogroup"
+                  aria-label="Appearance"
+                  aria-busy={appearanceBusy || undefined}
+                  ref={appearanceGroup}
+                  onKeyDown={(event) => {
+                    const index = THEME_CHOICES.indexOf(appearance);
+                    let next: ThemePreference;
+                    switch (event.key) {
+                      case "Home":
+                        next = "system";
+                        break;
+                      case "End":
+                        next = "dark";
+                        break;
+                      case "ArrowUp":
+                      case "ArrowLeft":
+                        next =
+                          THEME_CHOICES[
+                            (index + THEME_CHOICES.length - 1) %
+                              THEME_CHOICES.length
+                          ];
+                        break;
+                      case "ArrowDown":
+                      case "ArrowRight":
+                        next =
+                          THEME_CHOICES[(index + 1) % THEME_CHOICES.length];
+                        break;
+                      default:
+                        return;
+                    }
+                    event.preventDefault();
+                    void chooseAppearance(next);
+                  }}
+                >
+                  {THEME_CHOICES.map((choice) => (
+                    // biome-ignore lint/a11y/useSemanticElements: #4657 Desktop P43 segmented picker uses roving focus buttons matching DoR ptkRGfquFipTixGP.
+                    <button
+                      type="button"
+                      key={choice}
+                      role="radio"
+                      aria-checked={appearance === choice}
+                      tabIndex={appearance === choice ? 0 : -1}
+                      onClick={() => void chooseAppearance(choice)}
+                    >
+                      <AppearanceIcon choice={choice} />
+                      {THEME_LABELS[choice]}
+                    </button>
+                  ))}
+                </div>
+                {appearanceFailed && (
+                  <div role="alert" className="warnA">
+                    Couldn’t save appearance. Your last choice is still active.
+                    <button
+                      type="button"
+                      disabled={appearanceBusy}
+                      onClick={() => void chooseAppearance(appearanceFailed)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+              </div>
               <Row
                 title="Start Open Artifacts at login"
                 description="Keep local folder sync and AI connections ready."

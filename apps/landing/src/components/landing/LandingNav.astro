@@ -6,18 +6,20 @@ import Wordmark from "./Wordmark.astro";
 
 interface Props {
   pricing?: boolean;
+  download?: boolean;
   /** Any other page that is not the home page: the wordmark goes home. */
   subpage?: boolean;
 }
-const { pricing, subpage } = Astro.props;
+const { pricing, download, subpage } = Astro.props;
 ---
 <div class="hero-top">
-      <a href={pricing || subpage ? "/" : "#top"} aria-label="Open Artifacts"><Wordmark /></a>
+      <a href={pricing || download || subpage ? "/" : "#top"} aria-label="Open Artifacts"><Wordmark /></a>
       <nav class="nav" aria-label="Site">
         <a class="hide-s" target="_blank" rel="noopener" href="https://docs.open-artifacts.com/getting-started/what-is-open-artifacts">Docs</a>
         <a class="nav-price" aria-current={pricing ? "page" : undefined} href="/pricing">Pricing</a>
+        <a class="nav-download" aria-current={download ? "page" : undefined} href="/download/">Download</a>
         <a class="hide-s" target="_blank" rel="noopener" href={REPO_URL}>GitHub</a>
-        <a data-signup target="_blank" rel="noopener" href={signup}>Get started</a>
+        <a class="hide-s" data-signup target="_blank" rel="noopener" href={signup}>Get started</a>
         <ThemeToggle />
       </nav>
     </div>

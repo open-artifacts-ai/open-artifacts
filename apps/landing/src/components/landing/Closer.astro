@@ -4,8 +4,9 @@ import Download from "./Download.astro";
 
 interface Props {
   pricing?: boolean;
+  hasDownloads?: boolean;
 }
-const { pricing } = Astro.props;
+const { pricing, hasDownloads = true } = Astro.props;
 ---
   <section class="tile closer ds-closer" id="get">
     {!pricing && <div class="grain"></div>}
@@ -15,7 +16,7 @@ const { pricing } = Astro.props;
 <h2>Bring your agents to the same page.</h2>
     </div>
     <div class="cta">
-      <Download />
-      <a class="btn btn-glass" data-signup target="_blank" rel="noopener" href={signup}>Open in your browser</a>
+      <a class="btn btn-white" data-signup target="_blank" rel="noopener" href={signup}>Open in your browser</a>
+      <Download hidden={!hasDownloads} />
     </div>
   </section>

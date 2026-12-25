@@ -269,6 +269,9 @@ importers:
       '@oa/desktop-core':
         specifier: workspace:*
         version: link:../../packages/desktop-core
+      '@oa/local-scan':
+        specifier: workspace:*
+        version: link:../../packages/local-scan
       '@oa/local-sync':
         specifier: workspace:*
         version: link:../../packages/local-sync
