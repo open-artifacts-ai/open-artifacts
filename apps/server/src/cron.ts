@@ -27,6 +27,7 @@ import {
 } from "./page-reads/index.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { revokeOutboxBackstop } from "./runtime/revoke-outbox.js";
+import { sweepApiErrorCounts } from "./services/admin-telemetry.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
 import {
   backfillActivation,
@@ -449,7 +450,10 @@ function daily(
       sweepLoginCodes(env, now),
       sweepRevokedSessions(env, now),
       // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
-      env.HOSTED === "1" ? null : checkLatestRelease(env, now),
+      // Instead, prune 14-day hosted telemetry error-code buckets (cloud #1132).
+      env.HOSTED === "1"
+        ? sweepApiErrorCounts(env, now)
+        : checkLatestRelease(env, now),
       expirePending(env, now, { cron: true }),
       sweepAuditEvents(env, now),
       sweepGithubData(env, now),

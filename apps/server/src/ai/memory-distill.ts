@@ -693,9 +693,11 @@ export async function distillMemoryProposals(opts: {
       usage,
       steps: 1,
       stoppedReason: "completed",
-      ...(fellBackFromByok
-        ? {
-            metadata: {
+      metadata: {
+        feature: "memory",
+        entryPoint: "memory_distill",
+        ...(fellBackFromByok
+          ? {
               payer: "oa_fallback",
               byokProvider: fellBackFromByok.provider,
               byokRevision: fellBackFromByok.revision,
@@ -703,9 +705,9 @@ export async function distillMemoryProposals(opts: {
               ...(fellBackFromByok.status !== undefined
                 ? { byokStatus: fellBackFromByok.status }
                 : {}),
-            },
-          }
-        : {}),
+            }
+          : {}),
+      },
     });
     settled = true;
 

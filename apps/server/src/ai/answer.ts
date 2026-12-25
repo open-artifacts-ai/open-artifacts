@@ -361,6 +361,7 @@ export async function executeAnswer(
         limitToReservation: true,
         now: now(),
         metadata: {
+          feature: "assistant",
           entryPoint: "ask_answer",
           ...(fellBack
             ? {

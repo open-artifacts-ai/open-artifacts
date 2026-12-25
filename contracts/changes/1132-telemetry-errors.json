@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "Server tests (support-access-telemetry.1132.test.ts, migration-0142.test.ts, multitenant/migration-0142.test.ts, multitenant/admin-telemetry.1132.test.ts) cover additive api_error_counts table, allowlisted error-code recording and 14-day pruning, aiCredits.byFeature, storage.nextPurgeAt and vectorDimensions, config.emailFromDomain, and pre-masked supportAccess.members.",
+  "changes": ["add migrations 0142_telemetry_errors.sql"]
+}
