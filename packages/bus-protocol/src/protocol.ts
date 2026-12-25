@@ -3,6 +3,12 @@ import { CapsSchema, LEGACY_MAX_CAPS, MAX_NEGOTIATED_CAPS } from "./caps.ts";
 import { IdSchema, newId } from "./ids.ts";
 import { AgentKindSchema, KindTokenSchema } from "./kinds.ts";
 import { LIMITS, utf8Exceeds } from "./limits.ts";
+import {
+  LocalStdioRequestFields,
+  LocalStdioResponseFields,
+  localStdioRequestValid,
+  localStdioResponseValid,
+} from "./local-stdio.ts";
 import { INSTANCE_SENDER_NAME } from "./meta.ts";
 import { BusNameSchema } from "./names.ts";
 import { WireNamespaceSchema } from "./namespace.ts";
@@ -475,6 +481,33 @@ const CodexCallChecked = z.strictObject({
   ok: z.boolean(),
 });
 
+/**
+ * #5309 (`BUS_CAPS.localStdioMcp`): authenticated hub-to-daemon relay request
+ * for user-configured local stdio MCP connectors. Never carries command/args/cwd/env.
+ */
+const LocalStdioRequest = z
+  .strictObject({
+    ...base,
+    type: z.literal("local_stdio_request"),
+    ...LocalStdioRequestFields,
+  })
+  .refine(localStdioRequestValid, "invalid local_stdio_request fields for op");
+
+/**
+ * #5309 (`BUS_CAPS.localStdioMcp`): daemon-to-hub answer to a `local_stdio_request`,
+ * correlated via `re`. Never leaks local paths, commands, args, or env.
+ */
+const LocalStdioResponse = z
+  .strictObject({
+    ...base,
+    type: z.literal("local_stdio_response"),
+    ...LocalStdioResponseFields,
+  })
+  .refine(
+    localStdioResponseValid,
+    "invalid local_stdio_response fields for ok status",
+  );
+
 /** #2079: most refs one `waiting_query` names. */
 export const MAX_WAITING_QUERY = 64;
 
@@ -906,6 +939,7 @@ export const CLIENT_FRAMES = [
   "guest_up",
   "guest_down",
   "codex_call_checked",
+  "local_stdio_response",
 ] as const;
 export const SERVER_FRAMES = [
   "hello_ok",
@@ -931,6 +965,7 @@ export const SERVER_FRAMES = [
   "proof_seen",
   "codex_call_check",
   "codex_call_verdict",
+  "local_stdio_request",
 ] as const;
 
 export const ClientFrameSchema = z.discriminatedUnion("type", [
@@ -956,6 +991,7 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
   GuestUp,
   GuestDown,
   CodexCallChecked,
+  LocalStdioResponse,
 ]);
 export const ServerFrameSchema = z.discriminatedUnion("type", [
   HelloOk,
@@ -981,6 +1017,7 @@ export const ServerFrameSchema = z.discriminatedUnion("type", [
   ProofSeen,
   CodexCallCheck,
   CodexCallVerdict,
+  LocalStdioRequest,
 ]);
 export const FrameSchema = z.discriminatedUnion("type", [
   Hello,
@@ -1005,6 +1042,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   GuestUp,
   GuestDown,
   CodexCallChecked,
+  LocalStdioResponse,
   HelloOk,
   AgentOk,
   ReceiptFrame,
@@ -1028,6 +1066,7 @@ export const FrameSchema = z.discriminatedUnion("type", [
   ProofSeen,
   CodexCallCheck,
   CodexCallVerdict,
+  LocalStdioRequest,
 ]);
 
 export type ClientFrame = z.infer<typeof ClientFrameSchema>;
@@ -1044,6 +1083,8 @@ export type RenamedFrame = z.infer<typeof Renamed>;
 export type ProofSeenFrame = z.infer<typeof ProofSeen>;
 export type CodexCallCheckFrame = z.infer<typeof CodexCallCheck>;
 export type CodexCallCheckedFrame = z.infer<typeof CodexCallChecked>;
+export type LocalStdioRequestFrame = z.infer<typeof LocalStdioRequest>;
+export type LocalStdioResponseFrame = z.infer<typeof LocalStdioResponse>;
 export type GuestUpFrame = z.infer<typeof GuestUp>;
 export type UpdateReportFrame = z.infer<typeof UpdateReport>;
 export type FollowEntryWire = z.infer<typeof FollowEntry>;

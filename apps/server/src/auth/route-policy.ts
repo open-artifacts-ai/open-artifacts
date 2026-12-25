@@ -2,6 +2,7 @@ import {
   AGENT_ACTIONS_FLAG,
   AI_BYOK_FLAG,
   AI_CONNECTORS_FLAG,
+  AI_LOCAL_STDIO_CONNECTORS_FLAG,
   AnswerBodySchema,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_MEETINGS_FLAG,
@@ -164,6 +165,7 @@ export async function enforce(
         !reqFlags.includes(DESKTOP_APP_FLAG) &&
         !reqFlags.includes(ONBOARDING_DESKTOP_FIRST_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
+        !reqFlags.includes(AI_LOCAL_STDIO_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_BYOK_FLAG) &&
         !reqFlags.includes(HOSTED_AI_FLAG),
       only: reqFlags,
@@ -331,6 +333,7 @@ export const enforcePolicy = (
           !reqFlags.includes(DESKTOP_APP_FLAG) &&
           !reqFlags.includes(ONBOARDING_DESKTOP_FIRST_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
+          !reqFlags.includes(AI_LOCAL_STDIO_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_BYOK_FLAG) &&
           !reqFlags.includes(HOSTED_AI_FLAG),
         only: reqFlags,

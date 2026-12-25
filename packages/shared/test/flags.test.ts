@@ -62,6 +62,7 @@ describe("runtime flag registry (#3947)", () => {
       "settings.directory",
       "agents.hosted_ai",
       "ai.connectors",
+      "ai.local_stdio_connectors",
       "ai.ask_resume",
       "ai.workspace_reads",
       "ai.guarded_authoring",
@@ -108,6 +109,7 @@ describe("runtime flag registry (#3947)", () => {
   it.each([
     "agents.hosted_ai",
     "ai.connectors",
+    "ai.local_stdio_connectors",
     "ai.ask_resume",
     "ai.workspace_reads",
     "ai.guarded_authoring",

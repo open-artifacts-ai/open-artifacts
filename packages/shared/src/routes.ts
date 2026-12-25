@@ -855,6 +855,12 @@ export const R = {
   aiConnectorsTest: "/api/v1/ai/connectors/test",
   aiConnectorsOAuthStart: "/api/v1/ai/connectors/oauth/start",
   aiConnectorsOAuthCallback: "/api/v1/ai/connectors/oauth/callback",
+  /** #5309, behind ai.connectors + ai.local_stdio_connectors (404 when either is off). Interactive workspace member browser session only. */
+  aiLocalStdioConnectors: "/api/v1/ai/connectors/local",
+  aiLocalStdioConnectorTools: (id: string) =>
+    `/api/v1/ai/connectors/local/${seg(id)}/tools`,
+  aiLocalStdioConnectorCall: (id: string) =>
+    `/api/v1/ai/connectors/local/${seg(id)}/call`,
   aiConnectorHandoff: (token: string) =>
     `/api/v1/ai/connectors/handoffs/${seg(token)}`,
   aiConnectorHandoffComplete: (token: string) =>

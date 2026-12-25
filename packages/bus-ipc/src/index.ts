@@ -8,7 +8,10 @@ export {
   LINK_PROOF_HEADER,
   LINK_WHY_HEADER,
   type LinkProofReason,
+  type LocalStdioConnectorRecord,
+  type LocalStdioRequestFrame,
   ReplaceKeySchema,
+  toAdvertisedLocalStdioConnector,
 } from "@oa/bus-protocol";
 export {
   connectDaemon,
@@ -75,6 +78,20 @@ export {
 export * from "./frames.ts";
 export { habitsOff } from "./habits-off.ts";
 export { FrameTooLarge, LineDecoder } from "./lines.ts";
+export {
+  JsonRpcLineFramer,
+  LocalStdioConnectorStore,
+  LocalStdioMcpProcess,
+  type LocalStdioProcessOptions,
+  LocalStdioRelayError,
+  LocalStdioRelaySupervisor,
+  type LocalStdioRelaySupervisorOptions,
+  type LocalStdioResponsePayload,
+  type LocalStdioStoreOptions,
+  type SpawnLocalStdioFn,
+  type UpsertLocalStdioConnectorInput,
+  verifyLocalStdioPathsOnDisk,
+} from "./local-stdio-relay.ts";
 export {
   computePipeStatusProof,
   PIPE_SECRET_FILE,

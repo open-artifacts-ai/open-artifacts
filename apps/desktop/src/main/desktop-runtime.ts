@@ -242,6 +242,11 @@ export interface DesktopRuntimeOptions {
   appHost: DesktopAppHost;
   trayHost?: DesktopTrayHost;
   busSupervisor?: WorkspaceBus;
+  /** #5309: optional Desktop local stdio MCP relay manager; torn down on sign-out, instance removal, and quit. */
+  localStdioRelay?: {
+    shutdownInstance(origin: string): Promise<void>;
+    shutdownAll(): Promise<void>;
+  };
   revokeSession?: (
     origin: string,
     tokenId: string,
@@ -1575,6 +1580,9 @@ export function createDesktopRuntime(
     const installUpdate = pendingUpdate;
     stopOnce();
     if (busStopped) await busStopped;
+    if (opts.localStdioRelay) {
+      await opts.localStdioRelay.shutdownAll().catch(() => {});
+    }
     // The guard has already cleared every page or the user chose to discard.
     for (const view of viewsByTabId.values()) view.destroy();
     viewsByTabId.clear();
@@ -2305,6 +2313,9 @@ export function createDesktopRuntime(
     signInCommittingGeneration = null;
     signedIn = false;
     const busStop = opts.busSupervisor?.stop(forgetBus);
+    const stdioStop = opts.localStdioRelay
+      ?.shutdownInstance(currentInstanceOrigin)
+      .catch(() => {});
     stopRoster();
     resetViews();
     authIssue = undefined;
@@ -2314,6 +2325,7 @@ export function createDesktopRuntime(
     resetBootstrapState();
     refreshTrayMenu();
     await busStop;
+    if (stdioStop) await stdioStop;
     notifyStateChanged();
   };
 
@@ -3069,6 +3081,9 @@ export function createDesktopRuntime(
         desktopFirstOnboarding = false;
         const busStop = opts.busSupervisor?.stop(true);
         const origin = currentInstanceOrigin;
+        const stdioStop = opts.localStdioRelay
+          ?.shutdownInstance(origin)
+          .catch(() => {});
         const revoke = storedSession(origin).then((saved) =>
           revokeSaved(origin, saved),
         );
@@ -3105,7 +3120,9 @@ export function createDesktopRuntime(
         await (clearingCurrent
           ? cleanup
           : writeCookies(() => opts.onClearSessionCookies?.(origin)));
-        await Promise.all([busStop, revoke]);
+        await (stdioStop
+          ? Promise.all([busStop, revoke, stdioStop])
+          : Promise.all([busStop, revoke]));
         notifyStateChanged();
       },
     },
@@ -3647,6 +3664,11 @@ export function createDesktopRuntime(
               const targetBefore = instanceCoordinator.getInstance(instanceId);
               const wasActive = targetBefore?.origin === currentInstanceOrigin;
               const res = await instanceCoordinator.removeInstance(instanceId);
+              if (targetBefore?.origin) {
+                await opts.localStdioRelay
+                  ?.shutdownInstance(targetBefore.origin)
+                  .catch(() => {});
+              }
               await opts.onCloseInstanceWindows?.(instanceId);
               if (res.remainingCount === 0) {
                 opts.instanceConfigStore?.clearInstanceOrigin?.();

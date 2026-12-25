@@ -996,6 +996,24 @@
         "mcp.instance_config"
       ]
     },
+    "GET /api/v1/ai/connectors/local": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "ai.connectors",
+        "ai.local_stdio_connectors"
+      ]
+    },
+    "GET /api/v1/ai/connectors/local/:id/tools": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "ai.connectors",
+        "ai.local_stdio_connectors"
+      ]
+    },
     "GET /api/v1/ai/connectors/oauth/callback": {
       "action": "mcp.connect",
       "auth": "org",
@@ -1894,6 +1912,15 @@
       "runtimeFlags": [
         "ai.connectors",
         "mcp.instance_config"
+      ]
+    },
+    "POST /api/v1/ai/connectors/local/:id/call": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "ai.connectors",
+        "ai.local_stdio_connectors"
       ]
     },
     "POST /api/v1/ai/connectors/oauth/start": {
@@ -2907,6 +2934,10 @@
       "tier": "internal"
     },
     "ai.guarded_authoring": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "ai.local_stdio_connectors": {
       "defaultEnabled": false,
       "tier": "internal"
     },
