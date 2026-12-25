@@ -265,17 +265,32 @@ export type InstanceConfigPatch = z.infer<typeof InstanceConfigPatchSchema>;
 
 /** 3. propose_instance_change (Tier 1/2 governance). */
 export const ProposeInstanceChangeInputSchema = z.strictObject({
-  section: InstanceConfigChangeSectionSchema,
+  section: InstanceConfigChangeSectionSchema.describe(
+    "Use the part of the operation before the dot, e.g. profile for profile.update.",
+  ),
   operation: z
     .string()
     .trim()
     .min(3)
     .max(80)
-    .regex(/^[a-z][a-z0-9_.]*$/),
-  targetId: z.string().trim().min(1).max(128).optional(),
-  patch: InstanceConfigPatchSchema,
+    .regex(/^[a-z][a-z0-9_.]*$/)
+    .describe(`Choose one of ${Object.keys(OPERATION_SECTION).join(", ")}.`),
+  targetId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe(
+      "Omit for personal settings. Supply the space ID for changes to an existing space or the member ID for members.set_role.",
+    ),
+  patch: InstanceConfigPatchSchema.describe(
+    "Include only requested fields. For profile.update use displayName, handle or commentEmail. For notifications.update use emailEnabled or pushNeedsYou. For assistant.update use model or customInstructions.",
+  ),
   reason: z.string().trim().min(1).max(INSTANCE_CONFIG_REASON_MAX),
-  requestId: RequestIdSchema,
+  requestId: RequestIdSchema.describe(
+    "Generate a fresh ID for each proposal. Use 8 to 64 letters, digits, underscores or hyphens. Do not retry an uncertain write.",
+  ),
 });
 export type ProposeInstanceChangeInput = z.infer<
   typeof ProposeInstanceChangeInputSchema
