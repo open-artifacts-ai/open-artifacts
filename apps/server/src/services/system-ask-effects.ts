@@ -1,4 +1,3 @@
-import { isStaticOAuthConnectorPreset } from "@oa/auth-core";
 import {
   AI_CONNECTORS_FLAG,
   type Member,
@@ -222,9 +221,7 @@ const configChange: Handler<
     const stub = assistant(env, c.user.id);
     if (op.action === "start_oauth") {
       const unavailable = await unavailablePresets(env);
-      const reason = isStaticOAuthConnectorPreset(op.presetId)
-        ? unavailable[op.presetId]
-        : undefined;
+      const reason = op.presetId ? unavailable[op.presetId] : undefined;
       if (reason) throw new ApiError("connector_oauth_unavailable", reason);
       const res = await stub.manage({
         op: "start",

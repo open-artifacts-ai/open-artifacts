@@ -15,7 +15,6 @@ import {
 } from "../api/connectors";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
-import { ConnectorLogo } from "./logos";
 import { startErrorTitle } from "./oauthErrors";
 import "./connectors.css";
 
@@ -134,9 +133,6 @@ export function AddConnector({ close }: { close: () => void }) {
   return (
     <Modal title="Add custom MCP" onClose={close} footer={null} sheetOnPhone>
       <div className="connectors connector-modal">
-        <div className="conn-modal-mark">
-          <ConnectorLogo presetId={null} />
-        </div>
         <form
           onSubmit={(e) => {
             e.preventDefault();

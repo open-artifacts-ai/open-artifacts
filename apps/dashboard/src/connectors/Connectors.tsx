@@ -501,7 +501,8 @@ function PersonalConnectors() {
         <p className="conn-subtitle">
           Connect your accounts and choose which tools your agents can use.
         </p>
-        <search className="conn-find">
+        {/* biome-ignore lint/a11y/useSemanticElements: React 18 jsdom logs a warning for HTML <search> */}
+        <div role="search" className="conn-find">
           <svg
             width="16"
             height="16"
@@ -536,7 +537,7 @@ function PersonalConnectors() {
               Clear
             </button>
           )}
-        </search>
+        </div>
 
         {q.isPending && (
           <p role="status" aria-busy="true" className="conn-loading">

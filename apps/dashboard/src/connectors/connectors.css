@@ -336,9 +336,6 @@
   }
 
   /* Modal form controls */
-  .conn-modal-mark {
-    margin-bottom: 12px;
-  }
   .conn-modal-end {
     display: flex;
     align-items: center;

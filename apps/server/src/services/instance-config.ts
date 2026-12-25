@@ -1,4 +1,3 @@
-import { isStaticOAuthConnectorPreset } from "@oa/auth-core";
 import {
   ADMIN_CONFIG_SCOPE,
   AI_CONNECTORS_FLAG,
@@ -596,6 +595,9 @@ export async function manageConnectors(
           "Provide presetId, connectorId, or serverUrl to start OAuth.",
         );
       }
+      const unavailable = await unavailablePresets(env);
+      const reason = input.presetId ? unavailable[input.presetId] : undefined;
+      if (reason) throw new ApiError("connector_oauth_unavailable", reason);
       if (opts.afterRead) {
         return stageConnectorAsk(env, user, opts, now, {
           action: "start_oauth",
@@ -612,11 +614,6 @@ export async function manageConnectors(
           "Connectors are currently unavailable.",
         );
       }
-      const unavailable = await unavailablePresets(env);
-      const reason = isStaticOAuthConnectorPreset(input.presetId)
-        ? unavailable[input.presetId]
-        : undefined;
-      if (reason) throw new ApiError("connector_oauth_unavailable", reason);
       const res = await assistant(env, user.id).manage({
         op: "start",
         input: {

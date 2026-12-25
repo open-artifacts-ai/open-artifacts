@@ -37,8 +37,10 @@ export type OAuthTokens = {
 type StoredOAuthTokens = OAuthTokens & { expires_at?: number };
 
 type TokenCrypto = {
-  seal: (value: unknown) => Promise<string>;
-  unseal: <T>(sealed: string) => Promise<T>;
+  sealToken: (value: unknown) => Promise<string>;
+  unsealToken: <T>(sealed: string) => Promise<T>;
+  sealClient: (value: unknown) => Promise<string>;
+  unsealClient: <T>(sealed: string) => Promise<T>;
 };
 
 const SEALED_FIELD = "__sealed";
@@ -82,7 +84,9 @@ class EncryptedOAuthClientProvider extends DurableObjectOAuthClientProvider {
       const raw = await this.storage.get<unknown>(this.tokenKey(id));
       if (!raw) return undefined;
       if (isSealedRecord(raw)) {
-        return await this.crypto.unseal<StoredOAuthTokens>(raw[SEALED_FIELD]);
+        return await this.crypto.unsealToken<StoredOAuthTokens>(
+          raw[SEALED_FIELD],
+        );
       }
       return raw as StoredOAuthTokens;
     } catch {
@@ -121,7 +125,7 @@ class EncryptedOAuthClientProvider extends DurableObjectOAuthClientProvider {
     ) {
       stored.expires_at = Date.now() + tokens.expires_in * 1000;
     }
-    const sealed = await this.crypto.seal(stored);
+    const sealed = await this.crypto.sealToken(stored);
     await this.storage.put(this.tokenKey(this.clientId), {
       [SEALED_FIELD]: sealed,
     });
@@ -137,7 +141,7 @@ class EncryptedOAuthClientProvider extends DurableObjectOAuthClientProvider {
       const raw = await this.storage.get<unknown>(this.clientInfoKey(id));
       if (!raw) return undefined;
       if (isSealedRecord(raw)) {
-        return await this.crypto.unseal<
+        return await this.crypto.unsealClient<
           Awaited<
             ReturnType<DurableObjectOAuthClientProvider["clientInformation"]>
           >
@@ -159,7 +163,7 @@ class EncryptedOAuthClientProvider extends DurableObjectOAuthClientProvider {
     >[1],
   ) {
     this.clientId = clientInformation.client_id;
-    const sealed = await this.crypto.seal(clientInformation);
+    const sealed = await this.crypto.sealClient(clientInformation);
     await this.storage.put(this.clientInfoKey(clientInformation.client_id), {
       [SEALED_FIELD]: sealed,
     });
@@ -309,27 +313,39 @@ export class RemoteClient {
       .encrypt(await this.deriveKey(primary, purpose));
   }
 
-  private async unsealJson<T>(purpose: string, jwe: string): Promise<T> {
+  private async unsealJson<T>(
+    purpose: string | readonly string[],
+    jwe: string,
+  ): Promise<T> {
+    const purposes = typeof purpose === "string" ? [purpose] : purpose;
     let lastError: unknown;
-    for (const secret of this.keyMaterials()) {
-      try {
-        const { plaintext } = await compactDecrypt(
-          jwe,
-          await this.deriveKey(secret, purpose),
-        );
-        return JSON.parse(decoder.decode(plaintext)) as T;
-      } catch (e) {
-        lastError = e;
+    for (const p of purposes) {
+      for (const secret of this.keyMaterials()) {
+        try {
+          const { plaintext } = await compactDecrypt(
+            jwe,
+            await this.deriveKey(secret, p),
+          );
+          return JSON.parse(decoder.decode(plaintext)) as T;
+        } catch (e) {
+          lastError = e;
+        }
       }
     }
     throw lastError ?? new Error("Unable to decrypt connector secret");
   }
 
   private tokenCrypto(connectorId: string): TokenCrypto {
-    const purpose = `oauth:${connectorId}`;
+    const tokenPurpose = `oauth-token:${connectorId}`;
+    const clientPurpose = `oauth-client:${connectorId}`;
+    const legacyPurpose = `oauth:${connectorId}`;
     return {
-      seal: (value) => this.sealJson(purpose, value),
-      unseal: (sealed) => this.unsealJson(purpose, sealed),
+      sealToken: (value) => this.sealJson(tokenPurpose, value),
+      unsealToken: (sealed) =>
+        this.unsealJson([tokenPurpose, legacyPurpose], sealed),
+      sealClient: (value) => this.sealJson(clientPurpose, value),
+      unsealClient: (sealed) =>
+        this.unsealJson([clientPurpose, legacyPurpose], sealed),
     };
   }
 

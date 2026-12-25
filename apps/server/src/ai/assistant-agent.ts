@@ -786,8 +786,18 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
         return await this.#create(a.input);
       case "start": {
         const { connectorId, presetId, name, serverUrl, returnTo } = a.input;
-        const blocked = (id: string | null | undefined) =>
-          (id && a.unavailable?.[id]) || undefined;
+        const envCatalog = catalogFor(this.env);
+        const blocked = (id: string | null | undefined) => {
+          if (!id) return undefined;
+          if (a.unavailable?.[id]) return a.unavailable[id];
+          const item = envCatalog.find((p) => p.presetId === id);
+          if (item?.available === false)
+            return (
+              item.unavailableReason ??
+              `${item.name} isn't available right now.`
+            );
+          return undefined;
+        };
         // A preset whose first attempt never finished leaves a half-made row.
         // Starting that preset again picks the row back up instead of failing
         // with "already exists".
@@ -823,12 +833,9 @@ export class AssistantAgent extends Agent<Env & Cloudflare.Env> {
               throw startFailure(e, c.name);
             }
           });
-        const preset = catalog.find((p) => p.presetId === presetId);
+        const preset = envCatalog.find((p) => p.presetId === presetId);
         if (!preset && !serverUrl) throw invalid();
-        if (preset && isStaticOAuthConnectorPreset(preset.presetId)) {
-          const cfg = connectorOAuthConfig(this.env, preset.presetId);
-          if (cfg.kind === "unavailable")
-            throw new ApiError("connector_oauth_unavailable", cfg.reason);
+        if (preset) {
           const reason = blocked(preset.presetId);
           if (reason) throw new ApiError("connector_oauth_unavailable", reason);
         }

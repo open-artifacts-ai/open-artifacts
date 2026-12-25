@@ -198,6 +198,77 @@ describe("availability in inspect_instance_config and manage_connectors (#2, #3,
           presetId: "github",
         }),
       ).rejects.toMatchObject({ code: "connector_oauth_unavailable" });
+
+      // Figma is catalog-unavailable: refuse upfront on both HTTP POST /oauth/start
+      // and manage_connectors(start_oauth), without outbound requests or DO rows.
+      const fetchSpy = vi.fn(() => {
+        throw new Error("must not make outbound fetch for unavailable preset");
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const figmaStartRes = await req(
+        R.aiConnectorsOAuthStart,
+        "POST",
+        { presetId: "figma" },
+        hostedEnv,
+      );
+      expect(figmaStartRes.status).toBe(502);
+      expect(await figmaStartRes.json()).toMatchObject({
+        error: {
+          code: "connector_oauth_unavailable",
+          message: "Figma doesn't allow Open Artifacts to connect yet.",
+        },
+      });
+
+      await expect(
+        manageConnectors(hostedEnv, user, {
+          action: "start_oauth",
+          presetId: "figma",
+        }),
+      ).rejects.toMatchObject({
+        code: "connector_oauth_unavailable",
+        message: "Figma doesn't allow Open Artifacts to connect yet.",
+      });
+
+      // Even a direct DO manage({ op: "start" }) without caller-supplied unavailable
+      // refuses catalog-unavailable presets like Figma.
+      const directFigma = await assistant(hostedEnv, user.id).manage({
+        op: "start",
+        input: { presetId: "figma" },
+      });
+      expect(directFigma.error).toMatchObject({
+        code: "connector_oauth_unavailable",
+        message: "Figma doesn't allow Open Artifacts to connect yet.",
+      });
+
+      // Tainted (afterRead: true) start_oauth for unavailable presets MUST refuse
+      // upfront instead of staging a dead passkey ask_effects card.
+      const beforeAsks =
+        (
+          await hostedEnv.DB.prepare(
+            "select count(*) as n from ask_effects",
+          ).first<{ n: number }>()
+        )?.n ?? 0;
+
+      for (const presetId of ["github", "figma"] as const) {
+        await expect(
+          manageConnectors(
+            hostedEnv,
+            user,
+            { action: "start_oauth", presetId },
+            { afterRead: true },
+          ),
+        ).rejects.toMatchObject({ code: "connector_oauth_unavailable" });
+      }
+
+      const afterAsks =
+        (
+          await hostedEnv.DB.prepare(
+            "select count(*) as n from ask_effects",
+          ).first<{ n: number }>()
+        )?.n ?? 0;
+      expect(afterAsks).toBe(beforeAsks);
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
 });

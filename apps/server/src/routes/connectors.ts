@@ -88,11 +88,10 @@ export function mountConnectors(app: AppType) {
   app.post(R.aiConnectorsOAuthStart, async (c) => {
     const input = await body(c, ConnectorOAuthStartSchema);
     // Say no before any row is made when the preset can't be connected here:
-    // this install has no app for it, or the sign-in relay holds none.
+    // this install has no app for it, the sign-in relay holds none, or the
+    // provider blocks connection.
     const unavailable = await unavailablePresets(c.env);
-    const reason = isStaticOAuthConnectorPreset(input.presetId)
-      ? unavailable[input.presetId]
-      : undefined;
+    const reason = input.presetId ? unavailable[input.presetId] : undefined;
     if (reason) throw new ApiError("connector_oauth_unavailable", reason);
     return c.json(await run(c, { op: "start", input, unavailable }));
   });
