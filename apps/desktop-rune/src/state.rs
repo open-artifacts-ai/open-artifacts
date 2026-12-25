@@ -9,10 +9,15 @@ use std::path::PathBuf;
 
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, WindowHandle};
 
+use crate::auth::{
+    AuthError, AuthHandoff, ConsumedStateRegistry, DEFAULT_AUTH_TTL_MS, PendingAuthSession,
+    TokenExchangeResult, VerifiedAuthCode, complete_auth_callback, create_auth_handoff,
+};
 use crate::bus_bridge::{
     BusDaemonStatus, BusRuntimeState, BusSupervisorMachine, LiveAgentInfo, default_bus_home,
     default_daemon_socket_path,
 };
+use crate::credentials::InstanceCredentialStore;
 use crate::instances::{
     FileInstanceRegistryStore, InstanceConnectionStatus, InstanceRecord, InstanceRegistryState,
     now_millis,
@@ -23,6 +28,7 @@ use crate::origins::{
 };
 use crate::tabs::{DesktopTab, InstanceTabManager, QuitGuardDecision};
 use crate::webview::EmbeddedWebViewSlot;
+use crate::webview_platform::{WebViewHostCoordinator, create_default_backend};
 
 pub const APP_ID: &str = "app.open-artifacts.desktop";
 pub const SECONDARY_WINDOW_KEY: &str = "secondary-instance";
@@ -101,7 +107,10 @@ pub enum QuickOpenKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateBannerState {
     Idle,
+    Checking,
+    Downloading { version: String, percent: u8 },
     Ready { version: String },
+    Error { message: String },
 }
 
 pub struct AppState {
@@ -122,6 +131,11 @@ pub struct AppState {
     /// Hosted OS WebView slot (`El::native_view`) for primary window + secondary window.
     pub webview: EmbeddedWebViewSlot,
     pub secondary_webview: EmbeddedWebViewSlot,
+    pub webview_host: WebViewHostCoordinator,
+    pub secondary_webview_host: WebViewHostCoordinator,
+
+    /// Per-instance OS keychain store (`rune::credentials`; in-memory in headless CI/tests).
+    pub credentials: InstanceCredentialStore,
 
     /// Bundled `oa-bus` runtime supervisor + live daemon status from Unix socket probe.
     pub bus_home: Option<PathBuf>,
@@ -153,10 +167,13 @@ pub struct AppState {
     pub quit_prompt: Option<(QuitPromptKind, Vec<DesktopTab>)>,
     pub update_state: UpdateBannerState,
 
-    /// Sign-in screen state.
+    /// Sign-in screen & single-use pending browser auth state.
     pub signin_input: TextEdit,
     pub signin_waiting_origin: Option<String>,
     pub signin_error: Option<String>,
+    pub pending_auth: Option<PendingAuthSession>,
+    pub consumed_auth_states: ConsumedStateRegistry,
+    pub last_verified_auth: Option<VerifiedAuthCode>,
 
     /// Last deep link / diagnostic notice shown only in debug scene / logs.
     pub last_deep_link: Option<String>,
@@ -387,6 +404,9 @@ impl AppState {
             secondary_instance_id: Some(personal.instance_id),
             webview,
             secondary_webview,
+            webview_host: WebViewHostCoordinator::new(create_default_backend()),
+            secondary_webview_host: WebViewHostCoordinator::new(create_default_backend()),
+            credentials: InstanceCredentialStore::in_memory(),
             bus_home,
             bus_supervisor,
             bus_status,
@@ -414,6 +434,9 @@ impl AppState {
             signin_input: TextEdit::new(""),
             signin_waiting_origin: None,
             signin_error: None,
+            pending_auth: None,
+            consumed_auth_states: ConsumedStateRegistry::new(),
+            last_verified_auth: None,
             last_deep_link: None,
             status_line: "Ready".into(),
             show_diagnostics: false,
@@ -537,10 +560,9 @@ impl AppState {
             self.sync_active_webview(None);
             if let Some(inst) = self.registry.get_by_id(instance_id) {
                 self.status_line = format!(
-                    "Switched active instance to {} ({}) · partition {}",
+                    "Switched active instance to {} ({})",
                     inst.label,
-                    inst.host(),
-                    inst.partition(self.allow_dev_http)
+                    inst.host()
                 );
             }
             self.persist_registry();
@@ -645,6 +667,7 @@ impl AppState {
             .sign_out_instance(instance_id, pending, now_millis())
         {
             Ok(()) => {
+                let _ = self.credentials.delete_session_token(instance_id);
                 for folder in &mut self.folders {
                     if folder.instance_id == instance_id {
                         folder.paused = true;
@@ -668,6 +691,8 @@ impl AppState {
         let pending = self.pending_changes_for_instance(instance_id);
         match self.registry.remove_instance(instance_id, pending) {
             Ok(removed) => {
+                let _ = self.credentials.delete_session_token(instance_id);
+                let _ = self.webview_host.backend_mut().clear_partition_data();
                 self.tab_managers.remove(instance_id);
                 self.folders.retain(|f| f.instance_id != instance_id);
                 if self.secondary_instance_id.as_deref() == Some(instance_id) {
@@ -949,16 +974,155 @@ impl AppState {
                     self.status_line = format!("Opened deep link artifact {id}");
                 }
             }
-            DeepLinkTarget::AuthCallback { state } => {
-                self.signin_waiting_origin = None;
-                self.screen = DesktopScreen::Workspace;
-                self.status_line = format!("Received OAuth callback (state={state})");
+            DeepLinkTarget::AuthCallback { raw_url, .. } => {
+                return self.complete_auth_deep_link(&raw_url, now_millis()).is_ok();
             }
             DeepLinkTarget::Settings => {
                 self.screen = DesktopScreen::Settings;
             }
         }
         true
+    }
+
+    /// Starts a single-use browser sign-in handoff pinned to `origin` and `redirect_uri`.
+    pub fn start_signin_handoff(
+        &mut self,
+        origin: &str,
+        redirect_uri: &str,
+        target_instance_id: Option<String>,
+        now_ms: u64,
+    ) -> Result<AuthHandoff, AuthError> {
+        let handoff = create_auth_handoff(
+            origin,
+            redirect_uri,
+            self.allow_dev_http,
+            now_ms,
+            DEFAULT_AUTH_TTL_MS,
+        )?;
+        self.signin_error = None;
+        self.signin_waiting_origin = Some(handoff.instance_origin.clone());
+        self.pending_auth = Some(PendingAuthSession {
+            handoff: handoff.clone(),
+            target_instance_id,
+            allow_dev_http: self.allow_dev_http,
+        });
+        self.status_line = format!("Opened browser sign-in for {}", handoff.instance_origin);
+        Ok(handoff)
+    }
+
+    /// Cancels an active pending sign-in handoff cleanly.
+    pub fn cancel_pending_signin(&mut self) {
+        self.pending_auth = None;
+        self.signin_waiting_origin = None;
+        self.signin_error = None;
+        self.status_line = "Sign-in cancelled".into();
+    }
+
+    /// Validates an inbound `open-artifacts://auth/callback?...` deep link strictly against
+    /// the active single-use `pending_auth` session (state, expiry, replay, and origin binding).
+    /// Never silently switches screens or overwrites arbitrary origins.
+    pub fn complete_auth_deep_link(
+        &mut self,
+        raw_url: &str,
+        now_ms: u64,
+    ) -> Result<VerifiedAuthCode, AuthError> {
+        let Some(pending) = self.pending_auth.clone() else {
+            self.signin_error = Some(AuthError::NoPendingSignIn.user_message().into());
+            return Err(AuthError::NoPendingSignIn);
+        };
+        let res = complete_auth_callback(
+            &pending.handoff,
+            raw_url,
+            None,
+            now_ms,
+            pending.allow_dev_http,
+            &mut self.consumed_auth_states,
+        );
+        match res {
+            Ok(verified) => {
+                self.pending_auth = None;
+                self.signin_waiting_origin = None;
+                self.signin_error = None;
+                self.last_verified_auth = Some(verified.clone());
+                self.status_line =
+                    format!("Verified browser sign-in for {}", verified.instance_origin);
+                Ok(verified)
+            }
+            Err(err @ (AuthError::StateMismatch | AuthError::OriginMismatch { .. })) => {
+                // Keep the pending session intact so a forged/cross-origin link cannot DoS
+                // or hijack an active sign-in.
+                self.signin_error = Some(err.user_message().into());
+                Err(err)
+            }
+            Err(err) => {
+                self.pending_auth = None;
+                self.signin_waiting_origin = None;
+                self.signin_error = Some(err.user_message().into());
+                Err(err)
+            }
+        }
+    }
+
+    /// Persists a freshly exchanged desktop session token into the OS keychain (NEVER into
+    /// `instances.json`), activates or adds the matching instance, and seeds any validated
+    /// host-only web session cookie into the active webview partition.
+    pub fn finish_signin_exchange(
+        &mut self,
+        exchange: TokenExchangeResult,
+    ) -> Result<String, String> {
+        let opts = NormalizeOriginOptions {
+            allow_dev_http: self.allow_dev_http,
+        };
+        let existing_id = self
+            .registry
+            .get_by_origin(&exchange.instance_origin, opts)
+            .map(|inst| inst.instance_id.clone());
+
+        let instance_id = if let Some(id) = existing_id {
+            self.credentials
+                .write_session_token(&id, &exchange.session_token)
+                .map_err(|e| e.user_message().to_owned())?;
+            let _ =
+                self.registry
+                    .update_status(&id, InstanceConnectionStatus::Connected, now_millis());
+            let _ = self.registry.switch_active(&id);
+            id
+        } else {
+            let added = self
+                .registry
+                .add_instance(
+                    &exchange.instance_origin,
+                    None,
+                    InstanceConnectionStatus::Connected,
+                    true,
+                    now_millis(),
+                    opts,
+                )
+                .map_err(|e| e.to_string())?;
+            if let Err(err) = self
+                .credentials
+                .write_session_token(&added.instance_id, &exchange.session_token)
+            {
+                let _ = self.registry.remove_instance(&added.instance_id, 0);
+                return Err(err.user_message().to_owned());
+            }
+            if let Ok(tm) = InstanceTabManager::new(&added.origin, self.allow_dev_http, None) {
+                self.tab_managers.insert(added.instance_id.clone(), tm);
+            }
+            added.instance_id
+        };
+
+        if let Some(cookie) = &exchange.web_session_cookie {
+            let _ = self.webview_host.backend_mut().set_session_cookie(cookie);
+        }
+        self.pending_auth = None;
+        self.signin_waiting_origin = None;
+        self.signin_error = None;
+        self.screen = DesktopScreen::Workspace;
+        self.sync_active_webview(None);
+        self.persist_registry();
+        self.status_line = format!("Signed in to {}", exchange.instance_origin);
+        Ok(instance_id)
     }
 
     pub fn submit_signin_workspace(&mut self) -> bool {
@@ -976,10 +1140,23 @@ impl AppState {
             },
         ) {
             Ok(origin) => {
-                self.signin_error = None;
-                self.signin_waiting_origin = Some(origin.clone());
-                self.status_line = format!("Opened browser sign-in for {origin}");
-                true
+                let redirect_uri = format!("{DEEP_LINK_SCHEME}://auth/callback");
+                let existing = self
+                    .registry
+                    .get_by_origin(
+                        &origin,
+                        NormalizeOriginOptions {
+                            allow_dev_http: self.allow_dev_http,
+                        },
+                    )
+                    .map(|i| i.instance_id.clone());
+                match self.start_signin_handoff(&origin, &redirect_uri, existing, now_millis()) {
+                    Ok(_) => true,
+                    Err(err) => {
+                        self.signin_error = Some(err.user_message().into());
+                        false
+                    }
+                }
             }
             Err(err) => {
                 self.signin_error = Some(err.0);
@@ -1158,12 +1335,13 @@ impl AppState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLinkTarget {
     Artifact { id: String },
-    AuthCallback { state: String },
+    AuthCallback { raw_url: String, state: String },
     Settings,
 }
 
 pub fn parse_open_artifacts_deep_link(raw: &str) -> Option<DeepLinkTarget> {
-    let url = url::Url::parse(raw.trim()).ok()?;
+    let trimmed = raw.trim();
+    let url = url::Url::parse(trimmed).ok()?;
     if !url.scheme().eq_ignore_ascii_case(DEEP_LINK_SCHEME) {
         return None;
     }
@@ -1189,7 +1367,10 @@ pub fn parse_open_artifacts_deep_link(raw: &str) -> Option<DeepLinkTarget> {
                 .query_pairs()
                 .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
                 .filter(|s| !s.is_empty() && s.len() <= 128)?;
-            Some(DeepLinkTarget::AuthCallback { state })
+            Some(DeepLinkTarget::AuthCallback {
+                raw_url: trimmed.to_owned(),
+                state,
+            })
         }
         "settings" => Some(DeepLinkTarget::Settings),
         _ => None,

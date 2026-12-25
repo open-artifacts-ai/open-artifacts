@@ -1,0 +1,342 @@
+//! Windows WebView2 (`ICoreWebView2CompositionController` + `NativeView::dcomp_visual()`) adapter.
+//!
+//! Maps Rune's Windows `NativeView` container (`dcomp_visual()` / `dcomp_device()` /
+//! `dcomp_generation()`, plus Win32 `HWND` fallback) to an isolated WebView2 environment:
+//! - Dedicated `CoreWebView2Environment` `userDataFolder` per `persist:oa-<sha256[..24]>` partition.
+//! - Tracks `dcomp_generation()` so GPU device loss or window reparenting cleanly re-binds
+//!   `ICoreWebView2CompositionController::put_RootVisualTarget`.
+//! - Routes `NavigationStarting`, `FrameNavigationStarting`, `NewWindowRequested`,
+//!   `PermissionRequested`, and top-frame-only `WebMessageReceived` through [`WebViewPolicyEngine`].
+
+use std::path::PathBuf;
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rune::NativeView;
+
+use crate::auth::DesktopWebSessionCookie;
+use crate::origins::{NavigationDecision, WindowOpenDisposition};
+use crate::webview::{
+    ContentPermission, NativeHostHandleKind, PlatformWebViewDriver, WorkspaceBridgeRequest,
+};
+
+use super::{
+    BRIDGE_CHANNEL_NAME, FindInPageResult, NativeWebViewBackend, PlatformWebViewCapabilities,
+    WebViewAttachConfig, WebViewAttachment, WebViewPlatformError, WebViewPolicyEngine,
+    WebViewPolicySnapshot, workspace_bridge_bootstrap_js,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DcompVisualBinding {
+    pub has_visual: bool,
+    pub has_device: bool,
+    pub generation: u64,
+}
+
+impl DcompVisualBinding {
+    pub fn from_native_view(slot: &NativeView) -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            Self {
+                has_visual: slot.dcomp_visual().is_some(),
+                has_device: slot.dcomp_device().is_some(),
+                generation: slot.dcomp_generation(),
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = slot;
+            Self::default()
+        }
+    }
+
+    pub fn is_ready(self) -> bool {
+        self.has_visual && self.has_device && self.generation > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebView2HostMode {
+    DirectCompositionVisual,
+    Win32HwndFallback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsWebView2ConfigPlan {
+    pub user_data_folder: PathBuf,
+    pub cache_dir: PathBuf,
+    pub partition_id: String,
+    pub host_mode: WebView2HostMode,
+    pub dcomp_generation: u64,
+    pub bootstrap_js: String,
+    pub default_deny_permissions: bool,
+    pub web_message_main_frame_only: bool,
+    pub status_bar_enabled: bool,
+    pub dev_tools_enabled: bool,
+}
+
+#[derive(Default)]
+pub struct WindowsWebView2Adapter {
+    plan: Option<WindowsWebView2ConfigPlan>,
+    policy: Option<WebViewPolicyEngine>,
+    attached_view_id: Option<u64>,
+    dcomp_binding: DcompVisualBinding,
+    rebind_count: usize,
+    live_surface_bound: bool,
+    visible: bool,
+    staged_cookies: Vec<DesktopWebSessionCookie>,
+    find_state: FindInPageResult,
+}
+
+impl WindowsWebView2Adapter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn config_plan(&self) -> Option<&WindowsWebView2ConfigPlan> {
+        self.plan.as_ref()
+    }
+
+    pub fn dcomp_binding(&self) -> DcompVisualBinding {
+        self.dcomp_binding
+    }
+
+    pub fn rebind_count(&self) -> usize {
+        self.rebind_count
+    }
+
+    pub fn staged_cookies(&self) -> &[DesktopWebSessionCookie] {
+        &self.staged_cookies
+    }
+
+    /// Validates that `slot` provides either a ready DirectComposition under-visual or Win32 `HWND`.
+    pub fn inspect_win32_host(
+        slot: &NativeView,
+    ) -> Result<DcompVisualBinding, WebViewPlatformError> {
+        let binding = DcompVisualBinding::from_native_view(slot);
+        if binding.is_ready() {
+            return Ok(binding);
+        }
+        let handle = slot
+            .window_handle()
+            .map_err(|_| WebViewPlatformError::HostHandleUnavailable)?;
+        match handle.as_raw() {
+            RawWindowHandle::Win32(_) => Ok(binding),
+            RawWindowHandle::AppKit(_) => Err(WebViewPlatformError::WrongHostHandleKind {
+                expected: "Win32",
+                actual: NativeHostHandleKind::AppKit,
+            }),
+            RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_) => {
+                Err(WebViewPlatformError::WrongHostHandleKind {
+                    expected: "Win32",
+                    actual: NativeHostHandleKind::Xlib,
+                })
+            }
+            RawWindowHandle::Wayland(_) => Err(WebViewPlatformError::WrongHostHandleKind {
+                expected: "Win32",
+                actual: NativeHostHandleKind::Wayland,
+            }),
+            _ => Err(WebViewPlatformError::HostHandleUnavailable),
+        }
+    }
+
+    /// Builds a validated WebView2 environment plan (testable cross-platform on Linux CI).
+    pub fn prepare_plan(
+        &mut self,
+        config: &WebViewAttachConfig,
+        binding: DcompVisualBinding,
+    ) -> Result<WindowsWebView2ConfigPlan, WebViewPlatformError> {
+        let policy = WebViewPolicyEngine::new(
+            &config.instance_origin,
+            &config.initial_url,
+            config.allow_dev_http,
+        )?;
+        let host_mode = if binding.is_ready() {
+            WebView2HostMode::DirectCompositionVisual
+        } else {
+            WebView2HostMode::Win32HwndFallback
+        };
+        let plan = WindowsWebView2ConfigPlan {
+            user_data_folder: config.storage.data_dir.clone(),
+            cache_dir: config.storage.cache_dir.clone(),
+            partition_id: config.storage.partition_id.clone(),
+            host_mode,
+            dcomp_generation: binding.generation,
+            bootstrap_js: workspace_bridge_bootstrap_js(BRIDGE_CHANNEL_NAME),
+            default_deny_permissions: true,
+            web_message_main_frame_only: true,
+            status_bar_enabled: false,
+            dev_tools_enabled: false,
+        };
+        self.dcomp_binding = binding;
+        self.policy = Some(policy);
+        self.plan = Some(plan.clone());
+        Ok(plan)
+    }
+
+    /// Synchronizes Rune's `dcomp_generation()` across GPU device loss or window reparenting.
+    /// Returns `true` when the visual target changed and WebView2 must re-bind `put_RootVisualTarget`.
+    pub fn sync_dcomp_binding(&mut self, next: DcompVisualBinding) -> bool {
+        let changed = next.is_ready() && next.generation != self.dcomp_binding.generation;
+        self.dcomp_binding = next;
+        if let Some(plan) = self.plan.as_mut() {
+            plan.dcomp_generation = next.generation;
+            plan.host_mode = if next.is_ready() {
+                WebView2HostMode::DirectCompositionVisual
+            } else {
+                WebView2HostMode::Win32HwndFallback
+            };
+        }
+        if changed {
+            self.rebind_count += 1;
+        }
+        changed
+    }
+}
+
+impl NativeWebViewBackend for WindowsWebView2Adapter {
+    fn driver(&self) -> PlatformWebViewDriver {
+        PlatformWebViewDriver::WebView2
+    }
+
+    fn capabilities(&self) -> PlatformWebViewCapabilities {
+        PlatformWebViewCapabilities {
+            driver: PlatformWebViewDriver::WebView2,
+            isolated_data_store: true,
+            supports_under_composition: true,
+            supports_main_frame_only_bridge: true,
+            supports_host_only_cookies: true,
+        }
+    }
+
+    fn attach(
+        &mut self,
+        slot: &NativeView,
+        config: &WebViewAttachConfig,
+    ) -> Result<WebViewAttachment, WebViewPlatformError> {
+        let binding = Self::inspect_win32_host(slot)?;
+        let plan = self.prepare_plan(config, binding)?;
+        let view_id = slot.id().get();
+        self.attached_view_id = Some(view_id);
+        self.visible = true;
+        self.live_surface_bound =
+            cfg!(all(target_os = "windows", feature = "live-webview-windows"));
+
+        Ok(WebViewAttachment {
+            driver: PlatformWebViewDriver::WebView2,
+            native_view_id: view_id,
+            storage_partition: plan.partition_id,
+            storage_uuid: config.storage.uuid_hyphenated(),
+            bridge_script_installed: plan.web_message_main_frame_only,
+            live_surface_bound: self.live_surface_bound,
+        })
+    }
+
+    fn detach(&mut self, _slot: &NativeView) {
+        self.attached_view_id = None;
+        self.live_surface_bound = false;
+        self.visible = false;
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
+    fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    fn navigate(&mut self, url: &str) -> Result<NavigationDecision, WebViewPlatformError> {
+        let Some(policy) = self.policy.as_mut() else {
+            return Err(WebViewPlatformError::NotAttached);
+        };
+        Ok(policy.evaluate_navigation(url, true, false))
+    }
+
+    fn apply_shell_csp(&mut self, csp_header: &str) {
+        if let Some(policy) = self.policy.as_mut() {
+            policy.apply_shell_csp(csp_header);
+        }
+    }
+
+    fn evaluate_navigation(
+        &mut self,
+        target_url: &str,
+        is_main_frame: bool,
+        is_redirect: bool,
+    ) -> NavigationDecision {
+        let Some(policy) = self.policy.as_mut() else {
+            return NavigationDecision::Block {
+                reason: "webview_not_attached".into(),
+            };
+        };
+        policy.evaluate_navigation(target_url, is_main_frame, is_redirect)
+    }
+
+    fn evaluate_window_open(
+        &mut self,
+        target_url: &str,
+        disposition: Option<WindowOpenDisposition>,
+    ) -> NavigationDecision {
+        let Some(policy) = self.policy.as_mut() else {
+            return NavigationDecision::Block {
+                reason: "webview_not_attached".into(),
+            };
+        };
+        policy.evaluate_window_open(target_url, disposition)
+    }
+
+    fn check_permission(
+        &mut self,
+        permission: ContentPermission,
+        is_main_frame: bool,
+        requesting_url: &str,
+    ) -> bool {
+        let Some(policy) = self.policy.as_mut() else {
+            return false;
+        };
+        policy.check_permission(permission, is_main_frame, requesting_url)
+    }
+
+    fn dispatch_bridge_message(
+        &mut self,
+        raw_json: &str,
+        sender_url: &str,
+        sender_is_main_frame: bool,
+    ) -> Result<WorkspaceBridgeRequest, String> {
+        let Some(policy) = self.policy.as_mut() else {
+            return Err("Windows WebView2 adapter is not initialized".into());
+        };
+        policy.dispatch_bridge_message(raw_json, sender_url, sender_is_main_frame)
+    }
+
+    fn set_session_cookie(
+        &mut self,
+        cookie: &DesktopWebSessionCookie,
+    ) -> Result<(), WebViewPlatformError> {
+        let Some(policy) = self.policy.as_ref() else {
+            return Err(WebViewPlatformError::NotAttached);
+        };
+        policy.validate_session_cookie(cookie)?;
+        self.staged_cookies.retain(|c| c.name != cookie.name);
+        self.staged_cookies.push(cookie.clone());
+        Ok(())
+    }
+
+    fn clear_partition_data(&mut self) -> Result<(), WebViewPlatformError> {
+        self.staged_cookies.clear();
+        Ok(())
+    }
+
+    fn find_in_page(&mut self, query: &str, _forward: bool) -> FindInPageResult {
+        self.find_state.query = query.trim().to_owned();
+        self.find_state.clone()
+    }
+
+    fn clear_find(&mut self) {
+        self.find_state = FindInPageResult::default();
+    }
+
+    fn policy_snapshot(&self) -> Option<WebViewPolicySnapshot> {
+        self.policy.as_ref().map(WebViewPolicyEngine::snapshot)
+    }
+}

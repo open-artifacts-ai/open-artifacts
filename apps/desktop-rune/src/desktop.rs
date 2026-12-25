@@ -208,6 +208,113 @@ pub fn spawn_bus_probe(s: &mut AppState) {
     });
 }
 
+/// Launches a single-use loopback browser sign-in flow off the UI thread.
+pub fn start_loopback_browser_signin(s: &mut AppState, tx: &mut Tx) -> bool {
+    let raw = s.signin_input.text.trim().to_owned();
+    let candidate = if !raw.contains('.') && !raw.contains("://") && !raw.is_empty() {
+        format!("https://{raw}.open-artifacts.app")
+    } else {
+        raw
+    };
+    let origin = match crate::origins::validate_canonical_instance_origin(
+        &candidate,
+        crate::origins::ValidateCanonicalOriginOptions {
+            allow_dev_http: s.allow_dev_http,
+            allow_bare_host: true,
+        },
+    ) {
+        Ok(o) => o,
+        Err(err) => {
+            s.signin_error = Some(err.0);
+            return false;
+        }
+    };
+
+    let Some(handle) = s.app_handle.clone() else {
+        return s.submit_signin_workspace();
+    };
+
+    let consumed = Arc::new(Mutex::new(s.consumed_auth_states.clone()));
+    let server = match crate::auth::LoopbackOAuthServer::start(
+        &origin,
+        s.allow_dev_http,
+        crate::auth::DEFAULT_AUTH_TTL_MS,
+        consumed,
+    ) {
+        Ok(srv) => srv,
+        Err(err) => {
+            s.signin_error = Some(err.user_message().into());
+            return false;
+        }
+    };
+
+    let authorize_url = server.authorize_url().to_owned();
+    s.signin_error = None;
+    s.signin_waiting_origin = Some(origin.clone());
+    s.pending_auth = Some(crate::auth::PendingAuthSession {
+        handoff: server.handoff.clone(),
+        target_instance_id: s
+            .registry
+            .get_by_origin(
+                &origin,
+                crate::origins::NormalizeOriginOptions {
+                    allow_dev_http: s.allow_dev_http,
+                },
+            )
+            .map(|inst| inst.instance_id.clone()),
+        allow_dev_http: s.allow_dev_http,
+    });
+    s.status_line = format!("Opened browser sign-in for {origin}");
+    let _ = tx.open_url_redacted(&authorize_url);
+
+    let handoff_state = server.handoff.state.clone();
+    let _ = rune::task::spawn("oa-oauth-loopback-wait", move || {
+        let outcome =
+            server.wait_for_callback(Duration::from_millis(crate::auth::DEFAULT_AUTH_TTL_MS));
+        handle.update(move |state: &mut AppState, _| match outcome {
+            Ok(verified) => {
+                state.consumed_auth_states.mark_consumed(&handoff_state);
+                state.pending_auth = None;
+                state.signin_waiting_origin = None;
+                state.signin_error = None;
+                state.last_verified_auth = Some(verified.clone());
+                state.status_line =
+                    format!("Verified browser sign-in for {}", verified.instance_origin);
+            }
+            Err(err) => {
+                if !matches!(
+                    err,
+                    crate::auth::AuthError::StateMismatch
+                        | crate::auth::AuthError::OriginMismatch { .. }
+                ) {
+                    state.consumed_auth_states.mark_consumed(&handoff_state);
+                }
+                state.pending_auth = None;
+                state.signin_waiting_origin = None;
+                state.signin_error = Some(err.user_message().into());
+            }
+        });
+    });
+    true
+}
+
+/// Checks for staged desktop updates off the UI thread via `rune-update` (`ElectronYamlFeed`).
+pub fn spawn_update_check(s: &mut AppState) {
+    let Some(handle) = s.app_handle.clone() else {
+        return;
+    };
+    s.update_state = crate::state::UpdateBannerState::Checking;
+    let _ = rune::task::spawn("oa-update-check", move || {
+        let mut controller =
+            crate::updater::DesktopUpdateController::production(env!("CARGO_PKG_VERSION"));
+        let _ = controller.check_and_stage_default(None);
+        let next_banner = controller.banner_state();
+        handle.update(move |state: &mut AppState, _| {
+            state.update_state = next_banner;
+        });
+    });
+}
+
 pub fn install_tray(handle: AppHandle<AppState>, tray_slot: Arc<Mutex<Option<Tray>>>) {
     let spec = TraySpec::new(APP_ID, "Open Artifacts", build_oa_tray_icon())
         .tooltip("Open Artifacts Desktop")
