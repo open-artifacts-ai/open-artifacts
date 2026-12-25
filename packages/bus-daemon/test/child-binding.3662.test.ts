@@ -1,14 +1,15 @@
 // #3662: the daemon names a child session's parent only from the harness's own
 // records (Antigravity's conversation_summaries.db, Codex's state_5.sqlite),
 // and only while that parent is a live agent of the same kind on that link.
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { BUS_CAPS } from "@oa/bus-protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { BUS_CAPS, PING, PONG } from "@oa/bus-protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WebSocket } from "ws";
 import { agyRootOf, codexRootOf } from "../src/child-binding.ts";
-import { daemonHarness, hello, stopAll } from "./helpers.ts";
+import { daemonHarness, hello, stopAll, wsServer } from "./helpers.ts";
 
 afterEach(stopAll);
 
@@ -217,5 +218,46 @@ describe("child_check frame", () => {
       ["c2", null],
       ["c3", null],
     ]);
+  });
+
+  it("never vouches, on one instance's link, for another instance's agent", async () => {
+    const { wss, url } = await wsServer();
+    const got: { type: string; re?: string; parent_ref?: string | null }[] = [];
+    let sock: WebSocket | undefined;
+    wss.on("connection", (ws) => {
+      sock = ws;
+      ws.on("message", (d) => {
+        if (String(d) === PING) ws.send(PONG);
+        else got.push(JSON.parse(String(d)));
+      });
+    });
+    const busHome = mkdtempSync(join(tmpdir(), "ob-child-i-"));
+    mkdirSync(join(busHome, "instances"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(busHome, "instances", "b.json"),
+      JSON.stringify({
+        name: "b",
+        hub: url.replace(/\/hub$/, ""),
+        machine_id: "",
+        label: "laptop",
+        machine_token: `oa_machine_${"b".repeat(28)}7f3a`,
+      }),
+      { mode: 0o600 },
+    );
+    const h = await daemonHarness({
+      instancesHome: busHome,
+      codex: { home: codexDb(rows), discover: false },
+    });
+    await h.adapter(ROOT, hello({ kind: "codex", agent_ref: ROOT }));
+    await vi.waitFor(() => expect(h.daemon.hubs.get("b")?.open).toBe(true));
+    const b = (f: object) =>
+      (sock as WebSocket).send(JSON.stringify({ v: 1, ...f }));
+    b(helloOk([BUS_CAPS.ids, BUS_CAPS.childCheck]));
+    b(check("c1", "codex", CHILD));
+    await vi.waitFor(() =>
+      expect(got.filter((f) => f.type === "child_checked")).toMatchObject([
+        { re: "c1", parent_ref: null },
+      ]),
+    );
   });
 });

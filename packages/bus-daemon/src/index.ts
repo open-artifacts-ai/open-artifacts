@@ -3210,6 +3210,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     lane: Lane,
     frame: Extract<ServerFrame, { type: "child_check" }>,
   ): void => {
+    if (lane.revoked) return;
     const root =
       frame.kind === "codex"
         ? codexRootOf(cxHome, frame.child_ref)
@@ -3221,7 +3222,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       type: "child_checked",
       re: frame.id,
       parent_ref:
-        rec?.live && rec.kind === frame.kind && rec.instance === lane.name
+        rec !== undefined &&
+        rec.live &&
+        !rec.starting &&
+        rec.kind === frame.kind &&
+        laneOfRef(rec.ref) === lane
           ? rec.ref
           : null,
     });

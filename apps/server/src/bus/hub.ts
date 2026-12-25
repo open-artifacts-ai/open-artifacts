@@ -5143,6 +5143,8 @@ export class BusHub extends DurableObject<Env> {
     this.#namedKnown = false;
     this.#rateClosed = new WeakSet();
     this.#noticeFlush = new WeakMap();
+    this.#closeChildSocket();
+    this.#childStarts = [];
     this.#codexStarts = [];
     this.#codexAdmitted.clear();
     this.#codexFlight.clear();
@@ -7439,7 +7441,10 @@ export class BusHub extends DurableObject<Env> {
       .getWebSockets(DAEMON_TAG)
       .filter(
         (ws) =>
-          ws.readyState === OPEN && !isReplaced(ws) && childCheckGated(ws),
+          ws.readyState === OPEN &&
+          !isReplaced(ws) &&
+          !isRevokedSocket(ws) &&
+          childCheckGated(ws),
       );
     // No daemon can answer (none, or all older): unlinked, as before #3662.
     if (sockets.length === 0) return { identity: null, why: "no_proof" };
@@ -7507,29 +7512,44 @@ export class BusHub extends DurableObject<Env> {
     }
   }
 
-  /** The live agent of `kind` with `ref` on the answering daemon's own machine. */
+  /**
+   * The live agent of `kind` with `ref` on the answering daemon's own machine.
+   * Null when another of the member's machines holds the same one live (synced
+   * or cloned harness homes), as the direct native lookup refuses.
+   */
   #childParent(ws: WebSocket, kind: string, ref: string): AgentIdentity | null {
     const machineId = attachmentOf(ws)?.machineId;
-    if (!machineId || isReplaced(ws)) return null;
+    if (!machineId || isReplaced(ws) || isRevokedSocket(ws)) return null;
     const sql = this.ctx.storage.sql;
-    const where = `machine_id = ? and kind = ? and native_ref = ? and org_id = ? and live = 1`;
-    const args = [machineId, kind, ref, OWNER_ORG_ID] as const;
-    sql.exec(
-      `update agents set identity_id = ? where ${where} and identity_id is null`,
-      randomHex(32),
-      ...args,
-    );
-    const row = one<SessionIdentityRow>(
+    const rows = all<
+      Omit<SessionIdentityRow, "identityId"> & {
+        id: string;
+        machineId: string;
+        identityId: string | null;
+      }
+    >(
       sql,
-      `select a.identity_id as identityId, a.namespace, a.name, a.kind,
+      `select a.id, a.machine_id as machineId, a.identity_id as identityId,
+              a.namespace, a.name, a.kind,
               (select label from machines where id = a.machine_id) as label
          from agents a
-        where ${where} and a.identity_id is not null
+        where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 1
           and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
-        limit 1`,
-      ...args,
+        limit 2`,
+      OWNER_ORG_ID,
+      kind,
+      ref,
     );
-    return row ? sessionIdentity(row) : null;
+    const row = rows[0];
+    if (rows.length !== 1 || !row || row.machineId !== machineId) return null;
+    const identityId = row.identityId ?? randomHex(32);
+    if (row.identityId === null)
+      sql.exec(
+        "update agents set identity_id = ? where id = ?",
+        identityId,
+        row.id,
+      );
+    return sessionIdentity({ ...row, identityId });
   }
 
   #machineLabel(machineId: string): string {
@@ -9147,6 +9167,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeChildSocket(ws);
       closeSocket(ws, closeCode, "access changed");
       n++;
     }
@@ -9211,6 +9232,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
+      this.#closeChildSocket(ws);
       closeSocket(ws, LIMITS.revokeCloseCode, "machine revoked");
     }
     if (!this.#hasLiveDaemon()) this.#wakeAllNativeWaiters();
@@ -9335,6 +9357,7 @@ export class BusHub extends DurableObject<Env> {
         // Already closed.
       }
       this.#closeCodexSocket(old);
+      this.#closeChildSocket(old);
       closeSocket(old, 1000, "replaced");
     }
     // #3514: park any notices sent to the previous (possibly half-open) socket
@@ -11351,17 +11374,21 @@ export class BusHub extends DurableObject<Env> {
    * may still be running (sessions{closed} and agent_down end them).
    */
   #closeCodexSocket(ws: WebSocket): void {
-    for (const [id, w] of this.#childPending) {
-      if (w.ws !== ws) continue;
-      this.#childPending.delete(id);
-      w.done(null);
-    }
     this.ctx.waitUntil(this.#versions.close(ws));
     for (const [id, frame] of this.#codexPending) {
       if (frame.ws !== ws) continue;
       this.#codexPending.delete(id);
       const closed = frame.done(false);
       if (closed) this.ctx.waitUntil(closed);
+    }
+  }
+
+  /** #3662: settles the pending child questions sent to `ws` (all of them without one) as not vouched for. */
+  #closeChildSocket(ws?: WebSocket): void {
+    for (const [id, w] of this.#childPending) {
+      if (ws && w.ws !== ws) continue;
+      this.#childPending.delete(id);
+      w.done(null);
     }
   }
 
@@ -11375,6 +11402,7 @@ export class BusHub extends DurableObject<Env> {
 
   #socketGone(ws: WebSocket): void {
     this.#closeCodexSocket(ws);
+    this.#closeChildSocket(ws);
     this.#closeLocalStdioSocket(ws);
     if (!this.#hasLiveDaemon(ws)) this.#wakeAllNativeWaiters();
     if (!this.#hasLiveGuestDaemon(ws)) this.#wakeAllProofWaiters();

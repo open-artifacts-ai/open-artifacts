@@ -35,6 +35,7 @@ import {
 } from "@oa/bus-protocol";
 import { parse as parseToml } from "smol-toml";
 import type { CodexControlThread } from "./codex-control.ts";
+import { sqliteReadOnlyHolds } from "./codex-queue-store.ts";
 import { sameDarwinProcesses } from "./darwin-procs.ts";
 import { lstartEpoch } from "./presence/opencode.ts";
 import {
@@ -1713,7 +1714,12 @@ export function codexSpawnParent(
     const sqlite = process.getBuiltinModule?.("node:sqlite") as
       | typeof import("node:sqlite")
       | undefined;
-    if (typeof parent !== "string" || !sqlite) return undefined;
+    if (
+      typeof parent !== "string" ||
+      !sqlite ||
+      !sqliteReadOnlyHolds(process.versions.node)
+    )
+      return undefined;
     const db = new sqlite.DatabaseSync(join(home, "state_5.sqlite"), {
       readOnly: true,
     });

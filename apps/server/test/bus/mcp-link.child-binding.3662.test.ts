@@ -1,8 +1,10 @@
 // #3662: a subagent's /mcp call is attributed to its parent only when one of
 // the member's own daemons names that parent from the harness's records. The
 // client's `_meta` is never enough.
+import { runInDurableObject } from "cloudflare:test";
 import { BUS_CAPS, type ClientFrame } from "@oa/bus-protocol";
 import { describe, expect, it } from "vitest";
+import type { BusHub } from "../../src/bus/hub.js";
 import { linkRequest } from "../../src/services/bus.js";
 import { MCP_URL } from "../mcp-helpers.js";
 import {
@@ -62,8 +64,9 @@ async function join(
   kind: Kind,
   ref: string = uuid(),
   caps: string[] = CAPS,
+  on?: Awaited<ReturnType<typeof machine>>,
 ) {
-  const mach = await machine("Laptop", userId);
+  const mach = on ?? (await machine("Laptop", userId));
   const d = await daemon(mach.token);
   d.send({ ...hello(id("h")), caps } as ClientFrame);
   await waitFor(d, "hello_ok");
@@ -265,5 +268,77 @@ describe("child binding limits (#3662)", () => {
     );
     expect(r.why).toBe("no_proof");
     expect(checksOf(s.d)).toEqual([]);
+  });
+});
+
+type Scene = Awaited<ReturnType<typeof scene>>;
+
+describe("child binding lifecycle (#3662)", () => {
+  // "refused", not "timeout": the question was settled, not left to expire.
+  it.each<[string, (s: Scene) => Promise<unknown>]>([
+    [
+      "the machine is revoked",
+      async (s) => (await hubOf(s.m.userId)).revokeMachine(s.mach.id),
+    ],
+    [
+      "the hub closes every socket",
+      async (s) => (await hubOf(s.m.userId)).closeAll("access changed"),
+    ],
+    [
+      "the hub is wiped",
+      async (s) =>
+        runInDurableObject(await hubOf(s.m.userId), (inst: BusHub) =>
+          inst.wipe(),
+        ),
+    ],
+    ["the daemon's socket closes", async (s) => s.d.close()],
+    [
+      "the daemon reconnects",
+      (s) => join(s.m.userId, "codex", uuid(), CAPS, s.mach),
+    ],
+  ])("settles a pending question at once when %s", async (_, end) => {
+    const s = await scene("codex");
+    const pending = linkRequest(
+      e,
+      s.m.userId,
+      call(childMeta("codex", uuid())),
+    );
+    await nextCheck(s.d);
+    await end(s);
+    const r = await pending;
+    expect(r.identity).toBeUndefined();
+    expect(r.why).toBe("refused");
+  });
+
+  it("starts a new rate window after a wipe", async () => {
+    const s = await scene("codex");
+    const hub = await hubOf(s.m.userId);
+    const ask = () => hub.childCallDecision("codex", uuid());
+    const all = Array.from({ length: 120 }, ask);
+    await eventually(async () => expect(checksOf(s.d)).toHaveLength(120));
+    for (const c of checksOf(s.d))
+      answer(s.d, (c as unknown as { id: string }).id, null);
+    await Promise.all(all);
+    expect((await ask()).why).toBe("rate_limited");
+    await runInDurableObject(hub, (inst: BusHub) => inst.wipe());
+    const t = await join(s.m.userId, "codex");
+    const next = ask();
+    answer(t.d, (await nextCheck(t.d)).id, null);
+    expect((await next).why).toBe("refused");
+  });
+
+  it("fails closed when the same parent ref is live on two machines", async () => {
+    const s = await scene("codex");
+    const clone = await join(s.m.userId, "codex", s.ref);
+    const pending = linkRequest(
+      e,
+      s.m.userId,
+      call(childMeta("codex", uuid())),
+    );
+    answer(clone.d, (await nextCheck(clone.d)).id, null);
+    answer(s.d, (await nextCheck(s.d)).id, s.ref);
+    const r = await pending;
+    expect(r.identity).toBeUndefined();
+    expect(r.why).toBe("refused");
   });
 });
