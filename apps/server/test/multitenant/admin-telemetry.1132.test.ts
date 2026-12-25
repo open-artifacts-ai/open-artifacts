@@ -37,4 +37,8 @@ it("serves metadata-only telemetry with DO sqliteBytes through multitenant dispa
   expect(snapshot.hosted).toBe(true);
   expect(snapshot.storage.sqliteBytes).not.toBeNull();
   expect(snapshot.storage.sqliteBytes as number).toBeGreaterThan(0);
+  expect(snapshot.storage.vectorDimensions).toBeGreaterThan(0);
+  expect(snapshot.errors).toEqual({ total24h: 0, total7d: 0, byCode: [] });
+  expect(snapshot.aiCredits.byFeature).toEqual([]);
+  expect(snapshot.supportAccess.members).toEqual([]);
 });

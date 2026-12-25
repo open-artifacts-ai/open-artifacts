@@ -1,6 +1,7 @@
 //! Root view composition for Open Artifacts Desktop (Rune).
 
 pub mod instances_ui;
+pub mod memory_ui;
 pub mod overlays;
 pub mod titlebar;
 pub mod workspace_pane;
@@ -20,6 +21,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         match s.screen {
             DesktopScreen::SignIn => return overlays::signin_screen(s, &t),
             DesktopScreen::Onboarding => return overlays::onboarding_screen(s, &t),
+            DesktopScreen::MemoryImport => {
+                return memory_ui::memory_import_screen(s, cx.window_width() <= 640.0, &t);
+            }
             DesktopScreen::TrayPreview => return overlays::tray_popover_screen(s, &t),
             DesktopScreen::Workspace | DesktopScreen::Settings => {}
         }

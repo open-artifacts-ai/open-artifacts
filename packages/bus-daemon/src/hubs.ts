@@ -39,6 +39,8 @@ export class Lane {
   /** #5309: this hub listed local_stdio_mcp: daemon may handle `local_stdio_request` frames. */
   localStdioMcp = false;
   childCheck = false;
+  /** #3661: this hub listed native_check: native_check frames come. */
+  nativeCheck = false;
   ever = false;
   droppedAt?: number;
   /** The hub refused this instance's token; its link stays closed. */
@@ -81,6 +83,7 @@ export class Lane {
     this.deliveryMeta = has(BUS_CAPS.deliveryMeta);
     this.localStdioMcp = has(BUS_CAPS.localStdioMcp);
     this.childCheck = has(BUS_CAPS.childCheck);
+    this.nativeCheck = has(BUS_CAPS.nativeCheck);
     this.helloed = true;
   }
 
@@ -109,6 +112,7 @@ export class Lane {
     this.deliveryMeta = false;
     this.localStdioMcp = false;
     this.childCheck = false;
+    this.nativeCheck = false;
   }
 }
 

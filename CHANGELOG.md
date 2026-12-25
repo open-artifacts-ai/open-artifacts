@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.663.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.662.1...v0.663.0) (2026-12-25)
+
+
+### Features
+
+* **desktop-rune:** Phase 4 memory import, stdio relay status and dogfood builds ([#4997](https://github.com/open-artifacts-ai/open-artifacts/issues/4997)) ([#5926](https://github.com/open-artifacts-ai/open-artifacts/issues/5926)) ([94498a7](https://github.com/open-artifacts-ai/open-artifacts/commit/94498a792a9a6c70eab550aedcb6017e70a7ced4))
+
+
+### Bug Fixes
+
+* **asks:** backfill legacy ask_effects and stop reading retired tables ([#4730](https://github.com/open-artifacts-ai/open-artifacts/issues/4730)) ([#5927](https://github.com/open-artifacts-ai/open-artifacts/issues/5927)) ([291d399](https://github.com/open-artifacts-ai/open-artifacts/commit/291d3991338b5cdc04ed921872f7f3e4a9eb0378))
+
+## [0.662.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.662.0...v0.662.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **comments:** revert PR [#5892](https://github.com/open-artifacts-ai/open-artifacts/issues/5892) (asks.human_create, Closes [#2666](https://github.com/open-artifacts-ai/open-artifacts/issues/2666)) ([#5925](https://github.com/open-artifacts-ai/open-artifacts/issues/5925)) ([542cfbe](https://github.com/open-artifacts-ai/open-artifacts/commit/542cfbea2d2560e3ea0636b73cb0fa830e626447))
+
 ## [0.662.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.661.1...v0.662.0) (2026-12-25)
 
 

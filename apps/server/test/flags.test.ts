@@ -168,7 +168,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
-      "asks.human_create": false,
       "admin.support_access": false,
     });
   });
@@ -770,7 +769,6 @@ describe("GET /api/v1/me flags payload", () => {
       "capture.url": false,
       "capture.meetings": false,
       "knowledge.graph": false,
-      "asks.human_create": false,
       "admin.support_access": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.

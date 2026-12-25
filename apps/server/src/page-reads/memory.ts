@@ -41,7 +41,6 @@ import {
   planError,
   refuseViewOnly,
 } from "../billing/plan.js";
-import { adoptPendingMemoryEffects } from "../db/ask-effects.js";
 import type { Env } from "../env.js";
 import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
@@ -244,7 +243,6 @@ export function clearMemoryAlwaysOnStmts(
           where artifact_id = ? and always_on = 1${guard}`,
       )
       .bind(artifactId, ...guardParams),
-    adoptPendingMemoryEffects(db, artifactId),
     db
       .prepare(
         `update ask_effects
@@ -497,8 +495,8 @@ async function scopeItems(
             coalesce(mm.hit_count, 0) as hitCount,
             mm.expires_at as expiresAt,
             exists (
-              select 1 from memory_ask_proposals p
-               where p.artifact_id = a.id and p.status = 'pending'
+              select 1 from ask_effects p
+               where p.kind = 'memory_always_on' and p.target_artifact_id = a.id and p.status = 'pending'
             ) as alwaysOnPending
        from artifacts a
        join versions v on v.artifact_id = a.id and v.version = a.current_version
@@ -1010,7 +1008,6 @@ function buildMemoryMetaStmts(
   ];
   if (args.rejectPending) {
     stmts.push(
-      adoptPendingMemoryEffects(env.DB, args.artifactId),
       env.DB.prepare(
         `update ask_effects
             set status = 'cancelled', decided_at = ?
@@ -2030,11 +2027,11 @@ export async function memoryFolderMeta(
             ${ITEM_BYTES_SQL} as bytes,
             case when ${EFFECTIVE_ALWAYS_ON_SQL} and (mm.expires_at is null or mm.expires_at > ?3) then 1 else 0 end as alwaysOn,
             mm.always_on_chars as alwaysOnChars,
-            (select p.ask_artifact_id from memory_ask_proposals p
-              where p.artifact_id = a.id and p.status = 'pending'
+            (select p.ask_artifact_id from ask_effects p
+              where p.kind = 'memory_always_on' and p.target_artifact_id = a.id and p.status = 'pending'
               order by p.created_at desc, p.id desc limit 1) as pendingAskArtifactId,
-            (select p.thread_id from memory_ask_proposals p
-              where p.artifact_id = a.id and p.status = 'pending'
+            (select json_extract(p.payload_json,'$.threadId') from ask_effects p
+              where p.kind = 'memory_always_on' and p.target_artifact_id = a.id and p.status = 'pending'
               order by p.created_at desc, p.id desc limit 1) as pendingAskThreadId
        from artifacts a
        join versions v on v.artifact_id = a.id and v.version = a.current_version
@@ -2128,7 +2125,7 @@ export async function memoryFolderMeta(
                         join versions v on v.artifact_id = a.id and v.version = a.current_version
                        where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null), 0) as bytes,
             (select count(distinct a.id) from artifacts a
-               join memory_ask_proposals p on p.artifact_id = a.id and p.status = 'pending'
+               join ask_effects p on p.kind = 'memory_always_on' and p.target_artifact_id = a.id and p.status = 'pending'
               where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null) as pendingCount
        from folders f
        left join memory_projects mp on mp.folder_id = f.id and mp.user_id = ?1
@@ -2236,7 +2233,6 @@ export async function forgetMemory(
     extraStatements: (at: number) => {
       opts?.onBatchAt?.(at);
       return [
-        adoptPendingMemoryEffects(env.DB, input.id),
         env.DB.prepare(
           `update ask_effects
             set status = 'cancelled', decided_at = ?1

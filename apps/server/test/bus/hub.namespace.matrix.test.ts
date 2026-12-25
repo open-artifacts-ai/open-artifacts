@@ -650,6 +650,7 @@ describe("RPC surface", () => {
       "codexCallDecision",
       "codexCallVerdict",
       "codexVersionTarget",
+      "confirmNativeRef",
       "currentAssistantStatus",
       "decideLinkProposal",
       "decideReachProposal",

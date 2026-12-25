@@ -332,7 +332,9 @@
     "0138_drop_bus_send_keys.sql": "non-additive",
     "0139_scoped_pats.sql": "additive-reviewed",
     "0140_drop_artifacts_chat_columns.sql": "non-additive",
-    "0141_support_access.sql": "additive-reviewed"
+    "0141_support_access.sql": "additive-reviewed",
+    "0142_telemetry_errors.sql": "additive-reviewed",
+    "0143_backfill_legacy_ask_effects.sql": "additive-verified"
   },
   "provenInvariants": [
     "authz.foreign_pat_refused",
@@ -3045,10 +3047,6 @@
       "tier": "internal"
     },
     "asks.decision_subscriptions": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
-    "asks.human_create": {
       "defaultEnabled": false,
       "tier": "internal"
     },

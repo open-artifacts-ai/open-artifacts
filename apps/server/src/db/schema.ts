@@ -1827,61 +1827,6 @@ export const memoryMeta = sqliteTable(
   ],
 );
 
-/**
- * #1218: server-authored Ask card binding for confirming an always-on global
- * memory rule (Leo's decision La72ZFBH7y8rU2RR: confirm-card). An agent can
- * propose an always-on rule, but it stays off until the owner taps Confirm on
- * the bound Ask card in an interactive browser session. WITHOUT ROWID in SQL.
- */
-export const memoryAlwaysOnProposals = sqliteTable(
-  "memory_always_on_proposals",
-  {
-    id: text("id").primaryKey(),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    artifactId: text("artifact_id")
-      .notNull()
-      .references(() => artifacts.id, { onDelete: "cascade" }),
-    version: integer("version").notNull(),
-    title: text("title").notNull(),
-    proposedSummary: text("proposed_summary"),
-    priorSummary: text("prior_summary"),
-    askArtifactId: text("ask_artifact_id")
-      .notNull()
-      .references(() => artifacts.id, { onDelete: "cascade" }),
-    threadId: text("thread_id").notNull(),
-    commentId: text("comment_id").notNull(),
-    status: text("status").notNull().default("pending"),
-    discardedArtifact: integer("discarded_artifact"),
-    revertedVersion: integer("reverted_version"),
-    createdAt: integer("created_at").notNull(),
-    decidedAt: integer("decided_at"),
-  },
-  (t) => [
-    uniqueIndex("memory_always_on_proposals_card").on(
-      t.askArtifactId,
-      t.threadId,
-      t.commentId,
-    ),
-    index("memory_always_on_proposals_user").on(t.userId, t.status),
-    index("memory_always_on_proposals_artifact").on(t.artifactId, t.status),
-    check("memory_always_on_proposals_version_check", sql`${t.version} >= 1`),
-    check(
-      "memory_always_on_proposals_discarded_artifact_check",
-      sql`${t.discardedArtifact} is null or ${t.discardedArtifact} in (0, 1)`,
-    ),
-    check(
-      "memory_always_on_proposals_reverted_version_check",
-      sql`${t.revertedVersion} is null or ${t.revertedVersion} >= 1`,
-    ),
-    check(
-      "memory_always_on_proposals_status_check",
-      inList("status", ["pending", "confirmed", "rejected", "discarded"]),
-    ),
-  ],
-);
-
 /** #1499: the closure of folders.parent_id; one row per folder and each ancestor or itself. */
 export const folderPaths = sqliteTable(
   "folder_paths",
@@ -2229,43 +2174,6 @@ export const confirmEffectMembers = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.tokenId, t.classKey, t.userId] }),
     index("confirm_effect_members_created").on(t.createdAt),
-  ],
-);
-
-/** #1499: server-side binding between an MCP folder/page move Ask card and its signed confirmToken. */
-export const folderMoveConfirms = sqliteTable(
-  "folder_move_confirms",
-  {
-    id: text("id").primaryKey(),
-    commentId: text("comment_id").notNull().unique(),
-    askArtifactId: text("ask_artifact_id")
-      .notNull()
-      .references(() => artifacts.id, { onDelete: "cascade" }),
-    threadId: text("thread_id").notNull(),
-    actorId: text("actor_id")
-      .notNull()
-      .references(() => users.id),
-    action: text("action").notNull(),
-    itemId: text("item_id").notNull(),
-    destinationId: text("destination_id"),
-    confirmToken: text("confirm_token").notNull(),
-    previewBody: text("preview_body").notNull(),
-    previewQuestion: text("preview_question").notNull(),
-    status: text("status").notNull().default("pending"),
-    createdAt: integer("created_at").notNull(),
-    expiresAt: integer("expires_at").notNull(),
-  },
-  (t) => [
-    index("folder_move_confirms_expires").on(t.expiresAt),
-    index("folder_move_confirms_actor_artifact").on(t.askArtifactId, t.actorId),
-    check(
-      "folder_move_confirms_action_check",
-      inList("action", ["artifact.move_folder", "folder.move"]),
-    ),
-    check(
-      "folder_move_confirms_status_check",
-      inList("status", ["pending", "confirmed", "cancelled"]),
-    ),
   ],
 );
 
@@ -3090,5 +2998,20 @@ export const supportAccessGrants = sqliteTable(
       "support_access_grants_status_check",
       inList("status", ["active", "live", "ended", "revoked"]),
     ),
+  ],
+);
+
+/** open-artifacts-cloud#1132: hourly allowlisted API error-code counters for hosted platform telemetry (14-day retention). */
+export const apiErrorCounts = sqliteTable(
+  "api_error_counts",
+  {
+    bucketHour: integer("bucket_hour").notNull(),
+    errorCode: text("error_code").notNull(),
+    count: integer("count").notNull().default(0),
+    lastSeenAt: integer("last_seen_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.bucketHour, t.errorCode] }),
+    check("api_error_counts_count_check", sql`${t.count} >= 0`),
   ],
 );

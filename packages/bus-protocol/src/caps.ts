@@ -206,6 +206,13 @@ export const BUS_CAPS = {
    * 16-cap ceiling (#3242).
    */
   childCheck: "child_check",
+  /**
+   * #3661: the hub may send `native_check` (is this native session of this
+   * kind live on your machine?) and the daemon answers `native_checked`.
+   * Negotiated above the legacy 16-cap ceiling (#3242), so older hubs and
+   * daemons never see either frame.
+   */
+  nativeCheck: "native_check",
 } as const;
 /** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
 export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";

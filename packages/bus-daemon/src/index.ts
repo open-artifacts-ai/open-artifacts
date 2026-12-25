@@ -3297,6 +3297,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       ok,
     });
   };
+  /**
+   * #3661: yes only for a live session record this daemon holds under that
+   * kind and ref on the asking instance. A `starting` placeholder is no
+   * session yet.
+   */
+  const onNativeCheck = (
+    lane: Lane,
+    frame: Extract<ServerFrame, { type: "native_check" }>,
+  ): void => {
+    const rec = agents.byRef(frame.native_ref);
+    sendOn(lane, {
+      v: 1,
+      id: frameId(),
+      type: "native_checked",
+      re: frame.id,
+      ok:
+        !lane.revoked &&
+        rec !== undefined &&
+        rec.kind === frame.kind &&
+        rec.live &&
+        !rec.starting &&
+        laneOfRef(rec.ref) === lane,
+    });
+  };
   /** Frames about guests, before any routing: true when handled here. */
   const guestFrame = (lane: Lane, frame: ServerFrame): boolean => {
     switch (frame.type) {
@@ -3328,6 +3352,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       case "child_check":
         // Only a hub that listed the cap; anything else is ignored.
         if (lane.childCheck) onChildCheck(lane, frame);
+        return true;
+      case "native_check":
+        // Only a hub that listed the cap; anything else is ignored.
+        if (lane.nativeCheck) onNativeCheck(lane, frame);
         return true;
       case "local_stdio_request":
         // #5309: only on a lane whose hub listed local_stdio_mcp; scoped to lane.cfg.hub origin.
