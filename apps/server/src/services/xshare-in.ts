@@ -96,7 +96,8 @@ export async function receiveNote(env: Env, n: ShareNote, verified: boolean) {
   const revoke = n.event === "revoke";
   if (policy.blocked && !revoke) return;
   // A tombstone arriving first is retained but never displayed. Revocations
-  // also erase hidden titles. A sender-identity change loses prior acceptance.
+  // preserve visible titles while hidden rows stay blank. A sender-identity
+  // change loses prior acceptance.
   const row = await stmt(
     env.DB,
     `insert into xshare_in
@@ -104,7 +105,7 @@ export async function receiveNote(env: Env, n: ShareNote, verified: boolean) {
    values(?,?,?,?,?,?,?,?,?,?,?,?)
    on conflict(uid,issuer,grant_id) do update set
     sender=case when excluded.state='hidden' or xshare_in.state='hidden' then xshare_in.sender else excluded.sender end,
-    title=case when xshare_in.state='hidden' then '' else excluded.title end,
+    title=case when xshare_in.state='hidden' then '' when excluded.state='hidden' and excluded.title='' then xshare_in.title else excluded.title end,
     rev=excluded.rev,role=excluded.role,updated_s=excluded.updated_s,
     state=case when xshare_in.state='hidden' then 'hidden' when excluded.state='hidden' then 'revoked'
        when xshare_in.sender is not excluded.sender then 'pending' else xshare_in.state end
