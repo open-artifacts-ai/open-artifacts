@@ -113,6 +113,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "onboarding.context_bootstrap": false,
       "search.semantic_library": false,
       "capture.email": false,
+      "capture.url": false,
       "knowledge.graph": false,
     });
   });

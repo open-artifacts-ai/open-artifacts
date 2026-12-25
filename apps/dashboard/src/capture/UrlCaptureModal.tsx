@@ -292,7 +292,7 @@ function UrlCaptureDialog({
               </DialogTitle>
               <button
                 type="button"
-                className="oa-uc-close"
+                className="oa-uc-close oa-touch-hit"
                 aria-label="Close"
                 onClick={() => {
                   handleCancelBusy();
@@ -315,7 +315,7 @@ function UrlCaptureDialog({
             <div className="oa-uc-end">
               <button
                 type="button"
-                className="oa-uc-btn"
+                className="oa-uc-btn oa-touch-hit"
                 onClick={handleCancelBusy}
               >
                 Cancel
@@ -333,7 +333,7 @@ function UrlCaptureDialog({
               </DialogTitle>
               <button
                 type="button"
-                className="oa-uc-close"
+                className="oa-uc-close oa-touch-hit"
                 aria-label="Close"
                 onClick={onClose}
               >
@@ -353,14 +353,14 @@ function UrlCaptureDialog({
             <div className="oa-uc-end">
               <button
                 type="button"
-                className="oa-uc-btn ghost"
+                className="oa-uc-btn ghost oa-touch-hit"
                 onClick={onClose}
               >
                 Close
               </button>
               <button
                 type="button"
-                className="oa-uc-btn go"
+                className="oa-uc-btn go oa-touch-hit"
                 onClick={handleOpenSaved}
               >
                 <ArrowRight size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -379,7 +379,7 @@ function UrlCaptureDialog({
               </DialogTitle>
               <button
                 type="button"
-                className="oa-uc-close"
+                className="oa-uc-close oa-touch-hit"
                 aria-label="Close"
                 onClick={onClose}
               >
@@ -462,7 +462,7 @@ function UrlCaptureDialog({
               >
                 <SelectTrigger
                   aria-labelledby={folderLabelId}
-                  className="oa-uc-folder-trigger"
+                  className="oa-uc-folder-trigger oa-touch-hit"
                   data-testid="url-capture-folder-trigger"
                 >
                   <SelectValue />
@@ -534,7 +534,7 @@ function UrlCaptureDialog({
 
             <div className="oa-uc-rule">
               <small>Saving uses no AI credits.</small>
-              <button type="submit" className="oa-uc-btn go">
+              <button type="submit" className="oa-uc-btn go oa-touch-hit">
                 <Bookmark size={14} strokeWidth={1.75} aria-hidden="true" />
                 Save
               </button>

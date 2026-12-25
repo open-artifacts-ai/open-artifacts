@@ -462,17 +462,17 @@
 
   .oa-uc-input {
     font-size: 16px;
-    min-height: 40px;
+    min-height: 34px;
   }
 
   .oa-uc-folder-trigger[data-slot="select-trigger"] {
-    height: 40px;
+    height: 34px;
     font-size: 15px;
   }
 
   .oa-uc-btn {
-    min-height: 36px;
-    height: 36px;
-    padding: 0 14px;
+    min-height: 28px;
+    height: 28px;
+    padding: 0 12px;
   }
 }
