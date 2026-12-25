@@ -68,7 +68,7 @@ import {
 } from "./ipc-router.ts";
 import type { DesktopWebSessionCookie } from "./oauth-loopback.ts";
 import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
-import { saveQuickCapture } from "./quick-capture.ts";
+import { listQuickCaptureFolders, saveQuickCapture } from "./quick-capture.ts";
 import {
   createTabManager,
   type DesktopTabSummary,
@@ -2756,6 +2756,7 @@ export function createDesktopRuntime(
     },
     capture: {
       openQuickCapture: () => openQuickCapture(),
+      listFolders: () => listCaptureFolders(),
       quickSave: (payload) => quickSave(payload),
     },
     ...(opts.instanceCoordinator
@@ -2835,6 +2836,31 @@ export function createDesktopRuntime(
       clipboardPreview,
     });
     return { ok: true, clipboardPreview };
+  }
+
+  async function listCaptureFolders() {
+    const generation = signInGeneration;
+    const origin = signedInOrigin();
+    if (!origin) {
+      throw new Error("Sign in to load folders.");
+    }
+    const token = await getStoredSessionToken();
+    if (
+      !token ||
+      generation !== signInGeneration ||
+      origin !== signedInOrigin()
+    ) {
+      throw new Error("Sign in to load folders.");
+    }
+    const folders = await listQuickCaptureFolders({
+      origin,
+      token,
+      fetchFn: opts.fetchFn ?? fetch,
+    });
+    if (generation !== signInGeneration || origin !== signedInOrigin()) {
+      throw new Error("Session changed while loading folders.");
+    }
+    return folders;
   }
 
   async function quickSave(payload: QuickCapturePayload) {

@@ -89,7 +89,8 @@ h2 {
   font-weight: 600;
 }
 
-input {
+input,
+select {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--border);
@@ -183,4 +184,27 @@ button.danger {
 .feedback[data-kind="success"] {
   border-color: var(--success);
   color: var(--success);
+}
+
+#capture-defaults button {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+@media (max-width: 600px) {
+  #capture-defaults .instance-actions {
+    margin-top: 12px;
+  }
+
+  #capture-defaults button::after {
+    content: "";
+    position: absolute;
+    inset: -9px 0;
+  }
 }

@@ -1,0 +1,293 @@
+/* #5725 Slice 2: Email capture settings card (DoR W8eHSutmuhEdyLae v6).
+ * Ported onto Studio design tokens so light and dark themes follow tokens.css.
+ */
+
+.oa-email-capture {
+  min-width: 0;
+}
+
+.oa-email-capture-card {
+  display: grid;
+  gap: 0;
+  padding: var(--oa-space-5);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: var(--oa-radius-lg);
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+  box-shadow: none;
+}
+
+.oa-email-capture-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.oa-email-capture-seal {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--oa-radius-lg);
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+
+.oa-email-capture-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.4px;
+  line-height: 1.25;
+  color: var(--oa-text);
+}
+
+.oa-email-capture-rule {
+  border-top: 1px solid var(--oa-divider);
+  padding-top: var(--oa-space-4);
+  margin-top: var(--oa-space-4);
+}
+
+.oa-email-capture-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--oa-space-3);
+}
+
+.oa-email-capture-line > label,
+.oa-email-capture-label {
+  font-size: var(--oa-text-sm);
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--oa-text);
+}
+
+.oa-email-capture-copy {
+  margin: 5px 0 0;
+  font-size: var(--oa-text-xs);
+  line-height: 1.55;
+  color: var(--oa-text-muted);
+}
+
+/* Match DoR v6 switch geometry (28x16, 2px pad, 12px thumb) and accent. */
+.oa-email-capture-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: none;
+  width: 28px;
+  min-width: 28px;
+  height: 16px;
+  min-height: 16px;
+  padding: 2px;
+  border: 0;
+  border-radius: 20px;
+  background: #747d89;
+  cursor: pointer;
+}
+
+.oa-email-capture-switch[aria-checked="true"] {
+  justify-content: flex-end;
+  background: var(--oa-accent);
+}
+
+.oa-email-capture-switch > span {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.oa-email-capture-switch:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.oa-email-capture-switch:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.oa-email-capture-box {
+  margin-top: var(--oa-space-4);
+  padding: var(--oa-space-3);
+  border-radius: var(--oa-radius-lg);
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  overflow-wrap: anywhere;
+}
+
+.oa-email-capture-box-label {
+  display: block;
+  font-size: var(--oa-text-xs);
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--oa-text-muted);
+}
+
+.oa-email-capture-address {
+  margin: var(--oa-space-2) 0 var(--oa-space-3);
+  padding: 6px 0;
+  font-family: var(--oa-font-mono);
+  font-size: var(--oa-text-sm);
+  line-height: 1.6;
+  color: var(--oa-text);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: all;
+}
+
+.oa-email-capture-row {
+  display: flex;
+  align-items: center;
+  gap: var(--oa-space-2);
+  flex-wrap: wrap;
+}
+
+.oa-email-capture-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--oa-radius-md);
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+  font-size: var(--oa-text-sm);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+}
+
+.oa-email-capture-btn:hover:not(:disabled) {
+  border-color: var(--oa-border-strong);
+  filter: brightness(0.97);
+}
+
+.oa-email-capture-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.oa-email-capture-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.oa-email-capture-btn--primary {
+  background: var(--oa-text);
+  color: var(--oa-surface);
+  border-color: var(--oa-text);
+}
+
+.oa-email-capture-btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--oa-text-2);
+  padding-inline: 6px;
+}
+
+.oa-email-capture-btn--ghost:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--oa-text);
+  background: color-mix(in srgb, var(--oa-text) 5%, transparent);
+  filter: none;
+}
+
+.oa-email-capture-confirm {
+  margin: var(--oa-space-4) 0 0;
+  min-width: 0;
+  padding: var(--oa-space-3);
+  border-radius: var(--oa-radius-lg);
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+}
+
+.oa-email-capture-confirm-title {
+  display: block;
+  font-size: var(--oa-text-sm);
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--oa-text);
+}
+
+.oa-email-capture-confirm-actions {
+  border-top: 1px solid var(--oa-divider);
+  padding-top: var(--oa-space-3);
+  margin-top: var(--oa-space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--oa-space-2);
+  flex-wrap: wrap;
+}
+
+.oa-email-capture-status {
+  margin: var(--oa-space-3) 0 0;
+  font-size: var(--oa-text-xs);
+  line-height: 1.5;
+  color: var(--oa-text-muted);
+}
+
+.oa-email-capture-error {
+  margin-top: var(--oa-space-3);
+  padding: 10px;
+  border-radius: var(--oa-radius-md);
+  background: color-mix(in srgb, var(--oa-danger) 8%, transparent);
+  color: var(--oa-danger);
+  font-size: var(--oa-text-xs);
+  line-height: 1.5;
+}
+
+.oa-email-capture-loading {
+  margin: 0;
+  font-size: var(--oa-text-xs);
+  line-height: 1.55;
+  color: var(--oa-text-muted);
+}
+
+.oa-email-capture-retry {
+  margin-top: var(--oa-space-3);
+}
+
+@media (max-width: 600px) {
+  .oa-email-capture-card {
+    padding: 18px 16px;
+  }
+
+  .oa-email-capture-btn::after {
+    content: "";
+    position: absolute;
+    inset: 50% 0 auto;
+    transform: translateY(-50%);
+    height: 44px;
+  }
+
+  .oa-email-capture-row,
+  .oa-email-capture-confirm-actions {
+    row-gap: var(--oa-space-4);
+  }
+
+  .oa-email-capture-box-actions {
+    padding-block: 4px;
+  }
+
+  .oa-email-capture-switch::after {
+    content: "";
+    position: absolute;
+    inset: 50% -8px auto auto;
+    transform: translateY(-50%);
+    width: 44px;
+    height: 44px;
+  }
+}

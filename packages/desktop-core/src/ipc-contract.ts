@@ -105,6 +105,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "app:quit-decision",
   "app:set-view-visible",
   "capture:open-quick-capture",
+  "capture:list-folders",
   "capture:quick-save",
   "instances:list",
   "instances:add",
@@ -381,6 +382,7 @@ function schemaForChannel(
     case "app:check-updates":
     case "app:restart-to-update":
     case "capture:open-quick-capture":
+    case "capture:list-folders":
     case "instances:list":
     case "window:minimize":
     case "window:maximize":
