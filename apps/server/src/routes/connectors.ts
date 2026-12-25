@@ -10,6 +10,7 @@ import {
   ConnectorOAuthStartSchema,
   ConnectorPatchSchema,
   ConnectorTestInputSchema,
+  LocalStdioToolCallInputSchema,
   R,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -23,6 +24,11 @@ import {
   parseOAuthTokens,
   refreshBrokerConnectorTokens,
 } from "../ai/connector-broker.js";
+import {
+  callLocalStdioConnectorTool,
+  listLocalStdioConnectors,
+  listLocalStdioConnectorTools,
+} from "../ai/local-stdio-connectors.js";
 import type { OAuthTokens } from "../ai/remote.js";
 import { interactiveSession } from "../auth/authz.js";
 import { brokerFetch } from "../auth/broker-transport.js";
@@ -280,4 +286,40 @@ export function mountConnectors(app: AppType) {
       );
     },
   );
+  // Local stdio MCP connectors via Desktop helper relay (#5309), behind ai.local_stdio_connectors.
+  app.get(R.aiLocalStdioConnectors, async (c) => {
+    const user = c.var.user;
+    if (!user) throw new ApiError("unauthorized", "Login required");
+    c.header("cache-control", "no-store");
+    return c.json(await listLocalStdioConnectors(c.env, user, execCtx(c)));
+  });
+  app.get("/api/v1/ai/connectors/local/:id/tools", async (c) => {
+    const user = c.var.user;
+    if (!user) throw new ApiError("unauthorized", "Login required");
+    c.header("cache-control", "no-store");
+    return c.json(
+      await listLocalStdioConnectorTools(
+        c.env,
+        user,
+        c.req.param("id"),
+        c.req.query("machineId") || undefined,
+        execCtx(c),
+      ),
+    );
+  });
+  app.post("/api/v1/ai/connectors/local/:id/call", sameOrigin(), async (c) => {
+    const user = c.var.user;
+    if (!user) throw new ApiError("unauthorized", "Login required");
+    c.header("cache-control", "no-store");
+    const input = await body(c, LocalStdioToolCallInputSchema);
+    return c.json(
+      await callLocalStdioConnectorTool(
+        c.env,
+        user,
+        c.req.param("id"),
+        input,
+        execCtx(c),
+      ),
+    );
+  });
 }

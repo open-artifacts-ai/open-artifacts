@@ -3570,6 +3570,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     };
     return { refuse: probe, real: probe };
   })(),
+  // #5309: local stdio MCP connector tool call (refused by empty body after all auth/flag/org checks).
+  "POST /api/v1/ai/connectors/local/:id/call": {
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: code("validation_error"),
+    },
+  },
   // #5211: Hosted AI "Draft with AI" (artifact.create, flag-gated; unbound AI returns ai_unavailable).
   "POST /api/v1/ai/draft": {
     refuse: invalid(),
@@ -4271,6 +4278,17 @@ function orgProbe(
       // #5431: a missing handoff is distinct from a policy-gate 404.
       if (route === "GET /api/v1/ai/connectors/handoffs/:token")
         return classify(route, r, noHandoff);
+      // #5309: offline helper or disabled bus answers distinct from a policy-gate 404.
+      if (route === "GET /api/v1/ai/connectors/local/:id/tools")
+        return classify(
+          route,
+          r,
+          (x) =>
+            (x.status === 404 &&
+              x.code === "not_found" &&
+              x.message !== "Not found") ||
+            x.code === "connector_unreachable",
+        );
       return classify(route, r, (x) =>
         x.status === 409
           ? okStatus.includes(409) && x.code === "member_active"
@@ -4563,6 +4581,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/ai/connectors/handoffs/:token", org("mcp.connect")],
   ["POST /api/v1/ai/connectors/handoffs/:token/complete", org("mcp.connect")],
   ["DELETE /api/v1/ai/connectors/handoffs/:token", org("mcp.connect")],
+  ["GET /api/v1/ai/connectors/local", org("mcp.connect"), [200]],
+  ["GET /api/v1/ai/connectors/local/:id/tools", org("mcp.connect")],
+  ["POST /api/v1/ai/connectors/local/:id/call", org("mcp.connect")],
   ["POST /api/v1/ai/draft", org("artifact.create")],
   ["GET /api/v1/ai/library", org("mcp.connect"), [200]],
   ["POST /api/v1/ai/library", org("mcp.connect")],

@@ -936,7 +936,7 @@ describe("personal connectors, model keys and PDF receipts require a browser ses
   it.each(["PAT", "MCP OAuth"] as const)(
     "refuses %s on every connector, GitHub grant, model key and private PDF route",
     async (kind) => {
-      expect(routes).toHaveLength(20);
+      expect(routes).toHaveLength(23);
       const email =
         kind === "PAT"
           ? "connectorpat@example.com"

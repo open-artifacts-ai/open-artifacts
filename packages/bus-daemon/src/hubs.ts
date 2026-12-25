@@ -36,6 +36,8 @@ export class Lane {
   waitingPermission = false;
   /** #3539: this hub listed delivery_meta: daemon may send `replace_key` and `deliver_queued`. */
   deliveryMeta = false;
+  /** #5309: this hub listed local_stdio_mcp: daemon may handle `local_stdio_request` frames. */
+  localStdioMcp = false;
   ever = false;
   droppedAt?: number;
   /** The hub refused this instance's token; its link stays closed. */
@@ -76,6 +78,7 @@ export class Lane {
     this.codexCheck = has(BUS_CAPS.codexCheck);
     this.waitingPermission = has(BUS_CAPS.waitingPermission);
     this.deliveryMeta = has(BUS_CAPS.deliveryMeta);
+    this.localStdioMcp = has(BUS_CAPS.localStdioMcp);
     this.helloed = true;
   }
 
@@ -102,6 +105,7 @@ export class Lane {
     this.codexCheck = false;
     this.waitingPermission = false;
     this.deliveryMeta = false;
+    this.localStdioMcp = false;
   }
 }
 

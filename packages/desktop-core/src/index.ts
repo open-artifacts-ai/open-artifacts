@@ -80,6 +80,15 @@ export {
   type WorkspaceAction,
 } from "./ipc-contract.ts";
 export {
+  type DesktopLocalStdioConnectorInput,
+  DesktopLocalStdioConnectorInputSchema,
+  type DesktopLocalStdioWritePolicy,
+  DesktopLocalStdioWritePolicySchema,
+  LOCAL_STDIO_REGISTRY_FILENAME,
+  normalizeLocalStdioWorkspaceOrigin,
+  resolveLocalStdioRegistryPath,
+} from "./local-stdio-mcp.ts";
+export {
   APP_SCHEME,
   assertOAuthCallbackOriginMatch,
   CHROME_ORIGIN_HOST,

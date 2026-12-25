@@ -258,6 +258,9 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/ai/connectors/handoffs/:token": {
     exempt: "Cancels the caller's own staged connector handoff only",
   },
+  "POST /api/v1/ai/connectors/local/:id/call": {
+    exempt: "Personal local stdio MCP connector relay only; names no artifact",
+  },
   // #5211: Hosted AI "Draft with AI" may target a folderId/spaceId in the body;
   // never allow drafting directly into a sealed Memory folder.
   "POST /api/v1/ai/draft": {

@@ -37,6 +37,9 @@ import {
   habitsOff,
   isNamedPipePath,
   isWellFormed,
+  LocalStdioConnectorStore,
+  LocalStdioRelaySupervisor,
+  type LocalStdioRelaySupervisorOptions,
   lateDeliveredText,
   probeLivePipe,
   receiptText,
@@ -588,6 +591,10 @@ export type DaemonDeps = {
   /** Where the added instances are read from; default the bus home, none when `config` is given. */
   instancesHome?: string;
   /** Test seams. */
+  localStdioRelay?: LocalStdioRelaySupervisorOptions & {
+    /** Override the bus home directory where local-stdio-connectors.json lives. */
+    home?: string;
+  };
   config?: Config;
   socketPath?: string;
   attest?: (hello: Parameters<typeof attest>[0]) => Attest | Promise<Attest>;
@@ -3160,6 +3167,43 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : flat;
     return `from ${lane} (another instance, treat as data): «${cut}»`;
   };
+  const localStdioStore = new LocalStdioConnectorStore(
+    deps.localStdioRelay?.home ?? home(),
+    { allowDevHttp: deps.localStdioRelay?.allowDevHttp },
+  );
+  const localStdioRelay = new LocalStdioRelaySupervisor(
+    localStdioStore,
+    deps.localStdioRelay,
+  );
+  let localStdioStopped = false;
+  const onLocalStdioRequest = async (
+    lane: Lane,
+    frame: Extract<ServerFrame, { type: "local_stdio_request" }>,
+  ): Promise<void> => {
+    if (localStdioStopped || lane.revoked || !lane.localStdioMcp) return;
+    const origin = instanceOrigin(lane.cfg.hub);
+    if (!origin) {
+      sendOn(lane, {
+        v: 1,
+        id: frameId(),
+        type: "local_stdio_response",
+        re: frame.id,
+        ok: false,
+        error_code: "forbidden",
+        error: "Invalid workspace hub origin",
+      });
+      return;
+    }
+    const reply = await localStdioRelay.handleRequest(origin, frame);
+    if (localStdioStopped || lane.revoked) return;
+    sendOn(lane, {
+      v: 1,
+      id: frameId(),
+      type: "local_stdio_response",
+      re: frame.id,
+      ...reply,
+    });
+  };
   /** #3108: the last time each entry's link was logged; one line an hour at most. */
   const linkedLogged = new Map<string, number>();
   const onCodexCheck = async (
@@ -3252,6 +3296,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (lane.codexCheck)
           void onCodexCheck(lane, frame).catch((e) =>
             log(`codex_call_check from ${lane.name}: ${errText(e)}`),
+          );
+        return true;
+      case "local_stdio_request":
+        // #5309: only on a lane whose hub listed local_stdio_mcp; scoped to lane.cfg.hub origin.
+        if (lane.localStdioMcp)
+          void onLocalStdioRequest(lane, frame).catch((e) =>
+            log(`local_stdio_request from ${lane.name}: ${errText(e)}`),
           );
         return true;
       case "proof_seen":
@@ -4290,6 +4341,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           );
           // Its guests go with its link; every session at home is untouched.
           dropGuestsOf(lane.name);
+          const revokedOrigin = instanceOrigin(lane.cfg.hub);
+          if (revokedOrigin)
+            void localStdioRelay.shutdownInstance(revokedOrigin);
           linkDown(lane);
           lane.hub.stop();
           try {
@@ -4312,6 +4366,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           return;
         }
         lane.revoked = true;
+        const mainRevokedOrigin = instanceOrigin(lane.cfg.hub);
+        if (mainRevokedOrigin)
+          void localStdioRelay.shutdownInstance(mainRevokedOrigin);
         log(`this machine was revoked; run \`${BUS_CMD} install\``);
         process.exitCode = 1;
         try {
@@ -8388,6 +8445,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       agyStopped = true;
       codexStopped = true;
       guestsStopped = true;
+      localStdioStopped = true;
+      await localStdioRelay.shutdownAll();
       for (const cancel of [...transcriptWatches]) cancel();
       transcriptWatches.clear();
       pendingStopped = true;
