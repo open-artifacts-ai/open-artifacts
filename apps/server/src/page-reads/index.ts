@@ -26,6 +26,33 @@ export {
   sealedRaw,
   sealedSql,
 } from "./sealed.js";
+// Leaf grants exports must evaluate before modules that transitively import services/artifacts.ts (shareCountSql).
+export {
+  ABOVE_VIEWER_GRANTS,
+  anyOutsideGrantRaw,
+  commenterPathSql,
+  distinctGranteeCountSql,
+  folderCommenterSql,
+  folderRankSql,
+  folderSharedIdsSql,
+  folderSharerSql,
+  GUEST_OWNERS_SQL,
+  holdsLiveGrantRaw,
+  holdsLiveGrantSql,
+  inheritedGrantExistsSql,
+  type MergedShare,
+  mergedLevelRankSql,
+  mergedRankSql,
+  mergedShareRoleSql,
+  mergeShares,
+  ownerGrantsSql,
+  type PageRef,
+  pageGranteeIsGuestRaw,
+  pageGranteesRaw,
+  SPACE_COVER_COUNT_SQL,
+  shareRank,
+  shareWordOf,
+} from "./grants.js";
 
 export {
   ASK_FOLLOW_COUNT,
@@ -129,32 +156,6 @@ export {
   pageFolderRefs,
   sharedByName,
 } from "./folders.js";
-export {
-  ABOVE_VIEWER_GRANTS,
-  anyOutsideGrantRaw,
-  commenterPathSql,
-  distinctGranteeCountSql,
-  folderCommenterSql,
-  folderRankSql,
-  folderSharedIdsSql,
-  folderSharerSql,
-  GUEST_OWNERS_SQL,
-  holdsLiveGrantRaw,
-  holdsLiveGrantSql,
-  inheritedGrantExistsSql,
-  type MergedShare,
-  mergedLevelRankSql,
-  mergedRankSql,
-  mergedShareRoleSql,
-  mergeShares,
-  ownerGrantsSql,
-  type PageRef,
-  pageGranteeIsGuestRaw,
-  pageGranteesRaw,
-  SPACE_COVER_COUNT_SQL,
-  shareRank,
-  shareWordOf,
-} from "./grants.js";
 export {
   type InboxDecisionActorHint,
   type InboxProjectRef,
@@ -288,7 +289,7 @@ export {
   libraryPageMade,
   reserveLibraryPage,
 } from "./library-assistant.js";
-// biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
+// Depends on services/artifacts.ts; must evaluate after grants.js and sealed.js.
 export {
   createSealedFolder,
   createSealedPage,

@@ -3,7 +3,15 @@ name = "open-artifacts-desktop-rune"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Open Artifacts Desktop native shell powered by anomalyco/rune (Phase 1 migration alongside Electron)"
+description = "Open Artifacts Desktop native shell powered by anomalyco/rune (Phase 2 migration alongside Electron)"
+
+[features]
+default = []
+# Opt-in live OS webview bridge hooks compiled on their respective target OSes.
+# Core crate remains strictly `#![forbid(unsafe_code)]`; thin OS FFI adapters attach here.
+live-webview-macos = []
+live-webview-windows = []
+live-webview-linux = []
 
 [[bin]]
 name = "open-artifacts-desktop"
@@ -11,7 +19,11 @@ path = "src/main.rs"
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = true, features = ["native-file-dialog", "tooling"] }
+rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-http = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-rand = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["std"] }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["runtime", "net", "electron-yaml"] }
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

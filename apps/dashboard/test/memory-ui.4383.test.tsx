@@ -175,7 +175,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   };
 
   it("renders pending approval badge, Review link, On-demand badge, and sorts pending items to the top", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const root = makeSealedRoot({
       memory: {
         // biome-ignore lint/style/noNonNullAssertion: makeSealedRoot always sets memory
@@ -260,7 +260,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   });
 
   it("renders Global and Project section subtitles matching the DoR", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const root = makeSealedRoot();
     const projFolder = makeSealedProject();
     server.use(
@@ -311,7 +311,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   });
 
   it("renders project scope subtitle with projectKey in project folder view", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const proj = makeSealedProject();
     server.use(
       http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}`, () =>
@@ -348,7 +348,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   });
 
   it("#4446: a pending-approval memory inside a project folder keeps its Pending approval badge and Review link", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const proj = makeSealedProject({
       memory: {
         // biome-ignore lint/style/noNonNullAssertion: makeSealedProject always sets memory
@@ -394,7 +394,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   });
 
   it("#4446: a project folder shows the Always-on badge on an Always-on row beside a Pending approval row, and its own Always-on meter line", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const proj = makeSealedProject({
       memory: {
         // biome-ignore lint/style/noNonNullAssertion: makeSealedProject always sets memory
@@ -454,7 +454,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   });
 
   it("owner sees drag grip handles and ••• menu button; non-owner sees neither", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const root = makeSealedRoot();
     const projFolder = makeSealedProject();
     server.use(
@@ -493,7 +493,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   });
 
   it("owner ••• menu shows Move to project and Delete actions", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const root = makeSealedRoot();
     const projFolder = makeSealedProject();
     server.use(
@@ -540,7 +540,7 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
   });
 
   it("pending item ••• menu shows Review Always-on proposal as first action", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const root = makeSealedRoot({
       memory: {
         // biome-ignore lint/style/noNonNullAssertion: makeSealedRoot always sets memory
@@ -647,7 +647,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("dragging a memory shows the floating pill, dims the source row and rings the hovered project", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     mount(`/f/${MEMORY_ROOT_ID}`);
     const row = await waitFor(() => {
@@ -708,7 +708,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
       ?.closest("li") as HTMLElement;
 
   it("a project view has no in-page Global zone; the rail Memory item becomes the Global target while dragging", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serveProject();
     mount(`/f/${MEMORY_PROJ_ID}`);
     const grip = await screen.findByTitle(
@@ -734,7 +734,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("the rail Memory item is not a drop target while dragging from Global", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     mount(`/f/${MEMORY_ROOT_ID}`);
     await startRootDrag();
@@ -773,7 +773,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   };
 
   it("shows the drag banner with the memory title while dragging", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     mount(`/f/${MEMORY_ROOT_ID}`);
     await startRootDrag();
@@ -789,7 +789,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("dropping on a project row moves the memory, then clears the pill, dim and ring", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     const out = calls("POST");
     mount(`/f/${MEMORY_ROOT_ID}`);
@@ -803,7 +803,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("maps raw HTTP 502 move failure to friendly retry copy and clears it on next move success", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     let attempt = 0;
     server.use(
@@ -842,7 +842,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("maps transport errors (status 0 / Failed to fetch) to friendly retry copy", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     server.use(
       http.post(`*/api/v1/artifacts/${dragPage.id}/folder`, () =>
@@ -863,7 +863,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("keeps the latest action notice when an older overlapping move settles late", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     const resolvers: Array<(res: Response) => void> = [];
     server.use(
@@ -914,7 +914,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("dropping on the left-rail Memory item moves the memory to Global, then clears the drag UI", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serveProject();
     const out = calls("POST");
     mount(`/f/${MEMORY_PROJ_ID}`);
@@ -943,7 +943,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("a cancelled drag from a project (document dragend) clears the rail ring and pill without moving", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serveProject();
     const out = calls("POST");
     mount(`/f/${MEMORY_PROJ_ID}`);
@@ -970,7 +970,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("a document dragend (escape, or a drop outside the window) clears the pill, dim and ring", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(makeSealedRoot(), [dragPage]);
     mount(`/f/${MEMORY_ROOT_ID}`);
     const { row, projRow, dataTransfer } = await startRootDrag();
@@ -1000,7 +1000,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     );
 
   it("shows the pending count on the Memory rail item when asks wait on the owner", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     serve(pendingRoot(2), [dragPage]);
     mount(`/f/${MEMORY_ROOT_ID}`);
     await waitFor(() => expect(railBadge()).not.toBeNull());
@@ -1010,7 +1010,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("#4446: the rail count includes pending proposals inside a project folder", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     const root = pendingRoot(1);
     serve(
       {
@@ -1038,7 +1038,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
   });
 
   it("hides the badge once the pending count drops to zero", async () => {
-    setFlags({ "memory.enabled": true });
+    setFlags({});
     let pending = 2;
     server.use(
       http.get("*/api/v1/folders", () =>
@@ -1062,16 +1062,5 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     await lastClient.invalidateQueries();
     await waitFor(() => expect(railBadge()).toBeNull());
     expect(document.querySelector('nav a[href="/memory"]')).not.toBeNull();
-  });
-
-  it("hides the badge and the nav item when memory.enabled is off", async () => {
-    setFlags({ "memory.enabled": false });
-    serve(pendingRoot(2), [dragPage]);
-    mount("/");
-    await screen.findByRole("navigation", { name: "Primary" });
-    // Let every query the shell started settle before asserting absence.
-    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
-    expect(document.querySelector('nav a[href="/memory"]')).toBeNull();
-    expect(railBadge()).toBeNull();
   });
 });

@@ -69,7 +69,6 @@ export type PaletteAccess = {
   docs?: "on" | "needs_paid";
   foldersEnabled: boolean;
   designEnabled: boolean;
-  memoryEnabled: boolean;
   captureUrlEnabled?: boolean;
   meetingsCaptureEnabled?: boolean;
 };
@@ -89,7 +88,7 @@ export const formatVisible = (f: Format, a: PaletteAccess): boolean =>
 
 /** Go-to rows. Guests only get their shared home; flags and roles gate the rest. */
 export function navItems(
-  a: Pick<PaletteAccess, "guest" | "canUseBus" | "memoryEnabled">,
+  a: Pick<PaletteAccess, "guest" | "canUseBus">,
   inboxCount?: number,
 ): PaletteItem[] {
   const go = (
@@ -144,10 +143,9 @@ export function navItems(
       "/settings/profile",
     ),
   );
-  if (a.memoryEnabled)
-    out.push(
-      go("memory", "Go to Memory", "Shared memory for your agents", "/memory"),
-    );
+  out.push(
+    go("memory", "Go to Memory", "Shared memory for your agents", "/memory"),
+  );
   out.push(go("archived", "Go to Archived", "Archived artifacts", "/archived"));
   out.push(
     go("trash", "Go to Trash", "Deleted items kept for 30 days", "/trash"),

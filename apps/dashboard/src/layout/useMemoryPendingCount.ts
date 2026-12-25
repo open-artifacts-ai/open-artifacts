@@ -10,14 +10,14 @@ import { useFolder, useTopFolders } from "../api/folders";
  * carries each project's pending count (`subfolders[id].alwaysOnPendingCount`),
  * so the rail count includes projects with no extra query or polling loop.
  */
-export function useMemoryPendingCount(memoryEnabled: boolean): number {
-  const topQ = useTopFolders(undefined, { enabled: memoryEnabled });
-  const sealedId = memoryEnabled
+export function useMemoryPendingCount(enabled = true): number {
+  const topQ = useTopFolders(undefined, { enabled });
+  const sealedId = enabled
     ? topQ.data?.pages.flatMap((p) => p.items).find((f) => f.kind === "sealed")
         ?.id
     : undefined;
-  const detailQ = useFolder(sealedId, { enabled: memoryEnabled });
-  if (!memoryEnabled) return 0;
+  const detailQ = useFolder(sealedId, { enabled });
+  if (!enabled) return 0;
   const memory = detailQ.data?.memory;
   if (!memory?.items) return 0;
   const global = Object.values(memory.items).filter(

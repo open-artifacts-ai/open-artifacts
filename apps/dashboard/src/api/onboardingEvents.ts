@@ -85,12 +85,26 @@ export function useDesktopDownloadClick() {
   return ({ target }: MouseEvent) => {
     if (!(target instanceof Element) || window.oaDesktop?.isDesktop) return;
     const link = target.closest<HTMLAnchorElement>(
-      `a[href="${site}"],a[href="${site}/"],a[href^="${releasesDownload}"]`,
+      `a[href="${site}"],a[href="${site}/"],a[href^="${site}/?"],a[href^="${site}?"],a[href^="${releasesDownload}"]`,
     );
     if (!link) return;
-    if (link.href === site || link.href === `${site}/`) {
+    if (
+      link.href === site ||
+      link.href === `${site}/` ||
+      link.href.startsWith(`${site}/?`) ||
+      link.href.startsWith(`${site}?`)
+    ) {
+      let os: "macos_arm64" | "macos_x64" | "windows" | "other" = "other";
+      try {
+        const installer = new URL(link.href).searchParams.get("installer");
+        if (installer === "mac-arm64") os = "macos_arm64";
+        else if (installer === "mac-x64") os = "macos_x64";
+        else if (installer === "win-x64") os = "windows";
+      } catch {
+        // Ignore malformed URLs and report "other".
+      }
       track({ event: "onboarding_step_viewed", stage: "desktop_download" });
-      track({ event: "onboarding_desktop_download_clicked", os: "other" });
+      track({ event: "onboarding_desktop_download_clicked", os });
       return;
     }
     const rest = link.href.slice(releasesDownload.length);

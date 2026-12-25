@@ -46,6 +46,8 @@ export const R = {
   desktopEnrollMachine: "/api/v1/desktop/enroll-machine",
   desktopConnections: "/api/v1/desktop/connections",
   desktopFeed: "/api/v1/desktop/feed",
+  /** POST -> DesktopHandoffResponse (#5851): mints a short-lived single-use handoff code for `open-artifacts://handoff`. Gated behind `desktop.app` and `onboarding.desktop_first` (404 when off). */
+  desktopHandoff: "/api/v1/desktop/handoff",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
   meInboxRead: "/api/v1/me/inbox/read",
   /** POST -> 204. Marks every update read. */

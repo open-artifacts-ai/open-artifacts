@@ -4,7 +4,6 @@ import { LINK_PROOF_HEADER } from "@oa/bus-protocol";
 import {
   DesignCommitSchema,
   type LoadMemoryOutput,
-  MEMORY_FLAG,
   MEMORY_LIMITS,
   type Member,
   type MemoryReadOutput,
@@ -19,7 +18,6 @@ import { withBrokerProps } from "../src/auth/broker-transport.js";
 import { createPat } from "../src/auth/pat.js";
 import { PLAN_KEY } from "../src/billing/plan.js";
 import type { Env } from "../src/env.js";
-import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
   memoryCredentialGuardSql,
   oauthTokenIdOf,
@@ -80,7 +78,6 @@ import {
   close,
   connect,
   consentPage,
-  E,
   MCP_URL,
   MEMORY_ENV,
   MEMORY_URL,
@@ -128,65 +125,7 @@ async function parseRpc(res: Response): Promise<{ result: ToolResult }> {
   return JSON.parse(data) as { result: ToolResult };
 }
 
-describe("#1218 /memory/mcp tools & Quonfig memory.enabled gate", () => {
-  it("fails closed when memory.enabled is false (404 over HTTP and clean disabled error on direct server)", async () => {
-    const u = await login(`m1218-off-${tag}@x.com`);
-    const member = (await getUser(env, u.userId)) as Member;
-    const { id: tokenId, token } = await createPat(env, u.userId, "off-pat");
-
-    // HTTP /memory/mcp fails closed with 404 when memory.enabled=false.
-    const r = await callWorker(
-      new Request(MEMORY_URL, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "load_memory", arguments: {} },
-        }),
-      }),
-      E(),
-    );
-    expect(r.status).toBe(404);
-
-    // Direct createMemoryServer tool invocation also fails closed with clean disabled error.
-    const directRes = await mcpHandler(
-      E(),
-      () =>
-        createMemoryServer({
-          env: E(),
-          user: member,
-          caller: mintMcpCaller(member),
-          agent: { name: "test", version: null },
-          credential: { kind: "pat", tokenId, scope: "full" },
-        }),
-      "/memory/mcp",
-    ).fetch(
-      new Request(MEMORY_URL, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "load_memory", arguments: {} },
-        }),
-      }),
-    );
-    expect(directRes.status).toBe(200);
-    const body = await parseRpc(directRes);
-    expect(body.result.isError).toBe(true);
-    expect(body.result.content[0]?.text).toMatch(/not_found:.*not enabled/i);
-  });
-
+describe("#1218 /memory/mcp tools", () => {
   it("exposes all 5 memory tools over /memory/mcp (OAuth + PAT) and restricts read-only PATs to read tools", async () => {
     const { accessToken } = await memoryToken(`m1218-list-${tag}@x.com`);
     const c = await connect(accessToken, { url: MEMORY_URL, env: memEnv() });
@@ -243,7 +182,7 @@ describe("#3895 live-grant pre-write guard (zero side effects on revoked credent
     const userRow = (await getUser(env, member.userId)) as Member;
 
     // Revoke the OAuth grant before the first save.
-    await oauthApi(memEnv(), true).revokeGrant(grantId, member.userId);
+    await oauthApi(memEnv()).revokeGrant(grantId, member.userId);
 
     // 1. Over HTTP: refused with 401.
     const httpRes = await callWorker(
@@ -376,7 +315,7 @@ describe("#3895 live-grant pre-write guard (zero side effects on revoked credent
       { title: "Keep me", summary: "do not delete", body: "safe" },
       null,
     );
-    await oauthApi(memEnv(), true).revokeGrant(liveGrantId, live.member.userId);
+    await oauthApi(memEnv()).revokeGrant(liveGrantId, live.member.userId);
     const fgRes = await mcpHandler(
       memEnv(),
       () =>
@@ -1145,8 +1084,7 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
     }
 
     // Finding 0 (#3847): main /mcp machine tokens (`oa_machine_...`) MUST NOT
-    // cross into /memory/mcp — works on /mcp (200), returns 404 on /memory/mcp
-    // when memory.enabled=false, and returns 401 on /memory/mcp when enabled!
+    // cross into /memory/mcp — works on /mcp (200), returns 401 on /memory/mcp!
     const mUser = await login(`m1218-bus-${tag}@x.com`);
     const rawMachineToken = `oa_machine_${newId()}${newId()}`;
     const hashBuf = await crypto.subtle.digest(
@@ -1163,22 +1101,7 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       .bind(machineId, mUser.userId, "test-laptop", tokenHash, Date.now())
       .run();
 
-    // memory.enabled=false -> 404
-    const offRes = await callWorker(
-      new Request(MEMORY_URL, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          authorization: `Bearer ${rawMachineToken}`,
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-      }),
-      E(),
-    );
-    expect(offRes.status).toBe(404);
-
-    // memory.enabled=true -> /mcp still works (200), but /memory/mcp MUST reject with 401!
+    // /mcp still works (200), but /memory/mcp MUST reject with 401!
     const onEnv = memEnv();
     const mainRes = await callWorker(
       new Request(MCP_URL, {
@@ -1225,7 +1148,7 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
 });
 
 describe("security & contract regressions (PR #4228 findings 1-12)", () => {
-  it("Finding 1: switching memory.enabled off blocks pending always-on Ask card confirmation", async () => {
+  it("Finding 1: confirming a pending always-on Ask card activates always_on", async () => {
     const u = await login(`m-f1-${tag}@x.com`);
     const { token: pat } = await createPat(env, u.userId, "f1-pat");
     const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
@@ -1233,9 +1156,9 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       await c.callTool({
         name: "save_memory",
         arguments: {
-          title: "Flag-gated rule",
-          summary: "must not activate when flag is off",
-          body: "Never activate while memory.enabled is false.",
+          title: "Always-on rule",
+          summary: "activates when confirmed",
+          body: "Activate on confirmation.",
           alwaysOn: true,
         },
       }),
@@ -1245,35 +1168,6 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     const prop = saved.alwaysOnProposal;
     if (!prop) throw new Error("expected alwaysOnProposal");
     const answerPath = `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`;
-
-    // Flag OFF (E()) -> confirmation is blocked with 404, always_on stays 0, proposal stays pending.
-    const blocked = await api(
-      app,
-      answerPath,
-      u.cookie,
-      {
-        method: "POST",
-        body: {
-          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
-        },
-      },
-      E(),
-    );
-    expect(blocked.status).toBe(404);
-    const metaOff = await env.DB.prepare(
-      "select always_on as ao from memory_meta where artifact_id = ?",
-    )
-      .bind(saved.id)
-      .first<{ ao: number }>();
-    expect(metaOff?.ao).toBe(0);
-    const propOff = await env.DB.prepare(
-      "select status from memory_ask_proposals where id = ?",
-    )
-      .bind(prop.proposalId)
-      .first<{ status: string }>();
-    expect(propOff?.status).toBe("pending");
-
-    // Once flag is ON (memEnv()), confirming the exact same pending card succeeds.
     const allowed = await api(
       app,
       answerPath,
@@ -1295,7 +1189,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     expect(metaOn?.ao).toBe(1);
   });
 
-  it("Finding 2: per-user isMemoryEnabled (allowStale: false) gates /memory/mcp initialization and L0 rules", async () => {
+  it("Finding 2: loadPerUserAlwaysOn returns L0 rules for initialize requests", async () => {
     const u = await login(`m-f2-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
     const { token: pat } = await createPat(env, u.userId, "f2-pat");
@@ -1305,8 +1199,8 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
         name: "save_memory",
         arguments: {
           title: "Private L0 secret",
-          summary: "hidden when user flag is off",
-          body: "Do not leak when memory.enabled is false for this user.",
+          summary: "loaded on initialize",
+          body: "Loaded for this user on initialize.",
           alwaysOn: true,
         },
       }),
@@ -1329,95 +1223,14 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     );
     expect(confirm.status).toBe(200);
 
-    // 1. Direct loadPerUserAlwaysOn returns [] when memory.enabled is false for this user.
     const initReq = new Request(MEMORY_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
     });
-    expect(await loadPerUserAlwaysOn(E(), initReq, member)).toEqual([]);
     expect(
       (await loadPerUserAlwaysOn(memEnv(), initReq, member)).length,
     ).toBeGreaterThan(0);
-
-    // 2. Per-user Quonfig rule: enabled for anon/default, disabled for THIS user's email ->
-    //    /memory/mcp initialize returns 404 and NEVER exposes L0 rules.
-    resetFlagsMemoryCache();
-    const realFetch = globalThis.fetch;
-    const spy = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async (input, init) => {
-        const url =
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-              ? input.href
-              : input.url;
-        if (url.endsWith("/api/v2/configs")) {
-          return new Response(
-            JSON.stringify({
-              configs: [
-                {
-                  key: MEMORY_FLAG,
-                  type: "feature_flag",
-                  valueType: "bool",
-                  default: {
-                    rules: [
-                      {
-                        criteria: [
-                          {
-                            attribute: "email",
-                            operator: "eq",
-                            value: member.email,
-                          },
-                        ],
-                        value: { type: "bool", value: false },
-                      },
-                      { criteria: [], value: { type: "bool", value: true } },
-                    ],
-                  },
-                },
-              ],
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
-        }
-        return realFetch(input, init);
-      });
-    try {
-      const targetedEnv = {
-        ...(E() as unknown as Env),
-        FLAGS_BASE_URL: "https://flags.test.invalid",
-        FLAGS_SDK_KEY: "test-sdk-key",
-        FLAGS_OVERRIDE: undefined,
-      };
-      const initRes = await callWorker(
-        new Request(MEMORY_URL, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${pat}`,
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "initialize",
-            params: {
-              protocolVersion: "2025-06-18",
-              capabilities: {},
-              clientInfo: { name: "test", version: "1.0" },
-            },
-          }),
-        }),
-        targetedEnv,
-      );
-      expect(initRes.status).toBe(404);
-      expect(await initRes.text()).not.toContain("Private L0 secret");
-    } finally {
-      spy.mockRestore();
-      resetFlagsMemoryCache();
-    }
   });
 
   it("Finding 3: atomic #3895 SQL writeGuard prevents mid-flight revocation/restriction/suspension from leaving folders, memory_projects, pages, or ask cards", async () => {
@@ -1516,7 +1329,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       { writeGuard: guard3 },
     );
     // Revoke OAuth grant -> forgetMemory atomic batch AND recordMemoryAlwaysOnProposal MUST refuse!
-    await oauthApi(memEnv(), true).revokeGrant(grantId3, m3.id);
+    await oauthApi(memEnv()).revokeGrant(grantId3, m3.id);
     await expect(
       forgetMemory(
         memEnv(),
@@ -5456,28 +5269,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     );
     await indexVersionOrThrow(memEnv(), art.id, 1);
 
-    // 1. Flag OFF on real main /mcp -> BOTH tools fail closed with clean disabled error!
-    const offClient = await connect(pat, {
-      env: E({ PLAN: "paid", FEATURES: "spaces" }),
-    });
-    try {
-      const offSearch = await tool(offClient, "memory_search", {
-        q: "UniqueTokenMainMcp",
-      });
-      expect(offSearch.isError).toBe(true);
-      expect(textOf(offSearch)).toMatch(/not_found|disabled|not enabled/i);
-
-      const offRead = await tool(offClient, "memory_read", {
-        kind: "artifact",
-        id: art.id,
-      });
-      expect(offRead.isError).toBe(true);
-      expect(textOf(offRead)).toMatch(/not_found|disabled|not enabled/i);
-    } finally {
-      await offClient.close();
-    }
-
-    // 2. Flag ON on real main /mcp -> memory_search & memory_read reach BOTH private memory AND workspace L2!
+    // Main /mcp exposes memory_search & memory_read reaching BOTH private memory AND workspace L2!
     const onClient = await connect(pat, { env: memEnv() });
     try {
       const searchMem = await tool(onClient, "memory_search", {
@@ -5764,56 +5556,6 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       .bind(cand.output.id)
       .first<{ alwaysOn: number }>();
     expect(meta?.alwaysOn).toBe(0);
-  });
-
-  it("Codex v6 Finding 7: disabling memory.enabled blocks discard (dont_save) on pending cards from trashing v1 drafts or reverting v2 updates", async () => {
-    const u = await login(`m-v6-f7-${tag}@x.com`);
-    const member = (await getUser(env, u.userId)) as Member;
-
-    // Create a v1 draft proposal while memory.enabled is ON.
-    const v1Draft = await saveMemory(
-      memEnv(),
-      member,
-      {
-        title: "Flag-Off Protected Draft",
-        summary: "v1 draft",
-        body: "Must not be trashed when memory.enabled is off",
-        alwaysOn: true,
-      },
-      null,
-    );
-    const p1 = v1Draft.alwaysOnProposal;
-    if (!p1) throw new Error("expected p1");
-
-    // Switch memory.enabled OFF and try answering with Don't save -> 404 fail-closed!
-    const offEnv = E({ PLAN: "paid", FEATURES: "spaces" }) as Env;
-    const res = await api(
-      app,
-      `/api/v1/artifacts/${p1.artifactId}/comments/${p1.threadId}/comments/${p1.commentId}/answer`,
-      u.cookie,
-      {
-        method: "POST",
-        body: {
-          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`,
-        },
-      },
-      offEnv,
-    );
-    expect(res.status).toBe(404);
-
-    // Draft MUST remain live (not trashed) and proposal MUST remain pending!
-    const artRow = await env.DB.prepare(
-      "select deleted_at as deletedAt from artifacts where id = ?1",
-    )
-      .bind(v1Draft.id)
-      .first<{ deletedAt: number | null }>();
-    expect(artRow?.deletedAt).toBeNull();
-    const propRow = await env.DB.prepare(
-      "select status from memory_ask_proposals where id = ?1",
-    )
-      .bind(p1.proposalId)
-      .first<{ status: string }>();
-    expect(propRow?.status).toBe("pending");
   });
 
   it("Codex v6 Finding 8: discard pins BOTH current_version AND title in SQL (blocking concurrent rename on v1 trash and v2 revert)", async () => {
@@ -6209,10 +5951,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
               )(key, options);
               if (!revokedOa) {
                 revokedOa = true;
-                await oauthApi(memEnv(), true).revokeGrant(
-                  oaGrantId,
-                  oaMember.id,
-                );
+                await oauthApi(memEnv()).revokeGrant(oaGrantId, oaMember.id);
               }
               return res;
             };

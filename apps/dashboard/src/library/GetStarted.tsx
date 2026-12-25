@@ -13,6 +13,7 @@ import {
   useSetOnboarding,
   useTokens,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { setupPrompt } from "../settings/AgentSetupCard";
 import {
@@ -21,6 +22,11 @@ import {
   VisualAppPicker,
 } from "../settings/VisualOnboarding";
 import { AppLink } from "./AppLink";
+import {
+  DesktopBrowserFallback,
+  DesktopHeroCard,
+  useDesktopDownloadTarget,
+} from "./DesktopFirstOnboarding";
 import { Step, Waiting } from "./steps";
 import { useFirstPageRefresh } from "./useFirstPageRefresh";
 
@@ -43,6 +49,8 @@ export function GetStarted({
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const owner = me?.user.role === "owner";
+  const desktopFirst = useFlag("onboarding.desktop_first");
+  const desktopTarget = useDesktopDownloadTarget(desktopFirst);
   const userId = me?.user.id ?? "";
   const onboarding = useOnboarding(owner);
   const setOnboarding = useSetOnboarding();
@@ -168,7 +176,7 @@ export function GetStarted({
     !b.readOnly;
   const keepsSolo = b?.tier === "solo";
 
-  return (
+  const card = (
     <section
       aria-labelledby="oa-get-started-h"
       className="rounded-lg border border-border bg-card p-[var(--oa-space-4)]"
@@ -347,4 +355,14 @@ export function GetStarted({
       )}
     </section>
   );
+
+  if (desktopFirst && desktopTarget && o?.desktopConnected !== true) {
+    return (
+      <>
+        <DesktopHeroCard target={desktopTarget} />
+        <DesktopBrowserFallback>{card}</DesktopBrowserFallback>
+      </>
+    );
+  }
+  return card;
 }

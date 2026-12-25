@@ -10,8 +10,10 @@ import {
   CAPTURE_MEETINGS_FLAG,
   CAPTURE_URL_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
+  DESKTOP_APP_FLAG,
   HOSTED_AI_FLAG,
   isId,
+  ONBOARDING_DESKTOP_FIRST_FLAG,
   R,
   type RuntimeFlagKey,
 } from "@oa/shared";
@@ -167,6 +169,8 @@ export async function enforce(
         !reqFlags.includes(CAPTURE_URL_FLAG) &&
         !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
         !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
+        !reqFlags.includes(DESKTOP_APP_FLAG) &&
+        !reqFlags.includes(ONBOARDING_DESKTOP_FIRST_FLAG) &&
         !reqFlags.includes(AI_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_LOCAL_STDIO_CONNECTORS_FLAG) &&
         !reqFlags.includes(AI_BYOK_FLAG) &&
@@ -355,6 +359,8 @@ export const enforcePolicy = (
           !reqFlags.includes(CAPTURE_URL_FLAG) &&
           !reqFlags.includes(CAPTURE_MEETINGS_FLAG) &&
           !reqFlags.includes(CONTEXT_BOOTSTRAP_FLAG) &&
+          !reqFlags.includes(DESKTOP_APP_FLAG) &&
+          !reqFlags.includes(ONBOARDING_DESKTOP_FIRST_FLAG) &&
           !reqFlags.includes(AI_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_LOCAL_STDIO_CONNECTORS_FLAG) &&
           !reqFlags.includes(AI_BYOK_FLAG) &&

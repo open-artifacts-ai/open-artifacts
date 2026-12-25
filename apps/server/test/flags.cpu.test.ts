@@ -55,7 +55,7 @@ const snapshot: FlagSnapshot = {
       },
     },
     {
-      key: "memory.enabled",
+      key: "artifacts.streams",
       default: {
         rules: [
           {

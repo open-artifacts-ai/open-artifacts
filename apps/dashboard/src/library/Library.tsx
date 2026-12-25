@@ -64,6 +64,7 @@ import {
 import { BrowseExamplesGallery } from "./BrowseExamplesGallery";
 import { folderCanForSpace } from "./ContextMenu";
 import { CreateArtifactMenu } from "./CreateArtifactMenu";
+import { DesktopReturnNudge } from "./DesktopFirstOnboarding";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
 import { InspirationShelf } from "./InspirationShelf";
@@ -581,6 +582,8 @@ export function Library({ scope }: { scope: Scope }) {
           />
           {/* #2632: a member's own card (the owner's is GetStarted). */}
           <MemberGetStarted />
+          {/* #5851: quiet dismissible returning-user Desktop line (macOS/Windows only, behind onboarding.desktop_first). */}
+          <DesktopReturnNudge />
           {/* #2577: asked once, after the first agent is connected. */}
           <FirstSetupAsk />
           {/* cloud#862: the owner's invites, under Get started. */}

@@ -598,7 +598,6 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
   const search = useFlag("ai.tool_search");
   const author = useFlag("ai.guarded_authoring");
   const system = useFlag("asks.system");
-  const memory = useFlag("memory.enabled");
   const reads = useFlag("ai.workspace_reads");
   const { ask } = card;
   const design = useFlag("design.enabled");
@@ -620,7 +619,7 @@ export function PrivateReview({ systemAsk: card }: { systemAsk: SystemAsk }) {
                   ? card.undoReview
                   : card.kind === "assistant_version_restore" && reads
                     ? card.restoreReview
-                    : card.kind === "assistant_memory_forget" && memory
+                    : card.kind === "assistant_memory_forget"
                       ? card.memoryReview
                       : undefined;
   if (

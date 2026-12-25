@@ -147,7 +147,6 @@ function makeCommentsApi(
       tint: new Set(),
       announce: { text: "", n: 0 },
     },
-    reactionCards: false,
     shown: true,
     ...overrides,
   };

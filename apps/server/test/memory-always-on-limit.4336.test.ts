@@ -69,12 +69,8 @@ const E = (over: Record<string, unknown> = {}): Env =>
     ...over,
   }) as unknown as Env;
 
-/** Self-hosted (no Quonfig): Early Access, Shared Memory and folders on. */
-const ON = (extra = "") =>
-  E({
-    FLAG_OVERRIDES: `memory.enabled=true,folders.enabled=true${extra ? `,${extra}` : ""}`,
-  });
-const MEMORY_OFF = () => E({ FLAG_OVERRIDES: "memory.enabled=false" });
+/** Self-hosted (no Quonfig). */
+const ON = (extra = "") => E(extra ? { FLAG_OVERRIDES: extra } : {});
 
 const CONTEXTS: FlagContexts = {
   install: {
@@ -243,7 +239,7 @@ describe("Layer 1: evaluateIntConfig (typed int Quonfig config)", () => {
 
   it("leaves boolean flag evaluation unchanged", () => {
     const flag = {
-      key: "memory.enabled",
+      key: "design.enabled",
       default: { rules: [{ value: { type: "bool", value: 1 } }] },
     };
     // A non-boolean value on a flag still fails closed (not coerced as int).
@@ -339,19 +335,14 @@ describe("Layer 2: the stored override", () => {
     expect(await readAlwaysOnOverride(env, { fresh: true })).toBe(30_000);
   });
 
-  it("applies only while memory.enabled is on", async () => {
+  it("applies the workspace override unconditionally", async () => {
     await storeOverride("10000");
     expect((await resolveMemoryAlwaysOnLimit(ON(), OWNER)).limit).toBe(10_000);
-    expect((await resolveMemoryAlwaysOnLimit(MEMORY_OFF(), OWNER)).limit).toBe(
-      DEFAULT,
-    );
   });
 
   it("is clamped into [min, ceiling], so a lowered Quonfig ceiling wins", async () => {
     await storeOverride("90000");
-    const e = HOSTED({
-      FLAG_OVERRIDES: "memory.enabled=true",
-    });
+    const e = HOSTED();
     const r = await resolveMemoryAlwaysOnLimit(e, OWNER, undefined, {
       fetchImpl: serve({ configs: [intConfig(50_000)] }),
       cache: fakeCache(),
@@ -363,18 +354,15 @@ describe("Layer 2: the stored override", () => {
   });
 
   it("validates a patch value against the bounds", () => {
-    expect(applyMemoryLimitPatch(10_000, DEFAULT, true)).toBe(10_000);
-    expect(applyMemoryLimitPatch(MIN, DEFAULT, true)).toBe(MIN);
-    expect(applyMemoryLimitPatch(null, DEFAULT, true)).toBeNull();
+    expect(applyMemoryLimitPatch(10_000, DEFAULT)).toBe(10_000);
+    expect(applyMemoryLimitPatch(MIN, DEFAULT)).toBe(MIN);
+    expect(applyMemoryLimitPatch(null, DEFAULT)).toBeNull();
     // The default itself stores nothing (follows future default changes).
-    expect(applyMemoryLimitPatch(DEFAULT, DEFAULT, true)).toBeNull();
-    expect(() => applyMemoryLimitPatch(MIN - 1, DEFAULT, true)).toThrow(
+    expect(applyMemoryLimitPatch(DEFAULT, DEFAULT)).toBeNull();
+    expect(() => applyMemoryLimitPatch(MIN - 1, DEFAULT)).toThrow(
       /between 1,500 and 100,000/,
     );
-    expect(() => applyMemoryLimitPatch(DEFAULT + 1, DEFAULT, true)).toThrow();
-    expect(() => applyMemoryLimitPatch(10_000, DEFAULT, false)).toThrow(
-      /not enabled/,
-    );
+    expect(() => applyMemoryLimitPatch(DEFAULT + 1, DEFAULT)).toThrow();
   });
 });
 
@@ -390,14 +378,6 @@ describe("Settings > Experimental API (GET/PATCH early-access)", () => {
       usageChars: 0,
       usageCount: 0,
     });
-  });
-
-  it("fails closed: no panel while memory.enabled is off", async () => {
-    const v = await view(await api(app, PATH, owner, {}, MEMORY_OFF()));
-    expect(v.memoryAlwaysOn).toBeUndefined();
-    const r = await patch(owner, { memoryAlwaysOnLimit: 10_000 }, MEMORY_OFF());
-    expect(r.status).toBe(400);
-    expect(await storedOverride()).toBeNull();
   });
 
   it("owner and admin may change it; a member gets 403 admins_only", async () => {

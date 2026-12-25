@@ -4,6 +4,7 @@ import {
   DESKTOP_APP_FLAG,
   newId,
   newPat,
+  ONBOARDING_DESKTOP_FIRST_FLAG,
   R,
   type RateKey,
   type RatePrefix,
@@ -15,6 +16,7 @@ import { canConnect } from "../auth/agents.js";
 import {
   callerOf,
   capOfCaller,
+  interactiveSession,
   isInteractiveAuthMethod,
   requireUser,
   suspendedMember,
@@ -47,10 +49,7 @@ import {
   sessionUser,
 } from "../http/pages.js";
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
-import {
-  desktopMemoryCode,
-  desktopMemoryEnabled,
-} from "../mcp/desktop-memory.js";
+import { desktopMemoryCode } from "../mcp/desktop-memory.js";
 import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { noteMemberFirst } from "../services/analytics.js";
@@ -138,6 +137,9 @@ const MEMORY_ROW = `
       <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Read and change your private Memory</b><small>AI apps you connect can read, save and delete global and project notes.</small></div></li>`;
 const CONSENT_TTL_MS = 5 * 60 * 1000;
 const CODE_TTL_MS = 2 * 60 * 1000;
+const HANDOFF_TTL_MS = 60 * 1000;
+const HANDOFF_REDIRECT_URI = "open-artifacts://handoff";
+const HANDOFF_CHALLENGE_MARKER = "handoff";
 const MAX_FORM_BYTES = 8 * 1024;
 const MAX_TOKEN_BODY_BYTES = 4 * 1024;
 const MAX_ACTIVE_TOKENS = 50;
@@ -164,6 +166,7 @@ const ENROLL_MACHINE = `insert into bus_machines
 
 const CONSENT_KEY = "desktop:consent:u:" satisfies RatePrefix<"desktopConsent">;
 const TOKEN_KEY = "desktop:token:ip:" satisfies RatePrefix<"desktopToken">;
+const HANDOFF_KEY = "desktop:handoff:u:" satisfies RatePrefix<"desktopHandoff">;
 
 const enrollment = z
   .object({
@@ -513,8 +516,102 @@ function parseDesktopSessionMeta(
  * asks (`bus_machine_label`), answering `bus_machine` or `bus_machine_error`.
  * Reuses `CONSENT_TEMPLATE` verbatim (DoR: `design/screens/oauth-consent.html`, Task D4).
  */
+/**
+ * #5851: Mints a short-lived (60s), single-use handoff code for an active
+ * interactive browser session so clicking "Open in Desktop" lands directly
+ * in the signed-in Desktop workspace without a double login.
+ * Gated fail-closed behind `desktop.app` AND `onboarding.desktop_first`.
+ */
+async function createDesktopHandoff(c: Context<AppEnv>) {
+  const secFetchSite = c.req.header("sec-fetch-site");
+  const reqOrigin = c.req.header("origin");
+  if (
+    secFetchSite === "cross-site" ||
+    (reqOrigin !== undefined && reqOrigin !== appOrigin(c.env))
+  ) {
+    return tokenJson(403, { error: "access_denied" });
+  }
+
+  const user = requireUser(c);
+  if (
+    c.req.header("authorization") !== undefined ||
+    !interactiveSession(c) ||
+    !canAuthorizeDesktop(user)
+  ) {
+    return tokenJson(403, { error: "access_denied" });
+  }
+
+  const rl = c.env.RL_ANON;
+  if (
+    rl &&
+    !(
+      await rl.limit({
+        key: HANDOFF_KEY + user.id,
+      })
+    ).success
+  ) {
+    return tokenJson(429, { error: "temporarily_unavailable" });
+  }
+
+  const now = Date.now();
+  const browserSession = await readSession(
+    c.env,
+    getCookie(c, sessionCookieName(c.env)),
+    now,
+  );
+  if (
+    !browserSession ||
+    browserSession.uid !== user.id ||
+    !canMintWebSessionProvider(c.env, browserSession.p)
+  ) {
+    return tokenJson(403, { error: "access_denied" });
+  }
+  const meta: DesktopSessionMeta = {
+    p: browserSession.p,
+    ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
+    ...(browserSession.p === "google" && browserSession.h !== undefined
+      ? { h: browserSession.h }
+      : {}),
+    ...(browserSession.g !== undefined ? { g: browserSession.g } : {}),
+    ...(browserSession.a !== undefined ? { a: browserSession.a } : {}),
+    ...(browserSession.m === 1 ? { m: 1 as const } : {}),
+    e: browserSession.e,
+    s: browserSession.sid,
+  };
+  const sessionMetaJson = JSON.stringify(meta);
+
+  const code = randomToken();
+  const codeHash = await sha256Hex(code);
+  const expiresAt = now + HANDOFF_TTL_MS;
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      "delete from desktop_auth_codes where expires_at <= ?",
+    ).bind(now),
+    c.env.DB.prepare(
+      `insert into desktop_auth_codes
+        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, session_meta, client)
+       values (?1, 'code', ?2, ?3, ?4, '', ?5, ?6, ?7, 'desktop')`,
+    ).bind(
+      codeHash,
+      user.id,
+      HANDOFF_REDIRECT_URI,
+      HANDOFF_CHALLENGE_MARKER,
+      now,
+      expiresAt,
+      sessionMetaJson,
+    ),
+  ]);
+
+  return tokenJson(200, {
+    code,
+    origin: appOrigin(c.env),
+    expiresAt: new Date(expiresAt).toISOString(),
+  });
+}
+
 export function mountDesktopAuth(app: AppType): void {
   app.post(R.desktopEnrollMachine, enrollDesktopMachine);
+  app.post(R.desktopHandoff, createDesktopHandoff);
   app.get(DESKTOP_AUTHORIZE_PATH, async (c: Context<AppEnv>) => {
     const responseType = c.req.query("response_type");
     const codeChallengeMethod = c.req.query("code_challenge_method");
@@ -577,8 +674,7 @@ export function mountDesktopAuth(app: AppType): void {
     const memory =
       client === "desktop" &&
       (c.req.query("memory") === "1" ||
-        redirect.href === "open-artifacts://auth/callback") &&
-      (await desktopMemoryEnabled(c.env, user, execCtx(c)));
+        redirect.href === "open-artifacts://auth/callback");
 
     await c.env.DB.batch([
       c.env.DB.prepare(
@@ -727,8 +823,7 @@ export function mountDesktopAuth(app: AppType): void {
         const meta: DesktopSessionMeta = {
           p: browserSession.p,
           ...(pending.client === "desktop" &&
-          pending.session_meta === MEMORY_CONSENT &&
-          (await desktopMemoryEnabled(c.env, freshUser, execCtx(c)))
+          pending.session_meta === MEMORY_CONSENT
             ? { memoryConsentAt: now }
             : {}),
           ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
@@ -794,7 +889,12 @@ export function mountDesktopAuth(app: AppType): void {
     // #4270: null when the app did not ask for a bus machine.
     const busMachineLabel = params.get(DESKTOP_BUS_MACHINE_LABEL_PARAM);
 
-    if (
+    const isHandoff = grantType === "handoff_code";
+    if (isHandoff) {
+      if (!CODE_RE.test(code)) {
+        return tokenJson(400, { error: "invalid_request" });
+      }
+    } else if (
       grantType !== "authorization_code" ||
       !CODE_RE.test(code) ||
       !VERIFIER_RE.test(codeVerifier) ||
@@ -808,25 +908,39 @@ export function mountDesktopAuth(app: AppType): void {
 
     // Atomically consume the single-use code BEFORE checking verifier/redirect
     // so any failed attempt burns the code and blocks brute-force or replay.
-    const row = await c.env.DB.prepare(
-      `delete from desktop_auth_codes
-       where token_hash = ?1 and kind = 'code' and expires_at > ?2
-       returning user_id, redirect_uri, code_challenge, state, session_meta, client`,
-    )
-      .bind(codeHash, now)
-      .first<DesktopAuthRow>();
+    const row = isHandoff
+      ? await c.env.DB.prepare(
+          `delete from desktop_auth_codes
+           where token_hash = ?1 and kind = 'code' and redirect_uri = ?2 and code_challenge = ?3 and expires_at > ?4
+           returning user_id, redirect_uri, code_challenge, state, session_meta, client`,
+        )
+          .bind(codeHash, HANDOFF_REDIRECT_URI, HANDOFF_CHALLENGE_MARKER, now)
+          .first<DesktopAuthRow>()
+      : await c.env.DB.prepare(
+          `delete from desktop_auth_codes
+           where token_hash = ?1 and kind = 'code' and expires_at > ?2
+           returning user_id, redirect_uri, code_challenge, state, session_meta, client`,
+        )
+          .bind(codeHash, now)
+          .first<DesktopAuthRow>();
 
     if (!row) {
       return tokenJson(400, { error: "invalid_grant" });
     }
 
-    const computedChallenge = await s256Challenge(codeVerifier);
-    const challengeMatches = await sameKey(
-      computedChallenge,
-      row.code_challenge,
-    );
-    if (row.redirect_uri !== redirect.href || !challengeMatches) {
-      return tokenJson(400, { error: "invalid_grant" });
+    if (!isHandoff) {
+      const computedChallenge = await s256Challenge(codeVerifier);
+      const challengeMatches = await sameKey(
+        computedChallenge,
+        row.code_challenge,
+      );
+      if (
+        !redirect ||
+        row.redirect_uri !== redirect.href ||
+        !challengeMatches
+      ) {
+        return tokenJson(400, { error: "invalid_grant" });
+      }
     }
 
     const userWithEpoch = await getUserWithEpoch(c.env, row.user_id, {
@@ -837,8 +951,16 @@ export function mountDesktopAuth(app: AppType): void {
       return tokenJson(403, { error: "access_denied" });
     }
 
-    const flags = await runtimeFlags(c.env, user, execCtx(c));
-    if (flags[DESKTOP_APP_FLAG] !== true) {
+    const flags = await runtimeFlags(c.env, user, execCtx(c), {
+      allowStale: false,
+      only: isHandoff
+        ? [DESKTOP_APP_FLAG, ONBOARDING_DESKTOP_FIRST_FLAG]
+        : [DESKTOP_APP_FLAG],
+    });
+    if (
+      flags[DESKTOP_APP_FLAG] !== true ||
+      (isHandoff && flags[ONBOARDING_DESKTOP_FIRST_FLAG] !== true)
+    ) {
       return tokenJson(404, { error: "not_found" });
     }
 
@@ -954,8 +1076,7 @@ export function mountDesktopAuth(app: AppType): void {
       client === "desktop" &&
       webSessionSetCookie &&
       sessionMeta?.memoryConsentAt &&
-      params.get("memory") === "1" &&
-      (await desktopMemoryEnabled(c.env, user, execCtx(c)))
+      params.get("memory") === "1"
         ? await desktopMemoryCode(
             c.env,
             user.id,

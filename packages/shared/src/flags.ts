@@ -21,7 +21,6 @@ import { z } from "zod";
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232).
  * `slides.live_present`: Real-time Live Presentation mode for native Slides (#5256).
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
- * `comments.reaction_cards`: inspect comment reactions on hover, focus or hold (#4994).
  * `comments.freehand_drawings`: freehand drawing comment anchors on images and PDFs (#1468). Off, drawing anchors fail closed (400 invalid_anchor) with zero DB or R2 reads.
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
@@ -36,7 +35,6 @@ import { z } from "zod";
  * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
- * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
@@ -66,9 +64,14 @@ import { z } from "zod";
  * GetStarted checklist render identically with zero changes.
  * `onboarding.context_bootstrap`: Day-One Context Bootstrap (#5643): batched
  * private memory proposals, distillation of a locally redacted scan packet and
- * the bootstrap steps in the served skill. Needs `memory.enabled` too. Off, the
+ * the bootstrap steps in the served skill. Off, the
  * `/api/v1/memory/proposals` routes 404, the staging tool is not offered and
  * the skill is unchanged (fail closed).
+ * `onboarding.desktop_first`: Desktop-first onboarding across Landing, post-signup
+ * GetStarted/MemberGetStarted hero + collapsible browser fallback, quiet returning
+ * web user nudge, Web -> Desktop single-use handoff (`POST /api/v1/desktop/handoff`),
+ * and 3-step Desktop first-run flow (#5851). Off, every surface renders unchanged
+ * and `/api/v1/desktop/handoff` 404s (fail closed).
  *
  * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
  * on the content host, chunked MCP upload, and the import skill v2 runtime
@@ -124,8 +127,6 @@ export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 /** Viewer rosters on the artifact events socket and agent presence. */
 export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
-/** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
-export const MEMORY_FLAG = "memory.enabled" as const;
 /** Internal install rollout, independent of the Memory connection. */
 export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
 /** Runtime flag key for manual editing on Slide artifacts (#4232). */
@@ -149,6 +150,9 @@ export const DOCS_IMAGES_FLAG = "docs.images" as const;
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 /** Runtime flag key for Day-One Context Bootstrap (#5643). */
 export const CONTEXT_BOOTSTRAP_FLAG = "onboarding.context_bootstrap" as const;
+/** Runtime flag key for Desktop-first onboarding across Landing, GetStarted, and Desktop first-run (#5851). */
+export const ONBOARDING_DESKTOP_FIRST_FLAG =
+  "onboarding.desktop_first" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for APNs push to the member's iPhones (#4453). */
@@ -228,7 +232,6 @@ export const RUNTIME_FLAGS = [
   SLIDES_MANUAL_EDIT_FLAG,
   SLIDES_LIVE_PRESENT_FLAG,
   "comments.permalinks",
-  "comments.reaction_cards",
   COMMENTS_FREEHAND_DRAWINGS_FLAG,
   "agents.consolidated_view",
   "auth.readonly_tokens",
@@ -240,7 +243,6 @@ export const RUNTIME_FLAGS = [
   INBOX_SLIDE_OVER_TRAY_FLAG,
   AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
-  MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
   DESKTOP_APP_FLAG,
@@ -275,6 +277,7 @@ export const RUNTIME_FLAGS = [
   AI_BYOK_FLAG,
   MCP_INSTANCE_CONFIG_FLAG,
   CONTEXT_BOOTSTRAP_FLAG,
+  ONBOARDING_DESKTOP_FIRST_FLAG,
   SEMANTIC_LIBRARY_FLAG,
   CAPTURE_EMAIL_FLAG,
   CAPTURE_URL_FLAG,
@@ -309,7 +312,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   [SLIDES_LIVE_PRESENT_FLAG]: false,
   "comments.permalinks": false,
-  "comments.reaction_cards": false,
   [COMMENTS_FREEHAND_DRAWINGS_FLAG]: false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
@@ -321,7 +323,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
-  [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
@@ -356,6 +357,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [AI_BYOK_FLAG]: false,
   [MCP_INSTANCE_CONFIG_FLAG]: false,
   [CONTEXT_BOOTSTRAP_FLAG]: false,
+  [ONBOARDING_DESKTOP_FIRST_FLAG]: false,
   [SEMANTIC_LIBRARY_FLAG]: false,
   [CAPTURE_EMAIL_FLAG]: false,
   [CAPTURE_URL_FLAG]: false,
@@ -378,7 +380,6 @@ export const RuntimeFlagsSchema = z.object({
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   [SLIDES_LIVE_PRESENT_FLAG]: z.boolean().default(false),
   "comments.permalinks": z.boolean().default(false),
-  "comments.reaction_cards": z.boolean().default(false),
   [COMMENTS_FREEHAND_DRAWINGS_FLAG]: z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
@@ -390,7 +391,6 @@ export const RuntimeFlagsSchema = z.object({
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
-  [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
@@ -425,6 +425,7 @@ export const RuntimeFlagsSchema = z.object({
   [AI_BYOK_FLAG]: z.boolean().default(false),
   [MCP_INSTANCE_CONFIG_FLAG]: z.boolean().default(false),
   [CONTEXT_BOOTSTRAP_FLAG]: z.boolean().default(false),
+  [ONBOARDING_DESKTOP_FIRST_FLAG]: z.boolean().default(false),
   [SEMANTIC_LIBRARY_FLAG]: z.boolean().default(false),
   [CAPTURE_EMAIL_FLAG]: z.boolean().default(false),
   [CAPTURE_URL_FLAG]: z.boolean().default(false),
@@ -523,7 +524,6 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [SLIDES_LIVE_PRESENT_FLAG]: { tier: "internal" },
   "comments.permalinks": { tier: "internal" },
-  "comments.reaction_cards": { tier: "internal" },
   [COMMENTS_FREEHAND_DRAWINGS_FLAG]: { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
@@ -552,13 +552,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
   [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
-  [MEMORY_FLAG]: {
-    tier: "beta",
-    title: "Shared Memory",
-    description:
-      "Give your agents a shared memory they can read and write across sessions.",
-    stage: "preview",
-  },
   [SEMANTIC_RECALL_FLAG]: { tier: "internal" },
   [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },
@@ -593,6 +586,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [AI_BYOK_FLAG]: { tier: "internal" },
   [MCP_INSTANCE_CONFIG_FLAG]: { tier: "internal" },
   [CONTEXT_BOOTSTRAP_FLAG]: { tier: "internal" },
+  [ONBOARDING_DESKTOP_FIRST_FLAG]: { tier: "internal" },
   [SEMANTIC_LIBRARY_FLAG]: { tier: "internal" },
   [CAPTURE_EMAIL_FLAG]: { tier: "internal" },
   [CAPTURE_URL_FLAG]: { tier: "internal" },
@@ -668,7 +662,7 @@ export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
 
 /**
  * Settings > Experimental's Always-on limit panel (GET/PATCH
- * R.settingsEarlyAccess, #4336; present only while `memory.enabled` is on).
+ * R.settingsEarlyAccess, #4336).
  * `defaultLimit` is the install ceiling (Quonfig, else compiled); `usageChars`
  * and `usageCount` are the caller's live per-session Always-on usage: Global plus the largest project (#4446).
  */
@@ -690,8 +684,7 @@ export const EarlyAccessViewSchema = z.object({
   autoEnroll: z.boolean(),
   features: z.array(EarlyAccessFeatureSchema),
   /**
-   * #4336: the Memory Always-on character limit panel, present only while
-   * `memory.enabled` is on for this workspace (absent: fail closed).
+   * #4336: the Memory Always-on character limit panel.
    */
   memoryAlwaysOn: MemoryAlwaysOnLimitViewSchema.optional(),
 });
@@ -709,7 +702,7 @@ export const EarlyAccessPatchSchema = z
     /**
      * #4336: the workspace's Always-on character limit, a whole number in
      * `[MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, install ceiling]` (400 otherwise);
-     * `null` resets it to the install default. 400 while `memory.enabled` is off.
+     * `null` resets it to the install default.
      */
     memoryAlwaysOnLimit: z.number().int().nullable().optional(),
   })
@@ -746,4 +739,6 @@ export const LEGACY_GA_WIRE_FLAGS = {
   "viewer.top_nav_v2": true,
   "share.panel_v2": true,
   "analytics.onboarding": true,
+  "memory.enabled": true,
+  "comments.reaction_cards": true,
 } as const;

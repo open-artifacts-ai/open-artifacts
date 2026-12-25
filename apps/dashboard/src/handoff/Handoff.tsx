@@ -301,9 +301,7 @@ function TargetTitle({ kind }: { kind: Destination }) {
 }
 function FolderTitle({ id }: { id: string }) {
   const folder = useFolder(id).data;
-  const memory = useFlag("memory.enabled");
-  const title =
-    folder && (folder.kind !== "sealed" || memory) ? folder.name : "Folder";
+  const title = folder ? folder.name : "Folder";
   return <b title={title}>{title}</b>;
 }
 function ArtifactTitle({ id }: { id: string }) {

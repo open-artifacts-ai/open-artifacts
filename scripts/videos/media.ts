@@ -1,12 +1,12 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Film } from "./storyboards.ts";
-import { captions, fps, scale, timeline, viewport } from "./timeline.ts";
+import { captions, fps, output, timeline } from "./timeline.ts";
 
 export type Theme = "light" | "dark";
-const width = viewport.width * scale;
-const height = viewport.height * scale;
+const { width, height } = output;
 
 function encode(dir: string, args: string[]) {
   execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-y", ...args], {
@@ -14,42 +14,45 @@ function encode(dir: string, args: string[]) {
   });
 }
 
-// Each numbered PNG occupies one 1/60 s slot, including intentional holds.
-// Fit phone shots without stretching them. Pad the settled frame to the cue.
-export function encodeShot(
+/** Encodes one shot. Each PNG from `images` fills exactly one 1/60 s slot. */
+export async function encodeShot(
   dir: string,
   index: number,
-  frames: number,
-  theme: Theme,
+  images: AsyncIterable<Buffer> | Iterable<Buffer>,
 ) {
-  const matte = theme === "dark" ? "151718" : "f2f1ed";
-  encode(dir, [
-    "-framerate",
-    String(fps),
-    "-i",
-    `${index}-%04d.png`,
-    "-vf",
-    `scale=-2:${height}:flags=lanczos:out_color_matrix=bt709,pad=${width}:${height}:(ow-iw)/2:0:0x${matte},setsar=1,tpad=stop_mode=clone:stop=${frames}`,
-    "-frames:v",
-    String(frames),
-    "-an",
-    "-c:v",
-    "libx264",
-    "-pix_fmt",
-    "yuv420p",
-    "-colorspace",
-    "bt709",
-    "-crf",
-    "15",
-    "-preset",
-    "veryfast",
-    "-threads",
-    "4",
-    `${index}.mp4`,
-  ]);
+  const ffmpeg = spawn(
+    "ffmpeg",
+    // biome-ignore format: one flag and its value per line
+    [
+      "-v", "error", "-y",
+      "-f", "image2pipe", "-c:v", "png", "-framerate", String(fps), "-i", "-",
+      "-vf", "scale=out_color_matrix=bt709:out_range=tv,setsar=1",
+      "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+      "-crf", "25", "-preset", "slow", "-g", String(fps * 2), "-threads", "3",
+      `${index}.mp4`,
+    ],
+    { cwd: dir, stdio: ["pipe", "ignore", "pipe"] },
+  );
+  let problem = "";
+  ffmpeg.stderr.on("data", (chunk) => {
+    problem += chunk;
+  });
+  // A failed encoder closes its input. Report its own message, not EPIPE.
+  ffmpeg.stdin.on("error", () => undefined);
+  const closed = once(ffmpeg, "close");
+  for await (const image of images) {
+    if (ffmpeg.exitCode !== null) break;
+    if (!ffmpeg.stdin.write(image))
+      await Promise.race([once(ffmpeg.stdin, "drain"), closed]);
+  }
+  ffmpeg.stdin.end();
+  const [code] = await closed;
+  if (code !== 0) throw new Error(`Shot ${index} did not encode: ${problem}`);
 }
 
-export function assemble(dir: string, film: Film) {
+/** Joins the shots, checks the result and copies the finished cut to `out`. */
+export function assemble(dir: string, film: Film, out: string) {
   const shots = timeline(film);
   const list = shots.map((_, i) => `file '${i}.mp4'\n`).join("");
   writeFileSync(join(dir, "cuts.txt"), list);
@@ -119,4 +122,12 @@ export function assemble(dir: string, film: Film) {
     join(dir, "timeline.json"),
     JSON.stringify({ stream, shots }, null, 2),
   );
+  mkdirSync(out, { recursive: true });
+  for (const name of [
+    "video.mp4",
+    "captions.en.vtt",
+    "poster.png",
+    "timeline.json",
+  ])
+    copyFileSync(join(dir, name), join(out, name));
 }

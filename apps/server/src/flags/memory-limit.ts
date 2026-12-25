@@ -3,7 +3,6 @@ import {
   effectiveAlwaysOnLimit,
   MEMORY_ALWAYS_ON_LIMIT_CONFIG,
   MEMORY_ALWAYS_ON_LIMIT_SETTING,
-  MEMORY_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
 import { retryingD1 } from "../db/retry.js";
@@ -14,7 +13,6 @@ import {
   type FlagUser,
   type RuntimeFlagOptions,
   runtimeConfigInt,
-  runtimeFlags,
 } from "./index.js";
 
 /**
@@ -26,10 +24,8 @@ import {
  *    malformed). Clamped into `[MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, hardMax]`.
  * 2. The workspace override: one D1 `settings` row
  *    (`memory_always_on_limit`), set by an Owner/Admin in Settings >
- *    Experimental. It applies only while `memory.enabled`
- *    is on (fail closed to the ceiling otherwise),
- *    and is clamped into `[min, ceiling]` when read, so a lowered Quonfig
- *    ceiling always wins.
+ *    Experimental. It is clamped into `[min, ceiling]` when read, so a
+ *    lowered Quonfig ceiling always wins.
  *
  * The effective limit gates adding Always-on rules (save_memory, proposal
  * cards, confirmation) and is what the folder meter shows. Lowering it below
@@ -135,17 +131,13 @@ export type ResolvedAlwaysOnLimit = {
   ceiling: number;
   /** The stored workspace override, whether or not it applies now. */
   override: number | null;
-  /** Whether the override is in force (Memory on, one stored). */
+  /** Whether the override is in force (one stored). */
   applied: boolean;
 };
 
-/** Whether the workspace layer may apply under these flags. */
-export const overrideAllowed = (flags: RuntimeFlags): boolean =>
-  flags[MEMORY_FLAG] === true;
-
 /**
- * Both layers for this request. Pass `flags` when the caller already
- * evaluated them. Never throws: every failure falls back to the ceiling.
+ * Both layers for this request. Never throws: every failure falls back to the
+ * ceiling.
  */
 export async function resolveMemoryAlwaysOnLimit(
   env: Env,
@@ -153,12 +145,11 @@ export async function resolveMemoryAlwaysOnLimit(
   ctx?: Pick<ExecutionContext, "waitUntil">,
   opts: RuntimeFlagOptions & { flags?: RuntimeFlags; fresh?: boolean } = {},
 ): Promise<ResolvedAlwaysOnLimit> {
-  const [ceiling, flags, override] = await Promise.all([
+  const [ceiling, override] = await Promise.all([
     memoryAlwaysOnCeiling(env, user, ctx, opts),
-    opts.flags ?? runtimeFlags(env, user, ctx, opts),
     readAlwaysOnOverride(env, { now: opts.now, fresh: opts.fresh }),
   ]);
-  const applied = override !== null && overrideAllowed(flags);
+  const applied = override !== null;
   return {
     limit: effectiveAlwaysOnLimit(ceiling, applied ? override : null),
     ceiling,

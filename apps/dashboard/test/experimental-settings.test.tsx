@@ -156,7 +156,7 @@ describe("Settings > Experimental: tab and route gate", () => {
 
 describe("Settings > Experimental: the page", () => {
   it("draws the default state: intro, count, auto-enroll card and Beta/Preview rows", async () => {
-    serve({ prefs: { enabled: ["memory.enabled"] } });
+    serve({ prefs: { enabled: ["artifacts.streams"] } });
     mount("/settings/experimental");
     await loaded();
     expect(document.title).toMatch(/Experimental/);
@@ -178,17 +178,17 @@ describe("Settings > Experimental: the page", () => {
     );
     expect(screen.queryByText(/Auto-enroll is on\./)).toBeNull();
 
-    const memory = await sw("Shared Memory");
-    expect(memory).toHaveAttribute("aria-checked", "true");
-    expect(memory).toHaveAccessibleDescription(/shared memory/);
+    const streams = await sw("Live streams");
+    expect(streams).toHaveAttribute("aria-checked", "true");
+    expect(streams).toHaveAccessibleDescription(/live telemetry/);
     expect(
       within(row("artifacts.slug_urls")).getByText("Beta"),
     ).toBeInTheDocument();
     expect(
       within(row("design.enabled")).getByText("Preview"),
     ).toBeInTheDocument();
-    const fb = within(row("memory.enabled")).getByRole("link", {
-      name: "Send feedback on Shared Memory",
+    const fb = within(row("artifacts.streams")).getByRole("link", {
+      name: "Send feedback on Live streams",
     });
     expect(fb.getAttribute("href")).toMatch(/^mailto:.*subject=Feedback/);
   });
@@ -198,30 +198,32 @@ describe("Settings > Experimental: the page", () => {
     const sent = patches();
     const release = holdPatch();
     mount("/settings/experimental");
-    const memory = await sw("Shared Memory");
-    expect(memory).toHaveAttribute("aria-checked", "false");
+    const streams = await sw("Live streams");
+    expect(streams).toHaveAttribute("aria-checked", "false");
     const gets = calls("GET");
-    fireEvent.click(memory);
+    fireEvent.click(streams);
     // Optimistic: on, and saving, while the server holds the answer.
-    await waitFor(() => expect(memory).toHaveAttribute("aria-checked", "true"));
+    await waitFor(() =>
+      expect(streams).toHaveAttribute("aria-checked", "true"),
+    );
     expect(
-      within(row("memory.enabled")).getByText("Saving..."),
+      within(row("artifacts.streams")).getByText("Saving..."),
     ).toBeInTheDocument();
-    expect(memory).toBeDisabled();
+    expect(streams).toBeDisabled();
     expect(gets.some((c) => c.path === R.me)).toBe(false);
     release();
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toEqual([
-        { flags: { "memory.enabled": true } },
+        { flags: { "artifacts.streams": true } },
       ]),
     );
     await waitFor(() => expect(gets.some((c) => c.path === R.me)).toBe(true));
     await waitFor(() =>
-      expect(lastClient.getQueryData<Me>(qk.me)?.flags["memory.enabled"]).toBe(
-        true,
-      ),
+      expect(
+        lastClient.getQueryData<Me>(qk.me)?.flags["artifacts.streams"],
+      ).toBe(true),
     );
-    await waitFor(() => expect(memory).toBeEnabled());
+    await waitFor(() => expect(streams).toBeEnabled());
     expect(screen.queryByText("Saving...")).toBeNull();
   });
 
@@ -239,9 +241,9 @@ describe("Settings > Experimental: the page", () => {
     );
     await waitFor(() => expect(auto).toBeEnabled());
     // Inherited rows say so; the stored opt-out stays off with its pill.
-    expect(await sw("Shared Memory")).toHaveAttribute("aria-checked", "true");
+    expect(await sw("Live streams")).toHaveAttribute("aria-checked", "true");
     expect(
-      within(row("memory.enabled")).getByText("Included via Auto-enroll"),
+      within(row("artifacts.streams")).getByText("Included via Auto-enroll"),
     ).toBeInTheDocument();
     expect(await sw("E-signatures")).toHaveAttribute("aria-checked", "false");
     expect(
@@ -249,19 +251,19 @@ describe("Settings > Experimental: the page", () => {
     ).toBeInTheDocument();
 
     // Opting one more out.
-    fireEvent.click(await sw("Shared Memory"));
+    fireEvent.click(await sw("Live streams"));
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toContainEqual({
-        flags: { "memory.enabled": false },
+        flags: { "artifacts.streams": false },
       }),
     );
     await waitFor(() =>
       expect(
-        within(row("memory.enabled")).getByText("Excluded from Auto-enroll"),
+        within(row("artifacts.streams")).getByText("Excluded from Auto-enroll"),
       ).toBeInTheDocument(),
     );
     expect(
-      within(row("memory.enabled")).queryByText("Included via Auto-enroll"),
+      within(row("artifacts.streams")).queryByText("Included via Auto-enroll"),
     ).toBeNull();
   });
 
@@ -380,18 +382,20 @@ describe("Settings > Experimental: the page", () => {
   });
 
   it("turning a feature off shows that existing items stay safe; turning it back on clears the note", async () => {
-    serve({ prefs: { enabled: ["memory.enabled"] } });
+    serve({ prefs: { enabled: ["artifacts.esigning"] } });
     mount("/settings/experimental");
-    const memory = await sw("Shared Memory");
-    fireEvent.click(memory);
-    const note = await within(row("memory.enabled")).findByRole("status");
+    const signing = await sw("E-signatures");
+    fireEvent.click(signing);
+    const note = await within(row("artifacts.esigning")).findByRole("status");
     expect(note.textContent).toContain(
-      "Turned off for your workspace. Existing saved memories stay safe and readable.",
+      "Turned off for your workspace. Existing signed documents stay safe and readable.",
     );
-    await waitFor(() => expect(memory).toBeEnabled());
-    fireEvent.click(memory);
+    await waitFor(() => expect(signing).toBeEnabled());
+    fireEvent.click(signing);
     await waitFor(() =>
-      expect(within(row("memory.enabled")).queryByRole("status")).toBeNull(),
+      expect(
+        within(row("artifacts.esigning")).queryByRole("status"),
+      ).toBeNull(),
     );
   });
 
@@ -442,8 +446,8 @@ describe("Settings > Experimental: the page", () => {
       autoEnroll: false,
       features: [
         feature({
-          key: "memory.enabled",
-          title: "Shared Memory",
+          key: "artifacts.streams",
+          title: "Live streams",
           enabled: true,
           lockedBy: "operator",
         }),
@@ -456,12 +460,12 @@ describe("Settings > Experimental: the page", () => {
       ],
     });
     mount("/settings/experimental");
-    const memory = await sw("Shared Memory");
-    expect(memory).toBeDisabled();
+    const streams = await sw("Live streams");
+    expect(streams).toBeDisabled();
     expect(
-      within(row("memory.enabled")).getByText("Managed by server"),
+      within(row("artifacts.streams")).getByText("Managed by server"),
     ).toBeInTheDocument();
-    expect(row("memory.enabled").textContent).toContain(
+    expect(row("artifacts.streams").textContent).toContain(
       "Enabled by your server configuration (FLAG_OVERRIDES). Contact your operator to change.",
     );
     expect(await sw("Design canvas")).toBeDisabled();
@@ -550,25 +554,27 @@ describe("Settings > Experimental: the page", () => {
       ),
     );
     mount("/settings/experimental");
-    const memory = await sw("Shared Memory");
-    fireEvent.click(memory);
+    const streams = await sw("Live streams");
+    fireEvent.click(streams);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Couldn't save experimental setting");
     expect(alert.textContent).toContain(
-      "Couldn't save your change for Shared Memory. Your previous setting was kept.",
+      "Couldn't save your change for Live streams. Your previous setting was kept.",
     );
     await waitFor(() =>
-      expect(memory).toHaveAttribute("aria-checked", "false"),
+      expect(streams).toHaveAttribute("aria-checked", "false"),
     );
-    expect(memory).toBeEnabled();
+    expect(streams).toBeEnabled();
 
     fail = false;
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await waitFor(() => expect(memory).toHaveAttribute("aria-checked", "true"));
+    await waitFor(() =>
+      expect(streams).toHaveAttribute("aria-checked", "true"),
+    );
     expect(sent.map((c) => c.body)).toEqual([
-      { flags: { "memory.enabled": true } },
-      { flags: { "memory.enabled": true } },
+      { flags: { "artifacts.streams": true } },
+      { flags: { "artifacts.streams": true } },
     ]);
   });
 });

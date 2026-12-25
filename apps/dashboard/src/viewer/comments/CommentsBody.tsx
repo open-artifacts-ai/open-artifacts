@@ -2246,9 +2246,7 @@ function CommentRowContent({
     !isSending(c.id);
   const [overlap, setOverlap] = useState(false);
   const checkOverlap = Boolean(
-    c.people?.length ||
-      c.mentions?.length ||
-      (api.reactionCards && c.reactions?.length),
+    c.people?.length || c.mentions?.length || c.reactions?.length,
   );
   // An inline refusal occupies the floating bar's spot at the bottom of
   // the row. Keep the whole message readable, including “Try again”.
@@ -2517,7 +2515,6 @@ function CommentRowContent({
         <ReactionPills
           reactions={c.reactions}
           canReact={canReact}
-          cards={api.reactionCards}
           viewerId={api.viewerId}
           onToggle={react}
         />
@@ -2657,9 +2654,7 @@ function ThreadCard({
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
   const reaction = useToggleReaction(api.artifactId, api.guest);
-  const reactionError = useReactionError(
-    api.reactionCards ? reaction.failed : undefined,
-  );
+  const reactionError = useReactionError(reaction.failed);
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
   // and the scroll, so the card does not jump to its top and steal the focus.

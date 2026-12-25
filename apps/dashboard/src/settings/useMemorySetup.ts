@@ -1,15 +1,15 @@
 import { isMemoryResource } from "@oa/shared";
 import { useSyncExternalStore } from "react";
 import { useOAuthClients } from "../api/queries";
-import { useFlag, useMePassiveQuery } from "../api/useFlag";
+import { useKnownViewer, useMePassiveQuery } from "../api/useFlag";
 import { canConnectAgents } from "./AgentSetupCard";
 
 /** Match the Memory dialog's eligibility, including installs without an MCP URL.
  * A failed /me refresh must not offer setup using a cached permission. */
 export function useMemorySetup() {
-  const enabled = useFlag("memory.enabled");
+  const known = useKnownViewer();
   const me = useMePassiveQuery();
-  return enabled &&
+  return known &&
     me.isSuccess &&
     me.data.instance.mcpUrl &&
     canConnectAgents(me.data)

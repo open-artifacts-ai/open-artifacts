@@ -650,7 +650,7 @@ for (const existing of [false, true]) {
       !process.env.CI &&
       (await portBusy(port))
         ? undefined
-        : await startRealServer(port, { memory: existing });
+        : await startRealServer(port);
     try {
       const legA = await openBrowserLeg(other);
       const a = await launchDesktop(other, { connectors: true });
@@ -665,29 +665,6 @@ for (const existing of [false, true]) {
         await expect.poll(() => existsSync(path)).toBe(true);
         primary = readFileSync(path, "utf8");
         expect(JSON.parse(primary).hub).toBe(other.origin);
-        if (stop && !existing) {
-          // A workspace with Memory disabled needs no OAuth or extra helper.
-          const home = await a.app.evaluate(({ app }) => app.getPath("home"));
-          const file = config(home, "cursor");
-          put(file, "{}");
-          const opened = (await a.externalUrls()).length;
-          const { connect, disconnect } = controls(a);
-          expect(await connect("cursor")).toMatchObject({
-            ok: true,
-            status: "connected",
-            memoryFailed: false,
-          });
-          expect(Object.keys(json(file).mcpServers)).toEqual([
-            "open-artifacts",
-          ]);
-          expect(
-            readdirSync(dirname(path)).some((f) =>
-              f.startsWith("desktop-memory-"),
-            ),
-          ).toBe(false);
-          expect(await a.externalUrls()).toHaveLength(opened);
-          expect(await disconnect("cursor")).toMatchObject({ ok: true });
-        }
       } finally {
         await a.close();
         await legA.dispose();

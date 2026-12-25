@@ -499,13 +499,13 @@ it("agents: a locked admin's copy buttons are disabled; the text stays readable"
   ).toBeDisabled();
   expect(screen.getByRole("textbox", { name: "Setup prompt" })).toBeVisible();
   expect(screen.getByRole("button", { name: "Copy URL" })).toBeDisabled();
-  expect(screen.getByRole("textbox", { name: "MCP server URL" })).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Main MCP URL" })).toBeVisible();
   const snippet = screen.getByRole("button", {
-    name: /^Copy (command|config)$/,
+    name: "Copy setup",
   });
   expect(snippet).toBeDisabled();
   expect(
-    snippet.parentElement?.querySelector("code")?.textContent,
+    document.querySelector('[role="tabpanel"] pre')?.textContent,
   ).toBeTruthy();
 });
 

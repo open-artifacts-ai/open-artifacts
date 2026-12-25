@@ -3,13 +3,14 @@ import type { DirectoryMode, SyncStatus } from "@oa/shared";
 import { withoutCred } from "../auth/cred.js";
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
+import { createLazyModuleLoader } from "../lazy-do.js";
 import type { AuditActor } from "../services/audit.js";
 import * as otpWaitImpl from "../test-hooks/otp-wait.js";
-import {
-  type KickReason,
-  type MintFault,
+import type {
+  KickReason,
+  MintFault,
   SyncEngine,
-  type SyncJob,
+  SyncJob,
   TokenBox,
 } from "./sync.js";
 
@@ -32,14 +33,31 @@ const otpWait =
   __OA_TEST_HOOKS_ALLOWED__ === true &&
   otpWaitImpl;
 
+const loadSyncEngine = createLazyModuleLoader(() => import("./sync.js"));
+
 export class DirectorySync extends DurableObject<Env> {
-  private engine: SyncEngine;
-  private box = new TokenBox();
+  private engine: SyncEngine | undefined;
+  private box: TokenBox = { tok: null, fault: null };
 
   constructor(ctx: DurableObjectState, env: Env) {
     // D1 reads retry on a storage failure (db/retry.ts), one wrapper per env.
     super(ctx, withRetries(env));
-    this.engine = new SyncEngine(this.env, ctx.storage, ctx, this.box);
+    void ctx.blockConcurrencyWhile(async () => {
+      await this.getEngine();
+    });
+  }
+
+  private async getEngine(): Promise<SyncEngine> {
+    if (!this.engine) {
+      const { SyncEngine: Engine } = await loadSyncEngine();
+      this.engine ??= new Engine(
+        this.env,
+        this.ctx.storage,
+        this.ctx,
+        this.box,
+      );
+    }
+    return this.engine;
   }
 
   // `mode` on every call: the caller's directory mode (services/directory.ts
@@ -50,16 +68,20 @@ export class DirectorySync extends DurableObject<Env> {
     mode?: DirectoryMode,
     paused?: boolean,
   ): Promise<SyncStatus> {
-    return withoutCred(() => this.engine.kick(reason, undefined, mode, paused));
+    return withoutCred(async () =>
+      (await this.getEngine()).kick(reason, undefined, mode, paused),
+    );
   }
 
   status(): Promise<SyncStatus> {
-    return withoutCred(() => this.engine.status());
+    return withoutCred(async () => (await this.getEngine()).status());
   }
 
   /** A run is due and no token is in hand (services/directory.ts feedSync). */
   wantsToken(mode?: DirectoryMode, paused?: boolean): Promise<boolean> {
-    return withoutCred(() => this.engine.wantsToken(undefined, mode, paused));
+    return withoutCred(async () =>
+      (await this.getEngine()).wantsToken(undefined, mode, paused),
+    );
   }
 
   /** The caller's freshly minted token (never its capability), or why it failed. */
@@ -69,8 +91,8 @@ export class DirectorySync extends DurableObject<Env> {
     mode?: DirectoryMode,
     paused?: boolean,
   ): Promise<void> {
-    return withoutCred(() =>
-      this.engine.handToken(forKey, h, undefined, mode, paused),
+    return withoutCred(async () =>
+      (await this.getEngine()).handToken(forKey, h, undefined, mode, paused),
     );
   }
 
@@ -81,8 +103,14 @@ export class DirectorySync extends DurableObject<Env> {
     mode?: DirectoryMode,
     paused?: boolean,
   ): Promise<SyncStatus | null> {
-    return withoutCred(() =>
-      this.engine.confirmHeld(groupId, by, undefined, mode, paused),
+    return withoutCred(async () =>
+      (await this.getEngine()).confirmHeld(
+        groupId,
+        by,
+        undefined,
+        mode,
+        paused,
+      ),
     );
   }
 
@@ -92,11 +120,15 @@ export class DirectorySync extends DurableObject<Env> {
     by: AuditActor,
     reason: string | null,
   ): Promise<SyncStatus | null> {
-    return withoutCred(() => this.engine.snoozeHeld(groupId, by, reason));
+    return withoutCred(async () =>
+      (await this.getEngine()).snoozeHeld(groupId, by, reason),
+    );
   }
 
   unsnoozeHeld(groupId: string, by: AuditActor): Promise<SyncStatus> {
-    return withoutCred(() => this.engine.unsnoozeHeld(groupId, by));
+    return withoutCred(async () =>
+      (await this.getEngine()).unsnoozeHeld(groupId, by),
+    );
   }
 
   /**
@@ -123,22 +155,24 @@ export class DirectorySync extends DurableObject<Env> {
     email: string,
     on: boolean,
   ): Promise<boolean | null> {
-    return withoutCred(() => this.engine.testHold(groupId, email, on));
+    return withoutCred(async () =>
+      (await this.getEngine()).testHold(groupId, email, on),
+    );
   }
 
   stop(): Promise<void> {
-    return withoutCred(() => this.engine.stop());
+    return withoutCred(async () => (await this.getEngine()).stop());
   }
 
   reset(): Promise<void> {
-    return withoutCred(() => this.engine.reset());
+    return withoutCred(async () => (await this.getEngine()).reset());
   }
 
   enqueue(job: SyncJob): Promise<void> {
-    return withoutCred(() => this.engine.enqueue(job));
+    return withoutCred(async () => (await this.getEngine()).enqueue(job));
   }
 
   async alarm(): Promise<void> {
-    await withoutCred(() => this.engine.alarm());
+    await withoutCred(async () => (await this.getEngine()).alarm());
   }
 }

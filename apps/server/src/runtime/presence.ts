@@ -1,18 +1,22 @@
 import { DurableObject } from "cloudflare:workers";
-import { LIMITS, STREAM_NAME_RE } from "@oa/shared";
+import { LIMITS } from "@oa/shared/limits";
+import { STREAM_NAME_RE } from "@oa/shared/stream-constants";
 import { type Env, objectName } from "../env.js";
+import { createLazyModuleLoader } from "../lazy-do.js";
 import { logError } from "../log.js";
-import {
-  type BusCloseKind,
-  busCloseKind,
-  closeUserBus,
-} from "../services/bus.js";
+import type { BusCloseKind } from "../services/bus.js";
 import {
   DRAIN_RETRY_MS,
-  drainRevokeOutbox,
   PENDING_MAX_AGE_MS,
   REVOKE_DRAINER,
-} from "./revoke-outbox.js";
+} from "./revoke-outbox-constants.js";
+
+const loadBusService = createLazyModuleLoader(
+  () => import("../services/bus.js"),
+);
+const loadRevokeOutbox = createLazyModuleLoader(
+  () => import("./revoke-outbox.js"),
+);
 
 /** A socket lives at most this long (the ArtifactRuntime TTL, 4408 after it). */
 const SOCKET_TTL_MS = LIMITS.signedUrlTtlSec * 1000;
@@ -189,7 +193,9 @@ export class UserPresence extends DurableObject<Env> {
       const hub = bus.get(bus.idFromName(artifactId)) as unknown as {
         closeAll(reason: string, kind: BusCloseKind): Promise<number>;
       };
-      return hub.closeAll(reason, busCloseKind(reason));
+      return loadBusService().then(({ busCloseKind }) =>
+        hub.closeAll(reason, busCloseKind(reason)),
+      );
     }
     if (artifactId.startsWith(DOC_PRESENCE_PREFIX)) {
       // #1100: a doc room (docs/room.ts), keyed "doc:{artifact id}".
@@ -238,8 +244,13 @@ export class UserPresence extends DurableObject<Env> {
   }
 
   /** Drains one budget of the revoke outbox; overridable in tests. */
-  drainer: (env: Env, now: number) => Promise<{ remaining: boolean }> =
-    drainRevokeOutbox;
+  drainer: (env: Env, now: number) => Promise<{ remaining: boolean }> = async (
+    env,
+    now,
+  ) => {
+    const { drainRevokeOutbox } = await loadRevokeOutbox();
+    return await drainRevokeOutbox(env, now);
+  };
 
   /** Sets the alarm to `due` unless an earlier one is already set. */
   private async armAtMost(due: number): Promise<void> {
@@ -430,7 +441,10 @@ export class UserPresence extends DurableObject<Env> {
 
   /** Closes the member's bus sockets (services/bus.ts); overridable in tests. */
   busCloser: (env: Env, userId: string, reason: string) => Promise<number> =
-    closeUserBus;
+    async (env, userId, reason) => {
+      const { closeUserBus } = await loadBusService();
+      return await closeUserBus(env, userId, reason);
+    };
 
   /**
    * Install index only: records that `artifactId`'s DO accepted a socket

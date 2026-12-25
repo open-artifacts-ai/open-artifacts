@@ -141,26 +141,17 @@ describe("mock: Settings > Experimental's Always-on limit", () => {
   const get = async () => (await fetch(url, { headers: H })).json();
   const patch = (body: unknown) =>
     fetch(url, { method: "PATCH", headers: H, body: JSON.stringify(body) });
-  const flags = { "memory.enabled": true };
-
-  it("serves the panel while memory is on, and not while it is off", async () => {
-    server.use(...createHandlers({ flags }));
+  it("serves the always-on memory limit panel", async () => {
+    server.use(...createHandlers({}));
     expect((await get()).memoryAlwaysOn).toMatchObject({
       limit: DEFAULT,
       override: null,
       usageChars: 771,
     });
-    server.resetHandlers();
-    server.use(
-      ...createHandlers({
-        flags: { "memory.enabled": false },
-      }),
-    );
-    expect((await get()).memoryAlwaysOn).toBeUndefined();
   });
 
   it("PATCH sets, validates and resets the limit; failPatch answers 500", async () => {
-    server.use(...createHandlers({ flags }));
+    server.use(...createHandlers({}));
     const set = await (await patch({ memoryAlwaysOnLimit: 10_000 })).json();
     expect(set.memoryAlwaysOn).toMatchObject({
       limit: 10_000,
@@ -174,9 +165,7 @@ describe("mock: Settings > Experimental's Always-on limit", () => {
       override: null,
     });
     server.resetHandlers();
-    server.use(
-      ...createHandlers({ flags, memoryAlwaysOn: { failPatch: true } }),
-    );
+    server.use(...createHandlers({ memoryAlwaysOn: { failPatch: true } }));
     expect((await patch({ memoryAlwaysOnLimit: 50_000 })).status).toBe(500);
   });
 });

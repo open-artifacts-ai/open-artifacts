@@ -11,7 +11,7 @@ use rune::{
 };
 use rune_notify::{Identity, Notification};
 
-use crate::bus_bridge::{default_daemon_socket_path, probe_local_bus_daemon};
+use crate::bus_bridge::probe_bus_home;
 use crate::state::{APP_ID, AppState, DesktopScreen, QuitPromptKind, SettingsSection};
 
 fn with_shortcut(item: MenuItem<AppState>, accel: &str) -> MenuItem<AppState> {
@@ -191,7 +191,8 @@ pub fn post_test_notification(s: &mut AppState) {
     });
 }
 
-/// Spawns an off-UI-thread probe against the local `oa-bus` daemon socket.
+/// Spawns an off-UI-thread probe against the local `oa-bus` daemon (Unix socket or
+/// HMAC-authenticated Windows named pipe loaded from `bus_home/pipe-secret`).
 pub fn spawn_bus_probe(s: &mut AppState) {
     let Some(handle) = s.app_handle.clone() else {
         return;
@@ -199,11 +200,103 @@ pub fn spawn_bus_probe(s: &mut AppState) {
     let Some(bus_home) = s.bus_home.clone() else {
         return;
     };
-    let socket = default_daemon_socket_path(&bus_home);
     let _ = rune::task::spawn("oa-bus-probe", move || {
-        let status = probe_local_bus_daemon(&socket, Duration::from_millis(1200));
+        let status = probe_bus_home(&bus_home, Duration::from_millis(1200));
         handle.update(move |s: &mut AppState, _| {
             s.apply_bus_probe(status);
+        });
+    });
+}
+
+/// Launches a single-use loopback browser sign-in flow off the UI thread.
+pub fn start_loopback_browser_signin(s: &mut AppState, tx: &mut Tx) -> bool {
+    let raw = s.signin_input.text.trim().to_owned();
+    let candidate = if !raw.contains('.') && !raw.contains("://") && !raw.is_empty() {
+        format!("https://{raw}.open-artifacts.app")
+    } else {
+        raw
+    };
+    let origin = match crate::origins::validate_canonical_instance_origin(
+        &candidate,
+        crate::origins::ValidateCanonicalOriginOptions {
+            allow_dev_http: s.allow_dev_http,
+            allow_bare_host: true,
+        },
+    ) {
+        Ok(o) => o,
+        Err(err) => {
+            s.signin_error = Some(err.0);
+            return false;
+        }
+    };
+
+    let Some(handle) = s.app_handle.clone() else {
+        return s.submit_signin_workspace();
+    };
+
+    let consumed = Arc::new(Mutex::new(s.consumed_auth_states.clone()));
+    let server = match crate::auth::LoopbackOAuthServer::start(
+        &origin,
+        s.allow_dev_http,
+        crate::auth::DEFAULT_AUTH_TTL_MS,
+        consumed,
+    ) {
+        Ok(srv) => srv,
+        Err(err) => {
+            s.signin_error = Some(err.user_message().into());
+            return false;
+        }
+    };
+
+    if let Some(prev_cancel) = s.pending_auth_cancel.take() {
+        prev_cancel.cancel();
+    }
+
+    let authorize_url = server.authorize_url().to_owned();
+    let cancel_handle = server.cancel_handle();
+    s.signin_error = None;
+    s.signin_waiting_origin = Some(origin.clone());
+    s.pending_auth_cancel = Some(cancel_handle);
+    s.pending_auth = Some(crate::auth::PendingAuthSession {
+        handoff: server.handoff.clone(),
+        target_instance_id: s
+            .registry
+            .get_by_origin(
+                &origin,
+                crate::origins::NormalizeOriginOptions {
+                    allow_dev_http: s.allow_dev_http,
+                },
+            )
+            .map(|inst| inst.instance_id.clone()),
+        allow_dev_http: s.allow_dev_http,
+    });
+    s.status_line = format!("Opened browser sign-in for {origin}");
+    let _ = tx.open_url_redacted(&authorize_url);
+
+    let handoff_state = server.handoff.state.clone();
+    let _ = rune::task::spawn("oa-oauth-loopback-wait", move || {
+        let outcome =
+            server.wait_for_callback(Duration::from_millis(crate::auth::DEFAULT_AUTH_TTL_MS));
+        handle.update(move |state: &mut AppState, _| {
+            state.apply_loopback_auth_outcome(&handoff_state, outcome);
+        });
+    });
+    true
+}
+
+/// Checks for staged desktop updates off the UI thread via `rune-update` (`ElectronYamlFeed`).
+pub fn spawn_update_check(s: &mut AppState) {
+    let Some(handle) = s.app_handle.clone() else {
+        return;
+    };
+    s.update_state = crate::state::UpdateBannerState::Checking;
+    let _ = rune::task::spawn("oa-update-check", move || {
+        let mut controller =
+            crate::updater::DesktopUpdateController::production(env!("CARGO_PKG_VERSION"));
+        let _ = controller.check_and_stage_default(None);
+        let next_banner = controller.banner_state();
+        handle.update(move |state: &mut AppState, _| {
+            state.update_state = next_banner;
         });
     });
 }

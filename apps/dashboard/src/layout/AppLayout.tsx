@@ -58,7 +58,7 @@ import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
 import { useDesktopDownloadClick } from "../api/onboardingEvents";
 import { qk } from "../api/queries";
-import { useFlag } from "../api/useFlag";
+import { useFlag, useKnownViewer } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
 import { canPublishTo, useHosted } from "../auth/permissions";
 import { useRedirect } from "../auth/redirect";
@@ -892,13 +892,13 @@ function Sidebar({
   const sync = syncDot(me);
   const { bridge: desktop, sync: localSync } = useDesktopWorkspace();
   const { isMobile, setOpenMobile } = useSidebar();
-  const memoryEnabled = useFlag("memory.enabled");
-  const memoryPending = useMemoryPendingCount(memoryEnabled);
+  const knownViewer = useKnownViewer();
+  const memoryPending = useMemoryPendingCount(knownViewer && !guest);
   const { activeFolderId, activeFolder, ancestorIds } =
     useActiveFolderPath(path);
   // #4478: inside a project memory folder the project nests under Memory (DoR gpKtJnQuMzsioG8k, State 4).
   const memoryProject =
-    memoryEnabled &&
+    knownViewer &&
     activeFolder?.kind === "sealed" &&
     activeFolder.parentId !== null
       ? activeFolder
@@ -1001,7 +1001,7 @@ function Sidebar({
                         label="Agents"
                       />
                     )}
-                    {memoryEnabled && (
+                    {knownViewer && (
                       <Link
                         to="/memory"
                         active={on("/memory")}

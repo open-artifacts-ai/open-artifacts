@@ -117,7 +117,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "slides.manual_edit": false,
       "slides.live_present": false,
       "comments.permalinks": false,
-      "comments.reaction_cards": false,
       "comments.freehand_drawings": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
@@ -128,7 +127,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.esigning": false,
       "inbox.slide_over_tray": false,
       "artifacts.viewer_presence": false,
-      "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
       "desktop.app": false,
@@ -164,6 +162,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
+      "onboarding.desktop_first": false,
       "search.semantic_library": false,
       "capture.email": false,
       "capture.url": false,
@@ -690,7 +689,7 @@ describe("GET /api/v1/me flags payload", () => {
       E({
         ENVIRONMENT: "dev",
         FLAG_OVERRIDES:
-          "agents.consolidated_view, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false, docs.suggesting_and_ask_bar=false, library.header_v2=false, inbox.search_v2=false, folders.enabled=false, asks.undo_send=false, settings.theme_picker=false, labs.early_access=false, artifacts.attachments=false, slides.enabled=false, artifacts.inline_edit=false",
+          "agents.consolidated_view, artifacts.pdf_export=false, library.dnd_context_menu=false, comments.ask_cards_v2=false, asks.phase2=false, docs.suggesting_and_ask_bar=false, library.header_v2=false, inbox.search_v2=false, folders.enabled=false, asks.undo_send=false, settings.theme_picker=false, labs.early_access=false, artifacts.attachments=false, slides.enabled=false, artifacts.inline_edit=false, comments.reaction_cards=false",
       }),
     );
     expect(r.status).toBe(200);
@@ -711,6 +710,7 @@ describe("GET /api/v1/me flags payload", () => {
     expect(raw.flags["artifacts.attachments"]).toBe(true);
     expect(raw.flags["slides.enabled"]).toBe(true);
     expect(raw.flags["artifacts.inline_edit"]).toBe(true);
+    expect(raw.flags["comments.reaction_cards"]).toBe(true);
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
@@ -719,7 +719,6 @@ describe("GET /api/v1/me flags payload", () => {
       "slides.manual_edit": false,
       "slides.live_present": false,
       "comments.permalinks": false,
-      "comments.reaction_cards": false,
       "comments.freehand_drawings": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
@@ -730,7 +729,6 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.esigning": false,
       "inbox.slide_over_tray": false,
       "artifacts.viewer_presence": false,
-      "memory.enabled": false,
       "memory.semantic_recall": false,
       "analytics.mcp_tracking": false,
       "desktop.app": false,
@@ -766,6 +764,7 @@ describe("GET /api/v1/me flags payload", () => {
       "ai.byok": false,
       "mcp.instance_config": false,
       "onboarding.context_bootstrap": false,
+      "onboarding.desktop_first": false,
       "search.semantic_library": false,
       "capture.email": false,
       "capture.url": false,

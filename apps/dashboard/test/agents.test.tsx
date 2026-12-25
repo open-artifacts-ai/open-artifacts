@@ -92,7 +92,7 @@ describe("Agents settings", () => {
     });
     mount("/settings/connections");
     const copy = await screen.findByRole("button", {
-      name: /copy command|copy config/i,
+      name: "Copy setup",
     });
     expect(
       [...document.querySelectorAll("pre")].some((p) =>
@@ -101,7 +101,7 @@ describe("Agents settings", () => {
     ).toBe(true);
     fireEvent.click(copy);
     await waitFor(() => expect(writeText).toHaveBeenCalled());
-    await screen.findByText(/couldn't copy/i);
+    await screen.findByText(/couldn.t copy/i);
   });
 
   it("toggles to the Token variant", async () => {
@@ -130,7 +130,7 @@ describe("Agents settings", () => {
     fireEvent.click(cursor);
     const panel = await screen.findByRole("tabpanel");
     expect(panel.textContent).toBe(
-      "Cursor logs in with OAuth, so it doesn't need a token.",
+      "Cursor uses OAuth. Switch to OAuth for setup instructions.",
     );
     expect(within(panel).queryByRole("button")).toBeNull();
   });
@@ -144,7 +144,8 @@ describe("Agents settings", () => {
     mount("/settings/connections");
     await startRevoke("Example MCP client");
     expect(deletes).toEqual([]);
-    const dlg = await screen.findByRole("alertdialog");
+    const apps = within(screen.getByRole("region", { name: "Connected apps" }));
+    const dlg = await apps.findByRole("alert");
     fireEvent.click(within(dlg).getByRole("button", { name: /^revoke/i }));
     await waitFor(() =>
       expect(deletes).toEqual([
@@ -368,7 +369,7 @@ describe("Agents settings", () => {
     ["OAuth client", "Example MCP client", "*/api/v1/oauth-clients/:grantId"],
   ])(
     "a failed %s revoke shows a danger toast with the server message",
-    async (_n, button, path) => {
+    async (kind, button, path) => {
       server.use(
         http.delete(path, () =>
           HttpResponse.json(
@@ -380,8 +381,14 @@ describe("Agents settings", () => {
       mount("/settings/connections");
       await screen.findByText("laptop");
       await startRevoke(button);
+      const confirmBox =
+        kind === "token"
+          ? await screen.findByRole("alertdialog")
+          : await within(
+              screen.getByRole("region", { name: "Connected apps" }),
+            ).findByRole("alert");
       fireEvent.click(
-        within(await screen.findByRole("alertdialog")).getByRole("button", {
+        within(confirmBox).getByRole("button", {
           name: /^revoke/i,
         }),
       );
@@ -494,7 +501,7 @@ describe("Agents settings", () => {
     const card = await screen.findByRole("region", { name: "Connected apps" });
     expect(
       within(card).getByText(
-        "Apps you approved can publish as you. One app can run many agents.",
+        "Apps you approved can act as you. Main and memory sign-ins are separate grants.",
       ),
     ).toBeInTheDocument();
     expect(await within(card).findByText("OA Manager L")).toBeInTheDocument();

@@ -125,7 +125,7 @@ const CardLine = ({ children }: { children: string }) => (
   <p className={`m-0 ${muted}`}>{children}</p>
 );
 
-function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
+function OAuthClients() {
   const state = useMe();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
   const q = useOAuthClients();
@@ -143,7 +143,7 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
     resource?: string;
   } | null>(null);
   useEffect(() => {
-    if (!memoryEnabled || !target) return;
+    if (!target) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -151,18 +151,15 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [memoryEnabled, target]);
-  const rawGrants = q.data ?? [];
-  const allGrants = memoryEnabled
-    ? rawGrants
-    : rawGrants.filter((g) => !isMemoryResource(g.resource));
+  }, [target]);
+  const allGrants = q.data ?? [];
   if (revokeOnly && !q.isError && !allGrants.length) return null;
   const mainCount = allGrants.filter(
     (g) => !isMemoryResource(g.resource),
   ).length;
   const memoryCount = allGrants.length - mainCount;
   const shownGrants =
-    !memoryEnabled || revokeOnly || scopeFilter === "all"
+    revokeOnly || scopeFilter === "all"
       ? allGrants
       : allGrants.filter((g) =>
           scopeFilter === "memory"
@@ -184,12 +181,10 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
       subtitle={
         revokeOnly
           ? AGENTS_LINE
-          : memoryEnabled
-            ? "Apps you approved can act as you. Main and memory sign-ins are separate grants."
-            : "Apps you approved can publish as you. One app can run many agents."
+          : "Apps you approved can act as you. Main and memory sign-ins are separate grants."
       }
     >
-      {memoryEnabled && !revokeOnly && allGrants.length > 0 && (
+      {!revokeOnly && allGrants.length > 0 && (
         <fieldset
           className="oa-mem-seg m-0 w-fit"
           aria-label="Filter connections by endpoint"
@@ -229,7 +224,7 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
         </div>
       ) : (
         <>
-          {memoryEnabled && target && (
+          {target && (
             <div
               className="oa-mem-confirm-banner"
               role="alert"
@@ -289,7 +284,7 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
               );
             })}
           </ul>
-          {memoryEnabled && !revokeOnly && (
+          {!revokeOnly && (
             <p className={`m-0 ${muted}`} data-memory-revoke-note="">
               Revoking a <strong>Memory</strong> grant stops that app from
               reading or saving memory without disconnecting its{" "}
@@ -308,14 +303,6 @@ function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
             </p>
           )}
         </>
-      )}
-      {target && !memoryEnabled && (
-        <Confirm
-          title={`Revoke "${target.clientName}"?`}
-          action="Revoke"
-          onClose={() => setTarget(null)}
-          onConfirm={() => confirmLast(revoke.mutateAsync(target.grantId))}
-        />
       )}
     </SettingsCard>
   );
@@ -769,7 +756,6 @@ export function Connections() {
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
   const canConnect = useCanSetUpAgent();
-  const memoryEnabled = useFlag("memory.enabled");
   const fromMemory = useRouterState({
     select: (state) => state.location.hash === MEMORY_MCP_ANCHOR,
   });
@@ -787,23 +773,21 @@ export function Connections() {
       <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
         {CONNECTIONS_INTRO}
       </p>
-      {memoryEnabled && canConnect && <MemoryHint onSetup={showMemory} />}
+      {canConnect && <MemoryHint onSetup={showMemory} />}
       <AgentSetupCard />
       <AgentRequests />
       <EmailCaptureCard />
       {canConnect && mcpUrl && (
         <SettingsCard id="oa-mcp-h" title="MCP server">
           <McpSetup
-            key={memoryEnabled ? "choose" : "main"}
             mcpUrl={mcpUrl}
-            mode={memoryEnabled ? "choose" : "main"}
+            mode="choose"
             startOnMemory={fromMemory}
             memoryToggleRef={memoryToggle}
           />
         </SettingsCard>
       )}
-      {/* Drop any pending Memory revoke and filter when the flag turns off. */}
-      <OAuthClients key={String(memoryEnabled)} memoryEnabled={memoryEnabled} />
+      <OAuthClients />
       <TokensAndStreams />
       {/* A rare leftover: last, after what people come here for (Design). */}
       <GoogleWorkspaceRow />

@@ -30,17 +30,14 @@ import { calls, installHarness, mount, server } from "./harness";
 
 installHarness();
 
-const ON = { "memory.enabled": true } as const;
-
 function serve(
   memoryAlwaysOn: Parameters<typeof createHandlers>[0] extends infer O
     ? O extends { memoryAlwaysOn?: infer M }
       ? M
       : never
     : never = {},
-  flags: Record<string, boolean> = ON,
 ) {
-  server.use(...createHandlers({ flags, memoryAlwaysOn }));
+  server.use(...createHandlers({ memoryAlwaysOn }));
 }
 
 const panel = async () => {
@@ -63,12 +60,10 @@ const recordLimitPatches = () => {
 };
 
 describe("Settings > Experimental: Always-on memory limit panel", () => {
-  it("nests under Shared Memory and draws the default state", async () => {
+  it("renders the Always-on memory limit panel in the default state", async () => {
     serve();
     mount("/settings/experimental");
     const p = await panel();
-    const memoryRow = document.querySelector('[data-feature="memory.enabled"]');
-    expect(memoryRow?.contains(p)).toBe(true);
     const w = within(p);
     expect(w.getByText("Always-on memory limit")).toBeInTheDocument();
     expect(
@@ -256,13 +251,6 @@ describe("Settings > Experimental: Always-on memory limit panel", () => {
     ]);
   });
 
-  it("fails closed: no panel while Shared Memory is off", async () => {
-    serve({}, { "memory.enabled": false });
-    mount("/settings/experimental");
-    await screen.findByRole("heading", { name: "Available features" });
-    expect(screen.queryByTestId("memory-limit-panel")).toBeNull();
-  });
-
   it("applyEarlyAccessLocal moves the limit optimistically and keeps the panel", () => {
     const mem: MemoryAlwaysOnLimitView = {
       limit: 100_000,
@@ -315,7 +303,6 @@ describe("the configured limit in the Memory meter and proposal cards", () => {
         seedFolders: true,
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
-          "memory.enabled": true,
         },
       }),
     );

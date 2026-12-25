@@ -1,5 +1,11 @@
 import { env } from "cloudflare:workers";
-import { HOSTED_AI_DEFAULT_MODEL, newId } from "@oa/shared";
+import {
+  CONFIG_OP,
+  HOSTED_AI_DEFAULT_MODEL,
+  newId,
+  OPERATION_SECTION,
+  TIER3_EXCLUDED_OPERATIONS,
+} from "@oa/shared";
 import { expect, it, vi } from "vitest";
 import { hostedAiAgentAttr } from "../src/ai/identity.js";
 import { TurnImages } from "../src/ai/images.js";
@@ -148,6 +154,39 @@ it("keeps config progressive and forwards only framed data through the registere
   );
   expect(res.output.content).toContain(ctx.user.email);
   expect(res.output.content).toMatch(/<\/untrusted_content>$/);
+});
+
+it("discovers how to address a personal change without guessing targets", async () => {
+  const ctx = await fixture();
+  ctx.env.FLAG_OVERRIDES = `${on},ai.tool_search=true`;
+  const catalog = turnCatalog(ctx, offlineFlags(ctx.env), []);
+  const name = "propose_instance_change";
+  expect(catalog.inline.has(name)).toBe(false);
+  const result = await routeTool(ctx, catalog, null, {
+    id: "proposal",
+    name: "search_tools",
+    arguments: { query: name, source: "oa" },
+  });
+  if (result.kind !== "reply") throw new Error("Missing search result");
+  const { tools } = JSON.parse(
+    result.content.slice(
+      "<untrusted_content>".length,
+      -"</untrusted_content>".length,
+    ),
+  );
+  expect(tools[0].name).toBe(name);
+  const { operation, section, patch, targetId, requestId } =
+    tools[0].inputSchema.properties;
+  for (const op of Object.values(CONFIG_OP)) {
+    expect(operation.description).toContain(op);
+    expect(OPERATION_SECTION[op]).toBe(op.split(".")[0]);
+  }
+  for (const op of TIER3_EXCLUDED_OPERATIONS)
+    expect(operation.description).not.toContain(op);
+  expect(section.description).toContain("profile.update");
+  expect(patch.description).toContain("displayName");
+  expect(targetId.description).toContain("Omit for personal settings");
+  expect(requestId.description).toContain("fresh ID");
 });
 
 it("keeps afterRead in server context and counts the confirmation once", async () => {

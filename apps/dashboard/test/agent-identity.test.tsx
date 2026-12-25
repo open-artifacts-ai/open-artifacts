@@ -15,7 +15,7 @@ const BASE = fixtures.oauthClients[0] as OAuthClient;
 const serve = (clients: OAuthClient[]) =>
   http.get("*/api/v1/oauth-clients", () => HttpResponse.json(clients));
 const SUBTITLE =
-  "Apps you approved can publish as you. One app can run many agents.";
+  "Apps you approved can act as you. Main and memory sign-ins are separate grants.";
 const rowOf = async (text: string) => {
   const card = await screen.findByRole("region", { name: "Connected apps" });
   const el = (await within(card).findByText(text)).closest("li");
@@ -94,11 +94,9 @@ describe("a row", () => {
       ]),
     );
     const r = await rowOf("Old client");
-    expect(
-      within(r).getByText(
-        /^Connected Jan 2, before these details were recorded\.$/,
-      ),
-    ).toBeVisible();
+    expect(r).toHaveTextContent(
+      /\/mcp · Connected Jan 2, before these details were recorded\./,
+    );
     expect(r).toHaveTextContent("Never used");
     expect(r.textContent).not.toMatch(/versions? published/);
     expect(r.textContent).not.toMatch(/Runs on|Hosted service/);
@@ -369,11 +367,10 @@ describe("the menu and the empty state", () => {
       `/?agentVia=${encodeURIComponent(`g:${BASE.grantId}`)}`,
     );
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Revoke…" }));
-    expect(
-      await screen.findByRole("alertdialog", {
-        name: 'Revoke "Example MCP client"?',
-      }),
-    ).toBeVisible();
+    const apps = within(screen.getByRole("region", { name: "Connected apps" }));
+    expect(await apps.findByRole("alert")).toHaveTextContent(
+      "Revoke Example MCP client (Main)?",
+    );
   });
 
   it("empty: Design's copy", async () => {

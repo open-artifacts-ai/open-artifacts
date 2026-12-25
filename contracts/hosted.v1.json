@@ -523,6 +523,14 @@
       ],
       "scope": "user"
     },
+    "desktopHandoff": {
+      "binding": "RL_ANON",
+      "prefix": "desktop:handoff:u:",
+      "routes": [
+        "POST /api/v1/desktop/handoff"
+      ],
+      "scope": "user"
+    },
     "desktopToken": {
       "binding": "RL_ANON",
       "prefix": "desktop:token:ip:",
@@ -1551,7 +1559,6 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -1560,7 +1567,6 @@
       "auth": "org",
       "runtimeFlags": [
         "agents.hosted_ai",
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -1870,7 +1876,6 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -2367,6 +2372,15 @@
         "desktop.app"
       ]
     },
+    "POST /api/v1/desktop/handoff": {
+      "action": "onboarding.own",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "desktop.app",
+        "onboarding.desktop_first"
+      ]
+    },
     "POST /api/v1/directory/cancel": {
       "action": "directory.manage",
       "auth": "org"
@@ -2540,7 +2554,6 @@
       "action": "mcp.connect",
       "auth": "org",
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -2549,7 +2562,6 @@
       "auth": "org",
       "runtimeFlags": [
         "agents.hosted_ai",
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -2558,7 +2570,6 @@
       "auth": "org",
       "interactive": true,
       "runtimeFlags": [
-        "memory.enabled",
         "onboarding.context_bootstrap"
       ]
     },
@@ -3081,10 +3092,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "comments.reaction_cards": {
-      "defaultEnabled": false,
-      "tier": "internal"
-    },
     "dashboard.auto_reload": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -3137,10 +3144,6 @@
       "defaultEnabled": false,
       "tier": "internal"
     },
-    "memory.enabled": {
-      "defaultEnabled": false,
-      "tier": "beta"
-    },
     "memory.semantic_recall": {
       "defaultEnabled": false,
       "tier": "internal"
@@ -3162,6 +3165,10 @@
       "tier": "internal"
     },
     "onboarding.context_bootstrap": {
+      "defaultEnabled": false,
+      "tier": "internal"
+    },
+    "onboarding.desktop_first": {
       "defaultEnabled": false,
       "tier": "internal"
     },
@@ -3368,16 +3375,10 @@
       ]
     },
     "memory_read": {
-      "auth": "user",
-      "runtimeFlags": [
-        "memory.enabled"
-      ]
+      "auth": "user"
     },
     "memory_search": {
-      "auth": "user",
-      "runtimeFlags": [
-        "memory.enabled"
-      ]
+      "auth": "user"
     },
     "move_artifact_folder": {
       "auth": "user"

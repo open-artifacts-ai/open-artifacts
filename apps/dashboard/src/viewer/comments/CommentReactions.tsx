@@ -10,17 +10,6 @@ export const QUICK_REACTION_EMOJIS: readonly CommentReactionEmoji[] = [
   "🎉",
 ];
 
-/** Accessible tooltip text listing who reacted with an emoji. */
-export function reactionTooltip(r: CommentReaction): string {
-  const names = r.actors.map((a) => a.name).filter(Boolean);
-  const extra = Math.max(0, r.count - names.length);
-  if (names.length === 0)
-    return `${r.count} reaction${r.count === 1 ? "" : "s"}`;
-  if (extra > 0)
-    return `${names.join(", ")} and ${extra} other${extra === 1 ? "" : "s"}`;
-  return names.join(", ");
-}
-
 /**
  * The floating bar must not cover a mention or reaction pill. Measure its actual
  * footprint (including when hidden) so wrapping or resizing a comment can
@@ -151,71 +140,27 @@ export function ReactionPills({
   reactions,
   canReact,
   onToggle,
-  cards,
   viewerId,
 }: {
   reactions?: readonly CommentReaction[];
   canReact: boolean;
   onToggle: (emoji: CommentReactionEmoji) => void;
-  cards?: boolean;
   viewerId?: string | null;
 }) {
   if (!reactions?.length) return null;
   return (
     <div
-      data-reaction-pills={cards ? "inspectable" : ""}
+      data-reaction-pills="inspectable"
       className="flex flex-wrap items-center gap-1 pt-0.5"
     >
-      {reactions.map((r) => {
-        if (cards) {
-          return (
-            <ReactionPill
-              key={r.emoji}
-              reaction={r}
-              viewerId={viewerId}
-              onToggle={canReact ? onToggle : undefined}
-            />
-          );
-        }
-        const tip = reactionTooltip(r);
-        const label = `${r.emoji} ${r.count}, reacted by ${tip}`;
-        const pillClass = r.reactedByMe
-          ? "border-primary/40 bg-primary/10 text-foreground dark:border-primary/50 dark:bg-primary/20"
-          : "border-border bg-muted/40 text-muted-foreground dark:bg-muted/30";
-        if (!canReact) {
-          return (
-            <span
-              key={r.emoji}
-              role="img"
-              data-reaction-pill={r.emoji}
-              title={tip}
-              aria-label={label}
-              className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] leading-none ${pillClass}`}
-            >
-              <span aria-hidden="true">{r.emoji}</span>
-              <span className="font-medium tabular-nums">{r.count}</span>
-            </span>
-          );
-        }
-        return (
-          <button
-            key={r.emoji}
-            type="button"
-            data-reaction-pill={r.emoji}
-            title={tip}
-            aria-label={label}
-            aria-pressed={r.reactedByMe}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle(r.emoji);
-            }}
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] leading-none transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${pillClass}`}
-          >
-            <span aria-hidden="true">{r.emoji}</span>
-            <span className="font-medium tabular-nums">{r.count}</span>
-          </button>
-        );
-      })}
+      {reactions.map((r) => (
+        <ReactionPill
+          key={r.emoji}
+          reaction={r}
+          viewerId={viewerId}
+          onToggle={canReact ? onToggle : undefined}
+        />
+      ))}
     </div>
   );
 }

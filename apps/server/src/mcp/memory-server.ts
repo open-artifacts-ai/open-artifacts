@@ -2,7 +2,6 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   CONTEXT_BOOTSTRAP_FLAG,
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
-  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   type Member,
   type PatScope,
@@ -51,7 +50,6 @@ import {
   MEMORY_TOOL_DEFS,
   STAGE_MEMORY_PROPOSALS_DEF,
 } from "./memory-tool-defs.js";
-import { isMemoryEnabled } from "./oauth-api.js";
 import { MEMORY_READONLY_TOOLS, notLinkedWriteRefusal, ok } from "./server.js";
 import { MEMORY_TOOL_NAMES, STAGE_MEMORY_PROPOSALS_TOOL } from "./tool-defs.js";
 import { exportToolList } from "./tool-list.js";
@@ -107,9 +105,7 @@ export async function wantsMemoryInstructions(req: Request): Promise<boolean> {
 
 /**
  * Loads per-user always-on L0 rules for `initialize` / `server/discover`
- * requests on `/memory/mcp`. Checks `isMemoryEnabled` (allowStale: false) for
- * the authenticated user before reading or returning L0 rules. Never cached at
- * module level or across users.
+ * requests on `/memory/mcp`. Never cached at module level or across users.
  */
 export async function loadPerUserAlwaysOn(
   env: Env,
@@ -121,7 +117,6 @@ export async function loadPerUserAlwaysOn(
   busNamespace?: string,
 ): Promise<(AlwaysOnItem & { project?: string })[]> {
   if (!(await wantsMemoryInstructions(req))) return [];
-  if (!(await isMemoryEnabled(env, ctx, user))) return [];
   // #4336: budget at the install ceiling, never a workspace override lowered
   // below usage, so lowering the limit never stops an existing rule loading.
   const maxChars = await memoryAlwaysOnCeiling(env, user, ctx);
@@ -203,7 +198,7 @@ function memoryResult(
  * The memory connection's MCP server (#1217, #1218, #3895): a fresh server per
  * request with per-user L0 always-on instructions (never cached across users)
  * and the 5 shared-memory tools (`load_memory`, `save_memory`, `forget_memory`,
- * `memory_search`, `memory_read`) gated behind Quonfig `memory.enabled`.
+ * `memory_search`, `memory_read`).
  */
 export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   // #4336: `ctx.alwaysOn` was budgeted at the install ceiling when loaded
@@ -298,12 +293,6 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
         throw new ApiError(
           "insufficient_scope",
           "This API key is read-only and does not allow this tool",
-        );
-      }
-      if (!(await isMemoryEnabled(ctx.env, ctx.exec, ctx.user))) {
-        throw new ApiError(
-          "not_found",
-          "Shared memory is not enabled on this instance.",
         );
       }
       return await withAccessCache(fn);
@@ -612,7 +601,6 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   // #5643: an agent stages candidates here; only the owner's browser decides.
   // Never offered to @Assistant's single-note credentials.
   if (
-    resolvedFlags[MEMORY_FLAG] === true &&
     resolvedFlags[CONTEXT_BOOTSTRAP_FLAG] === true &&
     ctx.credential.kind !== "assistant_save" &&
     ctx.credential.kind !== "assistant_forget" &&
@@ -682,14 +670,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     }
   }
 
-  // #5661: defensive tools/list omission for direct createMemoryServer callers
-  // when memory.enabled is off; runTool still fails closed on tools/call.
-  exportToolList(
-    server,
-    resolvedFlags[MEMORY_FLAG] === true
-      ? undefined
-      : new Set([...MEMORY_TOOL_NAMES, STAGE_MEMORY_PROPOSALS_TOOL]),
-  );
+  exportToolList(server);
 
   instrumentMcpServer(server, {
     env: ctx.env,

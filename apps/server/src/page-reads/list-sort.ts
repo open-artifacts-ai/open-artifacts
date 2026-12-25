@@ -26,10 +26,22 @@ const MAX_TITLE_VALUE = 500;
 /** Keep IN (...) hydration chunks well below D1's 100-bind-parameter limit. */
 const TITLE_HYDRATE_CHUNK = 40;
 
-const TITLE_BASE_COLLATOR = new Intl.Collator("en", { sensitivity: "base" });
-const TITLE_VARIANT_COLLATOR = new Intl.Collator("en", {
-  sensitivity: "variant",
-});
+let titleBaseCollatorCache: Intl.Collator | undefined;
+let titleVariantCollatorCache: Intl.Collator | undefined;
+function titleBaseCollator(): Intl.Collator {
+  if (!titleBaseCollatorCache) {
+    titleBaseCollatorCache = new Intl.Collator("en", { sensitivity: "base" });
+  }
+  return titleBaseCollatorCache;
+}
+function titleVariantCollator(): Intl.Collator {
+  if (!titleVariantCollatorCache) {
+    titleVariantCollatorCache = new Intl.Collator("en", {
+      sensitivity: "variant",
+    });
+  }
+  return titleVariantCollatorCache;
+}
 
 const invalidCursor = () =>
   new ApiError("bad_request", "Invalid cursor", { path: "cursor" });
@@ -73,9 +85,9 @@ export function compareTitleCursor(
   a: TitleCursorRow,
   b: TitleCursorRow,
 ): number {
-  const base = TITLE_BASE_COLLATOR.compare(a.title, b.title);
+  const base = titleBaseCollator().compare(a.title, b.title);
   if (base !== 0) return base;
-  const variant = TITLE_VARIANT_COLLATOR.compare(a.title, b.title);
+  const variant = titleVariantCollator().compare(a.title, b.title);
   if (variant !== 0) return variant;
   if (a.title !== b.title) return a.title < b.title ? -1 : 1;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;

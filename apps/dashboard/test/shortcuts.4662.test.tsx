@@ -28,7 +28,6 @@ describe("G navigation", () => {
     const access = {
       guest: false,
       canUseBus: true,
-      memoryEnabled: true,
     };
     const items = navItems(access);
     const go = vi.fn();

@@ -1,17 +1,10 @@
-import { MEMORY_MCP_PATH, type Me, R } from "@oa/shared";
+import { MEMORY_MCP_PATH, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it, vi } from "vitest";
-import { qk } from "../src/api/queries";
 import { snippets, tokenFile } from "../src/settings/snippets";
-import { installHarness, lastClient, mount, server } from "./harness";
+import { installHarness, mount, server } from "./harness";
 
 installHarness();
 
@@ -21,7 +14,7 @@ const main = { ...fixtures.oauthClients[0], grantId: "main", resource: "/mcp" };
 const memory = { ...main, grantId: "mem", resource: MEMORY_MCP_PATH };
 const path = "/settings/connections";
 
-function serve(enabled: boolean, cap?: "plan" | "restricted") {
+function serve(cap?: "plan" | "restricted") {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     value: { writeText },
@@ -31,7 +24,6 @@ function serve(enabled: boolean, cap?: "plan" | "restricted") {
     http.get(`*${R.me}`, () =>
       HttpResponse.json({
         ...fixtures.me,
-        flags: { ...fixtures.me.flags, "memory.enabled": enabled },
         ...(cap && {
           auth: { method: "google", readOnly: true, cap, expiresAt: null },
         }),
@@ -43,7 +35,7 @@ function serve(enabled: boolean, cap?: "plan" | "restricted") {
 }
 
 it("switches the URL, client config, verification and auth together without touching the grant filter", async () => {
-  const write = serve(true);
+  const write = serve();
   mount(path);
   const card = within(
     await screen.findByRole("region", { name: "MCP server" }),
@@ -99,7 +91,7 @@ it("switches the URL, client config, verification and auth together without touc
 });
 
 it("reports a denied clipboard, ignores stale success, and allows a retry", async () => {
-  const write = serve(true);
+  const write = serve();
   let resolve!: () => void;
   write
     .mockReturnValueOnce(
@@ -131,7 +123,7 @@ it("reports a denied clipboard, ignores stale success, and allows a retry", asyn
 });
 
 it("a locked plan can review Memory instructions but cannot copy them", async () => {
-  serve(true, "plan");
+  serve("plan");
   mount(`${path}#memory-mcp`);
   const card = within(
     await screen.findByRole("region", { name: "MCP server" }),
@@ -144,76 +136,9 @@ it("a locked plan can review Memory instructions but cannot copy them", async ()
 });
 
 it("a revoke-only user gets no setup even with a Memory link", async () => {
-  serve(true, "restricted");
+  serve("restricted");
   mount(`${path}#memory-mcp`);
   await screen.findByRole("heading", { name: "Connected apps" });
   expect(screen.queryByRole("region", { name: "MCP server" })).toBeNull();
   expect(screen.queryByLabelText("Memory MCP URL")).toBeNull();
 });
-
-it("shows the usual empty state if only a cached Memory grant remains while disabled", async () => {
-  serve(false);
-  server.use(http.get(`*${R.oauthClients}`, () => HttpResponse.json([memory])));
-  mount(path);
-  expect(await screen.findByText("No apps connected yet.")).toBeVisible();
-  expect(screen.queryByLabelText("Filter connections by endpoint")).toBeNull();
-  expect(document.querySelector("[data-conn-scope]")).toBeNull();
-});
-
-it("discards a pending Memory revocation when the flag changes", async () => {
-  serve(true);
-  mount(path);
-  const setEnabled = (enabled: boolean) =>
-    act(() => {
-      lastClient.setQueryData(qk.me, (me: Me) => ({
-        ...me,
-        flags: { ...me.flags, "memory.enabled": enabled },
-      }));
-    });
-  fireEvent.click(await screen.findByRole("button", { name: "Memory (1)" }));
-  const apps = within(screen.getByRole("region", { name: "Connected apps" }));
-  fireEvent.pointerDown(apps.getByRole("button", { name: /More for/ }), {
-    button: 0,
-    pointerType: "mouse",
-  });
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Revoke…" }));
-  expect(await apps.findByRole("alert")).toHaveTextContent("(Memory)?");
-  setEnabled(false);
-  await screen.findByLabelText("MCP server URL");
-  expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
-  setEnabled(true);
-  expect(
-    await screen.findByRole("button", { name: "All (2)" }),
-  ).toHaveAttribute("aria-pressed", "true");
-  expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
-});
-
-it.each([false, true])(
-  "fails closed on a Memory link with the flag off (initially enabled: %s)",
-  async (enabled) => {
-    const write = serve(enabled);
-    mount(`${path}#memory-mcp`);
-    if (enabled) {
-      await screen.findByLabelText("Memory MCP URL");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Memory (1)" }),
-      );
-      act(() =>
-        lastClient.setQueryData(qk.me, (me: Me) => ({
-          ...me,
-          flags: { ...me.flags, "memory.enabled": false },
-        })),
-      );
-    }
-    expect(await screen.findByLabelText("MCP server URL")).toHaveValue(mainUrl);
-    await waitFor(() =>
-      expect(document.querySelector('[data-conn-scope="memory"]')).toBeNull(),
-    );
-    expect(screen.queryByRole("radiogroup", { name: "MCP server" })).toBeNull();
-    expect(screen.queryByLabelText("Memory MCP URL")).toBeNull();
-    expect(screen.queryByText("load_memory")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Memory \(/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy URL" }));
-    expect(write).toHaveBeenCalledWith(mainUrl);
-  },
-);

@@ -1414,11 +1414,11 @@ export class ArtifactsMcpProxy {
 }
 
 /**
- * Probes whether an Open Artifacts instance exposes `/memory/mcp`
- * (Quonfig `memory.enabled` is on). Checks RFC 9728 protected-resource metadata
- * at `/.well-known/oauth-protected-resource/memory/mcp` with `redirect: "manual"`
+ * Probes whether an Open Artifacts instance exposes `/memory/mcp`.
+ * Checks RFC 9728 protected-resource metadata at
+ * `/.well-known/oauth-protected-resource/memory/mcp` with `redirect: "manual"`
  * and fails closed (`false`) on 404, non-200, redirect, timeout, or bad JSON
- * so installs without `memory.enabled` have zero regressions (#1218).
+ * so older installs without `/memory/mcp` have zero regressions (#1218).
  */
 export async function probeMemoryEndpoint(
   instance: string,

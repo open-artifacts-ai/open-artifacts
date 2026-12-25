@@ -23,7 +23,6 @@ import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
-import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import { toFolder } from "../services/folder-access.js";
 import {
   getFolder,
@@ -63,12 +62,8 @@ const FOLDER = "/api/v1/folders/:id";
 
 const notFound = () => new ApiError("not_found", "Not found");
 
-/** Hide sealed memory folders from non-interactive callers AND whenever memory.enabled is off (#3846). */
-const excludeMemory = async (
-  c: Context<AppEnv>,
-  user: Member,
-): Promise<boolean> =>
-  !interactiveSession(c) || !(await isMemoryEnabled(c.env, execCtx(c), user));
+/** Hide sealed memory folders from non-interactive callers (#3846). */
+const excludeMemory = (c: Context<AppEnv>): boolean => !interactiveSession(c);
 
 /** The :id param, or 404 for anything that isn't an id. */
 const idParam = (c: Context<AppEnv>): string => {
@@ -156,7 +151,7 @@ export function mountFolders(app: AppType): void {
           cursor: q.cursor,
           limit: q.limit,
         },
-        { excludeMemory: await excludeMemory(c, user) },
+        { excludeMemory: excludeMemory(c) },
       ),
     );
   });
@@ -195,7 +190,7 @@ export function mountFolders(app: AppType): void {
   app.get(FOLDER, async (c) => {
     const user = requireUser(c);
     const detail = await getFolder(c.env, callerOf(user), idParam(c), {
-      excludeMemory: await excludeMemory(c, user),
+      excludeMemory: excludeMemory(c),
     });
     if (isSealedKind(detail.kind)) {
       // #4336: the meter (and every open proposal card) shows the
@@ -226,7 +221,7 @@ export function mountFolders(app: AppType): void {
       callerOf(user),
       idParam(c),
       q,
-      { excludeMemory: await excludeMemory(c, user) },
+      { excludeMemory: excludeMemory(c) },
     );
     // #3929: `pinned` and `pinnedAt` on each page while library.pins is on.
     await withPins(c.env, callerOf(user), children.items, execCtx(c));
@@ -292,7 +287,7 @@ export function mountFolders(app: AppType): void {
 
   app.get(`${FOLDER}/shares`, async (c) => {
     const user = requireUser(c);
-    const opts = { excludeMemory: await excludeMemory(c, user) };
+    const opts = { excludeMemory: excludeMemory(c) };
     if (c.req.query("inherited") === "1") {
       return c.json(
         await listFolderInheritedShares(

@@ -18,12 +18,6 @@ import {
   signRequest,
 } from "@oa/auth-core";
 import {
-  OPTOUT_CHECK_PATH,
-  OPTOUT_MINT_PATH,
-  OptoutCheckResponseSchema,
-  OptoutMintResponseSchema,
-} from "@oa/provisioning-contract/optouts";
-import {
   GATE_HEADER,
   isStaleStubError,
   loginGate,
@@ -117,6 +111,9 @@ async function call(env: Env, path: string, h1: string): Promise<unknown> {
 /** Over the platform's LoginGate. */
 export const gateOptoutPlatform: OptoutPlatform = {
   async check(env, h1) {
+    const { OPTOUT_CHECK_PATH, OptoutCheckResponseSchema } = await import(
+      "@oa/provisioning-contract/optouts"
+    );
     const out = OptoutCheckResponseSchema.safeParse(
       await call(env, OPTOUT_CHECK_PATH, h1),
     );
@@ -124,6 +121,9 @@ export const gateOptoutPlatform: OptoutPlatform = {
     return out.data.optedOut;
   },
   async mint(env, h1) {
+    const { OPTOUT_MINT_PATH, OptoutMintResponseSchema } = await import(
+      "@oa/provisioning-contract/optouts"
+    );
     const out = OptoutMintResponseSchema.safeParse(
       await call(env, OPTOUT_MINT_PATH, h1),
     );

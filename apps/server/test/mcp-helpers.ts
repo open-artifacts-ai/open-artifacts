@@ -9,7 +9,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { expect } from "vitest";
 import worker from "../src/index.js";
-import { isMemoryEnabled, oauthApi } from "../src/mcp/oauth-api.js";
+import { oauthApi } from "../src/mcp/oauth-api.js";
 import { fetchAndWait, login } from "./helpers.js";
 
 export const APP = "https://app.localhost";
@@ -59,6 +59,8 @@ export const TOOLS = [
   "remove_ask_slot",
   "attach_artifact",
   "detach_artifact",
+  "memory_search",
+  "memory_read",
 ];
 /** With the spaces feature on, list_spaces is offered too (parity 1, B12). */
 export const SPACES_TOOLS = [...TOOLS, "list_spaces"];
@@ -75,9 +77,8 @@ export const GITHUB_TOOLS = [
 export const E = (over: Record<string, unknown> = {}) =>
   ({ ...(env as object), ...over }) as never;
 
-/** Env with Quonfig `memory.enabled` turned on (#1217, #3947). */
-export const MEMORY_ENV = (over: Record<string, unknown> = {}) =>
-  E({ FLAG_OVERRIDES: "memory.enabled=1", ...over });
+/** Env helper for memory tests (#1217, #3947; memory.enabled retired GA-on). */
+export const MEMORY_ENV = (over: Record<string, unknown> = {}) => E(over);
 
 /**
  * RL_ANON stub: `max` per key (the binding's 30/min) with no clock, so a test
@@ -407,10 +408,7 @@ export async function memoryToken(
   const member = existing ?? (await login(email));
   const clientId = await register(clientName, e);
   const { verifier, challenge } = await pkce();
-  const { redirectTo } = await oauthApi(
-    e as never,
-    await isMemoryEnabled(e as never),
-  ).completeAuthorization({
+  const { redirectTo } = await oauthApi(e as never).completeAuthorization({
     request: {
       responseType: "code",
       clientId,

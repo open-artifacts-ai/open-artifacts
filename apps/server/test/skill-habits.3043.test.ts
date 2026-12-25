@@ -198,9 +198,8 @@ it.each([
   "routes subagent drafts and Asks through the linked parent (HOSTED=%s, FEATURES=%s, #5302)",
   async (HOSTED, FEATURES) => {
     for (const [profile, DOCS_PREVIEW, FLAG_OVERRIDES] of [
-      ["off", "", "memory.enabled=false"],
-      ["formats", "1", `${formats},memory.enabled=false`],
-      ["all", "1", `${formats},memory.enabled`],
+      ["off", "", ""],
+      ["formats", "1", formats],
     ] as const) {
       const env = E({
         APP_HOST: "t-3167-live.open-artifacts-staging.app",
