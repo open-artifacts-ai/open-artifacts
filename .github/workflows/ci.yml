@@ -1102,7 +1102,7 @@ jobs:
           set -euo pipefail
           pnpm --filter @oa/chrome-extension build
           pnpm --filter @oa/chrome-extension zip
-          node -e '
+          node <<'EOF'
             const fs = require("node:fs");
             const zlib = require("node:zlib");
             const zipPath = "packages/chrome-extension/dist/open-artifacts-chrome-extension.zip";
@@ -1142,7 +1142,7 @@ jobs:
               if (!(entries.get(f) > 0)) throw new Error(`Missing or empty ${f} in ${zipPath}`);
             }
             console.log(`Verified ${entries.size} entries in ${zipPath}`);
-          '
+          EOF
       - name: Real Chromium MV3 E2E tests
         if: ${{ steps.changed.outputs.run == 'true' }}
         run: pnpm --filter @oa/chrome-extension test:browser
