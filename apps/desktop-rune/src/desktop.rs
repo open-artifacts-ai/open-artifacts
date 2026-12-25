@@ -1,0 +1,277 @@
+//! OS shell integrations: native application menus, cross-platform keyboard shortcuts,
+//! system tray (`Tray::new`), `rune_notify` notifications, deep links, close/quit guards,
+//! and off-UI-thread `oa-bus` daemon probing.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rune::{
+    AppHandle, CloseResponse, Key, KeyEvent, MenuItem, QuitReason, QuitResponse, Shortcut, Tray,
+    TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
+};
+use rune_notify::{Identity, Notification};
+
+use crate::bus_bridge::{default_daemon_socket_path, probe_local_bus_daemon};
+use crate::state::{APP_ID, AppState, DesktopScreen, QuitPromptKind, SettingsSection};
+
+fn with_shortcut(item: MenuItem<AppState>, accel: &str) -> MenuItem<AppState> {
+    match accel.parse::<Shortcut>() {
+        Ok(shortcut) => item.key_equivalent(shortcut),
+        Err(_) => item,
+    }
+}
+
+pub fn native_menu_items() -> Vec<MenuItem<AppState>> {
+    vec![
+        with_shortcut(
+            MenuItem::new("Quick Open…", |s: &mut AppState, _tx: &mut Tx| {
+                s.open_quick_open();
+            })
+            .id("file-quick-open")
+            .menu("File"),
+            "mod+k",
+        ),
+        with_shortcut(
+            MenuItem::new("Find in Page…", |s: &mut AppState, _tx: &mut Tx| {
+                s.toggle_find_bar();
+            })
+            .id("edit-find")
+            .menu("Edit"),
+            "mod+f",
+        ),
+        with_shortcut(
+            MenuItem::new("Settings…", |s: &mut AppState, _tx: &mut Tx| {
+                s.dismiss_all_overlays();
+                s.screen = DesktopScreen::Settings;
+                s.settings_section = SettingsSection::Instances;
+            })
+            .id("app-settings")
+            .menu("File"),
+            "mod+,",
+        ),
+        MenuItem::separator().menu("File"),
+        with_shortcut(
+            MenuItem::new("Close Tab", |s: &mut AppState, tx: &mut Tx| {
+                let wk = tx.window_key();
+                if let Some(active_id) = s.tabs_for_window(wk).map(|tm| tm.active_tab().id.clone())
+                {
+                    s.close_tab(wk, &active_id);
+                }
+            })
+            .id("file-close-tab")
+            .menu("File"),
+            "mod+w",
+        ),
+        with_shortcut(
+            MenuItem::new("Quit Open Artifacts", |s: &mut AppState, tx: &mut Tx| {
+                request_quit(s, tx);
+            })
+            .id("file-quit")
+            .menu("File"),
+            "mod+q",
+        ),
+    ]
+}
+
+/// Cross-platform keyboard shortcuts (also covers Linux where native menu bars are unsupported).
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let wk = tx.window_key();
+    match ev.key {
+        Key::Escape => {
+            if s.instance_dialog.is_some()
+                || s.quick_open
+                || s.find_open
+                || s.instance_menu_open
+                || s.overflow_open
+                || s.helper_open
+                || s.quit_prompt.is_some()
+            {
+                s.dismiss_all_overlays();
+                return true;
+            }
+            false
+        }
+        Key::Command('k') => {
+            s.open_quick_open();
+            true
+        }
+        Key::Command('f') => {
+            s.toggle_find_bar();
+            true
+        }
+        Key::Command(',') => {
+            s.dismiss_all_overlays();
+            s.screen = DesktopScreen::Settings;
+            s.settings_section = SettingsSection::Instances;
+            true
+        }
+        Key::Command('[') => {
+            s.navigate_history(wk, false);
+            true
+        }
+        Key::Command(']') => {
+            s.navigate_history(wk, true);
+            true
+        }
+        Key::Command('w') => {
+            if let Some(active_id) = s.tabs_for_window(wk).map(|tm| tm.active_tab().id.clone()) {
+                s.close_tab(wk, &active_id);
+            }
+            true
+        }
+        Key::Command('q') => {
+            request_quit(s, tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn request_quit(s: &mut AppState, tx: &mut Tx) {
+    let dirty = s.all_dirty_tabs();
+    if dirty.is_empty() {
+        tx.quit();
+    } else {
+        s.dismiss_all_overlays();
+        s.quit_prompt = Some((QuitPromptKind::QuitApp, dirty));
+    }
+}
+
+pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
+    let wk = tx.window_key();
+    if let Some(tm) = s.tabs_for_window(wk)
+        && let crate::tabs::QuitGuardDecision::Prompt(dirty) = tm.request_quit(None)
+    {
+        s.dismiss_all_overlays();
+        s.quit_prompt = Some((QuitPromptKind::CloseWindow, dirty));
+        return CloseResponse::Defer;
+    }
+    CloseResponse::Close
+}
+
+pub fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> QuitResponse {
+    if reason == QuitReason::SessionEnd {
+        return QuitResponse::Quit;
+    }
+    let dirty = s.all_dirty_tabs();
+    if dirty.is_empty() {
+        QuitResponse::Quit
+    } else {
+        s.dismiss_all_overlays();
+        s.quit_prompt = Some((QuitPromptKind::QuitApp, dirty));
+        QuitResponse::Defer
+    }
+}
+
+pub fn on_open_url(s: &mut AppState, url: &str, _tx: &mut Tx) {
+    let _ = s.handle_deep_link(url);
+}
+
+pub fn register_notifications() {
+    let identity = Identity::new(APP_ID, "Open Artifacts").activation("open-artifacts");
+    let _ = rune_notify::register(&identity);
+}
+
+pub fn post_test_notification(s: &mut AppState) {
+    let Some(handle) = s.app_handle.clone() else {
+        s.status_line = "Notification simulated (headless mode)".into();
+        return;
+    };
+    let _ = rune::task::spawn("oa-notify", move || {
+        let note = Notification::new("oa-test", "Open Artifacts Desktop (Rune)")
+            .body("Native notifications are connected.");
+        let ok = rune_notify::post(&note);
+        handle.update(move |s: &mut AppState, _| {
+            s.status_line = if ok {
+                "Posted native OS notification".into()
+            } else {
+                "Native OS notification unavailable (bundle required on macOS)".into()
+            };
+        });
+    });
+}
+
+/// Spawns an off-UI-thread probe against the local `oa-bus` daemon socket.
+pub fn spawn_bus_probe(s: &mut AppState) {
+    let Some(handle) = s.app_handle.clone() else {
+        return;
+    };
+    let Some(bus_home) = s.bus_home.clone() else {
+        return;
+    };
+    let socket = default_daemon_socket_path(&bus_home);
+    let _ = rune::task::spawn("oa-bus-probe", move || {
+        let status = probe_local_bus_daemon(&socket, Duration::from_millis(1200));
+        handle.update(move |s: &mut AppState, _| {
+            s.apply_bus_probe(status);
+        });
+    });
+}
+
+pub fn install_tray(handle: AppHandle<AppState>, tray_slot: Arc<Mutex<Option<Tray>>>) {
+    let spec = TraySpec::new(APP_ID, "Open Artifacts", build_oa_tray_icon())
+        .tooltip("Open Artifacts Desktop")
+        .menu(vec![
+            TrayItem::action("open-workspace", "Open Workspace"),
+            TrayItem::action("quick-open", "Quick Open"),
+            TrayItem::action("settings", "Settings…"),
+            TrayItem::Separator,
+            TrayItem::action("quit", "Quit Open Artifacts"),
+        ]);
+    if let Ok(tray) = Tray::new(spec, move |ev: TrayEvent| match ev {
+        TrayEvent::Activate { token } => {
+            if let Some(tok) = token {
+                handle.activate(tok);
+            } else {
+                handle.open();
+            }
+        }
+        TrayEvent::Menu(id) => match id.as_str() {
+            "open-workspace" => {
+                handle.open();
+                handle.update(|s: &mut AppState, _| {
+                    s.dismiss_all_overlays();
+                    s.screen = DesktopScreen::Workspace;
+                });
+            }
+            "quick-open" => {
+                handle.open();
+                handle.update(|s: &mut AppState, _| {
+                    s.open_quick_open();
+                });
+            }
+            "settings" => {
+                handle.open();
+                handle.update(|s: &mut AppState, _| {
+                    s.dismiss_all_overlays();
+                    s.screen = DesktopScreen::Settings;
+                    s.settings_section = SettingsSection::Instances;
+                });
+            }
+            "quit" => handle.quit(),
+            _ => {}
+        },
+        _ => {}
+    }) {
+        *tray_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray);
+    }
+}
+
+fn build_oa_tray_icon() -> TrayIcon {
+    const SIZE: u32 = 32;
+    let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let in_outer = (4..28).contains(&x) && (4..28).contains(&y);
+            let in_cut = (9..23).contains(&x) && (9..23).contains(&y);
+            let in_center = (12..20).contains(&x) && (12..20).contains(&y);
+            let idx = ((y * SIZE + x) * 4) as usize;
+            if in_center {
+                pixels[idx..idx + 4].copy_from_slice(&[0x23, 0x50, 0xd0, 0xff]);
+            } else if in_outer && !in_cut {
+                pixels[idx..idx + 4].copy_from_slice(&[0xe9, 0xeb, 0xee, 0xff]);
+            }
+        }
+    }
+    TrayIcon::rgba(SIZE, SIZE, pixels)
+}

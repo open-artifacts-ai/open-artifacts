@@ -1,0 +1,1184 @@
+//! Unified single-process application state for Open Artifacts Desktop (Rune).
+//!
+//! Replaces Electron's main + preload + renderer IPC split with one typed Rust state
+//! mutated directly on the UI thread, with off-thread I/O (`oa-bus` socket probes,
+//! registry persistence, OS keychain) feeding updates back via `AppHandle::update`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use rune::{AppHandle, ColorScheme, TextEdit, Tx, WindowHandle};
+
+use crate::bus_bridge::{
+    BusDaemonStatus, BusRuntimeState, BusSupervisorMachine, LiveAgentInfo, default_bus_home,
+    default_daemon_socket_path,
+};
+use crate::instances::{
+    FileInstanceRegistryStore, InstanceConnectionStatus, InstanceRecord, InstanceRegistryState,
+    now_millis,
+};
+use crate::origins::{
+    DEEP_LINK_SCHEME, NormalizeOriginOptions, ValidateCanonicalOriginOptions,
+    validate_canonical_instance_origin,
+};
+use crate::tabs::{DesktopTab, InstanceTabManager, QuitGuardDecision};
+use crate::webview::EmbeddedWebViewSlot;
+
+pub const APP_ID: &str = "app.open-artifacts.desktop";
+pub const SECONDARY_WINDOW_KEY: &str = "secondary-instance";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopScreen {
+    Workspace,
+    Settings,
+    SignIn,
+    TrayPreview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    Instances,
+    AiApps,
+    SyncedFolders,
+    General,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstanceDialogMode {
+    Add,
+    Manage { instance_id: String },
+    SignOut { instance_id: String },
+    Remove { instance_id: String },
+    ConnectorGrants { connector_id: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuitPromptKind {
+    CloseWindow,
+    QuitApp,
+    CloseTab,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncedFolderInfo {
+    pub folder_id: String,
+    pub instance_id: String,
+    pub instance_host: String,
+    pub display_name: String,
+    pub root_path: String,
+    pub file_count: usize,
+    pub pending_changes: usize,
+    pub paused: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectorSummary {
+    pub id: String,
+    pub display_name: String,
+    pub category: String,
+    pub detected: bool,
+    pub receives_comments: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickOpenEntry {
+    pub id: String,
+    pub kind: QuickOpenKind,
+    pub title: String,
+    pub subtitle: String,
+    pub badge: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickOpenKind {
+    Tab,
+    Instance,
+    Command,
+    Folder,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateBannerState {
+    Idle,
+    Ready { version: String },
+}
+
+pub struct AppState {
+    pub allow_dev_http: bool,
+    pub screen: DesktopScreen,
+    pub settings_section: SettingsSection,
+    pub theme_override: Option<bool>,
+    pub appearance: ColorScheme,
+
+    /// Multi-instance registry (`instances.json` v2 parity with `#4283` / `#5855`).
+    pub registry: InstanceRegistryState,
+    pub registry_store: Option<FileInstanceRegistryStore>,
+    /// Strictly isolated per-instance tab managers (each pinned to one origin & partition).
+    pub tab_managers: HashMap<String, InstanceTabManager>,
+    /// Pinned secondary window instance ID (for `SharedWindowSpec` multi-window isolation).
+    pub secondary_instance_id: Option<String>,
+
+    /// Hosted OS WebView slot (`El::native_view`) for primary window + secondary window.
+    pub webview: EmbeddedWebViewSlot,
+    pub secondary_webview: EmbeddedWebViewSlot,
+
+    /// Bundled `oa-bus` runtime supervisor + live daemon status from Unix socket probe.
+    pub bus_home: Option<PathBuf>,
+    pub bus_supervisor: BusSupervisorMachine,
+    pub bus_status: BusDaemonStatus,
+    pub offline: bool,
+
+    /// Synced folders & AI app connectors (multi-instance scoped).
+    pub folders: Vec<SyncedFolderInfo>,
+    pub connectors: Vec<ConnectorSummary>,
+    pub pending_decisions: usize,
+
+    /// Interactive overlays, popovers, and modal dialogs.
+    pub instance_menu_open: bool,
+    pub overflow_open: bool,
+    pub helper_open: bool,
+    pub quick_open: bool,
+    pub quick_open_query: TextEdit,
+    pub quick_open_selected: usize,
+    pub find_open: bool,
+    pub find_query: TextEdit,
+    pub find_active_match: usize,
+    pub find_total_matches: usize,
+    pub instance_dialog: Option<InstanceDialogMode>,
+    pub add_address_input: TextEdit,
+    pub add_label_input: TextEdit,
+    pub dialog_error: Option<String>,
+    pub settings_notice: Option<String>,
+    pub quit_prompt: Option<(QuitPromptKind, Vec<DesktopTab>)>,
+    pub update_state: UpdateBannerState,
+
+    /// Sign-in screen state.
+    pub signin_input: TextEdit,
+    pub signin_waiting_origin: Option<String>,
+    pub signin_error: Option<String>,
+
+    /// Last deep link / diagnostic notice shown in footer / status.
+    pub last_deep_link: Option<String>,
+    pub status_line: String,
+
+    /// Live Rune handles (populated when running windowed).
+    pub app_handle: Option<AppHandle<AppState>>,
+    pub secondary_window: Option<WindowHandle>,
+}
+
+impl AppState {
+    pub fn default_demo() -> Self {
+        let now = 1_766_600_000_000u64;
+        let mut registry = InstanceRegistryState::empty();
+        let hq = registry
+            .add_instance(
+                "https://hq.open-artifacts.app",
+                Some("HQ"),
+                InstanceConnectionStatus::Connected,
+                true,
+                now,
+                NormalizeOriginOptions::default(),
+            )
+            .expect("valid hq instance");
+        let personal = registry
+            .add_instance(
+                "https://artifacts.leourbina.com",
+                Some("Personal"),
+                InstanceConnectionStatus::Connected,
+                false,
+                now + 1,
+                NormalizeOriginOptions::default(),
+            )
+            .expect("valid personal instance");
+        let staging = registry
+            .add_instance(
+                "https://staging.open-artifacts.app",
+                Some("Staging"),
+                InstanceConnectionStatus::NeedsSignin,
+                false,
+                now + 2,
+                NormalizeOriginOptions::default(),
+            )
+            .expect("valid staging instance");
+
+        // Grant Claude Code & Cursor access to HQ + Personal (Staging remains unchecked).
+        let _ = registry.set_connector_grants(
+            "claude-code",
+            &[hq.instance_id.clone(), personal.instance_id.clone()],
+        );
+        let _ = registry.set_connector_grants("cursor", std::slice::from_ref(&hq.instance_id));
+        let _ = registry.set_connector_grants("antigravity", std::slice::from_ref(&hq.instance_id));
+
+        let mut tab_managers = HashMap::new();
+        let mut hq_tabs = InstanceTabManager::new(&hq.origin, false, None).expect("hq tab manager");
+        let _ = hq_tabs.navigate_tab("tab_home", "https://hq.open-artifacts.app/library");
+        let t1 = hq_tabs
+            .open_tab(
+                "https://hq.open-artifacts.app/a/rune-migration-4997",
+                Some("Rune Migration Plan"),
+            )
+            .expect("open tab 1");
+        let t2 = hq_tabs
+            .open_tab(
+                "https://hq.open-artifacts.app/a/rJwehZ6LbdAZFoKF",
+                Some("Multi-Instance DoR"),
+            )
+            .expect("open tab 2");
+        hq_tabs.mark_tab_dirty(&t2.id, true);
+        let _ = hq_tabs.open_tab(
+            "https://hq.open-artifacts.app/a/9sjRjcLewkcsCsnD",
+            Some("Flagged Features"),
+        );
+        hq_tabs.activate_tab(&t1.id);
+        hq_tabs.set_document_csp(
+            &t1.id,
+            "default-src 'self'; frame-src https://hq.open-artifacts.page; connect-src 'self' https://hq.open-artifacts.page",
+        );
+
+        let mut personal_tabs =
+            InstanceTabManager::new(&personal.origin, false, None).expect("personal tab manager");
+        let _ = personal_tabs.open_tab(
+            "https://artifacts.leourbina.com/a/weekend-notes",
+            Some("Weekend Architecture Notes"),
+        );
+
+        let staging_tabs =
+            InstanceTabManager::new(&staging.origin, false, None).expect("staging tab manager");
+
+        tab_managers.insert(hq.instance_id.clone(), hq_tabs);
+        tab_managers.insert(personal.instance_id.clone(), personal_tabs);
+        tab_managers.insert(staging.instance_id.clone(), staging_tabs);
+
+        let mut webview = EmbeddedWebViewSlot::new(&hq.origin, false);
+        webview.bind_tab(
+            &hq.origin,
+            "https://hq.open-artifacts.app/a/rune-migration-4997",
+            false,
+        );
+        let secondary_webview = EmbeddedWebViewSlot::new(&personal.origin, false);
+
+        let bus_home = default_bus_home();
+        let socket_path = bus_home
+            .as_deref()
+            .map(default_daemon_socket_path)
+            .unwrap_or_else(|| PathBuf::from("~/.oa-bus/bus.sock"));
+
+        let mut bus_supervisor = BusSupervisorMachine::default();
+        bus_supervisor.on_started(std::process::id(), now);
+
+        let bus_status = BusDaemonStatus {
+            reachable: true,
+            pid: Some(std::process::id()),
+            hub_state: "connected".into(),
+            machine_label: "Leo-Workstation".into(),
+            machine_id: "m_rune_phase1".into(),
+            live_agent_count: 3,
+            live_agents: vec![
+                LiveAgentInfo {
+                    name: "rune-lead".into(),
+                    kind: "antigravity".into(),
+                    namespace: "hq".into(),
+                    state: "live".into(),
+                },
+                LiveAgentInfo {
+                    name: "desktop-reviewer".into(),
+                    kind: "claude-code".into(),
+                    namespace: "hq".into(),
+                    state: "live".into(),
+                },
+                LiveAgentInfo {
+                    name: "oa-design".into(),
+                    kind: "codex".into(),
+                    namespace: "hq".into(),
+                    state: "live".into(),
+                },
+            ],
+            instance_lanes: Vec::new(),
+            socket_path,
+            error: None,
+        };
+
+        let folders = vec![
+            SyncedFolderInfo {
+                folder_id: "fld_specs".into(),
+                instance_id: hq.instance_id.clone(),
+                instance_host: hq.host(),
+                display_name: "Architecture Specs".into(),
+                root_path: "~/Documents/OpenArtifacts/Specs".into(),
+                file_count: 24,
+                pending_changes: 0,
+                paused: false,
+                error: None,
+            },
+            SyncedFolderInfo {
+                folder_id: "fld_notes".into(),
+                instance_id: personal.instance_id.clone(),
+                instance_host: personal.host(),
+                display_name: "Personal Notes".into(),
+                root_path: "~/Documents/PersonalArtifacts".into(),
+                file_count: 11,
+                pending_changes: 2,
+                paused: false,
+                error: None,
+            },
+        ];
+
+        let connectors = vec![
+            ConnectorSummary {
+                id: "claude-code".into(),
+                display_name: "Claude Code".into(),
+                category: "CLI harness".into(),
+                detected: true,
+                receives_comments: true,
+            },
+            ConnectorSummary {
+                id: "cursor".into(),
+                display_name: "Cursor".into(),
+                category: "Editor".into(),
+                detected: true,
+                receives_comments: false,
+            },
+            ConnectorSummary {
+                id: "antigravity".into(),
+                display_name: "Antigravity".into(),
+                category: "Desktop app".into(),
+                detected: true,
+                receives_comments: true,
+            },
+            ConnectorSummary {
+                id: "claude-desktop".into(),
+                display_name: "Claude Desktop".into(),
+                category: "Desktop app".into(),
+                detected: true,
+                receives_comments: false,
+            },
+            ConnectorSummary {
+                id: "vscode".into(),
+                display_name: "VS Code".into(),
+                category: "Editor".into(),
+                detected: true,
+                receives_comments: false,
+            },
+            ConnectorSummary {
+                id: "codex".into(),
+                display_name: "Codex".into(),
+                category: "CLI harness".into(),
+                detected: true,
+                receives_comments: true,
+            },
+        ];
+
+        Self {
+            allow_dev_http: false,
+            screen: DesktopScreen::Workspace,
+            settings_section: SettingsSection::Instances,
+            theme_override: None,
+            appearance: ColorScheme::System,
+            registry,
+            registry_store: None,
+            tab_managers,
+            secondary_instance_id: Some(personal.instance_id),
+            webview,
+            secondary_webview,
+            bus_home,
+            bus_supervisor,
+            bus_status,
+            offline: false,
+            folders,
+            connectors,
+            pending_decisions: 2,
+            instance_menu_open: false,
+            overflow_open: false,
+            helper_open: false,
+            quick_open: false,
+            quick_open_query: TextEdit::new(""),
+            quick_open_selected: 0,
+            find_open: false,
+            find_query: TextEdit::new(""),
+            find_active_match: 0,
+            find_total_matches: 0,
+            instance_dialog: None,
+            add_address_input: TextEdit::new(""),
+            add_label_input: TextEdit::new(""),
+            dialog_error: None,
+            settings_notice: None,
+            quit_prompt: None,
+            update_state: UpdateBannerState::Idle,
+            signin_input: TextEdit::new(""),
+            signin_waiting_origin: None,
+            signin_error: None,
+            last_deep_link: None,
+            status_line: "Rune native shell ready · isolated partitions active".into(),
+            app_handle: None,
+            secondary_window: None,
+        }
+    }
+
+    pub fn is_dark(&self, system_dark: bool) -> bool {
+        if let Some(override_dark) = self.theme_override {
+            return override_dark;
+        }
+        match self.appearance {
+            ColorScheme::Dark => true,
+            ColorScheme::Light => false,
+            ColorScheme::System => system_dark,
+        }
+    }
+
+    pub fn is_secondary_window(window_key: Option<&str>) -> bool {
+        window_key == Some(SECONDARY_WINDOW_KEY)
+    }
+
+    pub fn window_instance_id(&self, window_key: Option<&str>) -> Option<&str> {
+        if Self::is_secondary_window(window_key) {
+            self.secondary_instance_id
+                .as_deref()
+                .or(self.registry.active_instance_id.as_deref())
+        } else {
+            self.registry.active_instance_id.as_deref()
+        }
+    }
+
+    pub fn window_instance(&self, window_key: Option<&str>) -> Option<&InstanceRecord> {
+        let id = self.window_instance_id(window_key)?;
+        self.registry.get_by_id(id)
+    }
+
+    pub fn active_instance(&self) -> Option<&InstanceRecord> {
+        self.registry.active_instance()
+    }
+
+    pub fn tabs_for_window(&self, window_key: Option<&str>) -> Option<&InstanceTabManager> {
+        let id = self.window_instance_id(window_key)?;
+        self.tab_managers.get(id)
+    }
+
+    pub fn tabs_for_window_mut(
+        &mut self,
+        window_key: Option<&str>,
+    ) -> Option<&mut InstanceTabManager> {
+        let id = self.window_instance_id(window_key)?.to_owned();
+        self.tab_managers.get_mut(&id)
+    }
+
+    pub fn webview_for_window(&self, window_key: Option<&str>) -> &EmbeddedWebViewSlot {
+        if Self::is_secondary_window(window_key) {
+            &self.secondary_webview
+        } else {
+            &self.webview
+        }
+    }
+
+    /// True whenever the hosted OS webview may safely be mounted without covering overlays/modals.
+    pub fn webview_visible_for_window(&self, window_key: Option<&str>) -> bool {
+        if Self::is_secondary_window(window_key) {
+            return self.quit_prompt.is_none();
+        }
+        self.screen == DesktopScreen::Workspace
+            && !self.instance_menu_open
+            && !self.overflow_open
+            && !self.helper_open
+            && !self.quick_open
+            && self.instance_dialog.is_none()
+            && self.quit_prompt.is_none()
+            && self
+                .tabs_for_window(window_key)
+                .is_none_or(|tm| !tm.active_tab().load_failed())
+    }
+
+    pub fn dismiss_popovers(&mut self) {
+        self.instance_menu_open = false;
+        self.overflow_open = false;
+        self.helper_open = false;
+    }
+
+    pub fn dismiss_all_overlays(&mut self) {
+        self.dismiss_popovers();
+        self.quick_open = false;
+        self.find_open = false;
+        self.instance_dialog = None;
+        self.dialog_error = None;
+        self.quit_prompt = None;
+    }
+
+    pub fn pending_changes_for_instance(&self, instance_id: &str) -> usize {
+        let folder_pending: usize = self
+            .folders
+            .iter()
+            .filter(|f| f.instance_id == instance_id)
+            .map(|f| f.pending_changes)
+            .sum();
+        let dirty_tabs = self
+            .tab_managers
+            .get(instance_id)
+            .map_or(0, |tm| tm.snapshot().dirty_tab_ids.len());
+        folder_pending + dirty_tabs
+    }
+
+    pub fn folder_count_for_instance(&self, instance_id: &str) -> usize {
+        self.folders
+            .iter()
+            .filter(|f| f.instance_id == instance_id)
+            .count()
+    }
+
+    pub fn switch_instance(&mut self, instance_id: &str) {
+        if self.registry.switch_active(instance_id).is_ok() {
+            self.dismiss_popovers();
+            self.screen = DesktopScreen::Workspace;
+            self.sync_active_webview(None);
+            if let Some(inst) = self.registry.get_by_id(instance_id) {
+                self.status_line = format!(
+                    "Switched active instance to {} ({}) · partition {}",
+                    inst.label,
+                    inst.host(),
+                    inst.partition(self.allow_dev_http)
+                );
+            }
+            self.persist_registry();
+        }
+    }
+
+    pub fn open_instance_in_secondary_window(&mut self, instance_id: &str, tx: &mut Tx) {
+        let Some(inst) = self.registry.get_by_id(instance_id).cloned() else {
+            return;
+        };
+        self.dismiss_popovers();
+        self.secondary_instance_id = Some(inst.instance_id.clone());
+        let active_url = self
+            .tab_managers
+            .get(&inst.instance_id)
+            .map(|tm| tm.active_tab().url.clone())
+            .unwrap_or_else(|| format!("{}/", inst.origin));
+        self.secondary_webview
+            .bind_tab(&inst.origin, &active_url, self.allow_dev_http);
+        if let Some(win) = &self.secondary_window {
+            win.open();
+            let _ = tx;
+        }
+        self.status_line = format!(
+            "Pinned secondary window to {} ({})",
+            inst.label,
+            inst.host()
+        );
+    }
+
+    pub fn sync_active_webview(&mut self, window_key: Option<&str>) {
+        let Some(inst) = self.window_instance(window_key).cloned() else {
+            return;
+        };
+        let active_url = self
+            .tab_managers
+            .get(&inst.instance_id)
+            .map(|tm| tm.active_tab().url.clone())
+            .unwrap_or_else(|| format!("{}/", inst.origin));
+        if Self::is_secondary_window(window_key) {
+            self.secondary_webview
+                .bind_tab(&inst.origin, &active_url, self.allow_dev_http);
+        } else {
+            self.webview
+                .bind_tab(&inst.origin, &active_url, self.allow_dev_http);
+        }
+    }
+
+    pub fn open_add_instance_dialog(&mut self) {
+        self.dismiss_popovers();
+        self.add_address_input.clear();
+        self.add_label_input.clear();
+        self.dialog_error = None;
+        self.instance_dialog = Some(InstanceDialogMode::Add);
+    }
+
+    pub fn submit_add_instance(&mut self) -> bool {
+        let raw_addr = self.add_address_input.text.trim().to_owned();
+        let raw_label = self.add_label_input.text.trim().to_owned();
+        let label = if raw_label.is_empty() {
+            None
+        } else {
+            Some(raw_label.as_str())
+        };
+        let res = self.registry.add_instance(
+            &raw_addr,
+            label,
+            InstanceConnectionStatus::NeedsSignin,
+            true,
+            now_millis(),
+            NormalizeOriginOptions {
+                allow_dev_http: self.allow_dev_http,
+            },
+        );
+        match res {
+            Ok(inst) => {
+                if let Ok(tm) = InstanceTabManager::new(&inst.origin, self.allow_dev_http, None) {
+                    self.tab_managers.insert(inst.instance_id.clone(), tm);
+                }
+                self.instance_dialog = None;
+                self.dialog_error = None;
+                self.settings_notice = Some(format!(
+                    "Added {} ({}) — sign in to connect. Existing AI app access unchanged.",
+                    inst.label,
+                    inst.host()
+                ));
+                self.sync_active_webview(None);
+                self.persist_registry();
+                true
+            }
+            Err(err) => {
+                self.dialog_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn confirm_sign_out_instance(&mut self, instance_id: &str) -> bool {
+        let pending = self.pending_changes_for_instance(instance_id);
+        match self
+            .registry
+            .sign_out_instance(instance_id, pending, now_millis())
+        {
+            Ok(()) => {
+                for folder in &mut self.folders {
+                    if folder.instance_id == instance_id {
+                        folder.paused = true;
+                    }
+                }
+                self.instance_dialog = None;
+                self.dialog_error = None;
+                self.settings_notice =
+                    Some("Signed out of instance. Other instances stay connected.".into());
+                self.persist_registry();
+                true
+            }
+            Err(err) => {
+                self.dialog_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn confirm_remove_instance(&mut self, instance_id: &str) -> bool {
+        let pending = self.pending_changes_for_instance(instance_id);
+        match self.registry.remove_instance(instance_id, pending) {
+            Ok(removed) => {
+                self.tab_managers.remove(instance_id);
+                self.folders.retain(|f| f.instance_id != instance_id);
+                if self.secondary_instance_id.as_deref() == Some(instance_id) {
+                    self.secondary_instance_id = self.registry.active_instance_id.clone();
+                }
+                self.instance_dialog = None;
+                self.dialog_error = None;
+                if self.registry.instances.is_empty() {
+                    self.screen = DesktopScreen::SignIn;
+                } else {
+                    self.sync_active_webview(None);
+                }
+                self.settings_notice = Some(format!(
+                    "Removed {} ({}). Local files and remote content stay intact.",
+                    removed.label,
+                    removed.host()
+                ));
+                self.persist_registry();
+                true
+            }
+            Err(err) => {
+                self.dialog_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn reconnect_instance(&mut self, instance_id: &str) {
+        if self
+            .registry
+            .update_status(
+                instance_id,
+                InstanceConnectionStatus::Connected,
+                now_millis(),
+            )
+            .is_ok()
+        {
+            for folder in &mut self.folders {
+                if folder.instance_id == instance_id {
+                    folder.paused = false;
+                }
+            }
+            self.instance_dialog = None;
+            self.dialog_error = None;
+            self.settings_notice = Some("Instance reconnected.".into());
+            self.persist_registry();
+        }
+    }
+
+    pub fn toggle_connector_grant(&mut self, connector_id: &str, instance_id: &str) {
+        let Some(inst) = self.registry.get_by_id(instance_id) else {
+            return;
+        };
+        if inst.status != InstanceConnectionStatus::Connected {
+            return;
+        }
+        let mut current = self
+            .registry
+            .connector_grants
+            .get(connector_id)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(pos) = current.iter().position(|id| id == instance_id) {
+            current.remove(pos);
+        } else {
+            current.push(instance_id.to_owned());
+        }
+        if self
+            .registry
+            .set_connector_grants(connector_id, &current)
+            .is_ok()
+        {
+            self.persist_registry();
+        }
+    }
+
+    pub fn activate_tab(&mut self, window_key: Option<&str>, tab_id: &str) {
+        self.dismiss_popovers();
+        self.screen = DesktopScreen::Workspace;
+        if let Some(tm) = self.tabs_for_window_mut(window_key)
+            && tm.activate_tab(tab_id)
+        {
+            self.sync_active_webview(window_key);
+        }
+    }
+
+    pub fn close_tab(&mut self, window_key: Option<&str>, tab_id: &str) {
+        if let Some(tm) = self.tabs_for_window(window_key)
+            && let QuitGuardDecision::Prompt(dirty) = tm.request_quit(Some(tab_id))
+        {
+            self.quit_prompt = Some((QuitPromptKind::CloseTab, dirty));
+            return;
+        }
+        if let Some(tm) = self.tabs_for_window_mut(window_key)
+            && tm.close_tab(tab_id)
+        {
+            self.sync_active_webview(window_key);
+        }
+    }
+
+    pub fn navigate_history(&mut self, window_key: Option<&str>, forward: bool) {
+        if let Some(tm) = self.tabs_for_window_mut(window_key)
+            && tm.navigate_history(forward)
+        {
+            self.sync_active_webview(window_key);
+        }
+    }
+
+    pub fn all_dirty_tabs(&self) -> Vec<DesktopTab> {
+        let mut out = Vec::new();
+        for tm in self.tab_managers.values() {
+            if let QuitGuardDecision::Prompt(mut dirty) = tm.request_quit(None) {
+                out.append(&mut dirty);
+            }
+        }
+        out
+    }
+
+    pub fn open_quick_open(&mut self) {
+        self.dismiss_popovers();
+        self.find_open = false;
+        self.quick_open = !self.quick_open;
+        if self.quick_open {
+            self.quick_open_query.clear();
+            self.quick_open_selected = 0;
+        }
+    }
+
+    pub fn toggle_find_bar(&mut self) {
+        self.dismiss_popovers();
+        self.quick_open = false;
+        self.find_open = !self.find_open;
+        if self.find_open {
+            self.recompute_find_matches();
+        }
+    }
+
+    pub fn recompute_find_matches(&mut self) {
+        let q = self.find_query.text.trim();
+        if q.is_empty() {
+            self.find_active_match = 0;
+            self.find_total_matches = 0;
+        } else {
+            self.find_total_matches = 7;
+            self.find_active_match = self.find_active_match.clamp(1, self.find_total_matches);
+        }
+    }
+
+    pub fn step_find_match(&mut self, forward: bool) {
+        if self.find_total_matches == 0 {
+            return;
+        }
+        if forward {
+            self.find_active_match = (self.find_active_match % self.find_total_matches) + 1;
+        } else if self.find_active_match <= 1 {
+            self.find_active_match = self.find_total_matches;
+        } else {
+            self.find_active_match -= 1;
+        }
+    }
+
+    pub fn quick_open_items(&self, window_key: Option<&str>) -> Vec<QuickOpenEntry> {
+        let mut items = Vec::new();
+        if let Some(tm) = self.tabs_for_window(window_key) {
+            for tab in tm.tabs() {
+                items.push(QuickOpenEntry {
+                    id: format!("tab:{}", tab.id),
+                    kind: QuickOpenKind::Tab,
+                    title: tab.title.clone(),
+                    subtitle: tab.url.clone(),
+                    badge: if tab.dirty {
+                        Some("Unsaved".into())
+                    } else if tab.pinned {
+                        Some("Home".into())
+                    } else {
+                        None
+                    },
+                });
+            }
+        }
+        let active_id = self.window_instance_id(window_key);
+        for inst in &self.registry.instances {
+            let is_current = Some(inst.instance_id.as_str()) == active_id;
+            items.push(QuickOpenEntry {
+                id: format!("inst:switch:{}", inst.instance_id),
+                kind: QuickOpenKind::Instance,
+                title: format!("Switch to {}", inst.label),
+                subtitle: inst.host(),
+                badge: if is_current {
+                    Some("Current".into())
+                } else {
+                    Some(inst.status.label().into())
+                },
+            });
+            items.push(QuickOpenEntry {
+                id: format!("inst:window:{}", inst.instance_id),
+                kind: QuickOpenKind::Instance,
+                title: format!("Open {} in new window", inst.host()),
+                subtitle: inst.origin.clone(),
+                badge: Some("Window".into()),
+            });
+        }
+        for folder in &self.folders {
+            items.push(QuickOpenEntry {
+                id: format!("folder:{}", folder.folder_id),
+                kind: QuickOpenKind::Folder,
+                title: folder.display_name.clone(),
+                subtitle: format!("{} · {}", folder.instance_host, folder.root_path),
+                badge: Some(if folder.paused {
+                    "Paused".into()
+                } else {
+                    "Synced".into()
+                }),
+            });
+        }
+        items.push(QuickOpenEntry {
+            id: "cmd:add-instance".into(),
+            kind: QuickOpenKind::Command,
+            title: "Add instance…".into(),
+            subtitle: "Connect another Open Artifacts workspace".into(),
+            badge: None,
+        });
+        items.push(QuickOpenEntry {
+            id: "cmd:settings".into(),
+            kind: QuickOpenKind::Command,
+            title: "Manage instances & Settings".into(),
+            subtitle: "Instances, AI apps, Synced folders".into(),
+            badge: Some("⌘,".into()),
+        });
+
+        let query = self.quick_open_query.text.trim().to_ascii_lowercase();
+        if query.is_empty() {
+            items
+        } else {
+            items
+                .into_iter()
+                .filter(|item| {
+                    item.title.to_ascii_lowercase().contains(&query)
+                        || item.subtitle.to_ascii_lowercase().contains(&query)
+                })
+                .collect()
+        }
+    }
+
+    pub fn select_quick_open_item(&mut self, item_id: &str, window_key: Option<&str>, tx: &mut Tx) {
+        self.quick_open = false;
+        if let Some(tab_id) = item_id.strip_prefix("tab:") {
+            self.activate_tab(window_key, tab_id);
+        } else if let Some(inst_id) = item_id.strip_prefix("inst:switch:") {
+            self.switch_instance(inst_id);
+        } else if let Some(inst_id) = item_id.strip_prefix("inst:window:") {
+            self.open_instance_in_secondary_window(inst_id, tx);
+        } else if item_id == "cmd:add-instance" {
+            self.open_add_instance_dialog();
+        } else if item_id == "cmd:settings" || item_id.starts_with("folder:") {
+            self.screen = DesktopScreen::Settings;
+            self.settings_section = if item_id.starts_with("folder:") {
+                SettingsSection::SyncedFolders
+            } else {
+                SettingsSection::Instances
+            };
+        }
+    }
+
+    pub fn handle_deep_link(&mut self, raw_url: &str) -> bool {
+        let Some(parsed) = parse_open_artifacts_deep_link(raw_url) else {
+            return false;
+        };
+        self.last_deep_link = Some(raw_url.to_owned());
+        match parsed {
+            DeepLinkTarget::Artifact { id } => {
+                if let Some(inst) = self.active_instance().cloned() {
+                    let target_url = format!("{}/a/{id}", inst.origin);
+                    if let Some(tm) = self.tab_managers.get_mut(&inst.instance_id) {
+                        let _ = tm.open_tab(&target_url, Some(&format!("Artifact {id}")));
+                    }
+                    self.screen = DesktopScreen::Workspace;
+                    self.sync_active_webview(None);
+                    self.status_line = format!("Opened deep link artifact {id}");
+                }
+            }
+            DeepLinkTarget::AuthCallback { state } => {
+                self.signin_waiting_origin = None;
+                self.screen = DesktopScreen::Workspace;
+                self.status_line = format!("Received OAuth callback (state={state})");
+            }
+            DeepLinkTarget::Settings => {
+                self.screen = DesktopScreen::Settings;
+            }
+        }
+        true
+    }
+
+    pub fn submit_signin_workspace(&mut self) -> bool {
+        let raw = self.signin_input.text.trim().to_owned();
+        let candidate = if !raw.contains('.') && !raw.contains("://") && !raw.is_empty() {
+            format!("https://{raw}.open-artifacts.app")
+        } else {
+            raw
+        };
+        match validate_canonical_instance_origin(
+            &candidate,
+            ValidateCanonicalOriginOptions {
+                allow_dev_http: self.allow_dev_http,
+                allow_bare_host: true,
+            },
+        ) {
+            Ok(origin) => {
+                self.signin_error = None;
+                self.signin_waiting_origin = Some(origin.clone());
+                self.status_line = format!("Opened browser sign-in for {origin}");
+                true
+            }
+            Err(err) => {
+                self.signin_error = Some(err.0);
+                false
+            }
+        }
+    }
+
+    pub fn apply_bus_probe(&mut self, status: BusDaemonStatus) {
+        if status.reachable {
+            self.bus_supervisor.state = BusRuntimeState::Running;
+            self.bus_supervisor.pid = status.pid;
+            self.bus_supervisor.last_error = None;
+        } else {
+            self.bus_supervisor.state = BusRuntimeState::Error;
+            self.bus_supervisor.last_error = status.error.clone();
+        }
+        self.bus_status = status;
+    }
+
+    pub fn persist_registry(&self) {
+        if let Some(store) = &self.registry_store {
+            let _ = store.save(&self.registry);
+        }
+    }
+
+    /// Configures named headless visual verification scenes (`--scene <name>`).
+    pub fn apply_scene(&mut self, scene: &str) {
+        match scene {
+            "workspace-light" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+            }
+            "workspace-dark" => {
+                self.theme_override = Some(true);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+            }
+            "switcher-light" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                self.instance_menu_open = true;
+            }
+            "switcher-dark" => {
+                self.theme_override = Some(true);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                self.instance_menu_open = true;
+            }
+            "settings-instances" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::Instances;
+                self.dismiss_all_overlays();
+            }
+            "settings-dark" => {
+                self.theme_override = Some(true);
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::Instances;
+                self.dismiss_all_overlays();
+            }
+            "dialog-add" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::Instances;
+                self.open_add_instance_dialog();
+                self.add_address_input
+                    .replace_text("team.open-artifacts.app");
+            }
+            "dialog-remove-blocked" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Settings;
+                self.settings_section = SettingsSection::Instances;
+                if let Some(personal) = self.registry.instances.get(1) {
+                    self.instance_dialog = Some(InstanceDialogMode::Remove {
+                        instance_id: personal.instance_id.clone(),
+                    });
+                }
+            }
+            "quick-open" => {
+                self.theme_override = Some(true);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                self.quick_open = true;
+            }
+            "find-bar" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                self.find_open = true;
+                self.find_query.replace_text("open-artifacts.page");
+                self.find_active_match = 2;
+                self.find_total_matches = 7;
+            }
+            "tab-overflow" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                if let Some(hq_id) = self.registry.active_instance_id.clone()
+                    && let Some(tm) = self.tab_managers.get_mut(&hq_id)
+                {
+                    let extra = [
+                        (
+                            "https://hq.open-artifacts.app/a/security-audit",
+                            "Security Audit",
+                        ),
+                        (
+                            "https://hq.open-artifacts.app/a/bus-protocol",
+                            "Bus Protocol v1",
+                        ),
+                        (
+                            "https://hq.open-artifacts.app/a/sync-engine",
+                            "Local Sync Engine",
+                        ),
+                        (
+                            "https://hq.open-artifacts.app/a/release-notes",
+                            "Release Notes",
+                        ),
+                    ];
+                    for (url, title) in extra {
+                        let _ = tm.open_tab(url, Some(title));
+                    }
+                }
+                self.overflow_open = true;
+            }
+            "quit-guard" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                let dirty = self.all_dirty_tabs();
+                self.quit_prompt = Some((QuitPromptKind::QuitApp, dirty));
+            }
+            "signin" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::SignIn;
+                self.dismiss_all_overlays();
+                self.signin_input.replace_text("hq.open-artifacts.app");
+            }
+            "tray" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::TrayPreview;
+                self.dismiss_all_overlays();
+            }
+            "tab-failed" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                if let Some(hq_id) = self.registry.active_instance_id.clone()
+                    && let Some(tm) = self.tab_managers.get_mut(&hq_id)
+                {
+                    let active = tm.active_tab().id.clone();
+                    tm.set_tab_load_failure(&active, Some("net::ERR_CONNECTION_REFUSED"));
+                }
+            }
+            "update-ready" => {
+                self.theme_override = Some(false);
+                self.screen = DesktopScreen::Workspace;
+                self.dismiss_all_overlays();
+                self.update_state = UpdateBannerState::Ready {
+                    version: "0.655.0".into(),
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeepLinkTarget {
+    Artifact { id: String },
+    AuthCallback { state: String },
+    Settings,
+}
+
+pub fn parse_open_artifacts_deep_link(raw: &str) -> Option<DeepLinkTarget> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    if !url.scheme().eq_ignore_ascii_case(DEEP_LINK_SCHEME) {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let segments: Vec<&str> = url
+        .path()
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    match host.as_str() {
+        "a" | "artifact" | "open" => {
+            if segments.len() == 1 && crate::origins::is_valid_opaque_id(segments[0]) {
+                Some(DeepLinkTarget::Artifact {
+                    id: segments[0].to_owned(),
+                })
+            } else {
+                None
+            }
+        }
+        "auth" if segments.as_slice() == ["callback"] => {
+            let state = url
+                .query_pairs()
+                .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+                .filter(|s| !s.is_empty() && s.len() <= 128)?;
+            Some(DeepLinkTarget::AuthCallback { state })
+        }
+        "settings" => Some(DeepLinkTarget::Settings),
+        _ => None,
+    }
+}
