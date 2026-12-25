@@ -8,7 +8,17 @@ import {
   CONTEXT_MENU_IDS,
   DEFAULT_CAPTURES_FOLDER_NAME,
   MAX_FILE_BYTES,
+  ROOT_FOLDER_SENTINEL,
 } from "./lib/constants.ts";
+
+/** Normalizes the stored default-folder sentinel (`__root__`) back to `null` for API calls. */
+export function normalizeStoredFolderId(
+  raw: string | null | undefined,
+): string | null {
+  if (!raw || raw === ROOT_FOLDER_SENTINEL) return null;
+  return raw;
+}
+
 import { sanitizeHtmlDocument } from "./lib/dom-sanitizer.ts";
 import {
   assertFileSizeWithinLimit,
@@ -239,7 +249,7 @@ async function captureTab(
   const folderId =
     options.folderId !== undefined
       ? options.folderId
-      : await getLastFolderId(instance.url);
+      : normalizeStoredFolderId(await getLastFolderId(instance.url));
 
   let result: PublishResult;
   let pageTitle = (tab.title ?? "").trim() || tabUrl;
@@ -382,7 +392,7 @@ async function captureSelection(
     );
   }
   const client = await getValidAuthClient(instance);
-  const folderId = await getLastFolderId(instance.url);
+  const folderId = normalizeStoredFolderId(await getLastFolderId(instance.url));
 
   const pageTitle = (tab?.title ?? "").trim() || "Captured Selection";
   const html = renderSelectionHtml({

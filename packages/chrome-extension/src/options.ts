@@ -1,13 +1,20 @@
 import type { BackgroundResponse } from "./background.ts";
 import { getValidAuthClient } from "./lib/auth-client.ts";
+import {
+  DEFAULT_CAPTURES_FOLDER_NAME,
+  ROOT_FOLDER_SENTINEL,
+} from "./lib/constants.ts";
 import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import {
   clearUrlArtifactMappings,
+  getActiveInstance,
   getActiveInstanceId,
+  getLastFolderId,
   type InstanceConfig,
   listInstances,
   removeInstance,
   setActiveInstanceId,
+  setLastFolderId,
   updateInstanceAuth,
   upsertInstance,
 } from "./lib/storage.ts";
@@ -26,6 +33,15 @@ const patInput = el<HTMLInputElement>("instance-pat");
 const listContainer = el<HTMLDivElement>("instances-list");
 const clearHistoryBtn = el<HTMLButtonElement>("clear-history-btn");
 const feedbackEl = el<HTMLDivElement>("feedback");
+const captureDefaultsSection = el<HTMLElement>("capture-defaults");
+const defaultFolderSelect = el<HTMLSelectElement>("default-folder-select");
+const saveDefaultsBtn = el<HTMLButtonElement>("save-defaults-btn");
+const resetDefaultsBtn = el<HTMLButtonElement>("reset-defaults-btn");
+
+const ROOT_VALUE = ROOT_FOLDER_SENTINEL;
+const DEFAULT_CAPTURES_VALUE = "__captures__";
+let currentDefaultValue = DEFAULT_CAPTURES_VALUE;
+let activeDefaultInstance: InstanceConfig | null = null;
 
 function showFeedback(
   message: string,
@@ -204,6 +220,83 @@ async function renderInstances(): Promise<void> {
       renderInstanceCard(inst, inst.id === effectiveActive),
     );
   }
+  await renderCaptureDefaults();
+}
+
+async function renderCaptureDefaults(): Promise<void> {
+  const active = await getActiveInstance();
+  activeDefaultInstance = active;
+  defaultFolderSelect.replaceChildren();
+
+  if (!active?.auth?.accessToken) {
+    const opt = document.createElement("option");
+    opt.value = DEFAULT_CAPTURES_VALUE;
+    opt.textContent = "Sign in to choose a default folder";
+    defaultFolderSelect.appendChild(opt);
+    defaultFolderSelect.disabled = true;
+    saveDefaultsBtn.disabled = true;
+    resetDefaultsBtn.disabled = true;
+    return;
+  }
+
+  const rootOpt = document.createElement("option");
+  rootOpt.value = ROOT_VALUE;
+  rootOpt.textContent = "None (Library root)";
+  defaultFolderSelect.appendChild(rootOpt);
+
+  let savedDefaultId: string | null = null;
+  let folders: Array<{
+    id: string;
+    name: string;
+    depth?: number;
+    kind?: string;
+  }> = [];
+  try {
+    const client = await getValidAuthClient(active);
+    [folders, savedDefaultId] = await Promise.all([
+      client.listFolders(),
+      getLastFolderId(active.url),
+    ]);
+  } catch {
+    // Keep Captures and Library root selectable if offline.
+  }
+
+  const existingCaptures = folders.find(
+    (f) =>
+      f.kind !== "sealed" &&
+      f.name.trim().toLowerCase() ===
+        DEFAULT_CAPTURES_FOLDER_NAME.toLowerCase(),
+  );
+  if (!existingCaptures) {
+    const capOpt = document.createElement("option");
+    capOpt.value = DEFAULT_CAPTURES_VALUE;
+    capOpt.textContent = DEFAULT_CAPTURES_FOLDER_NAME;
+    defaultFolderSelect.appendChild(capOpt);
+  }
+  for (const folder of folders) {
+    if (folder.kind === "sealed") continue;
+    const opt = document.createElement("option");
+    opt.value = folder.id;
+    const prefix = "\u00A0\u00A0".repeat(
+      Math.max(0, Math.min(folder.depth ?? 0, 6)),
+    );
+    opt.textContent = `${prefix}${folder.name}`;
+    defaultFolderSelect.appendChild(opt);
+  }
+
+  const nextValue =
+    savedDefaultId === ROOT_VALUE ||
+    (savedDefaultId &&
+      Array.from(defaultFolderSelect.options).some(
+        (o) => o.value === savedDefaultId,
+      ))
+      ? savedDefaultId
+      : (existingCaptures?.id ?? DEFAULT_CAPTURES_VALUE);
+  currentDefaultValue = nextValue;
+  defaultFolderSelect.value = nextValue;
+  defaultFolderSelect.disabled = false;
+  saveDefaultsBtn.disabled = false;
+  resetDefaultsBtn.disabled = false;
 }
 
 addForm.addEventListener("submit", (event) => {
@@ -245,4 +338,26 @@ clearHistoryBtn.addEventListener("click", () => {
   })();
 });
 
-void renderInstances();
+saveDefaultsBtn.addEventListener("click", () => {
+  void (async () => {
+    if (!activeDefaultInstance) return;
+    const value = defaultFolderSelect.value || DEFAULT_CAPTURES_VALUE;
+    await setLastFolderId(
+      activeDefaultInstance.url,
+      value === DEFAULT_CAPTURES_VALUE ? null : value,
+    );
+    currentDefaultValue = value;
+    showFeedback("Changes saved. Applies to new captures.", "success");
+  })();
+});
+
+resetDefaultsBtn.addEventListener("click", () => {
+  defaultFolderSelect.value = currentDefaultValue;
+});
+
+void renderInstances().then(() => {
+  if (location.hash === "#capture-defaults") {
+    captureDefaultsSection.scrollIntoView?.({ block: "start" });
+    defaultFolderSelect.focus?.();
+  }
+});

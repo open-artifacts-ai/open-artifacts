@@ -121,6 +121,11 @@ export function TrayPopover({
         {signedIn && (
           <>
             {row("quick-open", "Quick Open", mac ? "⌘K" : "Ctrl+K")}
+            {row(
+              "quick-capture",
+              "Quick Capture",
+              mac ? "⌘⇧O" : "Ctrl+Shift+O",
+            )}
             {row("new-doc", "New Doc")}
             {row("agents", "Agents")}
             {state.localSyncEnabled !== false &&

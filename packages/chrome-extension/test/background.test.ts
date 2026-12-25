@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clipTabAsMarkdown,
   isTrustedExtensionSender,
+  normalizeStoredFolderId,
   parseBackgroundMessage,
 } from "../src/background.ts";
-import { STORAGE_KEYS } from "../src/lib/constants.ts";
+import { ROOT_FOLDER_SENTINEL, STORAGE_KEYS } from "../src/lib/constants.ts";
 
 const EXT_ID = "ext_open_artifacts_test";
 const EXT_BASE = `chrome-extension://${EXT_ID}/`;
@@ -225,5 +226,13 @@ describe("background message sender & payload validation", () => {
     expect(
       map["https://oa.example.com::https://docs.example.com/guide"]?.artifactId,
     ).toBe("art_full_page");
+  });
+
+  it("normalizes ROOT_FOLDER_SENTINEL to null for context-menu captures", () => {
+    expect(normalizeStoredFolderId(ROOT_FOLDER_SENTINEL)).toBeNull();
+    expect(normalizeStoredFolderId("__root__")).toBeNull();
+    expect(normalizeStoredFolderId(null)).toBeNull();
+    expect(normalizeStoredFolderId(undefined)).toBeNull();
+    expect(normalizeStoredFolderId("fld_notes")).toBe("fld_notes");
   });
 });

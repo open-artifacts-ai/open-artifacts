@@ -66,7 +66,7 @@ function runMarkdownClip(options?: {
   const title = (document.title || "").trim();
   const sourceUrl = document.URL;
 
-  if (selection && (options?.selectionOnly || selection.text.length > 0)) {
+  if (selection && options?.selectionOnly !== false) {
     return {
       title,
       sourceUrl,

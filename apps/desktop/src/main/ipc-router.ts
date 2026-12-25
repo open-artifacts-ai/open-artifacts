@@ -135,6 +135,7 @@ export interface DesktopIpcHandlers {
   };
   readonly capture?: {
     openQuickCapture(): Promise<unknown> | unknown;
+    listFolders?(): Promise<unknown>;
     quickSave(payload: QuickCapturePayload): Promise<unknown>;
   };
 }
@@ -367,6 +368,9 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       case "capture:open-quick-capture":
         if (!opts.capture) throw new Error("Quick Capture unavailable");
         return opts.capture.openQuickCapture();
+      case "capture:list-folders":
+        if (!opts.capture?.listFolders) return [];
+        return opts.capture.listFolders();
       case "capture:quick-save":
         if (!opts.capture) throw new Error("Quick Capture unavailable");
         return opts.capture.quickSave(validated as QuickCapturePayload);

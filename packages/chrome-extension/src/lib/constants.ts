@@ -10,6 +10,7 @@ export const MAX_FILENAME_CHARS = 128; // Safe filename length cap
 
 export const DEFAULT_VISIBILITY = "private" as const;
 export const DEFAULT_CAPTURES_FOLDER_NAME = "Captures";
+export const ROOT_FOLDER_SENTINEL = "__root__";
 export const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024; // 10 MB PNG screenshot cap
 export const MAX_MARKDOWN_CLIP_BYTES = 5 * 1024 * 1024; // 5 MB Markdown clip cap
 export const OAUTH_SCOPE = "publish";
