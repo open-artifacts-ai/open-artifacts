@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   readdirSync,
@@ -254,6 +255,7 @@ try {
   // 3. Exercise the packaged bridge, real loopback, async safeStorage and
   // Chromium cookie jar. Only the external browser and HTTPS server are fixtures.
   const origin = "https://workspace.example.com";
+  const serverPartition = `persist:oa-${createHash("sha256").update(origin).digest("hex").slice(0, 24)}`;
   await chromeWin
     .getByRole("heading", { name: "Welcome to Open Artifacts", exact: true })
     .waitFor();
@@ -262,58 +264,64 @@ try {
   ).toBeVisible();
   await chromeWin.getByRole("button", { name: "Sign in", exact: true }).click();
   await chromeWin.locator("#oa-workspace-address-input").waitFor();
-  await app.evaluate(({ session, shell }, origin) => {
-    const server = session.fromPartition("persist:oa-servers");
-    server.protocol.handle("https", async (request) => {
-      const cookies = await server.cookies.get({
-        url: request.url,
-        name: "__Host-oa_session",
+  await app.evaluate(
+    ({ session, shell }, { origin, serverPartition }) => {
+      const server = session.fromPartition(serverPartition);
+      server.protocol.handle("https", async (request) => {
+        const cookies = await server.cookies.get({
+          url: request.url,
+          name: "__Host-oa_session",
+        });
+        if (
+          request.url !== `${origin}/` ||
+          !cookies.some(
+            (c) =>
+              c.httpOnly &&
+              c.secure &&
+              c.hostOnly &&
+              c.value === "test-session",
+          )
+        ) {
+          return new Response("No session", { status: 403 });
+        }
+        return new Response("<h1>Signed-in workspace</h1>", {
+          headers: { "Content-Type": "text/html" },
+        });
       });
-      if (
-        request.url !== `${origin}/` ||
-        !cookies.some(
-          (c) =>
-            c.httpOnly && c.secure && c.hostOnly && c.value === "test-session",
-        )
-      ) {
-        return new Response("No session", { status: 403 });
-      }
-      return new Response("<h1>Signed-in workspace</h1>", {
-        headers: { "Content-Type": "text/html" },
-      });
-    });
-    const loopbackFetch = globalThis.fetch;
-    shell.openExternal = async (url) => {
-      const auth = new URL(url);
-      const callback = new URL(auth.searchParams.get("redirect_uri"));
-      if (auth.origin !== origin || callback.hostname !== "127.0.0.1")
-        throw new Error("Unexpected test OAuth URL");
-      callback.searchParams.set("state", auth.searchParams.get("state"));
-      callback.searchParams.set("code", "package-test-code");
-      await loopbackFetch(callback);
-    };
-    globalThis.fetch = async (url, init) => {
-      if (String(url) === `${origin}/api/v1/me`)
-        return Response.json({ flags: {} });
-      const body = new URLSearchParams(init?.body);
-      if (
-        String(url) !== `${origin}/auth/desktop/token` ||
-        body.get("code") !== "package-test-code" ||
-        !body.get("code_verifier")
-      ) {
-        throw new Error("Unexpected test token request");
-      }
-      return Response.json(
-        { session_token: "package-test-token" },
-        {
-          headers: {
-            "Set-Cookie":
-              "__Host-oa_session=test-session; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=3600",
+      const loopbackFetch = globalThis.fetch;
+      shell.openExternal = async (url) => {
+        const auth = new URL(url);
+        const callback = new URL(auth.searchParams.get("redirect_uri"));
+        if (auth.origin !== origin || callback.hostname !== "127.0.0.1")
+          throw new Error("Unexpected test OAuth URL");
+        callback.searchParams.set("state", auth.searchParams.get("state"));
+        callback.searchParams.set("code", "package-test-code");
+        await loopbackFetch(callback);
+      };
+      globalThis.fetch = async (url, init) => {
+        if (String(url) === `${origin}/api/v1/me`)
+          return Response.json({ flags: {} });
+        const body = new URLSearchParams(init?.body);
+        if (
+          String(url) !== `${origin}/auth/desktop/token` ||
+          body.get("code") !== "package-test-code" ||
+          !body.get("code_verifier")
+        ) {
+          throw new Error("Unexpected test token request");
+        }
+        return Response.json(
+          { session_token: "package-test-token" },
+          {
+            headers: {
+              "Set-Cookie":
+                "__Host-oa_session=test-session; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=3600",
+            },
           },
-        },
-      );
-    };
-  }, origin);
+        );
+      };
+    },
+    { origin, serverPartition },
+  );
   await chromeWin.evaluate(
     (origin) => window.oaDesktop.auth.startSignIn(origin),
     origin,

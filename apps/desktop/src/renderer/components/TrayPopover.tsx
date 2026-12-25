@@ -7,6 +7,7 @@ import type { TrayBridge } from "../../preload/tray.ts";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { DesktopOs } from "../types.ts";
 import { OaMark } from "./Icons.tsx";
+import { InstanceMark } from "./InstancesUi.tsx";
 
 export interface TrayPopoverProps {
   os: DesktopOs;
@@ -117,9 +118,63 @@ export function TrayPopover({
             <div className="oa-pop-sep" />
           </>
         )}
-        {row("open-workspace", signedIn ? "Open Workspace" : "Sign in")}
+        {!signedIn && row("open-workspace", "Sign in")}
         {signedIn && (
           <>
+            {state.instances && state.instances.length > 0 && (
+              <>
+                <div className="oa-tray-inst-sec">
+                  <div className="oa-tray-inst-label">Desktop status</div>
+                  {state.instances.map((inst, index) => {
+                    const helperLabel =
+                      inst.helperStatus === "connected"
+                        ? "Helper connected"
+                        : inst.helperStatus === "starting"
+                          ? "Helper starting"
+                          : inst.helperStatus === "paused"
+                            ? "Helper paused"
+                            : inst.helperStatus === "error"
+                              ? "Helper error"
+                              : "Helper offline";
+                    const syncLabel =
+                      inst.connectionStatus !== "connected"
+                        ? "Sync paused"
+                        : `${inst.folderCount} ${inst.folderCount === 1 ? "synced folder" : "synced folders"}`;
+                    const statusTone =
+                      inst.connectionStatus === "connected" ? "ok" : "warn";
+                    return (
+                      <div key={inst.instanceId} className="oa-tray-inst-row">
+                        <button
+                          type="button"
+                          className="oa-tray-inst-btn"
+                          onClick={() =>
+                            onAction(`instance:${inst.instanceId}`)
+                          }
+                        >
+                          <InstanceMark label={inst.label} index={index} />
+                          <span className="oa-tray-inst-meta">
+                            <span className="oa-tray-inst-title">
+                              {inst.label}
+                              {inst.isActive ? " · Current" : ""}
+                            </span>
+                            <span className="oa-tray-inst-sub">
+                              {inst.host}
+                            </span>
+                            <span
+                              className={`oa-inst-status ${statusTone} oa-tray-inst-status`}
+                            >
+                              ● {helperLabel} · {syncLabel}
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="oa-pop-sep" />
+              </>
+            )}
+            {row("open-workspace", "Open Workspace")}
             {row("quick-open", "Quick Open", mac ? "⌘K" : "Ctrl+K")}
             {row(
               "quick-capture",

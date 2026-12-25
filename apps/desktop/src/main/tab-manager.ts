@@ -81,6 +81,11 @@ export interface TabManagerOptions {
   homeUrl: string;
   /** When set, isolates this manager's server views to `persist:oa-<hash>` (#4283). */
   instanceOrigin?: string;
+  /**
+   * When true, isolates every server tab's view to its own origin's `persist:oa-<hash>`
+   * partition (and recreates views if a tab navigates to a different instance origin) (#4283).
+   */
+  perInstancePartition?: boolean;
   deferHomeLoad?: boolean;
   onTabsChanged?: () => void;
   openWorkspaceTab?: (url: string, documentOrigin: string) => boolean;
@@ -143,6 +148,7 @@ interface InternalTab {
   readonly pinned: boolean;
   dirty: boolean;
   view: WebContentsViewAdapter | null;
+  viewOrigin?: string;
   failureCode?: string;
   loadId?: number;
   navSeq?: number;
@@ -394,15 +400,33 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   };
 
   const loadTab = async (tab: InternalTab): Promise<boolean> => {
+    const tabPartitionOrigin =
+      tab.zone === "server"
+        ? (pinnedOrigin ??
+          (opts.perInstancePartition
+            ? normalizeInstanceOrigin(tab.url, { allowDevHttp })
+            : undefined))
+        : undefined;
+    if (
+      tab.view &&
+      opts.perInstancePartition &&
+      tab.zone === "server" &&
+      tab.viewOrigin !== tabPartitionOrigin
+    ) {
+      tab.view.destroy();
+      tab.view = null;
+      tab.viewOrigin = undefined;
+    }
     // Defer Home creation as well as navigation. An empty native child
     // must not cover Sign In or hold up the first renderer.
     if (!tab.view) {
       tab.view = opts.createView(
         webPreferencesForZone(tab.zone, {
-          instanceOrigin: tab.zone === "server" ? pinnedOrigin : undefined,
+          instanceOrigin: tabPartitionOrigin,
           allowDevHttp,
         }),
       );
+      tab.viewOrigin = tabPartitionOrigin;
       wireGuards(tab.view, tab);
       const source = tab.view;
       source.onLoadFailure?.((code) => {
@@ -433,6 +457,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       tab.loadId = (tab.loadId ?? 0) + 1;
       tab.view?.destroy();
       tab.view = null;
+      tab.viewOrigin = undefined;
     }
     tabs.splice(1);
     homeTab.title = "Workspace";
