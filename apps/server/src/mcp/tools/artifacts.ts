@@ -616,7 +616,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         slicing &&
         !(assistantRead && out.version.format === "image")
       ) {
-        throw notSliceable();
+        throw notSliceable(!assistantRead);
       } else if (!assistantRead) {
         out.downloadUrl = await downloadUrl(
           env,

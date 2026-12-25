@@ -47,9 +47,11 @@ export const wantsSlice = (args: SliceArgs) =>
   args.cursor !== undefined ||
   args.find !== undefined;
 
-export const notSliceable = () =>
+export const notSliceable = (withDownloadHint = true) =>
   bad(
-    "Only a text file up to 5 MB can be searched or read in parts. Call get_artifact without find, startLine, maxLines, offset, or cursor to get a downloadUrl.",
+    withDownloadHint
+      ? "Only a text file up to 5 MB can be searched or read in parts. Call get_artifact without find, startLine, maxLines, offset, or cursor to get a downloadUrl."
+      : "Only a text file up to 5 MB can be searched or read in parts.",
   );
 
 export function checkSliceArgs(args: SliceArgs, includeContent = true) {

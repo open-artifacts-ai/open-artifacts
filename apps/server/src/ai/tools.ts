@@ -969,7 +969,7 @@ export async function executeHostedAiTool(
               { id: input.id, version: v, path },
               input,
             );
-          else if (wantsSlice(input)) throw notSliceable();
+          else if (wantsSlice(input)) throw notSliceable(false);
         }
         return {
           ok: true,
