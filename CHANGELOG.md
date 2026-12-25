@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.657.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.656.0...v0.657.0) (2026-12-25)
+
+
+### Features
+
+* **landing:** fix video capture after docs migration and add R2 /videos/* delivery ([#4943](https://github.com/open-artifacts-ai/open-artifacts/issues/4943)) ([#5893](https://github.com/open-artifacts-ai/open-artifacts/issues/5893)) ([cb06bba](https://github.com/open-artifacts-ai/open-artifacts/commit/cb06bbaff9b05b32ccbee2e7aff52cb985316388))
+
+
+### Bug Fixes
+
+* **landing:** show Download in nav/footer and quiet Download Desktop on phones and Linux ([#5886](https://github.com/open-artifacts-ai/open-artifacts/issues/5886)) ([900b099](https://github.com/open-artifacts-ai/open-artifacts/commit/900b099fa091241271f48961e159578ccc0a7841))
+* **viewer:** use warning-border token on open Ask cards in flat right shelf ([#4780](https://github.com/open-artifacts-ai/open-artifacts/issues/4780)) ([#5894](https://github.com/open-artifacts-ai/open-artifacts/issues/5894)) ([207b81d](https://github.com/open-artifacts-ai/open-artifacts/commit/207b81d36cb150c0c47eb92d3770261348fe8092))
+
 ## [0.656.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.655.0...v0.656.0) (2026-12-25)
 
 
