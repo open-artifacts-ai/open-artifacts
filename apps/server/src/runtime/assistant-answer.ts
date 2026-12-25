@@ -39,7 +39,7 @@ export function ordinaryAssistantAsk(c: StoredComment, owner: string) {
     !ask.withdrawn &&
     !ask.handoffs?.length &&
     (!ask.decider || ask.decider === owner) &&
-    !ask.options.some((o) => o.action || o.highStakes) &&
+    !ask.options.some((o) => o.action) &&
     c.author.kind === "user" &&
     c.author.ref === owner &&
     c.author.agent?.hosted === true &&

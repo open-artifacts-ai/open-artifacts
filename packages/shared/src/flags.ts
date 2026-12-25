@@ -106,6 +106,9 @@ import { z } from "zod";
  * deterministic entity tagging, and permission-filtered entity timelines (#5718).
  * Off, all graph routes 404, graph MCP tools are omitted and fail closed, and
  * zero graph DB queries run.
+ * `asks.human_create`: Interactive owner/editor humans posting structured asks
+ * via REST (`POST /api/v1/artifacts/:id/comments` and `/replies`, #2666).
+ * Off, requests carrying `ask` fail closed with 404 and zero DB writes.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -203,6 +206,8 @@ export const SCOPED_PATS_FLAG = "auth.scoped_pats" as const;
 export const CAPTURE_MEETINGS_FLAG = "capture.meetings" as const;
 /** Runtime flag key for Knowledge Graph: backlinks, decision lineage, entities & timelines (#5718). */
 export const KNOWLEDGE_GRAPH_FLAG = "knowledge.graph" as const;
+/** Runtime flag key for interactive owner/editor human REST ask creation (#2666). */
+export const HUMAN_ASK_CREATE_FLAG = "asks.human_create" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -261,6 +266,7 @@ export const RUNTIME_FLAGS = [
   CAPTURE_URL_FLAG,
   CAPTURE_MEETINGS_FLAG,
   KNOWLEDGE_GRAPH_FLAG,
+  HUMAN_ASK_CREATE_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -338,6 +344,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [CAPTURE_URL_FLAG]: false,
   [CAPTURE_MEETINGS_FLAG]: false,
   [KNOWLEDGE_GRAPH_FLAG]: false,
+  [HUMAN_ASK_CREATE_FLAG]: false,
 };
 
 /**
@@ -403,6 +410,7 @@ export const RuntimeFlagsSchema = z.object({
   [CAPTURE_URL_FLAG]: z.boolean().default(false),
   [CAPTURE_MEETINGS_FLAG]: z.boolean().default(false),
   [KNOWLEDGE_GRAPH_FLAG]: z.boolean().default(false),
+  [HUMAN_ASK_CREATE_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -567,6 +575,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [CAPTURE_URL_FLAG]: { tier: "internal" },
   [CAPTURE_MEETINGS_FLAG]: { tier: "internal" },
   [KNOWLEDGE_GRAPH_FLAG]: { tier: "internal" },
+  [HUMAN_ASK_CREATE_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

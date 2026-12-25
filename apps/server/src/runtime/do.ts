@@ -4348,7 +4348,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           r.ask.confirm ||
           r.ask.irreversible ||
           r.ask.shape ||
-          r.ask.options.some((option) => option.action || option.highStakes) ||
+          r.ask.options.some((option) => option.action) ||
           a.by.ref !== (r.ask.decider ?? r.author) ||
           (r.ask.answer &&
             (!prior ||
@@ -4455,8 +4455,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
         !r.ask.options.some((o) => o.id === a.optionId)
       )
         fail("bad_request", "Unknown option");
-      // #2381: a risky ask has no one to weigh in: only its decider picks.
-      const risky = r.ask.options.some((o) => o.action || o.highStakes);
+      // #2381: a risky ask has no one to weigh in: only its decider (the asker's own user) picks.
+      const risky = r.ask.options.some((o) => o.action);
       if (risky && !isDecider)
         fail(
           "forbidden",
@@ -4626,7 +4626,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         ask.confirm ||
         ask.irreversible ||
         isImmediateAsk(ask) ||
-        ask.options.some((o) => o.action || o.highStakes) ||
+        ask.options.some((o) => o.action) ||
         isAnswerLocked(this.sql, a.commentId, now)
       )
         fail("conflict", "This ask cannot be unsent.");
@@ -4704,11 +4704,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         from !== a.by.ref
       )
         fail("forbidden", "Only the current decider can pass this ask");
-      if (
-        ask.irreversible ||
-        ask.confirm ||
-        ask.options.some((o) => o.action || o.highStakes)
-      )
+      if (ask.irreversible || ask.confirm || ask.options.some((o) => o.action))
         fail("forbidden", "A risky ask cannot be passed on");
       if (ask.replacedBy || ask.withdrawn || ask.closed || ask.answer)
         fail("conflict", "Only an open, undecided ask can be passed on");
@@ -5444,12 +5440,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "already_answered",
           "This card already has an answer, so it can't be edited. Post a new card, and withdraw this one first if it has no decision yet.",
         );
-      if (ask?.ask.options.some((o) => o.action || o.highStakes))
+      if (ask?.ask.options.some((o) => o.action))
         fail(
           "conflict",
-          ask.ask.options.some((o) => o.action)
-            ? "A card that approves an action can't be edited. Withdraw it and post a new card."
-            : "A high-stakes ask can't be edited. Withdraw it and post a new card.",
+          "A card that approves an action can't be edited. Withdraw it and post a new card.",
         );
       const now = this.iso();
       const before = this.sql

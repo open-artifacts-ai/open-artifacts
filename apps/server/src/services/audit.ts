@@ -281,7 +281,6 @@ export type AskApproval = {
   commentId: string;
   optionId: string;
   action?: string;
-  highStakes?: boolean;
   passkey: boolean;
   /** The decision's own time, as the DO stored it: the same decision always carries the same one. */
   decidedAt: string;
@@ -324,7 +323,6 @@ export const askApproveAudit = async (
         commentId: a.commentId,
         optionId: a.optionId,
         ...(a.action ? { action: a.action } : {}),
-        ...(a.highStakes ? { highStakes: true } : {}),
         passkey: a.passkey,
         typed: a.typed,
         askerIsAgent: a.askerIsAgent,

@@ -15,7 +15,6 @@ import {
   ArtifactEventSchema,
   ArtifactPatchSchema,
   ArtifactSummarySchema,
-  ASK_HIGH_STAKES_REASON_MAX,
   AskInputSchema,
   anchorInputSchema,
   CommentAskSchema,
@@ -767,76 +766,33 @@ describe("ask.decider reason (#3801)", () => {
   });
 });
 
-describe("ask options highStakes (#2661, #2666)", () => {
+describe("human REST ask input (#2666)", () => {
   const base = {
-    question: "Send the launch email?",
+    question: "Which rollout plan should we pick?",
     options: [
-      {
-        id: "send",
-        label: "Send now",
-        highStakes: {
-          reason: "  Emails all 240 customers and cannot be undone.  ",
-        },
-      },
-      { id: "hold", label: "Hold" },
+      { id: "gradual", label: "Gradual rollout", detail: "Start with 10%" },
+      { id: "full", label: "Full rollout" },
     ],
     to: [{ key: "me" }],
   };
 
-  it("parses and trims a single-line highStakes.reason on HumanAskInputSchema and AskInputSchema", () => {
-    const human = HumanAskInputSchema.parse(base);
-    expect(human.options[0]?.highStakes?.reason).toBe(
-      "Emails all 240 customers and cannot be undone.",
-    );
-    const agent = AskInputSchema.parse(base);
-    expect(agent.options[0]?.highStakes?.reason).toBe(
-      "Emails all 240 customers and cannot be undone.",
-    );
-    expect(
-      HumanAskInputSchema.safeParse({
-        ...base,
-        options: [
-          {
-            id: "send",
-            label: "Send",
-            highStakes: { reason: "x".repeat(ASK_HIGH_STAKES_REASON_MAX) },
-          },
-          { id: "hold", label: "Hold" },
-        ],
-      }).success,
-    ).toBe(true);
-  });
-
-  it("rejects empty, overlong, multi-line, or extra-key highStakes values", () => {
-    for (const highStakes of [
-      {},
-      { reason: "" },
-      { reason: "   " },
-      { reason: "x".repeat(ASK_HIGH_STAKES_REASON_MAX + 1) },
-      { reason: "line 1\nline 2" },
-      { reason: "line 1\rline 2" },
-      { reason: "line 1\u2028line 2" },
-      { reason: "Valid", extra: true },
-      true,
-    ]) {
-      const candidate = {
-        ...base,
-        options: [
-          { id: "send", label: "Send", highStakes },
-          { id: "hold", label: "Hold" },
-        ],
-      };
-      expect(HumanAskInputSchema.safeParse(candidate).success).toBe(false);
-      expect(AskInputSchema.safeParse(candidate).success).toBe(false);
-    }
-  });
-
-  it("rejects agent-only, server-only, retired, and reserved fields on HumanAskInputSchema", () => {
+  it("rejects agent-only, server-only, retired, highStakes, and reserved fields on HumanAskInputSchema", () => {
     for (const bad of [
       {
         ...base,
         options: [
           { id: "send", label: "Send", action: "merge" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          {
+            id: "send",
+            label: "Send",
+            highStakes: { reason: "Emails customers" },
+          },
           { id: "hold", label: "Hold" },
         ],
       },
@@ -851,6 +807,13 @@ describe("ask options highStakes (#2661, #2666)", () => {
         ...base,
         options: [
           { id: "other", label: "Other" },
+          { id: "hold", label: "Hold" },
+        ],
+      },
+      {
+        ...base,
+        options: [
+          { id: "__own", label: "Own words sentinel" },
           { id: "hold", label: "Hold" },
         ],
       },
@@ -883,6 +846,28 @@ describe("ask options highStakes (#2661, #2666)", () => {
       { ...base, replaces: "abc123" },
       { ...base, notify: [{ key: "agent:0123456789abcdef0123456789abcdef" }] },
       { ...base, highStakes: true },
+      {
+        ...base,
+        memoryProposal: {
+          kind: "always_on_memory",
+          ruleText: "Always reply briefly.",
+          ruleChars: 21,
+          currentAlwaysOnChars: 0,
+        },
+      },
+      {
+        ...base,
+        connectorApproval: {
+          kind: "connector_write",
+          approvalId: "ap1",
+          connectorId: "c1",
+          connectorName: "Slack",
+          toolName: "post_message",
+          callCount: 1,
+          argsSummary: {},
+          options: { approveOnce: "approve_once", cancel: "cancel" },
+        },
+      },
     ]) {
       expect(HumanAskInputSchema.safeParse(bad).success).toBe(false);
     }
@@ -899,9 +884,7 @@ describe("ask options highStakes (#2661, #2666)", () => {
       body: "",
       ask: base,
     });
-    expect(thread.ask?.options[0]?.highStakes?.reason).toBe(
-      "Emails all 240 customers and cannot be undone.",
-    );
+    expect(thread.ask?.options[0]?.label).toBe("Gradual rollout");
     const reply = ReplyBodySchema.parse({
       body: "",
       ask: base,

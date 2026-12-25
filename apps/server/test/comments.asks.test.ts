@@ -580,7 +580,7 @@ describe("asks", () => {
     await rejects({}, []);
   });
 
-  it("an ask needs a logged-in owner/editor asker; REST allows interactive owners and blocks viewers", async () => {
+  it("an ask needs a logged-in asker; REST asks fail closed (404) when asks.human_create is off", async () => {
     const s = await setup({ visibility: "public" });
     const guest: CommentWho = {
       kind: "guest",
@@ -601,15 +601,11 @@ describe("asks", () => {
         { moderator: true },
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
-    // A viewer cannot post an ask over REST (403); an interactive owner can (201, #2666).
-    const denied = await post(s.id, viewer, {
+    // With asks.human_create off (default), REST ask creation fails closed (404).
+    const r = await post(s.id, owner, {
       ask: { question: "q", options: OPTS, to: [{ key: viewer.userId }] },
     });
-    expect(denied.status).toBe(403);
-    const ok = await post(s.id, owner, {
-      ask: { question: "q", options: OPTS, to: [{ key: viewer.userId }] },
-    });
-    expect(ok.status).toBe(201);
+    expect(r.status).toBe(404);
   });
 
   it("keeps the ask on edit, and deleting the comment deletes its ask and targets", async () => {
@@ -3012,9 +3008,9 @@ describe("people ask (#2381 S7)", () => {
     expect(found).not.toHaveProperty("recordedAt");
   });
 
-  it("refuses retired personAsk on POST /comments and /commentReplies, while structured human ask and agent path both work (#2666)", async () => {
+  it("refuses retired personAsk (400) and fails closed (404) on REST ask when asks.human_create is off, while agent path still works (#2666)", async () => {
     const s = await setup();
-    // The retired `personAsk` shape is still refused, never silently dropped.
+    // The retired `personAsk` shape is always refused (400), never silently dropped.
     expect(
       (
         await post(s.id, owner, {
@@ -3022,20 +3018,15 @@ describe("people ask (#2381 S7)", () => {
         })
       ).status,
     ).toBe(400);
-    // An interactive owner can now post a structured `ask` via REST.
-    const humanAskRes = await post(s.id, owner, {
+    // With asks.human_create off (default), REST `ask` fails closed (404).
+    const flagOffRes = await post(s.id, owner, {
       ask: {
         question: "Which?",
         options: OPTS,
         to: [{ key: viewer.userId }],
       },
     });
-    expect(humanAskRes.status).toBe(201);
-    const humanAskThread = (await humanAskRes.json()) as Thread;
-    expect((humanAskThread.comments[0] as Comment).ask?.question).toBe(
-      "Which?",
-    );
-    expect((humanAskThread.comments[0] as Comment).typed).toBe(true);
+    expect(flagOffRes.status).toBe(404);
     // A reply still refuses retired `personAsk`.
     const plain = (await (await post(s.id, owner, {})).json()) as Thread;
     const reply = await api(

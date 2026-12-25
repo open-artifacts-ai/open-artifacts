@@ -9,6 +9,7 @@ import {
   COMMENT_STATUS_CHANGED_HEADER,
   type CommentThread,
   HOSTED_AI_AGENT_KEY,
+  HUMAN_ASK_CREATE_FLAG,
   type HumanAskInput,
   isId,
   LIVE_ASK_SEEN_MAX,
@@ -335,8 +336,31 @@ function noLegacyPersonAsk(raw: unknown): void {
 }
 
 /**
+ * #2666: fail closed with 404 before any schema parse or DB write when
+ * `asks.human_create` is off.
+ */
+async function requireHumanAskEnabled(
+  c: Context<AppEnv>,
+  cw: ReturnType<typeof requestCaller>,
+  raw: unknown,
+): Promise<void> {
+  if (
+    typeof raw !== "object" ||
+    raw === null ||
+    !("ask" in raw) ||
+    (raw as { ask?: unknown }).ask === undefined
+  )
+    return;
+  const flags = await runtimeFlags(c.env, flagUserOf(cw), execCtx(c), {
+    allowStale: false,
+  });
+  if (!flags[HUMAN_ASK_CREATE_FLAG])
+    throw new ApiError("not_found", "Not found");
+}
+
+/**
  * #2666: REST ask creation is restricted to authenticated, interactive
- * (browser session) inside owner/editor members — never guests, outside
+ * (browser session) inside owner/editor members: never guests, outside
  * members, viewers, commenters, read-only tokens, or non-interactive tokens.
  */
 function humanAskExtras(
@@ -879,6 +903,7 @@ export function mountComments(app: AppType): void {
     } = await open(c, "comments.write");
     const bodyJson = await jsonOf(c);
     noLegacyPersonAsk(bodyJson);
+    await requireHumanAskEnabled(c, cw, bodyJson);
     const raw = NewThreadBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
@@ -1003,6 +1028,7 @@ export function mountComments(app: AppType): void {
     const threadId = idParam(c, "threadId");
     const bodyJson = await jsonOf(c);
     noLegacyPersonAsk(bodyJson);
+    await requireHumanAskEnabled(c, cw, bodyJson);
     const raw = ReplyBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);

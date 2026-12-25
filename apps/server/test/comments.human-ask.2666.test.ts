@@ -1,9 +1,11 @@
 import { env } from "cloudflare:workers";
 import {
-  ASK_HIGH_STAKES_REASON_MAX,
   type Comment,
   type CommentList,
+  HUMAN_ASK_CREATE_FLAG,
   type Member,
+  MOBILE_NATIVE_ACTIONS_FLAG,
+  MOBILE_NATIVE_COMMENTS_FLAG,
   newId,
   R,
   type CommentThread as Thread,
@@ -13,17 +15,25 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
-import { addThread } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
-import { api, errOf, login } from "./helpers.js";
+import { api, login } from "./helpers.js";
 
-// #2666 Slice 1: interactive owner/editor humans can post structured asks
-// (including per-option highStakes + reason) via REST, with strict authz,
-// validation, and approval/passkey/edit-lock invariants preserved.
+// #2666 Slice 1: interactive owner/editor humans can post structured choice asks
+// over REST when `asks.human_create` is enabled, failing closed (404) when off.
+// Per Leo's Dec 2 decision on #2666, human asks ship without `highStakes`.
 
 const app = createApp();
 const E = env as unknown as Env;
 const tag = newId().slice(0, 6).toLowerCase();
+
+const envWithFlags = (overrides: string, extra: Partial<Env> = {}): Env => ({
+  ...E,
+  FLAG_OVERRIDES: overrides,
+  ...extra,
+});
+
+const FLAG_ON = envWithFlags(`${HUMAN_ASK_CREATE_FLAG}=true`);
+const FLAG_OFF = envWithFlags(`${HUMAN_ASK_CREATE_FLAG}=false`);
 
 type U = { cookie: string; userId: string; member: Member; email: string };
 let owner: U;
@@ -32,6 +42,7 @@ let editor2: U;
 let viewer: U;
 let commenter: U;
 let guest: U;
+let outsideEditor: U;
 let stranger: U;
 
 const NOTE = { kind: "note" } as const;
@@ -39,19 +50,13 @@ const PLAIN_OPTS = [
   { id: "compact", label: "Compact layout", detail: "Fits one screen" },
   { id: "expanded", label: "Expanded layout" },
 ];
-const HIGH_STAKES_OPTS = [
-  {
-    id: "send",
-    label: "Send to all customers",
-    highStakes: {
-      reason: "Emails all 240 customers and cannot be undone.",
-    },
-  },
-  { id: "hold", label: "Hold for review" },
-];
 
-async function mk(prefix: string, role: Member["role"] = "member"): Promise<U> {
-  const email = `${prefix}-${tag}@x.com`;
+async function mk(
+  prefix: string,
+  role: Member["role"] = "member",
+  domain = "team.example",
+): Promise<U> {
+  const email = `${prefix}-${tag}@${domain}`;
   const l = await login(email, role);
   const m = await getUser(E, l.userId);
   if (!m) throw new Error("no user");
@@ -80,6 +85,7 @@ async function setup(extra: Record<string, unknown> = {}) {
     });
   await share(editor, "editor");
   await share(editor2, "editor");
+  await share(outsideEditor, "editor");
   await share(viewer, "viewer");
   await share(commenter, "commenter");
   await share(guest, "commenter");
@@ -90,32 +96,46 @@ const postThread = (
   id: string,
   auth: string | null,
   body: Record<string, unknown>,
+  targetEnv: Env = FLAG_ON,
   headers: Record<string, string> = {},
 ) =>
-  api(app, R.comments(id), auth, {
-    method: "POST",
-    body,
-    headers: {
-      ...(auth ? {} : { "cf-connecting-ip": "198.51.100.42" }),
-      ...headers,
+  api(
+    app,
+    R.comments(id),
+    auth,
+    {
+      method: "POST",
+      body,
+      headers: {
+        ...(auth ? {} : { "cf-connecting-ip": "198.51.100.42" }),
+        ...headers,
+      },
     },
-  });
+    targetEnv,
+  );
 
 const postReply = (
   id: string,
   threadId: string,
   auth: string | null,
   body: Record<string, unknown>,
+  targetEnv: Env = FLAG_ON,
   headers: Record<string, string> = {},
 ) =>
-  api(app, R.commentReplies(id, threadId), auth, {
-    method: "POST",
-    body,
-    headers: {
-      ...(auth ? {} : { "cf-connecting-ip": "198.51.100.43" }),
-      ...headers,
+  api(
+    app,
+    R.commentReplies(id, threadId),
+    auth,
+    {
+      method: "POST",
+      body,
+      headers: {
+        ...(auth ? {} : { "cf-connecting-ip": "198.51.100.43" }),
+        ...headers,
+      },
     },
-  });
+    targetEnv,
+  );
 
 const answer = (
   id: string,
@@ -123,16 +143,21 @@ const answer = (
   commentId: string,
   auth: string | null,
   body: Record<string, unknown>,
+  targetEnv: Env = FLAG_ON,
 ) =>
-  api(app, R.commentAnswer(id, threadId, commentId), auth, {
-    method: "POST",
-    body,
-  });
+  api(
+    app,
+    R.commentAnswer(id, threadId, commentId),
+    auth,
+    { method: "POST", body },
+    targetEnv,
+  );
 
 beforeAll(async () => {
   owner = await mk("ha-owner", "owner");
   editor = await mk("ha-editor");
   editor2 = await mk("ha-editor2");
+  outsideEditor = await mk("ha-outside", "member", "external.example");
   viewer = await mk("ha-viewer");
   commenter = await mk("ha-commenter");
   guest = await mk("ha-guest", "guest");
@@ -140,7 +165,58 @@ beforeAll(async () => {
 });
 
 describe("human asks over REST (#2666 Slice 1)", () => {
-  it("owner and editor can post structured asks on new threads and replies, and teammates can weigh in & decide", async () => {
+  it("fails closed with 404 and zero DB writes when asks.human_create is off (default)", async () => {
+    const id = await setup({ visibility: "public" });
+    const seedRes = await postThread(
+      id,
+      owner.cookie,
+      { anchor: NOTE, body: "Plain thread works while flag is off" },
+      FLAG_OFF,
+    );
+    expect(seedRes.status).toBe(201);
+    const seed = (await seedRes.json()) as Thread;
+
+    const validAsk = {
+      question: "Which layout should we ship?",
+      options: PLAIN_OPTS,
+      to: [{ key: editor.userId }],
+      decider: { key: editor.userId },
+    };
+
+    for (const targetEnv of [E, FLAG_OFF]) {
+      const threadRes = await postThread(
+        id,
+        owner.cookie,
+        { anchor: NOTE, body: "Attempt while off", ask: validAsk },
+        targetEnv,
+      );
+      expect(threadRes.status).toBe(404);
+
+      const replyRes = await postReply(
+        id,
+        seed.id,
+        editor.cookie,
+        { body: "Reply attempt while off", ask: validAsk },
+        targetEnv,
+      );
+      expect(replyRes.status).toBe(404);
+    }
+
+    // Zero extra threads, comments, or D1 artifact_asks rows were written.
+    const list = (await (
+      await api(app, R.comments(id), owner.cookie, {}, FLAG_OFF)
+    ).json()) as CommentList;
+    expect(list.threads).toHaveLength(1);
+    expect(list.threads[0]?.comments).toHaveLength(1);
+    const askRows = await E.DB.prepare(
+      "select count(*) as n from artifact_asks where artifact_id = ?",
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    expect(askRows?.n ?? 0).toBe(0);
+  });
+
+  it("owner and editor can post structured asks on new threads and replies when asks.human_create is on, and teammates can weigh in & decide", async () => {
     const id = await setup();
 
     const createRes = await postThread(id, owner.cookie, {
@@ -171,7 +247,7 @@ describe("human asks over REST (#2666 Slice 1)", () => {
     expect(root.ask?.chosenReason).toBe("Owns the layout surface.");
     expect(root.ask?.confirm).toBeUndefined();
 
-    // Non-decider addressee (editor2) can weigh in on a plain ask.
+    // Non-decider addressee (editor2) can weigh in.
     const weighRes = await answer(id, created.id, root.id, editor2.cookie, {
       optionId: "expanded",
     });
@@ -190,15 +266,26 @@ describe("human asks over REST (#2666 Slice 1)", () => {
     expect(decided.ask?.answer?.optionId).toBe("compact");
     expect(decided.ask?.answer?.by.id).toBe(editor.userId);
     expect(decided.ask?.answer?.typed).toBe(true);
+
     // An agent reading via PAT must never see answer.yes or workChoice on a human ask.
     const ownerPat = await createPat(E, owner.userId, "read-agent", "read");
-    const patList = await api(app, R.comments(id), ownerPat.token);
+    const patList = await api(app, R.comments(id), ownerPat.token, {}, FLAG_ON);
     expect(patList.status).toBe(200);
     const patComment = ((await patList.json()) as CommentList).threads
       .flatMap((t) => t.comments)
       .find((c) => c.id === root.id);
     expect(patComment?.ask?.answer?.yes).toBe(false);
     expect(patComment?.ask?.answer?.workChoice).toBeUndefined();
+
+    // #2864 invariant: passkey challenge stays off for asks.
+    const chRes = await api(
+      app,
+      R.commentAnswerChallenge(id, created.id, root.id),
+      editor.cookie,
+      { method: "POST", body: { optionId: "compact" } },
+      FLAG_ON,
+    );
+    expect(chRes.status).toBe(400);
 
     // Editor can also post an ask as a reply with empty body (defaults to ask.question).
     const replyRes = await postReply(id, created.id, editor.cookie, {
@@ -220,125 +307,36 @@ describe("human asks over REST (#2666 Slice 1)", () => {
     expect(reply.ask?.decider?.id).toBe(editor.userId);
   });
 
-  it("supports per-option highStakes + reason and enforces edit lock, no weigh-ins, no pass, no retract, and audit without reason text", async () => {
-    const id = await setup();
-
-    const createRes = await postThread(id, owner.cookie, {
-      anchor: NOTE,
-      body: "Ready to email the launch list?",
-      ask: {
-        question: "Send the launch email?",
-        options: HIGH_STAKES_OPTS,
-        to: [{ key: editor.userId }],
-        decider: { key: editor.userId, reason: "Owns customer comms." },
-      },
-    });
-    expect(createRes.status).toBe(201);
-    const created = (await createRes.json()) as Thread;
-    const root = created.comments[0] as Comment;
-    expect(root.ask?.options[0]?.highStakes).toEqual({
-      reason: "Emails all 240 customers and cannot be undone.",
-    });
-    expect(root.ask?.options[1]?.highStakes).toBeUndefined();
-    expect(root.ask?.confirm).toBeUndefined();
-    expect(root.can.edit).toBe(false);
-
-    // Edit lock (#2623): high-stakes ask cannot be edited.
-    const editRes = await api(
-      app,
-      R.comment(id, created.id, root.id),
-      owner.cookie,
-      { method: "PATCH", body: { body: "Changed body" } },
-    );
-    expect(editRes.status).toBe(409);
-    expect((await errOf(editRes)).code).toBe("conflict");
-
-    // Non-decider (owner and editor2) cannot pick on a high-stakes ask.
-    const ownerPick = await answer(id, created.id, root.id, owner.cookie, {
-      optionId: "send",
-    });
-    expect(ownerPick.status).toBe(403);
-    const otherPick = await answer(id, created.id, root.id, editor2.cookie, {
-      optionId: "hold",
-    });
-    expect(otherPick.status).toBe(403);
-
-    // Decider sees role: "decide" and cannot pass a high-stakes ask.
-    const editorList = (await (
-      await api(app, R.comments(id), editor.cookie)
-    ).json()) as CommentList;
-    const asEditor = editorList.threads[0]?.comments[0];
-    expect(asEditor?.ask?.role).toBe("decide");
-    expect(asEditor?.ask?.canPass).toBeUndefined();
-    const passRes = await api(
-      app,
-      R.commentAskDecider(id, created.id, root.id),
-      editor.cookie,
-      {
-        method: "POST",
-        body: { passTo: editor2.userId, expectedMoves: 0 },
-      },
-    );
-    expect(passRes.status).toBe(403);
-
-    // #2864 invariant: passkey challenge stays off for asks.
-    const chRes = await api(
-      app,
-      R.commentAnswerChallenge(id, created.id, root.id),
-      editor.cookie,
-      { method: "POST", body: { optionId: "send" } },
-    );
-    expect(chRes.status).toBe(400);
-
-    // Decider answers the high-stakes option.
-    const pickRes = await answer(id, created.id, root.id, editor.cookie, {
-      optionId: "send",
-    });
-    expect(pickRes.status).toBe(200);
-    const picked = (await pickRes.json()) as Comment;
-    expect(picked.ask?.answer?.optionId).toBe("send");
-    expect(picked.ask?.answer?.typed).toBe(true);
-
-    // High-stakes ask cannot be silently retracted.
-    const retractRes = await api(
-      app,
-      R.commentAnswer(id, created.id, root.id),
-      editor.cookie,
-      { method: "DELETE" },
-    );
-    expect(retractRes.status).toBe(409);
-
-    // ask.approve audit row records highStakes flag without leaking reason text.
-    const auditRow = await E.DB.prepare(
-      "select detail from audit_events where action = 'ask.approve' and target_id = ?",
-    )
-      .bind(root.id)
-      .first<{ detail: string }>();
-    expect(auditRow).not.toBeNull();
-    const rawDetail = auditRow?.detail ?? "";
-    const detail = JSON.parse(rawDetail) as Record<string, unknown>;
-    expect(detail.highStakes).toBe(true);
-    expect(detail.optionId).toBe("send");
-    expect(detail.askerIsAgent).toBe(false);
-    expect(rawDetail).not.toContain("240 customers");
-  });
-
-  it("blocks guests, anonymous visitors, viewers, commenters, read-only tokens, and write tokens from posting REST asks", async () => {
+  it("blocks guests, anonymous visitors, outside editors, viewers, commenters, read-only tokens, and write tokens from posting REST asks", async () => {
     const id = await setup({ visibility: "public" });
+    const domainEnv = envWithFlags(`${HUMAN_ASK_CREATE_FLAG}=true`, {
+      AUTH_DOMAINS: "team.example",
+    });
     const plain = (await (
-      await postThread(id, owner.cookie, { anchor: NOTE, body: "Seed thread" })
+      await postThread(
+        id,
+        owner.cookie,
+        { anchor: NOTE, body: "Seed thread" },
+        domainEnv,
+      )
     ).json()) as Thread;
 
     const readPat = await createPat(E, owner.userId, "ro-tok", "read");
     const writePat = await createPat(E, owner.userId, "rw-tok", "full");
 
     // Sanity check: the PATs genuinely authenticate (readPat can read; writePat can post plain comments).
-    expect((await api(app, R.comments(id), readPat.token)).status).toBe(200);
+    expect(
+      (await api(app, R.comments(id), readPat.token, {}, domainEnv)).status,
+    ).toBe(200);
     expect(
       (
-        await postReply(id, plain.id, writePat.token, {
-          body: "Plain reply from write PAT",
-        })
+        await postReply(
+          id,
+          plain.id,
+          writePat.token,
+          { body: "Plain reply from write PAT" },
+          domainEnv,
+        )
       ).status,
     ).toBe(201);
 
@@ -351,6 +349,7 @@ describe("human asks over REST (#2666 Slice 1)", () => {
     const blockedCallers: [string, string | null][] = [
       ["anonymous", null],
       ["guest-role", guest.cookie],
+      ["outside-domain editor", outsideEditor.cookie],
       ["viewer-share", viewer.cookie],
       ["commenter-share", commenter.cookie],
       ["read-only PAT", readPat.token],
@@ -358,23 +357,27 @@ describe("human asks over REST (#2666 Slice 1)", () => {
     ];
 
     for (const [label, auth] of blockedCallers) {
-      const rThread = await postThread(id, auth, {
-        anchor: NOTE,
-        body: `Attempt by ${label}`,
-        ask: validAsk,
-      });
+      const rThread = await postThread(
+        id,
+        auth,
+        { anchor: NOTE, body: `Attempt by ${label}`, ask: validAsk },
+        domainEnv,
+      );
       expect(rThread.status, `thread ask for ${label}`).toBe(403);
 
-      const rReply = await postReply(id, plain.id, auth, {
-        body: `Reply attempt by ${label}`,
-        ask: validAsk,
-      });
+      const rReply = await postReply(
+        id,
+        plain.id,
+        auth,
+        { body: `Reply attempt by ${label}`, ask: validAsk },
+        domainEnv,
+      );
       expect(rReply.status, `reply ask for ${label}`).toBe(403);
     }
 
     // Only the seed comment + plain write-PAT reply exist; no ask was created.
     const list = (await (
-      await api(app, R.comments(id), owner.cookie)
+      await api(app, R.comments(id), owner.cookie, {}, domainEnv)
     ).json()) as CommentList;
     expect(list.threads).toHaveLength(1);
     expect(list.threads[0]?.comments).toHaveLength(2);
@@ -383,8 +386,11 @@ describe("human asks over REST (#2666 Slice 1)", () => {
     );
   });
 
-  it("enforces strict validation, caps, and safety invariants on REST asks and agent highStakes", async () => {
+  it("enforces strict validation, reserved ids, caps, sharePeople, and mobile retry refusals on REST asks", async () => {
     const id = await setup();
+    const seed = (await (
+      await postThread(id, owner.cookie, { anchor: NOTE, body: "Seed thread" })
+    ).json()) as Thread;
 
     const invalidAsks: [string, Record<string, unknown>][] = [
       [
@@ -429,6 +435,17 @@ describe("human asks over REST (#2666 Slice 1)", () => {
         },
       ],
       [
+        "reserved '__own' dashboard sentinel option id",
+        {
+          question: "Q?",
+          options: [
+            { id: "__own", label: "Something else" },
+            { id: "ok", label: "OK" },
+          ],
+          to: [{ key: "me" }],
+        },
+      ],
+      [
         "reserved server-effect option id",
         {
           question: "Q?",
@@ -451,12 +468,59 @@ describe("human asks over REST (#2666 Slice 1)", () => {
         },
       ],
       [
+        "highStakes option rejected per Dec 2 decision",
+        {
+          question: "Send?",
+          options: [
+            {
+              id: "send",
+              label: "Send",
+              highStakes: { reason: "Emails customers" },
+            },
+            { id: "hold", label: "Hold" },
+          ],
+          to: [{ key: "me" }],
+        },
+      ],
+      [
         "server-only confirm field",
         {
           question: "Q?",
           options: PLAIN_OPTS,
           to: [{ key: "me" }],
           confirm: "passkey",
+        },
+      ],
+      [
+        "server-only memoryProposal field",
+        {
+          question: "Q?",
+          options: PLAIN_OPTS,
+          to: [{ key: "me" }],
+          memoryProposal: {
+            kind: "always_on_memory",
+            ruleText: "Always reply briefly.",
+            ruleChars: 21,
+            currentAlwaysOnChars: 0,
+          },
+        },
+      ],
+      [
+        "server-only connectorApproval field",
+        {
+          question: "Q?",
+          options: PLAIN_OPTS,
+          to: [{ key: "me" }],
+          connectorApproval: {
+            kind: "connector_write",
+            approvalId: "ap1",
+            connectorId: "c1",
+            connectorName: "Slack",
+            toolName: "post_message",
+            callCount: 1,
+            argsSummary: {},
+            options: { approveOnce: "approve_once", cancel: "cancel" },
+          },
         },
       ],
       [
@@ -469,45 +533,6 @@ describe("human asks over REST (#2666 Slice 1)", () => {
         },
       ],
       [
-        "blank highStakes reason",
-        {
-          question: "Q?",
-          options: [
-            { id: "a", label: "A", highStakes: { reason: "   " } },
-            { id: "b", label: "B" },
-          ],
-          to: [{ key: "me" }],
-        },
-      ],
-      [
-        "overlong highStakes reason",
-        {
-          question: "Q?",
-          options: [
-            {
-              id: "a",
-              label: "A",
-              highStakes: {
-                reason: "x".repeat(ASK_HIGH_STAKES_REASON_MAX + 1),
-              },
-            },
-            { id: "b", label: "B" },
-          ],
-          to: [{ key: "me" }],
-        },
-      ],
-      [
-        "multiline highStakes reason",
-        {
-          question: "Q?",
-          options: [
-            { id: "a", label: "A", highStakes: { reason: "line1\nline2" } },
-            { id: "b", label: "B" },
-          ],
-          to: [{ key: "me" }],
-        },
-      ],
-      [
         "recommended option not in options",
         {
           question: "Q?",
@@ -517,27 +542,10 @@ describe("human asks over REST (#2666 Slice 1)", () => {
         },
       ],
       [
-        "highStakes ask asking another person without naming decider",
-        {
-          question: "Send?",
-          options: HIGH_STAKES_OPTS,
-          to: [{ key: editor.userId }],
-        },
-      ],
-      [
-        "highStakes ask with third-party weigh-in",
-        {
-          question: "Send?",
-          options: HIGH_STAKES_OPTS,
-          to: [{ key: editor.userId }, { key: editor2.userId }],
-          decider: { key: editor.userId },
-        },
-      ],
-      [
         "viewer named as decider",
         {
           question: "Q?",
-          options: HIGH_STAKES_OPTS,
+          options: PLAIN_OPTS,
           to: [{ key: viewer.userId }],
           decider: { key: viewer.userId },
         },
@@ -575,29 +583,37 @@ describe("human asks over REST (#2666 Slice 1)", () => {
     });
     expect(shareRes.status).toBe(400);
 
-    // An agent (non-typed) still cannot delegate a highStakes ask to another decider.
-    await expect(
-      addThread(
-        E,
-        { id, format: "html", currentVersion: 1 },
-        {
-          kind: "user",
-          id: owner.userId,
-          agent: { name: "bot", version: null },
-        },
-        { userId: owner.userId, short: null, moderator: true },
-        {
-          anchor: NOTE,
-          body: "Agent trying to delegate high-stakes",
-          ask: {
-            question: "Send?",
-            options: HIGH_STAKES_OPTS,
-            to: [{ key: editor.userId }],
-            decider: { key: editor.userId },
-          },
-        },
-        { moderator: true },
-      ),
-    ).rejects.toMatchObject({ code: "bad_request" });
+    // Mobile retry header (X-OA-Mobile-Request) is refused with 400 on asks (thread and reply).
+    const mobileEnv = envWithFlags(
+      `${HUMAN_ASK_CREATE_FLAG}=true,${MOBILE_NATIVE_ACTIONS_FLAG}=true,${MOBILE_NATIVE_COMMENTS_FLAG}=true`,
+    );
+    const mobileHeaders = {
+      "X-OA-Mobile-Request": "11111111-2222-4333-8444-555555555555",
+    };
+    const mobileThreadRes = await postThread(
+      id,
+      owner.cookie,
+      {
+        anchor: NOTE,
+        body: "Mobile ask retry",
+        ask: { question: "Q?", options: PLAIN_OPTS, to: [{ key: "me" }] },
+      },
+      mobileEnv,
+      mobileHeaders,
+    );
+    expect(mobileThreadRes.status).toBe(400);
+
+    const mobileReplyRes = await postReply(
+      id,
+      seed.id,
+      owner.cookie,
+      {
+        body: "Mobile reply ask retry",
+        ask: { question: "Q?", options: PLAIN_OPTS, to: [{ key: "me" }] },
+      },
+      mobileEnv,
+      { "X-OA-Mobile-Request": "11111111-2222-4333-8444-555555555556" },
+    );
+    expect(mobileReplyRes.status).toBe(400);
   });
 });
